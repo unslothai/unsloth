@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! GtkBox ignores child webview bounds. An overlay owns each page's allocation instead.
-//! Tauri's `unstable` WindowChild path lets the main view be reparented without the
-//! WindowContent resize handler's WebView -> VBox -> Window ancestry assumption.
+//! GtkBox ignores child webview bounds, so an overlay owns each page's allocation.
 
 use glib::signal::connect_raw;
 use gtk::prelude::*;
@@ -94,8 +92,7 @@ struct AllocationData {
     fullscreen: Rc<Cell<bool>>,
 }
 
-// GTK passes a writable allocation; gtk-rs 0.18 does not generate this signal.
-// connect_raw owns AllocationData and drops it when its handler is disconnected.
+// connect_raw owns AllocationData, dropping it on disconnect.
 unsafe extern "C" fn position_child(
     overlay: *mut gtk::ffi::GtkOverlay,
     widget: *mut gtk::ffi::GtkWidget,

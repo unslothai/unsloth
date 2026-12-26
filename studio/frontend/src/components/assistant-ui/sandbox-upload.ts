@@ -6,10 +6,9 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 
 import { sandboxRoutePrefix } from "./sandbox-files";
 
-/** Mirrors SANDBOX_UPLOAD_MAX_BYTES in backend/utils/upload_limits.py. */
+/** Sync with SANDBOX_UPLOAD_MAX_BYTES in upload_limits.py. */
 export const MAX_SANDBOX_UPLOAD_BYTES = 512 * 1024 * 1024;
 
-/** Told the session id after each upload, so open views can re-list the folder. */
 export const sandboxUploadListeners = new Set<(sessionId: string) => void>();
 
 export type SandboxUploadResult = {
@@ -18,9 +17,6 @@ export type SandboxUploadResult = {
   replaced: boolean;
 };
 
-/**
- * Uploads to sandbox root; a taken name gets 409 unless overwrite, protecting tool-written files.
- */
 export async function uploadToSandbox(
   sessionId: string,
   file: File,

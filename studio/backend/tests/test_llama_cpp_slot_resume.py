@@ -818,8 +818,7 @@ def test_keep_warm_still_refuses_a_stash_whose_tokens_no_longer_fit(monkeypatch,
 
 
 def test_every_slot_save_test_fakes_the_disk():
-    # save_slots_for_resume skips on low free disk, so a test that leaves it to the host passes or fails
-    # with the runner's disk: a save test goes red there, and a skip test can pass for the wrong reason.
+    # Fake the disk, since saving skips when free disk is low.
     import ast
     import inspect
     import sys

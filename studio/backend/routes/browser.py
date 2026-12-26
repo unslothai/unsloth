@@ -81,8 +81,7 @@ _FETCH_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-
 _DISCONNECT_POLL_S = 0.25
 # Pages' requests to their own sites (/request); a pool of their own, so a busy page can't hold up page loads.
 _REQUEST_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-request")
-# Queued plus running; held until the worker ends, which a disconnect does not cut short, so a page
-# that aborts and resends can't pile request bodies up behind a stalled site.
+# Slots are held until the worker ends, even after a disconnect, bounding queued bodies.
 _PAGE_REQUEST_SLOTS = threading.BoundedSemaphore(64)
 # The same bound for page loads: each queued fetch keeps its request (up to a 1 MB body).
 _FETCH_SLOTS = threading.BoundedSemaphore(64)
@@ -104,8 +103,7 @@ _REQUEST_BODY_HEADERS = frozenset(
 _CORS_SAFELISTED_RESPONSE_HEADERS = frozenset(
     "cache-control content-language content-length content-type expires last-modified pragma".split()
 )
-# Unreadable by any page (Set-Cookie) or about the hop, not the response. Content-Length and
-# Content-Encoding stay: browsers show them with a decoded body too.
+# Content-Length and Content-Encoding stay: browsers show them with a decoded body too.
 _HIDDEN_RESPONSE_HEADERS = frozenset(
     "set-cookie set-cookie2 connection keep-alive proxy-connection te trailer transfer-encoding upgrade".split()
 )
@@ -179,8 +177,7 @@ _MAX_MODULE_BYTES = 2 * 1024 * 1024
 _MODULE_TIMEOUT_S = 8
 # Separate from _FETCH_POOL, whose workers wait on these.
 _MODULE_POOL = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "browser-module")
-# (url, integrity, credentials) -> (expiry, code or None); kept only while the response says fresh, failures never.
-# Keyed on the user agent too: a site may serve each browser its own build.
+# Keyed by user agent too; cached only while fresh, failures never.
 _MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = (
     OrderedDict()
 )
@@ -190,8 +187,7 @@ _MODULE_CACHE_ENTRIES = 128
 _MODULE_CACHE_CHARS = 16 * 1024 * 1024
 _module_cache_chars = 0
 
-# https only: http could hit local services (WebKit lacks local network protection).
-# The sandbox (no allow-same-origin) isolates pages.
+# https only: http could reach local services. The sandbox (no allow-same-origin) isolates pages.
 _FRAME_CSP = (
     "default-src https: data: blob:; "
     "script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; "
@@ -416,9 +412,7 @@ _PAGE_STORAGE_JS = r"""
         } catch {}
 """
 
-# Page shell: injects <base> and a script turning navigations into panel messages. The page is a
-# srcdoc child; the shell then sets frame-src 'none' on itself so the child can't be navigated
-# (it keeps its own policy copy, so embeds still load), independent of the embedder's policy.
+# Page is a srcdoc child; the shell then sets frame-src 'none' so it can't be navigated.
 _FRAME_HTML = r"""<!doctype html>
 <html>
   <head>
@@ -1226,9 +1220,6 @@ _FRAME_HTML = r"""<!doctype html>
 _FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_NETWORK_JS */", BROWSER_NETWORK_JS.strip(), 1)
 _FRAME_HTML = _FRAME_HTML.replace("/* PAGE_STORAGE_JS */", _PAGE_STORAGE_JS.strip(), 1)
 
-# Annotate, the body of a function of `post` that the page shell's `install` runs on the panel's
-# request: while it is on, pointer input is the panel's, and the page only reports the block under
-# the pointer, what a click or drag marks, and where the marks sit as it scrolls.
 _ANNOTATE_JS = r"""
           // Clicks mark these whole; anything else marks the nearest element that holds text itself.
           const BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, img, picture, video, svg, button, label, a[href], input, textarea, select";
@@ -1839,8 +1830,6 @@ def _join(base: str, href: str) -> Optional[str]:
 
 
 def _live_tags(page: str) -> Callable[["re.Match[str]"], bool]:
-    """Whether a tag match is markup the parser acts on, not text inside a comment, script,
-    textarea, noscript or template (``_inert_spans``), where a browser leaves it inert."""
     spans: list[tuple[int, int]] = []
     starts: list[int] = []
     scanned = False
@@ -1859,8 +1848,7 @@ def _live_tags(page: str) -> Callable[["re.Match[str]"], bool]:
 
 
 def _prepare_page(page: str, url: str) -> tuple[str, Optional[str], Optional[dict]]:
-    """Return ``(page, base_url, refresh)`` with <base>, CSP and refresh meta tags removed; ``base_url``
-    is None when the page declares no base."""
+    """base_url is None when the page declares no base."""
     base_url = None
     live = _live_tags(page)
     for match in _BASE_TAG_RE.finditer(page):
@@ -1900,8 +1888,7 @@ def _prepare_page(page: str, url: str) -> tuple[str, Optional[str], Optional[dic
     return _BASE_OR_META_TAG_RE.sub(strip, page), base_url, refresh
 
 
-# unsloth.ai's Cloudflare skips its bot challenge for requests carrying this. Only its own hosts get
-# it: the challenge can't be solved from the proxied frame, and other sites have no use for it.
+# Send only to unsloth.ai hosts, whose Cloudflare skips the bot challenge for it.
 _STUDIO_HEADERS = {"X-Unsloth-Studio": "1"}
 
 
@@ -2021,8 +2008,7 @@ def _fetch_module(
 
 
 def _comment_end(page: str, start: int) -> int:
-    """End of the comment whose text starts at ``start`` (after "<!--"), or -1 if unclosed. The
-    tokenizer also ends one at "<!-->", "<!--->" and "--!>" (WHATWG HTML 13.2.5.43-52)."""
+    """End of the comment whose text is at start, or -1; "<!-->", "<!--->", "--!>" end it too (WHATWG 13.2.5.43-52)."""
     if page.startswith(">", start):
         return start + 1
     if page.startswith("->", start):
@@ -2038,8 +2024,7 @@ def _comment_end(page: str, start: int) -> int:
 
 
 def _inert_spans(page: str, tags: bool = True) -> list[tuple[int, int]]:
-    """Spans of ``page`` that are text, not markup, in order, read front to back as the parser does.
-    ``tags``: count every tag's own span too (its attributes are text, not markup)."""
+    """Spans that are text, not markup; tags=True adds each tag's own span, since attributes are text."""
     spans: list[tuple[int, int]] = []
     at = 0
     while match := _INERT_START_RE.search(page, at):
@@ -2067,8 +2052,6 @@ def _inert_spans(page: str, tags: bool = True) -> list[tuple[int, int]]:
 
 
 def _template_close(page: str, start: int) -> "Optional[re.Match[str]]":
-    """The ``</template`` closing the template whose content starts at ``start``, or None. A
-    ``<template>`` written inside a comment or a script string is text, not a nested template."""
     depth = 1
     at = start
     while match := _TEMPLATE_SCAN_RE.search(page, at):
@@ -2461,8 +2444,6 @@ def _page_request(
     # Typed addresses can keep non-ASCII text, which no header can carry; a browser sends it encoded.
     page = urlsplit(request.page)
     path = (page.path or "/") + (f"?{page.query}" if page.query else "")
-    # What a browser adds to a same-origin request: Referer (the default policy keeps the whole
-    # address), fetch metadata, and Origin on anything but GET and HEAD.
     added = {
         "Referer": serialized_origin + quote(path, safe = ":/?#[]@!$&'()*+,;=%~"),
         "Sec-Fetch-Site": "same-origin",
@@ -2478,8 +2459,7 @@ def _page_request(
     page_headers = {**added, **own}
     # Whether every hop so far stayed on the page's origin. Once one leaves it, only the page's
     # CORS-safelisted headers go on (Range, never Authorization), since the rest would need a preflight
-    # this can't make; and the request is a CORS one carrying Origin: the page's, or "null" once a hop
-    # went from one other origin to another (Fetch's redirect-taint).
+    # this can't make; and it is a CORS request with Origin, "null" after Fetch's redirect-taint.
     jar = None if request.credentials == "omit" else subject
     hops = {
         "same_origin": True,
@@ -2516,8 +2496,7 @@ def _page_request(
         if hops["last"] == origin and hops["same_origin"]:
             return None
         hops["same_origin"] = False
-        # A browser preflights anything but a bare GET or HEAD to another origin; this can't, so a
-        # write is refused before it is sent rather than after it reached the other site.
+        # We can't preflight, so refuse a cross-origin write before it is sent.
         if hop_method not in ("GET", "HEAD") or has_body:
             return "Redirected a write to another site."
         return None
@@ -2598,8 +2577,7 @@ def _page_request(
         for name, value in meta.get("headers") or []
         if name.lower() not in _HIDDEN_RESPONSE_HEADERS
     ]
-    # Redirected through another site, it is a CORS request, as in a browser: read only with the
-    # consent of the site that answered, and only the headers it exposes.
+    # After a cross-site redirect, apply CORS: consent and exposed headers only.
     if not hops["same_origin"]:
         if not allowed(meta.get("allow_origin")):
             raise HTTPException(status_code = 502, detail = "Redirected to another site.")

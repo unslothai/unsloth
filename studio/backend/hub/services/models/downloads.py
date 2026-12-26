@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Download orchestration."""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +53,7 @@ def _download_job_key(repo_id: str, variant: Optional[str]) -> str:
     )
 
 
-# A scope rides the variant slot as "@name"; no GGUF quant label starts with "@", so a scoped job never collides with a real variant or the full snapshot.
+# No GGUF quant label starts with "@", so scoped jobs never collide with real variants.
 _SCOPE_PREFIX = "@"
 
 
@@ -71,7 +69,6 @@ def scoped_file_blob_hashes(
     *,
     siblings: Optional[Sequence] = None,
 ) -> frozenset[str]:
-    """Blob hashes for exactly ``files``, so a scoped job's progress, purge and peer protection cover its own files and nothing else in the repo."""
     wanted = set(files)
     if siblings is None:
         from huggingface_hub import HfApi
@@ -103,7 +100,7 @@ def _job_status(
 
 
 def _diffusion_load_in_flight(repo_id: str) -> bool:
-    """Whether the Images or Video backend is currently STAGING *repo_id* (or its companion base repo) for a load. Both stage through the same HF cache as the download worker, so starting a download now would put two writers on the same blobs, the race the llama.cpp guard below prevents for chat. Best-effort: an unavailable backend reports not-in-flight, so a probe failure never blocks a legitimate download."""
+    """True while Images or Video stages this repo or its base (shared HF cache, two writers); probe errors give False."""
     key = download_registry.normalize_repo_key(repo_id)
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
     from core.inference.media_keepwarm import engine_if_imported
@@ -121,7 +118,6 @@ def _diffusion_load_in_flight(repo_id: str) -> bool:
 
 
 def _load_in_flight(repo_id: str) -> bool:
-    """Whether ANY loader is already fetching *repo_id*. Chat is not the only loader that downloads on the load path: the Images and Video backends stage their snapshots the same way, so both are consulted."""
     try:
         from core.inference.llama_cpp import hf_gguf_load_in_flight
         if hf_gguf_load_in_flight(repo_id):
@@ -193,7 +189,7 @@ def _spawn_download_worker(
 
 
 def _download_cache_paths(download_dir: Optional[str]):
-    """The Models folder, or the chosen Download to folder registered as a known cache and a Custom Folder."""
+    """The Models folder, or the chosen folder, registered as a known cache and Custom Folder."""
     from utils.hf_cache_settings import (
         download_cache_paths,
         get_hf_cache_paths,
@@ -216,7 +212,6 @@ def _download_cache_paths(download_dir: Optional[str]):
     try:
         add_scan_folder_response(str(paths.cache_home))
     except HTTPException as e:
-        # Still listed through the known caches; Custom Folders only makes it visible there.
         logger.warning("Download folder not added to Custom Folders: %s", e.detail)
     return paths
 
@@ -237,7 +232,7 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
     # Managed accounts can only write to the Models folder.
     redirected = account_access.managed_account() and root != active.hub_cache.resolve()
     target = active.hub_cache.resolve() if redirected else root
-    # A whole-snapshot job skips every GGUF and would move refs/main off the quants it writes beside.
+    # A snapshot job skips GGUFs and would move refs/main off the quants it writes beside.
     if not variant and any(
         any(p.suffix.lower() == ".gguf" for p in (copy / "snapshots").glob("*/**/*"))
         for copy in iter_repo_cache_dirs("model", repo_id)
@@ -256,8 +251,7 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
 
 
 def _gate_hub_cache(download_dir: Optional[str]) -> Optional[Path]:
-    """The Hub cache a job with ``download_dir`` writes into, without registering the folder; None
-    (the Models folder) for no folder or one the job itself will refuse."""
+    """The job's Hub cache, not registered; None means the Models folder or a folder the job refuses."""
     # Resolving creates the folder, and a managed account's folder is refused later anyway.
     if not (download_dir or "").strip() or account_access.managed_account():
         return None
@@ -276,12 +270,11 @@ async def _audio_cpp_target(
     stale_gate: bool = True,
     hub_cache: Optional[Path] = None,
 ) -> tuple[str, Optional[str]]:
-    """audio.cpp umbrella folder rows run on the umbrella repo under a path-qualified variant key."""
     text = (repo_id or "").strip()
     from core.inference.audio_cpp_server import AudioCppRuntimeTooOldError
 
     if not text.lower().startswith("audio-cpp/audio.cpp-gguf/"):
-        # A variant-less job is a full snapshot, which never fetches a GGUF (SNAPSHOT_IGNORE_PATTERNS).
+        # A variant-less job is a full snapshot, which never fetches a GGUF.
         if persist and stale_gate and variant:
             from core.inference.audio_cpp_models import refuse_stale_download
             try:
@@ -313,10 +306,8 @@ async def _refuse_stale_scoped_download(
     hf_token: Optional[str],
     hub_cache: Optional[Path] = None,
 ) -> None:
-    """A scoped job skips ``_audio_cpp_target``; its audio GGUFs get the same old-runtime gate."""
     from core.inference.audio_cpp_models import refuse_stale_download
     from core.inference.audio_cpp_server import AudioCppRuntimeTooOldError
-
     try:
         await asyncio.to_thread(
             refuse_stale_download, repo_id, None, hf_token, files = files, hub_cache = hub_cache
@@ -331,15 +322,14 @@ async def download_model_response(
     *,
     allow_ambient_token: bool = True,
 ):
-    """With allow_ambient_token=False, API-named repos stay anonymous unless the caller sent a token."""
+    """allow_ambient_token=False keeps API-named repos anonymous unless the caller sent a token."""
     from core.training.account_jobs import account_is_retired
 
     if account_is_retired():
         raise HTTPException(status_code = 403, detail = "Account is retired")
     hf_token = account_access.account_hf_token(hf_token)
     allow_ambient_token = allow_ambient_token and not account_access.managed_account()
-    # The old-runtime preflight resolves with ambient credentials (resolve() has no anonymous mode),
-    # so a caller that must stay anonymous skips it for repos other than the public umbrella.
+    # The old-runtime preflight uses ambient credentials; anonymous callers run it only for the public umbrella repo.
     stale_gate = bool(hf_token) or allow_ambient_token
     update_cache_path = getattr(body, "update_cache_path", None)
     cache_paths = None
@@ -378,12 +368,10 @@ async def download_model_response(
         )
     if account_access.managed_account():
         await asyncio.to_thread(account_access.authorize_download, repo_id, "model", hf_token)
-    # Canonicalize so two different-cased paste-ins share one job + cache dir.
     repo_id = update_repo_id or await asyncio.to_thread(
         resolve_cached_repo_id_case, repo_id, repo_type = "model"
     )
 
-    # Avoid concurrent writers to the same HF cache files.
     _reject_if_load_in_flight(repo_id)
 
     variant = (body.gguf_variant or "").strip() or None
@@ -392,7 +380,6 @@ async def download_model_response(
             status_code = 400,
             detail = f"Invalid gguf_variant: {variant!r}",
         )
-    # A scoped job fetches only `files` and keys itself apart from the repo's full snapshot.
     scoped_files = [f for f in (body.files or []) if f and f.strip()]
     engram_precision = (body.engram_precision or "").strip() or None
     if engram_precision and (variant is None or body.scope_id):
@@ -416,18 +403,18 @@ async def download_model_response(
             await _refuse_stale_scoped_download(repo_id, scoped_files, hf_token, gate_cache)
     key = _download_job_key(repo_id, variant)
     _reject_if_load_owned(key)
-    # Size and Auto resolution may perform network probes, so keep both off the event loop.
+    # Size and Auto resolution may probe the network, so keep both off the event loop.
     sized_since = time.monotonic()
     largest_file_bytes = await asyncio.to_thread(
         download_lifecycle.largest_download_file_bytes,
         "model",
         repo_id,
         variant = variant,
-        # Mirror the claim and the worker below: files are honoured only under a scope_id.
+        # Mirrors the claim and worker: files are honoured only under a scope_id.
         files = scoped_files if scope_variant is not None else None,
         hf_token = hf_token,
         allow_ambient_token = allow_ambient_token,
-        # The table this job fetches, which can be the largest file and decide the transport.
+        # The fetched Engram table can be the largest file and decide the transport.
         engram_precision = engram_precision,
     )
     use_xet, transport_reason = await asyncio.to_thread(
@@ -449,7 +436,6 @@ async def download_model_response(
     if variant is not None:
         try:
             if scope_variant is not None:
-                # A scope owns exactly its own files: same set for purge and for progress.
                 variant_blob_hashes = await asyncio.to_thread(
                     scoped_file_blob_hashes,
                     repo_id,
@@ -531,7 +517,7 @@ async def download_model_response(
             )
 
     def claim_and_launch():
-        # Claim and launch as one op off the loop: a queued cancel must not orphan a claimed job.
+        # Claim and launch in one off-loop op: a queued cancel must not orphan a claimed job.
         claimed, claim_state = _registry.claim(
             key,
             transport,
@@ -569,7 +555,7 @@ async def download_model_response(
                         "this one."
                     ),
                 )
-            # claim_state is the blocking job's state. Attaching and accepting are one verdict: only this key's own in-flight job can be joined, and a cross-variant conflict or in-progress delete joined nothing.
+            # claim_state is the blocking job's; only this key's own in-flight job counts as attached.
             _reject_if_load_owned(key)
             adoptable = _registry.adoptable(key)
             return {
@@ -578,14 +564,14 @@ async def download_model_response(
                 "accepted": adoptable,
                 "attached": adoptable,
                 "generation": generation,
-                # An adopted job keeps the transport it started on, so report it rather than let the caller assume the one it asked for.
+                # An adopted job keeps the transport it started on.
                 "transport": _registry.job_transport(key),
-                # And its cancel marker: a run that fell back from Xet to HTTP still cancels into a restart-only partial.
+                # A run that fell back from Xet to HTTP still cancels into a restart-only partial.
                 "cancel_transport": _registry.job_cancel_transport(key),
             }
         # Record ownership with the claim, not at launch, or the last downloader keeps the key.
         download_lifecycle.record_download_account(_registry, key)
-        # Only then read the tombstone: an account retired during the awaits must not spawn.
+        # Check after recording: an account retired during the awaits must not spawn.
         download_lifecycle.require_live_account(_registry, key)
         download_manifest.clear_cancel_marker(
             "model",
@@ -593,7 +579,7 @@ async def download_model_response(
             variant,
             hub_cache = cache_paths.hub_cache,
         )
-        # Blobs a concurrent same-repo variant is already writing, such as a shared mmproj: the worker must not purge these during cache preparation.
+        # The worker must not purge blobs a concurrent variant is writing, such as a shared mmproj.
         protected_blob_hashes = _registry.peer_blob_hashes(key) if variant else frozenset()
 
         label = f"{repo_id}{f' [{variant}]' if variant else ''}"
@@ -628,7 +614,7 @@ async def download_model_response(
             "accepted": True,
             "attached": False,
             "generation": generation,
-            # The transport actually resolved: an explicit "xet" is downgraded to HTTP where hf_xet is unavailable, and a client that assumed its request stood would offer the wrong stop control.
+            # An explicit "xet" is downgraded to HTTP without hf_xet; report the resolved transport.
             "transport": transport,
         }
 
@@ -658,7 +644,6 @@ def retire_account_downloads() -> None:
 
 
 async def cancel_download_model_response(body: CancelDownloadRequest):
-    """Cancel an in-flight model download (SIGKILL; HF cache resumes on next download)."""
     target_repo, target_variant = await _audio_cpp_target(body.repo_id, body.gguf_variant)
     if target_repo != body.repo_id.strip():
         body = body.model_copy(update = {"repo_id": target_repo, "gguf_variant": target_variant})
@@ -698,7 +683,6 @@ async def cancel_download_model_response(body: CancelDownloadRequest):
 
 
 async def get_download_status_response(repo_id: str, gguf_variant: str = "") -> DownloadJobStatus:
-    """Return the latest state of a background download job."""
     requested = (repo_id or "").strip(), (gguf_variant or "").strip() or None
     try:
         repo_id, gguf_variant = await _audio_cpp_target(repo_id, gguf_variant)
@@ -712,7 +696,6 @@ async def get_download_status_response(repo_id: str, gguf_variant: str = "") -> 
     key = _download_job_key(repo_id, variant)
     status = _job_status(key, repo_id = repo_id, variant = variant)
     if requested[0] != repo_id:
-        # An umbrella folder row: echo the names the caller asked about, not the umbrella job's.
         update = {
             name: value
             for name, value in (("repo_id", requested[0]), ("variant", requested[1]))
@@ -723,7 +706,6 @@ async def get_download_status_response(repo_id: str, gguf_variant: str = "") -> 
 
 
 async def get_active_downloads_response(repo_id: str = "") -> ActiveDownloadsResponse:
-    """Umbrella jobs report under their row id and variant; a row id filters to that row's jobs."""
     from core.inference.audio_cpp_models import folder_row_for_download, repo_of
 
     repo_id = repo_id.strip()
@@ -799,7 +781,7 @@ def _variant_transport_status(
             variant,
             root = hub_cache,
         )
-    # A partial counts toward "resumable" only while a writer that reopens it is installed, since the next download start sweeps whatever cannot be reopened.
+    # The next download start sweeps partials that no installed writer can reopen.
     resumable_hashes = download_registry.incomplete_blob_hashes(
         "model",
         repo_id,
@@ -826,7 +808,7 @@ async def get_model_transport_status_response(
     *,
     update_cache_path: Optional[str] = None,
 ) -> dict:
-    """Resumable only for HTTP partials; XET partials report has_partial, but hf_xet restarts them."""
+    """XET partials report has_partial but are not resumable, since hf_xet restarts them."""
     hub_cache = None
     if update_cache_path:
         paths, update_repo_id = await asyncio.to_thread(
@@ -868,7 +850,6 @@ def _variant_manifest_in_any_cache(
     force_active: bool = False,
     active_root: Optional[Path] = None,
 ) -> Optional[download_manifest.Manifest]:
-    """The manifest half of :func:`_variant_manifest_decision`."""
     return _variant_manifest_decision(
         repo_id, variant, force_active = force_active, active_root = active_root
     )[1]
@@ -881,23 +862,22 @@ def _variant_manifest_decision(
     force_active: bool = False,
     active_root: Optional[Path] = None,
 ) -> "tuple[str, Optional[download_manifest.Manifest]]":
-    """Found, absent or refused; refusals are not re-read by another route. Every candidate must agree."""
+    """Refusals must not be re-read by another route; every candidate manifest must agree."""
     found: list[download_manifest.Manifest] = []
-    # active_root is the root the job records, which is the one snapshot_progress scans and not necessarily the configured default.
+    # active_root is the job's recorded root, which may differ from the configured default.
     active_manifest = download_manifest.read_manifest(
         "model", repo_id, variant, hub_cache = active_root
     )
     if active_manifest is not None:
         found.append(active_manifest)
-    # The active cache was just probed above and a state-dir miss is not free, so skip the entry that repeats it; usually preferred_repo_cache_dirs returns only that entry.
     active = download_manifest._canonical_hub_cache(active_root)
-    # The SAME cache dirs snapshot_progress will scan: a remembered cache's manifest for the same variant would have its hashes applied to the active root's blobs, leaving the card at 0 B.
+    # Scan snapshot_progress's cache dirs: another cache's manifest hashes leave the card at 0 B.
     for entry in preferred_repo_cache_dirs(
         "model", repo_id, force_active = force_active, active_root = active_root
     ):
         if active is not None and download_manifest._canonical_hub_cache(entry.parent) == active:
             if active_manifest is None:
-                # Anything returned for a cache with no manifest of its own would be another cache's answer applied to its blobs.
+                # A cache with no manifest must not get another cache's answer applied to its blobs.
                 return ("refused", None)
             continue
         manifest = download_manifest.read_manifest(
@@ -907,13 +887,11 @@ def _variant_manifest_decision(
             hub_cache = entry.parent,
         )
         if manifest is None:
-            # A scanned cache that contributed NOTHING may hold the complete snapshot, since a manifest can be deleted or never written, and another cache's hashes would filter out every blob AND disable the name-based fallback.
+            # A scanned cache with no manifest may be complete; another cache's hashes would filter out its blobs.
             return ("refused", None)
         found.append(manifest)
     if not found:
         return ("absent", None)
-    # Disagreeing manifests are refused: one cache's hashes would filter out another's blobs.
-    # None degrades to the name-based fallback.
     first = _manifest_hashes(found[0])
     if any(_manifest_hashes(m) != first for m in found[1:]):
         return ("refused", None)
@@ -921,7 +899,6 @@ def _variant_manifest_decision(
 
 
 def _manifest_hashes(manifest: download_manifest.Manifest) -> frozenset[str]:
-    """The manifest's expected-file identity, for comparing two caches' answers."""
     return frozenset(f"{f.sha256 or ''}:{f.path}:{f.size}" for f in (manifest.expected_files or ()))
 
 
@@ -932,8 +909,6 @@ async def get_gguf_download_progress_response(
     hf_token: Optional[str] = None,
     engram_precision: str = "",
 ) -> dict:
-    """Return download progress for a specific GGUF variant; ``engram_precision`` measures a load
-    that fetches that standalone Engram table in place of the quant's own table shard."""
     from hub.services import training_downloads
 
     if training_downloads.is_training_variant(variant):
@@ -989,7 +964,7 @@ async def get_gguf_download_progress_response(
         return plan
 
     def _manifest_accepts(manifest: download_manifest.Manifest) -> bool:
-        # A manifest for another Engram table never verifies: without this check, progress stuck at 99%.
+        # Reject a manifest for another Engram table: it never verifies, leaving progress stuck at 99%.
         if not plan_files:
             return True
         tables_only, wanted = plan_files[0]
@@ -1008,14 +983,12 @@ async def get_gguf_download_progress_response(
             return requirement.download_size_bytes, requirement.required_hashes
         job_key = _download_job_key(resolved_repo_id, progress_variant)
         job = _registry.get_job(job_key)
-        # getattr, the same way snapshot_progress reads it: a registry without the accessor simply has no recorded root.
         get_job_metadata = getattr(_registry, "get_job_metadata", None)
         job_metadata = get_job_metadata(job_key) if callable(get_job_metadata) else None
         hub_cache = getattr(job_metadata, "hub_cache", None)
         verdict, manifest = _variant_manifest_decision(
             resolved_repo_id,
             progress_variant,
-            # Same scoping rule snapshot_progress applies to its own scan.
             force_active = job.state in {"running", "cancelling"},
             active_root = Path(hub_cache) if hub_cache else None,
         )
@@ -1023,7 +996,7 @@ async def get_gguf_download_progress_response(
             manifest is None
             or not snapshot_progress.manifest_matches_download(manifest, job_metadata)
         ):
-            # Until this job's worker publishes a manifest, an older scope's must not supply bytes or completion.
+            # Until this job writes a manifest, an older scope's must not supply bytes or completion.
             return (
                 0,
                 frozenset(getattr(job_metadata, "progress_blob_hashes", ()) or ()),
@@ -1031,14 +1004,14 @@ async def get_gguf_download_progress_response(
         if manifest is not None:
             total = sum(max(0, int(file.size or 0)) for file in manifest.expected_files)
             if not progress_variant.startswith(_SCOPE_PREFIX):
-                # Offline fallback: an older local revision's manifest must not shrink the caller's estimate.
+                # An older local revision's manifest must not shrink the caller's estimate.
                 total = max(total, expected_total)
             return (
                 total,
                 frozenset(file.sha256 for file in manifest.expected_files if file.sha256),
             )
         if verdict == "refused":
-            # A refusal is not a miss: the blob-hash helper reads the DEFAULT cache's manifest with none of this scoping, so falling through reinstates the hashes just rejected. An empty set degrades to the per-entry name-based fallback.
+            # Don't fall through: the hash helper reads the default cache's manifest, reinstating rejected hashes.
             return (expected_total, frozenset())
         return (
             expected_total,
@@ -1058,15 +1031,14 @@ async def get_gguf_download_progress_response(
     def _expected_files_resolver(
         resolved_repo_id: str, token: Optional[str]
     ) -> Sequence[download_manifest.ExpectedFile]:
-        """What HF says this variant should contain, paths and declared sizes. The only thing that lets a finished variant whose manifest is missing settle terminal instead of staying partial forever, so it has to be the metadata's own file list: a byte tally from the shared blobs/ dir cannot tell this quant's bytes from a sibling's. The requirement lookup is cached, and snapshot_progress calls this only once a reading has otherwise passed for complete."""
+        """HF's file list, so a variant with no manifest can finish; shared blob byte totals can't tell quants apart."""
         if progress_variant is None:
             return ()
         requirement = _progress_plan(resolved_repo_id, token)
         return requirement.expected_files if requirement is not None else ()
 
     def _variant_file_matcher(path: str, *, companions: bool = True) -> bool:
-        # mmproj and MTP drafter belong to every variant; companions=False asks whether the quant
-        # ITSELF is present.
+        # companions=False asks whether the quant itself is present.
         if progress_variant is None:
             return False
         if gguf_plan.is_main_gguf_variant_path(path, progress_variant):
@@ -1133,7 +1105,6 @@ async def get_download_progress_response(
     hf_token: Optional[str] = None,
     mlx_load: bool = False,
 ) -> dict:
-    """Progress from completed blobs and .incomplete files; uses the caller's expected total when given."""
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_download_progress_access, _registry, repo_id)
         hf_token = account_access.account_hf_token(hf_token)

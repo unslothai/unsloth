@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF variant listings stay off the default executor (#14038).
-
-A stalled Hub holds a remote listing's thread until it answers. On the shared default executor
-enough of them blocked every ``asyncio.to_thread`` caller, and the On Device picker's disk-only
-listing of a downloaded repo timed out behind them.
-"""
+"""A stalled Hub must not fill the default executor and block asyncio.to_thread callers (#14038)."""
 
 import asyncio
 import threading
@@ -17,7 +12,7 @@ from hub.services.models import gguf_variants
 
 
 def _cached_repo(root, repo_id, quants):
-    # Plain files, not blob symlinks: the layout huggingface_hub writes where symlinks are unavailable (Windows).
+    # Plain files mimic the HF cache where symlinks are unavailable (Windows).
     repo_dir = root / f"models--{repo_id.replace('/', '--')}"
     sha = "a" * 40
     snapshot = repo_dir / "snapshots" / sha
@@ -42,7 +37,6 @@ def _pin_cache_roots(monkeypatch, active, home):
 
 
 async def _with_saturated_default_executor(body):
-    """Run *body* while the loop's only default-executor worker is held, as stalled Hub calls do."""
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
     gate = threading.Event()
@@ -87,7 +81,6 @@ def test_a_stalled_hub_listing_leaves_the_default_executor_free():
         )
         await asyncio.sleep(0.05)
         try:
-            # What model load, chat and every other to_thread caller need.
             return await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 10)
         finally:
             gate.set()

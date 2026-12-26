@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp GGUFs: recognising them by header, resolving ids and variants, their files in the HF
-cache, and the worker backend's request shaping."""
-
 import asyncio
 import base64
 import io
@@ -394,8 +391,6 @@ def _fake_runtime(
     tag = None,
     specs = None,
 ):
-    """An installed audiocpp_server with a prebuilt install record for ``tag``, and a
-    ``model_specs/`` folder beside it when ``specs`` is given."""
     from core.inference import audio_cpp_server
 
     root = tmp_path / "audio.cpp"
@@ -1135,8 +1130,6 @@ def test_a_hub_variant_key_loads_its_file_from_a_partial_cache(
 
 
 def test_the_folder_name_never_names_a_variant(hub):
-    # Irodori-TTS-v4-Small-GGUF carries the words of v4-small: with only the anime model cached,
-    # v4-small/Q8_0 is missing, not the anime file under that name.
     folder = "Irodori-TTS-v4-Small-GGUF"
     spec = {"family": "irodori_tts", "tasks": ["tts"]}
     _put(
@@ -3173,8 +3166,7 @@ def test_a_remote_header_miss_without_a_token_is_not_served_to_one_with_it(monke
 
 
 def test_a_finished_download_is_listed_on_the_next_status_poll(hub):
-    """Status polls during the download cache a listing without the model; the download's own
-    forget() must drop it, or the first poll after completion reads as a failed download."""
+    """Status polls cache a listing mid-download; forget() after completion must drop it."""
     assert acm.downloaded_models("asr") == []
     _put(
         _snapshot(hub),

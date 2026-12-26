@@ -156,8 +156,7 @@ export function ParamsSection({
     setSaveSteps: store.setSaveSteps,
   });
 
-  // batchSize is per device: data-parallel replicas multiply the rows per step, and an unknown
-  // multi-GPU layout gives no hint rather than one that overestimates the steps.
+  // batchSize is per device; replicas multiply rows per step.
   const dataParallelSize = useTrainingParallelStore((s) =>
     runDataParallelSize({
       capabilitiesStatus: s.capabilitiesStatus,

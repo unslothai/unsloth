@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 keeps vLLM-shared frozen weights replicated (same storage) instead of sharding a copy (T4 OOM)."""
-
 import multiprocessing
 import os
 
@@ -27,8 +25,7 @@ CASES = ("no_engine", "engine_on_peft", "engine_on_inner", "engine_not_shared", 
 
 
 def _layout_flags(calls):
-    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
-    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    # shard_model's layout agreement is the only call with four or more flags.
     layout = [c for c in calls if len(c) >= 4]
     assert len(layout) == 1, calls
     return layout[0]

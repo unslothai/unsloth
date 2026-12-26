@@ -60,7 +60,7 @@ def test_capacity_does_not_flip_with_the_lru_list_of_mapped_pages(
     monkeypatch.delenv(CREDIT_ENV, raising = False)
     monkeypatch.delenv(vmh3.H3_HOST_GUARD_HELD_ENV, raising = False)
     _container(tmp_path, monkeypatch, mapped_active = mapped_active)
-    # 45 - (43 - 10 reclaimable file) = 12 GiB headroom, min(12 available) + 32 held = 44 GiB either way.
+    # 45 - (43 - 10 reclaimable file) = 12 GiB headroom, + 32 held = 44 GiB.
     assert vmh3.h3_host_capacity_bytes() == 44 * GIB
     assert _shortfall() is None
 
@@ -69,7 +69,7 @@ def test_kill_switch_restores_the_uncredited_reading(tmp_path, monkeypatch):
     monkeypatch.delenv(vmh3.H3_HOST_GUARD_HELD_ENV, raising = False)
     monkeypatch.setenv(CREDIT_ENV, "0")
     _container(tmp_path, monkeypatch, mapped_active = True)
-    # 45 - (43 - 1 inactive - (9 - 8) active unmapped) = 4 GiB headroom + 32 held = 36 GiB (38.7 GB < 40).
+    # 45 - (43 - 1 - (9 - 8)) = 4 GiB headroom, + 32 held = 36 GiB.
     assert vmh3.h3_host_capacity_bytes() == 36 * GIB
     message = _shortfall()
     assert message is not None and "40 GB" in message

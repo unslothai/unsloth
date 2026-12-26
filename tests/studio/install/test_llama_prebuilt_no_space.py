@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Out-of-disk handling in the llama.cpp prebuilt installer: ENOSPC classification
-through exception chains, EXIT_NO_SPACE, and the advisory low-disk warning. Offline."""
 
 from __future__ import annotations
 
@@ -88,8 +86,6 @@ def fake_disk_usage(free_bytes: int):
 
 
 def install_harness(monkeypatch: pytest.MonkeyPatch, plans, *, free_bytes: int) -> list[str]:
-    """Wire install_prebuilt down to a fake per-candidate validation. Returns the
-    list of candidate names the run actually reached."""
     monkeypatch.setattr(M, "detect_host", lambda: linux_host())
     monkeypatch.setattr(
         M,
@@ -133,8 +129,6 @@ def test_low_disk_warning_ignores_unstatable_paths(tmp_path, monkeypatch):
 
 
 def test_low_disk_does_not_block_an_install_that_fits(tmp_path, monkeypatch, capsys):
-    """A 15 MB CPU bundle installs fine on a host with 3 GB free; the fixed
-    threshold must warn rather than reject it (and skip the source fallback)."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     only = plan("b10079", "release-2", [choice("app-b10079-linux-x64-cpu.tar.gz")])
@@ -169,7 +163,6 @@ def test_ignores_unrelated_errors_and_cycles():
 
 
 def test_suppressed_context_is_not_treated_as_disk_full():
-    """`raise ... from None` means the earlier ENOSPC is unrelated."""
     try:
         try:
             raise OSError(errno.ENOSPC, "No space left on device")
@@ -180,8 +173,7 @@ def test_suppressed_context_is_not_treated_as_disk_full():
 
 
 def test_windows_disk_full_winerrors_are_classified():
-    """CPython maps ERROR_DISK_FULL (112) to ENOSPC but has no case for
-    ERROR_HANDLE_DISK_FULL (39), which arrives as EINVAL."""
+    """CPython maps WinError 112 to ENOSPC, but 39 (ERROR_HANDLE_DISK_FULL) arrives as EINVAL."""
     for winerror, code in ((112, errno.ENOSPC), (39, errno.EINVAL)):
         exc = OSError(code, "The disk is full")
         exc.winerror = winerror
@@ -193,8 +185,7 @@ def test_windows_disk_full_winerrors_are_classified():
 
 
 def test_http_errors_in_the_chain_do_not_crash_the_classifier():
-    """HTTPError is an OSError that proxies unknown attributes to a wrapped file
-    and raises KeyError, not AttributeError, on 3.9."""
+    """On 3.9, HTTPError proxies unknown attributes to its file and raises KeyError, not AttributeError."""
     err = urllib.error.HTTPError("https://example.com/a", 404, "Not Found", {}, None)
     assert M._environment_fatal_reason(err) is None
     try:
@@ -208,8 +199,7 @@ def test_http_errors_in_the_chain_do_not_crash_the_classifier():
 
 @pytest.mark.skipif(not hasattr(errno, "EDQUOT"), reason = "EDQUOT is POSIX only")
 def test_quota_exhaustion_counts_as_out_of_space():
-    """A quota'd home has free blocks this user cannot have, so the larger source
-    build is just as doomed. Reported as a quota so df does not mislead."""
+    """Reported as a quota so df does not mislead."""
     assert M._environment_fatal_reason(OSError(errno.EDQUOT, "Disk quota exceeded")) == (
         "disk quota exceeded"
     )
@@ -223,7 +213,6 @@ def test_quota_exhaustion_counts_as_out_of_space():
 
 
 def test_a_bare_oserror_never_matches():
-    """errno is None on a bare OSError, so it must not collide with a code."""
     assert M._environment_fatal_reason(OSError()) is None
     assert M._environment_fatal_reason(shutil.Error("copy failed")) is None
 
@@ -245,8 +234,7 @@ def test_flattened_markers_are_not_matched_as_prefixes():
 
 
 def test_windows_flattened_disk_full_text_is_classified():
-    """copytree stringifies the per-file OSError, and on Windows str(OSError)
-    prints [WinError 112] and never [Errno 28] (confirmed on a real NTFS volume)."""
+    """On Windows, copytree's flattened OSError text says [WinError 112], never [Errno 28]."""
     flattened = (
         "[('D:\\\\a\\\\src\\\\big.bin', 'T:\\\\dst\\\\big.bin', "
         "'[WinError 112] There is not enough space on the disk')]"
@@ -262,8 +250,7 @@ def test_windows_flattened_disk_full_text_is_classified():
 
 
 def test_validate_install_mode_exits_no_space(tmp_path, monkeypatch):
-    """setup.sh reacts to a failed staged validation by deleting the finished GPU
-    build and starting a CPU rebuild, which needs more of the space that ran out."""
+    """setup.sh answers a failed staged validation with a CPU rebuild, which needs yet more disk."""
 
     def boom(*args, **kwargs):
         try:
@@ -313,7 +300,6 @@ def test_classifies_enospc_hidden_in_a_shutil_error(tmp_path):
 
 
 def test_source_tree_enospc_is_not_masked_by_a_later_mirror_error(tmp_path, monkeypatch):
-    """A full disk fails every mirror, so the first ENOSPC must win over a 404."""
     calls: list[str] = []
 
     def fake_download(

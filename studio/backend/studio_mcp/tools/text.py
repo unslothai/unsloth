@@ -33,7 +33,6 @@ from studio_mcp.tools import READ_ONLY, WRITES, integer, number, opt_text, prese
 
 MAX_EMBED_INPUTS = 2048
 DEFAULT_TOP_K = 10
-# The chat route takes 128 MiB of base64 images per request.
 MAX_CHAT_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 EMBED_DOWNLOAD_HINT = (
     "Download the embedding model in Unsloth Studio first (Settings), or load an embedding GGUF with "
@@ -49,7 +48,6 @@ class ChatTurn(BaseModel):
 
 
 def _same_model(requested: str, answered: str) -> bool:
-    # A GGUF id may come back with its quant pinned (repo:Q4_K_M).
     return answered.lower() == requested.lower() or answered.lower().startswith(
         requested.lower() + ":"
     )
@@ -131,9 +129,7 @@ async def chat(
         "model": model or "default",
         "messages": turns,
         "stream": False,
-        # `unsloth studio run` turns tools on for an omitted field; MCP chat never runs them.
         "enable_tools": False,
-        # Per-run id (the route scopes it to the caller's account), so only a cancel aimed at this chat stops it.
         "cancel_id": cancel_id,
         **present(
             max_tokens = max_tokens,
@@ -143,7 +139,6 @@ async def chat(
             response_format = response_format,
         ),
     }
-    # Beats a CLI --enable-tools too; forward's task copies this context into the route.
     with tools_force_disabled():
         payload = await route_json("POST", "/v1/chat/completions", json_body = body)
     choices = payload.get("choices") if isinstance(payload, dict) else None
@@ -243,7 +238,6 @@ async def embed(
 
 
 MAX_DECISION_QUESTIONS = 64
-# The Decision API's own image limits: PNG or JPEG, 4 MiB each, 8 MiB together.
 MAX_DECISION_IMAGES = 4
 MAX_DECISION_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_DECISION_IMAGES_BYTES = 8 * 1024 * 1024

@@ -1,4 +1,4 @@
-"""Transformers 5 makes configs dataclasses, so a non-default field after a default breaks vLLM."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import pytest
 
@@ -13,7 +13,6 @@ pytestmark = pytest.mark.skipif(
 
 
 def _build(tag):
-    """A vLLM-shaped config pair: a bare annotation with no default."""
     from transformers.configuration_utils import PretrainedConfig
 
     class VisionEncoderConfig(PretrainedConfig):
@@ -28,8 +27,7 @@ def _build(tag):
 
 @pytest.fixture
 def unpatched():
-    """Remove the patch so the failure can be observed, then restore it.
-    Imports unsloth first: run alone, nothing would have installed it yet."""
+    """Imports unsloth first, so the patch to remove is installed."""
     import unsloth  # noqa: F401 - installs the patch we are about to remove
 
     from transformers.configuration_utils import PretrainedConfig
@@ -48,7 +46,6 @@ def unpatched():
 
 
 def test_the_failure_is_real_without_the_fix(unpatched):
-    """Guards the premise: if this stops raising, the fix tests nothing."""
     from unsloth.import_fixes import (
         _transformers_configs_are_kw_only,
         _transformers_needs_bare_annotation_fix,
@@ -63,7 +60,6 @@ def test_the_failure_is_real_without_the_fix(unpatched):
             f"transformers {transformers.__version__} passes kw_only=True "
             f"(5.5.1+), so the ordering rule this fix works around is gone"
         )
-    # The ordering rule only exists in 5.4.0-5.5.0; 5.0-5.3 do not dataclass-ify configs.
     if not _transformers_needs_bare_annotation_fix():
         pytest.skip(
             f"transformers {transformers.__version__} does not apply the "
@@ -74,7 +70,6 @@ def test_the_failure_is_real_without_the_fix(unpatched):
 
 
 def test_the_fix_stands_down_when_transformers_handles_it():
-    """kw_only=True upstream since 5.5.1 (5.6.0 on main), so patching there would be untested."""
     from unsloth.import_fixes import (
         _transformers_configs_are_kw_only,
         fix_transformers5_bare_annotation_configs,
@@ -113,7 +108,6 @@ def test_applying_twice_is_a_no_op():
 
 
 def test_ordinary_configs_are_unaffected():
-    """The patch runs for EVERY config subclass, so it must disturb none."""
     from unsloth.import_fixes import fix_transformers5_bare_annotation_configs
     from transformers.configuration_utils import PretrainedConfig
 

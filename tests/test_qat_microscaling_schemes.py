@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""qat_scheme = "nvfp4" / "mxfp8" shorthands and saving torchao NVFP4 / MX QAT linears, CPU only."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -72,13 +70,13 @@ def test_nvfp4_scheme_layers_where_fp4_gemm_runs(monkeypatch):
     layer = model.model.layers[0]
     for proj in (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.mlp.down_proj):
         assert isinstance(proj, _nvfp4_linear())
-    assert type(model.lm_head) is torch.nn.Linear  # 4-bit head costs too much accuracy
+    assert type(model.lm_head) is torch.nn.Linear
     assert type(layer.odd) is torch.nn.Linear
 
 
 @pytest.mark.parametrize("lora", [False, True])
 def test_nvfp4_needs_in_features_divisible_by_32(monkeypatch, lora):
-    # _scaled_mm takes the packed FP4 K / 2 and needs it divisible by 16: K = 16, 48, 80 cannot run.
+    # _scaled_mm takes the packed FP4 K / 2 and needs it divisible by 16.
     monkeypatch.setattr(qat_utils, "_qat_forward_runs", lambda *a: True)
     if lora:
         from peft import LoraConfig, get_peft_model
@@ -90,8 +88,8 @@ def test_nvfp4_needs_in_features_divisible_by_32(monkeypatch, lora):
         model = _prepare_model_for_qat(model, "nvfp4")
         q_proj = model.base_model.model.model.layers[0].self_attn.q_proj
         assert isinstance(q_proj.base_layer, _nvfp4_linear())
-        assert isinstance(q_proj.lora_A["default"], _nvfp4_linear())  # K = 128
-        assert type(q_proj.lora_B["default"]) is torch.nn.Linear  # K = r = 16
+        assert isinstance(q_proj.lora_A["default"], _nvfp4_linear())
+        assert type(q_proj.lora_B["default"]) is torch.nn.Linear
         return
     widths = (16, 32, 48, 64, 80, 96)
     model = torch.nn.Sequential(*(torch.nn.Linear(k, 128, bias = False) for k in widths)).to(
@@ -176,7 +174,6 @@ def test_mxfp8_refuses_non_bfloat16_layers(monkeypatch, dtype):
 
 @pytest.mark.parametrize("weight_dtype", [torch.bfloat16, torch.float32])
 def test_mx_qat_linear_takes_float32_activations_under_autocast(weight_dtype):
-    # Autocast feeds float32 activations into bfloat16 (or float32) linears.
     # torchao's CPU fake-quant backward cannot mix a float32 weight with bfloat16 activations.
     device = "cpu" if weight_dtype == torch.bfloat16 else "cuda"
     if device == "cuda" and not has_real_cuda():
@@ -257,7 +254,6 @@ def _probe_ok(
 
 
 def test_nvfp4_refuses_float16_layers(monkeypatch):
-    # torchao's non-Triton NVFP4 quantizer asserts bfloat16 / float32 at the first forward.
     _probe_ok(monkeypatch)
     model = _tiny_qwen3().to(torch.float16)
     with pytest.raises(RuntimeError, match = "bfloat16 or float32"):
@@ -295,7 +291,7 @@ def test_nvfp4_probes_every_layer_placement(monkeypatch):
 
 
 def test_nvfp4_keeps_failing_narrow_widths_in_full_precision(monkeypatch):
-    # tiny Qwen3 k_proj / v_proj have out_features 32 (one KV head of 32).
+    # tiny Qwen3 k_proj / v_proj have out_features 32.
     _probe_ok(monkeypatch, bad_widths = (32,))
     model = _tiny_qwen3()
     attn = model.model.layers[0].self_attn
@@ -346,8 +342,7 @@ def test_nvfp4_biased_layers_need_bias_grad(monkeypatch, bias_grad, scheme):
 
 @pytest.mark.parametrize("scheme", ["nvfp4", "mxfp8"])
 def test_frozen_bias_layers_are_fake_quantized_without_bias_grad(monkeypatch, scheme):
-    # LoRA freezes the base bias, so a backward without a bias gradient loses nothing: Qwen2 q / k / v
-    # must still be fake quantized, as the export quantizes them.
+    # LoRA freezes the base bias, so a backward without a bias gradient loses nothing.
     from peft import LoraConfig, get_peft_model
 
     _probe_ok(monkeypatch, bias_grad = False)
@@ -363,7 +358,6 @@ def test_frozen_bias_layers_are_fake_quantized_without_bias_grad(monkeypatch, sc
     assert isinstance(q_proj.base_layer, linear_cls)
     assert not any("no bias" in str(w.message) for w in caught)
 
-    # A trainable bias (LoRA bias = "all") still needs the gradient and stays in full precision.
     base = _tiny_qwen3()
     base.model.layers[0].self_attn.q_proj = torch.nn.Linear(128, 128, bias = True).to(torch.bfloat16)
     model = get_peft_model(base, LoraConfig(r = 16, target_modules = ["q_proj"], bias = "all"))
@@ -393,7 +387,6 @@ def test_nvfp4_accepts_rank4_inputs(monkeypatch):
 
 
 def test_nvfp4_qat_forward_compiles_fullgraph(monkeypatch):
-    # fullgraph = True: the patched forward must not be a compiler boundary.
     linear_cls = _nvfp4_linear()
     monkeypatch.setattr(linear_cls, "forward", lambda self, x: x @ self.weight.t())
     _probe_ok(monkeypatch)
@@ -423,7 +416,7 @@ _needs_fp4_gpu = pytest.mark.skipif(
 
 @pytest.fixture
 def exact_inductor(monkeypatch):
-    # Inductor otherwise keeps silu(gate) * up in fp32 before the bf16 round, shifting fp4 codes (~2% grads).
+    # Inductor otherwise keeps silu(gate) * up in fp32 before the bf16 round, shifting fp4 codes.
     import torch._inductor.config as inductor_config
 
     monkeypatch.setattr(inductor_config, "emulate_precision_casts", True)
@@ -455,7 +448,6 @@ def _nvfp4_mlp(weight_dtype = torch.bfloat16):
 
 
 def _torchao_reference(model):
-    """torchao's own eager NVFP4 QAT forward (its autograd Function), not the custom op."""
     import types
     from torchao.prototype.qat import NVFP4FakeQuantizedLinear
 
@@ -507,13 +499,12 @@ def test_nvfp4_qat_custom_op_matches_torchao_eager():
 @_needs_fp4_gpu
 @pytest.mark.parametrize("fullgraph", [False, True])
 def test_nvfp4_qat_weight_grads_match_eager_under_compile(exact_inductor, fullgraph):
-    # Inductor used to shrink the gate / up weight grads (~100% relative error against eager).
     model = _nvfp4_mlp()
     x = torch.randn(2, 64, 256, device = "cuda", dtype = torch.bfloat16)
     eager = _grads(model, model, x)
     compiled = torch.compile(model, fullgraph = fullgraph)
     _assert_same(_grads(model, compiled, x), eager)
-    _assert_same(_grads(model, compiled, x), eager)  # warm call
+    _assert_same(_grads(model, compiled, x), eager)
 
 
 @_needs_fp4_gpu
@@ -571,7 +562,6 @@ def test_nvfp4_qat_autocast_grads_match_torchao(exact_inductor, weight_dtype):
 
 
 def _torchao_nvfp4_contract_forward(self, x):
-    # What torchao's NVFP4 QAT forward accepts: nvfp4_quantize asserts these, then the output follows x.
     assert x.dim() == 2, x.shape
     assert x.dtype in (torch.bfloat16, torch.float32), f"{x.dtype} not supported"
     assert x.is_contiguous(), "Only support contiguous data for now"
@@ -625,9 +615,7 @@ def test_nvfp4_float16_activations_under_bfloat16_autocast_return_bfloat16(monke
 
 @pytest.mark.parametrize("scheme", ["nvfp4", "mxfp8"])
 def test_opted_in_adapter_with_trainable_bias_keeps_its_bias_grad(monkeypatch, scheme):
-    # UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1 quantizes the adapters as well, and PEFT's lora_bias = True gives
-    # lora_B a trainable bias. A backward without a bias gradient would silently stop training it, so
-    # lora_B must stay in full precision like any other layer with a trainable bias.
+    # PEFT's lora_bias gives lora_B a trainable bias, which a missing bias gradient would stop training.
     from peft import LoraConfig, get_peft_model
 
     _probe_ok(monkeypatch, bias_grad = False)
@@ -652,15 +640,13 @@ def test_opted_in_adapter_with_trainable_bias_keeps_its_bias_grad(monkeypatch, s
     assert not isinstance(lora_B, linear_cls)
     assert lora_B.bias.requires_grad
     assert any("no bias" in str(w.message) and "lora_B" in str(w.message) for w in caught)
-    # The frozen-bias base layer is still fake quantized (#18823).
     assert isinstance(q_proj.base_layer, linear_cls)
 
 
 def test_mx_forward_accepts_strided_activations():
-    # torchao's MX QAT forward flattens the input with .view: a transposed activation raised
-    # "view size is not compatible with input tensor's size and stride".
+    # torchao's MX QAT forward flattens with .view, which fails on strided activations.
     model = torch.nn.Sequential(torch.nn.Linear(128, 128, bias = True)).to(torch.bfloat16)
-    model[0].bias.requires_grad_(False)  # a LoRA base layer: frozen bias, so it is converted
+    model[0].bias.requires_grad_(False)
     model = _prepare_model_for_qat(model, _mx_torchao_config())
     q_proj = model[0]
     assert isinstance(q_proj, _mx_linear())
@@ -688,8 +674,7 @@ def _two_biased_adapters():
 
 @pytest.mark.parametrize("scheme", ["nvfp4", "mxfp8"])
 def test_adapter_activated_after_prepare_keeps_its_bias_grad(monkeypatch, scheme):
-    # PEFT freezes an inactive adapter's bias and unfreezes it on set_adapter. Prepared while only
-    # "default" was active, "second" was converted and its bias stopped training once selected.
+    # PEFT freezes an inactive adapter's bias and unfreezes it on set_adapter.
     _probe_ok(monkeypatch, bias_grad = False)
     monkeypatch.setenv("UNSLOTH_QAT_FAKE_QUANTIZE_LORA", "1")
     model = _two_biased_adapters()
@@ -710,8 +695,7 @@ def test_adapter_activated_after_prepare_keeps_its_bias_grad(monkeypatch, scheme
 
 
 def test_bias_grad_probe_runs_unsloth_forward(monkeypatch):
-    # The probe must run the forward Unsloth installs (its NVFP4 custom op returns the bias gradient),
-    # not torchao's raw one, or opted-in biased adapters lose working NVFP4 QAT.
+    # The probe must run Unsloth's installed forward, not torchao's raw one.
     from torchao.prototype.mx_formats import NVFP4DynamicActivationNVFP4WeightConfig
 
     def forward(self, x):
@@ -753,14 +737,13 @@ def test_nvfp4_opted_in_biased_adapter_stays_fake_quantized_on_gpu(monkeypatch):
 @_needs_fp4_gpu
 def test_mxfp8_opted_in_biased_adapter_keeps_bias_grad_on_gpu(monkeypatch):
     lora_B = _lora_bias_grad_after_real_prepare(monkeypatch, "mxfp8")
-    # torchao's MX backward drops the bias gradient, so lora_B stays in full precision.
+    # torchao's MX backward drops the bias gradient.
     assert not isinstance(lora_B, _mx_linear())
     assert lora_B.bias.grad is not None and lora_B.bias.grad.abs().max() > 0
 
 
 def test_mx_backward_accepts_strided_output_grads():
-    # torchao's MX QAT backward flattens grad_output with .view: a transpose after the projection
-    # handed it a strided gradient and raised "view size is not compatible".
+    # torchao's MX QAT backward flattens grad_output with .view, which fails on strided gradients.
     model = torch.nn.Sequential(torch.nn.Linear(128, 128, bias = False)).to(torch.bfloat16)
     model = _prepare_model_for_qat(model, _mx_torchao_config())
     assert isinstance(model[0], _mx_linear())

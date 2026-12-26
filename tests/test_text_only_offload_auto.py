@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""text_only = True with offload_layers = "auto": the single GPU planner sizes the text decoder instead of declining."""
-
 import ast
 import copy
 import importlib
@@ -114,7 +112,6 @@ def _plan_kwargs(
     takes_config = True,
     gguf = None,
 ):
-    """vision.py's own `_auto_plan_kwargs`, run with stand-ins for the loader's locals."""
     tree = ast.parse(open(VISION, encoding = "utf-8").read())
     source = open(VISION, encoding = "utf-8").read()
     wanted = [

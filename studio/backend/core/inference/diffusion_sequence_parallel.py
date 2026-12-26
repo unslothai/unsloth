@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two-card Ulysses sequence parallel (guidance-free); bit-exact only if GEMMs keep a row's bits at
-any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
-one card.
-FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
-and every self-attention rebuilds the one-card key order."""
+"""Two-card Ulysses sequence parallel (guidance-free); a plan mismatch or error keeps one card."""
 
 from __future__ import annotations
 
@@ -21,16 +17,15 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 UNEVEN_TAIL_ENV = "UNSLOTH_DIFFUSION_SP_UNEVEN_REFERENCE"
-# Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
+# Below this many tokens per call the two swaps per layer cost more than half the step saves.
 MIN_TOKENS = 4096
-# Min priced one-card step for a split to pay; 0.15 s measured on Kaggle 2x T4.
+# Minimum priced one-card step, in seconds, for a split to pay.
 SPLIT_MIN_STEP_S = 0.15
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
-# A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).
+# A card waiting longer than this on the other card's half gives up; the step reruns on one card.
 WAIT_S = 600.0
 
-# The plans this module was written and checked against: (key, kind, index or name, dim, expected_dims). A class
-# whose diffusers ``_cp_plan`` reads differently is not split.
+# Checked plans: (key, kind, index or name, dim, expected_dims); a class whose _cp_plan differs is not split.
 SP_PLANS: dict[str, tuple] = {
     "WanTransformer3DModel": (
         ("", "input", "timestep", 1, 2),
@@ -47,10 +42,7 @@ SP_PLANS: dict[str, tuple] = {
         ("proj_out", "gather", None, 1, 3),
     ),
 }
-# Cuts follow the checked diffusers plan; per-token GEMMs whose row count changes (Wan 2.2 TI2V
-# timestep embedding, output proj) run on all tokens on both cards for one-card bits; kinds: input /
-# output cut args / outputs, gather joins an output, gather_input joins an argument before its
-# module.
+# Per-token GEMMs whose row count would change run on all tokens on both cards, to keep one-card bits.
 SP_EXEC_PLANS: dict[str, tuple] = {
     "WanTransformer3DModel": (
         ("condition_embedder", "output", 0, 1, 3),
@@ -60,7 +52,7 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("blocks.0", "input", "hidden_states", 1, 3),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
-    # diffusers' cut of the four root inputs (ids also as [S, 4]); joined before proj_out, as for Wan
+    # The ids inputs may also be [S, 4], hence two entries each.
     "Flux2Transformer2DModel": (
         ("", "input", "hidden_states", 1, 3),
         ("", "input", "encoder_hidden_states", 1, 3),
@@ -82,32 +74,30 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "image_cond_ids", 1, 3),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
-    # Z-Image's token cuts are made in ``_zimage_rank``; this plan lists only the final joint gather.
+    # Z-Image's token cuts are made in _zimage_rank; this plan lists only the final joint gather.
     "ZImageTransformer2DModel": (("all_final_layer.2-1", "gather_joint", 0, 1, 3),),
 }
-# Classes with no diffusers ``_cp_plan``: split only while the sources they rely on hash as checked.
+# Classes with no diffusers _cp_plan: split only while the sources they rely on hash as checked.
 SP_SOURCE_GATED = frozenset({"Flux3Transformer2DModel", "ZImageTransformer2DModel"})
-# Attention processor classes whose self-attention call passes ``parallel_config`` (diffusers' context parallel
-# hook point): the mark Studio sets there is how a call is told apart from cross-attention.
+# Processors whose self-attention passes parallel_config; the mark set there tells it from cross-attention.
 SP_PROCESSORS = frozenset(
     {
         "WanAttnProcessor",
         "Flux2AttnProcessor",
         "Flux2ParallelSelfAttnProcessor",
         "Flux3AttnProcessor",
-        # Studio's FLUX.3 processors run the stock call under the mark; ``_ulysses`` picks their INT8 kernel instead.
+        # Studio's FLUX.3 processors run the stock call under the mark; _ulysses picks their INT8 kernel.
         "UnslothFlux3QkProcessor",
         "UnslothFlux3StridedAttnProcessor",
         "ZSingleStreamAttnProcessor",
     }
 )
-# Joint-sequence denoisers: the root input whose tokens lead every self-attention's sequence. Each card holds its
-# half of them in front of its half of the image tokens; the swap puts them back in one-card order.
+# Joint-sequence denoisers: the root input whose tokens lead every self-attention's sequence.
 SP_JOINT_PREFIX: dict[str, str] = {
     "Flux2Transformer2DModel": "encoder_hidden_states",
     "Flux3Transformer2DModel": "encoder_hidden_states",
 }
-# Joint classes' optional trailing run: (its input, the input whose tokens sit between the prefix and it).
+# Optional trailing run: (its input, the input whose tokens sit between the prefix and it).
 SP_JOINT_TAIL: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("image_cond_hidden_states", "hidden_states"),
 }
@@ -116,17 +106,17 @@ SP_JOINT_BLOCKS: dict[str, str] = {
     "Flux3Transformer2DModel": "single_transformer_blocks.",
     "ZImageTransformer2DModel": "layers.",
 }
-# These prefixes skip the swap check unless the call sets its SP_JOINT_TAIL input (text-to-image never runs them).
+# These prefixes skip the swap check unless the call sets its SP_JOINT_TAIL input.
 SP_SWAP_CHECKED: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("mode_blocks.image_cond.",),
     "ZImageTransformer2DModel": ("siglip_refiner.",),
 }
-# Z-Image's leading run is built in its forward, not a root input, and its pipeline passes inputs by position.
+# Z-Image's leading run is built in its forward, and its pipeline passes inputs by position.
 SP_BUILT_PREFIX = frozenset({"ZImageTransformer2DModel"})
 SP_KEYWORD_BOUND = frozenset({"ZImageTransformer2DModel"})
-# Z-Image pads its image and its text run each to a multiple of this many tokens (diffusers' ``SEQ_MULTI_OF``).
+# Must match diffusers' SEQ_MULTI_OF: Z-Image pads its image and text runs each to this multiple.
 ZIMAGE_SEQ_MULTIPLE = 32
-# Root inputs a joint call must leave unset: reference-image KV caching changes what each attention sees.
+# Root inputs a joint call must leave unset: reference-image KV caching changes what attention sees.
 SP_UNSPLIT_INPUTS: dict[str, tuple] = {
     "Flux2Transformer2DModel": (
         "kv_cache",
@@ -161,7 +151,6 @@ _PATCH_LOCK = threading.Lock()
 
 
 def mode() -> str:
-    """``off`` / ``auto`` (default) / ``force``."""
     raw = (os.environ.get(SP_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no", "disable", "disabled"):
         return "off"
@@ -187,8 +176,7 @@ def _torch():
 
 
 class _Mark:
-    """Set as ``processor._parallel_config`` during a split call: names the attention module, so the two cards'
-    swaps pair by module."""
+    """Set as processor._parallel_config during a split call, so the two cards' swaps pair by module name."""
 
     __slots__ = ("name", "int8")
 
@@ -288,7 +276,7 @@ def _zimage_sources_checked(cls: type) -> bool:
     proc = getattr(mod, "ZSingleStreamAttnProcessor", None)
     if block is None or proc is None:
         return False
-    # Studio's fused attention runs the stock call outside a trace; its block forward only fuses two residual adds
+    # Studio's fused attention runs the stock call outside a trace, so the stock call is what gets hashed.
     call = proc.__dict__.get("__call__")
     if getattr(call, "__unsloth_zimage_fused__", False):
         call = fused._STATE.get("stock")
@@ -387,7 +375,7 @@ def min_tokens(module: Any) -> int:
 
 
 def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
-    """Why a call of ``module`` is not split across two cards, or None."""
+    """Why a call of module is not split across two cards, or None."""
     if mode() == "off":
         return f"{SP_ENV}=0"
     torch = _torch()
@@ -404,7 +392,7 @@ def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
             if cls.__name__ not in SP_PLANS
             else f"{cls.__name__}'s diffusers context-parallel plan differs from the checked one"
         )
-    # Also a compile moved below an offload hook (diffusion_block_graph), which clears _compiled_call_impl.
+    # Also catches a compile moved below an offload hook, which clears _compiled_call_impl.
     from .diffusion_cfg_batch import compiled_denoiser
 
     compiled = compiled_denoiser(module)
@@ -431,8 +419,7 @@ def call_tokens(
     latent: Any,
     kwargs: Optional[dict] = None,
 ) -> Optional[int]:
-    """Tokens per sample of a call on ``latent``: (B, C, F, H, W) after patching, or a packed (B, S, C) sequence plus
-    the joint prefix (FLUX.2: image + text tokens). None when unreadable."""
+    """Tokens per sample of a call on latent, including the joint prefix; None when unreadable."""
     try:
         if type(module).__name__ == "ZImageTransformer2DModel":
             runs = _zimage_runs(kwargs or {})
@@ -527,7 +514,7 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         n = int(kwargs[tail[0]].shape[1])
         if not torch.is_tensor(ids) or ids.dim() not in (2, 3) or int(ids.shape[-2]) != n:
             return f"image_cond_ids does not hold one row per {tail[0]} token"
-        # Limit measured on 2x T4: a 1024 edit with one 1024 reference peaked 295 MiB over a text-to-image split.
+        # Only one-reference edits split, a limit based on measured peak memory on 2x T4.
         refs = reference_count(ids)
         if refs != 1:
             return f"an edit with {refs} references (only one-reference edits split)"
@@ -546,7 +533,7 @@ _REF_COUNTS: list = []
 
 
 def reference_count(ids: Any) -> int:
-    """References in FLUX.3 reference ids: diffusers gives reference ``i`` its own last-axis coordinate ``-(1 + i)``."""
+    """diffusers gives FLUX.3 reference i its own last-axis coordinate -(1 + i)."""
     for key, ref, count in _REF_COUNTS:
         if key == id(ids) and ref() is ids:
             return count
@@ -574,7 +561,7 @@ def keyword_call(module: Any, args: tuple, kwargs: dict) -> tuple:
     return (), named
 
 
-# FLUX.3 text pads to a multiple of diffusers' default ``pad_multiple`` (80), not ``max_sequence_length``.
+# FLUX.3 text pads to a multiple of diffusers' default pad_multiple (80), not max_sequence_length.
 FLUX3_TEXT_WINDOW = 80
 
 
@@ -589,7 +576,7 @@ def _flux3_text_window(pipe: Any) -> int:
 
 
 def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple]:
-    """(image, text) tokens of a default ``width`` x ``height`` render; None when unreadable or not joint-sequence."""
+    """(image, text) tokens of a default render; None when unreadable or not joint-sequence."""
     try:
         name = type(getattr(pipe, "transformer", None)).__name__
         if not joint_sequence(name):
@@ -620,8 +607,7 @@ def _card_identity(device: Any) -> Optional[tuple]:
     return (str(props.name), (int(props.major), int(props.minor)))
 
 
-# Classes whose split also needs two cards of one model (name and compute capability); others keep only the device
-# type rule they shipped with (Wan).
+# Classes whose split also needs two cards of one model (name and compute capability).
 SP_SAME_CARD = frozenset(
     {"Flux2Transformer2DModel", "Flux3Transformer2DModel", "ZImageTransformer2DModel"}
 )
@@ -633,9 +619,7 @@ def pair_refusal(
     cls_name: Optional[str] = None,
     identify: Optional[Callable[[Any], Any]] = None,
 ) -> Optional[str]:
-    """Why two cards do not split a call of ``cls_name`` between them, or None. For :data:`SP_SAME_CARD` classes each
-    card runs half the tokens, so a slower card sets the pace of both (``force`` splits anyway). ``identify``
-    (device -> (name, ...)) replaces the CUDA properties query (placement passes its probed names)."""
+    """Why two cards do not split a call, or None; for SP_SAME_CARD classes a slower card would pace both."""
     torch = _torch()
     primary, secondary = torch.device(primary), torch.device(secondary)
     if primary.type != secondary.type:
@@ -656,8 +640,7 @@ def pair_refusal(
 
 
 class _Store:
-    """The two cards' halves for one split call, keyed by (attention name, kind, publishing rank). A publisher keeps
-    its entries for its last two attention names only: the other card can be at most one name behind it."""
+    """Halves keyed by (attention name, kind, rank); a publisher keeps its last two names, as the peer lags by one."""
 
     def __init__(self, devices: tuple):
         self.devices = devices
@@ -743,9 +726,7 @@ class _Rank:
 
 @contextlib.contextmanager
 def _as_rank(ctx: _Rank):
-    """This thread runs ``ctx``'s half. No CUDA graph records or replays meanwhile: the other card's thread issues
-    CUDA work the whole time, so a block or step graph would wait out its hold on every call, and a replay would skip
-    the swaps its kernels need."""
+    """No CUDA graph capture or replay while this thread runs its half: a replay would skip the swaps."""
     previous = getattr(_TLS, "ctx", None)
     _TLS.ctx = ctx
     try:
@@ -771,7 +752,7 @@ def _ulysses(
     kwargs: dict,
     int8: Optional[tuple] = None,
 ) -> Any:
-    """Self-attention over both cards' tokens for half the heads; ``int8``: (token floor, sink mode)."""
+    """Self-attention over both cards' tokens for half the heads; int8 is (token floor, sink mode)."""
     torch = _torch()
     q, k, v = (_arg(args, kwargs, i, n) for i, n in enumerate(("query", "key", "value")))
     if not all(torch.is_tensor(t) and t.dim() == 4 for t in (q, k, v)):
@@ -923,7 +904,6 @@ def _int8_routes(module: Any, device: Any) -> dict:
 
 @contextlib.contextmanager
 def _patched(modules: tuple, device: Any = None):
-    """Marks ``modules``' processors and wraps their ``dispatch_attention_fn`` for one split call, then restores both."""
     marks = []
     routes = _int8_routes(modules[0], device) if modules else {}
     for module in modules:
@@ -972,7 +952,7 @@ def _param_index(fn: Any, name: Any) -> Optional[int]:
 
 
 def _split_input(fn: Any, args: tuple, kwargs: dict, name: str, dim: int, dims: Any, rank: int):
-    """``(args, kwargs)`` with input ``name`` cut to this rank's tokens (unchanged when absent or of another rank)."""
+    """Cut input name to this rank's tokens; unchanged when absent or of another tensor rank."""
     torch = _torch()
     if name in kwargs:
         value = kwargs[name]
@@ -1121,7 +1101,7 @@ def _zimage_rank(module: Any, ctx: _Rank, engaged: dict):
         module.__dict__.pop("_prepare_sequence", None)
 
 
-# Per-rank patches a class's split runs under, and the runs each must build (image and text).
+# (patch, patched method, runs each rank must build: image and text).
 SP_RANK_PATCHES: dict[str, tuple] = {
     "ZImageTransformer2DModel": (_zimage_rank, "_prepare_sequence", 2)
 }
@@ -1145,9 +1125,7 @@ def run(
     replica_kwargs: dict,
     devices: tuple,
 ) -> Any:
-    """One call of ``module`` split over two cards: ``primary_forward(*args, **kwargs)`` on the caller's thread as
-    rank 0, ``replica(*replica_args, **replica_kwargs)`` through ``submit`` as rank 1. Returns rank 0's output (the
-    whole call's). Raises :class:`SequenceParallelError` (or the card's own error) when either rank fails."""
+    """Caller's thread runs rank 0 and submit runs rank 1; returns the whole output, raises if either rank fails."""
     plan = read_plan(type(module))
     if plan is None or read_plan(type(replica)) is None:
         raise SequenceParallelError("no checked plan")

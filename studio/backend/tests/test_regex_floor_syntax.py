@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio installs on Python 3.9 and 3.10, where possessive quantifiers and atomic groups (3.11+) are
-a re.error at import. CI runs 3.11+, so this parses every literal pattern and rejects that syntax."""
+"""Python 3.9 and 3.10 reject possessive quantifiers and atomic groups; CI runs 3.11+."""
 
 import ast
 import sys
@@ -53,7 +52,6 @@ def _literal_patterns():
             text = path.read_text(encoding = "utf-8")
         except UnicodeDecodeError:
             continue
-        # Every possessive or atomic pattern contains one of these; most files have none to parse.
         if not any(token in text for token in ("*+", "++", "?+", "}+", "(?>")):
             continue
         try:
@@ -98,7 +96,7 @@ def test_backend_patterns_compile_on_the_python_floor():
             try:
                 parsed = _parser.parse(pattern)
             except Exception:
-                continue  # Not a regex argument (str.split, a bytes-like helper); nothing to check.
+                continue
             if _uses_311_syntax(parsed):
                 found.append(f"{path.relative_to(_BACKEND)}:{line}: {pattern!r}")
     assert (_BACKEND / "core" / "tool_healing.py").is_file(), _BACKEND

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A replayed failed tool result must render exactly as the model saw it, or the next turn's prompt
-stops matching llama-server's cached prefix at that result."""
+"""Replayed failed results must render as the model saw them, or the cached prefix breaks."""
 
 from __future__ import annotations
 
@@ -32,7 +31,6 @@ def _completion(result: str):
 
 
 def _replayed(completion) -> dict:
-    # What the frontend persists from tool_end and sends back as role="tool" next turn.
     return {
         "role": "tool",
         "tool_call_id": "call_1",
@@ -91,7 +89,6 @@ def test_folded_suffix_follows_the_error_nudge_and_leaves_extra_content():
     assert once[0]["content"] == "Exit code 1\nboom" + TOOL_ERROR_NUDGE + suffix
     assert "extra_content" not in once[0]
     assert twice == once
-    # Other extra_content keys survive.
     kept = restore_replayed_tool_results(
         [{**replayed, "extra_content": {"studio_model_suffix": suffix, "x": 1}}]
     )
@@ -107,7 +104,7 @@ def test_restored_feedback_lands_before_a_frontend_envelope():
 
     restored = restore_replayed_tool_results([replayed])[0]
 
-    # The envelope stays a suffix, so promotion still parses it and the text is what the model saw.
+    # The envelope must stay a suffix so promotion still parses it.
     assert restored["content"].endswith(envelope)
     assert (
         restored["content"][: -len(envelope)]
@@ -139,14 +136,12 @@ def test_replayed_retrieval_result_drops_the_source_map_the_model_never_saw():
 
     assert restored["content"] == strip_result_for_model(raw, "search_conversation") == body
     assert restore_replayed_tool_results([restored]) == [restored]
-    # Any other tool keeps text that merely carries the marker.
     other = {**replayed, "name": "terminal"}
     assert restore_replayed_tool_results([other])[0]["content"] == raw
 
 
 def test_a_forced_retrieval_card_replays_as_its_own_exchange():
-    # Local and round-less: the client flushes it as one call/result pair, so a real tool round
-    # carrying a round_id right after it is not merged into the same assistant message.
+    # The client flushes it alone, so a following round is not merged into its message.
     from core.inference.tools import build_synthetic_search_exchange
 
     built = build_synthetic_search_exchange(

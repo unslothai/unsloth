@@ -783,8 +783,7 @@ def test_catalog_is_bounded_and_names_every_skill_that_fits():
     assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
 
 
-# The printed count is narrower than the total; the second shape overflows if the
-# marker were reserved one digit narrower than the count it prints.
+# 12 long names overflow a marker one digit short.
 @pytest.mark.parametrize("long_names", [0, 12])
 def test_catalog_counts_only_names_that_cannot_fit(long_names):
     marker = "- {} more enabled skills not listed; mention one as @skill-name."

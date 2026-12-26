@@ -26,21 +26,22 @@ FLAGS = (
 
 @pytest.fixture(autouse = True)
 def packing_module(monkeypatch):
-    # The helper imports unsloth.utils.packing; load that file alone (importing unsloth needs a GPU).
+    # The helpers import these two files; load them alone (importing unsloth needs unsloth_zoo).
     import importlib.util
     import sys
     import types
 
-    path = SOURCE_PATH.parents[1] / "utils" / "packing.py"
-    spec = importlib.util.spec_from_file_location("unsloth.utils.packing", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    for name in ("unsloth", "unsloth.utils"):
+    for name in ("unsloth", "unsloth.utils", "unsloth.models"):
         if name not in sys.modules:
             stub = types.ModuleType(name)
             stub.__path__ = []
             monkeypatch.setitem(sys.modules, name, stub)
-    monkeypatch.setitem(sys.modules, "unsloth.utils.packing", module)
+    for name in ("unsloth.utils.packing", "unsloth.models._compute_device"):
+        path = SOURCE_PATH.parents[2].joinpath(*name.split(".")).with_suffix(".py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.delenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", raising = False)
     monkeypatch.delenv("UNSLOTH_GRPO_SEQ_PACKING", raising = False)
 
@@ -374,12 +375,14 @@ def test_probe_runs_once_per_model(monkeypatch):
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is True
 
 
-def test_a_model_the_probe_cannot_run_keeps_packing():
+def test_a_model_the_probe_cannot_run_is_not_packed(capsys):
     model = torch.nn.Linear(2, 2)
     model.config = SimpleNamespace(model_type = "llama")
-    assert _namespace()[PROBE](_trainer(), model) is None
     _namespace()[HELPER](_trainer(), model)
-    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.__dict__["_unsloth_seq_packing_nograd_ok"] is False
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    said = capsys.readouterr().out
+    assert "GRPO does not pack rows for Linear" in said and "AttributeError" in said
 
 
 def test_the_generated_trainer_carries_the_probe():

@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-<#
-    Source scan of setup.ps1's "install blocked" reporting: llama.cpp exit 3 must not name
-    a process, and a Node kept on exit 0 must relay the installer's repair lines.
-#>
 
 BeforeAll {
     $candidates = @(

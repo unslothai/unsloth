@@ -110,8 +110,7 @@ _COMMITS, _OUTCOMES = (_OLD, _NEW), ("ok", "fail", "cancel", "killed")
 @pytest.mark.parametrize("workers,orderings", [(2, 70), (3, 5775)])
 @pytest.mark.parametrize("previous", [None, _OLD, _NEW])
 def test_every_publication_interleaving(workers, orderings, previous):
-    """Every linear extension of start < transfer-done < verify-result < finish, under every commit and outcome.
-    Schedules reaching one reducer state merge (reducers are pure); canonical starts drop only worker symmetry."""
+    """Schedules reaching one state merge (reducers are pure); canonical starts drop only worker symmetry."""
     from hub.workers import hf_download as w
 
     canonical_starts = workers == 3

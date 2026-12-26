@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backs the in-app update check for source-build installs; network and host detection are stubbed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -29,7 +27,7 @@ ilp = importlib.import_module("install_llama_prebuilt")
 if not hasattr(ilp, "resolve_simple_install_release_plans"):
     pytest.skip("PR symbols not present - check branch", allow_module_level = True)
 
-# Captured before the autouse fixture stubs it, so the probe's own tests reach the real one.
+# Captured before the autouse stub so the probe's own tests reach the real function.
 _REAL_AMD_VULKAN_ICD_PRESENT = ilp._amd_vulkan_icd_present
 
 FORK = ilp.DEFAULT_PUBLISHED_REPO
@@ -38,14 +36,14 @@ UPSTREAM = ilp.UPSTREAM_REPO
 
 @pytest.fixture(autouse = True)
 def _no_ambient_hip_device_mask(monkeypatch):
-    """Clears inherited device-mask variables so the host is described by HostInfo alone, not the shell."""
+    """Clear inherited device masks so HostInfo alone describes the host, not the shell."""
     for _env in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(_env, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def _no_amd_vulkan_icd(monkeypatch):
-    """Forces the AMD Vulkan ICD probe absent, since mesa ships that manifest on non-AMD hosts too."""
+    """Mesa ships the AMD Vulkan ICD manifest on non-AMD hosts too."""
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: False)
 
 
@@ -73,7 +71,7 @@ def _host(**kw):
 
 
 def test_force_cpu_clears_all_gpu_attributes_including_intel():
-    # --cpu-fallback must drop EVERY GPU attribute incl. has_intel_gpu, or Vulkan is prepended.
+    # Vulkan is prepended if any GPU attribute, including has_intel_gpu, survives.
     host = _host(
         is_linux = True,
         is_x86_64 = True,
@@ -198,7 +196,6 @@ def test_resolve_prebuilt_backend_flag_filters_cpu_fallback(monkeypatch, capsys)
 
 
 def _run_resolve_capture_host(monkeypatch, capsys):
-    """Drive --resolve-prebuilt and return the host the resolver was handed."""
     seen = {}
 
     def _resolver(tag, host, repo, published_release_tag):
@@ -225,7 +222,6 @@ def test_resolve_prebuilt_cpu_linux_routes_to_fork(monkeypatch, capsys):
 
 
 def test_resolve_prebuilt_rocm_sdk_only_host_still_offered_cpu(monkeypatch, capsys):
-    # ROCm tools on PATH without an AMD GPU must not reclassify a CPU host as ROCm.
     monkeypatch.setattr(ilp, "detect_host", lambda: _host(is_linux = True, is_x86_64 = True))
     monkeypatch.setattr(
         ilp.shutil, "which", lambda tool: "/opt/rocm/bin/hipconfig" if tool == "hipconfig" else None
@@ -233,9 +229,6 @@ def test_resolve_prebuilt_rocm_sdk_only_host_still_offered_cpu(monkeypatch, caps
     seen, out = _run_resolve_capture_host(monkeypatch, capsys)
     assert seen["repo"] == FORK
     assert seen["host"].has_rocm is False
-
-
-# Blackwell floor is sm_100 (data-center), below consumer sm_120.
 
 
 def _gpu_linux_host(caps):
@@ -264,7 +257,7 @@ def _linux_cuda_artifact(runtime_line, supported_sms, min_sm, max_sm, profile):
 
 
 def test_linux_blackwell_override_prefers_cuda13_for_datacenter(monkeypatch):
-    # Coverage alone can't decide; only the sm_100 Blackwell floor lifts cuda13 to the front.
+    # Coverage alone can't decide; only the sm_100 Blackwell floor puts cuda13 first.
     cuda12 = _linux_cuda_artifact(
         "cuda12", ["86", "89", "90", "100", "120"], 86, 120, "cuda12-newer"
     )
@@ -362,7 +355,7 @@ def test_sm103_host_drops_cuda128_windows_build():
 
 
 def _fixture_digest(name: str) -> str:
-    """Stand-in for the digest GitHub publishes; a fixture without one selects nothing."""
+    """A fixture without a digest selects nothing."""
     return hashlib.sha256(name.encode()).hexdigest()
 
 
@@ -394,7 +387,7 @@ def test_direct_upstream_arm64_intel_prefers_vulkan():
 
 
 def test_direct_upstream_intel_with_hidden_nvidia_is_cpu_only():
-    # Vulkan ignores CUDA_VISIBLE_DEVICES and could grab a hidden NVIDIA card; fall to CPU.
+    # Vulkan ignores CUDA_VISIBLE_DEVICES and could grab a hidden NVIDIA card.
     host = _host(
         is_linux = True,
         is_x86_64 = True,
@@ -528,7 +521,7 @@ def test_fork_windows_intel_prefers_published_vulkan_bundle():
 
 
 def test_linux_vulkan_health_glob_matches_bare_cpu_lib():
-    # Glob must cover arch-suffixed (x64) and bare (arm64) CPU libs, or Vulkan installs get flagged.
+    # The glob must cover both arch-suffixed (x64) and bare (arm64) CPU libs.
     choice = ilp.AssetChoice(
         repo = UPSTREAM,
         tag = "b9925",
@@ -563,7 +556,7 @@ def test_linux_vulkan_health_glob_matches_bare_cpu_lib():
 def test_force_vulkan_requested_accepts_public_selector_and_legacy_alias(
     monkeypatch, backend, legacy, expected_backend, expected
 ):
-    # A recognized non-vulkan backend outranks a stale legacy alias; hip/rocm share a marker.
+    # hip and rocm share a marker.
     for name, value in (
         ("UNSLOTH_LLAMA_CPP_BACKEND", backend),
         ("UNSLOTH_FORCE_VULKAN", legacy),
@@ -655,8 +648,6 @@ def _linux_arm64_vulkan_host():
 
 
 def test_route_to_vulkan_prebuilt_linux_arm64_stays_on_the_fork():
-    # The fork publishes a linux-vulkan-arm64 bundle, so a forced-Vulkan Linux ARM64
-    # host keeps planning against the fork and its pin; nothing comes from upstream.
     routed, repo, tag, persist = ilp._route_to_vulkan_prebuilt(
         _linux_arm64_vulkan_host(),
         FORK,
@@ -672,7 +663,6 @@ def test_route_to_vulkan_prebuilt_linux_arm64_stays_on_the_fork():
 
 
 def test_forced_vulkan_linux_arm64_still_resolves_a_vulkan_bundle():
-    # End to end: the fork's ARM64 Vulkan bundle survives the strict-Vulkan filter.
     routed, repo, _tag, _persist = ilp._route_to_vulkan_prebuilt(
         _linux_arm64_vulkan_host(),
         FORK,
@@ -716,8 +706,6 @@ def test_route_to_vulkan_prebuilt_linux_arm64_keeps_an_explicit_repo_override():
 
 
 def test_route_to_vulkan_prebuilt_linux_x86_64_keeps_the_fork_bundle():
-    # Only ARM64 lacks a fork Vulkan bundle; x86_64 must stay on the fork release
-    # so it keeps the DiffusionGemma visual server.
     _routed, repo, tag, _persist = ilp._route_to_vulkan_prebuilt(
         _host(is_linux = True, is_x86_64 = True, has_intel_gpu = True),
         FORK,
@@ -743,7 +731,7 @@ def test_route_to_vulkan_prebuilt_cpu_fallback_wins():
 @pytest.mark.parametrize("via", ["env", "argument"])
 @pytest.mark.parametrize("backend", ["hip", "rocm", "cpu"])
 def test_non_vulkan_backend_suppresses_intel_auto_route(monkeypatch, backend, via):
-    # Pinned to Linux ARM64: the only host where suppression changes a returned value.
+    # Linux ARM64 is the only host where suppression changes a returned value.
     kwargs = {}
     if via == "env":
         monkeypatch.setenv("UNSLOTH_LLAMA_CPP_BACKEND", backend)
@@ -763,8 +751,6 @@ def test_non_vulkan_backend_suppresses_intel_auto_route(monkeypatch, backend, vi
 
 @pytest.mark.parametrize("cpu_flag", ["--cpu-fallback", "--force-cpu"])
 def test_resolve_prebuilt_cpu_fallback_overrides_intel_vulkan(monkeypatch, capsys, cpu_flag):
-    """Either CPU flag via CLI must suppress Vulkan even on an Intel GPU host: both
-    drop GPU detection (--force-cpu additionally persists, on the install path)."""
     monkeypatch.setattr(
         ilp,
         "detect_host",
@@ -840,9 +826,7 @@ def test_cpu_backend_env_forces_cpu_in_direct_install(monkeypatch, tmp_path):
     "flags, expect_force, expect_backend",
     [
         ([], False, None),
-        # Transient CPU recovery does not persist.
         (["--cpu-fallback"], True, None),
-        # Deliberate CPU selection persists.
         (["--force-cpu"], False, "cpu"),
         (["--cpu-fallback", "--force-cpu"], True, "cpu"),
         (["--llama-backend", "vulkan"], False, "vulkan"),
@@ -892,7 +876,6 @@ def test_sync_marker_selection_records_force_cpu(tmp_path, existing, requested, 
 
 
 def test_sync_marker_selection_records_the_backend_of_a_reused_bundle(tmp_path):
-    """A reused bundle still needs its recorded backend corrected, or the next update re-detects it away."""
     marker_path = tmp_path / "UNSLOTH_PREBUILT_INFO.json"
     marker_path.write_text(
         json.dumps({"tag": "b9585", "asset": "cpu.tar.gz", "backend_request": "auto"})
@@ -922,7 +905,6 @@ def test_sync_marker_selection_missing_marker_is_noop(tmp_path):
 
 
 def test_route_to_vulkan_prebuilt_hidden_nvidia_not_rerouted():
-    # Hidden NVIDIA + Intel: no Vulkan auto-route, since Vulkan ignores CUDA_VISIBLE_DEVICES.
     host = _host(
         is_linux = True,
         is_x86_64 = True,
@@ -982,8 +964,7 @@ class _FakeWinreg:
 
     def OpenKey(self, parent, name):
         if parent is self.HKEY_LOCAL_MACHINE:
-            # Pin the production constant: a typo'd class GUID must fail here,
-            # not silently return the fake tree.
+            # Check the production constant so a typo'd class GUID fails instead of returning the fake tree.
             if name != ilp._WINDOWS_DISPLAY_CLASS_KEY:
                 raise FileNotFoundError(name)
             if self._root_key is None:
@@ -1068,7 +1049,6 @@ def test_windows_intel_registry_ignores_non_intel_adapters(monkeypatch):
 
 
 def test_windows_intel_registry_skips_restricted_properties_subkey(monkeypatch):
-    # The real class key has an ACL-restricted Properties subkey; access denials must not abort.
     assert (
         _probe_with_display_class(
             monkeypatch,
@@ -1097,8 +1077,6 @@ def _detect_windows_host(
     powershell_stdout = "",
     env = None,
 ):
-    """Real detect_host() on a GPU-less Windows host: registry is read first, CIM only on a registry
-    miss."""
     monkeypatch.setitem(sys.modules, "winreg", winreg_fake)
     monkeypatch.setattr(ilp.platform, "system", lambda: "Windows")
     monkeypatch.setattr(ilp.platform, "machine", lambda: "AMD64")
@@ -1110,7 +1088,7 @@ def _detect_windows_host(
         "ROCM_PATH",
     ):
         monkeypatch.delenv(_env, raising = False)
-    # After the wipe, or the wipe would undo the very mask a caller set.
+    # Set after the wipe, which would otherwise undo the caller's mask.
     for _name, _value in (env or {}).items():
         monkeypatch.setenv(_name, _value)
     monkeypatch.setattr(
@@ -1167,7 +1145,7 @@ def test_detect_host_registry_amd_skips_cim_probe(monkeypatch):
     "mask_var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_detect_host_windows_amd_honours_every_hip_mask(monkeypatch, mask_var):
-    # hipinfo honours all three HIP masks but Vulkan does not, so masked hosts must not route there.
+    # Vulkan does not honour the HIP masks, so masked hosts must not route there.
     winreg = _FakeWinreg(
         _FakeRegKey(
             subkeys = {
@@ -1195,7 +1173,6 @@ def test_detect_host_cim_fallback_fires_on_registry_miss(monkeypatch):
 
 
 def test_windows_intel_registry_unexpected_error_is_false(monkeypatch):
-    # Advisory probe: any walk error returns False (CIM fallback), never crashes detect_host.
     class _ExplodingWinreg:
         HKEY_LOCAL_MACHINE = object()
 
@@ -1248,7 +1225,6 @@ def _windows_gfx803_host(
     rocm_gfx_targets = ["gfx1201", "gfx803"],
     **kwargs,
 ):
-    """_windows_amd_host with the gfx803 target list these cases share."""
     return _windows_amd_host(
         *args, rocm_gfx_target = rocm_gfx_target, rocm_gfx_targets = rocm_gfx_targets, **kwargs
     )
@@ -1272,7 +1248,6 @@ def test_route_to_vulkan_prebuilt_keeps_hip_when_one_gpu_is_supported():
 
 
 def test_route_to_vulkan_prebuilt_auto_fallback_skips_hip_masked_hosts():
-    # Vulkan honours no HIP mask, so auto-routing would grab the masked gfx1201.
     host = _windows_gfx803_host()
     routed, repo, _tag, persist = ilp._route_to_vulkan_prebuilt(host, FORK, "pin", force_cpu = False)
     assert repo == FORK
@@ -1289,7 +1264,7 @@ def test_route_to_vulkan_prebuilt_auto_fallback_when_no_amd_gpu_reaches_floor():
 
 
 def test_a_lone_rdna1_card_takes_the_vulkan_route(monkeypatch):
-    # RDNA 1 has ROCm torch but no HIP llama.cpp prebuilt: route to Vulkan.
+    # RDNA 1 has ROCm torch but no HIP llama.cpp prebuilt.
     for var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
     host = _windows_amd_host(rocm_gfx_target = "gfx1010", rocm_gfx_targets = ["gfx1010"])
@@ -1342,7 +1317,6 @@ def _route_mixed(
     ],
 )
 def test_an_uncovered_active_card_beside_a_covered_one_takes_vulkan(targets, _unpinned_amd_env):
-    # No HIP prebuilt serves the card HIP runs on, so main found no bundle at all.
     route = _route_mixed(targets)
     assert route.host.has_rocm is False
     assert route.host.has_intel_gpu is True
@@ -1354,7 +1328,7 @@ def test_an_uncovered_active_card_beside_a_covered_one_takes_vulkan(targets, _un
 @pytest.mark.parametrize(
     "targets",
     [
-        ("gfx1034", "gfx1010"),  # covered card active: its bundle, the arch gate pins it
+        ("gfx1034", "gfx1010"),
         ("gfx1036", "gfx1200"),  # shadowing iGPU first: the gfx1200 decides (#7776)
         ("gfx1100", "gfx1034"),
     ],
@@ -1366,7 +1340,7 @@ def test_a_covered_active_card_keeps_the_hip_bundle(targets, _unpinned_amd_env):
 
 
 def test_upstream_answers_per_repo_for_the_active_card(_unpinned_amd_env):
-    # ggml-org's win-hip build has no gfx1034, so the same host moves on upstream only.
+    # ggml-org's win-hip build has no gfx1034.
     assert _route_mixed(("gfx1034", "gfx1030")).host.has_rocm is True
     assert _route_mixed(("gfx1034", "gfx1030"), repo = UPSTREAM).host.has_rocm is False
 
@@ -1378,15 +1352,13 @@ def test_upstream_answers_per_repo_for_the_active_card(_unpinned_amd_env):
 def test_a_masked_mixed_host_never_moves_to_vulkan(
     mask_env, mask_value, _unpinned_amd_env, monkeypatch
 ):
-    # Vulkan honours none of these masks, so it would hand over the card the user hid.
     monkeypatch.setenv(mask_env, mask_value)
     host = _windows_amd_host(rocm_gfx_target = "gfx1010", rocm_gfx_targets = ["gfx1010", "gfx1034"])
     assert ilp._should_auto_vulkan_for_amd_windows(host, FORK) is False
 
 
 def test_a_forwarded_arch_behind_a_probed_igpu_is_not_the_probe_pick(_unpinned_amd_env):
-    # Probe saw only the gfx1103 iGPU; setup forwarded gfx1010. Re-picking over the augmented
-    # list would skip the iGPU and mistake the forward for the probe's own pick.
+    # Re-picking over the augmented list would mistake the forwarded arch for the probe's own pick.
     host = _windows_amd_host(rocm_gfx_target = "gfx1103", rocm_gfx_targets = ["gfx1103"])
     host = ilp._apply_host_overrides(host, override_rocm_gfx = "gfx1010")
     assert ilp._active_rocm_gfx_target(host) == "gfx1010"
@@ -1477,7 +1449,7 @@ def test_resolve_prebuilt_reports_vulkan_for_the_mixed_host(monkeypatch, capsys,
     "mask_env", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_auto_vulkan_declines_when_a_hip_device_mask_filtered_the_probe(mask_env, monkeypatch):
-    # Under a mask hipinfo sees only visible cards, so the auto fallback must decline.
+    # Under a HIP mask hipinfo sees only the visible cards.
     monkeypatch.setenv(mask_env, "1")
     host = _windows_amd_host(rocm_gfx_target = "gfx803", rocm_gfx_targets = ["gfx803"])
     assert ilp._should_auto_vulkan_for_amd_windows(host, FORK) is False
@@ -1489,7 +1461,7 @@ def test_auto_vulkan_declines_when_a_hip_device_mask_filtered_the_probe(mask_env
 
 @pytest.mark.parametrize("mask_value", ["", "  ", "-1"])
 def test_auto_vulkan_declines_when_the_mask_hides_every_amd_gpu(mask_value, monkeypatch):
-    # A forwarded --rocm-gfx still yields an arch under an all-hiding mask; still decline.
+    # A forwarded --rocm-gfx still yields an arch under an all-hiding mask.
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask_value)
     host = _windows_amd_host(rocm_gfx_target = None, rocm_gfx_targets = [])
     host = ilp._apply_host_overrides(host, override_rocm_gfx = "gfx803")
@@ -1502,8 +1474,7 @@ def test_auto_vulkan_declines_when_the_mask_hides_every_amd_gpu(mask_value, monk
 
 
 def test_hip_device_mask_check_is_presence_not_value(monkeypatch):
-    # Presence is the whole test: any value means the HIP view is not the physical one, and
-    # no value can be read as "the probe saw everything".
+    # Any mask value, even empty, means the HIP view may not be the physical one.
     assert ilp._hip_visible_device_mask_set() is False
     for value in ("", "  ", "-1", "0", "1", "0,1"):
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", value)
@@ -1533,7 +1504,6 @@ def test_masked_probe_suppression_does_not_touch_non_amd_auto_paths(monkeypatch)
 
 
 def test_route_to_vulkan_prebuilt_hip_masked_host_still_honours_explicit_optin(monkeypatch):
-    # The mask guard only suppresses the AUTOMATIC fallback; explicit opt-in wins.
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     host = _windows_gfx803_host()
     _routed, repo, _tag, persist = ilp._route_to_vulkan_prebuilt(
@@ -1559,7 +1529,7 @@ def test_forced_vulkan_on_an_auto_routing_amd_host_persists_as_automatic(monkeyp
 
 
 def test_auto_vulkan_is_repository_specific_for_fork_only_gfx():
-    # gfx1034 is fork-only (gfx103X bundle); upstream has no Vulkan branch, so answer per repo.
+    # gfx1034 is fork-only (gfx103X bundle), so the answer is per repo.
     host = _windows_amd_host(rocm_gfx_target = "gfx1034", rocm_gfx_targets = ["gfx1034"])
     assert ilp._should_auto_vulkan_for_amd_windows(host, FORK) is False
     assert ilp._should_auto_vulkan_for_amd_windows(host, UPSTREAM) is True
@@ -1575,7 +1545,7 @@ def test_auto_vulkan_is_repository_specific_for_fork_only_gfx():
     "repo", ["acme/llama.cpp-mirror", "GGML-ORG/llama.cpp", "unslothAI/llama.cpp"]
 )
 def test_fork_only_gfx_coverage_is_not_granted_to_other_repos(repo):
-    # Only the exact fork repo is planned from a manifest; gate on the fork, not one name.
+    # Only the exact fork repo string is planned from a manifest.
     host = _windows_amd_host(rocm_gfx_target = "gfx1034", rocm_gfx_targets = ["gfx1034"])
     assert ilp._should_auto_vulkan_for_amd_windows(host, repo) is True
     supported = _windows_amd_host(rocm_gfx_target = "gfx1100", rocm_gfx_targets = ["gfx1100"])
@@ -1584,7 +1554,7 @@ def test_fork_only_gfx_coverage_is_not_granted_to_other_repos(repo):
 
 @pytest.mark.parametrize("repo", [None, ""])
 def test_empty_published_repo_gets_fork_coverage(repo):
-    # The resolver defaults an empty repo to the fork, so the predicate must too.
+    # The resolver defaults an empty repo to the fork.
     host = _windows_amd_host(rocm_gfx_target = "gfx1034", rocm_gfx_targets = ["gfx1034"])
     assert ilp._should_auto_vulkan_for_amd_windows(host, repo) is False
 
@@ -1592,7 +1562,6 @@ def test_empty_published_repo_gets_fork_coverage(repo):
 def test_upstream_windows_hip_targets_are_a_subset_of_the_combined_floor():
     # The floor must stay a superset, else auto-Vulkan steals a host upstream builds for.
     assert ilp.UPSTREAM_WINDOWS_HIP_GFX_TARGETS <= ilp.WINDOWS_HIP_PREBUILT_GFX_TARGETS
-    # The fork-only extras are exactly the archs that must route to Vulkan upstream.
     assert ilp.WINDOWS_HIP_PREBUILT_GFX_TARGETS - ilp.UPSTREAM_WINDOWS_HIP_GFX_TARGETS == {
         "gfx908",
         "gfx90a",
@@ -1669,8 +1638,6 @@ def test_hip_backend_env_suppresses_auto_vulkan_fallback_on_unsupported_gfx(monk
 
 
 def test_route_to_vulkan_prebuilt_hidden_physical_nvidia_amd_not_rerouted():
-    # Vulkan ignores CUDA_VISIBLE_DEVICES, so a CUDA-masked NVIDIA card next to a legacy
-    # AMD gfx must not auto-route: Vulkan could grab the reserved NVIDIA GPU.
     host = _windows_gfx803_host(
         rocm_gfx_targets = ["gfx803"],
         has_physical_nvidia = True,
@@ -1694,8 +1661,7 @@ def test_route_to_vulkan_prebuilt_explicit_opt_in_overrides_hidden_nvidia(monkey
     assert persist == "vulkan"
 
 
-# Static mirror of the fork manifest's windows-rocm archs (offline parametrisation);
-# the guard below re-derives it from the published manifest.
+# Offline mirror of the fork manifest's windows-rocm archs; a test below checks it.
 _FORK_WINDOWS_ROCM_GFX = (
     "gfx908",
     "gfx90a",
@@ -1715,7 +1681,6 @@ _FORK_WINDOWS_ROCM_GFX = (
 
 
 def _published_fork_windows_rocm_artifacts():
-    """Reads the published manifest of the fork; OSError and PrebuiltFallback skip, parse errors fail."""
     try:
         resolved = ilp._download_host_resolved_release(FORK)
     except OSError as exc:
@@ -1735,7 +1700,6 @@ def _published_fork_windows_rocm_artifacts():
 
 
 def test_windows_hip_gfx_floor_covers_every_fork_windows_rocm_bundle():
-    # Derived from the published manifest so a newly published arch fails here.
     tag, artifacts = _published_fork_windows_rocm_artifacts()
     # Bundles match a mapped_targets entry or the umbrella gfx_target, so both must clear a floor.
     concrete = {target.lower() for artifact in artifacts for target in artifact.mapped_targets}
@@ -1787,8 +1751,7 @@ def test_the_integrated_archs_are_the_one_exception_to_that_sweep(gfx, monkeypat
 
 
 def test_forwarded_gfx_does_not_undo_visible_device_auto_vulkan(monkeypatch):
-    # Under CUDA_VISIBLE_DEVICES=1 setup forwards gfx1100 but the visible GPU is gfx1010;
-    # the forward must not reinstate gfx1100.
+    # Setup forwards masked-off gfx1100 while gfx1010 is visible; it must not be reinstated.
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
@@ -1796,8 +1759,7 @@ def test_forwarded_gfx_does_not_undo_visible_device_auto_vulkan(monkeypatch):
     host = ilp._apply_host_overrides(host, override_rocm_gfx = "gfx1100")
     assert ilp._active_rocm_gfx_target(host) == "gfx1010"
     assert host.rocm_gfx_targets == ["gfx1100", "gfx1010"]
-    # gfx1100 is masked off, not absent, and Vulkan does not honour the HIP mask, so the
-    # automatic fallback stays off and the HIP / fork path is kept.
+    # gfx1100 is masked, not absent, and Vulkan ignores the HIP mask, so no automatic fallback.
     assert ilp._should_auto_vulkan_for_amd_windows(host, FORK) is False
     _routed, repo, _tag, persist = ilp._route_to_vulkan_prebuilt(host, FORK, "pin", force_cpu = False)
     assert repo == FORK
@@ -1841,7 +1803,7 @@ def test_forwarded_gfx_absent_from_probe_still_allows_explicit_vulkan(monkeypatc
 
 
 def test_forwarded_gfx_on_unprobed_host_still_auto_vulkans(monkeypatch):
-    # Driver-only host: --rocm-gfx is the only arch source, so it must still reach Vulkan.
+    # Driver-only host: --rocm-gfx is the only arch source.
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
@@ -1855,7 +1817,7 @@ def test_forwarded_gfx_on_unprobed_host_still_auto_vulkans(monkeypatch):
 
 
 def test_forwarded_gfx_still_fills_an_unprobed_arch(monkeypatch):
-    # amd-smi-only host reports no arch, so the forward must still apply.
+    # An amd-smi-only host reports no arch.
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
@@ -1870,7 +1832,6 @@ def test_forwarded_gfx_still_fills_an_unprobed_arch(monkeypatch):
 
 @pytest.fixture
 def amd_vulkan_icd(monkeypatch):
-    """This host has an AMD Vulkan driver, the precondition for the integrated route."""
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: True)
@@ -1915,8 +1876,7 @@ def test_integrated_amd_keeps_rocm_without_an_amd_vulkan_driver(monkeypatch):
 
 @pytest.mark.parametrize("gfx", ["gfx908", "gfx90a", "gfx1030", "gfx1100", "gfx1201"])
 def test_only_the_integrated_archs_are_preferred_onto_vulkan(gfx, amd_vulkan_icd):
-    # Why this is an allowlist: ROCm ships no Vulkan ICD, so CDNA would get a dead backend
-    # rather than a slower one, and discrete RDNA is unmeasured.
+    # An allowlist: ROCm ships no Vulkan ICD for CDNA, and discrete RDNA is unmeasured.
     host = _windows_amd_host(rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
     routed, _repo, _tag, persist = ilp._route_to_vulkan_prebuilt(host, FORK, "pin", force_cpu = False)
@@ -1925,8 +1885,7 @@ def test_only_the_integrated_archs_are_preferred_onto_vulkan(gfx, amd_vulkan_icd
 
 
 def test_a_discrete_card_beside_the_apu_keeps_the_whole_host_on_rocm(amd_vulkan_icd):
-    # Judged over every physical gfx: Vulkan honours no HIP mask, so routing here would
-    # hand the discrete card over too.
+    # Vulkan honours no HIP mask, so routing here would hand over the discrete card too.
     host = _windows_amd_host(
         rocm_gfx_target = "gfx1151",
         rocm_gfx_targets = ["gfx1151", "gfx1100"],
@@ -1944,7 +1903,7 @@ def test_integrated_route_declines_beside_a_physical_nvidia_card(amd_vulkan_icd)
 
 
 def test_integrated_route_declines_under_a_vulkan_device_mask(amd_vulkan_icd, monkeypatch):
-    # An ICD proves a driver, not visibility: a device mask excluding the APU enumerates nothing.
+    # An ICD proves a driver, not visibility.
     host = _windows_amd_host(rocm_gfx_target = "gfx1151", rocm_gfx_targets = ["gfx1151"])
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
@@ -1957,7 +1916,7 @@ def test_integrated_route_declines_under_a_vulkan_device_mask(amd_vulkan_icd, mo
     "mask_env", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_integrated_route_declines_under_a_hip_device_mask(mask_env, amd_vulkan_icd, monkeypatch):
-    # Under a mask the inventory is unknowable, so "every GPU is integrated" is unprovable.
+    # Under a HIP mask, "every GPU is integrated" is unprovable.
     monkeypatch.setenv(mask_env, "0")
     host = _windows_amd_host(rocm_gfx_target = "gfx1151", rocm_gfx_targets = ["gfx1151"])
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
@@ -2000,7 +1959,7 @@ def test_route_backend_request_keeps_the_arch_for_a_migrated_integrated_host(amd
 
 
 def test_route_backend_request_keeps_rocm_as_the_fallback_for_the_preference(amd_vulkan_icd):
-    # _vulkan_only_host clears has_rocm, so the ROCm fallback must be carried or selectors read CPU.
+    # _vulkan_only_host clears has_rocm, so the ROCm fallback must be carried.
     host = _windows_amd_host(rocm_gfx_target = "gfx1151", rocm_gfx_targets = ["gfx1151"])
     route = ilp.route_backend_request(
         backend = None, published_repo = FORK, published_release_tag = "pin", host = host
@@ -2011,7 +1970,6 @@ def test_route_backend_request_keeps_rocm_as_the_fallback_for_the_preference(amd
 
 
 def test_route_backend_request_carries_no_rocm_fallback_for_the_no_hip_route(monkeypatch):
-    # Vulkan route happens because no HIP prebuilt covers the arch, so no ROCm fallback.
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: False)
     host = _windows_amd_host(rocm_gfx_target = "gfx900", rocm_gfx_targets = ["gfx900"])
     route = ilp.route_backend_request(
@@ -2139,7 +2097,7 @@ def test_a_release_that_is_nothing_but_cpu_fails_rather_than_installing_it(
 
 
 def test_release_order_survives_narrowing(monkeypatch, amd_vulkan_icd):
-    # Release order is preference order, and reordering it installs an older build.
+    # Release order is preference order; reordering it installs an older build.
     def _plans(_tag, plan_host, _repo, _release, **_kw):
         if not plan_host.has_rocm:
             return "b2", [
@@ -2189,7 +2147,6 @@ def test_a_plan_that_already_carries_rocm_keeps_its_cpu_tail(monkeypatch, amd_vu
 
 
 def _icd(path, library = "libvulkan_driver.so"):
-    """Writes a real Vulkan ICD manifest where the loader looks; library None leaves the driver missing."""
     path.parent.mkdir(parents = True, exist_ok = True)
     driver = path.parent / (library or "gone_driver.so")
     if library is not None:
@@ -2225,8 +2182,6 @@ def test_an_override_naming_a_removed_amd_manifest_does_not_answer_for_the_drive
 
 
 def test_a_manifest_the_loader_filters_out_does_not_answer_for_the_driver(monkeypatch, tmp_path):
-    # VK_LOADER_DRIVERS_DISABLE / _SELECT exclude a registered driver from being loaded, so
-    # counting one hands this host a Vulkan build with no AMD device.
     monkeypatch.setattr(ilp.sys, "platform", "linux")
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", _REAL_AMD_VULKAN_ICD_PRESENT)
     for name in (
@@ -2285,7 +2240,7 @@ def test_a_32_bit_linux_manifest_does_not_answer_for_the_x64_bundle(monkeypatch,
 
 
 def test_an_override_of_only_stale_paths_answers_on_its_own(monkeypatch, tmp_path):
-    # A force list disables directory search, so manifests elsewhere are never read.
+    # A force list disables directory search.
     monkeypatch.setattr(ilp.sys, "platform", "linux")
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", _REAL_AMD_VULKAN_ICD_PRESENT)
     monkeypatch.delenv("VK_ICD_FILENAMES", raising = False)
@@ -2354,7 +2309,7 @@ def test_amd_vulkan_icd_probe_recognises_every_shipped_amd_manifest(
 
 
 def test_amd_vulkan_icd_probe_judges_the_manifest_name_not_the_directory(monkeypatch, tmp_path):
-    # Matching 'amd' anywhere in the path gave True for pytest's tmp_path.
+    # Matching 'amd' anywhere in the path would match pytest's tmp_path.
     monkeypatch.setattr(ilp.sys, "platform", "linux")
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", _REAL_AMD_VULKAN_ICD_PRESENT)
     monkeypatch.delenv("VK_ICD_FILENAMES", raising = False)
@@ -2491,7 +2446,6 @@ def _windows_arm64_host(**overrides):
     ],
 )
 def test_vulkan_opt_in_routes_windows_arm64_to_vulkan(monkeypatch, env, flag):
-    # Windows arm64 Vulkan bundles exist (#11674): an explicit request is honoured.
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     routed, repo, tag, persist = ilp._route_to_vulkan_prebuilt(
@@ -2504,7 +2458,7 @@ def test_vulkan_opt_in_routes_windows_arm64_to_vulkan(monkeypatch, env, flag):
     assert persist == "vulkan"
 
 
-# VK_DRIVER_ID_QUALCOMM_PROPRIETARY = 8, VK_DRIVER_ID_ARM_PROPRIETARY = 9, VK_DRIVER_ID_MESA_TURNIP = 18.
+# VkDriverId: 8 = Qualcomm proprietary, 9 = Arm proprietary, 18 = Mesa Turnip.
 _ADRENO = (ilp._VulkanGpuName("Qualcomm(R) Adreno(TM) X1-85 GPU", 0x5143, 8),)
 _TURNIP = (ilp._VulkanGpuName("Turnip Adreno (TM) 750", 0x5143, 18),)
 _MALI = (ilp._VulkanGpuName("Mali-G720", 0x13B5, 9),)
@@ -2531,7 +2485,7 @@ def test_windows_arm64_auto_routes_to_vulkan_when_a_gpu_enumerates(
         llama_backend = flag,
     )
     assert routed.vulkan_routed is True
-    # Detected, not chosen: updates re-detect and the Vulkan CPU crash recovery stays armed.
+    # Detected, not chosen: updates re-detect and Vulkan CPU crash recovery stays armed.
     assert (repo, tag, persist) == (FORK, "pin", None)
 
 
@@ -2597,7 +2551,7 @@ def test_the_probe_keeps_each_device_vendor_and_driver(monkeypatch):
 
 @pytest.mark.parametrize("has_intel_gpu", [False, True])
 def test_windows_arm64_without_a_vulkan_gpu_keeps_its_cpu_bundle(monkeypatch, has_intel_gpu):
-    # A stale Intel adapter entry in the registry names no GPU here: only the probe counts.
+    # A stale Intel registry adapter names no GPU on Windows ARM64; only the probe counts.
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.setattr(ilp, "_vulkan_gpu_devices", lambda: ())
@@ -2636,7 +2590,6 @@ def _cpu_bound_host(system, arch, **overrides):
         ("Windows", "x64", {}),
         ("Linux", "x64", {}),
         ("Linux", "arm64", {}),
-        # Linux arm64 never took the AMD widening x86_64 has; a GPU that enumerates now counts.
         ("Linux", "arm64", {"has_amd_gpu_without_rocm": True}),
     ],
 )
@@ -2771,7 +2724,6 @@ def test_vulkan_probe_off_switch_skips_the_child(monkeypatch):
 
 
 def test_vulkan_probe_script_with_no_driver_lists_nothing(tmp_path):
-    # The real child, with the loader forced onto a driver file that does not exist.
     env = {**os.environ, "VK_DRIVER_FILES": str(tmp_path / "x.json")}
     result = subprocess.run(
         [sys.executable, "-I", "-c", ilp._VULKAN_DEVICE_PROBE],
@@ -2780,7 +2732,7 @@ def test_vulkan_probe_script_with_no_driver_lists_nothing(tmp_path):
         timeout = 60,
         env = env,
     )
-    # No loader at all (macOS, a bare container) exits non-zero, which also reads as no GPU.
+    # With no Vulkan loader the child exits non-zero, which also reads as no GPU.
     if result.returncode == 0:
         assert json.loads(result.stdout) == []
 
@@ -2792,7 +2744,6 @@ _ARM64_CPU = f"app-{_FORK_TAG}-windows-arm64-cpu.zip"
 
 
 def _windows_arm64_release(*names):
-    # Manifest shape the fork publishes (install_kind, bundle_profile, rank, sha index kind).
     kinds = {
         _ARM64_VULKAN: ("windows-arm64-vulkan", "windows-vulkan-arm64", 60),
         _X64_VULKAN: ("windows-vulkan", "windows-vulkan-x64", 60),
@@ -2908,14 +2859,12 @@ def test_forced_vulkan_windows_arm64_picks_the_published_arm64_vulkan_bundle():
         (_ARM64_VULKAN, "windows-arm64-vulkan"),
         (_ARM64_CPU, "windows-arm64"),
     ]
-    # The strict Vulkan filter a named request applies keeps the arm64 Vulkan bundle.
     assert [a.install_kind for a in ilp._backend_only_attempts(attempts, "vulkan")] == [
         "windows-arm64-vulkan"
     ]
 
 
 def test_forced_vulkan_windows_arm64_without_the_bundle_falls_back_to_cpu(capsys):
-    # Current fork releases ship no arm64 Vulkan archive; the x64 one must never be taken.
     bundle, checksums = _windows_arm64_release(_X64_VULKAN, _ARM64_CPU)
     attempts = ilp.resolve_release_asset_choice(
         _forced_windows_arm64_host(), bundle.upstream_tag, bundle, checksums
@@ -3065,7 +3014,7 @@ def test_marker_records_no_backend_when_vulkan_fell_back_to_cpu(tmp_path):
 
 
 def test_automatic_amd_vulkan_marker_records_the_routing_gfx(tmp_path, monkeypatch):
-    """The auto Vulkan marker must store the routing gfx; the asset name has none for an update to read."""
+    """The asset name has no gfx, so an update can only read it from the marker."""
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
@@ -3094,7 +3043,7 @@ def test_automatic_amd_vulkan_marker_records_the_routing_gfx(tmp_path, monkeypat
         host, UPSTREAM, "pin", force_cpu = False
     )
     assert persist == "auto"
-    # The route drops the arch, so it must be read before it, not after.
+    # The route drops the arch, so it must be read before routing.
     assert ilp._active_rocm_gfx_target(routed) is None
     assert gfx == "gfx1034"
 
@@ -3127,7 +3076,7 @@ def test_automatic_amd_vulkan_marker_records_the_routing_gfx(tmp_path, monkeypat
 
 
 def test_a_remembered_arch_never_outranks_a_live_probe(monkeypatch):
-    """A remembered arch is a stale probe, not an override; a changed GPU must report its live arch."""
+    """A remembered arch is a stale probe, not an override."""
     monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
     unprobed = dataclasses.replace(
         _windows_amd_host(rocm_gfx_target = None, rocm_gfx_targets = []), has_rocm = False
@@ -3143,7 +3092,6 @@ def test_a_remembered_arch_never_outranks_a_live_probe(monkeypatch):
 
 
 def _sync_gfx(install_dir, legacy_backend, rocm_gfx):
-    """sync_marker_selection with only the routing arch in play."""
     ilp.sync_marker_selection(
         install_dir,
         choice = _choice("windows-vulkan", "win-vulkan.zip"),
@@ -3154,7 +3102,7 @@ def _sync_gfx(install_dir, legacy_backend, rocm_gfx):
 
 
 def test_reusing_an_install_still_records_the_routing_gfx(tmp_path):
-    """The reuse paths skip write_prebuilt_metadata, so they must sync it too."""
+    """The reuse paths skip write_prebuilt_metadata."""
     marker_path = tmp_path / "UNSLOTH_PREBUILT_INFO.json"
     marker_path.write_text(json.dumps({"llama_backend": "auto", "asset": "win-vulkan.zip"}))
 
@@ -3167,8 +3115,7 @@ def test_reusing_an_install_still_records_the_routing_gfx(tmp_path):
 
 @pytest.mark.parametrize("backend", ["vulkan", None, "hip"])
 def test_only_the_automatic_route_records_a_routing_gfx(tmp_path, backend):
-    """Every other install names its arch in the asset. A stale copy there would
-    assert ROCm on a host whose AMD GPU is gone."""
+    """A stale rocm_gfx would assert ROCm on a host whose AMD GPU is gone."""
     marker_path = tmp_path / "UNSLOTH_PREBUILT_INFO.json"
     marker_path.write_text(json.dumps({"llama_backend": backend, "asset": "win-hip.zip"}))
 
@@ -3198,7 +3145,6 @@ def test_only_the_automatic_route_records_a_routing_gfx(tmp_path, backend):
 
 
 def test_non_amd_installs_record_no_routing_gfx(tmp_path):
-    """The key is absent unless an arch actually routed the install."""
     checksums = ilp.ApprovedReleaseChecksums(
         repo = UPSTREAM,
         release_tag = "b9925",
@@ -3220,9 +3166,9 @@ def test_non_amd_installs_record_no_routing_gfx(tmp_path):
     assert "rocm_gfx" not in marker
 
 
-# Setup maps BACKEND=cpu to --force-cpu to avoid Intel iGPU Vulkan crashes; nothing outranks it.
+# Setup maps BACKEND=cpu to --force-cpu to avoid Intel iGPU Vulkan crashes.
 _SIM_PLATFORMS = {
-    # WSL presents as Linux to this resolver, so it rides the Linux row.
+    # WSL presents as Linux to this resolver.
     "Linux": dict(
         system = "Linux",
         is_windows = False,
@@ -3306,7 +3252,6 @@ def _sim_host(platform_name, gpu_name):
 def test_forced_cpu_outranks_every_vulkan_trigger(
     monkeypatch, platform_name, gpu_name, backend_env
 ):
-    """A deliberate CPU install stays CPU on every host, whatever asks for Vulkan."""
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     if backend_env is None:
         monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
@@ -3327,7 +3272,6 @@ def test_forced_cpu_outranks_every_vulkan_trigger(
 
 
 def test_the_forced_cpu_guard_is_not_vacuous():
-    """Without the pin this host takes Vulkan, so a resolver that stopped routing would fail the check."""
     repo, tag = "unslothai/llama.cpp-prebuilt", "latest"
     _, out_repo, _, persist = ilp._route_to_vulkan_prebuilt(
         _sim_host("Linux", "amd"),
@@ -3340,7 +3284,7 @@ def test_the_forced_cpu_guard_is_not_vacuous():
 
 
 def test_the_icd_search_path_is_built_per_call_not_at_import(monkeypatch):
-    """Path.home() can raise with no home dir, so the ICD search path is built per call, not at import."""
+    """Path.home() can raise when there is no home directory."""
 
     def _no_home():
         raise RuntimeError("Could not determine home directory.")
@@ -3365,7 +3309,7 @@ class _FakeKeyHandle:
 
 
 class _FakeDeviceClass(dict):
-    """A device class key: instance-name -> {value name: (data, kind)}."""
+    """Maps instance name to {value name: (data, kind)}."""
 
 
 class _FakeIcdWinreg:
@@ -3419,7 +3363,6 @@ def _icd_paths(
     devices = None,
     present = None,
 ):
-    """Every instance counts as present unless a per-class callback says otherwise."""
     monkeypatch.setattr(ilp.sys, "platform", "win32")
     for name in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES"):
         monkeypatch.delenv(name, raising = False)
@@ -3444,7 +3387,6 @@ def _display_class(
     kind = _FakeIcdWinreg.REG_SZ,
     key = None,
 ):
-    """One device class key holding a single VulkanDriverName registration."""
     return {
         key or _DISPLAY_CLASS_KEY: _FakeDeviceClass(
             {instance: {ilp._WINDOWS_VULKAN_DRIVER_VALUE: (value, kind)}}
@@ -3455,7 +3397,6 @@ def _display_class(
 def test_the_windows_registry_is_not_read_when_the_loader_is_forced(
     monkeypatch, _present_manifest, tmp_path
 ):
-    # VK_DRIVER_FILES overrides discovery on Windows too.
     monkeypatch.setattr(ilp.sys, "platform", "win32")
     registry = {_DRIVERS_KEY: [(_present_manifest, 0, _FakeIcdWinreg.REG_DWORD)]}
     monkeypatch.setitem(sys.modules, "winreg", _FakeIcdWinreg(registry))
@@ -3478,7 +3419,6 @@ _DRIVERS_KEY = r"SOFTWARE\Khronos\Vulkan\Drivers"
 
 @pytest.fixture
 def _present_manifest(tmp_path):
-    """A registered manifest that is really on disk, since the probe now checks."""
     return _icd(tmp_path / "amd-vulkan64.json")
 
 
@@ -3581,7 +3521,7 @@ def test_a_relative_device_registration_is_not_guessed_at(monkeypatch):
     [
         ("Properties", "denied"),
         ("0000", {"DriverDesc": ("Some other adapter", 1)}),
-        # Digit-named so it reaches OpenKey; 'Properties' is filtered by isdigit first.
+        # Digit-named so it reaches OpenKey; isdigit filters out 'Properties' first.
         ("0002", "denied"),
     ],
     ids = ["restricted-subkey", "unregistered-adapter", "denied-instance"],
@@ -3686,8 +3626,6 @@ def test_no_present_device_of_that_class_is_an_answer(monkeypatch, tmp_path):
 
 
 class _FakeCfgMgr:
-    """Fake CfgMgr32 that writes ctypes output parameters on any platform."""
-
     def __init__(
         self,
         by_class,
@@ -3834,8 +3772,6 @@ def test_the_presence_probe_answers_none_when_the_walk_raises(monkeypatch):
 
 
 class _Utf16Buffer:
-    """Emulates create_unicode_buffer over 2-byte code units, with ctypes indexing and .value semantics."""
-
     def __init__(self, length):
         self._units = [0] * length
 
@@ -3861,8 +3797,6 @@ class _Utf16Buffer:
 
 
 class _Windows32Bit:
-    """DWORD, ULONG and DEVINST are all a 32-bit unsigned, pointers are not."""
-
     def __init__(self, value = 0):
         self.value = int(value) & 0xFFFFFFFF
 
@@ -3883,8 +3817,6 @@ class _WindowsWcharT:
 
 
 class _WindowsCfgMgr(_FakeCfgMgr):
-    """CM_Get_DevNode_Registry_PropertyW sizes in bytes; under_allocated is asserted outside the probe."""
-
     under_allocated = False
 
     def CM_Get_DevNode_Registry_PropertyW(self, devinst, prop, kind, buffer, size_ptr, flags):
@@ -3905,7 +3837,7 @@ class _WindowsCfgMgr(_FakeCfgMgr):
 
 @contextlib.contextmanager
 def _windows_widths(cfgmgr):
-    """Runs the probe at Windows widths, since native ctypes hides the byte-to-element conversion."""
+    """Runs the probe at Windows widths; native ctypes hides the byte-to-element conversion."""
     shim = ModuleType("ctypes")
     wintypes = ModuleType("ctypes.wintypes")
     wintypes.ULONG = _Windows32Bit
@@ -3938,7 +3870,7 @@ def test_the_driver_property_survives_a_two_byte_wchar():
 
 
 def test_the_device_id_list_is_sized_in_characters_not_bytes():
-    # BufferLen is a CHARACTER count, so the size query passes through unscaled.
+    # BufferLen is a character count, not bytes, so it passes through unscaled.
     fake = _WindowsCfgMgr(
         {_DISPLAY_GUID: ["PCI\\VEN_1002&DEV_1586\\0", "PCI\\VEN_1002&DEV_7448\\1"]},
         driver_of = {
@@ -3974,8 +3906,6 @@ def test_the_forced_loader_list_reads_neither_the_registry_nor_cfgmgr():
 
 
 class _WindowsPaths:
-    """os as the probe sees it on Windows, over a fixed set of existing files."""
-
     def __init__(self, existing):
         self.existing = set(existing)
         self.pathsep = ";"
@@ -4001,7 +3931,7 @@ class _WindowsPaths:
     ],
 )
 def test_a_registration_is_taken_only_when_windows_calls_it_absolute(monkeypatch, value, taken):
-    # tmp_path is POSIX, so other tests run isabs as posixpath; this uses real Windows paths.
+    # tmp_path is POSIX so other tests use posixpath isabs; this one uses Windows paths.
     monkeypatch.setattr(ilp, "os", _WindowsPaths({value.strip()}))
     got = ilp._windows_vulkan_driver_value_paths(_FakeIcdWinreg, value, _FakeIcdWinreg.REG_SZ)
     assert got == ([value.strip()] if taken else [])
@@ -4029,7 +3959,7 @@ _CM_PROB_DISABLED = 0x00000016
     "status, problem",
     [
         (_DN_HAS_PROBLEM, _CM_PROB_NEED_RESTART),
-        # DN_NEED_RESTART is a status bit, not a problem code; pulProblemNumber never matches it.
+        # DN_NEED_RESTART is a status bit, not a problem code.
         (_DN_NEED_RESTART, 0),
         (_DN_NEED_RESTART | _DN_HAS_PROBLEM, _CM_PROB_DISABLED),
     ],
@@ -4076,7 +4006,7 @@ def test_a_device_whose_status_cannot_be_read_is_skipped(monkeypatch):
 
 
 def test_a_device_arriving_mid_enumeration_is_read_on_the_retry(monkeypatch):
-    # A device added between size and read gives CR_BUFFER_SMALL; must retry.
+    # A device added between size and read gives CR_BUFFER_SMALL.
     settled = "PCI\\VEN_1002&DEV_1586\\0"
     late = "PCI\\VEN_1002&DEV_7448\\1"
     fake = _FakeCfgMgr(
@@ -4105,7 +4035,6 @@ def test_a_list_that_never_settles_answers_unknown_rather_than_spinning(monkeypa
 
 
 def test_one_unreadable_instance_does_not_cost_the_rest_of_the_class(monkeypatch, tmp_path):
-    # Per instance, not per class: the integrated part often enumerates first.
     manifest = _icd(tmp_path / "store" / "amd-vulkan64.json")
 
     class _HalfBrokenWinreg(_FakeIcdWinreg):
@@ -4126,9 +4055,6 @@ def test_one_unreadable_instance_does_not_cost_the_rest_of_the_class(monkeypatch
     assert _HalfBrokenWinreg({}, devices) is not None
     winreg = _HalfBrokenWinreg({}, devices)
     assert ilp._windows_device_icd_manifest_paths(winreg) == [manifest]
-
-
-# Linux: ROCm userspace installed, but no AMD GPU here has ROCm kernels (RDNA 1, Polaris).
 
 
 @pytest.fixture
@@ -4209,7 +4135,6 @@ def test_linux_no_rocm_route_needs_an_amd_vulkan_driver(linux_no_rocm_env, monke
 
 
 def test_linux_no_rocm_route_is_linux_only(linux_no_rocm_env):
-    # Windows has its own floor (_should_auto_vulkan_for_amd_windows).
     host = _windows_amd_host(rocm_gfx_target = "gfx1010", rocm_gfx_targets = ["gfx1010"])
     assert ilp._should_auto_vulkan_for_amd_linux(host) is False
 
@@ -4269,7 +4194,7 @@ def _linux_rocm_and_vulkan_bundle():
             mapped_targets = list(mapped),
         )
 
-    # The shape of b11541-mix-2500203: no linux-rocm bundle maps RDNA 1 or Polaris.
+    # Mirrors b11541-mix-2500203: no linux-rocm bundle maps RDNA 1 or Polaris.
     artifacts = [
         _artifact(
             "linux-rocm",
@@ -4300,7 +4225,7 @@ def test_linux_rdna1_plan_installs_the_vulkan_bundle_not_a_source_build(
 ):
     bundle = _linux_rocm_and_vulkan_bundle()
     host = _linux_amd("gfx1010")
-    # With hipcc, HIP is source-built; without it the build ends CPU-only, so Vulkan is taken.
+    # With hipcc, HIP is source-built; without it the build ends CPU-only.
     monkeypatch.setattr(ilp, "_hipcc_available", lambda: True)
     assert ilp._linux_published_attempts(host, bundle) == []
     monkeypatch.setattr(ilp, "_hipcc_available", lambda: False)
@@ -4319,8 +4244,7 @@ def test_linux_rdna2_plan_keeps_its_rocm_bundle(linux_no_rocm_env):
 
 
 def test_linux_no_rocm_set_matches_the_torch_installer():
-    # Duplicated because this module is vendored standalone; keep the two in step.
-    # gfx1153 is torch-only: no torch wheel, but the llama.cpp HIP route is left alone.
+    # Keep in step with install_python_stack (this module is vendored standalone); gfx1153 is torch-only.
     ips = importlib.import_module("install_python_stack")
     assert ilp.LINUX_NO_ROCM_GFX_TARGETS == ips._LINUX_UNCOVERED_AMD_GFX - {"gfx1153"}
 

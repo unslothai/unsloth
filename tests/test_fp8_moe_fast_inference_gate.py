@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""fast_inference on FP8 sparse MoE: block FP8 is shared with vLLM by unsloth_zoo, every other FP8
-MoE format is refused before vLLM allocates the engine."""
 
 import ast
 import re
@@ -99,7 +97,7 @@ def test_old_zoo_refuses_every_fp8_moe(old_zoo):
         refusal(SimpleNamespace(num_experts = 8, quantization_config = {"quant_method": "mxfp4"}))
         is None
     )
-    # FP8 attention with unquantized experts: vLLM keeps them 16-bit and they are shared as on main.
+    # FP8 attention with unquantized experts: vLLM keeps them 16-bit and shares them.
     assert (
         refusal(_moe(weight_block_size = None, modules_to_not_convert = ["model.layers.0.mlp.experts"]))
         is None

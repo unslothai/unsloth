@@ -27,7 +27,6 @@ function between(text: string, start: string, end: string): string {
 const page = source("../src/features/images/images-page.tsx");
 
 test("strip tiles fetch and show thumbnails, falling back to a cached original", () => {
-  // The strip hands each tile its thumbnail (or the cached original); the tile draws it or a spinner.
   const strip = between(page, "{images.map((image) => (", "{hasMore && (");
   assert.ok(strip.includes("src={thumbById[image.id] ?? srcById[image.id]}"));
   const tile = between(page, "const GalleryStripTile = memo(", "{/* Selection marker");
@@ -60,7 +59,6 @@ test("the canvas, viewer and downloads read only the original", () => {
   const quickDownload = between(page, "const handleQuickDownload = useCallback(", "const stripReorder");
   assert.ok(quickDownload.includes("srcById[image.id]"));
   assert.ok(!quickDownload.includes("thumbById"));
-  // Without a cached original, the download fetches the full PNG, never a thumbnail.
   const download = between(page, "async function downloadImage(", "\n}\n");
   assert.ok(download.includes("fetchGalleryBlob(image.url)"));
   assert.ok(!download.includes("thumb"));
@@ -109,7 +107,6 @@ test("an image picked during a run takes the stage from the live preview until t
     refresh,
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
-  // An image the running batch just finished takes the stage unless the user picked another one.
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
   assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
 });

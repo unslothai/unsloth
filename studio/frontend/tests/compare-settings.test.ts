@@ -573,11 +573,12 @@ const QWEN = "unsloth/Qwen3-4B-GGUF";
 const think = (page: Page, reasoningEnabled: boolean) =>
   page.chat.useChatRuntimeStore.setState({ supportsReasoning: true, reasoningEnabled });
 
-RECOMMENDED[QWEN] = 0.6;
-for (const how of ["preset", "slider"]) {
-  test(`a value pinned by a ${how} stays when Think is switched, also where it was the recommendation`, async () => {
-    const page = await start(`compare-pinned-${how}`);
-    page.load(QWEN);
+const QWEN35 = "unsloth/Qwen3.5-4B-GGUF";
+RECOMMENDED[QWEN] = RECOMMENDED[QWEN35] = 0.6;
+for (const [how, model] of [["preset", QWEN], ["slider", QWEN], ["preset", QWEN35], ["slider", QWEN35]]) {
+  test(`${model}: a value pinned by a ${how} stays when Think is switched, also where it was the recommendation`, async () => {
+    const page = await start(`compare-pinned-${how}-${model === QWEN35}`);
+    page.load(model);
     think(page, true);
     if (how === "preset") {
       page.panel().setCustomPresets([{ name: "Exact", params: toPresetParams({ ...page.panel().params, temperature: 0.6 }) }]);
@@ -598,10 +599,10 @@ for (const how of ["preset", "slider"]) {
     page.pick("Default");
     await settle();
 
-    const reloaded = await open(`compare-pinned-${how}-reloaded`);
-    reloaded.load(QWEN);
+    const reloaded = await open(`compare-pinned-${how}-${model === QWEN35}-reloaded`);
+    reloaded.load(model);
     reloaded.compare.adoptCompareSettings("pair", [
-      { id: PANES[0], modelId: QWEN, settings: threadRows.rows.get(PANES[0]) },
+      { id: PANES[0], modelId: model, settings: threadRows.rows.get(PANES[0]) },
     ]);
     for (const on of [true, false]) {
       think(reloaded, on);

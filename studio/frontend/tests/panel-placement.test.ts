@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The API monitor panel and Live resource monitor both default to bottom right.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -59,8 +57,6 @@ test("a monitor in the shared corner is stepped over, not sat on", () => {
     !overlaps(anchor, PANEL, monitor),
     `the panel still covers the monitor: ${JSON.stringify(anchor)}`,
   );
-  // Same column, directly above it, which is the move the notification stack
-  // makes: staying put horizontally is the smallest surprise.
   assert.equal(anchor.left, W - PANEL_MARGIN - PANEL.width);
   assert.equal(anchor.top + PANEL.height + PANEL_GAP, monitor.top);
 });
@@ -103,8 +99,7 @@ test("every published box is dodged, not just the first", () => {
   assert.ok(!overlaps(anchor, PANEL, composer), "composer still covered");
 });
 
-// Fallback order differs from preference: the monitor's close and resize grip on its right
-// edge must stay clickable.
+// The monitor's close and resize grip on its right edge must stay clickable.
 test("a monitor filling the viewport pushes the panel off the right edge", () => {
   const monitor: PanelRect = {
     left: PANEL_MARGIN,
@@ -117,8 +112,7 @@ test("a monitor filling the viewport pushes the panel off the right edge", () =>
   assert.equal(anchor.top, H - PANEL_MARGIN - PANEL.height);
 });
 
-// Narrow window: the right anchor's left coord falls left of midpoint, so side is not
-// derived from coordinates.
+// The right anchor's left can fall left of midpoint, so side is not derived from coordinates.
 test("a narrow window still sends the panel off the right edge", () => {
   for (const width of [768, 800, 832]) {
     const viewport = { width, height: 700 };
@@ -161,7 +155,7 @@ test("the panel always lands fully on screen", () => {
   }
 });
 
-// The header must survive: it holds the drag handle and Close.
+// The header holds the drag handle and Close.
 test("a viewport too small for the panel keeps its header on screen", () => {
   const anchor = placeFloatingPanel(PANEL, [], { width: 320, height: 200 });
   assert.deepEqual(anchor, { left: PANEL_MARGIN, top: PANEL_TOP_MARGIN });
@@ -193,7 +187,7 @@ test("a box that swallows the panel whole is reported", () => {
   assert.equal(isFullyCovered(anchor, PANEL, [whole]), true);
 });
 
-// A visible sliver is clickable; one case per edge since dropping one edge passes the rest.
+// One case per edge, since dropping one edge passes the rest.
 test("a box that leaves any edge of the panel showing is not reported", () => {
   const anchor = { left: 100, top: 100 };
   const whole: PanelRect = {
@@ -218,7 +212,6 @@ test("a box that leaves any edge of the panel showing is not reported", () => {
   }
 });
 
-// The panel keeps no position across reloads, so one stranded off-screen is unreachable.
 test("a hand-placed panel is pulled back onto a shrunken viewport", () => {
   const landed = clampPanelToViewport({ left: 1200, top: 700 }, PANEL, {
     width: 800,

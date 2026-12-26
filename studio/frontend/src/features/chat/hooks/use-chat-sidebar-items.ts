@@ -44,7 +44,6 @@ export interface SidebarItem {
   modifiedAt?: number;
   modelIds?: string[];
   isFork?: boolean;
-  /** Made by a scheduled task's run. */
   isScheduled?: boolean;
   projectId?: string | null;
   sleepUntil?: number | null;
@@ -305,7 +304,6 @@ export async function archiveAllChatItems(
     throw failure.reason;
   }
 
-  // Reset only if this action archived the active chat.
   const archivedActive =
     activeId !== undefined &&
     toArchive.some(
@@ -393,7 +391,6 @@ export async function deleteChatItems(
     cancelIfRunning(id);
   }
 
-  // clear composer drafts so deleted threads leave no orphan keys.
   const draftIds = [...threadIds, ...items.filter((i) => i.type !== "single").map((i) => i.id)];
   for (const id of draftIds) closeComposerDraft(id);
 

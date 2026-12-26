@@ -262,8 +262,7 @@ def retire_starter(starter_id: str, name: str) -> int:
         ).rowcount
         if not claimed:
             return 0
-        # Seeding stamps the row and its claim with one timestamp, so an imported copy never matches;
-        # any edit, avatar change or favorite bumps updated_at; last_chat_at outlives a deleted chat.
+        # Imported copies and edited or used starters never match.
         ids = [
             row[0]
             for row in conn.execute(
@@ -303,8 +302,7 @@ def update_character(
 
 
 def _set_avatar(table: str, item_id: str, data: Optional[bytes], media_type: Optional[str]) -> bool:
-    # File and row change under one write lock, so a racing upload or delete cannot leave
-    # one upload's bytes under another's type, or a file with no row.
+    # One write lock keeps the avatar file and row consistent.
     with _connect("BEGIN IMMEDIATE") as conn:
         if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (item_id,)).fetchone() is None:
             return False

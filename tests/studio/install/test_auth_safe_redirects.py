@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise authenticated release fetches through real loopback redirects."""
-
 import json
 import os
 import shutil
@@ -63,7 +61,7 @@ def tls_certificate(tmp_path_factory):
 
 @pytest.fixture
 def stdlib_ssl():
-    """Run on stdlib ssl: importing prebuilt_core injects truststore, which cannot wrap server sockets."""
+    """Importing prebuilt_core injects truststore, which cannot wrap server sockets."""
     injected = ssl.SSLContext.__module__.startswith("truststore")
     if injected:
         import truststore
@@ -251,8 +249,7 @@ def test_installer_import_without_backend_dependencies(name, mode, tmp_path):
     ],
 )
 def test_an_unparseable_redirect_port_strips_rather_than_raising(start, target):
-    """No client catches ValueError, so raising turns a soft "no release info" into an
-    uncaught exception on an update check. Unreadable target, other origin, strip."""
+    """No client catches ValueError, so an unreadable target must strip auth, not raise."""
     request = urllib.request.Request(
         start, headers = {"Authorization": TOKEN, "Accept": "application/json"}
     )
@@ -266,7 +263,6 @@ def test_an_unparseable_redirect_port_strips_rather_than_raising(start, target):
 
 @pytest.mark.parametrize("client", ["prebuilt", "freshness", "changelog", "sd"])
 def test_an_unparseable_redirect_port_stays_soft_for_every_client(client, servers, monkeypatch):
-    """The same case end to end: no ValueError reaches the caller."""
     release = {"tag_name": "v1", "published_at": "2026-01-01T00:00:00Z"}
     source = servers(payload = [release] if client == "freshness" else release)
     source.redirects["/start"] = "https://127.0.0.1:99999/final"
@@ -278,8 +274,7 @@ def test_an_unparseable_redirect_port_stays_soft_for_every_client(client, server
 
 
 def test_a_downgrade_is_refused_part_way_down_a_chain(servers):
-    """https -> https -> http. Every other case here is one hop from the request, so a
-    policy comparing only the ORIGINAL request URL would pass them all and still leak."""
+    """Multi-hop: a policy comparing only the original request URL would pass one-hop cases and leak."""
     source = servers(payload = {"tag_name": "v1"})
     plaintext = servers(tls = False, payload = {"tag_name": "v1"})
     source.redirects["/start"] = source.url + "/two"
@@ -296,8 +291,7 @@ def test_a_downgrade_is_refused_part_way_down_a_chain(servers):
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("cross_origin", [False, True])
 def test_the_method_and_a_signed_query_survive_the_hop(method, cross_origin, servers):
-    """routes/training.py preflights with HEAD, and GitHub and Hugging Face redirect to
-    a CDN URL whose credentials are in the query: mangling it reads as an auth failure."""
+    """CDN redirect URLs carry credentials in the query; mangling it reads as an auth failure."""
     source = servers(payload = {"tag_name": "v1"})
     destination = servers(payload = {"tag_name": "v1"}) if cross_origin else source
     target = destination.url

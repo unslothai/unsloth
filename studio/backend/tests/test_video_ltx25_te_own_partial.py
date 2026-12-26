@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 text encode on a host a little short of the whole owned copy: the part that fits above the floor is owned,
-the rest stays mapped, later encodes own more once room appears, outputs stay bit-identical."""
-
 import queue
 import sys
 from types import SimpleNamespace
@@ -54,8 +51,6 @@ class _FakeTokenizer:
 
 
 def _stack_model(width = 8, layers = 4):
-    """Miniature Gemma 4 layout (as in test_video_ltx25): a buffer, a vision tower and a tied lm_head."""
-
     class StackModel(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -107,7 +102,7 @@ def _mapped_encoder(tmp_path, n = 4):
     save_file(tensors, str(path))
     handle = safe_open(str(path), framework = "pt", device = "cpu")
     model = _Encoder(handle.get_tensor("table"), [handle.get_tensor(f"p{i}") for i in range(n)])
-    assert eh.keep_on_host(model)  # the table stays the checkpoint's view, as in the worker
+    assert eh.keep_on_host(model)
     assert all(eh.file_mapped(p.weight.data) for p in model.projs)
     return model
 
@@ -124,7 +119,7 @@ def _host(
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(available_mib))
     monkeypatch.setattr(dm, "_PIN_RESERVE_MIN_BYTES", floor_mib * MIB)
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", MIB, raising = False)
-    # Earlier tests that drive the worker loop in-process leave their real RSS in this global.
+    # Earlier in-process worker-loop tests leave their real RSS in this global.
     monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
 
 
@@ -144,7 +139,7 @@ def test_a_short_host_owns_what_fits_above_the_floor(tmp_path, monkeypatch):
     ids = torch.tensor([[3, 2, 1, 7]])
     with torch.inference_mode():
         ref = model(ids).clone()
-    # 4 MiB of projections to own, 4 MiB floor, 6.5 MiB available: 2.5 MiB of room, two projections.
+    # 4 MiB to own, 4 MiB floor, 6.5 MiB available: room for two projections.
     _host(monkeypatch, 6.5)
     assert not worker._own_host_copy(model)
     assert _mapped_count(model) == 2
@@ -153,7 +148,6 @@ def test_a_short_host_owns_what_fits_above_the_floor(tmp_path, monkeypatch):
     with torch.inference_mode():
         assert torch.equal(model(ids), ref)
 
-    # Room appears (e.g. the server released a pin): the next encode owns the rest, nothing owned twice.
     owned_ptrs = [p.weight.data_ptr() for p in model.projs if not eh.file_mapped(p.weight.data)]
     _host(monkeypatch, 64)
     assert worker._own_host_copy(model)
@@ -163,7 +157,7 @@ def test_a_short_host_owns_what_fits_above_the_floor(tmp_path, monkeypatch):
     assert eh.file_mapped(model.embed_tokens.weight.data)
     with torch.inference_mode():
         assert torch.equal(model(ids), ref)
-    assert worker._own_host_copy(model)  # already owned: no further copy
+    assert worker._own_host_copy(model)
 
 
 HEAVY_MIB = 20
@@ -174,7 +168,7 @@ LIGHT_MIB = 2
 def test_a_partial_copy_next_to_an_anon_heavy_server_keeps_the_full_pin_reserve(
     tmp_path, monkeypatch
 ):
-    """Beside an anon-heavy server, a partial copy keeps the pin reserve (floor-only OOM-stopped an L4 render)."""
+    """A floor-only partial copy beside an anon-heavy server OOM-stopped an L4 render."""
     model = _mapped_encoder(tmp_path)
     ids = torch.tensor([[3, 2, 1, 7]])
     with torch.inference_mode():
@@ -309,13 +303,11 @@ def test_host_room_matches_host_fits(monkeypatch):
 
 
 def test_card_encode_owns_part_then_the_rest_and_reports_it(monkeypatch):
-    """Through the worker's encode path: the first encode on a short host owns part of the copy (reported in
-    owned_host_mib), a later encode with room owns the rest; embeddings identical across all three encodes."""
     model = _stack_model(width = 512, layers = 4)  # 1 MiB float32 per layer
     params = {id(p): p.data_ptr() for p in model.parameters()}
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
-    # 2 MiB of room above a 1 MiB floor: part of the ~5.1 MiB of host weights. Owned copies use up available RAM.
+    # 2 MiB of room above a 1 MiB floor; owned copies use up available RAM.
     _host(monkeypatch, 3, floor_mib = 1)
     moved_bytes = lambda: sum(  # noqa: E731
         p.numel() * p.element_size() for p in model.parameters() if p.data_ptr() != params[id(p)]

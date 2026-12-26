@@ -15,14 +15,6 @@ logger = get_logger(__name__)
 
 @dataclass
 class DataCollatorSpeechSeq2SeqWithPadding:
-    """
-    Data collator for Whisper speech-to-text training.
-
-    Pads audio input features and text labels separately, masks label padding
-    with -100, and strips the decoder start token that the model adds when
-    shifting labels right to construct decoder inputs.
-    """
-
     processor: Any
     # Not bos_token_id: Whisper's bos is <|endoftext|>, labels open with <|startoftranscript|>.
     decoder_start_token_id: Optional[int] = None

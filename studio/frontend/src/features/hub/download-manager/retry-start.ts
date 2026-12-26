@@ -6,7 +6,7 @@ import type { ManagedDownload } from "./download-manager-types";
 import { retryRequestFor } from "./retry-download";
 import { requestStart, startRefusedAsBusy } from "./transport-conflict";
 
-/** No dismiss first: a refused start must leave the failed row in place. */
+/** Refused starts keep the failed row. */
 export async function retryDownload(job: ManagedDownload): Promise<void> {
   const request = retryRequestFor(job);
   if (startRefusedAsBusy(request)) {
@@ -16,7 +16,6 @@ export async function retryDownload(job: ManagedDownload): Promise<void> {
     });
     return;
   }
-  // The panel has no conflict dialog; the model's Hub card shows the stored one.
   if ((await requestStart(request)) === "conflict") {
     toast.info("Resume this download from Models", {
       description:

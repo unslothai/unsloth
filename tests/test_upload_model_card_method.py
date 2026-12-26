@@ -155,7 +155,6 @@ def test_create_huggingface_repo_also_names_the_method(uploading):
 
 
 def test_no_card_in_save_py_is_formatted_without_a_method():
-    """The heading is "# Uploaded {method} model": an empty method ships "Uploaded  model"."""
     tree = ast.parse(SAVE_PY.read_text(encoding = "utf-8"))
 
     formats = [

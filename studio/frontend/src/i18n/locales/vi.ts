@@ -8056,6 +8056,7 @@ export const vi = {
     skippedUpdates: "Tạm thời bỏ qua các bản cập nhật {components}",
     vulkanFaster: "Nhanh hơn trên 10%",
     noRestart: "Không cần khởi động lại",
+    takenBack: "{component} {version} có lỗi và đã bị thu hồi. Bản cập nhật sẽ quay về {target}.",
     downloadSize: "Dung lượng tải xuống {size}",
     backendChange: "Backend {change}",
     updating: "Đang cập nhật {component}...",
@@ -8754,8 +8755,6 @@ export const vi = {
     loadingSelectedGguf: "Đang nạp mô hình GGUF cục bộ đã chọn.",
     loadingDroppedGguf: "Đang nạp mô hình GGUF cục bộ đã thả.",
     replacingWithDroppedGguf: "Đang thay bằng mô hình GGUF cục bộ đã thả.",
-    imageSnippet: "Hình ảnh",
-    audioSnippet: "Âm thanh",
     project: {
       newChatIn: "Cuộc trò chuyện mới trong {name}",
       chats: "Trò chuyện",

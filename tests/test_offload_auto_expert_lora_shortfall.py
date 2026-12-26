@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = 'auto' on an MoE model whose expert-stack LoRA fits no layer count plans for adapters on the
-attention / dense linears only. The load says so, and get_peft_model turns the out-of-memory error an expert-stack
-adapter then hits into that reason plus the way out."""
-
 import ast
 import os
 from types import SimpleNamespace
@@ -86,7 +82,7 @@ def test_the_note_promises_no_second_plan_where_there_is_none(one_card, monkeypa
 def test_a_plan_that_covers_expert_lora_is_unchanged(one_card, monkeypatch, capsys):
     _resolve(monkeypatch, _plan(True))
     capsys.readouterr()
-    # Dense models and MoE plans with room for expert-stack adapters: same result, no note, the old one cleared.
+    # Dense models and MoE plans with room: same result, no note, the old one cleared.
     out = _resolve(monkeypatch, _plan(False, layers = 3))
     assert out == (3, {"": 0}, True)
     assert lu.auto_plan_expert_lora_note() is None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""tool_choice "none" leaves a Llama 3.x bare-JSON call in the final-pass text; it must not be shown."""
-
 from __future__ import annotations
 
 import json
@@ -54,7 +52,7 @@ def _final_pass(
     payloads: list[dict] | None = None,
 ):
     payloads = [] if payloads is None else payloads
-    # A call-only final answer is re-asked once without tools (#18820), so the third stream is that retry's answer.
+    # A call-only final answer is re-asked once without tools (#18820), hence the third stream.
     streams = [
         [_tool_call_sse("web_search", {"query": "a"}, "c1"), _finish("tool_calls"), _done()],
         _content_stream(final_text, step),
@@ -87,7 +85,6 @@ def test_final_pass_does_not_show_a_bare_json_call(monkeypatch, text, step):
     shown = _final_pass(monkeypatch, text, step = step, payloads = payloads)
     # No fragment either: a chained peer whose name has not arrived yet must not stream.
     assert not any("{" in s or "web_search" in s for s in shown), shown
-    # The call-only answer is re-asked without tools, and that answer is what the user sees.
     assert len(payloads) == 3 and "tools" not in payloads[2], payloads
     assert "".join(shown).endswith(RETRY_ANSWER), shown
 

@@ -3,7 +3,6 @@
 
 export const RUN_CHECKPOINT_INTERVAL_MS = 8_000;
 
-/** Cap per thread; applies only to durable runs (see isBounded), never to subscriber streams. */
 export const RUN_CHECKPOINT_MAX_DURATION_MS = 30 * 60_000;
 
 export type RunCheckpointTimers = {
@@ -16,7 +15,6 @@ export type RunCheckpointScheduler = {
   start: (threadId: string) => void;
   stop: (threadId: string) => void;
   stopAll: () => void;
-  /** Checkpoint every live thread now without touching the schedule, e.g. before unload. */
   flushAll: () => void;
 };
 
@@ -40,11 +38,9 @@ export function createRunCheckpointScheduler(
   options: {
     intervalMs?: number;
     timers?: RunCheckpointTimers;
-    /** runEnd only reaches the main thread, so this stops threads that stopped being main. */
     isActive?: (threadId: string) => boolean;
-    /** isActive cannot cap: a run that never terminalises reports isRunning forever. */
     maxDurationMs?: number;
-    /** Subscriber-owned streams persist only through checkpoints, so they must not be capped. */
+    /** Only checkpoints persist subscriber-owned streams: never cap them. */
     isBounded?: (threadId: string) => boolean;
   } = {},
 ): RunCheckpointScheduler {
@@ -56,7 +52,7 @@ export function createRunCheckpointScheduler(
   const now = timers.now ?? (() => Date.now());
   const threads = new Map<string, ThreadState>();
 
-  /** Never let a caller's throw escape the timer: that would strand the Map entry. */
+  /** A throw from the timer would strand the Map entry. */
   const runSave = (threadId: string): Promise<unknown> => {
     try {
       return Promise.resolve(save(threadId));
@@ -73,7 +69,6 @@ export function createRunCheckpointScheduler(
     }
   };
 
-  /** A thread the runtime has dropped throws rather than reporting itself idle. */
   const isRunning = (threadId: string): boolean => {
     try {
       return isActive?.(threadId) ?? true;
@@ -93,7 +88,7 @@ export function createRunCheckpointScheduler(
           schedule(threadId, state);
         }
       };
-      // Both exits take a final save, or the last interval's output is lost.
+      // Both exits save, or the last output is lost.
       const capped =
         now() - state.startedAt >= maxDurationMs && isBoundedRun(threadId);
       if (!isRunning(threadId) || capped) {
@@ -110,7 +105,6 @@ export function createRunCheckpointScheduler(
     if (!state) {
       return;
     }
-    // Also stops an in-flight checkpoint from rescheduling when it settles.
     state.stopped = true;
     if (state.handle !== null) {
       timers.clearTimeout(state.handle);
@@ -139,7 +133,6 @@ export function createRunCheckpointScheduler(
       }
     },
     flushAll() {
-      // The pending timer stays armed: a flush is an extra checkpoint, not a reschedule.
       for (const threadId of [...threads.keys()]) {
         void runSave(threadId).then(noop, noop);
       }

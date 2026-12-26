@@ -8101,6 +8101,7 @@ export const uk = {
     skippedUpdates: "Оновлення {components} наразі пропущено",
     vulkanFaster: "Швидше більш ніж на 10%",
     noRestart: "Перезапуск не потрібен",
+    takenBack: "У {component} {version} є помилка, і цю версію відкликано. Оновлення поверне {target}.",
     downloadSize: "Обсяг завантаження: {size}",
     backendChange: "Бекенд: {change}",
     updating: "Оновлення {component}...",
@@ -8801,8 +8802,6 @@ export const uk = {
     loadingSelectedGguf: "Завантаження вибраної локальної моделі GGUF.",
     loadingDroppedGguf: "Завантаження перетягнутої локальної моделі GGUF.",
     replacingWithDroppedGguf: "Заміна на перетягнуту локальну модель GGUF.",
-    imageSnippet: "Зображення",
-    audioSnippet: "Аудіо",
     project: {
       newChatIn: "Новий чат у проєкті «{name}»",
       chats: "Чати",

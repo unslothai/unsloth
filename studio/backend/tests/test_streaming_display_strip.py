@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_StreamingDisplayStrip must return exactly what _strip_tool_xml_for_display returns for every prefix of a
-streamed turn, while skipping the full rescan on turns with no tool markup."""
+"""Must equal the full display strip on every prefix."""
 
 import random
 

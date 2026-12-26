@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native-Windows engines run in a private WSL2 distro Studio imports and drives via wsl.exe,
-reached over localhost forwarding; user's distros never touched."""
+"""On native Windows, engines run in a private WSL2 distro; the user's distros are never touched."""
 
 from __future__ import annotations
 
@@ -18,7 +17,7 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-# Pinned: a dated release, not "current", so the bytes never move under the hash.
+# Pinned to a dated release, not "current", so the bytes match the hash.
 ROOTFS = {
     "url": "https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz",
     "sha256": "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea",
@@ -30,8 +29,7 @@ UV = {
     "size": 16682639,
     "version": "0.13.5",
 }
-# AMD: ROCm from AMD's apt repo plus the DXG bridge .deb (HSA reaches the Windows driver via /dev/dxg).
-# The repo key ships with Studio: repo.radeon.com serves it at a mutable URL, breaking a pinned download.
+# Key ships with Studio: repo.radeon.com serves it at a mutable URL, which breaks a pinned download.
 ROCM_APT_KEY = Path(__file__).resolve().parents[2] / "requirements" / "engines" / "rocm.gpg.key"
 ROCM_APT_KEY_SHA256 = "2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b"
 ROCDXG = {
@@ -39,17 +37,15 @@ ROCDXG = {
     "sha256": "28ded1254811192ebace1f76c0227580184af7b27ab2475fb9728295a702d541",
     "size": 185130,
 }
-# amd-smi built for WSL: vLLM finds its ROCm platform through amd-smi, whose Linux build reports
-# "driver not loaded" without /dev/kfd.
+# vLLM finds ROCm through amd-smi, whose Linux build fails without /dev/kfd, so this is the WSL build.
 ROCDXG_SMI = {
     "url": "https://github.com/ROCm/librocdxg/releases/download/v1.2.2/rocdxg-amd-smi-lib_1.2.2_amd64.deb",
     "sha256": "f9b601457ea513a223c7dd2cc281fb0aef1d11f21f38ce6108dc76e665ad6cc5",
     "size": 548282,
 }
 ROCM_RELEASE = "7.2.1"
-# apt-get's own estimate on the pinned rootfs: 5356 MB of ROCm, 81 MB of amd-smi's dependencies.
 ROCM_APT_BYTES = 5_437_000_000
-# Runs as root in the distro: $1 is the apt key, $2 and $3 the rocdxg packages. Idempotent.
+# Runs as root in the distro: $1 is the apt key, $2 and $3 the rocdxg packages.
 ROCM_SETUP = """#!/bin/sh
 set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -80,7 +76,7 @@ HSA_ENABLE_DXG_DETECTION=1 /opt/rocm/bin/rocminfo | grep -E "Name:[[:space:]]+gf
   exit 3
 }
 """.replace("{release}", ROCM_RELEASE)
-# HSA DXG bridge only if asked; profiler SDK never registered (HIP aborts without KFD sysfs).
+# HIP aborts without KFD sysfs if the profiler SDK registers.
 ROCM_ENVIRONMENT = {
     "HSA_ENABLE_DXG_DETECTION": "1",
     "LD_LIBRARY_PATH": "/opt/rocm-wsl/lib",
@@ -89,8 +85,7 @@ ROCM_ENVIRONMENT = {
 
 
 def rocm_environment() -> dict[str, str]:
-    """ROCM_ENVIRONMENT, plus Studio's HSA_OVERRIDE_GFX_VERSION: Studio's torch already reported the
-    overridden target, so the guest's check and the engine have to see that same target."""
+    """The guest must see the same overridden GFX target Studio's torch reported."""
     override = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").strip()
     return {**ROCM_ENVIRONMENT, **({"HSA_OVERRIDE_GFX_VERSION": override} if override else {})}
 
@@ -100,7 +95,6 @@ MIN_BUILD = 19044  # Windows 10 21H2: first build with CUDA in WSL2.
 GUEST_ROOT = "/opt/unsloth"
 _CREATE_NO_WINDOW = 0x08000000
 
-# systemd off: nothing else runs, so the distro starts in about a second and idles cleanly.
 WSL_CONF = """[boot]
 systemd=false
 [interop]
@@ -109,7 +103,7 @@ appendWindowsPath=false
 root=/mnt/
 """
 
-# Engine runs in its own process group, exits when Studio closes stdin, so vLLM never outlives it; fd 3 copies stdin since background jobs get /dev/null.
+# Stdin closing ends the engine's process group; fd 3 copies stdin as background jobs get /dev/null.
 RUNNER = """#!/bin/sh
 exec 3<&0
 setsid "$@" </dev/null &
@@ -128,10 +122,9 @@ fi
 exit $status
 """
 
-# Windows messages and HRESULTs `wsl --import` / `--status` print for hosts that cannot run WSL2.
 _BLOCKERS = (
     (
-        # learn.microsoft.com/windows/wsl/troubleshooting lists both codes under BIOS virtualization.
+        # Codes from learn.microsoft.com/windows/wsl/troubleshooting
         ("0x80370102", "0x80070003", "HCS_E_HYPERV_NOT_INSTALLED"),
         "Turn on virtualization (Intel VT-x or AMD-V) in the BIOS/UEFI settings and make sure the "
         "Virtual Machine Platform Windows feature is on, then click Install again.",
@@ -178,7 +171,7 @@ def native_machine() -> str:
         import ctypes
         from ctypes import wintypes
 
-        # Typed, or the pseudo-handle arrives truncated under x64-on-ARM64 emulation and AMD64 is reported.
+        # Untyped, the pseudo-handle is truncated under x64-on-ARM64 emulation and AMD64 is reported.
         kernel32 = ctypes.WinDLL("kernel32")
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         kernel32.IsWow64Process2.argtypes = [
@@ -219,7 +212,7 @@ def support_reason() -> str | None:
 
 
 def boot_id() -> int:
-    """Minute the machine booted; unchanged across Studio restarts, new after a Windows restart."""
+    """Boot time in minutes since the epoch."""
     try:
         import ctypes
 
@@ -232,7 +225,7 @@ def boot_id() -> int:
 
 def decode(raw: bytes) -> str:
     """wsl.exe writes its own messages as UTF-16LE; guest programs write UTF-8."""
-    # Localized text may start non-ASCII; UTF-8 never has NULs, CJK UTF-16 is rarely valid UTF-8.
+    # UTF-8 text has no NULs, and CJK UTF-16 is rarely valid UTF-8.
     if raw[:2] == b"\xff\xfe" or b"\x00" in raw:
         return raw.decode("utf-16-le", errors = "replace").lstrip("\ufeff")
     try:
@@ -289,7 +282,7 @@ def write_state(**values) -> None:
 
 
 def wsl_state() -> str:
-    """ready | missing | restart_required | blocked: <message>. Never elevates or boots a distro."""
+    """Returns ready, missing, restart_required or "blocked: <message>". Never elevates or boots a distro."""
     if wsl_exe() is None:
         return "missing"
     code, output = run(["--status"], timeout = 60)
@@ -300,14 +293,12 @@ def wsl_state() -> str:
     if state.get("state") == "restart_required":
         if state.get("boot") == boot_id():
             return "restart_required"
-        # Restarted and WSL still does not start: something the user must fix.
         return "blocked: " + (blocker(output) or output.strip()[-300:] or "WSL did not start.")
     return "missing"
 
 
 def enable_wsl() -> str:
-    """Install WSL with one UAC prompt. Only this fixed argv is ever elevated; the distro import
-    runs unelevated, since an elevating admin account would register it under its own profile."""
+    """Only this fixed argv is elevated: an elevated import could register the distro under an admin's profile."""
     import ctypes
     from ctypes import wintypes
 
@@ -356,7 +347,6 @@ def enable_wsl() -> str:
 
 
 def to_guest_path(path: str | os.PathLike) -> str:
-    """C:\\Users\\a -> /mnt/c/Users/a under the automount root this distro is configured with."""
     windows = PureWindowsPath(path)
     if not re.fullmatch(r"[A-Za-z]:", windows.drive):
         raise ValueError(f"Engines inside WSL can only read local drive paths, not {path}")
@@ -376,7 +366,7 @@ def guest_command(
     if exe is None:
         raise RuntimeError("WSL is not installed.")
     secrets = secrets or {}
-    # Withheld keys (anonymous load) must not ride in via the user's WSLENV.
+    # Withheld keys must not ride in via the user's WSLENV.
     windows_env = {key: value for key, value in os.environ.items() if key.upper() not in withhold}
     windows_env.update(secrets)
     shared = [item for item in windows_env.get("WSLENV", "").split(":") if item]
@@ -411,7 +401,7 @@ def put(
     text: str,
     mode: str = "644",
 ) -> None:
-    """Write a guest file through stdin: multi-line argv does not survive Windows quoting intact."""
+    """Uses stdin: multi-line argv does not survive Windows quoting intact."""
     guest(["sh", "-c", f'cat > "$0" && chmod {mode} "$0"', path], input = text.encode())
 
 
@@ -430,7 +420,6 @@ def download(
     progress = None,
     cancel = None,
 ) -> Path:
-    """Fetch a pinned artifact once; a partial or tampered file never survives the hash check."""
     import httpx
 
     folder = host_dir() / "downloads"
@@ -471,8 +460,6 @@ def _sha256(path: Path) -> str:
 
 
 def ensure_build_tools(run_guest, progress = None) -> None:
-    """Use the installer's cancellable runner for every prerequisite command."""
-    # A successful shell reports absent tools; transport failures raise, never looking absent.
     state = (
         run_guest(
             [
@@ -498,7 +485,7 @@ def ensure_build_tools(run_guest, progress = None) -> None:
     run_guest(["apt-get", "install", "-y", "--no-install-recommends", "build-essential"])
 
 
-# {platform: (what the Windows driver exposes in the distro, the error when it is absent)}
+# platform: (path the Windows driver exposes in the distro, error when absent)
 _GPU_PASSTHROUGH = {
     "cuda": (
         "/usr/lib/wsl/lib/libcuda.so",
@@ -516,7 +503,6 @@ def ensure_distro(
     cancel = None,
     platform = "cuda",
 ) -> None:
-    """Idempotent: import the private distro, configure it, and install uv inside it."""
     from utils.paths.storage_roots import studio_root
 
     if not distro_ready():
@@ -541,7 +527,6 @@ def ensure_distro(
             )
         put("/etc/wsl.conf", WSL_CONF)
         run(["--terminate", distro_name()], timeout = 120)
-        # The GPU paravirtualization comes from the Windows driver, not the distro.
         device, missing = _GPU_PASSTHROUGH[platform]
         try:
             guest(["test", "-e", device])
@@ -551,7 +536,7 @@ def ensure_distro(
         guest(["mkdir", "-p", f"{GUEST_ROOT}/bin"])
         put(f"{GUEST_ROOT}/owner.json", owner)
     put(f"{GUEST_ROOT}/bin/run-engine", RUNNER, "755")
-    # The pinned release, not merely a uv: an older guest uv (0.12.x) still trusts the emSign roots.
+    # uv 0.12.x still trusts the emSign roots, so require the pinned version.
     try:
         installed = re.search(
             r"^uv (\S+)", guest([f"{GUEST_ROOT}/bin/uv", "--version"], timeout = 60), re.M
@@ -578,7 +563,6 @@ def prepare(
     cancel = None,
     platform = "cuda",
 ) -> None:
-    """Everything before the engine's own packages; raises Waiting for a user step; vLLM and SGLang share one download, prompt and distro import."""
     with _PREPARE_LOCK:
         _prepare(progress, cancel, platform)
 
@@ -623,9 +607,7 @@ def gpu_uuids(gpu_ids: list[int]) -> list[str]:
 
 
 def guest_gpu_indices(gpu_ids: list[int]) -> list[int]:
-    """Windows and WSL may number the same GPUs differently, so match by UUID. vLLM parses
-    CUDA_VISIBLE_DEVICES as integers, so the result is guest indices, used with
-    CUDA_DEVICE_ORDER=PCI_BUS_ID so CUDA ordinals equal nvidia-smi's."""
+    """Maps host GPU ids to guest indices by UUID; use them with CUDA_DEVICE_ORDER=PCI_BUS_ID."""
     wanted = gpu_uuids(gpu_ids)
     table = _uuid_table(
         guest(
@@ -644,7 +626,6 @@ def guest_gpu_indices(gpu_ids: list[int]) -> list[int]:
 
 
 def kill_environment(environment: str) -> None:
-    """Last resort after the runner: end any process still running from this engine environment."""
     try:
         guest(["pkill", "-KILL", "-f", f"^{environment}/bin/python"], timeout = 60)
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
@@ -652,7 +633,6 @@ def kill_environment(environment: str) -> None:
 
 
 def unregister() -> None:
-    """Deletes the private distro and everything in it; never touches the user's own distros."""
     if distro_ready():
         owner = json.loads(guest(["cat", f"{GUEST_ROOT}/owner.json"]))
         if owner.get("distro") != distro_name():
@@ -677,6 +657,6 @@ def _nvidia_smi() -> str:
 
 
 def summary() -> dict:
-    """Status-poll view from the state file only: no wsl.exe call, so polling never boots WSL."""
+    """Reads the state file only, so polling never boots WSL."""
     state = read_state()
     return {"state": state.get("state"), "distro": state.get("distro"), "rocm": state.get("rocm")}

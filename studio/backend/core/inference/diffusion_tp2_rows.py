@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two images at once on a tensor-parallel Qwen-Image-2.1 load, one whole image per card.
-
-Tensor parallel (``diffusion_tp2``) runs half of every block on each card, so a second image waits for the first. Two
-images need no split: each card can run one of them whole. The first pair builds whole-width blocks on both cards from
-the shards already there (nothing is read from host memory); the shards' q / k / v and MLP input weights become views of
-them. A single image keeps the tensor-parallel path. Each row runs at batch 1 with its own prompt length, RoPE and
-prefix K/V, as its one-card render does. ``UNSLOTH_DIFFUSION_TP_ROW_PAIRS=0`` turns it off."""
+"""Two images at once on a TP Qwen-Image-2.1 load, one per card; UNSLOTH_DIFFUSION_TP_ROW_PAIRS=0 disables."""
 
 from __future__ import annotations
 
@@ -25,7 +19,7 @@ ENV = "UNSLOTH_DIFFUSION_TP_ROW_PAIRS"
 _CLASS = "QwenImage21Transformer2DModel"
 _STATE = "_row_pair_state"
 _PAIR_TAG = "tensor-parallel pair"
-# The first card also decodes: a 1024 px render's learned peak there is 3.1 GiB, twice the block activations plus this.
+# The first card also decodes, which peaks above the block activations.
 _DECODE_EXTRA_MIB = 1024
 
 STATS = {"builds": 0, "pair_steps": 0, "releases": 0}
@@ -36,18 +30,15 @@ def disabled() -> bool:
 
 
 def pair_key() -> tuple:
-    """Coalesce key of requests that may pair: any two prompts, since each row keeps its own length."""
+    """Any two prompts may pair: each row keeps its own length."""
     return (_PAIR_TAG, ())
 
 
 def is_pair_key(prompt_key: Any) -> bool:
-    """A coalesce key whose call must run as a plain prompts list: its two rows render one per card."""
     return isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _PAIR_TAG
 
 
 class _State:
-    """Per load, on the TP stack: the whole blocks per card, the second card's thread, and why pairs are off."""
-
     def __init__(self) -> None:
         self.blocks: Optional[list] = None
         self.worker: Any = None
@@ -56,7 +47,7 @@ class _State:
 
 
 class RowCaches(list):
-    """Per card, its row's prefix K/V for every block (``release_kv`` walks it as it walks the TP caches)."""
+    """Per card, its row's prefix K/V per block; ``release_kv`` walks it like the TP caches."""
 
 
 def _state(stack: Any) -> _State:
@@ -72,7 +63,7 @@ def _qwen_stack(pipe: Any) -> Any:
 
 
 def _linears(block: Any) -> Iterator[tuple]:
-    """(path, dim, shard linear) of one block's split layers; dim 0 = split by output rows, 1 = by input channels."""
+    """Yields (path, dim, shard linear); dim 0 = split by output rows, 1 = by input channels."""
     column, row = tp2._paths(block)
     for path in column:
         yield path, 0, tp2._get(block, path)
@@ -99,14 +90,13 @@ def _weight(lin: Any) -> Any:
 
 
 def _extra_mib(card: list) -> int:
-    """What the whole blocks add on one card: the other half of the row-split layers, all of the channel-split ones."""
     return _weight_mib(
         t for blk in card for _p, dim, lin in _linears(blk) for t in [_weight(lin)] * (1 + dim)
     )
 
 
 def _room_refusal(pipe: Any, stack: Any, tokens: Optional[int]) -> Optional[str]:
-    """Why a card has no room, from the card's size less the weights on it, so a render in progress does not count."""
+    """Uses the card's size less its weights, so a render in progress does not count."""
     import torch
 
     from .diffusion_multigpu import _replica_reserve_mib, replica_activation_mib
@@ -136,7 +126,6 @@ def _room_refusal(pipe: Any, stack: Any, tokens: Optional[int]) -> Optional[str]
 
 
 def pair_refusal(pipe: Any, tokens: Optional[int] = None) -> Optional[str]:
-    """Why two images of ``tokens`` image tokens each cannot run one per card on this load, or None."""
     if disabled():
         return f"{ENV}=0"
     stack = _qwen_stack(pipe)
@@ -160,7 +149,7 @@ def pair_refusal(pipe: Any, tokens: Optional[int] = None) -> Optional[str]:
 
 
 def _whole_linear(parts: list, dim: int, card: int, device: Any) -> Any:
-    """The unsplit layer on ``device`` from both cards' shards of it, and card ``card``'s row shard as a view of it."""
+    """Builds the unsplit layer on `device` from both shards and makes card `card`'s row shard a view of it."""
     import torch
     from torch import nn
 
@@ -197,7 +186,6 @@ def _whole_linear(parts: list, dim: int, card: int, device: Any) -> Any:
 
 
 def _whole_block(shards: list, card: int, device: Any) -> Any:
-    """Block ``i`` at full width on ``device``; ``shards``: both cards' shard of it."""
     mine = shards[card]
     memo: dict = {}
     for _path, _dim, lin in _linears(mine):
@@ -205,7 +193,7 @@ def _whole_block(shards: list, card: int, device: Any) -> Any:
             memo[id(t)] = t
     proc = getattr(mine.attn, "processor", None)
     if proc is not None:
-        memo[id(proc)] = proc  # configuration only, shared as the shards share it
+        memo[id(proc)] = proc
     block = copy.deepcopy(mine, memo)
     pairs = zip(_linears(shards[0]), _linears(shards[1]))
     for (path, dim, first), (_path, _dim, second) in list(pairs):
@@ -216,7 +204,7 @@ def _whole_block(shards: list, card: int, device: Any) -> Any:
 
 
 def _detach_views(stack: Any) -> None:
-    """Give the row shards their own storage again, one layer at a time, so the whole weights can go."""
+    """Gives the row shards their own storage again, so the whole weights can be freed."""
     import torch
     from torch import nn
 
@@ -254,7 +242,7 @@ def release(
     for_good: bool = False,
     logger: Any = None,
 ) -> bool:
-    """Free the whole blocks. ``for_good``: this load pairs no more (it ran out of memory)."""
+    """``for_good``: this load pairs no more (it ran out of memory)."""
     stack = _qwen_stack(pipe)
     state = stack.__dict__.get(_STATE) if stack is not None else None
     if state is None or state.blocks is None:
@@ -274,8 +262,6 @@ def make_room(
     plain: bool,
     logger: Any = None,
 ) -> None:
-    """Before a request that does not pair: whole blocks stay for a plain text-to-image render that fits beside them,
-    and go for an edit or a larger canvas, which then has the memory it has without pairs."""
     stack = _qwen_stack(pipe)
     state = stack.__dict__.get(_STATE) if stack is not None else None
     if state is None or state.blocks is None:
@@ -336,7 +322,6 @@ def pair_render(
     paired: bool,
     logger: Any = None,
 ) -> Iterator[None]:
-    """Around one pipeline call: ``paired`` = its two rows are two single renders, so they run one per card."""
     stack = _qwen_stack(pipe) if paired else None
     if stack is None or _ensure(stack, logger) is None:
         yield
@@ -350,10 +335,10 @@ def pair_render(
 
 
 def _plan_rows(rotary_emb: Any, segments: Any, key_valid: Any, prefix_len: int) -> Optional[list]:
-    """Per row ``(kept positions or None, segments, prefix length)``: the row without its padded prompt positions."""
+    """Per row (kept positions or None, segments, prefix length), without padded prompt positions."""
     if key_valid is None:
         return [(None, segments, prefix_len)] * 2
-    valid = key_valid.detach().bool().to("cpu")  # once per render, before the first block runs
+    valid = key_valid.detach().bool().to("cpu")
     out = []
     for row in valid:
         if bool(row.all()):
@@ -381,7 +366,7 @@ def run(
     segments: Any,
     key_valid: Any,
 ) -> Any:
-    """The block loop of a marked pair, row ``c`` whole on card ``c``; None = not a pair, tensor parallel runs it."""
+    """Runs a marked pair, row c whole on card c; None = not a pair, so tensor parallel runs it."""
     import torch
 
     state = stack.__dict__.get(_STATE)
@@ -414,7 +399,7 @@ def run(
     devices = stack._devices
     compact = tp2._kv_compactor() if kv_cache_mode == "extract" else None
     calls = []
-    # Every copy to the second card is queued before the first card gets its blocks, or it would wait behind them.
+    # Queue every copy to the second card before the first card's blocks, or it waits behind them.
     for c, (keep, segs, prefix_len) in enumerate(rows):
         h = hidden_states[c : c + 1]
         rope = rotary_emb if rotary_emb is None or rotary_emb.dim() == 2 else rotary_emb[c]
@@ -461,7 +446,7 @@ def run(
     try:
         outs = (first, state.worker.wait(second))
     finally:
-        # the error's traceback holds ``second``: the cycle would keep a whole block and the prefix K/V on the card
+        # The error's traceback holds ``second``: the cycle would keep a block and K/V on the card.
         second.pop("error", None)
     home = hidden_states.device
     joined = []

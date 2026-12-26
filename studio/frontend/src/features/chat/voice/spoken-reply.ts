@@ -11,8 +11,7 @@ import type { OpenAIChatCompletionsRequest } from "../types/api";
 import { audioPlayerTag } from "../utils/audio-player-tag";
 import { markdownToSpeechText } from "../utils/speech-text";
 
-// The backend runs no tools on a direct spoken reply and refuses one with an image, a video, extra clips or stop strings.
-// Where chat does not hear clips (Transformers), a clip sent any other way is transcribed, not answered.
+// Direct spoken replies refuse images and video; with chatAudio, also tools, stop strings and extra clips.
 export function canSpeakReplyDirectly(
   request: OpenAIChatCompletionsRequest,
   chatAudio: boolean | undefined,

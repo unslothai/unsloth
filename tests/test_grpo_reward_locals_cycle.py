@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO reward rewrite keeps locals() in a name. On CPython <= 3.12 a later locals() call in the
-same frame stores that dict in itself, so every rollout tensor of the step outlives the call until
-the cyclic GC runs. The name must be gone before any later locals() call."""
-
 import ast
 import inspect
 import textwrap
@@ -17,7 +13,7 @@ from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_comp
 
 def _rewritten():
     trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
-    # Read TRL's file: importing unsloth wraps GRPOTrainer, so getsource returns the wrapper.
+    # Read TRL's file: unsloth wraps GRPOTrainer, so getsource returns the wrapper.
     text = Path(inspect.getsourcefile(trl_grpo)).read_text(encoding = "utf-8")
     node = next(
         n
@@ -56,7 +52,6 @@ def test_reward_locals_alias_is_deleted_before_the_next_locals_call():
     bind = next(line for line, kind in lines if kind == "bind")
     deleted = [line for line, kind in lines if kind == "del" and line > bind]
     assert deleted, lines
-    # Every locals() call after the binding's own line comes after the del.
     assert not [
         line for line, kind in lines if kind == "locals" and bind < line < deleted[0]
     ], lines

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unmeasured context fallback is a guess, so it must not overrule an explicit request."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -135,7 +133,7 @@ class TestTheNotice:
         assert LlamaCppBackend._unmeasured_context_notice(requested) is None
 
     def test_it_does_not_cost_the_load_a_memory_warning(self):
-        """_record_load_warning keeps one slot, so the ceiling notice is held apart from memory warnings."""
+        """_record_load_warning keeps one slot, so the ceiling notice is held apart."""
         import ast
         import inspect
         import textwrap
@@ -169,12 +167,10 @@ class TestTheNotice:
             and isinstance(node.test, ast.Name)
             and node.test.id == "_unmeasured_ctx_notice"
         ]
-        # Both arms hold it, and there is one flush.
         assert len(held) == 2, held
         assert len(flushed) == 1, flushed
 
-        # The flush must come after this attempt's memory advisories; the arch-crash retry's
-        # pair belongs to a later attempt.
+        # The flush must follow this attempt's memory advisories, not the arch-crash retry's.
         advisories = {
             arg.id: node.lineno
             for node in ast.walk(func)
@@ -208,7 +204,6 @@ class TestTheMetalArm:
         assert _ctx_values(captured["cmd"])[-1] == str(NATIVE)
 
     def test_the_published_ceiling_is_not_below_what_launched(self, tmp_path, monkeypatch):
-        """The floor used to be published while the child ran at the request."""
         captured = self._launch_unmeasurable(tmp_path, monkeypatch, n_ctx = NATIVE)
         backend = captured["backend"]
         assert backend.max_context_length >= NATIVE
@@ -224,7 +219,6 @@ class TestTheMetalArm:
         assert captured["backend"].max_context_length == _FIT_MIN_CTX
 
     def test_auto_is_not_told_anything(self, tmp_path, monkeypatch):
-        """Auto made no request; an advisory on every unreadable header is noise."""
         captured = self._launch_unmeasurable(tmp_path, monkeypatch, n_ctx = 0)
         assert captured["backend"].last_load_warning is None
 

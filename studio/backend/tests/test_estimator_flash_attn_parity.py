@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A quantized V cache is always priced with flash attention on, since llama.cpp forces it."""
-
 import sys
 import types as _types
 from pathlib import Path
-
-# stub heavy deps before importing; same block as tests/test_memory_estimate.py
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -32,7 +28,7 @@ import routes.inference as ri  # noqa: E402
 from models.inference import EstimateMemoryRequest  # noqa: E402
 from core.inference.llama_cpp import _kv_bytes_per_elem  # noqa: E402
 
-# reuse the GGUF blob builder: a second copy of the writer would drift from the parser
+# Reuse the GGUF writer: a copy would drift from the parser.
 _kv_spec = _ilu.spec_from_file_location(
     "_kv_cache_estimation_for_flash_attn_parity",
     Path(__file__).resolve().parent / "test_kv_cache_estimation.py",
@@ -41,7 +37,7 @@ _kv_mod = _ilu.module_from_spec(_kv_spec)
 _kv_spec.loader.exec_module(_kv_mod)
 _make_gguf_bytes = _kv_mod._make_gguf_bytes
 
-# Qwen3-0.6B's real shape, so the ratios below match the measured ones
+# Qwen3-0.6B's real shape.
 _QWEN3_FIELDS = {
     "context_length": 40960,
     "block_count": 28,
@@ -79,7 +75,6 @@ _RAGGED_SWA_FIELDS = {
 
 @pytest.fixture
 def ragged_swa_gguf(tmp_path):
-    """Narrow SWA V pads to max without flash attention, so f16 moves; quantized V forces it."""
     fields = {"general.architecture": "gemma3"}
     fields.update({f"gemma3.{k}": v for k, v in _RAGGED_SWA_FIELDS.items()})
     path = tmp_path / "ragged-swa.gguf"
@@ -89,7 +84,7 @@ def ragged_swa_gguf(tmp_path):
 
 @pytest.fixture
 def qwen3_shaped_gguf(tmp_path):
-    # general.architecture must go FIRST: the reader needs it to know the key prefix
+    # general.architecture must be first: the reader needs the key prefix
     fields = {"general.architecture": "qwen3"}
     fields.update({f"qwen3.{k}": v for k, v in _QWEN3_FIELDS.items()})
     path = tmp_path / "qwen3-shaped.gguf"
@@ -98,7 +93,6 @@ def qwen3_shaped_gguf(tmp_path):
 
 
 def _estimate_through_route(**kwargs):
-    """Drive the real route far enough to capture what it hands the sizing call."""
     try:
         asyncio.run(
             ri.estimate_memory(
@@ -123,9 +117,6 @@ def _kv_bytes(
 @pytest.mark.parametrize("cache_type", ["q8_0", "q4_0", "q5_1", "iq4_nl"])
 @pytest.mark.parametrize("n_ctx", [4096, 32768])
 def test_a_quantized_cache_shrinks_both_axes_not_only_k(qwen3_shaped_gguf, cache_type, n_ctx):
-    """The load-bearing one. K and V are the same width in this model, so a correct
-    price is exactly ``bpe(type) / bpe(f16)`` of the f16 price. The old behaviour
-    shrank K and pinned V at f16, landing halfway."""
     f16 = _kv_bytes(qwen3_shaped_gguf, n_ctx, "f16")
     quantized = _kv_bytes(qwen3_shaped_gguf, n_ctx, cache_type)
     expected_ratio = _kv_bytes_per_elem(cache_type) / _kv_bytes_per_elem("f16")
@@ -139,7 +130,7 @@ def test_a_quantized_cache_shrinks_both_axes_not_only_k(qwen3_shaped_gguf, cache
 
 
 def test_the_measured_llama_cpp_reservations_are_reproduced(qwen3_shaped_gguf):
-    """Figures llama-server b10632 actually allocated for this model shape, not a ratio."""
+    """MiB that llama-server b10632 actually allocated for this shape."""
     mib = 1024 * 1024
     for n_ctx, cache_type, allocated_mib in (
         (4096, "q8_0", 238.0),
@@ -155,7 +146,6 @@ def test_the_measured_llama_cpp_reservations_are_reproduced(qwen3_shaped_gguf):
 
 
 def test_an_f16_cache_is_unchanged_by_the_flash_attn_rule(qwen3_shaped_gguf):
-    """f16 path unchanged: flash attention stays on llama.cpp auto-detection; padded-V applies."""
     mib = 1024 * 1024
     assert _kv_bytes(qwen3_shaped_gguf, 4096, "f16") / mib == pytest.approx(448.0)
     assert _kv_bytes(qwen3_shaped_gguf, 32768, "f16") / mib == pytest.approx(3584.0)
@@ -164,17 +154,12 @@ def test_an_f16_cache_is_unchanged_by_the_flash_attn_rule(qwen3_shaped_gguf):
 
 @pytest.mark.parametrize("wide_type", ["bf16", "f32"])
 def test_a_cache_wider_than_f16_does_not_force_flash_attention(qwen3_shaped_gguf, wide_type):
-    """The rule keys on "quantized", not on "not f16". bf16 and f32 are neither
-    quantized nor eligible for the forced-FA path, so they keep the conservative
-    padding."""
     f16 = _kv_bytes(qwen3_shaped_gguf, 4096, "f16")
     wide = _kv_bytes(qwen3_shaped_gguf, 4096, wide_type)
     assert wide >= f16, f"{wide_type} priced {wide} below the f16 price {f16}"
 
 
 def test_a_quantized_v_in_the_extra_arguments_is_read_the_same_way(qwen3_shaped_gguf):
-    """The panel field is not the only way to ask for one. An extras-supplied
-    --cache-type-v must reach the same rule, because it reaches the same child."""
     field = ri._gguf_runtime_bytes(qwen3_shaped_gguf, 4096, None, 1, "q4_0", False).kv_bytes
     extras = ri._gguf_runtime_bytes(
         qwen3_shaped_gguf,
@@ -191,7 +176,6 @@ def test_a_quantized_v_in_the_extra_arguments_is_read_the_same_way(qwen3_shaped_
 
 
 def test_a_cpu_only_manual_launch_is_not_charged_for_a_pinned_card(monkeypatch, qwen3_shaped_gguf):
-    """A zero-layer manual launch is CPU-only and must not be charged for pinned cards."""
     one = ri._gguf_runtime_bytes(
         qwen3_shaped_gguf, 32768, None, 4, "f16", False, None, None, n_devices = 1
     )
@@ -238,9 +222,7 @@ def test_a_cpu_only_manual_launch_is_not_charged_for_a_pinned_card(monkeypatch, 
 
 
 def test_an_inherited_gpu_layer_count_is_read_in_auto(monkeypatch, qwen3_shaped_gguf):
-    """Auto emits no -ngl on the fitting path, so LLAMA_ARG_N_GPU_LAYERS is the only
-    layer policy the child sees and llama.cpp's fitter will not overrule it
-    (common/fit.cpp:463, "n_gpu_layers already set by user")."""
+    """Auto emits no -ngl when fitting, so the env count rules (common/fit.cpp:463)."""
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS", raising = False)
     assert ri._gguf_offloaded_layer_fraction("auto", None, 27, None) == 1.0
 
@@ -251,7 +233,7 @@ def test_an_inherited_gpu_layer_count_is_read_in_auto(monkeypatch, qwen3_shaped_
     half = ri._gguf_offloaded_layer_fraction("auto", None, 27, None)
     assert 0.0 < half < 1.0, f"a partial inherited count priced {half}"
 
-    # -1 and auto are llama.cpp's own default, so they are not an override
+    # -1 and auto are llama.cpp's default, not an override
     for auto_value in ("-1", "auto", ""):
         monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", auto_value)
         assert ri._gguf_offloaded_layer_fraction("auto", None, 27, None) == 1.0
@@ -260,7 +242,6 @@ def test_an_inherited_gpu_layer_count_is_read_in_auto(monkeypatch, qwen3_shaped_
 def test_an_explicit_ngl_in_the_extras_still_beats_the_inherited_count(
     monkeypatch, qwen3_shaped_gguf
 ):
-    """argv is parsed after the env and wins, so an extras -ngl beats LLAMA_ARG_N_GPU_LAYERS."""
     monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "0")
     assert ri._gguf_offloaded_layer_fraction("auto", None, 27, ["-ngl", "999"]) == 1.0
 
@@ -268,7 +249,6 @@ def test_an_explicit_ngl_in_the_extras_still_beats_the_inherited_count(
 def test_pass_through_adapters_are_charged_and_follow_the_base_placement(
     tmp_path, qwen3_shaped_gguf
 ):
-    """Each --lora or --control-vector adapter is resident, so its bytes must be charged too."""
     from core.inference.llama_cpp import _sidecar_adapter_bytes
 
     lora = tmp_path / "adapter.gguf"
@@ -278,7 +258,6 @@ def test_pass_through_adapters_are_charged_and_follow_the_base_placement(
     assert _sidecar_adapter_bytes(["--lora", str(tmp_path / "missing.gguf")]) is None
     assert _sidecar_adapter_bytes([]) == 0
 
-    # driven through the breakdown so a computed-but-dropped term fails
     config = SimpleNamespace(
         identifier = "local",
         gguf_file = qwen3_shaped_gguf,
@@ -327,8 +306,7 @@ def _flash_attn_caps(monkeypatch, supported):
 def test_flash_attention_follows_the_launch_argv_not_the_inherited_env(
     monkeypatch, qwen3_shaped_gguf
 ):
-    """The managed --flash-attn on is parsed after LLAMA_ARG_FLASH_ATTN, so only the
-    extras can turn it off; a build without the flag drops both flag and env."""
+    """The managed --flash-attn on beats LLAMA_ARG_FLASH_ATTN."""
     monkeypatch.delenv("LLAMA_ARG_FLASH_ATTN", raising = False)
     _flash_attn_caps(monkeypatch, True)
     on = _runtime(qwen3_shaped_gguf)
@@ -344,7 +322,6 @@ def test_flash_attention_follows_the_launch_argv_not_the_inherited_env(
 
 
 def test_grok_is_priced_without_flash_attention(monkeypatch, qwen3_shaped_gguf):
-    """llama.cpp forces flash attention off for Grok whatever the launch asks for."""
     monkeypatch.delenv("LLAMA_ARG_FLASH_ATTN", raising = False)
     _flash_attn_caps(monkeypatch, True)
     off = _runtime(qwen3_shaped_gguf, ["--flash-attn", "off"])
@@ -359,7 +336,6 @@ def test_grok_is_priced_without_flash_attention(monkeypatch, qwen3_shaped_gguf):
 
 
 def test_the_admission_estimate_keeps_the_no_flash_reserve(monkeypatch, ragged_swa_gguf):
-    """The admission estimate keeps the no-flash reserve, or a respawn can take training VRAM."""
     monkeypatch.delenv("LLAMA_ARG_FLASH_ATTN", raising = False)
     monkeypatch.delenv("LLAMA_ARG_FIT", raising = False)
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS", raising = False)
@@ -377,12 +353,10 @@ def test_the_admission_estimate_keeps_the_no_flash_reserve(monkeypatch, ragged_s
         ).kv_bytes
 
     def panel(extras = None):
-        """What the panel shows: the plan, not the reserve."""
         return ri._gguf_runtime_bytes(ragged_swa_gguf, 32768, extras, 1, "f16", False).kv_bytes
 
     managed = kv()
     priced_off = kv(["--flash-attn", "off"])
-    # control: the two readings must differ on this shape, or nothing below holds
     assert priced_off > managed
 
     assert kv(["--fit", "off"]) == priced_off
@@ -392,7 +366,7 @@ def test_the_admission_estimate_keeps_the_no_flash_reserve(monkeypatch, ragged_s
 
     assert kv(["-ngl", "99"]) == priced_off
 
-    # the fitter re-places the respawn, so reserving for it would refuse contexts that fit
+    # the fitter re-places the respawn, so reserving would refuse fitting contexts
     assert kv() == managed
 
     # llama.cpp has no flash-attention-off respawn in tensor mode

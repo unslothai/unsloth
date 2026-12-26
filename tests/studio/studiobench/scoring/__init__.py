@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pure functions over plain data: nothing here touches Playwright, a browser, a socket or the clock."""
+"""Pure: nothing here does I/O."""
 
 from .anchors import (  # noqa: F401
     DEFAULT_NOISE_FLOOR_PCT,

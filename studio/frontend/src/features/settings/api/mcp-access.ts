@@ -8,7 +8,6 @@ const MCP_ACCESS_PATH = "/api/settings/mcp-access";
 
 export type McpToolSetting = {
   name: string;
-  /** the tool's module, used to group rows */
   area: string;
   enabled: boolean;
   chat?: boolean;
@@ -16,11 +15,9 @@ export type McpToolSetting = {
 
 export type McpAccessSettings = {
   enabled: boolean;
-  /** UNSLOTH_STUDIO_ENABLE_MCP=1 forces this on and disables the switch */
+  /** UNSLOTH_STUDIO_ENABLE_MCP=1 forces this on. */
   forcedByEnv: boolean;
-  /** backend-reported URL used as the snippet fallback */
   url: string;
-  /** null when an older backend sends no tool list */
   tools: McpToolSetting[] | null;
 };
 
@@ -49,7 +46,7 @@ export function mcpAccessFromApi(
   };
 }
 
-// One request at a time, page-wide: writes can finish out of order, and reads can be stale.
+// Serialize requests: writes can finish out of order.
 let queue: Promise<unknown> = Promise.resolve();
 
 function request(
@@ -79,7 +76,6 @@ export function updateMcpAccess(enabled: boolean): Promise<McpAccessSettings> {
   });
 }
 
-/** Turns tools on or off by name; the server merges them into the stored list. */
 export function updateMcpTools(
   states: Readonly<Record<string, boolean>>,
 ): Promise<McpAccessSettings> {

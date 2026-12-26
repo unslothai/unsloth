@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A regex target_modules naming gate/up/down_proj must reach the routed experts exactly like the
-equivalent leaf list, on real (tiny) MoE architectures. Before the fix a regex without an
-``mlp``/``experts`` path segment resolved no expert parameters, so only shared-expert Linears
-trained, with no warning."""
+"""A regex naming MoE gate/up/down_proj must reach the routed experts like the leaf list."""
 
 import copy
 import logging
@@ -47,7 +44,7 @@ def _tiny_moe(repo):
     if repo not in _MODELS:
         try:
             config = transformers.AutoConfig.from_pretrained(repo, revision = _REVISIONS.get(repo))
-        except Exception as exc:  # offline runner
+        except Exception as exc:
             pytest.skip(
                 reason = f"cannot load the config of {repo} (offline or unknown architecture): {exc}"
             )
@@ -84,7 +81,6 @@ def test_regex_naming_mlp_leaves_matches_list(repo):
     assert get_moe_target_parameters(model, USER_REGEX) == from_list
     assert get_moe_target_parameters(model, ALTERNATION_REGEX) == from_list
 
-    # End to end through PEFT: same trainable count as the list.
     list_count = _trainable(model, ALL_LEAVES, from_list)
     regex_count = _trainable(model, USER_REGEX, get_moe_target_parameters(model, USER_REGEX))
     assert regex_count == list_count
@@ -120,7 +116,6 @@ def test_default_calls_unchanged(repo):
     assert get_moe_target_parameters(model, "gate_proj") == get_moe_target_parameters(
         model, ["gate_proj"]
     )
-    # Path-tagged regexes keep their previous resolution.
     assert get_moe_target_parameters(model, ".*mlp.*proj") == get_moe_target_parameters(
         model, ["gate_proj", "up_proj", "down_proj"]
     )
@@ -144,7 +139,7 @@ def test_regex_naming_mlp_leaf_on_attention_path_warns(caplog):
 def test_layer_scoped_regex_does_not_widen_to_every_layer(repo):
     from unsloth.models._utils import get_moe_target_parameters, get_moe_target_modules
     model = _tiny_moe(repo)
-    # Expert target_parameters attach in every layer, so a regex scoped to layer 0 must not reach them.
+    # Expert target_parameters attach in every layer, so a layer-0 regex must not reach them.
     for regex in (
         r"^model\.layers\.0\..*\.(gate_proj|down_proj)$",
         r"^(?!.*layers\.0\.).*\.(gate_proj|up_proj|down_proj)$",
@@ -161,7 +156,6 @@ def test_regex_probes_only_the_loaded_models_paths(repo):
     stack = next(
         name.split("layers.")[0] for name, _ in model.named_parameters() if "experts" in name
     )
-    # Excluding this model's decoder, or naming another architecture's decoder, reaches no expert.
     other = "language_model.model." if stack != "language_model.model." else "model."
     for regex in (
         rf"^(?!{re.escape(stack)}layers\.).*\.(q_proj|gate_proj|down_proj)$",
@@ -194,7 +188,6 @@ def test_regex_excluding_the_expert_block_reaches_no_expert():
         "experts.up_proj",
         "experts.down_proj",
     ]
-    # The experts live under mixer: a regex excluding mixer must not train them.
     assert get_moe_target_parameters(model, r"^(?!.*mixer).*\.(q_proj|up_proj|down_proj)$") is None
 
 
@@ -204,7 +197,7 @@ def test_layer_scoped_regex_warns_only_when_peft_reaches_no_expert(repo, caplog)
 
     model = _tiny_moe(repo)
     regex = r"^model\.layers\.0\..*\.(gate_proj|down_proj)$"
-    # transformers 4.x per-expert Linears in layer 0 are matched by PEFT directly: no warning there.
+    # transformers 4.x per-expert Linears in layer 0 are matched by PEFT directly: no warning.
     reached = any(
         re.fullmatch(regex, name) for name, _ in model.named_modules() if "experts" in name
     )

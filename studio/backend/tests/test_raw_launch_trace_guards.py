@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Raw Triton launches must decline under jit.trace, FakeTensor and mode wrappers: tests run on CPU with spied launches."""
-
 from __future__ import annotations
 
 import contextlib
@@ -29,8 +27,6 @@ from core.inference import video_minimax_h3_rowmod as R  # noqa: E402
 
 
 class _PlusOneContiguous(TorchFunctionMode):
-    """Observes every torch call; adds one to ``contiguous`` results (a mode that transforms an op)."""
-
     def __init__(self):
         super().__init__()
         self.seen = []
@@ -145,7 +141,7 @@ def test_flux3_fake_tensors_never_reach_the_launch(fake_cuda, monkeypatch):
     x, w, cos, sin, dt = _flux_args()
     mode = FakeTensorMode(allow_non_fake_inputs = True)
     fx, fw, fc, fs = (mode.from_tensor(t) for t in (x, w, cos, sin))
-    assert not qr.eligible(fx, fw, fc, fs, dt)  # a fake tensor outside the mode
+    assert not qr.eligible(fx, fw, fc, fs, dt)
     norm = torch.nn.RMSNorm(128, eps = 1e-6)
     with mode, torch.no_grad():
         assert qr._fused_one(norm, fx, (fc, fs), dt) is None

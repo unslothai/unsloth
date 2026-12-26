@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Parallel engines need their own UNSLOTH_STUDIO_HOME; a shared one lets one wipe another's auth."""
-
 import re
 from pathlib import Path
 
@@ -61,7 +59,7 @@ def test_each_engine_gets_its_own_studio_home():
         "$studio_home/auth/.bootstrap_password, so the engines would race on each other's "
         "credentials."
     )
-    # The home must vary by the engine token; resolved through one level of shell indirection.
+    # The home must vary by engine, possibly through one level of shell variables.
     assignments = dict(re.findall(r"(?m)^\s*(\w+)=(.+?)\s*\\?$", run))
     assignment = next((l for l in run.splitlines() if "UNSLOTH_STUDIO_HOME=" in l), "")
     value = assignment.split("UNSLOTH_STUDIO_HOME=", 1)[1]
@@ -82,7 +80,6 @@ def test_each_engine_gets_its_own_studio_home():
 
 
 def test_the_script_still_derives_the_home_it_wipes_from_the_environment():
-    """The isolation above is only real while the script honours the override."""
     src = SCRIPT.read_text(encoding = "utf-8")
     assert 'studio_home="${UNSLOTH_STUDIO_HOME:-' in src, (
         "run-studio-indicator-browser.sh no longer takes its studio home from "
@@ -96,7 +93,6 @@ def test_the_script_still_derives_the_home_it_wipes_from_the_environment():
 
 
 def test_a_failure_in_one_engine_is_still_a_failure_of_the_step():
-    """Backgrounding makes `set -e` stop protecting the step. This is the classic hole."""
     run = str(_indicator_step().get("run", ""))
     assert re.search(r"\bwait\b", run), "the step does not wait on its background jobs at all"
     assert re.search(r"exit\s+\"?\$", run) or "::error::" in run, (
@@ -106,7 +102,6 @@ def test_a_failure_in_one_engine_is_still_a_failure_of_the_step():
 
 
 def test_all_engines_are_waited_on_before_the_step_gives_up():
-    """A bail-on-first-failure would report one engine and hide the other two."""
     run = str(_indicator_step().get("run", ""))
     assert not re.search(r"wait[^\n]*\|\|\s*exit", run), (
         "the step exits on the first failing engine, so a run where two engines regress "
@@ -115,7 +110,7 @@ def test_all_engines_are_waited_on_before_the_step_gives_up():
 
 
 def test_each_isolated_home_still_reaches_the_installed_studio_venv():
-    """Each per-engine home must link the installed unsloth_studio venv, or launches exit before binding."""
+    """Each per-engine home must link the installed venv, or launches exit before binding."""
     run = str(_indicator_step().get("run", ""))
     assert "unsloth_studio" in run, (
         "the per-engine homes no longer connect to the installed studio venv, so every "
@@ -129,7 +124,6 @@ def test_each_isolated_home_still_reaches_the_installed_studio_venv():
 
 
 def test_the_cli_still_resolves_the_venv_from_the_studio_home():
-    """The symlink is only correct while the CLI looks there. Pin the path it uses."""
     src = (REPO / "unsloth_cli" / "commands" / "studio.py").read_text(encoding = "utf-8")
     assert 'STUDIO_HOME / "unsloth_studio"' in src, (
         "unsloth_cli no longer resolves the studio venv at STUDIO_HOME/unsloth_studio, so "
@@ -139,7 +133,7 @@ def test_the_cli_still_resolves_the_venv_from_the_studio_home():
 
 
 def test_a_fresh_home_is_only_safe_for_an_api_only_suite():
-    """Fresh per-engine homes are only cheap while the suite stays API-only with no downloaded model."""
+    """Fresh per-engine homes are cheap only while the suite is API-only with no model."""
     src = SCRIPT.read_text(encoding = "utf-8")
     assert "UNSLOTH_API_ONLY=1" in src, (
         "run-studio-indicator-browser.sh no longer boots API-only. A fresh per-engine "
@@ -149,7 +143,6 @@ def test_a_fresh_home_is_only_safe_for_an_api_only_suite():
 
 
 def test_the_frontend_is_served_from_the_package_not_the_studio_home():
-    """The load-bearing fact: a fresh home does not mean a fresh frontend build."""
     run_py = (REPO / "studio" / "backend" / "run.py").read_text(encoding = "utf-8")
     line = next((l for l in run_py.splitlines() if l.startswith("_DEFAULT_FRONTEND_PATH")), None)
     assert line, "run.py no longer defines _DEFAULT_FRONTEND_PATH"
@@ -162,7 +155,6 @@ def test_the_frontend_is_served_from_the_package_not_the_studio_home():
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_each_engine_keeps_a_distinct_artifact_path(engine):
-    """Shared log paths would interleave three engines into one unreadable file."""
     src = SCRIPT.read_text(encoding = "utf-8")
     for pattern in ("logs/playwright-indicator-$slug", "logs/studio-indicator-$slug.log"):
         assert (

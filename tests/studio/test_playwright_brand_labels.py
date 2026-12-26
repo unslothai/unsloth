@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Branded labels the Playwright drivers wait for still exist in the app.
-
-#14473 renamed "Studio-managed folder" to "Unsloth-managed folder" in the working folder picker, and
-playwright_project_folders.py kept waiting for the old text, so the browser smoke failed on every PR
-that ran it. A rename is caught here, in seconds, instead of in a browser job.
-"""
+"""A renamed UI label fails here, before the browser drivers waiting for it."""
 
 import ast
 import functools

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao low-bit AdamW steps large weights in row chunks: the same update, smaller optimizer-step temporaries."""
-
 import importlib.util
 import os
 import sys
@@ -10,7 +8,7 @@ import types
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 torchao_optim = pytest.importorskip("torchao.optim")
 
@@ -84,7 +82,6 @@ def test_8bit_and_fp8_left_alone(name):
 
 
 def test_step_hooks_run_once_and_first(monkeypatch):
-    """A pre-hook that rescales gradients is seen by the chunked weights too; each hook fires once per step."""
     calls = {"pre": 0, "post": 0}
 
     def pre(opt, args, kwargs):
@@ -113,8 +110,7 @@ def test_kill_switch(monkeypatch):
 
 
 def test_trainer_hook_installs_it():
-    """The Trainer.create_scheduler patch chunks a torchao low-bit optimizer, also under accelerate's wrapper."""
-    # The optimizers directory as a package of its own, so its relative import resolves without importing Unsloth.
+    # A package of its own, so the relative import resolves without importing Unsloth.
     package = types.ModuleType("_unsloth_optimizers_under_test")
     package.__path__ = [os.path.abspath(OPT_DIR)]
     sys.modules[package.__name__] = package
@@ -171,5 +167,5 @@ def test_step_transient_shrinks_on_gpu(monkeypatch):
         peaks[chunk] = torch.cuda.max_memory_allocated() - base
         del opt, p
         torch.cuda.empty_cache()
-    # 64M elements: torchao holds ~24 bytes / element at once; 16M-element chunks hold a quarter of that.
+    # 64M elements in 16M chunks should need about a quarter of the temporaries.
     assert peaks[True] < 0.4 * peaks[False], peaks

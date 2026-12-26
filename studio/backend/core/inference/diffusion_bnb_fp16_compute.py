@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""bitsandbytes 4-bit image pipelines on a GPU with float16 tensor cores and no bfloat16 (Volta, Turing).
-
-The published 4-bit files store ``bnb_4bit_compute_dtype: bfloat16`` and the loaders keep it whatever dtype the pipeline
-runs in, so every 4-bit layer casts to a format these cards only emulate. Those layers compute in float16 instead: as
-they are in a float16 pipeline, and scaled (``diffusion_fp16_cores``) in a float32 pipeline or a bfloat16 text encoder.
-``UNSLOTH_DIFFUSION_BNB_FP16_COMPUTE=0`` keeps the stored dtype."""
+"""bnb 4-bit on Volta/Turing computes in float16; UNSLOTH_DIFFUSION_BNB_FP16_COMPUTE=0 keeps the stored dtype."""
 
 from __future__ import annotations
 
@@ -35,13 +30,12 @@ def _forward(self: Any, x: Any) -> Any:
     if x.dtype == torch.float16 or self.compute_dtype != torch.float16 or x.numel() == 0:
         return stock(self, x)
 
-    # a weight that lost its quant state in a move takes the layer's, as the stock forward does
     state = getattr(self.weight, "quant_state", None) or self.quant_state
 
     def dense() -> Any:
         return sys.modules["bitsandbytes"].functional.dequantize_4bit(self.weight.data, state)
 
-    # A move keeps the quant state object; requantizing (a LoRA merged or unmerged) makes a new one.
+    # A move keeps the quant state object; requantizing (LoRA merge/unmerge) makes a new one.
     return scaled_matmul(self, x, lambda half: stock(self, half), dense, version = state)
 
 
@@ -51,7 +45,7 @@ def install_bnb_fp16_compute(
     logger: Optional[Any] = None,
     explicit_off: bool = False,
 ) -> int:
-    """Number of 4-bit layers moved from bfloat16 to float16 compute. Before offload hooks: they capture ``forward``."""
+    """Call before offload hooks, which capture forward."""
     linear_cls = getattr(getattr(sys.modules.get("bitsandbytes"), "nn", None), "Linear4bit", None)
     if (
         linear_cls is None

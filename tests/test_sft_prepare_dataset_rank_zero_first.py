@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Zoo's sft_prepare_dataset replaces the body of TRL's SFTTrainer._prepare_dataset, which dropped
-TRL's main_process_first window: under DDP every rank tokenized the train split at once. The
-generated trainer wraps _prepare_dataset in Zoo's rank_zero_first_prepare when the installed Zoo
-has it. Read from source (CPU only): the rewrite is applied to TRL's own sft_trainer module."""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +28,7 @@ def _constants():
 
 
 def _rewritten_init():
-    # The file, not the class: once Unsloth is imported, the module's SFTTrainer is the generated one.
+    # Read the file: once Unsloth is imported, the module's SFTTrainer is the generated one.
     spec = importlib.util.find_spec("trl.trainer.sft_trainer")
     if spec is None or spec.origin is None:
         pytest.skip("trl is not installed")
@@ -55,7 +50,6 @@ def test_generated_init_still_parses_and_wraps_prepare_dataset():
 
 
 def _run_injected_block(dataset_utils):
-    """Execute the injected lines on their own, with a stand-in Zoo module."""
     _, replacement = _constants()
     block = re.sub(r"\\1", "", replacement).replace("\\n", "\n")
     block = block[: block.index("train_dataset = self._prepare_dataset(")]

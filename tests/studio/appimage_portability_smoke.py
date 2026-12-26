@@ -27,8 +27,7 @@ ROOT_ID = "a" * 64
 DESKTOP_SECRET = "appimage-portability-secret"
 
 
-# Dispositions where the app gave up on the fixture; without them the run just times out.
-# ExternalConflict means another backend owns the port.
+# ExternalConflict: another backend owns the port.
 _GAVE_UP_MARKERS = (
     "start_managed_repair command called",
     "disposition=ManagedStale",

@@ -29,7 +29,6 @@ export const ARTIFACT_CARD_SPLIT_TRIGGER_CLASS =
 export const ARTIFACT_CARD_MENU_CLASS =
   "min-w-56 rounded-lg p-1 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5";
 
-// Same slot for every glyph so labels line up.
 export function MenuGlyph({ icon, className }: { icon: IconSvgElement; className?: string }) {
   return (
     <span aria-hidden={true} className="flex size-4.5 shrink-0 items-center justify-center">

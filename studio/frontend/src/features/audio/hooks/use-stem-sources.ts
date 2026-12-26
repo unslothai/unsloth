@@ -25,10 +25,9 @@ function cachedPeaks(clipId: string): readonly number[] | undefined {
   return peaks;
 }
 
-// Peaks only need the shape: decoding at 22.05 kHz halves the float buffer.
 const PEAKS_DECODE_RATE = 22_050;
 
-// From the Blob, not its object URL: the page's CSP (connect-src) refuses fetch() on blob: URLs.
+// The CSP refuses fetch() on blob: URLs, so read the Blob.
 async function decodePeaks(blob: Blob): Promise<number[]> {
   const bytes = await blob.arrayBuffer();
   const context = new OfflineAudioContext(1, 1, PEAKS_DECODE_RATE);
@@ -56,7 +55,7 @@ function groupKey(stems: readonly StemSourceInput[]): string {
   return stems.map((stem) => `${stem.clipId}\u0000${stem.url}`).join("\u0001");
 }
 
-/** Own cache, not the gallery's budgeted LRU, which would evict stems mid-playback. */
+/** Not the gallery's LRU, which would evict stems mid-playback. */
 export function useStemSources(
   stems: readonly StemSourceInput[],
   attempt = 0,

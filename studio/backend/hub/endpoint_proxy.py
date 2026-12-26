@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Same-origin relays to custom Hub endpoint and datasets server; first path segment names the
-endpoint so caches never mix answers from two endpoints; HF token in X-HF-Authorization goes only
-to the configured endpoint"""
-
 from __future__ import annotations
 
 import asyncio
@@ -78,7 +74,6 @@ def _tag(upstream: str) -> str:
 
 
 def relay_path(prefix: str, upstream: str, default: str) -> Optional[str]:
-    """The relay's path for ``upstream``, or None when the browser can use the default directly."""
     return None if upstream == default else f"{prefix}/{_tag(upstream)}"
 
 
@@ -89,7 +84,7 @@ def _refuse(status: int, message: str) -> JSONResponse:
 
 
 def _rebase_link(link: str, upstream: str, base: str) -> str:
-    """Point pagination links at the proxy; a mirror may name itself or huggingface.co."""
+    """A mirror may name itself or huggingface.co in pagination links."""
     prefix = urlsplit(upstream).path.rstrip("/")
     parts = []
     for part in link.split(","):
@@ -113,7 +108,6 @@ _ASSET_HEADERS = {
 
 
 async def _capped(chunks, limit: int):
-    """Bound what a signed-out README asset load can pull through the server."""
     sent = 0
     async for chunk in chunks:
         sent += len(chunk)
@@ -123,14 +117,13 @@ async def _capped(chunks, limit: int):
 
 
 def _saved_only(endpoint: str) -> bool:
-    """A redirect's Location would name an endpoint the owner-only settings route keeps private."""
+    """A redirect's Location would leak a saved-only endpoint that settings keep owner-only."""
     from utils.hub_settings import saved_only_endpoints
     return endpoint in saved_only_endpoints()
 
 
 def build_router(prefix: str, upstream: Callable[[], str], *, anonymous_pages: bool) -> APIRouter:
-    """anonymous_pages redirects credential-less loads outside /api; off-host saved endpoints are
-    relayed without credentials so their URL stays private."""
+    """anonymous_pages redirects credential-less loads outside /api, except off-host ones of saved endpoints."""
     router = APIRouter()
 
     @router.api_route("/{path:path}", methods = ["GET", "HEAD"])
@@ -157,7 +150,6 @@ def build_router(prefix: str, upstream: Callable[[], str], *, anonymous_pages: b
                 or not endpoint_is_reachable_by(endpoint, client_ip(request))
             ):
                 return _refuse(401, "Sign in again to browse the Hub.")
-            # A Location would name an endpoint only the owner may read: relay the asset instead.
             if not (_saved_only(endpoint) and not is_loopback_host(client_ip(request))):
                 return RedirectResponse(target, status_code = 302)
             if not _ASSET_PATH.match(rest):

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Stands in for features/transformers-upgrade: the real barrel re-exports a .tsx dialog
-// that node --experimental-strip-types cannot parse.
+// The real barrel's .tsx breaks strip-types.
 
 export const calls = [];
 
@@ -66,7 +65,7 @@ export const useTransformersUpgradeDialogStore = {
   },
 };
 
-// Same rule as lib/upgrade-dialog-actions.ts: the PyPI release, else transformers main.
+// Mirrors lib/upgrade-dialog-actions.ts.
 export function upgradeInstallVersion(upgrade) {
   if (upgrade?.supported_in_pypi && upgrade?.pypi_version) {
     return upgrade.pypi_version;

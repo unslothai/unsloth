@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image stream tier, several images in one request: the images denoise together, each block running
-every image as its own batch-1 call before the next block, so a streamed block is uploaded once per step for all of
-them. On CPU with the tiny random release and a counting pageable streamer: the latents equal separate renders bit
-for bit, the uploads halve, a plan without room (or the kill switch, or an out-of-memory) renders them one after
-another, and a cancel stops both images and leaves the block hooks as they were."""
-
 from __future__ import annotations
 
 import sys
@@ -57,8 +51,6 @@ def pipe(h3i, tmp_path_factory):
 
 def _counting_streamer(h3i):
     class Counting(h3i.ModuleListStreamer):
-        """Counts uploads and knows which streamed blocks are on the device now."""
-
         def __init__(self, *a, **k):
             self.onloads = 0
             self.on: set = set()
@@ -78,7 +70,7 @@ def _counting_streamer(h3i):
 
 @pytest.fixture
 def streamed(h3i, pipe):
-    """The pipe as the stream tier: block 0 resident, block 1 streamed, a measured plan priced at 2048x2048."""
+    """Stream tier: block 0 resident, block 1 streamed, plan priced at 2048x2048."""
     blocks = pipe.transformer.transformer_blocks
     streamer = _counting_streamer(h3i)(blocks, "cpu", resident = 1)
     streamer._unsloth_role = "transformer"
@@ -86,7 +78,7 @@ def streamed(h3i, pipe):
     calls = []
 
     def on_device(module, _args):
-        # registered after the streamer's onload hook: every call of a streamed block runs on its upload
+        # Register after the streamer's onload hook, so each call sees whether its block was uploaded.
         calls.append(id(module) in streamer.on)
 
     checks = [blocks[1].register_forward_pre_hook(on_device)]
@@ -160,7 +152,6 @@ def test_two_images_together_equal_separate_renders_on_half_the_uploads(
     for a, b in zip(alone, together):
         assert a.dtype == b.dtype and torch.equal(a, b)
     assert not torch.equal(together[0], together[1])
-    # one upload per step serves both images, and both ran on it
     assert streamer.onloads == steps
     assert calls == [True] * (2 * steps)
     assert pipe._unsloth_h3_last_stats["lockstep"] == 2
@@ -222,7 +213,6 @@ def test_a_plan_without_room_for_the_second_image_renders_them_one_after_another
     alone = _render(pipe, [21, 22])
     monkeypatch.delenv(h3i.LOCKSTEP_ENV)
     room = h3i.lockstep_room_gb(pipe._unsloth_h3_plan, 256, 256)
-    # a second image's state larger than the room the plan leaves
     monkeypatch.setattr(h3i, "lockstep_state_gb", lambda *a, **k: room + 0.01)
     streamer.onloads = 0
     again = _render(pipe, [21, 22])
@@ -249,14 +239,14 @@ def test_the_room_is_what_the_plan_priced_past_one_image(h3i):
         base.update(kw)
         return h3i.H3ImagePlan(**base)
 
-    # at the 4 MP floor only the slack is left; 1024x1024 also leaves the floor's per-MP share
+    # At the 4 MP floor only slack is left; 1024x1024 also gets the floor's per-MP share.
     assert h3i.lockstep_room_gb(plan(), 2048, 2048) == pytest.approx(0.2)
     credit = h3i.STREAM_WORKING_GB_PER_MP * (4096 * 4096 // 4 - 1024 * 1024) / 1e6
     assert h3i.lockstep_room_gb(plan(), 1024, 1024) == pytest.approx(0.2 + credit)
     assert h3i.lockstep_room_gb(plan(working_gb = None), 1024, 1024) is None
     assert h3i.lockstep_room_gb(plan(placement = h3i.PLACE_RESIDENT), 1024, 1024) is None
     assert h3i.lockstep_room_gb(None, 1024, 1024) is None
-    # a 2048x2048 image's state (4096 image rows + 300 text rows at hidden 5376) is far under 0.2 GB
+    # 4096 image + 300 text rows at hidden 5376 are far under 0.2 GB.
     each = h3i.lockstep_state_gb(4396, 300, 4096, 96, 5376, 96)
     assert 0.05 < each < 0.2
 
@@ -322,7 +312,7 @@ def test_out_of_memory_in_group_setup_falls_back_to_separate_renders(
 
     def setup(self, *args, **kwargs):
         seen.append(1)
-        # the second image's set-up inside the group runs out of memory; separate renders set up again
+        # Only the second set-up fails; separate renders set up again.
         if len(seen) == 2:
             raise torch.OutOfMemoryError("CUDA out of memory (test setup)")
         return real(self, *args, **kwargs)
@@ -380,7 +370,6 @@ def test_cancel_stops_both_images_and_the_callback_runs_once_per_step(h3i, pipe,
     shape = steps_seen[0][1]
     steps_seen.clear()
     _render(pipe, [41, 42], callback_on_step_end = on_step)
-    # once per step (for both images), with the first image's latents in the shape a single render passes
     assert [i for i, _ in steps_seen] == list(range(h3i.H3_IMAGE_STEPS))
     assert all(s == shape for _, s in steps_seen)
 
@@ -440,7 +429,6 @@ def test_the_gate_runs_only_the_streamer_hooks_once_per_block(h3i):
     log.clear()
     owner.transformer_blocks[0](torch.randn(1, 4), None, None, None)
     assert log == ["on0", "run0", "off0"]
-    # no gate: every hook runs on every call
     log.clear()
     h3i.lockstep_blocks(owner, states[:2])
     assert log.count("on0") == 2 and log.count("off1") == 2
@@ -526,9 +514,9 @@ def test_the_pinned_prefetch_streamer_serves_every_image_from_one_upload(h3i):
     torch.cuda.synchronize()
     assert all(torch.equal(a, w) for a, w in zip(alone, want))
     assert all(torch.equal(t, w) for t, w in zip(together, want))
-    # separate: each image's forward copies the 3 streamed blocks; together: one forward copies them for both
+    # Separate forwards copy the 3 streamed blocks per image; a lockstep forward copies them once for both.
     assert mid["copies"] - before["copies"] == 2 * 3
-    assert after["copies"] - mid["copies"] == 2 * 3  # two lockstep forwards
+    assert after["copies"] - mid["copies"] == 2 * 3
     assert after["forwards"] - mid["forwards"] == 2
     assert after.get("missed", 0) == mid.get("missed", 0)
     assert after["prefetched"] > mid["prefetched"]
@@ -540,7 +528,6 @@ def test_the_pinned_prefetch_streamer_serves_every_image_from_one_upload(h3i):
 
 @pytest.fixture
 def sequential(h3i, pipe, monkeypatch):
-    """The pipe as the sequential tier (one big component on the card at a time); counts the DiT's entries."""
     saved_plan = pipe._unsloth_h3_plan
     pipe._unsloth_h3_plan = h3i.H3ImagePlan(
         placement = h3i.PLACE_SEQUENTIAL,
@@ -586,7 +573,6 @@ def test_the_sequential_tier_brings_the_dit_in_once_for_every_image(
 def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
     h3i, pipe, sequential, monkeypatch
 ):
-    """A lockstep group of N images places the sequential-tier VAE once, not once per image."""
     import torch
 
     monkeypatch.delenv(h3i.GROUP_VAE_DECODE_ENV, raising = False)

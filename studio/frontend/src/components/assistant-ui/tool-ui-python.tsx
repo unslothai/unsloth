@@ -66,14 +66,13 @@ function isStructuredResult(val: unknown): val is StructuredResult {
     "text" in val &&
     "images" in val &&
     "sessionId" in val &&
-    // Persisted content can carry anything, and the card reads name off each entry.
+    // Persisted content can carry anything, and the card reads each entry's name.
     isSandboxFileList(v.files)
   );
 }
 
 type RecordedPicture = { size?: number | null; copy?: PictureCopy };
 
-/** The copy to show once the file, null when it did not load, is no longer the one the run wrote. */
 function keptCopy(file: Blob | null, { size, copy }: RecordedPicture): string | undefined {
   const same = file !== null && (size == null || file.size === size);
   return same || !copy ? undefined : `data:${copy.mimeType};base64,${copy.data}`;
@@ -93,7 +92,6 @@ function PythonToolImage({
   onOpen: () => void;
 }) {
   const t = useT();
-  // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
   const blob = state.status === "loaded" ? state.blob : null;
@@ -159,7 +157,7 @@ export function ToolPictures({
   const open = (start: number) =>
     openImageViewer(
       images.map((name, index) => {
-        // A later run can overwrite the file: open the picture on the page, not the file as it is now.
+        // A later run can overwrite the file, so open the picture shown on the page.
         const shown = loaded.current.get(name);
         return {
           key: name,
@@ -233,7 +231,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   const code = toolArgText((args as { code?: unknown })?.code);
   const firstLine = code.split("\n")[0]?.slice(0, 60) ?? "";
   const isRunning = isToolCallRunning(status);
-  // Args still streaming = the model is WRITING the code, not running it yet.
+  // Streaming args mean the model is still writing the code, not running it.
   const { propStatus } = useToolArgsStatus();
   const isWritingCode = isRunning && propStatus.code === "streaming";
 
@@ -253,7 +251,6 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     output = "";
   }
 
-  // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
@@ -282,8 +279,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   ) : null;
 
   return (
-    // The script renders outside ToolFallbackContent so it stays visible on reopen, except with
-    // tool calls set to collapsed; awaiting approval always shows it. Created files stay outside.
+    // Script is outside ToolFallbackContent: shown on reopen unless tool calls are collapsed; approval shows it.
     <ToolFallbackRoot
       data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
@@ -311,7 +307,6 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                       : "Running…"}
                 </span>
               </div>
-              {/* Live stdout streamed via tool_output SSE events. */}
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
           ) : taskLabel ? (

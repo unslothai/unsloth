@@ -19,7 +19,7 @@ test("the list keeps 340px and the detail pane keeps 480px", () => {
 });
 
 test("arrow keys step from the rendered width, not a wider stored one", () => {
-  // Stored 900px on a 1100px row renders clamped at 620px; Left must move off that edge.
+  // Stored 900px renders clamped at 620px on a 1100px row.
   assert.equal(keyboardSplitWidth(620, "ArrowLeft", 1100), 604);
   assert.equal(keyboardSplitWidth(620, "ArrowRight", 1100), 620);
   assert.equal(keyboardSplitWidth(500, "ArrowRight", 1100), 516);

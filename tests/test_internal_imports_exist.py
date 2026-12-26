@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Names unsloth and the installed unsloth_zoo import from each other or from themselves exist, except try-guarded ones; many sit in GPU or multi-GPU-only code."""
 
 import ast
 import importlib.util
@@ -53,7 +52,7 @@ def _open(text):
 
 
 class _Package:
-    """`roots`: the folder that holds each package. Names `package` imports from any of them are looked up."""
+    """`roots` maps each package to the folder that holds it."""
 
     def __init__(self, package, **roots):
         self.package, self.roots, self.modules = package, roots, {}
@@ -155,7 +154,7 @@ class _Package:
 
 
 def _installed(package):
-    """The folder that holds an installed package, or None. Nothing is imported."""
+    """Nothing is imported."""
     try:
         spec = importlib.util.find_spec(package)
     except (ImportError, ValueError):

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""YaRN passed to from_pretrained must reach the model, as `rope_scaling` or as transformers v5 /
-TRL's `rope_parameters` spelling (SFTConfig(model_init_kwargs = {"rope_parameters": ...})).
-
-Before: FastLanguageModel ignored `rope_parameters`, FastModel passed it to the model constructor
-(TypeError), and FastModel dropped `rope_scaling` entirely, so the model trained on plain RoPE."""
+"""YaRN passed as rope_scaling or v5/TRL's rope_parameters must reach the model."""
 
 import subprocess
 import sys

@@ -124,8 +124,7 @@ def test_wrapper_found_through_the_trainer_module_and_upstream_toggles_kept():
 
 
 def _decode_graphs(calls):
-    """rl.py's _decode_graphs with its real rl_generation scope, loaded by file path (importing
-    unsloth needs an accelerator); entering the scope and releasing for training are recorded."""
+    """Loaded by file path, because importing unsloth needs an accelerator."""
     spec = importlib.util.spec_from_file_location(
         "_unsloth_decode_graphs_ppo", RL_PY.with_name("_decode_graphs.py")
     )
@@ -181,7 +180,6 @@ def test_unwrap_generates_through_the_ppo_policy():
         out = unwrapped.policy.generate()
     assert not out.is_inference()
     assert "generate" not in vars(wrapper)
-    # Generation runs inside the RL scope; the decode buffers go before training resumes.
     assert calls == [
         "for_inference",
         "rl_generation",
@@ -329,7 +327,6 @@ def test_rollout_logits_freed_after_scoring():
     source = inspect.getsource(ppo.PPOTrainer.train)
     patched = edit("train", source)
     assert "unwrapped_model, logitss)" in patched
-    # Nothing past the rollout reads them.
     tail = patched.split("unwrapped_model, logitss)", 1)[1]
     assert "logitss" not in tail
     assert edit("generate_completions", source) == source

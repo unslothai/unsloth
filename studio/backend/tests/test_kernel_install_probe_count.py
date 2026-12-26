@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth install-kernels` spends no torch import on a check whose answer is already known."""
-
 from __future__ import annotations
 
 import os
@@ -38,7 +36,6 @@ def _site(
     broken = False,
     torch_ok = True,
 ):
-    """A PYTHONPATH with a fake torch that records its import, plus *kernel*'s extension."""
     site = tmp_path / "site"
     (site / "torch").mkdir(parents = True)
     marker = tmp_path / "torch_imported"
@@ -50,7 +47,6 @@ def _site(
     for i, (rel, source) in enumerate(files):
         path = site / rel
         path.parent.mkdir(parents = True, exist_ok = True)
-        # The extension itself (last file) fails to load, after it imported torch.
         last = i == len(files) - 1
         path.write_text(
             source + ("raise ImportError('undefined symbol')\n" if broken and last else "")
@@ -61,7 +57,7 @@ def _site(
 
 def _run_check(name, env, tmp_path):
     return subprocess.run(
-        # -S: only the fake site, so a real xformers / torch in this venv cannot answer.
+        # -S: a real xformers or torch in this venv must not answer.
         [sys.executable, "-S", "-c", kernel_install._load_check(name)],
         env = env,
         cwd = tmp_path,
@@ -101,7 +97,6 @@ def test_main_probes_torch_only_when_a_kernel_needs_a_wheel(monkeypatch):
     assert kernel_install.main([]) == 0
     assert probes == []
 
-    # One kernel without a working copy: probed once, and later kernels reuse the answer.
     monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: None)
     monkeypatch.setattr(kernel_install, "package_installs_offline_env", lambda: False)
     assert kernel_install.main([]) == 0
@@ -109,15 +104,13 @@ def test_main_probes_torch_only_when_a_kernel_needs_a_wheel(monkeypatch):
 
 
 def test_xformers_without_its_attention_kernels_fails_the_check(tmp_path):
-    # xformers 0.0.36+ beside PyPI's empty mslk: the extension registers, attention is missing,
-    # and `import unsloth` turns xformers off, so the installer must not call it loaded.
+    # xformers 0.0.36+ with an empty mslk registers but lacks attention; that is not loaded.
     env, _ = _site(tmp_path, kernel = "xformers")
     (tmp_path / "site" / "xformers" / "ops" / "fmha.py").write_text("")
     assert _run_check("xformers", env, tmp_path) != 0
 
 
-# mslk built for another torch: its library fails to load, and xformers 0.0.36 then retries it
-# python-only, which imports.
+# An mslk built for another torch fails natively, but xformers 0.0.36 retries it python-only.
 _NATIVE_ONLY_MSLK = (
     "import os\n"
     "if os.environ.get('MSLK_PYTHON_ONLY') != '1':\n"

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-VL ``patch_embed.proj`` (Conv3d, kernel == stride) as one F.linear.
-
-torch 2.9.x refuses cuDNN for bf16 / fp16 Conv3d on cuDNN 9.8-9.14 (``use_cudnn`` in
-Convolution.cpp; fixed in 2.10), and the 2.9 wheels ship 9.10.2, so it hits slow_conv3d
-(37 s for 4096 patches on an L4 vs under 1 ms as a matmul).
-ROCm: a cold MIOpen solver search fails at 16384+ patches; the matmul also avoids the slow first call.
-fp32 is allowed on ROCm because MiniMax-H3 runs this tower in float32.
-``UNSLOTH_PATCH_EMBED_LINEAR=0`` keeps the stock conv, ``=1`` forces it on any CUDA / ROCm torch.
-"""
+"""Run Qwen-VL `patch_embed.proj` as F.linear: avoids slow_conv3d on torch 2.9.x and MIOpen failures on ROCm."""
 
 from __future__ import annotations
 
@@ -38,8 +30,7 @@ def conv3d_skips_cudnn(
     cudnn_version: Optional[int],
     compiled_cudnn: Optional[int] = None,
 ) -> bool:
-    """True when this torch build runs half / bf16 Conv3d (kernel != 1) on the native kernel.
-    2.9.0 checks its compile-time cuDNN with no upper bound; 2.9.1+ checks the runtime one in [9.8, 9.15)."""
+    """True if half / bf16 Conv3d runs native: 2.9.0 compile-time cuDNN >= 9.8; 2.9.1+ runtime in [9.8, 9.15)."""
     v = _torch_version(torch_version)
     if v is None or v[:2] != (2, 9):
         return False
@@ -87,7 +78,6 @@ def _runtime_affected() -> bool:
 
 
 def is_patchify_conv3d(conv: Any) -> bool:
-    """A Conv3d that tiles its input: kernel == stride, no padding / dilation / groups."""
     import torch
 
     if not isinstance(conv, torch.nn.Conv3d) or type(conv).forward is not torch.nn.Conv3d.forward:
@@ -106,7 +96,7 @@ def is_patchify_conv3d(conv: Any) -> bool:
 
 
 def patch_conv_as_linear(x: Any, weight: Any, bias: Any) -> Any:
-    """``F.conv3d(x, weight, bias, stride = kernel)`` for x of shape [N, *weight.shape[1:]], as a matmul."""
+    """x has shape [N, *weight.shape[1:]]; stride equals the kernel."""
     import torch.nn.functional as F
 
     # flatten(1), not reshape(N, -1): an empty patch batch keeps its width.
@@ -119,7 +109,7 @@ def _is_cuda(x: Any) -> bool:
 
 
 def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
-    """CUDA: matching half / bf16. ROCm: also fp32, incl. fp32 pixels on a half / bf16 weight (H3 tower)."""
+    """CUDA: matching half / bf16. ROCm: also fp32, including fp32 pixels on a half / bf16 weight."""
     import torch
 
     half = (torch.bfloat16, torch.float16)
@@ -131,7 +121,6 @@ def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
 
 
 def _linear_patch_conv(module: Any, input: Any) -> Any:  # noqa: A002 - Conv3d.forward's keyword
-    """One patch per row ([N, C, kt, kh, kw]) on the GPU in a supported dtype: the matmul; anything else: stock."""
     import torch
 
     weight = module.weight
@@ -146,9 +135,7 @@ def _linear_patch_conv(module: Any, input: Any) -> Any:  # noqa: A002 - Conv3d.f
 
 
 def _linear_conv_forward(module: Any, input: Any, weight: Any, bias: Any) -> Any:  # noqa: A002
-    """``Conv3d._conv_forward`` replacement for a hook-owned forward; same rules as ``_linear_patch_conv``."""
     import torch
-
     if (
         input.dim() != 5
         or tuple(input.shape[1:]) != tuple(weight.shape[1:])
@@ -160,8 +147,6 @@ def _linear_conv_forward(module: Any, input: Any, weight: Any, bias: Any) -> Any
 
 
 def _hook_wraps_conv3d_forward(conv: Any) -> bool:
-    """True when the instance ``forward`` is a hook chain (``__wrapped__`` links, as diffusers and accelerate set)
-    ending at the stock ``Conv3d.forward`` bound to this module; any other replaced forward is left alone."""
     import torch
 
     fn = conv.__dict__.get("forward")
@@ -186,8 +171,6 @@ def install_patch_embed_linear(
     rocm: Optional[bool] = None,
     rocm_only: bool = False,
 ) -> int:
-    """Swap every ``*PatchEmbed.proj`` patchify Conv3d in the pipeline for the matmul; returns the count.
-    ``rocm_only`` keeps CUDA video loads unchanged."""
     mode = _mode()
     if mode == "off" or getattr(target, "device", None) != "cuda":
         return 0
@@ -222,8 +205,7 @@ def install_patch_embed_linear(
             if "forward" not in conv.__dict__:
                 conv.forward = types.MethodType(_linear_patch_conv, conv)
             elif _hook_wraps_conv3d_forward(conv) and "_conv_forward" not in conv.__dict__:
-                # An offload hook owns ``forward``: swap ``_conv_forward`` instead so the hook's onload runs
-                # first and the matmul sees the onloaded weight.
+                # An offload hook owns ``forward``: swapping ``_conv_forward`` lets its onload run first.
                 conv._conv_forward = types.MethodType(_linear_conv_forward, conv)
             else:
                 continue

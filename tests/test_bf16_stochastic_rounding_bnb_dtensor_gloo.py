@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding for bitsandbytes AdamW on DTensor weights (FSDP2 / TP shards), world 2.
-
-bitsandbytes Adam / AdamW step each DTensor's local shard (models/fsdp2_bnb_optim.py). Before, the rounding
-skipped every DTensor weight on that route, so a bfloat16 full finetune under FSDP2 or TP with the default
-8-bit AdamW rounded each update to nearest and lost every one below half a bfloat16 spacing. Now the shard
-steps with the same rounding a plain weight gets, seeded by the DTensor (param index + shard start)."""
-
 import importlib.util
 import os
 import sys
@@ -19,7 +12,7 @@ import torch
 
 ROOT = str(Path(__file__).resolve().parents[1])
 STEPS = 8
-LR = 1e-3  # under half the bfloat16 spacing below 1.0 (2**-9): round-to-nearest never moves a 1.0 weight
+LR = 1e-3  # Under half the bf16 spacing below 1.0, so round-to-nearest never moves a 1.0 weight.
 
 
 def _init(rank, world, port, backend):
@@ -98,10 +91,9 @@ def _worker(rank, world, port, out, root, device, layout, sr_env, sr_first):
             )
             parallelize_module(model, mesh, {"0": ColwiseParallel(), "1": RowwiseParallel()})
         params = list(model.parameters())
-        # 8-bit blockwise state for the weights, 32-bit for the small biases (bitsandbytes' min_8bit_size).
         opt = bnb.optim.AdamW8bit(params, lr = LR, weight_decay = 0.0, min_8bit_size = 4096)
         if sr_first:
-            # A Trainer may build the scheduler (which enables the rounding) before FSDP2 / TP localize.
+            # A Trainer may enable the rounding before FSDP2 / TP localize.
             covered = sr.enable_bf16_stochastic_rounding(opt, seed = 7, verbose = False)
             assert fsdp2_bnb_optim.localize_bnb_optimizer(opt)
         else:
@@ -189,13 +181,10 @@ def test_bnb_adamw_rounds_dtensor_shards_stochastically(device, layout, sr_first
         assert all(r["dtensor"]) and r["dtype_kept"], r
         assert r["covered"] == r["n_params"], r
         assert r["steps"] == [STEPS], r
-        # Both bitsandbytes state widths took part (8-bit weights, 32-bit biases).
         assert r["state_kinds"] == ["torch.float32", "torch.uint8"], r
         assert r["dtensor_rounds"] + r["bnb_fused_steps"] > 0, r
         if device == "cuda":
             assert r["bnb_fused_steps"] > 0, r
-        # Every weight started at 1.0 and Adam moves it by about LR per step: round-to-nearest keeps all of
-        # them at 1.0, stochastic rounding moves most of them and keeps the mean move near STEPS * LR.
         assert all(m > 0.5 for m in r["moved"]), r
         assert all(0.3 * STEPS * LR < c < 2 * STEPS * LR for c in r["mean_change"]), r
 

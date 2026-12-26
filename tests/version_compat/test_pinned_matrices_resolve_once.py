@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Every version matrix the pinned-symbol job builds from the network at import is resolved once per run. Each
-xdist worker imports the module itself; one worker whose PyPI fetch times out falls back to the hand-kept list,
-collects other tests than the rest, and xdist aborts the run ("Different tests were collected between gw0 and
-gw2" on the vLLM matrix)."""
+"""One xdist worker's PyPI timeout would make collected tests differ and abort the run."""
 
 from __future__ import annotations
 
@@ -17,7 +14,6 @@ SUITES = ("tests/version_compat", "tests/vllm_compat")
 
 
 def _calls(node) -> set[str]:
-    """Names called or referenced under `node`: a fetcher handed to a resolver counts as reached."""
     names = set()
     for sub in ast.walk(node):
         if isinstance(sub, ast.Call):

@@ -190,8 +190,7 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
-    # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
-    # the client (its clock and locale).
+    # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
@@ -237,8 +236,7 @@ def _without_card(character: dict) -> dict:
 def _with_normalized_book(fields: dict) -> dict:
     # Same shape as an imported book, so the prompt builder and export never see a raw one.
     if fields.get("characterBook"):
-        # normalize_book reads extensions.position/depth before the top-level ones the editor sets;
-        # the round trip also turns NaN and Infinity, which cannot be served, into null.
+        # The export round trip lets editor position/depth win and turns NaN/Infinity into null.
         book = fields["characterBook"]
         if isinstance(book.get("entries"), list):
             book = cards.export_book(book)

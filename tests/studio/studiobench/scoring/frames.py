@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Three headline frame numbers (time_in_jank_pct, jank_index, max_frame_ms), never one alone."""
-
 from __future__ import annotations
 
 import math
@@ -44,8 +42,6 @@ HISTOGRAM_EDGES_MS: tuple[float, ...] = (
 
 @dataclass
 class FrameStats:
-    """Everything derivable from one window of inter-frame deltas."""
-
     frames_total: int
     window_ms: float
     budget_ms: float
@@ -81,7 +77,7 @@ class FrameStats:
 
 
 def measure_refresh_interval_ms(deltas: Sequence[float]) -> tuple[float, str]:
-    """Median of the fastest quartile, not the minimum, which picks up coalesced or duplicated callbacks."""
+    """Median of the fastest quartile; the minimum picks up coalesced or duplicated callbacks."""
 
     usable = [float(d) for d in deltas if d is not None and math.isfinite(d) and d > 0]
     if len(usable) < 8:
@@ -102,7 +98,7 @@ def compute_frame_stats(
     attempted: bool = True,
     not_attempted_reason: str | None = None,
 ) -> FrameStats:
-    """attempted=False means no recorder was installed; a recorder that saw no frames is not zero jank."""
+    """A recorder that saw no frames is not zero jank."""
 
     if not attempted:
         reason = not_attempted_reason or "frame recorder not installed"
@@ -132,7 +128,7 @@ def compute_frame_stats(
         budget_ms, refresh_source = measure_refresh_interval_ms(usable)
 
     if not usable:
-        # The rAF-unscheduled trap: a hidden compositor stops scheduling callbacks, which is not zero jank.
+        # A hidden compositor stops scheduling rAF callbacks, which is not zero jank.
         reason = "frame recorder produced no frames (rAF may be unscheduled)"
         return FrameStats(
             frames_total = 0,
@@ -178,8 +174,6 @@ def compute_frame_stats(
 
 
 def build_histogram(deltas: Sequence[float]) -> list[dict[str, Any]]:
-    """Log-spaced frame histogram. Always present in the payload, never summarised away."""
-
     edges = list(HISTOGRAM_EDGES_MS)
     buckets = [
         {"lo_ms": edges[i], "hi_ms": edges[i + 1], "bucket_count": 0} for i in range(len(edges) - 1)
@@ -198,8 +192,6 @@ def build_histogram(deltas: Sequence[float]) -> list[dict[str, Any]]:
 
 
 def _percentile(ordered: Sequence[float], pct: float) -> float:
-    """Linear-interpolated percentile over an already sorted sequence."""
-
     if not ordered:
         raise ValueError("percentile of an empty sequence")
     if len(ordered) == 1:

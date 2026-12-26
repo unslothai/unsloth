@@ -134,7 +134,6 @@ function Get-StudioTempSubtree {
         [Parameter(Mandatory = $true)][string]$Root,
         [Parameter(Mandatory = $true)][string[]]$Patterns
     )
-    # Generic lists: += on arrays is quadratic.
     $found = New-Object 'System.Collections.Generic.List[string]'
     $unread = New-Object 'System.Collections.Generic.List[string]'
     $pending = New-Object 'System.Collections.Generic.List[string]'
@@ -143,7 +142,6 @@ function Get-StudioTempSubtree {
     while ($pending.Count -gt 0) {
         $visited++
         if ($visited -gt 200000) {
-            # Throw, not break: a truncated snapshot would look clean.
             throw ("the temp scan of $Root passed $visited directories without finishing. " +
                    "A partial snapshot would be read as a complete one, so this run cannot " +
                    "say whether a compiler ran.")
@@ -153,8 +151,6 @@ function Get-StudioTempSubtree {
         $entries = @()
         try { $entries = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
         catch {
-            # Record unread dirs so the before/after diff can withhold them. Classify from the error,
-            # not Test-Path, which throws on ACL-denied dirs.
             if (Test-StudioPathIsGone -ErrorRecord $_) { continue }
             try { $entries = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
             catch {
@@ -194,12 +190,10 @@ function Get-StudioTempArtifacts {
     $found = New-Object 'System.Collections.Generic.List[string]'
     $unread = New-Object 'System.Collections.Generic.List[string]'
     foreach ($root in (Get-StudioTempRoots)) {
-        # Recursive: PowerShell compiles into a per-invocation subdirectory.
         $scan = Get-StudioTempSubtree -Root $root -Patterns $patterns
         $found.AddRange([string[]]$scan.Files)
         $unread.AddRange([string[]]$scan.Unread)
     }
-    # Cast explicitly: an empty array unrolls to null, which the caller's HashSet rejects.
     return [pscustomobject]@{
         Files  = [string[]]$found.ToArray()
         Unread = [string[]]$unread.ToArray()
@@ -310,7 +304,6 @@ function Select-StudioCompilerLibraries {
             $libraries += $path
         }
     }
-    # Not comma-wrapped: the caller normalises with @(), and wrapping would nest an empty array.
     return $libraries
 }
 
@@ -335,12 +328,10 @@ function Start-StudioTempWatch {
             $watcher.Path = $root
             $watcher.IncludeSubdirectories = $true
             $watcher.NotifyFilter = [System.IO.NotifyFilters]::FileName
-            # The default 8 KB buffer overflows and silently drops events.
             $watcher.InternalBufferSize = 65536
             $identifier = "StudioTempWatch-" + [guid]::NewGuid().ToString('N')
             $null = Register-ObjectEvent -InputObject $watcher -EventName Created `
                 -SourceIdentifier $identifier
-            # Subscribe to Error so an overflowed watcher is not counted as covering its root.
             $errorIdentifier = $identifier + "-error"
             $null = Register-ObjectEvent -InputObject $watcher -EventName Error `
                 -SourceIdentifier $errorIdentifier
@@ -368,7 +359,6 @@ function Stop-StudioTempWatch {
     #>
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Handle)
 
-    # Delivery is async; settle before draining or the last events are lost.
     Start-Sleep -Milliseconds 750
 
     $seen = @()
@@ -447,7 +437,6 @@ function Test-StudioCompilerImage {
     param([string]$Image)
 
     if ([string]::IsNullOrEmpty($Image)) { return $false }
-    # Split explicitly: GetFileName uses the host's separators, wrong under Linux pwsh.
     $leaf = ($Image -split '[\\/]')[-1]
     foreach ($name in $script:CompilerNames) {
         if ($leaf -eq $name) { return $true }
@@ -469,7 +458,6 @@ function Select-StudioCompilerHits {
     foreach ($record in $Events) {
         $image = Get-StudioProcessImageName -Event $record
         if (-not (Test-StudioCompilerImage -Image $image)) { continue }
-        # Skip compilers spawned by compilers (csc -> cvtres): part of an already-counted compile.
         if (Test-StudioCompilerImage -Image (Get-StudioEventField -Event $record -Name 'ParentProcessName')) {
             continue
         }
@@ -505,7 +493,6 @@ function Get-StudioCompilerEvents {
 
     $events = @()
     try {
-        # Pad a second each way, then filter exactly: the hashtable bounds are imprecise.
         $events = Get-WinEvent -FilterHashtable @{
             LogName   = 'Security'
             Id        = 4688
@@ -516,8 +503,6 @@ function Get-StudioCompilerEvents {
             $_.TimeCreated -ge $Since -and $_.TimeCreated -le $Until
         })
     } catch [System.Exception] {
-        # Get-WinEvent throws both on no matches and on an unreadable log; probe the log to tell them apart.
-        # Bind $_ before the probe, whose catch rebinds it.
         $reason = $_.Exception.Message
         $readable = $false
         try {
@@ -559,13 +544,10 @@ function Invoke-WithCompilerWatch {
 
     New-Item -ItemType Directory -Force -Path $EvidenceRoot | Out-Null
 
-    # Baseline first, then open the window, so compiles during the sweep are not counted.
     $beforeScan = Get-StudioTempArtifacts
     $before = New-Object 'System.Collections.Generic.HashSet[string]' (
         [string[]]$beforeScan.Files, [StringComparer]::OrdinalIgnoreCase)
-    # Back one second so a same-tick process survives Get-WinEvent's strictly-later comparison.
     $since = (Get-Date).AddSeconds(-1)
-    # That lookback can catch the previous step's compile, so record it and subtract below.
     $prior = @(Get-StudioCompilerEvents -Since $since -Until (Get-Date))
     $watch = Start-StudioTempWatch
 
@@ -573,7 +555,6 @@ function Invoke-WithCompilerWatch {
     $live = @()
     $watchFailedRoots = @()
     try {
-        # Out-Host so action output does not pollute the function's return value.
         & $Action | Out-Host
     } catch {
         $failure = $_
@@ -583,7 +564,6 @@ function Invoke-WithCompilerWatch {
         $watchFailedRoots = @($drained.FailedRoots)
     }
 
-    # Closed before the temp sweep, which can take seconds.
     $until = Get-Date
     $compilers = @(
         Get-StudioCompilerEvents -Since $since -Until $until |
@@ -593,16 +573,13 @@ function Invoke-WithCompilerWatch {
     $afterScan = Get-StudioTempArtifacts
     $after = $afterScan.Files
 
-    # Paths under a dir unread in either sweep are withheld from $left: they are not evidence either way.
     $unread = @($beforeScan.Unread + $afterScan.Unread | Sort-Object -Unique)
-    # Only roots whose watcher stayed healthy count as covered.
     $watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' (
         [string[]]@(
             $watch | ForEach-Object { $_.Root } | Where-Object {
                 $watchFailedRoots -notcontains $_
             }
         ), [StringComparer]::OrdinalIgnoreCase)
-    # Unread dirs on unwatched roots void the run, but only at the end so an action failure wins.
     $uncovered = @()
     foreach ($dir in $unread) {
         $covered = @($watchedRoots | Where-Object { Test-StudioPathUnder -Path $dir -Directory $_ })
@@ -630,7 +607,6 @@ function Invoke-WithCompilerWatch {
     $stem = Join-Path $EvidenceRoot $(if ($Attempt -gt 1) { "$Name-attempt$Attempt" } else { $Name })
     $compilers | Out-File -FilePath "$stem-compilers.txt" -Encoding utf8
     $newArtifacts | Out-File -FilePath "$stem-temp-artifacts.txt" -Encoding utf8
-    # Written even when empty, so absence of the file means a crash.
     $unread | Out-File -FilePath "$stem-unread-dirs.txt" -Encoding utf8
     $watchFailedRoots | Out-File -FilePath "$stem-watch-failures.txt" -Encoding utf8
     if ($failure) {
@@ -641,7 +617,6 @@ function Invoke-WithCompilerWatch {
 
     $incomplete = @()
     if ($watchFailedRoots.Count -gt 0) {
-        # A failed watcher alone voids the run: CodeDom deletes its temp dir, so live events are the only evidence.
         $incomplete += ("the file watcher on " + ($watchFailedRoots -join ', ') + " raised an " +
                         "error, so creations under it may have been dropped. A compile whose " +
                         "intermediates were deleted before the final sweep is visible only in " +
@@ -652,7 +627,6 @@ function Invoke-WithCompilerWatch {
                         "file watcher is attached to the root containing it, so the listing is " +
                         "the only evidence here and it is incomplete")
     }
-    # Either detector firing is a hit whatever the watcher dropped: report it, never retry it away.
     if ($incomplete.Count -gt 0 -and $compilers.Count -eq 0 -and $newLibraries.Count -eq 0) {
         $verdict = ($incomplete -join '; ') + ". This run cannot say whether a compiler ran."
         if ($uncovered.Count -eq 0 -and $Attempt -lt $Attempts) {

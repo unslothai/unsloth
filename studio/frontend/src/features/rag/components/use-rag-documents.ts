@@ -42,7 +42,6 @@ export interface TrackedDocument extends RagDocument {
   stage?: string | null;
 }
 
-/** Matches the backend's folder scan interval. */
 const FOLDER_RECONCILE_INTERVAL_MS = 30_000;
 
 export type RagUploadItem =
@@ -85,7 +84,6 @@ function itemName(item: RagUploadItem): string {
   return item.kind === "file" ? item.file.name : item.name;
 }
 
-// Native drops carry size and mtime so same-named files from different folders stay distinct.
 function itemSignature(item: RagUploadItem): string {
   if (item.kind === "file") {
     return `${item.file.name}|${item.file.size}|${item.file.lastModified}`;
@@ -105,10 +103,9 @@ type Lister = () => Promise<RagDocument[]>;
 
 const REFRESH_RETRIES = 3;
 
-// One job at a time: a stream per file would take the few connections the next page needs.
+// One job at a time: a stream per file would take the next page's connections.
 let leftJobs = Promise.resolve();
 
-/** A failed file is not listed again, so its failure is told even after its page was left. */
 function reportFailureAfterLeaving(
   jobId: string,
   filename: string,
@@ -147,11 +144,9 @@ export function useRagDocuments(
     documentsRef.current = documents;
   }, [documents]);
   const sigByDocId = useRef<Map<string, string>>(new Map());
-  // Row id -> source File for retry. Files only: a native drop's path token is spent on first use.
+  // Files only: a native drop's path token is spent on first use.
   const retryItems = useRef<Map<string, RagUploadItem>>(new Map());
-  // Skip a re-selected file only if a matching doc is healthy or still indexing. A doc
-  // that completed with 0 chunks is re-ingestable (e.g. a scan attached before a vision
-  // model loaded); the backend re-ingests on the same hash, so let it through.
+  // Docs completed with 0 chunks may be re-uploaded; the backend re-ingests them.
   const sigBlocksReupload = useCallback((sig: string) => {
     const ids = new Set<string>();
     for (const [id, s] of sigByDocId.current) if (s === sig) ids.add(id);
@@ -160,7 +155,6 @@ export function useRagDocuments(
     if (docs.length === 0) return false;
     return docs.some((d) => d.status !== "completed" || (d.numChunks ?? 0) > 0);
   }, []);
-  // Lets the scope-change effect tell a real switch from lazy thread materialization mid-upload.
   const uploadInFlightRef = useRef(false);
   const materializedKeyRef = useRef<string | null>(null);
   const uploadGenerationRef = useRef(0);
@@ -175,8 +169,7 @@ export function useRagDocuments(
     },
     [],
   );
-  // Refreshes can complete out of order; only the newest publishes, or a stale list would drop
-  // the indexing state sends are gated on.
+  // A stale list would drop the indexing state that gates sends.
   const refreshSeq = useRef(0);
   const refreshInFlight = useRef(false);
 
@@ -251,7 +244,6 @@ export function useRagDocuments(
       };
 
       (async () => {
-        // Past the shared stream budget in rag-api, streamJobEvents throws and this falls back to polling.
         try {
           for await (const ev of streamJobEvents(jobId, controller.signal)) {
             if (stale()) return forget();
@@ -316,7 +308,7 @@ export function useRagDocuments(
     [patchDoc],
   );
 
-  /** True when the list is known (published here or by a newer request); false only on failure. */
+  /** A superseded request returns true. */
   const refresh = useCallback(
     async (opts?: { quiet?: boolean; silentErrors?: boolean }) => {
       if (!scopeKey) return true;
@@ -325,14 +317,11 @@ export function useRagDocuments(
       refreshInFlight.current = true;
       if (!opts?.quiet) setLoading(true);
       try {
-        // Merge server truth with local progress so a refresh mid-index keeps a
-        // live "running %" chip. Failed docs hidden, except ones this session can retry.
         const rows = (await lister()).filter(
           (row) => row.status !== "failed" || retryItems.current.has(row.id),
         );
         if (refreshSeq.current !== requestId) return true;
         setDocuments((prev) => {
-          // A synced folder lists thousands of rows per poll: index once, keep unchanged rows by identity.
           const prevById = new Map(prev.map((p) => [p.id, p]));
           const merged = rows.map((row) => {
             const tracked = prevById.get(row.id);
@@ -344,8 +333,6 @@ export function useRagDocuments(
                 : row;
             return tracked && sameDocument(tracked, next) ? tracked : next;
           });
-          // Keep optimistic chips (not yet listed) so a refresh racing an upload
-          // can't make them vanish, and failed rows this session can still retry.
           const serverIds = new Set(rows.map((row) => row.id));
           const pendingLocal = prev.filter(
             (row) =>
@@ -361,7 +348,6 @@ export function useRagDocuments(
         });
         return true;
       } catch (err) {
-        // No toast for a superseded scope, or one per composer on a host without RAG.
         if (refreshSeq.current !== requestId) return true;
         if (isSilencedDesktopUpdateFailure(err, downWhenIssued)) return false;
         if (
@@ -383,7 +369,6 @@ export function useRagDocuments(
     [scopeKey, lister],
   );
 
-  // Retry a failed project list: one failed read leaves nothing indexing or polling.
   const loadProjectSources = useCallback(
     async (projectId: string, opts?: { quiet?: boolean }) => {
       const startedFor = `project:${projectId}`;
@@ -396,7 +381,7 @@ export function useRagDocuments(
           await new Promise((resolve) =>
             setTimeout(resolve, 1000 * (attempt + 1)),
           );
-          // This closure keeps its scope's lister, so a retry after navigation would publish into the new scope.
+          // A retry after navigation would publish the old scope's list into the new one.
           if (liveScopeKeyRef.current !== startedFor) return;
         }
       } finally {
@@ -406,7 +391,6 @@ export function useRagDocuments(
     [refresh],
   );
 
-  // Skip reset during materialization mid-upload (null scope -> new thread).
   useEffect(() => {
     const jobs = trackedJobs.current;
     const prev = prevScopeKeyRef.current;
@@ -423,14 +407,13 @@ export function useRagDocuments(
       for (const controller of jobs.values()) controller.abort();
       jobs.clear();
       sigByDocId.current.clear();
-      // Stand down in-flight refreshes for the old scope, or one would repopulate the cleared list.
       refreshSeq.current += 1;
       uploadGenerationRef.current += 1;
       activeUploadsRef.current.clear();
       uploadInFlightRef.current = false;
       retryItems.current.clear();
       setUploading(false);
-      // Keep synchronous so StrictMode's setup/cleanup replay cannot cancel the only refresh.
+      // Keep synchronous so StrictMode's effect replay cannot cancel the only refresh.
       setDocuments([]);
       if (scope) {
         // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -449,8 +432,7 @@ export function useRagDocuments(
         : refresh());
     }
     return () => {
-      // Keep in-flight tracking across the materialization flip (React can commit the new id after the
-      // POST returns); the next setup decides. An unmount aborts in the unmount effect.
+      // Keep tracking mid-upload: React can commit the new thread id after the POST returns.
       if (uploadInFlightRef.current || scopeKey === null) return;
       for (const controller of jobs.values()) controller.abort();
       jobs.clear();
@@ -458,8 +440,7 @@ export function useRagDocuments(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey]);
 
-  // Safety net: HTTP/1.1 caps connections, so per-doc SSE streams may never finish; reconcile
-  // against the list while anything is indexing.
+  // Per-doc SSE may never finish under HTTP/1.1 connection caps, so poll the list.
   const [workElsewhere, setWorkElsewhere] = useState(0);
   const workScopeId = scope?.type === "project" ? scope.projectId : null;
   useEffect(() => {
@@ -469,10 +450,8 @@ export function useRagDocuments(
     }
     const read = () => setWorkElsewhere(projectWorkCount(workScopeId));
     read();
-    // Before the reconcile below, or an event fired ahead of this listener would be missed.
     window.addEventListener(PROJECT_WORK_CHANGED_EVENT, read);
     void reconcileProjectFolderJobs(workScopeId);
-    // The backend also enqueues per-folder jobs on its own timer with no announcement.
     const reconcile = setInterval(() => {
       void reconcileProjectFolderJobs(workScopeId);
     }, FOLDER_RECONCILE_INTERVAL_MS);
@@ -483,7 +462,6 @@ export function useRagDocuments(
     };
   }, [workScopeId]);
 
-  // An upload has no row until it lands: count it until a list read after it publishes or retries run out.
   const [uploadsElsewhere, setUploadsElsewhere] = useState(0);
   const uploadScopeId =
     scope?.type === "kb"
@@ -533,7 +511,7 @@ export function useRagDocuments(
     documents.some((d) => d.status === "pending" || d.status === "running");
   useEffect(() => {
     if (!scopeKey || !hasIndexing) return;
-    // Skip a tick while one is out, or a list slower than the interval would never publish.
+    // Skip while a refresh is in flight, or a slow list never publishes.
     const id = setInterval(() => {
       if (!refreshInFlight.current) {
         void refresh({ quiet: true });
@@ -550,7 +528,7 @@ export function useRagDocuments(
       const changed = (event as CustomEvent<{ projectId?: string }>).detail
         ?.projectId;
       if (changed !== projectScopeId) return;
-      // Counted as work while it runs, or nothing gates the send between mutation and refresh.
+      // This load counts as work, which keeps sends gated.
       void loadProjectSources(projectScopeId, { quiet: true });
     };
     subscribeProjectSourcesBroadcast();
@@ -576,7 +554,7 @@ export function useRagDocuments(
           generation !== uploadGenerationRef.current);
       try {
         const { ocr, caption } = await resolveVisionOverrides();
-        // Leases are short-lived, so mint one per upload rather than at drop time.
+        // Leases are short-lived: mint one per upload, not at drop time.
         const file =
           item.kind === "file"
             ? item.file
@@ -632,7 +610,6 @@ export function useRagDocuments(
         const message = err instanceof Error ? err.message : String(err);
         if (generation !== uploadGenerationRef.current) {
           const { status } = err as { status?: number };
-          // Cancelled, or the chat, project or knowledge base was deleted.
           if (cancelled() || status === 404 || status === 409) {
             return false;
           }
@@ -649,7 +626,6 @@ export function useRagDocuments(
     [trackJob, patchDoc],
   );
 
-  // `overrideScope`: the thread bar's id is still null on the first click.
   const upload = useCallback(
     async (
       files: FileList | File[] | RagUploadItem[],
@@ -662,10 +638,9 @@ export function useRagDocuments(
       const session = getAuthSessionEpoch();
       const uploadToken = {};
       activeUploadsRef.current.add(uploadToken);
-      // Set synchronously before awaiting the thread id so the scope-change effect leaves tracking alone.
+      // Set before awaiting the thread id so the scope-change effect keeps tracking.
       uploadInFlightRef.current = true;
       setUploading(true);
-      // Published before the first await so the other instance gates from the moment the upload starts.
       const knownScope =
         overrideScope instanceof Promise || typeof overrideScope === "function"
           ? null
@@ -728,8 +703,7 @@ export function useRagDocuments(
           return;
         }
 
-        // A null-scope batch is exempt from the generation bump, so check here that the user did not
-        // navigate to another chat.
+        // A null-scope batch skips the generation bump.
         const resolvedKey =
           activeScope.type === "kb"
             ? `kb:${activeScope.kbId}`
@@ -742,7 +716,6 @@ export function useRagDocuments(
           setDocuments((rows) => rows.filter((row) => !tempIds.has(row.id)));
           return;
         }
-        // The job may be running before React commits the scope it belongs to.
         if (liveKey === null) {
           materializedKeyRef.current = resolvedKey;
         }
@@ -783,10 +756,8 @@ export function useRagDocuments(
       const prevRetry = retryItems.current.get(documentId);
       retryItems.current.delete(documentId);
       if (documentId.startsWith("pending_")) return true;
-      // Forget the dedup signature so re-uploading re-indexes.
       const prevSig = sigByDocId.current.get(documentId);
       sigByDocId.current.delete(documentId);
-      // The source remains until the DELETE returns, so a send in between can still retrieve it.
       const removingProjectId =
         scope?.type === "project" ? scope.projectId : null;
       if (removingProjectId) {

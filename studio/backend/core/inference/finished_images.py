@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images of a running batch that are already done: saved to the gallery while the next one renders.
-
-The route opens a scope; an engine that renders one image after the other offers what it has, and generate-progress
-names the saved ids. The last images are never offered: the request itself saves them."""
+"""Saves a running batch's finished images early, except the last ones, which the request itself saves."""
 
 from __future__ import annotations
 
@@ -25,8 +22,6 @@ _running: list["FinishedImages"] = []
 
 
 class FinishedImages:
-    """``save(result, indices, seconds)`` returns the gallery records of ``result["images"]`` at ``indices``."""
-
     def __init__(
         self,
         save: Callable[[dict, list[int], float], Iterable[dict]],
@@ -39,12 +34,9 @@ class FinishedImages:
         self._offered = 0
         self._since = time.perf_counter() if since is None else since
         self._pending: list[Future] = []
-        # One thread keeps the images in order; per request, so a slow disk never holds up another account's answer.
         self._saver = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "finished-image")
 
     def offer(self, images: list, describe: Callable[[], dict]) -> None:
-        """Render thread: ``images`` is every finished image so far (None: one that never will be), ``describe`` the
-        run's result for them."""
         indices = [i for i in range(self._offered, len(images)) if images[i] is not None]
         if not indices:
             return
@@ -67,7 +59,7 @@ class FinishedImages:
 
     def _run(self, result: dict, indices: list[int], seconds: float) -> None:
         try:
-            # Read lazily: a pair whose second save fails keeps the first, so it is not saved again.
+            # Read lazily: a pair whose second save fails keeps the first.
             self.records.update(zip(indices, self._save(result, indices, seconds)))
         except Exception as exc:  # noqa: BLE001 -- not in records, so the request tries again and reports it
             logger.warning("finished_images: saving a finished image failed: %s", exc)
@@ -79,7 +71,6 @@ class FinishedImages:
 
 @contextmanager
 def collecting(finished: FinishedImages) -> Iterator[None]:
-    """Offers inside this scope go to ``finished``, whose ids are listed until it ends."""
     token = _CURRENT.set(finished)
     _running.append(finished)
     try:
@@ -94,7 +85,6 @@ def current() -> Optional[FinishedImages]:
 
 
 def running_ids(account: Optional[str]) -> list[str]:
-    """Gallery ids already saved by this account's running requests, oldest first."""
     return [
         finished.records[index]["id"]
         for finished in list(_running)

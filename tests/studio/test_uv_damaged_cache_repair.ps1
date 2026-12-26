@@ -33,8 +33,7 @@ function Check($name, $cond) {
 Write-Host "=== Repair-UvDamagedWheels ==="
 $script:UvExe = { param([Parameter(ValueFromRemainingArguments)]$a) $script:Cleans.Add(($a -join ' ')); $global:LASTEXITCODE = 0 }
 $script:Cleans = [System.Collections.Generic.List[string]]::new()
-# Verbatim from #17375 (CRLF, as Windows collects it), plus the older "Caused by:" spelling.
-# The pydantic pair is verbatim from #22078.
+# Verbatim from #17375 and #22078, CRLF.
 $issue = (@(
         'Resolved 87 packages in 227ms',
         'error: Failed to install: tqdm-4.70.1-py3-none-any.whl (tqdm==4.70.1)',

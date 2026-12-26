@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Local GGUF, MLX, NPU and managed engine auto-compaction is on or off only; the server chooses how it
- * compacts (UNSLOTH_CONTEXT_POLICY, default "checkpoint"), except that character chats ask for rolling.
- */
-
 export const DEFAULT_AUTO_COMPACT_ENABLED = true;
 
 export function ggufCompactionRequestFields(options: {
@@ -15,9 +10,8 @@ export function ggufCompactionRequestFields(options: {
   isNpu?: boolean;
   isTransformers?: boolean;
   autoCompactEnabled: boolean;
-  // /compact: asked for by the user, so it applies with auto-compaction off too
   compactNow?: boolean;
-  // Character chats: rolling, since a checkpoint would turn old roleplay lines into standing instructions.
+  // Character chats roll: a checkpoint would turn old roleplay into standing instructions.
   rolling?: boolean;
   percent?: number;
 }): {
@@ -51,14 +45,12 @@ export function ggufCompactionRequestFields(options: {
   return { context_overflow: "truncate_oldest", ...share };
 }
 
-// leaves 25% of the window free, matching _EXTERNAL_COMPACTION_HEADROOM for self-hosted servers
+// Matches the backend's _EXTERNAL_COMPACTION_HEADROOM for self-hosted servers.
 const API_COMPACTION_HEADROOM = 0.25;
-// request schema ceiling for compaction_threshold
 const API_COMPACTION_THRESHOLD_MAX = 2_000_000;
 
 /** Bounds of a connection's "Auto-compact after" setting, matching the backend's. */
 export const AUTO_COMPACT_TOKENS_MIN = 1_000;
-// No widely used model has a window past 1M; the request schema itself allows more.
 export const AUTO_COMPACT_TOKENS_MAX = 1_200_000;
 
 export function normalizeAutoCompactTokens(value: unknown): number | undefined {
@@ -69,7 +61,6 @@ export function normalizeAutoCompactTokens(value: unknown): number | undefined {
   ) {
     return undefined;
   }
-  // Older saves may exceed the ceiling.
   return Math.min(value, AUTO_COMPACT_TOKENS_MAX);
 }
 
@@ -221,7 +212,6 @@ export function parseAutoCompactPercentByModel(
   return limits;
 }
 
-/** Unset is "summary"; "rolling" and "checkpoint" drop whole turns into the archive, no summary call. */
 export type ProviderCompactionMode = "summary" | "rolling" | "checkpoint";
 
 export function normalizeCompactionMode(
@@ -232,7 +222,6 @@ export function normalizeCompactionMode(
     : undefined;
 }
 
-/** Blank clears the setting; anything else must be a whole number of tokens in range. */
 export function parseAutoCompactTokens(input: string): number | null {
   const trimmed = input.trim().replace(/[,_\s]/g, "");
   if (!trimmed) return null;
@@ -256,7 +245,7 @@ function requestedCompactionThreshold(
   const window = contextLength && contextLength > 0 ? contextLength : null;
   const percent = normalizeAutoCompactPercent(autoCompactPercent);
   if (percent !== undefined) {
-    // No catalogued window: compaction_percent lets the backend apply it to the served one.
+    // No catalogued window: the backend applies compaction_percent to the served one.
     return window
       ? { threshold: promptTriggerTokens(window, percent), uncapped: true }
       : null;
@@ -292,11 +281,9 @@ export function cloudCompactionTrigger(options: {
 export function apiCompactionRequestFields(options: {
   autoCompactEnabled: boolean;
   contextLength: number | null | undefined;
-  /** Pre-percent setting; the percent wins. */
   autoCompactTokens?: number | null;
   autoCompactPercent?: number | null;
   compactionMode?: ProviderCompactionMode | null;
-  // /compact: asked for by the user, so it applies with auto-compaction off too
   compactNow?: boolean;
 }): {
   context_overflow?: "truncate_oldest";
@@ -311,7 +298,7 @@ export function apiCompactionRequestFields(options: {
   const mode = options.compactionMode;
   const evict =
     mode === "rolling" || mode === "checkpoint" ? { compaction_mode: mode } : {};
-  // Still sent with auto-compact off: the backend replays a /compact epoch only for "checkpoint".
+  // Sent with auto-compact off: the backend replays a /compact epoch only for "checkpoint".
   if (!autoCompactEnabled && !compactNow) return evict;
   const requested = requestedCompactionThreshold(
     contextLength,
@@ -322,7 +309,6 @@ export function apiCompactionRequestFields(options: {
   return {
     context_overflow: "truncate_oldest",
     ...(percent !== undefined ? { compaction_percent: percent } : {}),
-    // without a catalogued window, the backend reads the self-hosted server's reported window
     ...(requested ? { compaction_threshold: requested.threshold } : {}),
     ...(requested?.uncapped ? { compaction_uncapped: true as const } : {}),
     ...(contextLength && contextLength > 0 ? { context_window: contextLength } : {}),

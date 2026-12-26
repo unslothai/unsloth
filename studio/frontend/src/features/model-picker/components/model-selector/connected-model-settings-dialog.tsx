@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// System prompt and output cap reuse Chat's per-model memory under the same checkpoint id.
-
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -48,7 +46,6 @@ import { useWindowForm } from "@/stores/window-drafts";
 import { useEffect, useSyncExternalStore } from "react";
 import { useModelReasoningEffortStore } from "./model-reasoning-effort";
 
-/** A Select cannot carry an empty value, so absence needs a name. */
 const FOLLOW_CHAT = "__follow_chat__";
 
 export function ConnectedModelSettingsDialog({
@@ -66,7 +63,6 @@ export function ConnectedModelSettingsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The `external::` id, which is what both memories key on. */
   checkpointId: string;
   displayName: string;
   modelId: string;
@@ -75,7 +71,6 @@ export function ConnectedModelSettingsDialog({
   baseUrl?: string | null;
   isReasoningProvider?: boolean;
   reasoningConfig?: CustomReasoningConfig;
-  /** The connection's own output cap, which lowers the model's documented one. */
   connectionMaxOutputTokens?: number | null;
 }) {
   const remembered = useChatRuntimeStore(
@@ -88,7 +83,6 @@ export function ConnectedModelSettingsDialog({
     (state) => state.setRememberedParamsForModel,
   );
   const chatMaxTokens = useChatRuntimeStore((state) => state.params.maxTokens);
-  // A live model's edits must reach the live settings as well as the memory.
   const isLiveModel = useChatRuntimeStore(
     (state) => state.params.checkpoint === checkpointId,
   );
@@ -107,12 +101,10 @@ export function ConnectedModelSettingsDialog({
     baseUrl,
     apiType,
   });
-  // Only where a level is actually sent: the default ladder exists even for on/off-only styles.
   const efforts = externalReasoningTakesEffort(reasoning)
     ? reasoning.reasoningEffortLevels.filter((level) => level !== "none")
     : [];
 
-  // The OpenRouter cap comes from the live catalogue, which can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
   const connection = useExternalProvidersStore((state) =>
@@ -121,7 +113,6 @@ export function ConnectedModelSettingsDialog({
   useEffect(() => {
     if (open) ensureServedWindow(connection);
   }, [connection, open]);
-  // Same bounds the adapter clamps every request to.
   const minCap = getExternalMinOutputTokens(providerType);
   const maxCap = getExternalMaxOutputTokens(
     providerType,
@@ -132,8 +123,7 @@ export function ConnectedModelSettingsDialog({
   const clampCap = (value: number) =>
     Math.min(Math.max(value, minCap), maxCap);
 
-  // null means untouched: keeps reading the store and Save writes nothing, so a pre-hydration
-  // open or another tab's change is not overwritten.
+  // null is untouched, so Save keeps newer values.
   const { field, forget } = useWindowForm(
     `connected-model:${checkpointId}`,
     (): Record<"prompt" | "cap" | "effort", string | null> => ({
@@ -152,7 +142,6 @@ export function ConnectedModelSettingsDialog({
   const [capDraft, setCapDraft] = field("cap");
   const [effortDraft, setEffortDraft] = field("effort");
   const systemPrompt = promptDraft ?? remembered?.systemPrompt ?? "";
-  // A level the ladder dropped reverts to stored / reads as Follow chat, so Save never writes it.
   const offered = (level: string): boolean =>
     (efforts as readonly string[]).includes(level);
   const liveEffortDraft =
@@ -162,21 +151,18 @@ export function ConnectedModelSettingsDialog({
   const effort =
     liveEffortDraft ??
     (pinnedEffort && offered(pinnedEffort) ? pinnedEffort : FOLLOW_CHAT);
-  // Always a real number: per-key merges cannot express clearing the cap.
   const maxTokens =
     capDraft ?? String(clampCap(remembered?.maxTokens ?? chatMaxTokens));
 
   function save() {
-    // Number, not parseInt: parseInt reads 1e5 as 1.
+    // parseInt reads 1e5 as 1.
     const typedCap = Math.round(Number(maxTokens.trim()));
-    // Patch only touched fields.
     setRememberedParamsForModel(checkpointId, {
       ...(promptDraft !== null ? { systemPrompt: promptDraft } : {}),
       ...(capDraft !== null && Number.isFinite(typedCap) && typedCap > 0
         ? { maxTokens: clampCap(typedCap) }
         : {}),
     });
-    // Untouched writes nothing, so another tab's pin is not overwritten.
     if (liveEffortDraft !== null) {
       const pinned = liveEffortDraft === FOLLOW_CHAT ? null : liveEffortDraft;
       setModelReasoningEffort(checkpointId, pinned);

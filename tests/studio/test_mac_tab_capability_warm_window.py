@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks the macOS tab-capability smoke can fail: it twice passed green while observing nothing."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -24,7 +22,7 @@ BASE = "http://127.0.0.1:18893"
 SETTLED = {"status": "healthy", "service": "Unsloth UI Backend", "device_type": "mac"}
 UNMEASURED = {"status": "healthy", "service": "Unsloth UI Backend", "hardware_detecting": True}
 
-# Spelled out so cases run on a build without the constant; a drift test keeps them honest.
+# Spelled out so cases run on a build without the constant; a drift test checks them.
 TRAIN = "train"
 
 GREYED = {"disabled": True, "spinner": False}
@@ -33,7 +31,7 @@ SETTLED_ENABLED = {"disabled": False, "spinner": False}
 
 
 def _load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Reload per test: failures and row sightings are module globals that leak across tests."""
+    """Reload per test: failures and row sightings are module globals."""
     if "playwright.sync_api" not in sys.modules:
         pkg = types.ModuleType("playwright")
         api = types.ModuleType("playwright.sync_api")
@@ -80,8 +78,6 @@ class FakeLocator:
 
 
 class FakePage:
-    """Maps nav ids to DOM state (None if absent) for rows; row_missing makes wait_for_selector time out."""
-
     def __init__(
         self,
         rows: dict,
@@ -92,7 +88,7 @@ class FakePage:
         mounts_after_wait: dict | None = None,
     ) -> None:
         self.rows = rows
-        # The app's boot screen: no rows until the script waits, then these mount.
+        # The app's boot screen: no rows until the script waits.
         self.mounts_after_wait = mounts_after_wait
         self.waited_for_shell = 0
         self.row_missing = row_missing
@@ -113,7 +109,6 @@ class FakePage:
 
     def route(self, pattern, handler) -> None:
         self.routed.append(pattern)
-        # Prove the body parses in the browser, not just that route() was called.
         handler(_RecordingRoute(self))
 
     def unroute(
@@ -190,7 +185,6 @@ class _RecordingRoute:
 
 
 def _health(mod, bodies):
-    """Point the script's backend reads at a scripted sequence of /api/health bodies."""
     queue = list(bodies)
 
     def fake(path, timeout = 10.0):
@@ -201,8 +195,6 @@ def _health(mod, bodies):
 
 
 def test_greyed_row_fails_even_though_the_warm_window_already_shut(tmp_path, monkeypatch):
-    """A greyed row fails even when the warm window already shut: health has settled so the sampler
-    observes nothing, and without the forced-verdict check this run went green."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({TRAIN: GREYED})
@@ -217,8 +209,6 @@ def test_greyed_row_fails_even_though_the_warm_window_already_shut(tmp_path, mon
 
 
 def test_row_with_no_spinner_fails(tmp_path, monkeypatch):
-    """Enabled but not spinning is still wrong: an unmeasured capability has to read as
-    'still checking', not as a settled verdict that happens to allow the click."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({TRAIN: SETTLED_ENABLED})
@@ -229,8 +219,6 @@ def test_row_with_no_spinner_fails(tmp_path, monkeypatch):
 
 
 def test_absent_row_fails_instead_of_skipping(tmp_path, monkeypatch):
-    """A row that never renders is the signed-out / unrendered shape. It must not be
-    read as 'nothing to check here'."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({TRAIN: None}, row_missing = True)
@@ -241,8 +229,6 @@ def test_absent_row_fails_instead_of_skipping(tmp_path, monkeypatch):
 
 
 def test_spinning_row_passes_and_the_route_is_lifted(tmp_path, monkeypatch):
-    """The only green case: a spinning row passes on a forced unmeasured verdict, and the route
-    interception is lifted so the tab walk that follows sees the real backend."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({TRAIN: SPINNING})
@@ -256,8 +242,7 @@ def test_spinning_row_passes_and_the_route_is_lifted(tmp_path, monkeypatch):
 
 
 def test_forced_body_is_a_real_reply_with_the_measurement_removed(tmp_path, monkeypatch):
-    """The forced body must stay provisional under env.ts rules: hardware detecting, no device_type,
-    and not the deferred marker, which env.ts reads as settled and would grey rows out."""
+    """env.ts reads the deferred marker as settled and would grey rows out."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [{**SETTLED, "hardware_detection_deferred": True, "studio_root_id": "abc"}])
     page = FakePage({TRAIN: SPINNING})
@@ -273,7 +258,6 @@ def test_forced_body_is_a_real_reply_with_the_measurement_removed(tmp_path, monk
 
 
 def test_unreadable_health_fails_rather_than_returning_early(tmp_path, monkeypatch):
-    """No body to build the provisional reply from means the check did not run. Say so."""
     mod = _load(tmp_path, monkeypatch)
     mod._get_json = lambda path, timeout = 10.0: (0, None, "refused")
     page = FakePage({TRAIN: SPINNING})
@@ -294,8 +278,6 @@ def test_real_warm_grey_out_still_fails(tmp_path, monkeypatch):
 
 
 def test_sampler_that_cannot_read_the_page_at_all_fails(tmp_path, monkeypatch):
-    """The bare `except Exception: break` this replaced turned a dead page into a
-    silent zero-observation pass."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [UNMEASURED])
     page = FakePage({TRAIN: SPINNING})
@@ -307,7 +289,6 @@ def test_sampler_that_cannot_read_the_page_at_all_fails(tmp_path, monkeypatch):
 
 
 def test_a_navigation_in_flight_on_the_first_read_is_not_a_failure(tmp_path, monkeypatch):
-    """In-flight navigation on the first read is benign: a forced password change can abort it."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [UNMEASURED, SETTLED])
     page = FakePage({TRAIN: SPINNING})
@@ -329,7 +310,6 @@ def test_a_navigation_in_flight_on_the_first_read_is_not_a_failure(tmp_path, mon
 
 
 def test_missed_warm_window_alone_is_not_a_failure(tmp_path, monkeypatch):
-    """Missing the window is normal and must not fail; the forced check carries the guarantee."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({TRAIN: SPINNING})
@@ -352,7 +332,6 @@ def test_drive_tabs_fails_when_the_pinned_rows_never_render(tmp_path, monkeypatc
 
 
 def test_drive_tabs_waits_out_the_boot_screen_before_judging_the_rows(tmp_path, monkeypatch):
-    """Rows are judged once the sidebar mounts, as a slow macOS runner can still show Loading."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({}, mounts_after_wait = {rid: SETTLED_ENABLED for rid in mod.INLINE_ROW_IDS})
@@ -378,8 +357,7 @@ def test_a_row_missing_from_a_mounted_sidebar_still_fails(tmp_path, monkeypatch)
 
 
 def test_drive_tabs_does_not_fail_on_the_rows_that_live_under_more(tmp_path, monkeypatch):
-    """Video and Export live under the More dropdown, which mounts no data-testid at all, so their
-    absence is the documented shape and not a miss; do not assert on it."""
+    """Video and Export sit under More, which mounts no data-testid, so don't assert them."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     page = FakePage({rid: SETTLED_ENABLED for rid in mod.INLINE_ROW_IDS})
@@ -391,7 +369,6 @@ def test_drive_tabs_does_not_fail_on_the_rows_that_live_under_more(tmp_path, mon
 
 
 def test_the_projects_section_stands_in_for_its_row(tmp_path, monkeypatch):
-    """Since #12016 the Projects section stands in for its row: it proves the sidebar rendered."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     rows = {rid: SETTLED_ENABLED for rid in mod.INLINE_ROW_IDS if rid != "projects"}
@@ -416,7 +393,6 @@ def test_a_missing_row_whose_section_is_also_missing_still_fails(tmp_path, monke
 
 
 def test_a_mounted_but_hidden_section_does_not_stand_in(tmp_path, monkeypatch):
-    """Hidden Projects section proves nothing: the row must come back when the rail hides it."""
     mod = _load(tmp_path, monkeypatch)
     _health(mod, [SETTLED])
     rows = {rid: SETTLED_ENABLED for rid in mod.INLINE_ROW_IDS if rid != "projects"}
@@ -429,7 +405,6 @@ def test_a_mounted_but_hidden_section_does_not_stand_in(tmp_path, monkeypatch):
 
 
 def test_every_stand_in_names_a_pinned_row_and_a_section_the_sidebar_renders():
-    """A stand-in selector the sidebar never renders would let a missing row pass as absent by design."""
     stand_ins = _module_constant("ROW_STAND_INS")
     sidebar = APP_SIDEBAR.read_text(encoding = "utf-8")
     assert "data-sidebar-section={key}" in sidebar, "sections no longer carry data-sidebar-section"
@@ -447,8 +422,7 @@ def test_every_stand_in_names_a_pinned_row_and_a_section_the_sidebar_renders():
 
 
 def test_inline_row_ids_match_the_frontends_default_pinned_set():
-    """INLINE_ROW_IDS must match the frontend default pinned set: an unpinned row stops rendering
-    its data-testid, silently making its assertions unobservable."""
+    """An unpinned row renders no data-testid, so its assertions would observe nothing."""
     src = APPEARANCE_STORE.read_text(encoding = "utf-8")
     block = re.search(
         r"SIDEBAR_NAV_DEFAULT_PINNED[^{]*\{(.*?)\n\};",
@@ -470,7 +444,7 @@ def test_inline_row_ids_match_the_frontends_default_pinned_set():
 
 
 def _module_constant(name: str):
-    """Reads a literal constant without importing the script, so it works in a bare collection."""
+    """Reads the literal without importing the script, so it works in a bare collection."""
     import ast
 
     tree = ast.parse(SCRIPT.read_text(encoding = "utf-8"))
@@ -481,9 +455,6 @@ def _module_constant(name: str):
 
 
 def test_the_forced_verdict_check_is_wired_into_the_public_entry_point():
-    """main() calls assert_row_never_greyed_while_unmeasured, and that has to be what
-    reaches the forced check. Splitting them apart without calling both from main is the
-    one edit that would restore the vacuous pass while every test above still passes."""
     import ast
 
     tree = ast.parse(SCRIPT.read_text(encoding = "utf-8"))
@@ -506,8 +477,6 @@ BUDGET_S = 10.0
 
 
 def _timeline(duration_s, stalls = ()):
-    """Backend silent during stalls: a probe answers only if the stall lifts inside its 10s budget."""
-
     def lifts_at(t):
         for start, end in stalls:
             if start <= t < end:
@@ -546,7 +515,6 @@ def _recovery_probes(
     timeouts,
     settles = "ok",
 ):
-    """Probes in the shape await_recovery records them: N timeouts, then one answer."""
     out, now = [], float(start_t)
     for _ in range(timeouts):
         now += BUDGET_S
@@ -599,7 +567,6 @@ def _verdict(
 
 
 def test_a_stall_the_backend_recovers_from_is_not_a_failure(tmp_path, monkeypatch):
-    """Run 32862298967 went red here, so a stall the backend recovers from warns and passes."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(150, stalls = [(30, 63)])
     assert any(s["kind"] == "timeout" for s in samples), "fixture stopped producing a stall"
@@ -607,14 +574,12 @@ def test_a_stall_the_backend_recovers_from_is_not_a_failure(tmp_path, monkeypatc
 
 
 def test_even_a_long_stall_passes_if_the_backend_comes_back(tmp_path, monkeypatch):
-    """No stall threshold is used: none shorter than the launcher's most generous path is decidable
-    in the 120s this phase gets, so a long stall still passes once the backend answers."""
+    """No stall threshold: none is decidable within this phase's 120s."""
     mod = _load(tmp_path, monkeypatch)
     assert _verdict(mod, _timeline(220, stalls = [(30, 150)])) == []
 
 
 def test_a_backend_that_never_answers_again_fails(tmp_path, monkeypatch):
-    """A stall open at run end, confirmed by the final probe, fails; no watchdog arithmetic."""
     mod = _load(tmp_path, monkeypatch)
     failed = _verdict(
         mod, _timeline(150, stalls = [(60, 9999)]), final_kind = "timeout", final_status = 0
@@ -624,7 +589,6 @@ def test_a_backend_that_never_answers_again_fails(tmp_path, monkeypatch):
 
 
 def test_a_trailing_stall_the_final_probe_clears_is_not_a_failure(tmp_path, monkeypatch):
-    """An open stall is not terminal if the final probe answers; samples cannot show death."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(150, stalls = [(60, 9999)])
     assert samples[-1]["kind"] == "timeout", "fixture no longer ends mid-stall"
@@ -632,7 +596,6 @@ def test_a_trailing_stall_the_final_probe_clears_is_not_a_failure(tmp_path, monk
 
 
 def test_a_dead_backend_with_no_samples_still_fails(tmp_path, monkeypatch):
-    """The post-run watch is load-bearing on its own, not only as a tie-breaker."""
     mod = _load(tmp_path, monkeypatch)
     failed = _verdict(mod, _timeline(60), final_kind = "refused", final_status = 0)
     assert len(failed) == 1, failed
@@ -640,7 +603,6 @@ def test_a_dead_backend_with_no_samples_still_fails(tmp_path, monkeypatch):
 
 
 def test_a_refused_connection_fails_on_the_first_one(tmp_path, monkeypatch):
-    """A refused port is fatal at once: nothing transient refuses a backend meant to be up."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(120)
     hit = [s for s in samples if s["t"] > 50][0]
@@ -650,7 +612,6 @@ def test_a_refused_connection_fails_on_the_first_one(tmp_path, monkeypatch):
 
 
 def test_a_non_200_answer_fails_on_the_first_one(tmp_path, monkeypatch):
-    """Answered non-200 means unhealthy, not a stall: fatal at once, though other probes pass."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(120)
     hit = [s for s in samples if s["t"] > 50][0]
@@ -669,7 +630,6 @@ def test_only_a_refused_connection_counts_as_a_dead_port(tmp_path, monkeypatch):
 
 
 def test_an_answer_from_either_route_closes_a_stall(tmp_path, monkeypatch):
-    """An answer from either /api/liveness or its /api/health fallback ends the stall."""
     mod = _load(tmp_path, monkeypatch)
     samples = [
         {
@@ -699,7 +659,7 @@ def test_an_answer_from_either_route_closes_a_stall(tmp_path, monkeypatch):
 
 
 def test_the_probe_budget_is_the_launchers_own_number():
-    """Must match HEALTH_PROBE_TIMEOUT in commands.rs, else probes miss at a different point."""
+    """Must match HEALTH_PROBE_TIMEOUT in commands.rs."""
     rust = (REPO / "studio/src-tauri/src/commands.rs").read_text(encoding = "utf-8")
     match = re.search(r"const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs\((\d+)\);", rust)
     assert match, "HEALTH_PROBE_TIMEOUT is not in commands.rs any more"
@@ -707,14 +667,13 @@ def test_the_probe_budget_is_the_launchers_own_number():
 
 
 def test_the_watchdog_replay_is_gone():
-    """Removed on purpose: mirroring the launcher's state machine would couple this phase to commands.rs."""
+    """Mirroring the launcher's state machine would couple this phase to commands.rs."""
     source = SCRIPT.read_text(encoding = "utf-8")
     for gone in ("watchdog_replay", "WATCHDOG_MAX_FAILURES", "WATCHDOG_INTERVAL_S"):
         assert f"def {gone}" not in source and f"\n{gone} =" not in source, gone
 
 
 def _scripted_probes(mod, kinds):
-    """Point _get_json at a scripted sequence of outcomes; the last one repeats."""
     seq = list(kinds)
     calls = []
 
@@ -728,7 +687,6 @@ def _scripted_probes(mod, kinds):
 
 
 def test_the_watch_keeps_probing_until_the_backend_answers(tmp_path, monkeypatch):
-    """Stall at sampling's end is not proof of death; one probe cannot tell, so keep probing."""
     mod = _load(tmp_path, monkeypatch)
     calls = _scripted_probes(mod, ["timeout", "timeout", "ok"])
     kind, status, _, probes = mod.await_recovery(window_s = 30.0, spacing_s = 0.0)
@@ -739,7 +697,6 @@ def test_the_watch_keeps_probing_until_the_backend_answers(tmp_path, monkeypatch
 
 
 def test_the_watch_gives_up_and_reports_a_timeout(tmp_path, monkeypatch):
-    """Bounded, so a dead backend still fails; waiting longer cannot rescue a real death."""
     mod = _load(tmp_path, monkeypatch)
     calls = _scripted_probes(mod, ["timeout"])
     kind, _, _, probes = mod.await_recovery(window_s = 0.05, spacing_s = 0.0)
@@ -748,7 +705,6 @@ def test_the_watch_gives_up_and_reports_a_timeout(tmp_path, monkeypatch):
 
 
 def test_a_refused_port_does_not_get_the_recovery_window(tmp_path, monkeypatch):
-    """A refused port is already decided, so it must not wait out the 90 s recovery window."""
     mod = _load(tmp_path, monkeypatch)
     calls = _scripted_probes(mod, ["refused"])
     kind, _, _, probes = mod.await_recovery(window_s = 2.0, spacing_s = 0.0)
@@ -757,7 +713,6 @@ def test_a_refused_port_does_not_get_the_recovery_window(tmp_path, monkeypatch):
 
 
 def test_an_answered_non_200_does_not_get_the_recovery_window(tmp_path, monkeypatch):
-    """Also already decided: the backend answered, so waiting adds nothing."""
     mod = _load(tmp_path, monkeypatch)
     calls = _scripted_probes(mod, ["http"])
     kind, status, _, probes = mod.await_recovery(window_s = 2.0, spacing_s = 0.0)
@@ -766,14 +721,12 @@ def test_an_answered_non_200_does_not_get_the_recovery_window(tmp_path, monkeypa
 
 
 def test_the_recovery_window_clears_the_stalls_actually_seen():
-    """RECOVERY_WINDOW_S must exceed twice the longest stall seen on one runner (33.2s), or a stall
-    this job has already seen would be judged never ended."""
+    """33.2s is the longest stall seen on one runner; the window must exceed twice that."""
     longest_observed_s = 33.2
     assert _module_constant("RECOVERY_WINDOW_S") > 2 * longest_observed_s
 
 
 def test_the_post_run_watch_is_wired_into_the_public_entry_point():
-    """report() is stubbed above, so only this check catches main() dropping the watch."""
     import ast
 
     tree = ast.parse(SCRIPT.read_text(encoding = "utf-8"))
@@ -802,7 +755,6 @@ def _serve(
     trickle = False,
     huge = False,
 ):
-    """A one-shot HTTP server on a free port. Returns (base_url, state, shutdown)."""
     import http.server
     import threading
 
@@ -843,8 +795,6 @@ def _serve(
 
 
 def test_a_trickling_response_cannot_outlive_the_probe_budget(tmp_path, monkeypatch):
-    """urllib's timeout is per socket operation, so a peer that dribbles bytes can hang read() past
-    the wall watchdog; the read carries its own deadline."""
     mod = _load(tmp_path, monkeypatch)
     base, state, shutdown = _serve(b"{}", trickle = True)
     monkeypatch.setattr(mod, "BASE", base)
@@ -859,7 +809,6 @@ def test_a_trickling_response_cannot_outlive_the_probe_budget(tmp_path, monkeypa
 
 
 def test_an_oversized_body_does_not_get_read_to_the_end(tmp_path, monkeypatch):
-    """Health replies are a few hundred bytes; a body this large is a fault, so cap the read."""
     mod = _load(tmp_path, monkeypatch)
     base, state, shutdown = _serve(b"", huge = True)
     monkeypatch.setattr(mod, "BASE", base)
@@ -887,7 +836,6 @@ def test_immediate_failures_are_paced_during_recovery(tmp_path, monkeypatch):
 
 
 def test_a_real_stall_is_not_slowed_down_by_the_pacing(tmp_path, monkeypatch):
-    """No pause after a full-budget probe, so pacing never slows a real stall."""
     mod = _load(tmp_path, monkeypatch)
 
     def slow(path, timeout = 10.0):
@@ -901,8 +849,6 @@ def test_a_real_stall_is_not_slowed_down_by_the_pacing(tmp_path, monkeypatch):
 
 
 def test_the_wall_watchdog_stays_armed_through_recovery_and_reporting():
-    """The watch runs after the UI drive and can add RECOVERY_WINDOW_S, so disarming
-    before it left the longest part of the script with nothing enforcing the deadline."""
     import ast
 
     tree = ast.parse(SCRIPT.read_text(encoding = "utf-8"))
@@ -933,7 +879,6 @@ def test_the_wall_watchdog_stays_armed_through_recovery_and_reporting():
 
 
 def test_the_warning_counts_the_post_run_wait(tmp_path, monkeypatch, capsys):
-    """Warning includes the post-run wait, since sampling can stop mid-stall before it clears."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(150, stalls = [(140, 9999)])
     assert samples[-1]["kind"] == "timeout", "fixture no longer ends mid-stall"
@@ -952,7 +897,6 @@ def test_the_warning_counts_the_post_run_wait(tmp_path, monkeypatch, capsys):
 
 
 def test_the_warning_still_says_before_the_run_when_that_is_true(tmp_path, monkeypatch, capsys):
-    """A stall cleared during sampling must still be reported as 'before the run ended'."""
     mod = _load(tmp_path, monkeypatch)
     assert _verdict(mod, _timeline(150, stalls = [(30, 63)]), final_kind = "ok") == []
     warning = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::warning::")]
@@ -961,7 +905,6 @@ def test_the_warning_still_says_before_the_run_when_that_is_true(tmp_path, monke
 
 
 def test_pacing_never_sleeps_past_the_end_of_the_window(tmp_path, monkeypatch):
-    """Pacing is clamped to the time left, so spacing cannot extend past the wall watchdog."""
     mod = _load(tmp_path, monkeypatch)
     _scripted_probes(mod, ["timeout"])
     began = time.monotonic()
@@ -971,7 +914,7 @@ def test_pacing_never_sleeps_past_the_end_of_the_window(tmp_path, monkeypatch):
 
 
 def _serve_trickling_headers():
-    """Raw sockets, since http.server sends headers in one go and cannot stall urlopen's header parsing."""
+    """Raw sockets, since http.server sends headers in one go and cannot stall header parsing."""
     import socket as socket_mod
     import threading
 
@@ -1029,7 +972,7 @@ def _serve_trickling_headers():
 
 
 def _probe_bounded(mod, path, timeout, wait):
-    """Daemon-thread probe joined for wait, so an unending probe fails the assertion instead of hanging."""
+    """A daemon thread, so an unending probe fails the assertion instead of hanging."""
     import threading
 
     box = {}
@@ -1045,7 +988,6 @@ def _probe_bounded(mod, path, timeout, wait):
 
 
 def test_trickling_response_headers_cannot_outlive_the_probe_budget(tmp_path, monkeypatch):
-    """Per-socket timeouts reset on every dribble, so one deadline must cover the request."""
     socket_timeout = 0.5
     mod = _load(tmp_path, monkeypatch)
     base, state, shutdown = _serve_trickling_headers()
@@ -1065,7 +1007,7 @@ def test_trickling_response_headers_cannot_outlive_the_probe_budget(tmp_path, mo
         f"end the call by itself and this would pass without any deadline: {state['chunk']!r}"
     )
 
-    # Contention breaking the gap invariant is no evidence either way: report it.
+    # Contention breaking the gap invariant is no evidence either way, so skip.
     trickled_throughout = (
         lines >= 3
         and last_write is not None
@@ -1086,14 +1028,12 @@ def test_trickling_response_headers_cannot_outlive_the_probe_budget(tmp_path, mo
 
 
 def test_the_deadline_covers_the_whole_request_not_one_layer():
-    """A cap on one layer just moves the hole, so one deadline must cover the whole request."""
     source = SCRIPT.read_text(encoding = "utf-8")
     assert "WHOLE-REQUEST deadline" in source
     assert "worker.join(timeout)" in source
 
 
 def test_a_stall_that_begins_after_sampling_is_still_reported(tmp_path, monkeypatch, capsys):
-    """A stall starting after the last sample must still be reported, or the run passes in silence."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(120)
     assert all(s["kind"] == "ok" for s in samples), "fixture must end with sampling healthy"
@@ -1111,8 +1051,6 @@ def test_a_stall_that_begins_after_sampling_is_still_reported(tmp_path, monkeypa
 
 
 def test_the_watch_history_is_handed_to_the_report(tmp_path, monkeypatch):
-    """main() must pass await_recovery's probes to report(), or the span maths above sees
-    the poller's samples only and the case that test covers cannot arise in a real run."""
     import ast
 
     tree = ast.parse(SCRIPT.read_text(encoding = "utf-8"))
@@ -1128,9 +1066,6 @@ def test_the_watch_history_is_handed_to_the_report(tmp_path, monkeypatch):
 
 
 def test_no_probe_is_given_more_budget_than_the_window_has_left(tmp_path, monkeypatch):
-    """A probe started near the end of the window with the full default budget can run
-    most of PROBE_TIMEOUT_S past it, which is the overrun the wall watchdog catches by
-    terminating the run before it reports. The budget is clamped to what is left."""
     mod = _load(tmp_path, monkeypatch)
     window = 1.0
     budgets, started_at = [], []
@@ -1155,7 +1090,6 @@ def test_no_probe_is_given_more_budget_than_the_window_has_left(tmp_path, monkey
 
 
 def test_a_probe_is_not_started_with_no_time_left(tmp_path, monkeypatch):
-    """Pacing is clamped to the window, so no probe may start once the deadline is reached."""
     mod = _load(tmp_path, monkeypatch)
     starts = []
     began = time.monotonic()
@@ -1173,9 +1107,6 @@ def test_a_probe_is_not_started_with_no_time_left(tmp_path, monkeypatch):
 
 
 def test_the_artifact_carries_what_the_verdict_was_computed_from(tmp_path, monkeypatch):
-    """survival_samples.json is the evidence for the warning beside it. Serialising the
-    poller's samples only published a healthy timeline next to a log reporting a long
-    post-run stall, so nobody could check the claim."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(120)
     recovery = _recovery_probes(samples[-1]["t"], timeouts = 6)
@@ -1195,9 +1126,6 @@ def test_the_artifact_carries_what_the_verdict_was_computed_from(tmp_path, monke
 
 
 def test_the_terminal_message_does_not_count_the_watch_twice(tmp_path, monkeypatch):
-    """The span now runs through the recovery probes, so its length already includes the
-    watch. Describing that length as silence "to the end of sampling" and then adding the
-    watch on top reads as a total nobody can reconcile with the artifact."""
     mod = _load(tmp_path, monkeypatch)
     samples = _timeline(150, stalls = [(140, 9999)])
     recovery = _recovery_probes(samples[-1]["t"], timeouts = 4, settles = None)

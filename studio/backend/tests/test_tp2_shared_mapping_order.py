@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ROCm shared-mapping hook must run before auto TP copies shards from the host weights."""
+"""ROCm mapping hook must precede auto TP's shard copy."""
 
 import ast
 from pathlib import Path

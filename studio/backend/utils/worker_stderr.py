@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#7843: a spawn child's traceback goes down the inherited stderr, not the response queue. Best effort throughout."""
-
 from __future__ import annotations
 
 import atexit
@@ -14,7 +12,6 @@ import sys
 import tempfile
 import threading
 
-# `logging` is deliberately NOT imported here; see _prefix_formatter_class().
 __all__ = [
     "LOG_RECORD_CONTINUATION_PREFIX",
     "LOG_RECORD_START_MARK",
@@ -30,13 +27,13 @@ __all__ = [
     "unexpected_exit_message",
 ]
 
-# Marks a record's continuation lines: a recovered request's `exc_info` traceback is byte-identical to a dying process's.
+# Marks continuations: a recovered traceback looks like a crash's.
 LOG_RECORD_CONTINUATION_PREFIX = "    | "
 
-# And its first line. UNIT SEPARATOR so it stays invisible in the operator's mirrored copy.
+# First-line mark; UNIT SEPARATOR is invisible in the mirrored copy.
 LOG_RECORD_START_MARK = "\x1f"
 
-# A kwarg, not an environment variable: a process-wide value would cross workers spawning at once.
+# A kwarg, not an env var: a process-wide value would cross workers spawning at once.
 STDERR_MIRROR_KWARG = "unsloth_stderr_mirror_path"
 
 DEFAULT_TAIL_LINES = 20
@@ -69,7 +66,6 @@ def _utf8_edge_bounds(data: bytes, *, trim_end: bool = True) -> "tuple[int, int]
 
 
 def decode_worker_stderr(data: bytes, *, ends_at_eof: bool = True) -> str:
-    """UTF-8 before cp1252: cp1252 has a meaning for almost every byte, so the stricter encoding goes first."""
     text: str | None = None
     try:
         text = data.decode("utf-8")
@@ -82,7 +78,6 @@ def decode_worker_stderr(data: bytes, *, ends_at_eof: bool = True) -> str:
         except UnicodeDecodeError:
             text = None
         else:
-            # cp1252 costs at worst one spurious character; discarding loses crash detail.
             tail_bytes = data[end:] if ends_at_eof else b""
             if tail_bytes:
                 try:
@@ -166,7 +161,6 @@ _ERROR_LINE = re.compile(r"error|exception|abort|fatal|fault", re.IGNORECASE)
 
 
 def format_exit_code(exitcode: "int | None") -> str:
-    """Hex for a Windows NTSTATUS. Small negatives stay decimal: those are Unix signals."""
     if not isinstance(exitcode, int):
         return "unknown"
     if -64 <= exitcode < 0:
@@ -183,7 +177,6 @@ def _is_crash_marker(line: str) -> bool:
 
 
 def first_crash_line(text: str) -> str:
-    """Marked log records (a recovered logger.exception) are never the cause, so skip them."""
     lines = [
         line.strip()
         for line in (text or "").splitlines()
@@ -207,7 +200,6 @@ def first_crash_line(text: str) -> str:
             index -= 1
         line = tail[index]
         following = tail[index + 1] if index + 1 < len(tail) else ""
-        # C++ abort: "terminate called after throwing ..." then "what():  <reason>".
         if line.lower().startswith("terminate called") and following.startswith("what():"):
             line = following
         return line[:_CRASH_LINE_LIMIT]
@@ -251,7 +243,7 @@ def _unexpected_exit_reason(pid, exitcode, text: str) -> str:
 # Exact paths, never a pattern: Studios share one temporary directory.
 _OPEN_SINKS: "set[str]" = set()
 _ATEXIT_REGISTERED = False
-# A fork inherits the set and the atexit registration, so the handler must check these paths are its own.
+# A fork inherits the set and atexit hook, so the handler checks the paths are its own.
 _SINKS_OWNER_PID: "int | None" = None
 
 
@@ -264,7 +256,6 @@ def _unlink_quietly(path: str) -> None:
 
 def _remove_open_sinks() -> None:
     if os.getpid() != _SINKS_OWNER_PID:
-        # An inherited handler in a forked child: these paths are the parent's.
         return
     for path in list(_OPEN_SINKS):
         _unlink_quietly(path)
@@ -300,7 +291,6 @@ class WorkerStderrCapture:
         max_chars: int = DEFAULT_TAIL_CHARS,
     ) -> str:
         try:
-            # O_NOFOLLOW: a tail is never worth following a symlink in a shared tmpdir for.
             fd = os.open(self._path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
             with os.fdopen(fd, "rb") as handle:
                 handle.seek(0, os.SEEK_END)
@@ -312,7 +302,6 @@ class WorkerStderrCapture:
         return stderr_tail_from_bytes(data, max_lines = max_lines, max_chars = max_chars)
 
     def text(self, limit: int = 4 * MIRROR_FILE_CAP_BYTES) -> str:
-        """The whole sink (compaction lets it reach 2x the cap); past *limit*, its last *limit* bytes."""
         try:
             fd = os.open(self._path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
         except OSError:
@@ -333,18 +322,17 @@ class WorkerStderrCapture:
         return decode_worker_stderr(data)
 
     def close(self) -> None:
-        """Tolerates a child still holding the sink open, which is the norm on Windows."""
         _OPEN_SINKS.discard(self._path)
         _unlink_quietly(self._path)
 
 
-# O_NOFOLLOW is POSIX only and O_BINARY is Windows only; both are absent-means-zero here.
+# O_NOFOLLOW is POSIX only.
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
 
 
 def _open_existing_sink(path: str):
-    """``open(path, "wb")`` is WRONG here: world-readable under the default umask, and follows a planted symlink."""
+    """Not open(path, "wb"): it is world-readable by default and follows a planted symlink."""
     flags = os.O_RDWR | _O_NOFOLLOW | _O_BINARY
     try:
         handle = os.open(path, flags)
@@ -362,7 +350,6 @@ def _open_existing_sink(path: str):
 
 _TAIL_POLL_S = 0.05
 
-# 64 x 64 KiB: a stalled operator stderr costs 4 MiB of buffer before the mirror starts dropping.
 _MIRROR_RELAY_CHUNKS = 64
 
 
@@ -399,7 +386,7 @@ def _compact_sink(
     reader = None,
     emit = None,
 ) -> int:
-    """Trims to about the last cap_bytes; fd 2 is O_APPEND, so read-rewrite-truncate would lose appends."""
+    """Naive read-rewrite-truncate would lose appends, since fd 2 is O_APPEND."""
     if reader is not None and emit is not None:
         while True:
             try:
@@ -413,7 +400,6 @@ def _compact_sink(
     keep = min(size, cap_bytes)
     sink.seek(size - keep)
     data = sink.read(keep)
-    # Everything past `total` is an append that arrived after this function started looking.
     total = size
     for _ in range(_COMPACT_CATCH_UP_ROUNDS):
         appended = sink.read()
@@ -426,7 +412,7 @@ def _compact_sink(
     sink.seek(0)
     sink.write(data)
     end = len(data)
-    # A native thread can write into the region about to be truncated during the rewrite.
+    # A native thread can write into the to-be-truncated region during the rewrite.
     for _ in range(_COMPACT_CATCH_UP_ROUNDS):
         sink.seek(total)
         late = sink.read()
@@ -443,13 +429,7 @@ def _compact_sink(
 
 
 class _MirrorRelay:
-    """Owns the only blocking write, so the thread that bounds the sink never parks in one.
-
-    The operator's stderr is a pipe in the packaged app, and a reader that stops draining it
-    would otherwise stall the pump inside ``os.write`` and leave the sink growing without limit.
-    The mirrored copy is best effort, so a full buffer drops its oldest chunk; the sink keeps
-    the tail, which is the crash record the parent reports.
-    """
+    """Only this thread writes the inherited fd, so a full pipe can't stall the pump; a full buffer drops oldest."""
 
     def __init__(self, inherited_fd: int, max_chunks: int) -> None:
         self._fd = inherited_fd
@@ -505,9 +485,9 @@ def _sink_size(sink) -> int:
 def _tail_sink_to_stderr(
     reader, relay: "_MirrorRelay", sink, cap_bytes: int, stop: "threading.Event"
 ) -> None:
-    """fd 2 must be the SINK, not a pipe: a fatal signal kills anything buffered in a pipe with its writer."""
+    """fd 2 must be the sink, not a pipe: a fatal signal loses data buffered in a pipe."""
     while True:
-        # Read stop BEFORE reading: an empty read that began before stop.set() can predate the last writes.
+        # Read stop first: an earlier empty read can predate the last writes.
         stopping = stop.is_set()
         try:
             chunk = reader.read(65536)
@@ -519,11 +499,9 @@ def _tail_sink_to_stderr(
             stop.wait(_TAIL_POLL_S)
             continue
         relay.emit(chunk)
-        # Bytes ON DISK, not bytes relayed: the relay can fall arbitrarily far behind.
         if cap_bytes > 0 and _sink_size(sink) > 2 * cap_bytes:
             try:
                 _compact_sink(sink, cap_bytes, reader = reader, emit = relay.emit)
-                # The file was rewritten from the front; the old offset is now meaningless.
                 reader.seek(0, os.SEEK_END)
             except (OSError, ValueError):
                 pass
@@ -538,7 +516,7 @@ def _tail_sink_to_stderr(
 
 
 def _is_windows_console(stream) -> bool:
-    """A console stream calls WriteConsoleW on whatever fd 2 is now, so on the sink every write fails with WinError 6 (#15583)."""
+    """A Windows console stream fails with WinError 6 once fd 2 is the sink (#15583)."""
     buffer = getattr(stream, "buffer", None)
     # Under -u / PYTHONUNBUFFERED the buffer IS the raw console object.
     raw = getattr(buffer, "raw", buffer)
@@ -571,7 +549,7 @@ def _stop_mirror(
     relay = None,
     rebound = None,
 ) -> None:
-    """The pump must be a daemon or BaseProcess._bootstrap waits forever; multiprocessing prints tracebacks before atexit, so drain here still catches them."""
+    """The pump must be a daemon or BaseProcess._bootstrap waits forever."""
     try:
         sys.stderr.flush()
     except Exception:
@@ -584,14 +562,13 @@ def _stop_mirror(
         if rebound is not None and sys.stderr is rebound[1]:
             sys.stderr = rebound[0]
     if stop is not None:
-        # fd 2 no longer points at the sink, so the next empty read is the end, not a pause.
         stop.set()
     pump.join(timeout = _PUMP_JOIN_TIMEOUT_S)
     if relay is not None:
         relay.close()
         relay.join(timeout = _PUMP_JOIN_TIMEOUT_S)
     if pump.is_alive() or (relay is not None and relay.is_alive()):
-        # A thread may be inside os.write(inherited_fd, ...); closing frees the number for any thread's next open().
+        # A thread may be in os.write(inherited_fd); closing would let open() reuse the number.
         return
     try:
         os.close(inherited_fd)
@@ -605,7 +582,6 @@ _MIRROR_STOPPER = None
 def install_worker_stderr_mirror(
     path: "str | None", cap_bytes: int = MIRROR_FILE_CAP_BYTES
 ) -> bool:
-    """At the descriptor level: a worker dying inside a C extension writes fd 2 directly and bypasses a Python wrapper."""
     if not path:
         return False
     sink = _open_existing_sink(path)
@@ -662,7 +638,6 @@ def install_worker_stderr_mirror(
 
 
 def stop_worker_stderr_mirror() -> None:
-    """The atexit drain, for a worker leaving through os._exit."""
     global _MIRROR_STOPPER
     stopper, _MIRROR_STOPPER = _MIRROR_STOPPER, None
     if stopper is not None:
@@ -671,7 +646,7 @@ def stop_worker_stderr_mirror() -> None:
 
 
 _PREFIX_FORMATTER_CLASS = None
-# Marked on the formatter, not via a class: a first-call race builds two classes and double-wraps.
+# Marked by attribute, not class: a first-call race builds two classes and double-wraps.
 _MARKS_CONTINUATIONS = "_unsloth_marks_continuations"
 
 
@@ -687,7 +662,6 @@ def _prefix_formatter_class():
     import logging
 
     class _EveryLineCarriesThePrefix(logging.Formatter):
-        # Read through `_formatter_marks_continuations`, never `isinstance`: see above.
         _unsloth_marks_continuations = True
 
         def __init__(self, inner: "logging.Formatter") -> None:
@@ -697,7 +671,7 @@ def _prefix_formatter_class():
         def format(self, record: "logging.LogRecord") -> str:
             text = self._inner.format(record)
             first, newline, rest = text.partition("\n")
-            # The first line too: a default-formatted single-line record has no shape to spot.
+            # Mark line one too: default single-line records have no shape to spot.
             marked_first = (
                 first if first.startswith(LOG_RECORD_START_MARK) else LOG_RECORD_START_MARK + first
             )
@@ -733,7 +707,7 @@ def _mark_handler(handler) -> bool:
 
 
 def _install_continuation_hook() -> bool:
-    """Patched on the CLASS: the ML stack is imported after logging is configured and adds its own handlers."""
+    """Patched on the class: the ML stack adds handlers after logging is configured."""
     global _UNHOOKED_SET_FORMATTER, _UNHOOKED_ADD_HANDLER
     if _UNHOOKED_SET_FORMATTER is not None:
         return False
@@ -763,8 +737,7 @@ def _install_continuation_hook() -> bool:
 
 
 def mark_log_record_continuations(logger_object = None, *, cover_later_handlers = True) -> int:
-    """Covers ``logging.lastResort`` and later handlers too: a miss hands a RECOVERED
-    request's traceback to the next caller as their crash."""
+    """Covers lastResort too: a miss can pass a recovered traceback off as a crash."""
     import logging
 
     root = logger_object if logger_object is not None else logging.getLogger()

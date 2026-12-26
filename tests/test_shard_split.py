@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/shard_split.py: the parts of a split shard are disjoint, cover every test, keep xdist groups whole,
-and do not depend on collection order."""
-
 import os
 import random
 import sys
@@ -113,7 +110,6 @@ def test_unset_keeps_everything(monkeypatch):
 
 
 def test_measured_seconds_balance_the_parts(monkeypatch):
-    """One 100 s test gets a part to itself; the 1 s tests share the other."""
     items = [_Item("tests/test_a_gloo.py::test_slow")] + [
         _Item(f"tests/test_a_gloo.py::test_fast[{i}]") for i in range(30)
     ]

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Read/execute-only AppContainer grant on runtime folders lets wxc-exec skip the per-launch ACE walk."""
+"""A persistent read/execute grant on runtime folders lets wxc-exec skip the per-launch ACE walk."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ PERSISTENT_GRANTS_ENV = "UNSLOTH_MXC_PERSISTENT_READ_GRANTS"
 ALL_APPLICATION_PACKAGES = "S-1-15-2-1"
 # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE: wxc-exec's readonly mask and icacls (RX).
 READ_EXECUTE_MASK = 0x1200A9
-# A tree holding one of these anywhere is never opened to every AppContainer on the machine.
+# A tree holding one of these is never opened to every AppContainer.
 CREDENTIAL_FILES = frozenset(
     {"pip.ini", "pip.conf", "uv.toml", ".pypirc", ".netrc", "_netrc", ".env"}
 )
@@ -32,14 +32,13 @@ _CONTAINER_INHERIT = 0x2
 _INHERIT_ONLY = 0x8
 _INHERITED = 0x10
 _lock = threading.Lock()
-# Root-to-folder identity that passed the credential scan this process; a replaced folder rescans.
+# Folder identity that passed the credential scan in this process; a replaced folder rescans.
 _scanned: dict[str, dict[str, int] | None] = {}
-# Root -> folder identity whose grant Windows refused in this process; skipped until restart.
 _refused: dict[str, dict[str, int] | None] = {}
 
 
 class ReadGrantError(RuntimeError):
-    """A persistent grant is in an unknown state, so this launch must not rely on it."""
+    """The grant state is unknown, so this launch must not rely on it."""
 
 
 def _on_windows() -> bool:
@@ -47,7 +46,6 @@ def _on_windows() -> bool:
 
 
 def enabled() -> bool:
-    """The environment variable decides whenever it is set; otherwise the Settings > Sandbox choice."""
     if PERSISTENT_GRANTS_ENV in os.environ:
         return os.environ[PERSISTENT_GRANTS_ENV].strip() != "0"
     try:
@@ -64,9 +62,7 @@ def record_path() -> Path:
 
 @contextmanager
 def _transaction():
-    """Serialize the record across threads and Studio processes; yields None when it cannot be locked."""
     from filelock import FileLock, Timeout
-
     path = record_path()
     with _lock:
         try:
@@ -141,16 +137,14 @@ def _is_reparse(entry: os.DirEntry) -> bool:
 
 
 def _links_within(path: str, real_root: str) -> bool:
-    """A symlink or junction whose final target stays inside the granted tree."""
     try:
-        os.readlink(path)  # only symlinks and junctions; other reparse tags raise
+        os.readlink(path)  # reparse tags other than symlinks and junctions raise
         return _within(os.path.realpath(path), real_root)
     except (OSError, ValueError):
         return False
 
 
 def _tree_problem(root: str, *, deep: bool) -> str | None:
-    """A credential file or reparse point in the tree the inheritable grant would reach."""
     real_root = os.path.realpath(root)
     pending = [root]
     while pending:
@@ -162,7 +156,7 @@ def _tree_problem(root: str, *, deep: bool) -> str | None:
                         return f"it holds a credential file ({entry.path})"
                     if _is_reparse(entry):
                         if _links_within(entry.path, real_root):
-                            continue  # e.g. setup-python's python3.exe -> python.exe; the target is scanned anyway
+                            continue
                         return f"it contains a reparse point ({entry.path})"
                     if deep and entry.is_dir(follow_symlinks = False):
                         pending.append(entry.path)
@@ -172,7 +166,6 @@ def _tree_problem(root: str, *, deep: bool) -> str | None:
 
 
 def ineligible_reason(root: str, *, deep: bool = True) -> str | None:
-    """Why ``root`` must keep MXC's per-launch grant instead of a persistent one, or None."""
     _drive, tail = os.path.splitdrive(root)
     if not tail.strip("\\/"):
         return "a volume root"
@@ -180,7 +173,6 @@ def ineligible_reason(root: str, *, deep: bool = True) -> str | None:
     if system_root and _within(root, system_root):
         return "inside the Windows directory"
     for protected in _protected_paths():
-        # Only a grant ABOVE protected state exposes it; a runtime folder below the Studio home is fine.
         if _within(protected, root):
             return f"it contains {protected}"
     return _tree_problem(root, deep = deep)
@@ -197,7 +189,7 @@ def _identity(root: str) -> dict[str, int] | None:
 
 
 def _read_execute_covered(aces: list[tuple[int, int]]) -> bool:
-    """Inherit-only ACEs carry generic rights, which must map to file rights before comparing with RX."""
+    """Inherit-only ACEs carry generic rights, which must map to file rights first."""
     folder = files = directories = 0
     for mask, flags in aces:
         if mask & 0x10000000:  # GENERIC_ALL
@@ -222,7 +214,7 @@ def _read_execute_covered(aces: list[tuple[int, int]]) -> bool:
 
 
 def _package_aces(path: str) -> tuple[bool, bool]:
-    """Raises OSError when the DACL cannot be read, so an unknown ACL is never modified."""
+    """Raises OSError on an unreadable DACL, so an unknown ACL is never modified."""
     import ctypes
     from ctypes import wintypes
 
@@ -278,7 +270,7 @@ def _package_aces(path: str) -> tuple[bool, bool]:
         raise OSError(status, f"GetNamedSecurityInfoW failed for {path}")
     try:
         if not dacl:
-            # A NULL DACL already grants everyone, AppContainers included: nothing to add.
+            # A NULL DACL already grants everyone, AppContainers included.
             return True, False
         allowed: list[tuple[int, int]] = []
         explicit = False
@@ -287,7 +279,7 @@ def _package_aces(path: str) -> tuple[bool, bool]:
             if not get_ace(dacl, index, ctypes.byref(raw)):
                 raise OSError(ctypes.get_last_error(), f"GetAce failed for {path}")
             ace = ctypes.cast(raw, ctypes.POINTER(AccessAllowedAce)).contents
-            # ACCESS_ALLOWED_ACE_TYPE = 0 and ACCESS_DENIED_ACE_TYPE = 1 share this layout.
+            # Allowed (0) and denied (1) ACEs share this layout.
             if ace.Header.AceType not in (0, 1):
                 continue
             sid_text = wintypes.LPWSTR()
@@ -319,7 +311,7 @@ def _icacls(root: str, *args: str) -> tuple[bool, str]:
             [icacls, root, *args, "/Q"],
             capture_output = True,
             text = True,
-            # icacls writes the console (OEM) codepage to a pipe; the codec exists only on Windows.
+            # icacls writes the console (OEM) codepage to a pipe.
             encoding = "oem" if os.name == "nt" else "utf-8",
             errors = "replace",
             timeout = GRANT_TIMEOUT_SECONDS,
@@ -339,7 +331,7 @@ def _revoke(root: str) -> tuple[bool, str]:
 
 
 def _root_untouched(root: str) -> bool:
-    """icacls writes the root before propagating, so a refusal there changed nothing (#12941)."""
+    """icacls writes the root before propagating, so a refusal there changed nothing."""
     try:
         return not _package_aces(root)[1]
     except OSError:
@@ -347,7 +339,6 @@ def _root_untouched(root: str) -> bool:
 
 
 def _save_quietly(record: dict) -> None:
-    """Persist a record change after the ACL already matches it; a failed write only costs a retry."""
     try:
         _save_record(record)
     except OSError as exc:
@@ -355,7 +346,7 @@ def _save_quietly(record: dict) -> None:
 
 
 def _pending_grant_has_no_explicit_aces(root: str, identity: dict) -> bool:
-    """Checks the whole tree, since an interrupted propagation can leave ACEs in children; unknown ACLs or reparse points keep the record intact"""
+    """An interrupted propagation can leave ACEs in children, so check the whole tree."""
     pending = [root]
     try:
         while pending:
@@ -373,7 +364,6 @@ def _pending_grant_has_no_explicit_aces(root: str, identity: dict) -> bool:
 
 
 def _revoke_recorded_root(record: dict, key: str) -> str:
-    """Take back one recorded grant: "revoked", "dropped" (nothing of Studio's left there), or "failed"."""
     if not os.path.isdir(key):
         record.pop(key)
         return "dropped"
@@ -384,17 +374,16 @@ def _revoke_recorded_root(record: dict, key: str) -> str:
         )
         return "failed"
     if current != record[key].get("identity"):
-        # Moved, replaced, or reached through a new junction: revoking would edit a folder Studio never touched.
+        # Revoking here would edit a folder Studio never touched.
         logger.warning(
             "Not revoking the MXC read grant on %s: it is no longer the folder Unsloth granted", key
         )
         record.pop(key)
         return "dropped"
     if record[key].get("state") == "pending" and _pending_grant_has_no_explicit_aces(key, current):
-        # Only inherited Windows permissions remain; none belong to Studio.
         record.pop(key)
         return "dropped"
-    # Read before revoking: a failed /remove:g may clear the root and still leave descendants.
+    # Read before revoking: a failed /remove:g may clear the root but leave descendants.
     never_landed = record[key].get("state") == "pending" and _root_untouched(key)
     ok, output = _revoke(key)
     if ok:
@@ -423,7 +412,6 @@ def _ensure_root(record: dict, root: str) -> bool:
             )
             return False
         if current != entry.get("identity"):
-            # Another folder now sits at this path; Studio's claim is void and its ACL is not Studio's.
             record.pop(key)
             _save_quietly(record)
             entry, pending = None, False
@@ -432,7 +420,6 @@ def _ensure_root(record: dict, root: str) -> bool:
     if reason is not None:
         _scanned.pop(key, None)
         if entry is not None:
-            # A folder Studio granted gained a credential file or a link: take the grant back.
             outcome = _revoke_recorded_root(record, key)
             _save_quietly(record)
             if outcome == "failed":
@@ -458,7 +445,7 @@ def _ensure_root(record: dict, root: str) -> bool:
     if entry is None and _refused.get(key) == current:
         return False
     if explicit and entry is None:
-        # Someone else set an entry for that group here; /remove:g on opt-out would take theirs too.
+        # /remove:g on opt-out would also take someone else's entry.
         logger.info(
             "Keeping the per-launch MXC grant for %s: it already has its own entry for that group",
             root,
@@ -488,17 +475,17 @@ def _ensure_root(record: dict, root: str) -> bool:
     ok, output = _grant(root)
     if ok:
         record[key] = {"state": "complete", "identity": identity}
-        # On a failed write the pending entry stays on disk, so the next launch redoes the grant.
+        # On a failed write the pending entry stays, so the next launch redoes the grant.
         _save_quietly(record)
         logger.info("Granted ALL APPLICATION PACKAGES read access to %s once", root)
         return True
-    # A partial grant lets wxc-exec skip unreadable files; pending entry stays until rollback lands
+    # A partial grant lets wxc-exec skip unreadable files.
     if _identity(root) != identity:
         raise ReadGrantError(
             f"the MXC read grant on {root} failed ({output}) and the folder changed"
         )
     if _root_untouched(root):
-        # e.g. Store Python under WindowsApps (TrustedInstaller): the rollback is refused too.
+        # E.g. Store Python under WindowsApps (TrustedInstaller): the rollback is refused too.
         record.pop(key, None)
         _save_quietly(record)
         _refused[key] = identity
@@ -518,7 +505,6 @@ def _ensure_root(record: dict, root: str) -> bool:
 
 
 def ensure(roots: list[str]) -> tuple[str, ...]:
-    """Roots that cannot be granted keep the slower per-launch grant; raises only on unknown state."""
     if not _on_windows():
         return ()
     if not enabled():
@@ -539,7 +525,7 @@ def _leases_dir() -> Path:
 
 
 def _lease_is_live(path: Path) -> bool:
-    """Windows refuses to delete a file a process still holds open, so a crashed holder's lease goes."""
+    """Windows refuses to delete a file a process still holds open."""
     try:
         path.unlink()
     except FileNotFoundError:
@@ -558,8 +544,6 @@ def _live_leases() -> int:
 
 
 class WorkloadLease:
-    """Held open for one MXC workload's lifetime: the ACEs it may have skipped stay until release."""
-
     def __init__(self, path: Path, handle):
         self._path, self._handle = path, handle
 
@@ -574,7 +558,7 @@ class WorkloadLease:
 
 
 def hold() -> WorkloadLease | None:
-    """Leases grants from spawn to exit across processes; raises if unrecorded, since a launch that may skip the wxc-exec grant must not run unguarded"""
+    """Raises if the lease cannot be recorded: a launch relying on recorded grants must not run unguarded."""
     if not _on_windows():
         return None
     path = _leases_dir() / f"{os.getpid()}-{uuid.uuid4().hex}"
@@ -591,11 +575,7 @@ def hold() -> WorkloadLease | None:
 
 
 def hold_before_build() -> tuple[WorkloadLease | None, bool]:
-    """(lease, tried) for a launch or probe that may run on the DACL tier, so no revocation runs under it.
-
-    With the fallback off the request carries allowDaclMutation false, so wxc-exec cannot pick that tier,
-    the only one that skips its own grant where a recorded ACE covers a path: no lease is needed.
-    """
+    """Returns (lease, tried). Only the DACL tier skips its own grant where a recorded ACE covers a path."""
     from . import mxc_policy
 
     refresh_saved_switches()
@@ -618,7 +598,7 @@ def _hold(*, needed: bool) -> WorkloadLease | None:
 
 
 def hold_for_request(request, held: WorkloadLease | None, *, tried: bool) -> WorkloadLease | None:
-    """Leases a request built with DACL allowed after hold_before_build saw it off; never retries a tried lease."""
+    """Covers DACL being turned on after hold_before_build; never retries a tried lease."""
     if held is not None or tried:
         return held
     config = request.get("config") if isinstance(request, dict) else None
@@ -630,7 +610,7 @@ def hold_for_request(request, held: WorkloadLease | None, *, tried: bool) -> Wor
 
 
 def refresh_saved_switches() -> None:
-    """Drop this process's 1 s settings cache: another Studio process may have just turned a switch off."""
+    """Another Studio process may have just turned a switch off."""
     try:
         from utils.mxc_isolation_settings import forget_cached_setting
         forget_cached_setting()
@@ -639,7 +619,6 @@ def refresh_saved_switches() -> None:
 
 
 def _revoke_if_turned_off() -> None:
-    """Finish a revocation the settings switch or an earlier launch deferred for running workloads."""
     try:
         from . import mxc_policy
         refresh_saved_switches()
@@ -658,7 +637,6 @@ def revoke_recorded() -> tuple[str, ...]:
         transaction = _transaction()
         record = transaction.__enter__()
     except ReadGrantError as exc:
-        # Cleanup never blocks a launch; the entries stay and the next check retries.
         logger.warning("Deferring the MXC read-grant cleanup: %s", exc)
         return ()
     with contextlib.ExitStack() as stack:
@@ -674,6 +652,5 @@ def revoke_recorded() -> tuple[str, ...]:
         for key in list(record):
             if _revoke_recorded_root(record, key) == "revoked":
                 restored.append(key)
-        # A failed revoke keeps its entry, so the next launch or capability check retries it.
         _save_quietly(record)
     return tuple(restored)

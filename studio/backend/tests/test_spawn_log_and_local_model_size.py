@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Server log lines for a load from a local run folder: no transformers major guessed in the parent,
-and no Hub repo-id warning for a Windows (or POSIX) path."""
-
 import threading
 import time
 import types

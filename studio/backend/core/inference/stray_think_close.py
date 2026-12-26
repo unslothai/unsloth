@@ -5,7 +5,7 @@ _CLOSE = "</think>"
 
 
 class StrayThinkClose:
-    """Drops a ``</think>`` repeated right after the reasoning; one later in the answer is text."""
+    """A </think> later in the answer is text."""
 
     def __init__(self) -> None:
         self._armed = False
@@ -21,7 +21,7 @@ class StrayThinkClose:
         shown = ""
         while True:
             body = self._held.lstrip()
-            # Blank space is never held: a second thought may follow it.
+            # Blank space is never held: a second thought may follow.
             shown += self._held[: len(self._held) - len(body)]
             self._held = body
             if not body.startswith(_CLOSE):

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Early CPU thread-pool configuration for Unsloth processes."""
-
+import contextlib
+import functools
 import importlib.abc
 import importlib.util
 import os
@@ -18,7 +18,7 @@ _THREAD_POOL_ENV_VARS = (
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
-# Failed OpenBLAS buffer allocs kill the process (#12374); 8-thread cap for SMT, memory-fitted.
+# Failed OpenBLAS buffer allocations kill the process (#12374), so threads are capped.
 _OPENBLAS_DEFAULT_MAX = 8
 _OPENBLAS_THREAD_COST = 32 << 20  # numpy's buffer
 _OPENBLAS_MEMORY_SHARE = 0.1
@@ -33,11 +33,7 @@ def _threads_that_fit(threads: int, cost: int) -> int:
 
 
 def _windows_affinity_cpus() -> Optional[int]:
-    """CPUs in this process's Windows affinity mask when narrower than the system's, else None.
-
-    Python reads no affinity on Windows (process_cpu_count is cpu_count there). Zero masks mean the
-    process spans processor groups, and a full group mask says nothing about the others.
-    """
+    """Zero masks mean the process spans processor groups."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -65,7 +61,6 @@ def _windows_affinity_cpus() -> Optional[int]:
 
 
 def _usable_cpus() -> int:
-    """CPUs this process may run on: an affinity mask (taskset, Slurm, cpusets) can be far below the host's."""
     if sys.platform == "win32":
         allowed = _windows_affinity_cpus()
         if allowed is not None:
@@ -80,7 +75,6 @@ def _usable_cpus() -> int:
 
 
 def default_openblas_threads() -> int:
-    """About one thread per physical core, at most 8, fewer when memory is short."""
     threads = max(1, min(_OPENBLAS_DEFAULT_MAX, _usable_cpus() // 2))
     return _threads_that_fit(threads, _OPENBLAS_THREAD_COST)
 
@@ -90,7 +84,7 @@ _CUDA_BUILD_THREADS_MAX = 8
 
 
 def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
-    """Returns the count it set, else None. One thread left RTX 50 (driver 620) with a partial GPU-code cache, so the first three starts were slow."""
+    """Building with one thread left RTX 50 (driver 620) a partial GPU-code cache, slowing the first three starts."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
         return None
@@ -112,7 +106,7 @@ def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) 
 
 
 def _openblas_memory_headroom() -> Optional[int]:
-    """Bytes OpenBLAS's buffers can still claim, None if unbounded. Windows commits them; Linux only reserves them."""
+    """Windows commits OpenBLAS buffers; Linux only reserves them."""
     try:
         if sys.platform == "win32":
             return _windows_commit_headroom()
@@ -198,7 +192,7 @@ def _windows_commit_headroom() -> Optional[int]:
         return None
     headroom = int(status.ullAvailPageFile)
     limits = ExtendedLimits()
-    # 9 = JobObjectExtendedLimitInformation of this process's job; fails outside any job.
+    # 9 = JobObjectExtendedLimitInformation; the query fails outside any job.
     if kernel32.QueryInformationJobObject(
         None, 9, ctypes.byref(limits), ctypes.sizeof(limits), None
     ):
@@ -225,9 +219,7 @@ def _windows_commit_headroom() -> Optional[int]:
     return headroom
 
 
-# A container's CPU quota (Docker --cpus, Vast, Kubernetes limits) is invisible to OpenMP, which sizes its pool by
-# the cores it can see: 128 OpenMP threads sharing a 4-CPU quota spin through every barrier, so a 1 ms CPU op takes
-# ~0.2 s (the diffusion text-encoder probe went from 0.04 s to 29 s that way). Pools default to the quota instead.
+# OpenMP ignores a container CPU quota and oversized pools spin, so pools default to the quota.
 _QUOTA_POOL_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
 _CGROUP_V2_ROOT = "/sys/fs/cgroup"
 _PROC_CGROUP = "/proc/self/cgroup"
@@ -241,7 +233,6 @@ _CGROUP_V1_CPU_DIRS = (
 def _cgroup_v2_cpu_quota(
     root: str = _CGROUP_V2_ROOT, proc_cgroup: str = _PROC_CGROUP
 ) -> Optional[float]:
-    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in CPUs (fractional); None if unlimited."""
     try:
         with open(proc_cgroup, encoding = "utf-8") as f:
             rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
@@ -264,8 +255,6 @@ def _cgroup_v2_cpu_quota(
 
 
 def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) -> Optional[float]:
-    """Tightest cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us over this cgroup's cpu path and its parents, in CPUs
-    (fractional); None if unlimited (-1) or absent. A namespaced mount has no such path and falls back to its root."""
     rel = "/"
     try:
         with open(proc_cgroup or _PROC_CGROUP, encoding = "utf-8") as f:
@@ -302,9 +291,6 @@ def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) ->
 
 
 def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
-    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
-    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
-    mask or the topology is unreadable."""
     try:
         allowed = os.sched_getaffinity(0)
     except (AttributeError, OSError):
@@ -323,7 +309,6 @@ def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[in
 
 
 def _cpu_quota() -> Optional[float]:
-    """This process's cgroup CPU quota in CPUs, fractional (v2 cpu.max, else v1 cfs); None when unlimited or unreadable."""
     if not sys.platform.startswith("linux"):
         return None
     for reader in (_cgroup_v2_cpu_quota, _cgroup_v1_cpu_quota):
@@ -337,16 +322,12 @@ def _cpu_quota() -> Optional[float]:
 
 
 def _cpu_quota_cpus() -> Optional[int]:
-    """Whole CPUs ``_cpu_quota`` pays for: floored, so a 30.6-CPU quota runs 30 threads that never queue for the
-    fraction, at least 1; None when unlimited or unreadable."""
     quota = _cpu_quota()
     return None if quota is None else max(1, int(quota))
 
 
 def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
-    """Default OpenMP / MKL pools to the CPU quota when it is below the physical cores this process may use (torch's
-    own default), else the visible CPUs; a user's value for either pool keeps both untouched (torch reads MKL's
-    over OMP's). Returns the quota when it is below that count, else None."""
+    """A user's value for either pool keeps both untouched, as torch reads MKL's over OMP's."""
     try:
         quota = _cpu_quota_cpus()
         if quota is None or quota >= (_linux_physical_cores() or _usable_cpus()):
@@ -359,14 +340,12 @@ def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
     return quota
 
 
-# rocm-sdk-core 7.13.0's DYNAMIC_ARCH OpenBLAS has AVX2 in its pre-Haswell kernels (SIGILL on the first CPU GEMM
-# without AVX2); only PRESCOTT is AVX2-free. OpenBLAS reads OPENBLAS_CORETYPE once, at library load.
+# rocm-sdk-core 7.13.0 OpenBLAS SIGILLs without AVX2 unless OPENBLAS_CORETYPE=Prescott, read once at load.
 _ROCM_HOST_OPENBLAS = ("lib", "host-math", "lib", "librocm-openblas.so.0")
 _ROCM_OPENBLAS_SAFE_CORE = "Prescott"
 
 
 def _rocm_host_openblas_present() -> bool:
-    """Whether the Linux ROCm wheels' host-math OpenBLAS is installed (found without importing anything)."""
     try:
         spec = importlib.util.find_spec("_rocm_sdk_core")
     except (ImportError, ValueError):
@@ -378,7 +357,6 @@ def _rocm_host_openblas_present() -> bool:
 
 
 def _cpu_lacks_avx2(cpuinfo: str = "/proc/cpuinfo") -> bool:
-    """True only when the first ``flags`` line is read and has no avx2; unreadable means False."""
     try:
         with open(cpuinfo, encoding = "utf-8", errors = "replace") as handle:
             for line in handle:
@@ -391,8 +369,7 @@ def _cpu_lacks_avx2(cpuinfo: str = "/proc/cpuinfo") -> bool:
 
 
 def pin_rocm_openblas_core(environ: MutableMapping[str, str]) -> bool:
-    """Pins ROCm's OpenBLAS to its AVX2-free kernels on an x86 Linux CPU without AVX2; a user's
-    OPENBLAS_CORETYPE wins. Must run before torch loads the library."""
+    """Must run before torch loads OpenBLAS."""
     if not sys.platform.startswith("linux") or environ.get("OPENBLAS_CORETYPE", "").strip():
         return False
     if not _rocm_host_openblas_present() or not _cpu_lacks_avx2():
@@ -402,14 +379,13 @@ def pin_rocm_openblas_core(environ: MutableMapping[str, str]) -> bool:
 
 
 def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> None:
-    """Applies UNSLOTH_CPU_THREADS to CPU pools when set, else caps OpenBLAS and fits OpenMP / MKL to a cgroup CPU
-    quota; must run before OpenMP or BLAS imports."""
+    """Must run before OpenMP or BLAS imports."""
     environ = os.environ if env is None else env
     pin_rocm_openblas_core(environ)
     configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
     if not configured:
         quota = _fit_pools_to_cpu_quota(environ)
-        # OpenBLAS reads a blank value as 0 (one thread per core), so blank counts as unset.
+        # OpenBLAS reads a blank value as 0 (one thread per core).
         if not environ.get("OPENBLAS_NUM_THREADS", "").strip():
             threads = default_openblas_threads()
             value = str(threads if quota is None else min(threads, quota))
@@ -435,7 +411,7 @@ def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> Non
         install_openblas_runtime_cap()
 
 
-# AMD's Windows ROCm torch wheels ship this OpenBLAS, which ignores OPENBLAS_NUM_THREADS; its runtime setter works (#12942).
+# AMD's Windows ROCm OpenBLAS ignores OPENBLAS_NUM_THREADS; its runtime setter works (#12942).
 _RUNTIME_CAPPED_OPENBLAS = ("rocm-openblas.dll",)
 _OPENBLAS_CAP_SENTINEL = "_unsloth_openblas_cap_finder"
 _OPENBLAS_DEFAULT_MARKER = "UNSLOTH_OPENBLAS_DEFAULTED"
@@ -454,7 +430,7 @@ def _openblas_thread_target(environ: Optional[MutableMapping[str, str]] = None) 
     raw = environ.get("OPENBLAS_NUM_THREADS", "").strip()
     target = None
     if raw and raw == environ.get(_OPENBLAS_DEFAULT_MARKER):
-        # Studio's default is sized for numpy; this DLL is torch's CPU BLAS, so it gets torch's thread count.
+        # This DLL is torch's CPU BLAS, so Studio's default becomes torch's thread count.
         target = _torch_thread_count()
         if target is not None:
             target = _threads_that_fit(target, _ROCM_OPENBLAS_THREAD_COST)
@@ -470,7 +446,6 @@ def _openblas_thread_target(environ: Optional[MutableMapping[str, str]] = None) 
 
 
 def runtime_capped_openblas_loaded() -> bool:
-    """Whether torch's CPU BLAS is AMD's Windows ROCm OpenBLAS: about 30x slower per core than MKL (#14313)."""
     if sys.platform != "win32":
         return False
     try:
@@ -485,7 +460,6 @@ def runtime_capped_openblas_loaded() -> bool:
 
 
 def apply_openblas_runtime_cap() -> list:
-    """Hand the thread target to an already loaded OpenBLAS that ignores the env; returns the DLLs capped."""
     if sys.platform != "win32":
         return []
     target = _openblas_thread_target()
@@ -521,8 +495,6 @@ _fitted_affinity: Optional[int] = None
 
 
 def fit_threads_to_affinity() -> None:
-    """Fits torch and ROCm OpenBLAS thread pools to the Windows affinity mask, since neither reads
-    it after launch (issue 14313); no-op off Windows, before torch loads, or unrestricted."""
     if sys.platform != "win32" or "torch" not in sys.modules:
         return
     global _torch_threads_unfitted, _fitted_affinity
@@ -540,7 +512,7 @@ def fit_threads_to_affinity() -> None:
                 if allowed is None
                 else min(_torch_threads_unfitted, allowed)
             )
-            # Per thread under OpenMP: the setter reaches only the calling thread's pool.
+            # Under OpenMP the setter reaches only the calling thread's pool.
             if current != target:
                 torch.set_num_threads(target)
         except Exception:  # noqa: BLE001 -- a thread cap must never break a CPU batch
@@ -548,6 +520,57 @@ def fit_threads_to_affinity() -> None:
         if allowed != _fitted_affinity:
             _fitted_affinity = allowed
             apply_openblas_runtime_cap()
+
+
+def fit_torch_to_physical_cores() -> None:
+    torch = sys.modules.get("torch")
+    if torch is None or os.environ.get("OMP_NUM_THREADS", "").strip():
+        return
+    try:
+        # MKL picks its own count, or takes the user's MKL_NUM_THREADS.
+        if not getattr(torch.version, "hip", None) or torch.backends.mkl.is_available():
+            return
+        cores = _linux_physical_cores()
+        if cores:
+            cores = min(cores, _cpu_quota_cpus() or cores)
+        if cores and cores < torch.get_num_threads():
+            torch.set_num_threads(cores)
+    except Exception:  # noqa: BLE001 -- a thread cap must never break a load
+        return
+
+
+@functools.lru_cache(maxsize = 1)
+def _amd_torch_openblas():
+    import ctypes
+    try:
+        if sys.platform == "win32":
+            if not runtime_capped_openblas_loaded():
+                return None
+            lib = ctypes.CDLL(_RUNTIME_CAPPED_OPENBLAS[0])
+        elif sys.platform.startswith("linux"):
+            lib = ctypes.CDLL("librocm-openblas.so.0", mode = os.RTLD_NOLOAD | os.RTLD_LAZY)
+        else:
+            return None
+        lib.openblas_get_num_threads, lib.openblas_set_num_threads  # noqa: B018 -- both, or not at all
+        return lib
+    except Exception:  # noqa: BLE001 -- another BLAS
+        return None
+
+
+@contextlib.contextmanager
+def one_blas_thread():
+    """The thread count is process-wide, so callers must not overlap."""
+    ours = os.environ.get("OPENBLAS_NUM_THREADS") == os.environ.get(_OPENBLAS_DEFAULT_MARKER, "")
+    lib = _amd_torch_openblas() if ours else None
+    before = lib.openblas_get_num_threads() if lib else 1
+    if before <= 1:
+        yield
+        return
+    lib.openblas_set_num_threads(1)
+    try:
+        yield
+    finally:
+        lib.openblas_set_num_threads(before)
 
 
 class _TorchLoader(importlib.abc.Loader):
@@ -584,7 +607,7 @@ class _TorchImportFinder(importlib.abc.MetaPathFinder):
 
     def __init__(self):
         setattr(self, _OPENBLAS_CAP_SENTINEL, True)
-        # Per thread: a bare find_spec("torch") on another thread must not hide the warm thread's import.
+        # Per thread: another thread's find_spec("torch") must not hide the warm thread's import.
         self._finding = threading.local()
 
     def find_spec(
@@ -611,7 +634,6 @@ class _TorchImportFinder(importlib.abc.MetaPathFinder):
 
 
 def install_openblas_runtime_cap() -> bool:
-    """Cap now if torch is imported, else right after it is. Windows only; idempotent."""
     if sys.platform != "win32":
         return False
     if "torch" in sys.modules:

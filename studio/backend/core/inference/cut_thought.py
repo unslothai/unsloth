@@ -23,7 +23,7 @@ THOUGHT_DOCUMENT = f"earlier turn ({THOUGHT_ROLE})"
 # Tokens dropped from the end of the cut thought: the window can stop it mid-word.
 BACKTRACK_TOKENS = 8
 
-# Long enough for the automatic continuation or a reply typed straight after; a later turn is a new topic.
+# Covers a continuation or an immediate reply; a later turn is a new topic.
 _TTL_S = 3600.0
 _CACHE_BYTES = 32 << 20
 _CACHE_ENTRIES = 256
@@ -63,7 +63,7 @@ def mark(
     original: Optional[str] = None,
     continuing: bool = False,
 ) -> bool:
-    """Records the cut thought; only for Studio-persisted threads, as recovery reads them back."""
+    """Records the cut thought, only for Studio-persisted threads, as recovery reads them back."""
     if not thread_id or not thought.strip() or not _persisted(thread_id):
         return False
     key = _key(thread_id)
@@ -109,7 +109,7 @@ def _size(key, cut):
 
 
 def _prune() -> None:
-    """Drops expired entries; held under _lock. Without it every thread that ever cut keeps its thought."""
+    """Call with _lock held."""
     now = time.monotonic()
     for cache in (_pending, _taken):
         for key in [key for key, (at, _) in cache.items() if now - at > _TTL_S]:
@@ -117,7 +117,6 @@ def _prune() -> None:
 
 
 def take(thread_id: Optional[str]) -> Optional[Cut]:
-    """The thread's cut thought, once; None when there is none or it is stale."""
     if not thread_id:
         return None
     key = _key(thread_id)
@@ -132,7 +131,6 @@ def take(thread_id: Optional[str]) -> Optional[Cut]:
 
 
 def recent(thread_id: Optional[str]) -> Optional[Cut]:
-    """The cut this thread's recovery took, while its requests still run."""
     if not thread_id:
         return None
     with _lock:
@@ -170,7 +168,6 @@ def close_marker_from_template(render: Callable[[list[dict]], Optional[str]]) ->
 
 
 def archive(thread_id: str, thought: str) -> bool:
-    """Stores the thought where search_conversation looks; True when it is there to be found."""
     try:
         from core.rag import conversation_archive
         conversation_archive.archive_turns(thread_id, [{"role": THOUGHT_ROLE, "content": thought}])
@@ -197,8 +194,7 @@ def window_budget(
     max_tokens: Optional[int] = None,
     requested: Optional[int] = None,
 ) -> Optional[int]:
-    """thinking_budget_tokens that leaves the answer room in the window, so llama-server closes the
-    thought with the model's own end tag instead of the window cutting it. None: send nothing."""
+    """Leaves answer room so llama-server closes the thought with the model's own end tag; None sends nothing."""
     if not context_length or prompt_tokens is None:
         return requested
     room = context_length - prompt_tokens
@@ -219,7 +215,6 @@ _NOT_FOR_NOTES = {"grammar", "logit_bias", "stop", "stream_options", "thinking_b
 
 
 def thought_tail(thought: str, limit: int) -> str:
-    """The end of a thought, from the start of a word."""
     thought = thought.strip()
     if len(thought) <= limit:
         return thought
@@ -229,8 +224,6 @@ def thought_tail(thought: str, limit: int) -> str:
 
 @dataclasses.dataclass(frozen = True)
 class CutThought:
-    """A thought the window cut: ``written`` characters of it took ``spent`` tokens."""
-
     text: str
     written: int
     spent: int
@@ -255,9 +248,8 @@ class CutThought:
         before: list[dict],
         shown: bool = True,
     ) -> dict:
-        """``shown``: the template keeps a thought beside a message's text; else the thought is text."""
         most = min(NOTES_TOKENS, self._room // 4)
-        # Less room for the notes' opening, and for what the size estimate may miss.
+        # Also reserves room for the notes' opening and size estimate error.
         thought = self._last(self._room - most - 64 - self._room // 32)
         own = {"role": "assistant", "content": _NOTES, "reasoning_content": thought}
         if not shown:
@@ -280,7 +272,6 @@ class CutThought:
 def half_the_room(
     carried: int, *, written: int, spent: int, prompt_tokens: int, window: int
 ) -> int:
-    """Characters filling half a cut reply's room, at ``written`` characters per ``spent`` tokens."""
     per_token = max(1, written) / max(1, spent)
     room = window - max(0, prompt_tokens - int(carried / per_token))
     return int(max(room, window // 4) // 2 * per_token)
@@ -291,10 +282,7 @@ def notes_alone(text: str) -> str:
 
 
 def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
-    """The newest notes without the thought's last part, once the model went on from them: what a
-    compaction drops first. The same list where nothing goes."""
     from core.inference.context_window import Shortened, goes_on_from_notes
-
     for at in range(len(messages) - 2, 0, -1):
         if goes_on_from_notes(messages[at]):
             notes = messages[at - 1]
@@ -307,8 +295,6 @@ def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
 
 
 class ReplyRoom:
-    """Room kept for the reply: a quarter of the window; after a cut, the last two replies up to half."""
-
     def __init__(self, window: Optional[int]):
         self.window = window or 0
         self._sizes: deque = deque(maxlen = 2)
@@ -344,8 +330,6 @@ def stream_event(line: str) -> dict:
 
 
 def read_on(chunks, reopen: Callable):
-    """One reply across its cuts: ``reopen(thought, said, usage)`` gives the next stream and the
-    tokens spent on the way to it, or None."""
     earlier, passes, begins, answering = {}, [], False, False
     while True:
         thought, said, buffer, finish, usage, own, ending = "", "", "", None, {}, {}, []

@@ -98,7 +98,7 @@ def _run_tree(
     env,
     timeout = 15,
 ):
-    """subprocess.run for the step script, but a timeout kills every group and harness it started."""
+    """A timeout kills every process group and harness the script started."""
     process = subprocess.Popen(
         [BASH, "-e", "-o", "pipefail", "-c", script],
         cwd = cwd,
@@ -155,7 +155,7 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
 """
     (tmp_path / "stub_python.py").write_text(stub, encoding = "utf-8")
     python = tmp_path / "python3"
-    # a wrapper, not a `#!{sys.executable}` line: a shebang cannot carry an interpreter path with spaces
+    # A wrapper, since a shebang cannot carry an interpreter path with spaces.
     python.write_text(
         f'#!/bin/bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(tmp_path / "stub_python.py"))} "$@"\n',
         encoding = "utf-8",
@@ -167,7 +167,7 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
         encoding = "utf-8",
     )
     timeout.chmod(0o755)
-    # smoke controls the workflow sets per check must not leak in from the calling shell
+    # Workflow smoke controls must not leak in from the calling shell.
     inherited = {
         k: v
         for k, v in os.environ.items()
@@ -185,14 +185,13 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
 @pytest.mark.parametrize("failing", ["", *CHECKS])
 def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
     env = {**_linux_stubs(tmp_path), "FAIL_CHECK": failing}
-    # Reuse the same logs and cache paths to cover a repeated local run.
+    # Reusing logs and cache paths covers a repeated local run.
     for _ in range(2 if not failing else 1):
         for record in tmp_path.glob("*.json"):
             record.unlink()
         (tmp_path / "order.log").unlink(missing_ok = True)
         result = _run_tree(_linux_script(), tmp_path, env)
         assert result.returncode == bool(failing), result.stdout + result.stderr
-        # a failing check is named in an annotation, not only inside its group's log
         label = failing.removesuffix("_smoke")
         assert (f"::error title=Browser smoke {label}::" in result.stdout) == bool(
             failing
@@ -245,7 +244,7 @@ def test_linux_cancel_stops_both_active_harnesses(tmp_path):
         process.send_signal(signal.SIGTERM)
         stdout, stderr = process.communicate(timeout = 10)
         assert process.returncode == 143, stdout + stderr
-        # the groups write to files: a cancelled or timed-out step still prints what both had run
+        # Groups write to files, so a cancelled step still prints what both ran.
         assert "::group::data_settings" in stdout and "::group::settings_tabs" in stdout, (
             stdout + stderr
         )
@@ -267,9 +266,7 @@ def test_linux_cancel_stops_both_active_harnesses(tmp_path):
 
 
 def test_linux_groups_step_bound_leaves_the_job_room_for_setup():
-    """A job timeout is a cancellation, which skips the failure-only artifact upload. The step's
-    own bound is the smaller one, with at least 20 minutes of the job left for the steps before it,
-    so a hung check fails the step (and its logs are uploaded) unless setup alone ran that long."""
+    """A job timeout skips the failure-only log upload, so the step's bound must be smaller."""
     job = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["build"]
     step = next(
         s
@@ -281,8 +278,7 @@ def test_linux_groups_step_bound_leaves_the_job_room_for_setup():
 
 @pytest.mark.skipif(os.name == "nt", reason = "Linux cancellation uses POSIX signals")
 def test_linux_cancel_keeps_the_logs_through_a_second_signal(tmp_path):
-    """The runner cancels with SIGINT, then SIGTERM about 7.5 s later. A harness still stopping its
-    server when the TERM lands must not cost the replay of both groups' logs, nor be orphaned."""
+    """The runner cancels with SIGINT, then SIGTERM, possibly while a harness is still stopping."""
     env = {**_linux_stubs(tmp_path), "CANCEL_TEST": "1", "TEARDOWN_S": "2"}
     process = subprocess.Popen(
         [BASH, "-e", "-o", "pipefail", "-c", _linux_script()],

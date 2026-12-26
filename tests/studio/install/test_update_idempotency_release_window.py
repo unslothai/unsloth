@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every PyPI-path update test in test_update_idempotency.py must survive the release window.
-
-Between a version bump on main and its publish, the checkout's unsloth is not PyPI's, so an update
-that reaches PyPI (Windows: Invoke-RestMethod ignores HTTPS_PROXY) logs UPGRADE_MARKER and moves the
-install to PyPI's release. A test that then asserts nothing on disk moved fails every Windows run
-until the publish, and, without restoring the checkout, leaves the later tests running PyPI's code.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +25,6 @@ def _run_updates(fn: ast.FunctionDef) -> list[ast.Call]:
 
 
 def _disk_unchanged_asserts(fn: ast.FunctionDef) -> list[ast.Assert]:
-    """`assert diff(before, snapshot(...)) == []`."""
     out = []
     for n in ast.walk(fn):
         if not isinstance(n, ast.Assert) or not isinstance(n.test, ast.Compare):
@@ -49,8 +40,7 @@ def _disk_unchanged_asserts(fn: ast.FunctionDef) -> list[ast.Assert]:
 
 
 def _guards_upgrade_before(fn: ast.FunctionDef, line: int) -> bool:
-    """An `if` before `line` that reads UPGRADE_MARKER (in its test or body), restores the checkout
-    (run_update local=True) and leaves the test (skip, fail or return)."""
+    """The `if` must read UPGRADE_MARKER, restore the checkout (local=True) and leave the test."""
     for n in ast.walk(fn):
         if not isinstance(n, ast.If) or n.lineno >= line:
             continue

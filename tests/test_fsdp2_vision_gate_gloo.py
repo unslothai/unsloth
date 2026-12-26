@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 dummy vision pass (fsdp2_vision) on a tiny random Llava, gloo CPU world of 2: rank 0
-trains on an image + text batch, rank 1 on text only.
-
-- frozen tower, trainable FSDP2-managed `multi_modal_projector`: the projector's reduce-scatter sets
-  differ unless the gate counts the projector.
-- frozen tower except replicated trainable norms (gradients averaged by the all-reduce hook): the
-  all-reduce runs on the image rank only unless the gate counts those hooked parameters.
-- `get_image_features(..., image_sizes = None)` (Llava on transformers >= 5.19): a CLIP tower needs
-  `vision_config.image_size`, not a patch-sized dummy.
-Each case must finish on both ranks with gradients equal to the unsharded model's on both batches.
-Loads fsdp2_native.py on its own (no `import unsloth`), so it runs without a GPU."""
-
 import datetime
 import importlib.util
 import inspect
@@ -111,8 +99,7 @@ def _batches():
 
 
 def _explicit_image_sizes():
-    """transformers >= 5.19 Llava: `get_image_features(..., image_sizes = None, **kwargs)`, passed on
-    to the backbone only when given. Older versions take it through **kwargs only."""
+    """transformers >= 5.19 Llava passes image_sizes to the backbone only when given."""
     from transformers.models.llava import modeling_llava
 
     cls = modeling_llava.LlavaModel

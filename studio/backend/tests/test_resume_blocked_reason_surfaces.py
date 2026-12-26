@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The resume blocker reason must reach the History UI, which otherwise shows a checkpoint message."""
-
 from models.training import TrainingRunSummary
 from routes import training_history
 
@@ -48,7 +46,7 @@ def test_the_field_is_optional_so_old_clients_are_unaffected():
 
 
 def test_a_provenance_refusal_is_reported_on_the_summary(monkeypatch):
-    # Needs an intact checkpoint: a missing trainer state is the real cause (reason None).
+    # The checkpoint must look intact: without trainer state the reason is None.
     from core.training import resume as resume_mod
 
     monkeypatch.setattr(resume_mod, "has_resume_state", lambda output_dir: True)
@@ -78,7 +76,6 @@ def test_a_resumable_run_carries_no_reason(monkeypatch):
 
 
 def test_a_missing_checkpoint_keeps_the_clients_own_wording(monkeypatch):
-    """No provenance cause means None, so the client falls back to its message."""
     monkeypatch.setattr(training_history, "can_resume_run", lambda *a, **k: False)
     monkeypatch.setattr(training_history, "artifacts_present", lambda *a, **k: False)
     monkeypatch.setattr(
@@ -95,7 +92,6 @@ def test_a_missing_checkpoint_keeps_the_clients_own_wording(monkeypatch):
 
 
 def test_a_failure_computing_the_reason_is_not_fatal(monkeypatch):
-    """A raising reason gate must not break History; the except only covers the short-circuit path."""
     from core.training import resume as resume_mod
 
     monkeypatch.setattr(resume_mod, "has_resume_state", lambda output_dir: True)
@@ -114,7 +110,6 @@ def test_a_failure_computing_the_reason_is_not_fatal(monkeypatch):
 
 
 def test_the_client_prefers_the_server_reason():
-    """Wiring contract: the pre-request guard must not hardcode its own diagnosis."""
     from pathlib import Path
 
     source = (

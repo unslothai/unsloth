@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""from_pretrained(adapter directory) under UNSLOTH_EP_SIZE (gloo CPU, 2 ranks, tiny Qwen3-MoE, per-expert ModuleList
-experts): the base loads per rank (each rank reads only its routed experts) as a base model load does, PEFT loads the
-saved adapter onto it, and the reload applies expert parallel: its logits match the adapter loaded in one process."""
 
 import multiprocessing
 import os
@@ -143,7 +140,7 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
         assert r["tp_env"].startswith(os.path.join(REPO, "unsloth")), (r["tp_env"], REPO)
 
@@ -154,7 +151,6 @@ def test_adapter_reload_loads_only_this_ranks_experts_and_matches_one_process():
     for r in results:
         dense, experts = r["held"]
         full_dense, full_experts = r["full"]
-        # main: every rank held every routed expert (sharded loading was off for an adapter)
         stats = r["stats"]
         assert (
             stats.get("remote_expert_tensors", 0) + stats.get("sharded_expert_stacks", 0) > 0
@@ -166,8 +162,7 @@ def test_adapter_reload_loads_only_this_ranks_experts_and_matches_one_process():
 
 
 def test_whole_adapter_reload_is_not_applied_at_load(tmp_path, monkeypatch):
-    """Experts the load could not shard (4-bit blocks spanning experts): the reload stays whole and runs, as on
-    main; apply_expert_parallel (and its refusal) waits for the Trainer."""
+    """4-bit blocks spanning experts cannot shard; apply_expert_parallel waits for the Trainer."""
     from unsloth_models_loader import load_models_module
 
     tpe, epn = load_models_module("tp_env"), _epn()

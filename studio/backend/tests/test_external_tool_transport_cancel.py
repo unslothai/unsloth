@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/inference/cancel sets only a threading.Event, so the transport needs a watcher."""
-
 import asyncio
 import threading
 
@@ -10,8 +8,6 @@ from core.inference.external_tool_transport import OAICompatTransport
 
 
 class _StallingClient:
-    """One chunk, then silence: an upstream mid-answer or still in prefill."""
-
     provider_type = "custom"
 
     def __init__(self) -> None:
@@ -59,8 +55,6 @@ def test_cancel_closes_a_stalled_upstream_stream():
 
 
 def test_closing_the_generator_still_tears_the_upstream_down():
-    """The pre-existing GeneratorExit teardown must survive the watcher."""
-
     async def scenario():
         client = _StallingClient()
         generator = _transport(client).stream(

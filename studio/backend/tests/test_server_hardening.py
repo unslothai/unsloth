@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Server hardening: login limiter key size, session log modes, vision probe argv, owner-only
-llama-server Hub flags, video data URI payloads and managed embeddings input."""
-
 import asyncio
 import os
 import stat
@@ -19,24 +16,16 @@ if _backend not in sys.path:
     sys.path.insert(0, _backend)
 
 
-# Login limiter key
-
-
 def test_login_bucket_key_is_bounded_for_long_usernames():
     from routes import auth as auth_route
 
     huge = "A" * (1 << 20)
     ip, name = auth_route._bucket_key(None, huge)
     assert len(name) < 128
-    # Same name, same bucket; different names, different buckets.
     assert auth_route._bucket_key(None, huge.lower()) == (ip, name)
     assert auth_route._bucket_key(None, huge + "b")[1] != name
-    # Normal usernames keep their casefolded key.
     assert auth_route._bucket_key(None, "Alice") == ("_unknown", "alice")
     assert auth_route._bucket_key(None, "x" * 256) == ("_unknown", "x" * 256)
-
-
-# Session log modes
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX file modes")
@@ -60,7 +49,6 @@ def test_server_session_log_is_owner_only(tmp_path, monkeypatch):
     previous = os.umask(0o022)
     try:
         log_path = run_mod._setup_server_disk_logging()
-        # Idempotent: a second start leaves the same modes.
         second = run_mod._setup_server_disk_logging()
     finally:
         os.umask(previous)
@@ -71,9 +59,6 @@ def test_server_session_log_is_owner_only(tmp_path, monkeypatch):
         assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0, path
     assert stat.S_IMODE(old_dir.stat().st_mode) & 0o077 == 0
     assert old_log.read_text() == "old session\n"
-
-
-# Vision probe argv
 
 
 def test_vision_probe_passes_the_token_in_env_not_argv(monkeypatch):
@@ -93,9 +78,6 @@ def test_vision_probe_passes_the_token_in_env_not_argv(monkeypatch):
     # The argv slot stays so the child script's layout is unchanged.
     assert seen["command"][6] == ""
     assert seen["env"].get("HF_TOKEN") == "hf_secret_value_123"
-
-
-# llama-server Hub drafter and preset flags
 
 
 @pytest.mark.parametrize(
@@ -130,9 +112,6 @@ def test_spec_default_and_tuning_flags_stay_open():
     assert lsa.owner_only_path_flags(["--spec-default", "--ctx-size", "4096", "-ngl", "99"]) == []
 
 
-# Video data URI payload
-
-
 def test_video_data_uri_must_carry_payload_not_a_url():
     inference_route = pytest.importorskip("routes.inference")
     reject = inference_route._video_scheme_rejection
@@ -145,13 +124,9 @@ def test_video_data_uri_must_carry_payload_not_a_url():
     ):
         rejection = reject(clip)
         assert rejection is not None and rejection[0] == 400, clip
-    # A real clip and the shapes handled elsewhere are unchanged.
     assert reject("data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28y" + "A" * 64) is None
     assert reject("") is None
     assert reject("http://example.com/x.mp4") is None
-
-
-# Managed embeddings input
 
 
 class _Request:
@@ -229,7 +204,6 @@ def test_managed_embeddings_refuse_multimodal_items(monkeypatch):
         asyncio.run(inference_route.openai_embeddings(_Request(dict(_IMAGE_ITEM)), "member"))
     assert exc.value.status_code == 400
     assert posted == []
-    # Text still goes through for a managed account.
     asyncio.run(
         inference_route.openai_embeddings(
             _Request({"input": ["alpha"], "model": "org/E-GGUF"}), "member"

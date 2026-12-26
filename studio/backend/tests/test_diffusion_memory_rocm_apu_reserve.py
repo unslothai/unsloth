@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux ROCm APU (Strix Halo): the unified OS reserve is not taken twice. Numbers are the gfx1151 runner's at the
-refusal."""
+"""Linux ROCm APU: the unified OS reserve is not taken twice."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from core.inference.diffusion_memory import (
 POOL_TOTAL = 64 * 1024
 POOL_FREE = 31 * 1024
 HOST_AVAILABLE = 86 * 1024
-ZIMAGE_WEIGHTS = 20 * 1024  # + the 1 GiB default base overhead = the "about 21 GB" of the refusal
+ZIMAGE_WEIGHTS = 20 * 1024  # Plus 1 GiB base overhead.
 
 
 def _rocm_torch():
@@ -77,9 +76,7 @@ def test_still_refuses_what_cannot_fit_the_pool(host):
 
 
 def test_host_ram_too_tight_keeps_the_unified_reserve(host):
-    host["available"] = (
-        POOL_FREE + 4 * 1024
-    )  # 4 GiB outside the pool: the OS reserve is not covered
+    host["available"] = POOL_FREE + 4 * 1024  # The OS reserve is not covered.
     host["apply"]()
     plan = _plan()
     assert plan.estimates["safe_device_budget_mib"] == POOL_FREE - int(POOL_TOTAL * 0.20)
@@ -114,7 +111,6 @@ def test_nvidia_unified_memory_unchanged(host):
 
 
 def test_discrete_vram_keeps_the_discrete_reserve(host):
-    # a real discrete card: the fixed discrete reserve (diffusion_memory.discrete_reserve_mib)
     assert _plan(kind = "discrete_vram").estimates[
         "safe_device_budget_mib"
     ] == POOL_FREE - dm.discrete_reserve_mib(POOL_TOTAL)
@@ -129,7 +125,7 @@ def test_fast_budget_follows_the_same_reserve(host):
 
 
 def test_total_capacity_gates_follow_the_same_reserve(host):
-    # 47 GiB fits 0.85 * (64 - 6.4), not 0.85 * (64 - 12.8): a disagreeing prefetch gate drops to GGUF.
+    # A prefetch gate disagreeing on the reserve drops to GGUF.
     memory = DeviceMemory("cuda", "cuda:0", "unified_memory", POOL_FREE, POOL_TOTAL)
     plan = types.SimpleNamespace(
         estimates = {"resident_required_mib": 47 * 1024}, device_memory = memory

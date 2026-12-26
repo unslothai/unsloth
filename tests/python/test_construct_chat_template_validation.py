@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Missing placeholders must raise RuntimeError, never silently drop the last char via s[:-1]."""
 
 from types import SimpleNamespace
@@ -8,8 +9,6 @@ from unsloth.chat_templates import construct_chat_template
 
 
 class _FakeTokenizer:
-    """Minimal surface construct_chat_template touches before the guards fire."""
-
     name_or_path = "fake/tokenizer"
     eos_token = "</s>"
 
@@ -37,8 +36,6 @@ def test_missing_placeholder_in_chat_template_raises(template, expected_in_messa
 
 
 def test_single_pair_template_raises_clear_error_not_attribute_error():
-    """A single {INPUT}/{OUTPUT} pair must raise RuntimeError, not the old
-    AttributeError on `found.group(1)` when the loop broke without setting `found`."""
     template = "user: {INPUT}\nassistant: {OUTPUT}\n"
     with pytest.raises(RuntimeError):
         construct_chat_template(
@@ -49,8 +46,6 @@ def test_single_pair_template_raises_clear_error_not_attribute_error():
 
 
 def test_error_message_excerpt_is_bounded():
-    """Error messages must include a bounded excerpt of the offending
-    template, not dump arbitrarily large content into the traceback."""
     huge = ("garbage " * 5000) + "{INPUT}"
     with pytest.raises(RuntimeError) as exc_info:
         construct_chat_template(
@@ -64,8 +59,6 @@ def test_error_message_excerpt_is_bounded():
 
 
 class _SuccessFakeTokenizer(_FakeTokenizer):
-    """Adds the surface construct_chat_template touches on the success path."""
-
     bos_token = "<s>"
     bos_token_id = 1
     added_tokens_decoder: dict = {}
@@ -83,7 +76,6 @@ class _SuccessFakeTokenizer(_FakeTokenizer):
     ],
 )
 def test_chat_template_does_not_leak_sentinel_when_section_starts_with_it(chat_template):
-    """A section starting with {INPUT}/{OUTPUT} must not leak the literal sentinel into the template."""
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = chat_template,
@@ -143,7 +135,6 @@ def _render(
 
 @pytest.mark.parametrize("default_system_message", [None, "You are helpful."])
 def test_system_message_is_consumed_by_the_system_part(default_system_message):
-    """A caller system message must be consumed by the system part, never reaching the message loop."""
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = _SYSTEM_CHAT_TEMPLATE,
@@ -164,8 +155,6 @@ def test_system_message_is_consumed_by_the_system_part(default_system_message):
 
 
 def test_absent_system_message_still_renders_without_default():
-    """`default_system_message = None` with no system message in the input must
-    keep working -- the `{% else %}` arm has to bind `loop_messages = messages`."""
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = _SYSTEM_CHAT_TEMPLATE,
@@ -184,8 +173,6 @@ _NO_SYSTEM_CHAT_TEMPLATE = (
 
 
 def test_static_prefix_without_system_still_rejects_system_message():
-    """A template with a static prefix but no {SYSTEM} placeholder cannot render a
-    caller system message, so it must still raise rather than silently drop it."""
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = _NO_SYSTEM_CHAT_TEMPLATE,
@@ -204,7 +191,6 @@ def test_static_prefix_without_system_still_rejects_system_message():
 
 @pytest.mark.parametrize("default_system_message", [None, "You are helpful."])
 def test_static_prefix_without_system_renders_in_every_conversation(default_system_message):
-    """A static prefix must render regardless of the default system message."""
     modelfile, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = _NO_SYSTEM_CHAT_TEMPLATE,
@@ -217,8 +203,6 @@ def test_static_prefix_without_system_renders_in_every_conversation(default_syst
 
 
 def test_auto_appended_eos_prefers_the_tokenizer_eos_deterministically():
-    """The auto-appended EOS must be the tokenizer's own EOS, not depend on set order or PYTHONHASHSEED."""
-
     class _TwoEosTokenizer(_SuccessFakeTokenizer):
         def get_vocab(self):
             return {"</s>": 0, "<|myeos|>": 2}
@@ -273,7 +257,6 @@ _APOSTROPHE_CHAT_TEMPLATE = (
     ],
 )
 def test_quotes_and_backslashes_survive_into_the_jinja_template(default_system_message):
-    """Template text is spliced into Jinja string literals, so apostrophes and backslashes need escaping."""
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _SuccessFakeTokenizer(),
         chat_template = _APOSTROPHE_CHAT_TEMPLATE,
@@ -294,8 +277,6 @@ def test_quotes_and_backslashes_survive_into_the_jinja_template(default_system_m
 
 
 class _BosFakeTokenizer(_SuccessFakeTokenizer):
-    """A bos_token carrying characters the Jinja escaper rewrites."""
-
     bos_token = "<s'\\a>"
 
     def __call__(self, text):
@@ -304,9 +285,7 @@ class _BosFakeTokenizer(_SuccessFakeTokenizer):
 
 
 def test_bos_token_with_quote_or_backslash_is_not_emitted_twice():
-    """The BOS is stripped from the system section so it is only rendered once, via
-    `{{ bos_token }}`. Stripping it after process() had escaped the section left it
-    unmatched, and the caller-system branch then emitted it a second time."""
+    """BOS must be stripped before process() escapes the section, or it is emitted twice."""
     bos = _BosFakeTokenizer.bos_token
     _, jinja_template, _, _ = construct_chat_template(
         tokenizer = _BosFakeTokenizer(),

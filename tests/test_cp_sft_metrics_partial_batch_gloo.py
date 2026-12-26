@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SFT token counts and accuracy on a partial final batch under pure context parallelism, two gloo ranks."""
-
 from __future__ import annotations
 
 import json

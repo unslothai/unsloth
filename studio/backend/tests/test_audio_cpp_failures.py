@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each runtime string below is copied from audio.cpp v0.9.2 (`git grep` at that tag finds it), so
-a reworded upstream message shows up here rather than as a silently generic error."""
+"""Runtime strings copied from audio.cpp v0.9.2; git grep at that tag finds each one."""
 
 from __future__ import annotations
 
@@ -143,14 +142,12 @@ def test_estimate_uses_the_measured_family_profile(monkeypatch):
     assert generic == af.estimate_resident_gb(3 * gb, "neutts") == 9.0
     assert af.estimate_resident_gb(3 * gb, None) == generic
     assert af.estimate_resident_gb(3 * gb, "new") == generic
-    # Measured below the generic formula.
     assert af.estimate_resident_gb(3 * gb, "chatterbox") == 6.13
     assert af.estimate_resident_gb(int(4.4 * gb), "voxtral_tts") == 6.4
-    # Measured above it (#16514, whole device): Kokoro q8 2.74 GiB, VoxCPM2 q8 9.66 and bf16 13.31.
+    # Measured above the generic formula (#16514, whole device).
     assert af.estimate_resident_gb(int(0.1765 * gb), "kokoro_tts") == 3.65 >= 2.74 + 0.9
     assert af.estimate_resident_gb(int(2.7521 * gb), "voxcpm2") == 10.75 >= 9.66 + 0.9
     assert af.estimate_resident_gb(int(4.4445 * gb), "voxcpm2") == 14.48 >= 13.31 + 0.9
-    # ACE-Step1.5 turbo Q8_0 / BF16 (Hub bytes): a 240 s cover peaks at 11.19 / 14.74 GiB on CUDA.
     assert af.estimate_resident_gb(6185468096, "ace_step") == 12.11 > 11.19 + 0.9
     assert af.estimate_resident_gb(10090406336, "ace_step") == 15.67 > 14.74 + 0.9
 
@@ -182,7 +179,6 @@ MEASURED_PEAKS = [
     ("moss_tts_v15", int(19.134 * GIB), 18.0, 20.58),
     ("omnivoice", int(1.258 * GIB), 4.44, 6.82),
     ("omnivoice", int(1.527 * GIB), 3.96, 4.92),
-    # 0.6B Q8_0 / BF16: CUDA on v0.9.6 (#22815), Vulkan from #16984.
     ("qwen3_tts", int(1.854 * GIB), 6.07, 9.18),
     ("qwen3_tts", int(2.343 * GIB), 6.55, 9.66),
     ("qwen3_tts", int(2.510 * GIB), 6.73, 9.5),
@@ -194,7 +190,6 @@ MEASURED_PEAKS = [
     ("stable_audio", 2358473088, 2.8, 2.54),
     ("stable_audio", 3582601408, 5.27, 5.34),
     ("stable_audio", 5834365856, 7.3, 9.48),
-    # VibeVoice 1.5B Q8_0 / BF16, 7B Q8_0 on a 600-word script; Vulkan measured on AMD.
     ("vibevoice", 3224706114, 7.58, 7.8),
     ("vibevoice", 5420026434, 9.64, 9.76),
     ("vibevoice", 10581659618, 20.1, 20.39),
@@ -392,7 +387,7 @@ def test_smaller_variants_estimate_with_the_family(monkeypatch):
 
 def test_a_sibling_package_a_few_bytes_smaller_is_not_offered(monkeypatch):
     monkeypatch.setattr(af, "offload_options", lambda model: [])
-    # ACE-Step1.5-GGUF on the Hub: base/Q8_0 is 1,152 bytes under turbo/Q8_0 and needs as much.
+    # ACE-Step base/Q8_0 is 1,152 bytes under turbo/Q8_0 and needs as much.
     sizes = {
         "turbo/BF16": 10090406336,
         "turbo/Q8_0": 6185468096,

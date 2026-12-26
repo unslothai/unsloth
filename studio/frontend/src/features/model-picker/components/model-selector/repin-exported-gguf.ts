@@ -4,7 +4,7 @@
 import { listLoras } from "@/features/chat/api/chat-api";
 import { pinKey, usePinnedModelsStore } from "./pinned-models";
 
-/** An exported GGUF is keyed by one of its files: after a quant delete, move its pin to a surviving file. */
+/** An exported GGUF is pinned by one file. */
 export async function repinExportedGgufAfterDelete(
   oldId: string,
 ): Promise<void> {

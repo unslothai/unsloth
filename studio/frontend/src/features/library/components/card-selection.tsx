@@ -32,7 +32,7 @@ function createCardSelection(current: CardSelection) {
 
 const CardSelectionContext = createContext<ReturnType<typeof createCardSelection> | null>(null);
 
-/** Each card listens for its own state, so a click redraws that card and not every one. */
+/** Each card listens for its own state, so a click redraws only that card. */
 export function CardSelectionProvider({ value, children }: { value: CardSelection; children?: ReactNode }) {
   const [store] = useState(() => createCardSelection(value));
   useLayoutEffect(() => store.write(value), [store, value]);

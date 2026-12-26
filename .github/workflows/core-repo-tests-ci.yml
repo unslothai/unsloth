@@ -229,6 +229,7 @@ jobs:
               tests/python/test_sentence_transformer_config_kwargs.py
               tests/python/test_sentence_transformer_ddp_gc.py
               tests/python/test_sentence_transformer_fsdp2_save.py
+              tests/python/test_sentence_transformer_full_finetuning_dtype.py
               tests/python/test_sentence_transformer_merged_pair_loss.py
               tests/python/test_sentence_transformer_unpadding.py
               tests/python/test_text_only_remote_composite.py

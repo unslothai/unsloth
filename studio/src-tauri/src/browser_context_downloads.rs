@@ -1,6 +1,4 @@
-//! macOS context menu downloads (Download Image, Download Linked File, Download Video). WebKit
-//! hands them to a navigation delegate callback wry lacks, so they never started. Route them
-//! through the panel's download path as a save-as.
+//! macOS context menu downloads: wry lacks WebKit's delegate callback, so route them here.
 
 use std::{cell::RefCell, collections::HashMap, ffi::CStr, path::PathBuf, ptr, rc::Rc};
 
@@ -19,16 +17,15 @@ use url::Url;
 
 use crate::browser_webview::{download_finished, download_requested};
 
-/// Stages a tab's download; false refuses it.
+/// False refuses the download.
 type Request = Rc<dyn Fn(Url, &mut PathBuf, bool) -> bool>;
 /// Settles a finished download. Holds no view, which may close first.
 type Finish = Rc<dyn Fn(Url, PathBuf, bool)>;
 type Hook = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut WKWebView, *mut WKDownload);
 
 thread_local! {
-    /// Tab views by WKWebView address.
+    /// Keyed by WKWebView address.
     static VIEWS: RefCell<HashMap<usize, (Request, Finish)>> = RefCell::new(HashMap::new());
-    /// Downloads in flight: how to settle them, their address and destination.
     static ACTIVE: RefCell<HashMap<usize, (Finish, Url, PathBuf)>> = RefCell::new(HashMap::new());
     /// A download keeps only a weak reference to its delegate.
     static DELEGATE: RefCell<Option<Retained<ContextDownloadDelegate>>> = const { RefCell::new(None) };
@@ -72,7 +69,6 @@ define_class!(
     }
 );
 
-/// Send this tab's context menu downloads down the panel's download path.
 pub(crate) fn watch<R: Runtime>(webview: &Webview<R>, tab: &str) {
     let app = webview.app_handle().clone();
     let (label, tab) = (webview.label().to_string(), tab.to_string());
@@ -99,7 +95,7 @@ pub(crate) fn watch<R: Runtime>(webview: &Webview<R>, tab: &str) {
     });
 }
 
-/// Drop a closing view's entry; runs before the close. Its downloads still settle via `ACTIVE`.
+/// Runs before the close; the view's downloads still settle via `ACTIVE`.
 pub(crate) fn forget<R: Runtime>(webview: &Webview<R>) {
     let _ = webview.with_webview(|platform| {
         let view = platform.inner() as usize;
@@ -162,7 +158,6 @@ unsafe extern "C-unwind" fn context_menu_did_create_download(
     });
 }
 
-/// Stage the download as a save-as. None refuses it.
 fn start(download: &WKDownload, suggested: &NSString) -> Option<PathBuf> {
     let view = unsafe { download.webView() }?;
     let (request, finish) = VIEWS.with(|views| views.borrow().get(&key(&*view)).cloned())?;

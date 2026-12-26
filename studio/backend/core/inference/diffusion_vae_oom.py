@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE decode OOM: one image at a time, then offload; never shrink tiles (seams). UNSLOTH_VAE_OOM_RETRY=0 disables."""
+"""VAE decode OOM recovery; never shrinks tiles (seams). UNSLOTH_VAE_OOM_RETRY=0 disables."""
 
 from __future__ import annotations
 
@@ -39,9 +39,7 @@ def _is_oom_one(exc: BaseException) -> bool:
 
 
 def is_oom(exc: BaseException) -> bool:
-    """An allocator failure, also when wrapped: torch.compile re-raises an OOM inside a compiler error whose own
-    message is generic, and a compiled or parallel decode can report it as an ``ExceptionGroup`` member, so
-    ``__cause__``, ``__context__`` and group members are walked (bounded)."""
+    """Walks causes and group members: torch.compile and parallel decodes can wrap an OOM."""
     seen: set = set()
     pending: list = [exc]
     while pending and len(seen) < 32:
@@ -59,7 +57,6 @@ def is_oom(exc: BaseException) -> bool:
 
 
 def tile_attrs(vae: Any) -> dict:
-    """The tile geometry a VAE exposes; the retry never changes it."""
     out = {}
     for axis in ("size", "height", "width"):
         for kind in (
@@ -109,8 +106,7 @@ def _release_cache(z: Any, vae: Any = None) -> None:
 
 
 def drop_tracebacks(exc: Optional[BaseException]) -> Optional[BaseException]:
-    """Clears the traceback of exc and its __cause__/__context__ chain (cycles guarded), so a kept
-    exception pins no frames or tensors across retries; every keeper calls it first."""
+    """Every keeper of an exception calls this first: clearing its chain's tracebacks unpins frames and tensors."""
     seen: set = set()
     todo = [exc]
     while todo:
@@ -126,8 +122,7 @@ def drop_tracebacks(exc: Optional[BaseException]) -> Optional[BaseException]:
 
 
 def clear_partial_decode(vae: Any, z: Any = None) -> None:
-    """Before a retry of a partly failed decode: drops the causal frame/feature cache (clear_cache:
-    Wan, Qwen-Image, LTX-2, HunyuanVideo) and frees blocks; every fallback calls it first."""
+    """Call before retrying a partly failed decode: drops the causal feature cache and frees blocks."""
     _release_cache(z, vae)
 
 
@@ -155,13 +150,11 @@ def _module_tensors(module: Any) -> list:
 
 
 def _group_hooked(module: Any) -> bool:
-    """Under diffusers group offloading hooks (it streams where it is)."""
     hooks = getattr(getattr(module, "_diffusers_hook", None), "hooks", None) or {}
     return any("group_offloading" in str(name) for name in hooks)
 
 
 def _hooked(module: Any) -> bool:
-    """Offloaded by accelerate or diffusers hooks, which own where the weights live."""
     for m in module.modules():
         if getattr(m, "_hf_hook", None) is not None:
             return True
@@ -177,7 +170,7 @@ def _whole_on(module: Any, device: Any) -> bool:
 
 
 def _same_card(a: Any, b: Any) -> bool:
-    """Unreadable devices count as the same card; index-less ``cuda`` is the current card."""
+    """Unreadable devices count as the same card; index-less cuda is the current card."""
     try:
         import torch
         da, db = torch.device(a), torch.device(b)
@@ -199,7 +192,7 @@ def _same_card(a: Any, b: Any) -> bool:
 
 
 def _graph_on(handle: Any, device: Any) -> bool:
-    """Graph handle lives on ``device`` (capture card, else module card; unknown: True)."""
+    """An unknown card counts as on the device."""
     cards = {
         c
         for h in (
@@ -287,15 +280,7 @@ _RECORD_ATTR = "_unsloth_vae_oom_record"
 
 
 class DeferredReturn:
-    """The way back for state a decode's restore could not undo (the card filled up meanwhile).
-
-    Registered on the module that has to come back: a forward pre-hook retries every pending undo before the module
-    runs, and the module carries an accelerate-shaped ``_hf_hook`` whose ``execution_device`` is the card, so
-    ``DiffusionPipeline._execution_device`` still resolves the card while the module waits on the host (diffusers
-    reads that attribute for offloaded components; ``apply_forward_hook`` decode methods call ``pre_forward``). Each
-    pending undo leaves only once it has succeeded; when none is left the hooks go. ``required``: the module cannot run
-    where it is (weights on the host, no offload hooks), so a retry that still runs out of memory raises; otherwise
-    (the VAE streams through its offload hooks, resident groups stream) it runs as it is and retries next time."""
+    """Retries pending undos before the module runs; execution_device keeps the pipeline resolving the card."""
 
     no_grad = False
 
@@ -328,8 +313,7 @@ class DeferredReturn:
 
     @property
     def required(self) -> bool:
-        """Whether the module cannot run where it is, CHECKED now (each pending way back registers a bool or a
-        predicate on the module's current state): a settle that later succeeded makes it optional again."""
+        """Whether the module cannot run where it is, checked on each read; a later settle can make it optional."""
         for check in self.required_checks:
             try:
                 if check() if callable(check) else check:
@@ -349,7 +333,7 @@ class DeferredReturn:
             except Exception as exc:  # noqa: BLE001
                 if not self.required:
                     return False
-                # Host-held weights fail on wrong device; keep 'out of memory' for OOM handlers
+                # Keep 'out of memory' in the message for OOM handlers.
                 module = self.module_ref()
                 raise RuntimeError(
                     f"{type(module).__name__} ({label.split(':', 1)[-1]}) is still on the host after a VAE decode "
@@ -381,7 +365,6 @@ class DeferredReturn:
 def _defer(
     module: Any, device: Any, label: str, undo: Callable[[], None], required: Any, owner: Any
 ) -> None:
-    """Hand undo to module's deferred return (one per module); owner records it for uninstall."""
     deferred = module.__dict__.get(_DEFERRED_ATTR)
     if deferred is None:
         deferred = DeferredReturn(module, device, required)
@@ -404,9 +387,7 @@ def _fault(point: str) -> None:
 
 
 class Change:
-    """One state change of a recovery. ``undo`` puts it back; when ``undo`` fails part way, ``settle`` leaves the
-    module in a consistent working state and ``defer`` hands the way back to the module's DeferredReturn, whose
-    retry is ``retry`` (undo, falling back to settle)."""
+    """If undo fails, settle leaves a consistent working state and defer schedules the retry."""
 
     def __init__(self, label: str, undo: Callable[[], None], settle: Callable[[], None] = lambda: None,
                  defer: Optional[Callable[[Callable[[], None], BaseException], None]] = None,) -> None:  # fmt: skip
@@ -426,9 +407,7 @@ class Change:
 
 
 class DecodeSession:
-    """One OOM recovery as a transaction: every state change goes through ``apply`` (do, then record its Change),
-    and ``restore`` rolls the record back in reverse order. A Change leaves the record only once its own undo
-    succeeded or its module was settled into a consistent state with a deferred way back."""
+    """A Change leaves the record only once undone, or settled with a deferred way back."""
 
     def __init__(
         self,
@@ -441,7 +420,7 @@ class DecodeSession:
         self.logger = logger
         self.freed = False
         self.vae_offloaded = False
-        self.log: list = []  # Change, in the order applied
+        self.log: list = []
 
     @property
     def moved(self) -> list:
@@ -452,7 +431,7 @@ class DecodeSession:
             self.logger.warning(msg, *args)
 
     def apply(self, do: Callable[[], None], change: Change) -> bool:
-        """Run ``do``; record ``change`` on success. A ``do`` that fails (part way, possibly) is rolled back now."""
+        """A do that fails, possibly part way, is rolled back at once."""
         try:
             _fault(change.label + ":do")
             do()
@@ -487,15 +466,12 @@ class DecodeSession:
         self.vae_offloaded = False
 
     def return_vae(self) -> bool:
-        """The VAE's weights back on the card for a decode that reads them itself. False: they stay streamed.
-        Model offload's hook has them there during a decode."""
         if self.vae_offloaded and self.log and self.log[-1].label == "vae_offload":
             self.rollback(self.log.pop())
             self.vae_offloaded = False
         return _whole_on(self.vae, self.device) and not any(map(_group_hooked, self.vae.modules()))
 
     def free_others(self, pipe: Any) -> int:
-        """Step (a). Returns how many things were released (0: nothing on the card to free)."""
         if getattr(self.device, "type", None) == "mps" and not self.freed:
             # Unified memory: moving weights to the host frees nothing, but a video GGUF's kept dense weights do.
             from .diffusion_gguf_dense_cache import release_kept
@@ -509,9 +485,7 @@ class DecodeSession:
             return 0  # the weights would take the RAM that the limit keeps free
         self.freed = True
         released = 0
-        # Captured graphs pin their pool and the weights' addresses: drop them before any weight moves (the image and
-        # video backends drop them on any OOM too). Nothing to undo: the next step re-captures. If dropping them
-        # fails, no weight may move under a graph that could still replay: step (a) stops here.
+        # Captured graphs pin their pool and the weights' addresses: drop them before any weight moves.
         graphs = tuple(
             h
             for h in (getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
@@ -522,7 +496,7 @@ class DecodeSession:
             def reset() -> None:
                 from . import diffusion_cuda_graph
 
-                # strict: a handle that failed to reset (or still holds a graph) aborts step (a) before any move
+                # strict: a handle that failed to reset aborts before any weight moves.
                 diffusion_cuda_graph.reset_all(graphs, strict = True)
 
             if not self.apply(reset, Change("graphs_reset", lambda: None)):
@@ -538,10 +512,7 @@ class DecodeSession:
         return released
 
     def _hook_torchao_resident(self, pipe: Any) -> bool:
-        """A hookless resident torchao transformer cannot move whole (Module.to skips or breaks its weights): give it
-        block offload hooks with every group resident (diffusion_memory.hook_resident_denoiser, the path an oversized
-        request takes), so the group release below can stream it. The hooks stay afterwards, every group re-pinned,
-        exactly as after an oversized request."""
+        """Module.to breaks torchao weights: hook blocks as for an oversized request; the hooks stay afterwards."""
         transformer = getattr(pipe, "transformer", None)
         if transformer is None or _placement(transformer, self.device) != "torchao_resident":
             return False
@@ -555,21 +526,19 @@ class DecodeSession:
             hooked.append(bool(diffusion_memory.hook_resident_denoiser(pipe, device, logger)))
 
         def undo() -> None:
-            # With hooks installed they stay (groups re-pinned on restore); otherwise split goes
-            # whole, settled groups go resident. Idempotent: a clean refusal moves nothing.
+            # Installed hooks stay; without them a split transformer returns whole.
             if not (hooked and hooked[0]):
                 diffusion_memory.return_torchao_denoiser(pipe, device, logger, torch_hooks)
 
         def settle() -> None:
-            # cannot come back whole: stream it under block offload hooks (the load's flat plan), so it still runs
-            # (already under hooks: a re-pin that failed part way leaves some groups streamed, which runs)
+            # It cannot come back whole: stream it under block offload hooks so it still runs.
             if not _group_hooked(transformer) and not diffusion_memory.hook_resident_denoiser(
                 pipe, device, logger, resident = False
             ):
                 raise RuntimeError("the transformer could not be streamed under offload hooks")
 
         def defer(retry: Callable[[], None], exc: BaseException) -> None:
-            # required until it is checked to stream under offload hooks (split with no hooks it cannot run)
+            # Required until it streams under offload hooks: split with no hooks it cannot run.
             _defer(transformer, device, "torchao_hooks:transformer", retry, lambda: not _group_hooked(transformer),
                    self.vae)  # fmt: skip
 
@@ -578,14 +547,14 @@ class DecodeSession:
         return bool(hooked and hooked[0])
 
     def _release_groups(self, pipe: Any) -> int:
-        """Resident offload groups (text encoders first, then the denoiser's blocks) stream again."""
+        """Resident offload groups stream again, text encoders first, then the denoiser's blocks."""
         from . import diffusion_memory
 
         got: list = []
         resident = [
             m for m in (getattr(pipe, "components", {}) or {}).values() if getattr(m, "_unsloth_resident_room", None)
         ]  # fmt: skip
-        # Only groups on the VAE's card free memory for its decode (component split).
+        # Only groups on the VAE's card free memory for its decode.
         local = [
             m for m in resident if _same_card(getattr(m, "_unsloth_resident_device", None) or self.device, self.device)
         ]  # fmt: skip
@@ -603,8 +572,7 @@ class DecodeSession:
 
         def undo() -> None:
             while got:
-                # strict: an incomplete re-pin raises (the release path's re-pin otherwise swallows it), so the
-                # settle / defer below runs and the restore is kept until every group is resident again
+                # An incomplete re-pin raises, so the restore is kept until every group is resident again.
                 _call_restore(got[-1])
                 got.pop()
 
@@ -616,9 +584,7 @@ class DecodeSession:
                 got.append(restore)
 
         def defer(retry: Callable[[], None], exc: BaseException) -> None:
-            # Optional only while every offload group is checked to keep its hooks: a group, resident or streamed,
-            # then runs where it is (a re-pin and a flat-plan settle that both stopped part way leave a mix of
-            # the two, which still runs); the re-pin is retried before the next forward.
+            # Optional only while every group keeps its hooks: a resident / streamed mix still runs.
             _defer(
                 anchor,
                 self.device,
@@ -637,7 +603,6 @@ class DecodeSession:
         return 1
 
     def _move_components(self, pipe: Any) -> int:
-        """Components whole on the card with no offload hooks: to the host, largest first, while host RAM allows."""
         import torch
 
         candidates = []
@@ -680,7 +645,6 @@ class DecodeSession:
         return Change(f"moved:{name}", lambda: _return_to(comp, device), settle, defer)
 
     def offload_vae(self) -> bool:
-        """Step (c): the VAE's weights stream per layer from the host (diffusers leaf-level group offload)."""
         if self.vae_offloaded or getattr(self.device, "type", None) != "cuda" or _hooked(self.vae):
             return False
         vae, device = self.vae, self.device
@@ -702,8 +666,7 @@ class DecodeSession:
             settled.append(True)
 
         def defer(retry: Callable[[], None], exc: BaseException) -> None:
-            # optional only when the VAE verifiably streams whole from the host under its offload hooks; otherwise
-            # (the park failed too: split, maybe hookless) the next decode must not run before it is repaired
+            # Optional only when the VAE streams whole from the host; a split VAE must be repaired before decoding.
             streams = bool(settled) and _vae_streams(vae)
             settled.clear()
             self._note("diffusion.vae_oom: %s %s (%s); it returns at its next decode", type(vae).__name__,
@@ -749,7 +712,6 @@ def _whole_on_host(module: Any) -> bool:
 
 
 def _vae_hooked(vae: Any) -> bool:
-    """The VAE carries its own leaf-level group offloading hooks (not merely a deferred return's ``_hf_hook``)."""
     return _group_hooked(vae)
 
 
@@ -758,7 +720,6 @@ def _vae_streams(vae: Any) -> bool:
 
 
 def _park_vae(vae: Any, device: Any) -> None:
-    """Whole on the host with the offload hooks on: the VAE still decodes (streamed)."""
     from .diffusion_memory import _remove_group_offload_hooks
 
     _remove_group_offload_hooks(vae)
@@ -768,7 +729,6 @@ def _park_vae(vae: Any, device: Any) -> None:
 
 
 def _undo_vae_offload(vae: Any, device: Any) -> None:
-    """Hooks off, weights on card; on failure the VAE is parked streamed and the error raised."""
     try:
         _remove_vae_offload(vae, device)
     except Exception:
@@ -777,8 +737,7 @@ def _undo_vae_offload(vae: Any, device: Any) -> None:
 
 
 def settle_deferred(module: Any, strict: bool = False) -> bool:
-    """Runs module's pending deferred returns; True once none left. With strict, a failing REQUIRED
-    repair raises so nothing runs inconsistent; optional ones return False and run as is."""
+    """True once none are pending; strict raises when a required repair fails."""
     deferred = getattr(module, "__dict__", {}).get(_DEFERRED_ATTR)
     if deferred is None:
         return True
@@ -800,7 +759,6 @@ def _device_of(z: Any) -> Any:
 
 
 def releasable_mib(vae: Any, device: Any) -> float:
-    """MiB free_first can move off device: other pipeline modules whole on it with no offload hooks."""
     pipe = _pipe_of(vae)
     if pipe is None or getattr(device, "type", None) != "cuda":
         return 0.0
@@ -818,8 +776,7 @@ def releasable_mib(vae: Any, device: Any) -> float:
 
 
 def free_first(vae: Any, z: Any = None) -> bool:
-    """Step (a) before a cheaper OOM fallback: frees the card; True if it freed anything, so the
-    wrapper retries first; False outside a decode scope, with retry off, or once freed."""
+    """Call before a cheaper OOM fallback: True if it freed anything, so the caller retries first."""
     holder = getattr(vae, "__dict__", {}).get(_SESSION_ATTR)
     if holder is None or oom_retry_disabled() or _compiling():
         return False
@@ -842,8 +799,7 @@ _STRIPS = "strips"
 
 
 def _one_tile(vae: Any, z: Any) -> bool:
-    """A latent no larger than one tile of a VAE that ``diffusion_vae_strips`` reproduces: the tiled decode is the whole
-    decode there. 1024 px on every KL VAE: MIOpen's 3x3 conv asks for 9 copies of its input (4.5 GiB) in one piece."""
+    """The latent fits one tile, so the tiled decode is the whole decode there."""
     try:
         from . import diffusion_vae_strips as strips
         from .diffusion_vae_tiling import stock_tiles
@@ -855,7 +811,6 @@ def _one_tile(vae: Any, z: Any) -> bool:
 
 
 def _strip_decode(vae: Any, z: Any, args: tuple, kwargs: dict) -> Any:
-    """The whole-map decode in row strips, as a larger picture gets it; an out-of-memory error where it cannot run."""
     from .diffusion_vae_tiling import full_map_decode
 
     return_dict = args[0] if args else kwargs.get("return_dict", True)
@@ -873,10 +828,7 @@ def _ladder_steps(
     eager_rung: bool = False,
     one_tile: bool = False,
 ) -> list:
-    """Ladder rungs, in order, for the _decode retry and the outer scope: freed (rest of pipeline
-    off the card, decode again); eager (scope only, a compiled guard below: eager path, where
-    _decode ladder runs); tiled (stock tile sizes); offload (VAE weights streamed from host).
-    ``one_tile``: tiles cannot cut this latent, so row strips follow, last: they round differently."""
+    """Rungs in order; row strips come last because they round differently."""
     steps: list = [("freed", tiled_now, False, False)]
     if eager_rung:
         steps.append(("eager", tiled_now, False, True))
@@ -894,8 +846,6 @@ _STEP_TEXT = {"room": "on the whole card", "freed": "with the rest of the pipeli
 
 def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, stats: dict, z: Any,
            logger: Any) -> tuple:  # fmt: skip
-    """Runs steps in order, each change via session once per logical decode (nested repeats
-    skipped), then attempt(tiled, eager); returns (True, out, rung) or (False, None, None)."""
     from .rocm_card_room import give_up
 
     if steps and give_up(getattr(z, "device", None)):
@@ -1047,7 +997,6 @@ def install(
     logger: Any = None,
     pipe: Any = None,
 ) -> bool:
-    """OOM ladder on vae._decode, scope on decode; idempotent; pipe lets step (a) free others."""
     if vae is None or oom_retry_disabled():
         return False
     if pipe is not None:
@@ -1105,8 +1054,7 @@ def install(
                 vae._unsloth_vae_oom_active = False
 
         def _decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-            # Traced inside a compiled decode: a pass-through (no try/except in the graph; the compiled guard
-            # retries). Nested (a wide-tile override decoding one tile through _decode): the outermost call retries.
+            # Pass-through when traced (no try/except in the graph) or nested (the outermost call retries).
             if _compiling() or oom_retry_disabled() or depth[0]:
                 return inner(z, *args, **kwargs)
             depth[0] += 1
@@ -1122,7 +1070,7 @@ def install(
                     )  # a split VAE never decodes before it is repaired
                 return _retrying(z, args, kwargs, holder)
             except BaseException as exc:
-                # Nothing retries a non-OOM error, so drop the causal cache here; an OOM keeps the ladder's release.
+                # Nothing retries a non-OOM error, so drop the causal cache here.
                 if not is_oom(exc):
                     _clear_causal_cache(vae)
                 raise
@@ -1135,6 +1083,11 @@ def install(
 
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
+            from .rocm_card_room import ram_is_limited
+
+            if ram_is_limited() and (z.dim() == 4 or z.shape[2] == 1):  # a picture
+                # The steps leave PyTorch's cache cut up, and under this limit a 4.5 GiB block did not fit beside it.
+                _empty_cache(_device_of(z))
             tiled_now = bool(getattr(vae, "use_tiling", False))
             one_tile = _one_tile(vae, z)
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
@@ -1239,7 +1192,6 @@ def install(
 
 
 def _compiled_below(vae: Any, top: Any) -> bool:
-    """Compiled guard under top, or the speed layer compiled the decode behind a closure."""
     fn, seen = top, 0
     while fn is not None and seen < 64:
         seen += 1
@@ -1251,8 +1203,7 @@ def _compiled_below(vae: Any, top: Any) -> bool:
     return bool(vae.__dict__.get("_unsloth_compiled_decode", False))
 
 
-# Must sit below the scope: a compiled guard (graph traces the scope as pass-through and its guard
-# re-raises OOM), the untiled gate (retries tiled itself), dtype wrappers (own allocations).
+# These layers must sit below the scope, so it wraps their retries, allocations and re-raised OOMs.
 _BELOW_SCOPE_MARKERS = ("_unsloth_compiled_decode", "_unsloth_untiled_decode", "_unsloth_bf16_decode",
                         "_unsloth_decode_slot")  # fmt: skip
 
@@ -1276,8 +1227,7 @@ def _scope_intact(vae: Any) -> bool:
 
 
 def ensure_outermost(vae: Any, logger: Any = None) -> bool:
-    """Reasserts the OOM scope as the outermost decode layer after any rewrap of vae.decode or when
-    a decode closes; idempotent. True when retry is installed and its scope is in place."""
+    """Puts the OOM scope back as the outermost decode layer; call after any rewrap of vae.decode."""
     if (
         vae is None
         or decode_layers.find(vae, "_decode", _RETRY_LAYER) is None
@@ -1292,9 +1242,6 @@ def ensure_outermost(vae: Any, logger: Any = None) -> bool:
 
 
 def _install_scope(vae: Any, logger: Any = None) -> bool:
-    """Wraps public decode as outermost layer: opens a recovery scope shared with inner _decode and
-    restores on return; OOM frees the card and retries the whole decode (compiled: same kernels,
-    same output), then once more on eager guards when a compiled guard sits below."""
     if decode_layers.find(vae, "decode", _SCOPE_LAYER) is not None:
         return True
     if not callable(getattr(vae, "decode", None)):
@@ -1320,7 +1267,6 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
             if _compiling() or _scope_session(vae) is not None:
                 return inner(*args, **kwargs)
             _free_dense_cache(args[0] if args else kwargs.get("z"))
-            # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
             chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
             if chunk is not None:
                 return _rows(args, kwargs, chunk)
@@ -1330,8 +1276,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return _scoped(args, kwargs)
 
         def _rows(args: tuple, kwargs: dict, chunk: int) -> Any:
-            """One recovery scope across every chunk: a chunk that frees the card keeps it freed for the next ones
-            (each chunk restoring the pipeline only to free it again thrashed), restored once after the last."""
+            """One scope across all chunks: restoring the pipeline after each chunk would thrash."""
             if oom_retry_disabled():
                 return vae_rows.decode_rows(inner, vae, args, kwargs, chunk)
             holder: dict = {"session": None}
@@ -1361,8 +1306,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
             z = args[0] if args else kwargs.get("z")
             failures: list = []
             try:
-                # a VAE left streamed by an earlier restore that ran out of memory comes back first, if it fits now;
-                # one left split (a required repair) never decodes before it is repaired: its clear error surfaces
+                # A split VAE must be repaired before it decodes; a failed repair raises here.
                 settle_deferred(vae, strict = True)
                 ok, out = _try(args, kwargs, failures)
                 if ok:
@@ -1379,7 +1323,6 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 session = holder.get("session")
                 if session is None:
                     session = holder["session"] = DecodeSession(vae, _device_of(z), logger)
-                # Same rungs as _decode, for unseen OOMs; each attempt is the whole decode.
                 can_tile = callable(getattr(vae, "enable_tiling", None)) and hasattr(
                     vae, "use_tiling"
                 )
@@ -1389,7 +1332,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                     from . import diffusion_bg_compile  # noqa: PLC0415
 
                     if name == _STRIPS:
-                        holder["recovered"] = _STRIPS  # the _decode retry below starts there
+                        holder["recovered"] = _STRIPS
                     prev = bool(getattr(vae, "use_tiling", False))
                     try:
                         if can_tile:
@@ -1430,8 +1373,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
 
 
 def uninstall(vae: Any) -> None:
-    """Removes what install added (_decode layer, decode scope or compiled guard, deferred returns,
-    settled first); one the full card cannot take stays as its module's only way back."""
+    """A deferred return the full card cannot take stays: it is its module's only way back."""
     record = vae.__dict__.get(_RECORD_ATTR, {})
     decode_layers.unwrap(record.pop("scope", None))
     for ref in record.pop("deferred", []):

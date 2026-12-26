@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A computer call in words for its card: the user approves what they can read, not JSON. */
-
 export const COMPUTER_USE_TOOL = "computer";
 
 type Raw = Record<string, unknown>;
@@ -15,7 +13,7 @@ const num = (value: unknown): string =>
 
 const given = (value: unknown) => value !== undefined && value !== null && value !== "";
 
-// x and y first, as the server reads them, so the card names the point that is clicked.
+// x and y win over coordinate, as on the server.
 function point(raw: Raw, prefix = ""): string {
   const [x, y] = [raw[`${prefix}x`], raw[`${prefix}y`]];
   const pair = raw.coordinate ?? raw.coordinates;
@@ -25,7 +23,6 @@ function point(raw: Raw, prefix = ""): string {
   return `(${num(x)}, ${num(y)})`;
 }
 
-// The end may come as a bare coordinate; without a start the server drags from where the pointer is.
 function dragSaid(raw: Raw): string {
   const pair = raw.coordinate ?? raw.coordinates;
   if (!given(pair) || given(raw.to_x) || given(raw.to_y)) return `Drag from ${point(raw)} to ${point(raw, "to_")}`;
@@ -37,14 +34,14 @@ function dragSaid(raw: Raw): string {
 
 const MODIFIER = /^([lr]?(ctrl|control|shift|alt)|(control|shift|alt|super)_[lr]|ctl|opt|option|cmd|command|super|win|windows|meta|os)$/i;
 
-// Claude names the keys held during a click in `text`; other text there is a label the server ignores.
+// Modifiers in a click's `text` are held keys; the server ignores other text.
 function holding(raw: Raw): string {
   const held = text(raw.text).trim();
   const holds = given(raw.coordinate) && held !== "" && held.split("+").every((name) => MODIFIER.test(name));
   return holds ? ` holding ${held}` : "";
 }
 
-// The server's rule: a list holding any "a+b" is one shortcut per item, else one chord.
+// Server rule: a list holding any "a+b" is one shortcut per item.
 function keysText(keys: unknown): string {
   if (Array.isArray(keys)) {
     const names = keys.filter((key) => key !== null && key !== undefined && String(key) !== "").map(String);
@@ -68,7 +65,6 @@ function keysText(keys: unknown): string {
 
 const isNumber = (value: unknown) => num(value) !== "?";
 
-// A point the card prints as written; a box or a bad value keeps the call shown as sent.
 function pointSaid(raw: Raw): boolean {
   const pair = raw.coordinate ?? raw.coordinates;
   if (pair !== undefined && !(given(raw.x) && given(raw.y) && given(raw.to_x))) {
@@ -103,7 +99,7 @@ function one(raw: Raw): string {
       return `Scroll ${direction}${"x" in raw || "coordinate" in raw ? ` at ${point(raw)}` : ""}`;
     }
     case "type": {
-      // The server's rule: one trailing line end is an Enter, so the card names it.
+      // Server rule: one trailing line end is Enter.
       let typed = text(raw.text ?? raw.content).replace(/\r\n?/g, "\n");
       let submit = raw.submit === true || raw.press_enter === true;
       if (typed.endsWith("\n") && !typed.slice(0, -1).includes("\n")) {
@@ -137,7 +133,7 @@ function parseCall(argsText: string | undefined): Raw | null {
 
 const WHY_CHARS = 80;
 
-/** The model's own claim, so a card waiting on Allow shows the steps instead. */
+/** The why is the model's claim; a card awaiting Allow shows steps instead. */
 export function computerCallWhy(argsText: string | undefined): string {
   const why = text(parseCall(argsText)?.why).replace(/\s+/g, " ").trim();
   return why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS - 1)}…` : why;
@@ -152,14 +148,13 @@ export function describeComputerCall(argsText: string | undefined): string[] {
   return [...first, ...rest].map(one);
 }
 
-// A call carrying any other field is not fully said by its summary.
 const SAID = new Set([
   "action", "type", "x", "y", "to_x", "to_y", "coordinate", "coordinates", "text", "submit", "keys", "key",
   "direction", "scroll_direction", "name", "why", "then", "actions", "steps", "seconds", "amount", "region",
   "display",
 ]);
 
-/** When false the card also shows the call as sent: what is approved is never less than what runs. */
+/** When false, show the raw call: approval must cover all that runs. */
 export function computerCallFullySaid(argsText: string | undefined): boolean {
   const raw = parseCall(argsText);
   if (!raw) return false;
@@ -174,7 +169,6 @@ export function computerCallFullySaid(argsText: string | undefined): boolean {
       Object.keys(item).every((key) => SAID.has(key)) &&
       pointSaid(item as Raw) &&
       !(/_click$/i.test(text((item as Raw).action)) && given((item as Raw).text) && !holding(item as Raw)) &&
-      // An action the summary has no words for. A bare wrapper around a chain is not one.
       (isWrapper(item as Raw) || !one(item as Raw).startsWith("Do: ")),
   );
 }
@@ -201,7 +195,6 @@ export function computerUseAsk(value: unknown): ComputerUseAsk | undefined {
   return { risks: strings(risks), apps: strings(apps) };
 }
 
-/** null for a risky call or one opening several apps: those are answered for this time only. */
 export function alwaysAllowableApp(ask: ComputerUseAsk | undefined): string | null {
   return ask && ask.risks.length === 0 && ask.apps.length === 1 ? ask.apps[0] : null;
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-sync a packaging that an install replaced on disk after this process imported it."""
-
 from __future__ import annotations
 
 import importlib
@@ -11,10 +9,6 @@ from importlib.metadata import version
 
 
 def drop_stale_packaging() -> bool:
-    """Drop the cached packaging modules when they differ from the installed version; True if dropped.
-
-    A stale packaging.version breaks the next lazy submodule import (packaging.utils needs names it lacks).
-    """
     loaded = sys.modules.get("packaging")
     if loaded is None:
         return False

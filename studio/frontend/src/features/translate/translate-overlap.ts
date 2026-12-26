@@ -7,7 +7,7 @@ const OVERLAP = 3;
 /** Rate limits count by the minute, so a longer wait does not help. */
 const PACE_CAP_MS = 60_000;
 
-// One reply at a time, or one context window shared by all of them.
+// These serve one reply at a time, or share one context window.
 const ONE_AT_A_TIME = new Set([
   "claude_agent",
   "lemonade",
@@ -17,7 +17,6 @@ const ONE_AT_A_TIME = new Set([
 ]);
 const BATCHING_SERVERS = new Set(["vllm", "sglang"]);
 
-/** A custom server on this network is often a llama.cpp one. */
 export function translateOverlap(provider: {
   providerType: string;
   baseUrl: string;
@@ -53,7 +52,6 @@ function turnedAway(
     retryAfter?: unknown;
   };
   if (status !== 429 && status !== 503 && status !== 529) return null;
-  // Seconds, or a date as some CDNs send it.
   const seconds = Number(retryAfter);
   const ms = Number.isNaN(seconds)
     ? Date.parse(String(retryAfter)) - Date.now()
@@ -79,7 +77,6 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Overlapped requests count for the next run until one at a time would have ended.
 let lastRun = { key: "", until: 0 };
 
 type Part<T> = {
@@ -89,7 +86,7 @@ type Part<T> = {
   result: Promise<T>;
 };
 
-/** Runs parts a few at a time, in order; the first goes alone until its text starts, so a broken connection costs one request. */
+/** The first part goes alone until its text starts, so a broken connection costs one request. */
 export function runParts<T>(options: {
   parts: number;
   signal: AbortSignal;
@@ -170,7 +167,6 @@ export function runParts<T>(options: {
           fail(part);
           throw error;
         }
-        // Again once, alone; a 429 waits until one at a time would have sent it.
         alone = true;
         wait = refusal;
       } finally {
@@ -199,7 +195,6 @@ export function runParts<T>(options: {
       };
       running.set(part, own);
       own.result = start(part, (send) => request(part, own, send));
-      // Only stops later parts; the error is thrown on this part's own turn.
       own.result.catch(() => fail(part));
     }
   };

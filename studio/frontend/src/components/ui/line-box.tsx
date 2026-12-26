@@ -6,7 +6,6 @@ import type * as React from "react";
 import { useSingleLine } from "@/hooks/use-single-line";
 import { cn } from "@/lib/utils";
 
-/** A command, URL or code box: a pill while it fits on one line, 16px corners once it wraps. */
 export function LineBox({
   as: Tag = "div",
   className,

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repo with no GGUF files is listed once per request: the MLX precision fallback reuses the
-model_info the GGUF listing already fetched, with the same answer as a second fetch gave."""
-
 from __future__ import annotations
 
 import asyncio

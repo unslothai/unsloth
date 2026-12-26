@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""detect_hardware() records why a host is chat-only; Apple Silicon without MLX gives mlx_unavailable."""
-
 from __future__ import annotations
 
 import sys
@@ -20,13 +18,11 @@ import utils.hardware.hardware as hw  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _no_torch(monkeypatch):
-    # Force the non-CUDA/XPU path regardless of the test host's real GPUs.
     monkeypatch.setattr(hw, "_has_torch", lambda: False)
-    # no_torch reads the venv's install manifest, so pin it to keep tests venv-independent.
+    # Pinned because no_torch reads the venv's install manifest.
     monkeypatch.setattr(hw, "_installed_without_torch", lambda: False)
     monkeypatch.setattr(hw, "_NO_TORCH_SETTLED_EPOCH", None)
     monkeypatch.setattr(hw, "_CHAT_ONLY_HINT", None)
-    # detect_hardware sets these globals directly; restore them so they do not leak.
     saved = (hw.DEVICE, hw.CHAT_ONLY, hw.CHAT_ONLY_REASON, hw.IS_ROCM, hw._CPU_TRAINING_REASON)
     try:
         yield
@@ -51,7 +47,6 @@ def test_apple_silicon_with_mlx_enables_training(monkeypatch):
 
 
 def test_apple_silicon_with_incomplete_mlx_stack_stays_chat_only(monkeypatch):
-    # mlx imports but the full mlx/mlx-lm/mlx-vlm stack does not; stay chat-only.
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(hw, "_has_mlx", lambda: True)
     monkeypatch.setattr(hw, "_has_usable_mlx_stack", lambda: False)
@@ -91,10 +86,10 @@ def _no_torch_off_mac(
             "unknown": unknown,
         },
     )
-    # Pinned: the test host's own torch and install record must not vouch for an Intel iGPU.
+    # Pinned so the host's torch and install record cannot vouch for an Intel iGPU.
     monkeypatch.setattr(hw, "_expected_xpu_flavor_was_chosen", lambda: False)
     monkeypatch.setattr(hw, "_torch_reports_an_xpu_runtime", lambda: False)
-    # An emptied mask on the test host (CUDA_VISIBLE_DEVICES="") would hide the card.
+    # An empty visibility mask on the test host would hide the card.
     for var in (
         "CUDA_VISIBLE_DEVICES",
         "HIP_VISIBLE_DEVICES",
@@ -105,7 +100,6 @@ def _no_torch_off_mac(
 
 
 def test_a_no_torch_install_off_mac_is_off_by_request_not_missing_a_gpu(monkeypatch):
-    # A chat-only Windows / Linux install on a GPU host: "needs an NVIDIA or AMD GPU" is wrong.
     _no_torch_off_mac(monkeypatch, devices = [_NVIDIA_CARD])
     assert hw.detect_hardware() == hw.DeviceType.CPU
     assert hw.CHAT_ONLY is True
@@ -116,7 +110,6 @@ def test_a_no_torch_install_off_mac_is_off_by_request_not_missing_a_gpu(monkeypa
 
 @pytest.mark.parametrize("devices", [[], [_INTEL_IGPU]], ids = ["no-gpu", "intel-igpu"])
 def test_a_no_torch_install_without_a_trainable_gpu_is_offered_cpu_training(monkeypatch, devices):
-    # The full install trains here on the CPU backend, so the Desktop offers it; it still brings no export.
     _no_torch_off_mac(monkeypatch, devices = devices)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
     hw.detect_hardware()
@@ -130,7 +123,6 @@ def test_a_no_torch_install_without_a_trainable_gpu_is_offered_cpu_training(monk
 
 
 def test_a_no_torch_install_whose_inventory_cannot_answer_keeps_no_torch(monkeypatch):
-    # A probe that timed out is not "no GPU".
     _no_torch_off_mac(monkeypatch, devices = [], unknown = True)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
     hw.detect_hardware()
@@ -155,7 +147,7 @@ _AMD_CARD = {"vendor": "amd", "index": 0, "name": "AMD Radeon RX 7900 XTX", "gfx
 def test_a_no_torch_amd_host_behind_closed_nodes_gets_no_full_install_offer(
     monkeypatch, devices, nodes_closed, hinted
 ):
-    # The full install would restart into torch_cuda_unavailable: no reinstall opens /dev/kfd (#14067).
+    # A full install cannot open /dev/kfd and would end in torch_cuda_unavailable (#14067).
     import utils.hardware.amd as amd
 
     _no_torch_off_mac(monkeypatch, devices = devices)
@@ -183,7 +175,6 @@ def test_a_torch_install_off_mac_without_an_accelerator_stays_no_gpu(monkeypatch
     ids = ["mlx-installable", "mlx-wheels-skip"],
 )
 def test_apple_silicon_no_torch_install_without_mlx(monkeypatch, release, reason):
-    # Chat only serves MLX models too, so a Mac the MLX wheels support waits for the self-heal.
     _no_torch_apple_silicon(monkeypatch, mlx_on_disk = False)
     monkeypatch.setattr(hw.platform, "mac_ver", lambda: (release, ("", "", ""), ""))
     assert hw.detect_hardware() == hw.DeviceType.CPU
@@ -225,14 +216,13 @@ def test_a_no_torch_mac_the_mlx_wheels_skip_gets_no_full_install_offer(
 
 
 def test_an_old_macos_hint_is_for_apple_silicon_only(monkeypatch):
-    # Off Mac, mac_ver() is empty, which reads as too old.
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: False)
     monkeypatch.setattr(hw.platform, "mac_ver", lambda: ("", ("", "", ""), ""))
     assert hw.chat_only_permission_hint("no_torch", None) is None
 
 
 def test_apple_silicon_no_torch_install_with_mlx_on_disk_waits_for_the_probe(monkeypatch):
-    # A hand-installed stack can lose the warm's import race and recover; keep polling.
+    # A hand-installed stack can recover from an import race, so keep polling.
     _no_torch_apple_silicon(monkeypatch, mlx_on_disk = True)
     hw.detect_hardware()
     assert hw.CHAT_ONLY is True
@@ -384,7 +374,7 @@ def test_cpu_only_non_mac_reason(monkeypatch):
 
 @pytest.mark.parametrize("tegra, chosen", [(True, True), (False, False)])
 def test_an_automatic_cpu_record_counts_as_chosen_only_on_a_jetson(monkeypatch, tegra, chosen):
-    # A pre-CUDA-13 Jetson always resolves to cpu, so offering a GPU repair there loops back to cpu (#4856).
+    # A pre-CUDA-13 Jetson always resolves to cpu, so a GPU repair offer would loop (#4856).
     from utils import tegra as tegra_mod
 
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
@@ -392,7 +382,6 @@ def test_an_automatic_cpu_record_counts_as_chosen_only_on_a_jetson(monkeypatch, 
     monkeypatch.setattr(hw, "_recorded_install_flavor", lambda: ("cpu", False))
     monkeypatch.setattr(tegra_mod, "tegra_before_cuda13", lambda: tegra)
     assert hw._expected_cpu_flavor_was_chosen() is chosen
-    # A pinned cpu record stays a choice everywhere.
     monkeypatch.setattr(hw, "_recorded_install_flavor", lambda: ("cpu", True))
     assert hw._expected_cpu_flavor_was_chosen() is True
 
@@ -405,7 +394,6 @@ def test_an_automatic_cpu_record_counts_as_chosen_only_on_a_jetson(monkeypatch, 
     ],
 )
 def test_a_stated_gpu_index_beats_the_jetson_cpu_record(monkeypatch, var, value):
-    # An explicit GPU pin wins over the automatic cpu history: the CPU build is reported as before.
     from utils import tegra as tegra_mod
 
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)

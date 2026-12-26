@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""torchvision 0.29.1+ declares a torch range (stable ABI): 0.29.2 shipped with torch 2.15.0 and requires
-torch>=2.14.0, with no torchvision 0.30. The check must accept that pair and still refuse real mismatches."""
 
 import types
 
@@ -46,7 +44,6 @@ def test_only_torch_upgraded_names_a_torchvision_that_exists(
 
 
 def test_exact_pin_mismatch_still_raises(monkeypatch):
-    # Pre stable-ABI torchvision 0.28.0 pins torch==2.13.0; torch 2.14.1 needs 0.29.
     _env(monkeypatch, "2.14.1", "0.28.0", ["torch==2.13.0"])
     with pytest.raises(ImportError, match = r"torchvision>=0\.29\.0"):
         import_fixes.torchvision_compatibility_check()

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Hub's Recommended filter lists FP8 / NVFP4 checkpoints only where every card runs them
-natively. Hermetic: nvidia-smi is stubbed."""
-
 from __future__ import annotations
 
 import subprocess
@@ -39,14 +36,14 @@ def _smi(
         ("9.0\n", ["fp8"]),  # H100
         ("10.0\n", ["fp8", "nvfp4"]),  # B200
         ("12.0\n", ["fp8", "nvfp4"]),  # RTX 5090
-        ("12.0\n8.9\n", ["fp8"]),  # mixed host answers for the least capable card
+        ("12.0\n8.9\n", ["fp8"]),
         ("12.0\n8.0\n", []),
-        # A device with no compute capability (the NPU nvidia-smi lists beside an integrated GPU) is skipped.
+        # [N/A] marks an NPU with no compute capability: skipped.
         ("12.1\n[N/A]\n", ["fp8", "nvfp4"]),
         ("[N/A]\n12.1\n", ["fp8", "nvfp4"]),
         ("N/A\n8.9\n", ["fp8"]),
-        ("[N/A]\n", []),  # nothing with a capability: none
-        ("12.0\ngarbage\n", []),  # an unparseable row still counts as unreadable
+        ("[N/A]\n", []),
+        ("12.0\ngarbage\n", []),
         ("", []),
     ],
 )
@@ -79,7 +76,7 @@ def test_compute_cap_is_a_cached_static_query():
     [("cuda", ["fp8", "nvfp4"]), ("cpu", []), ("rocm", []), ("xpu", []), ("mlx", [])],
 )
 def test_system_route_reports_formats_only_on_a_cuda_backend(monkeypatch, backend, expected):
-    """A CPU-only torch or a mask hiding every card still leaves nvidia-smi seeing them."""
+    """nvidia-smi still sees the cards when torch hides them."""
     import main
     from utils.hardware import hardware
 
@@ -89,7 +86,6 @@ def test_system_route_reports_formats_only_on_a_cuda_backend(monkeypatch, backen
 
 
 def _fake_core(tmp_path, monkeypatch, backends):
-    """An installed core library whose kernels/fp8.py names ``backends``; None means not installed."""
     import importlib.util
 
     if backends is None:
@@ -109,7 +105,7 @@ def _fake_core(tmp_path, monkeypatch, backends):
 @pytest.mark.parametrize(
     ("platform", "backends", "expected"),
     [
-        # Linux torch has the row-wise kernel: FP8 runs natively whatever the core library ships.
+        # Linux torch has the row-wise kernel, so FP8 is always native.
         ("linux", None, []),
         ("linux", ("fbgemm", "scaled_mm", "dequant"), []),
         # Windows torch has no row-wise kernel: native only with a tensorwise fallback.
@@ -123,7 +119,6 @@ def test_fp8_is_dequant_only_without_a_rowwise_or_tensorwise_gemm(
 ):
     import sys
 
-    # Nothing is hidden: the format list itself is untouched.
     _smi(monkeypatch, "12.0\n")
     assert nvidia.get_checkpoint_quant_formats() == ["fp8", "nvfp4"]
     monkeypatch.setattr(sys, "platform", platform)
@@ -133,7 +128,6 @@ def test_fp8_is_dequant_only_without_a_rowwise_or_tensorwise_gemm(
 
 
 def test_an_integrated_gpu_beside_an_npu_keeps_fp8_and_its_dequant_marker(monkeypatch, tmp_path):
-    """The device row order a Windows-on-Arm part reports: the GPU, then an NPU with no compute capability."""
     import sys
 
     _smi(monkeypatch, "12.1\n[N/A]\n")
@@ -180,6 +174,5 @@ def test_system_route_reports_dequant_only_beside_the_formats(monkeypatch, tmp_p
     monkeypatch.delitem(sys.modules, "core.inference.diffusion_fp8_unit_scale", raising = False)
     _fake_core(tmp_path, monkeypatch, None)
     assert main._checkpoint_quant_dequant_only(formats) == ["fp8_rowwise"]
-    # The route ships both keys from one formats read.
     src = open(main.__file__, encoding = "utf-8").read()
     assert '"checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats)' in src

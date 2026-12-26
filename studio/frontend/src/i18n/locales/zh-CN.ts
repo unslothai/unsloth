@@ -7531,6 +7531,7 @@ export const zhCN = {
     skippedUpdates: "已暂时跳过 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "无需重启",
+    takenBack: "{component} {version} 存在缺陷，已被撤回。更新将恢复到 {target}。",
     downloadSize: "下载大小 {size}",
     backendChange: "{change} 后端",
     updating: "正在更新 {component}...",
@@ -8188,8 +8189,6 @@ export const zhCN = {
     loadingSelectedGguf: "正在加载所选的本地 GGUF 模型。",
     loadingDroppedGguf: "正在加载拖入的本地 GGUF 模型。",
     replacingWithDroppedGguf: "正在替换为拖入的本地 GGUF 模型。",
-    imageSnippet: "图片",
-    audioSnippet: "音频",
     project: {
       newChatIn: "在 {name} 中新建聊天",
       chats: "聊天",

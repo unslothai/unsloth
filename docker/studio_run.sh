@@ -14,7 +14,6 @@ STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
 INITIAL="${UNSLOTH_STUDIO_INITIAL_PASSWORD_FILE:-/run/unsloth/studio-initial-password}"
 
 admin_initialized() {
-    # Written before the admin row, so a killed launch leaves a file the next launch replaces.
     python3 - "${STUDIO_HOME}/auth/auth.db" <<'PY'
 import sqlite3, sys
 from urllib.parse import quote
@@ -60,15 +59,15 @@ case "${1:-}" in
 esac
 
 unset UNSLOTH_STUDIO_PASSWORD
-# Managed accounts' tools run as uid 0 and can read /run; delete the plaintext once stored.
+# Managed accounts' tools run as uid 0: delete the plaintext once stored.
 if [[ -e "$INITIAL" ]] && password_stored; then
     rm -f "$INITIAL"
 fi
 if [[ -s "$INITIAL" ]] && ! password_stored; then
-    # byte for byte: $(<file) would drop a trailing newline the CLI is meant to see
+    # Byte for byte: $(<file) would drop a trailing newline.
     IFS= read -r -d '' UNSLOTH_STUDIO_PASSWORD < "$INITIAL" || true
     export UNSLOTH_STUDIO_PASSWORD
-    # The CLI stores it before binding; $$ becomes the CLI, so the file stays if not stored.
+    # $$ becomes the CLI via exec; remove the file only once the password is stored.
     _wait="${UNSLOTH_STUDIO_PASSWORD_WAIT:-600}"
     [[ "$_wait" =~ ^[0-9]+$ ]] || _wait=600
     (
@@ -79,10 +78,7 @@ if [[ -s "$INITIAL" ]] && ! password_stored; then
         done
     ) < /dev/null > /dev/null 2>&1 &
 fi
-# Default -H 0.0.0.0 so a published -p is reachable; the container is the boundary.
-# UNSLOTH_STUDIO_SECURE=1: --secure (Cloudflare only, loopback bind, fails closed).
-# UNSLOTH_STUDIO_CLOUDFLARE=1: --cloudflare (link plus local port). Mutually exclusive;
-# refused here so supervisord does not restart Studio forever.
+# 0.0.0.0 so -p works; the container is the boundary.
 STUDIO_ARGS=(-H 0.0.0.0 -p "${UNSLOTH_STUDIO_PORT:-8000}")
 if [[ "${UNSLOTH_STUDIO_SECURE:-0}" == "1" && "${UNSLOTH_STUDIO_CLOUDFLARE:-0}" == "1" ]]; then
     echo "ERROR: set UNSLOTH_STUDIO_SECURE=1 or UNSLOTH_STUDIO_CLOUDFLARE=1, not both:" >&2

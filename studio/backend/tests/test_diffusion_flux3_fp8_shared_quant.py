@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 fp8 on cards the merge leaves alone (sm_89): one shared act quant, bit-identical to the per-Linear path."""
-
 from __future__ import annotations
 
 import sys
@@ -90,7 +88,7 @@ def test_shared_block_is_bit_identical_and_quantizes_once(env, monkeypatch, kind
             before = fused.call_counts()["fp8_shared"]
             got = _flat(call(block))
             assert fused.call_counts()["fp8_shared"] - before == 1
-            # one quant of the shared input, then the attention output and the SwiGLU product: 3, not 6
+            # One quant of the shared input, then the attention output and SwiGLU product: 3, not 6.
             assert len(calls) == 3
     assert _same(ref, got)
 

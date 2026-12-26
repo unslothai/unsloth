@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An int8 image load on an fp16-only NVIDIA card (Turing) reads the hosted int8 ConvRot DiT as native W8A8 Linears in
-the card's dtype instead of quantising the dense shards at load. bf16 cards, weight-only builds, families without a
-hosted ConvRot build and the kill switch keep the previous routes."""
-
 from __future__ import annotations
 
 import sys
@@ -63,7 +59,6 @@ def test_turing_w8a8_build_reads_the_hosted_file(turing, pair):
 
 
 def test_unscored_families_keep_the_at_load_build(turing, monkeypatch):
-    # A family outside the scored set keeps the at-load build even when it hosts a ConvRot file.
     monkeypatch.setattr(FH, "FP16_CARD_HOSTED_INT8_FAMILIES", frozenset({"qwen-image-2.1"}))
     assert FH.fp16_card_hosted_int8_reason(_fam(FLUX3), "int8", T4) is None
 
@@ -115,9 +110,8 @@ def test_reader_asks_for_the_cards_dtype(turing, monkeypatch):
     assert seen["compute_dtype"] is torch.float16
     assert seen["config_source"] == "/snap"
     assert seen["tag"] == "diffusion.fp16_hosted_int8"
-    # Cache only: the download plan staged the file, so the load never pulls bytes it did not account for.
+    # Cache only: the load must never pull bytes the download plan did not account for.
     assert seen["local_files_only"] is True
-    # The resolved status names the checkpoint that ran.
     assert (
         got._unsloth_prequant_artifact
         == "prequant:unsloth/Qwen-Image-2.1-FP8/Qwen-Image-2.1-INT8-ConvRot.safetensors"
@@ -125,8 +119,7 @@ def test_reader_asks_for_the_cards_dtype(turing, monkeypatch):
 
 
 def test_constructor_built_buffers_keep_their_dtype():
-    """A float16 ``from_pretrained`` never casts a non-persistent buffer (Qwen-Image-2.1's float32 timestep
-    ``freqs``); the hosted read must not either, while stored tensors follow the compute dtype."""
+    """from_pretrained never casts non-persistent buffers to float16, so the hosted read must not either."""
     from core.inference.diffusion_native_hosted import _hold_in_compute_dtype
 
     class Proj(torch.nn.Module):
@@ -151,8 +144,7 @@ def _oom(*_a, **_k):
 
 
 def test_an_allocation_failure_is_not_an_unusable_file(monkeypatch, tmp_path):
-    """Out of memory while building the hosted model surfaces through every layer: the dense load + quantise it
-    would fall back to needs more."""
+    """Out of memory must surface: the dense load and quantise fallback needs even more."""
     from core.inference import diffusion_denoiser_prequant as DP
     from core.inference import diffusion_native_hosted as NH
 
@@ -188,7 +180,6 @@ def test_a_broken_file_still_keeps_the_at_load_build(monkeypatch, tmp_path):
 
 
 def test_an_online_plan_stages_the_hosted_file_instead_of_the_dense_dit(turing, monkeypatch):
-    """The download plan names the file the load reads: on this route the hosted ConvRot file replaces the DiT."""
     from core.inference import diffusion as D
     from core.inference import diffusion_prequant as PQ
 
@@ -223,7 +214,6 @@ def test_an_online_plan_stages_the_hosted_file_instead_of_the_dense_dit(turing, 
         "Qwen-Image-2.1-INT8-ConvRot.safetensors",
         7_258_370_288,
     )
-    # A bf16 card or the kill switch keeps the dense shards in the plan.
     monkeypatch.setattr(D.DiffusionBackend, "_target_for_ordinal", lambda self, fam, ordinal: L4)
     assert backend._dit_prequant_plan_source(_fam(), "pipeline", None, kwargs) is None
     monkeypatch.setattr(D.DiffusionBackend, "_target_for_ordinal", lambda self, fam, ordinal: T4)
@@ -247,8 +237,7 @@ _CPU_ALLOC = (
 
 
 def test_the_cpu_allocators_runtime_error_is_an_allocation_failure(monkeypatch, tmp_path):
-    """PyTorch's host allocator raises a plain RuntimeError (errno 12): it must surface, not fall back to the larger
-    dense load, from the reader and from the fingerprint check alike."""
+    """PyTorch's host allocator raises a plain RuntimeError (errno 12), which must surface, not fall back."""
     from core.inference import diffusion_native_hosted as NH
     from core.inference import diffusion_prequant as PQ
 
@@ -276,14 +265,13 @@ def test_the_cpu_allocators_runtime_error_is_an_allocation_failure(monkeypatch, 
     "base",
     [
         "Qwen/Qwen-Image-Edit",
-        "someone/Qwen-Image-2.1",  # a Hub fine-tune
+        "someone/Qwen-Image-2.1",
         "someone/Qwen-Image-2.1-Turbo",
-        "LOCAL",  # an edited local copy named like the release
+        "LOCAL",
         "LOCAL_TURBO",
     ],
 )
 def test_only_the_released_repo_takes_the_hosted_dit(turing, monkeypatch, tmp_path, base):
-    """The hosted file stands in for the released DiT only: a local or fine-tuned pipeline keeps its own weights."""
     from core.inference import diffusion_denoiser_prequant as DP
 
     if base == "LOCAL":

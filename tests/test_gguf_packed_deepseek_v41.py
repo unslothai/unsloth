@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import os
@@ -134,8 +124,7 @@ def _packed(type_name, rows, cols, seed):
     from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
 
     packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
-    # Random blocks decode to std 0.1..25, so fp32 rounding order decided the gradients; a power-of-two shift of the
-    # float16 scales brings std to ~0.05 (the dense reference decodes the same bytes).
+    # Scaling std to ~0.05 stops fp32 rounding deciding gradients.
     std = float(_dequant(type_name, packed, (rows, cols)).std())
     shift = max(0, round(np.log2(std / _WEIGHT_STD)))
     block_bytes = GGML_BLOCK[_TYPES[type_name]][1]

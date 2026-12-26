@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static check of the built stylesheet: no new non-subject :has() rules, no non-subject [class*=...].
-
-A rule like `X:has(...) Y` or `X:has(...) > Y` (the :has() is not in the last compound; Tailwind's
-group-has-* variants compile to `:is(:where(.group):has(...) *)`) makes Chromium and WebKit keep one
-invalidation set for the :has() pseudo: any child insertion or attribute change under an ancestor
-of the thread re-runs it and restyles every element that matches the right-hand side, so opening
-the sidebar, run settings, the model picker or the browser pane restyles the whole chat (9-10k
-elements at 150 turns; deleting these rules takes a sidebar toggle to 141). `:has()` in the subject
-(`X:has(...)` with nothing after it) does not do this.
-
-The rules main ships today are listed in has_subject_allowlist.txt (being rewritten elsewhere); a
-rule not in it fails the gate. LONG_THREAD_HAS_LINT_WRITE=1 rewrites the list from the build.
-
-A [class*=...] (or ^=, $=, ~=, |=, =) left of a combinator restyles every element the right-hand side could match on any class change.
-"""
+"""Lints built CSS: no new non-subject :has() rules, like X:has(...) Y, or [class*=...]."""
 
 from __future__ import annotations
 
@@ -25,7 +11,6 @@ from pathlib import Path
 ALLOWLIST = Path(__file__).resolve().parent / "has_subject_allowlist.txt"
 RECURSE = (":is(", ":where(", ":not(", ":matches(", ":-webkit-any(", ":-moz-any(")
 
-# Every style rule's selector in a stylesheet, as the browser serializes it (nested rules included).
 SELECTORS_JS = """(text) => {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(text);
@@ -73,7 +58,6 @@ def _split_top(text: str, sep: str = ",") -> list[str]:
 
 
 def _matching(text: str, start: int) -> int:
-    """Index of the ')' closing the '(' at text[start - 1]."""
     depth, quote, i = 1, "", start
     while i < len(text):
         c = text[i]
@@ -134,7 +118,7 @@ def _scan(selector: str, class_attribute: bool = False) -> tuple[bool, bool]:
             i = close + 1
             continue
         elif bracket == 0 and c == "(":
-            # Other functional pseudo-class args are not selectors here, so skip them whole.
+            # Other functional pseudo-class args are not selectors, so skip them whole.
             i = _matching(s, i + 1) + 1
             continue
         elif bracket == 0 and (c in ">+~" or c.isspace()):
@@ -151,7 +135,6 @@ def _scan(selector: str, class_attribute: bool = False) -> tuple[bool, bool]:
 
 
 def non_subject_has(selector_list: str) -> bool:
-    """True when any selector in the list has a :has() that is not in its last compound."""
     return any(_scan(sel)[0] for sel in _split_top(selector_list))
 
 
@@ -192,7 +175,6 @@ def write_allowlist(found: list[str]) -> None:
 
 
 def check(found: list[str]) -> tuple[list[str], list[str]]:
-    """(new offenders not in the allowlist, allowlisted selectors no longer in the build)."""
     allow = allowlist()
     new = [s for s in found if s not in allow]
     stale = sorted(allow - set(found))

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``tokenizer.decode(ids)`` for a reply growing one id at a time, decoding only the ids after the
-last point where decoding is known to split (HF fast tokenizers with ByteLevel, Metaspace or
-per-token Replace / ByteFallback / Fuse / Strip(start <= 1) decoders). A split needs both ids to be
-non-added, non-``<0xNN>`` pieces that decode alone to non-empty text without U+FFFD, and, when
-cleanup may run, the left one to end in a character no cleanup pattern contains. Anything else,
-or an overridden decode, decodes every id as before."""
+"""Incremental ``tokenizer.decode`` for a growing reply; decodes all ids where it cannot safely split."""
 
 from __future__ import annotations
 
@@ -41,7 +36,7 @@ def _decoder_steps(config):
 def _step_is_local(config, fused) -> bool:
     kind = config.get("type") if isinstance(config, dict) else None
     if kind in ("ByteLevel", "ByteFallback"):
-        # Both map whole pieces; after Fuse or ByteLevel joins them the piece is the whole reply.
+        # ByteLevel and ByteFallback map whole pieces; after Fuse or ByteLevel joins them, a piece is the whole reply.
         return not fused
     if kind in ("Metaspace", "Fuse"):
         return True
@@ -93,7 +88,7 @@ def _fast_tokenizer(tokenizer):
 
 class _SplitProfile:
     def __init__(self, tokenizer, added_ids, size):
-        # A strong ref would keep this _PROFILES key alive; IncrementalDecode holds the tokenizer.
+        # A strong ref would keep this _PROFILES key alive.
         self._tokenizer = weakref.proxy(tokenizer)
         self._added = added_ids
         self.size = size
@@ -136,7 +131,6 @@ _PROFILES_LOCK = threading.Lock()
 
 
 def split_profile(tokenizer):
-    """The split profile for ``tokenizer``, or None when its decode is not known to split."""
     inner = _fast_tokenizer(tokenizer)
     if inner is None:
         return None
@@ -178,7 +172,7 @@ class _NoSplit:
 
 
 def id_before(tokenizer):
-    """A letter to decode a continued reply after: a byte piece ending the prompt would garble the reply's bytes."""
+    """A byte piece ending the prompt would garble the reply's bytes, so decode after a letter."""
     try:
         return int(tokenizer.encode("a", add_special_tokens = False)[-1])
     except Exception:  # noqa: BLE001 -- third-party tokenizers vary
@@ -186,8 +180,7 @@ def id_before(tokenizer):
 
 
 class IncrementalDecode:
-    """``tokenizer.decode(ids, **decode_kwargs)`` of the ids fed so far. ``fallback(ids)`` replaces
-    that decode where the tokenizer does not split and must equal it where it does."""
+    """``fallback(ids)`` replaces the decode if the tokenizer does not split; where it does, both must be equal."""
 
     def __init__(
         self,
@@ -215,7 +208,6 @@ class IncrementalDecode:
 
     @property
     def stable_text(self):
-        """A prefix every later decode keeps."""
         return self._anchor_text
 
     def _decode(self, ids):
@@ -234,7 +226,6 @@ class IncrementalDecode:
             if window.startswith(self._context_text):
                 self.text = self._anchor_text + window[len(self._context_text) :]
             else:
-                # Not reachable for a decoder that passed the gate; never guess.
                 self._profile = None
                 self.text = self._decode(ids)
         count = len(ids)

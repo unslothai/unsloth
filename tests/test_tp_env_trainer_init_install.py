@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PP_SIZE alone must install the Trainer wrapper (it refuses PP) so a non-Fast* encoder is not trained as plain DDP."""
-
 import ast
 import importlib.util
 import os
@@ -12,8 +10,7 @@ import types
 import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The rendezvous variables are cleared too: a value left by the job or an earlier test must not reach the
-# process group the PP path creates.
+# Clear rendezvous variables so a leftover value cannot reach the PP path's process group.
 _ENV = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
@@ -111,10 +108,7 @@ def test_wrapper_refuses_pp_size_alone(monkeypatch):
     )
     ns = {"__name__": "unsloth.models._utils", "__package__": "unsloth.models", "os": os}
     exec(compile(ast.Module(body = [fn], type_ignores = []), "_utils.py", "exec"), ns)
-    # The pipeline split builds the mesh, which creates the process group. A real env:// rendezvous only fails
-    # fast while RANK is unset; with RANK / MASTER_ADDR / MASTER_PORT in the environment rank 0 waits for a
-    # second rank that never comes, the worker is killed by the per-test timeout and the xdist run stalls
-    # to the job cap. Answer the rendezvous here so the test cannot depend on the worker's environment.
+    # Stub the rendezvous: with RANK / MASTER_* set, rank 0 would hang waiting for a second rank.
     import torch.distributed as dist
 
     groups = []
@@ -127,6 +121,5 @@ def test_wrapper_refuses_pp_size_alone(monkeypatch):
     monkeypatch.setattr(dist, "init_process_group", no_rendezvous)
     with pytest.raises(ValueError, match = "UNSLOTH_PP_SIZE=2") as caught:
         ns["_tensor_parallel_env_trainer_pre"](torch.nn.Linear(2, 2))
-    # The refusal came from the pipeline path creating its process group, not from an earlier unrelated error.
     assert len(groups) == 1, groups
     assert "process group creation stubbed by the test" in str(caught.value)

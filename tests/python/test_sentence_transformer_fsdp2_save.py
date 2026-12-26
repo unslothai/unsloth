@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""A FastSentenceTransformer LoRA model sharded by native FSDP2 (UNSLOTH_FSDP2=1) must save like one
-process: every rank calls save_pretrained, rank 0 writes the gathered weights, and the folder equals,
-byte for byte, a single-process save of the same weights."""
 
 from __future__ import annotations
 
@@ -20,8 +17,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo rank
 
 
 def _failed(results):
-    """A rank that raised (in backward, in the save) can leave its peer blocked in a collective:
-    once one has, wait only briefly for the other."""
+    """A rank that raised can leave its peer blocked in a collective, so wait briefly."""
     return any(
         out.get("error") or any(isinstance(c, dict) and c.get("error") for c in out.values())
         for out in results.values()
@@ -101,7 +97,6 @@ def test_fsdp2_sentence_transformer_save_equals_one_process(tmp_path):
     results = _run_two_ranks(worker.run_rank, tmp_path)
     for rank in (0, 1):
         assert results[rank]["n_sharded"] > 0
-        # The gather put the shards back afterwards.
         assert results[rank]["still_sharded"] == results[rank]["n_sharded"]
     assert results[1]["returned_none"]
     reference, fsdp2 = results[0]["reference"], results[0]["fsdp2"]
@@ -109,7 +104,7 @@ def test_fsdp2_sentence_transformer_save_equals_one_process(tmp_path):
     assert sorted(fsdp2) == sorted(reference)
     for name in reference:
         assert fsdp2[name] == reference[name], name
-    # Trainer.save_model (checkpoints, SentenceTransformerTrainer._save -> save_pretrained) writes the same.
+    # Trainer.save_model must write the same files.
     assert results[0]["trainer"] == fsdp2
 
 

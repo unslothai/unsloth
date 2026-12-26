@@ -21,7 +21,7 @@ CELLS = [
     for group in ("cuda-linux", "cuda-win")
     for vram in (24, 32)
 ]
-# These builds also keep rejected drafts safe, so the two-slot limit does not apply.
+# These builds keep rejected drafts safe: no slot cap.
 KEEP = {
     f"{name}_keep": {**H.PROFILES[name], "lib_names": ("LLAMA_RS_KEEP_OPEN_CELLS",)}
     for name in ("bigub_rows", "bigub_off")
@@ -30,7 +30,6 @@ KEEP = {
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_build_with_the_slot_keys_keeps_every_inkling_slot(tmp_path):
-    """Against the same build with the keys switched off: as many slots, no less context."""
     [res] = H.plan_variants(tmp_path, [([c + p for c in CELLS for p in KEEP], {})], profiles = KEEP)
     ctx = lambda argv: int(H.flag(argv, "-c", "--ctx-size"))
     for cell in CELLS:

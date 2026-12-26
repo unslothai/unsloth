@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Charge a media image once, and key the tool loop on its server-side triggers, not payload.tools."""
-
 import base64
 import copy
 import io
@@ -41,7 +39,7 @@ def _image_b64(kib: int = 200) -> str:
     return base64.b64encode(b"\x89PNG" + b"x" * (kib * 1024)).decode()
 
 
-# real, decodable, different PNGs: the builders decode and re-encode, the estimator does not
+# Must be real, different PNGs: the builders decode and re-encode them.
 _TINY_PNG = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
 )
@@ -77,7 +75,6 @@ class TestMediaIsCharged:
         # clear of the clamp, else both sides pin to the budget and agree regardless
         legacy_cost = _openai_llama_admission_tokens(legacy, budget = 1_000_000, capacity = 4)
         inline_cost = _openai_llama_admission_tokens(inline, budget = 1_000_000, capacity = 4)
-        # Wire spelling must not change the commitment (not to the token); the 30x gap must not survive
         assert abs(legacy_cost - inline_cost) <= 64, (legacy_cost, inline_cost)
         assert max(legacy_cost, inline_cost) < 2 * _OPENAI_LLAMA_ADMISSION_IMAGE_TOKENS
 
@@ -196,7 +193,7 @@ class TestMediaIsCharged:
                 )
 
     def test_the_allowance_bounds_a_real_projector(self):
-        """The per-image allowance must bound the measured worst case, 4098 KV positions for Qwen3-VL-4B."""
+        """4098 is the measured worst-case KV positions per image, for Qwen3-VL-4B."""
         measured_worst_case = {"qwen3-vl-4b": 4098, "gemma-3-4b": 258}
         for model, tokens in measured_worst_case.items():
             assert (
@@ -204,7 +201,6 @@ class TestMediaIsCharged:
             ), f"per-image allowance under-reserves {model}"
 
     def test_the_allowance_follows_a_raised_image_token_cap(self):
-        """A raised --image-max-tokens via llama_extra_args must raise the per-image reservation too."""
         from routes.inference import (
             _MMPROJ_IMAGE_TOKEN_MAX,
             _openai_llama_admission_image_tokens,
@@ -249,8 +245,6 @@ class TestMediaIsCharged:
         )
 
     def test_two_large_studio_image_chats_can_be_admitted_together(self):
-        """A large base64 transport must not turn each vision request into a full-cache lease."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("media")
             config = LlamaAdmissionConfig()
@@ -289,8 +283,6 @@ class TestMediaIsCharged:
         assert asyncio.run(scenario()) == [True, True]
 
     def test_two_image_chats_are_not_both_admitted(self):
-        """The live failure, with images instead of text."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("media")
             config = LlamaAdmissionConfig()
@@ -344,8 +336,7 @@ def _mp3_b64(frames: int) -> str:
 
 
 class TestAnAudioTurnIsChargedByItsDuration:
-    """A recording was charged len(base64) // 4, so four seconds of 16 kHz WAV filled a 32768
-    cache and every other chat queued behind it. mtmd charges audio by duration, not bytes."""
+    """mtmd charges audio by duration, not bytes."""
 
     class _Backend:
         base_url = "http://llama-audio"
@@ -614,8 +605,6 @@ class TestAnAnthropicImageIsChargedLikeAnyOtherImage:
 
 
 class TestAToolResultScreenshotIsNotPricedByItsBase64:
-    """A nested tool_result screenshot was charged its base64, filling the whole 32768-token cache."""
-
     def _request(self, data: str):
         return AnthropicMessagesRequest(
             model = "default",
@@ -672,7 +661,6 @@ class TestAToolResultScreenshotIsNotPricedByItsBase64:
         )
 
     def test_the_charge_matches_what_the_translation_actually_sends(self):
-        """Every forwarded tool image earns an embedding allowance, not a base64 charge."""
         data = _TINY_PNG
         payload = self._request(data)
 
@@ -730,8 +718,6 @@ class TestAToolResultScreenshotIsNotPricedByItsBase64:
 
 
 class TestEveryBlockTheTranslationDropsIsPricedTheSameWay:
-    """Dropped blocks must be priced by the short note they send, not by their base64 length."""
-
     def _blocks(self, data: str):
         return {
             "document": {
@@ -788,7 +774,6 @@ class TestEveryBlockTheTranslationDropsIsPricedTheSameWay:
                 )
 
     def test_the_charge_matches_what_the_translation_actually_sends(self):
-        """Charge tracks what translation sends: dropping whole tool_result blocks must fail."""
         data = _image_b64(64)
         for text_first in (True, False):
             for name, block in self._blocks(data).items():
@@ -888,10 +873,7 @@ class TestEveryBlockTheTranslationDropsIsPricedTheSameWay:
 
 
 class TestTheToolLoopOpensAtAnEqualShare:
-    """A tool loop opens at an equal share and re-costs each round, so the whole cache is not reserved."""
-
     def test_a_server_side_loop_without_client_tools_is_still_a_tool_loop(self):
-        """Keying the tool loop on payload.tools undercharges a loop with no client tools."""
         payload = _Payload(
             messages = [{"role": "user", "content": "search my notes"}],
             enable_tools = True,
@@ -902,7 +884,6 @@ class TestTheToolLoopOpensAtAnEqualShare:
         assert cost == 1024, cost
 
     def test_four_tool_chats_fit_the_cache_at_once(self):
-        """Four equal shares fill the budget exactly, so four tool chats are admitted together."""
         payload = _Payload(
             messages = [{"role": "user", "content": "search my notes"}],
             enable_tools = True,
@@ -912,8 +893,7 @@ class TestTheToolLoopOpensAtAnEqualShare:
         assert cost * 4 <= 262144
 
     def test_a_tool_loop_bigger_than_its_share_is_charged_what_it_is(self):
-        """The share is a floor, not a cap: a run already sending more than a quarter of
-        the cache is charged for it, not admitted alongside three others."""
+        """The share is a floor, not a cap."""
         payload = _Payload(
             messages = [{"role": "user", "content": "x " * 4000}],
             enable_tools = True,
@@ -940,7 +920,7 @@ class TestTheToolLoopOpensAtAnEqualShare:
 
 
 class TestTheBudgetIsTheWholeCacheNotOneSlot:
-    """Budget the whole pool total, not one slot: without --kv-unified, context_length is only per-slot."""
+    """Without --kv-unified, context_length is only one slot's share of the cache."""
 
     def test_the_partitioned_total_wins_over_one_slot(self):
         backend = _Payload(context_length = 4096, _kv_cache_context_total = 16384)
@@ -978,12 +958,10 @@ class TestARoundIsCostedTheSameWayTheReservationWas:
             return self._lease
 
     def _round_zero(self, payload, *, output_tokens):
-        """Open a tool lease from ``payload``, then re-cost it before it has grown."""
         from routes.inference import (
             _openai_llama_admission_recost,
             _openai_llama_admission_tokens,
         )
-
         async def _run():
             queue = LlamaAdmissionQueue("test")
             opened = _openai_llama_admission_tokens(
@@ -1010,9 +988,7 @@ class TestARoundIsCostedTheSameWayTheReservationWas:
         return asyncio.run(_run())
 
     def test_round_zero_does_not_give_away_a_vision_prompt_s_image_allowance(self):
-        """Image parts compact to "[image]" for the text estimate, so the real mtmd cost
-        can only come from the compaction count. Discarding it re-costs a vision tool run
-        DOWNWARD by the whole allowance on its first round."""
+        """Images compact to "[image]" in the text estimate, so their cost must come from the compaction count."""
         payload = _Payload(
             messages = [
                 {
@@ -1037,7 +1013,7 @@ class TestARoundIsCostedTheSameWayTheReservationWas:
         )
 
     def test_round_zero_keeps_an_uncapped_loop_s_output_allowance(self):
-        """Round-zero re-cost must not shrink the opening lease; llama-server is already using that room."""
+        """llama-server is already using the opening lease's room, so round zero must not shrink it."""
         from routes.inference import (
             _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS,
             _effective_openai_max_tokens,
@@ -1152,7 +1128,6 @@ class TestARoundStopsPayingForAnEvictedClip:
         )
 
     def test_an_evicted_clip_stops_being_charged(self):
-        """The whole point: once the turn is gone the round must not still reserve for it."""
         clip = "A" * 40_000
         evicted = self._recost(self._payload(clip), [{"role": "user", "content": "text only"}])
         no_video_at_all = self._recost(

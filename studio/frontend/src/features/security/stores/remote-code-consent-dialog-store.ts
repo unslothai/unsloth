@@ -6,7 +6,7 @@ import type { RemoteCodeScan } from "../types";
 
 type Resolver = (confirmed: boolean) => void;
 
-// A new request resolves any pending one as declined so its promise never leaks.
+// A new request declines any pending one.
 let pendingResolver: Resolver | null = null;
 
 interface RemoteCodeConsentDialogStore {

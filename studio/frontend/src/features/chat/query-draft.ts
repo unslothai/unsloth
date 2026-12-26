@@ -10,13 +10,11 @@ import {
   writeComposerDraft,
 } from "./utils/composer-draft.ts";
 
-// The nonce of the new chat this runtime opens; a `?q=` one names that link's draft slot.
 export const NewChatNonceContext = createContext<string | null>(null);
 
-// A temporary chat writes no draft to storage, so its link text waits here, keyed like a draft.
 const temporaryQueries = new Map<string, string>();
 
-// Never sends: any page can link to a local Studio, so the user presses Enter themselves.
+// Never sends: any page can link to a local Studio.
 export function seedQueryDraft(text: string, temporary: boolean): string {
   const nonce = QUERY_DRAFT_ID_PREFIX + createNavigationNonce();
   if (temporary) temporaryQueries.set(composerDraftKey(nonce), text);
@@ -26,7 +24,6 @@ export function seedQueryDraft(text: string, temporary: boolean): string {
 
 const RESUME_KEY = "chat-query-resume";
 
-// A query chat interrupted by sign-in reopens after it; an account switch clears session storage.
 export function rememberQueryDraftToResume(nonce: string): void {
   try {
     window.sessionStorage.setItem(RESUME_KEY, nonce);

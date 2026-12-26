@@ -17,7 +17,6 @@ function isHexDigit(code: number): boolean {
   );
 }
 
-/** Check an inline image without decoding or making a copy of the payload. */
 export function inlineImageExceedsLimit(
   url: string,
   maxBytes: number,
@@ -29,7 +28,7 @@ export function inlineImageExceedsLimit(
     const padding = url.endsWith("==") ? 2 : url.endsWith("=") ? 1 : 0;
     return Math.floor((length * 3) / 4) - padding > maxBytes;
   }
-  // Each percent escape represents one byte; other characters are UTF-8.
+  // A percent escape is one byte; others are UTF-8.
   if (length * 3 <= maxBytes || length > maxBytes * 3) {
     return length > maxBytes;
   }
@@ -37,7 +36,6 @@ export function inlineImageExceedsLimit(
   for (let i = start; i < url.length; i++) {
     const point = url.codePointAt(i) ?? 0;
     if (point > 0x7f) {
-      // A non-ASCII code point occupies one or two more UTF-8 bytes than UTF-16 units.
       bytes += point < 0x800 ? 1 : 2;
       i += Number(point > 0xffff);
     } else if (

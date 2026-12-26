@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Newer transformers mixers call causal_conv1d_forward, which reads causal_conv1d_fn from the modeling file. Unsloth's
-compiled copy of that file imports only the first, so packing must look the second up where it is defined."""
+"""Unsloth's compiled modeling file imports causal_conv1d_forward but not causal_conv1d_fn."""
 
 import sys
 import types

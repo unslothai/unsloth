@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// clipboard-resolver.mjs's two rules, for the notification plugin:
-//
-//   1. "@tauri-apps/plugin-notification" and "@tauri-apps/api/core" -> local stubs;
-//      the real packages only resolve inside a Tauri webview.
-//   2. A "?bust=N" query on the importer is copied onto every src module it pulls
-//      in. api-base computes `isTauri` once at module evaluation, and
-//      native-notifications caches the grant and its sent-key set in module scope,
-//      so exercising a second environment means re-evaluating the whole subgraph.
+// ?bust=N carries to src imports to re-evaluate module-scope isTauri, caches.
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 

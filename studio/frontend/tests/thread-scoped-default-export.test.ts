@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chat exports read threadScopedDefault when a snapshot omits the system prompt; an edit held in
-// the live store during that read must not become the default for other snapshot-less chats.
+// An edit held during the export read must not become snapshot-less chats' default.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

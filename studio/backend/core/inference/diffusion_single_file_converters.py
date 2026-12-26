@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 / HunyuanImage 2.1 single files to diffusers; row-wise renames and splits only, never
-columns; unknown keys raise; no module-level torch import"""
+"""Krea 2 / HunyuanImage 2.1 / MOSS-Image single files to diffusers; no module-level torch import."""
 
 from __future__ import annotations
 
@@ -22,8 +21,7 @@ def _strip_prefix(key: str) -> str:
 
 
 def _plain_1d(value: Any) -> Any:
-    """Dequantise a 1-D GGUF tensor: diffusers only dequantises inside swapped Linears, so a packed
-    norm / modulation vector would reach the forward as raw bytes."""
+    """diffusers dequantises GGUF only inside swapped Linears; a packed 1-D vector would reach forward as raw bytes."""
     quant_shape = getattr(value, "quant_shape", None)
     if quant_shape is not None and len(quant_shape) == 1:
         from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
@@ -91,8 +89,7 @@ _KREA2_BLOCK_STEM = {
 
 
 def krea2_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict:
-    """Krea 2 original layout -> ``Krea2Transformer2DModel``. Renames, plus ``blocks.N.mod.lin``
-    ``[6 * hidden]`` viewed as ``scale_shift_table`` ``[6, hidden]`` (same six chunks, row-major)."""
+    """blocks.N.mod.lin [6 * hidden] is viewed as scale_shift_table [6, hidden]: same six chunks, row-major."""
     converted: dict = {}
     for raw_key, value in (checkpoint or {}).items():
         key = _strip_prefix(raw_key)
@@ -123,8 +120,7 @@ _MOSS_QKV_RE = re.compile(r"^(layers\.\d+\.proj\.)qkv\.(weight|bias)$")
 
 
 def moss_image_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict:
-    """Reference-layout MOSS-Image -> the in-tree names: split the fused ``proj.qkv`` (equal q, k, v thirds), drop the
-    ``comfy_attention.config`` hint."""
+    """Splits the fused proj.qkv into equal q, k, v thirds."""
     converted: dict = {}
     for raw_key, value in (checkpoint or {}).items():
         key = _strip_prefix(raw_key)
@@ -142,7 +138,7 @@ def moss_image_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) ->
             converted[f"{stem}{part}.{kind}"] = piece
     config = kwargs.get("config") or {}
     if "rope.bands" not in converted and config.get("dim") and config.get("num_heads"):
-        # Some converters drop the RoPE band buffer; it is a function of the config (_RoPE._default_bands).
+        # Some converters drop the RoPE band buffer; keep this in sync with _RoPE._default_bands.
         import torch
 
         bands = int(config["dim"]) // int(config["num_heads"]) // 8
@@ -155,7 +151,7 @@ _HYIMG_TOP = {
     "img_in.proj": "x_embedder.proj",
     "time_in.in_layer": "time_guidance_embed.timestep_embedder.linear_1",
     "time_in.out_layer": "time_guidance_embed.timestep_embedder.linear_2",
-    # Guidance-distilled (distilled_guidance_scale) and MeanFlow (timestep_r) embedders: distilled only.
+    # Guidance-distilled and MeanFlow (timestep_r) embedders: distilled checkpoints only.
     "guidance_in.in_layer": "time_guidance_embed.guidance_embedder.linear_1",
     "guidance_in.out_layer": "time_guidance_embed.guidance_embedder.linear_2",
     "time_r_in.in_layer": "time_guidance_embed.timestep_embedder_r.linear_1",
@@ -263,9 +259,7 @@ def hunyuanimage_checkpoint_to_diffusers(
     config: Any = None,
     **kwargs: Any,
 ) -> dict:
-    """HunyuanImage 2.1 original layout (reference or ComfyUI naming, base or distilled) ->
-    ``HunyuanImageTransformer2DModel``. Fused ``qkv`` and single-block ``linear1`` (q, k, v, MLP in)
-    split by rows; ``final_layer.adaLN_modulation.1`` is (shift, scale), diffusers reads (scale, shift)."""
+    """final_layer.adaLN_modulation.1 is (shift, scale); diffusers reads (scale, shift)."""
     hidden = None
     if config is not None:
         try:
@@ -361,7 +355,7 @@ def hunyuanimage_checkpoint_to_diffusers(
 
 
 def _cat_rows(first: Any, second: Any) -> Any:
-    """Concatenate two row blocks, keeping a ``GGUFParameter``'s quant type (whole blocks per row)."""
+    """Concatenate two row blocks, keeping a GGUFParameter's quant type (whole blocks per row)."""
     import torch
 
     charge_host_ram(first.numel() * first.element_size() + second.numel() * second.element_size())
@@ -410,8 +404,7 @@ def converted_host_bytes(
     dequantized: Any = None,
     keep_key: Any = None,
 ) -> int:
-    """Host RAM bytes loading path at dtype from the header; same-dtype mmapped tensors cost 0;
-    nvfp4 widens 2 elements per byte (packed W4A8 / W6A8 2 and 4/3); unreadable header returns 0 (no claim)."""
+    """Host RAM bytes to load path at dtype, from its header; same-dtype mmapped tensors cost 0, unreadable returns 0."""
     from .diffusion_comfy_quant import _read_header
 
     try:
@@ -451,16 +444,7 @@ def converted_host_bytes(
 
 
 class HostRamBudget:
-    """The host RAM check of one single-file load: an up-front header estimate, then a check before each
-    large allocation against what is free right now.
-
-    ``converted_host_bytes`` prices a load from the header before any read, but cannot see the per-layer
-    choices made later (runtime filters, nibble swaps, row reorders). Every allocating helper therefore
-    calls ``charge_host_ram(nbytes)`` (a no-op outside an active budget) before it allocates, and the load
-    is refused when that allocation plus the small-host reserve exceeds the host's LIVE available memory,
-    instead of the OOM that ends the whole server. Live, not a running total: buffers the load has
-    already freed are back in the next reading, and copies made where nothing checks still show up in
-    it. ``UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0`` disables both checks."""
+    """Refuses loads over free RAM; allocators call charge_host_ram. UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0 disables."""
 
     def __init__(
         self,
@@ -482,9 +466,7 @@ class HostRamBudget:
         self.available_mib: Optional[int] = None
         self.reserve_mib = 0
         self.armed = False
-        self.requested = (
-            0  # only to arm a load that started under the floor; the check reads live memory
-        )
+        self.requested = 0  # Counts charges only to arm a load that started under the floor; the check reads live memory.
         if host_ram_check_disabled():
             return
         try:
@@ -494,13 +476,11 @@ class HostRamBudget:
         if available is None:
             return
         self.available_mib = int(available)
-        # Capped only for a load the fp8-storage rule chose to widen, so the two never disagree; any other load
-        # (no fp8 storage option, LoRA, int8 / nvfp4 layers) keeps the proportional small-host reserve.
+        # Capped only for a load the fp8-storage rule chose to widen, so the two never disagree.
         self.reserve_mib = (
             single_file_host_reserve_mib(total) if fp8_widen_chosen else host_reserve_mib(total)
         )
-        # Armed by the file size here, and by the widened estimate in ``check``: a 900 MiB nvfp4 file widens
-        # to 3.6 GiB of bf16. Only a load small on disk AND in its estimate is never checked.
+        # Also armed by the widened estimate in check: a small nvfp4 file can widen several-fold.
         try:
             size_mib = os.path.getsize(str(path)) // _MIB
         except OSError:
@@ -527,19 +507,16 @@ class HostRamBudget:
         raise HostRamShortfallError(message)
 
     def check(self, need_bytes: int) -> None:
-        """Up-front refusal from a header estimate, against free memory when the load started."""
         if self.available_mib is None or -(-int(need_bytes) // _MIB) < HOST_RAM_CHECK_MIN_MIB:
             return
         self.armed = True
         self._refuse_if_over(need_bytes, self.available_mib, at_least = False)
 
     def charge(self, nbytes: int) -> None:
-        """Refuse before allocating ``nbytes`` when they and the reserve exceed live available memory."""
         if self.available_mib is None or nbytes <= 0:
             return
         if not self.armed:
-            # A load small on disk and in its estimate can still write a lot (a runtime filter rejecting
-            # layers the estimate assumed kept): arm once the checked allocations reach the floor.
+            # A load small on disk and in its estimate can still allocate a lot, so arm once charges reach the floor.
             self.requested += int(nbytes)
             if self.requested < HOST_RAM_CHECK_MIN_MIB * _MIB:
                 return
@@ -588,14 +565,12 @@ def host_ram_budget_scope(fn: Any) -> Any:
 
 
 def charge_host_ram(nbytes: int) -> None:
-    """Check ``nbytes`` about to be allocated against the active ``HostRamBudget``, if any."""
     budget = _ACTIVE_BUDGET.get()
     if budget is not None and nbytes > 0:
         budget.charge(nbytes)
 
 
 def charge_cast(value: Any, dtype: Any) -> None:
-    """Charge the copy ``value.to(dtype)`` makes; nothing when it is already ``dtype``."""
     if getattr(value, "dtype", dtype) != dtype:
         import torch
         charge_host_ram(value.numel() * torch.empty((), dtype = dtype).element_size())
@@ -610,11 +585,7 @@ def load_original_layout_transformer(
     fp8_storage: bool = False,
     fp8_widen_chosen: bool = False,
 ) -> Any:
-    """Load a plain original-layout safetensors file for a class without ``from_single_file``
-    (Krea 2 on diffusers 0.40). ``sf_kwargs`` = the ``from_single_file`` kwargs. Cast like
-    ``from_pretrained`` (``_keep_in_fp32_modules`` stay fp32); strict on keys and shapes. ``fp8_storage``
-    keeps fp8 Linears as fp8 with unit scales; ``fp8_widen_chosen``: the fp8-storage rule chose to widen it, so the
-    host RAM refusal uses that rule's reserve."""
+    """For classes without from_single_file; _keep_in_fp32_modules stay fp32; strict on keys and shapes."""
     import torch
     from diffusers.loaders import single_file_model as sfm
 
@@ -639,7 +610,7 @@ def load_original_layout_transformer(
     keep = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
     if isinstance(keep, str):
         keep = [keep]
-    # Before any read: fp8 widened to bf16 (13B Krea 2: ~26 GB) used to OOM the whole app.
+    # Check before any read: fp8 widened to bf16 can OOM the whole app.
     budget = HostRamBudget(
         path,
         f"widening its weights to {str(dtype).replace('torch.', '')}",

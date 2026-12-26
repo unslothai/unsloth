@@ -16,7 +16,7 @@ let hit: FakeElement | null = null;
 
 Object.assign(globalThis, {
   HTMLElement: FakeElement,
-  // devicePixelRatio 2, so a physical drop position is twice the CSS position.
+  // devicePixelRatio 2: physical drop positions are twice CSS positions.
   window: { devicePixelRatio: 2, location: { protocol: "http:" } },
   document: {
     elementFromPoint: () => hit,
@@ -140,7 +140,6 @@ for (const userAgent of [
   });
 }
 
-// Exercises the default zoom argument, which other cases bypass.
 test("the default zoom comes from the applied interface scale", () => {
   Object.defineProperty(globalThis, "navigator", {
     value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" },

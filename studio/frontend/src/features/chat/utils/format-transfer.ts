@@ -10,7 +10,7 @@ export function formatRate(bytesPerSecond: number): string {
   return `${(bps / 1024 ** 3).toFixed(2)} GB/s`;
 }
 
-/** Clamp beyond a day, matching the hub formatter. */
+/** Clamp beyond a day, like the hub formatter. */
 const MAX_DISPLAYABLE_ETA_SECONDS = 24 * 60 * 60;
 
 export function formatEta(seconds: number): string {

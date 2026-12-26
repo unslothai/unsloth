@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-/** Set by the header's cast button, so the run settings open on the Characters section even if it was collapsed. */
 export const useCastReveal = create<{ pending: boolean }>(() => ({ pending: false }));
 
 export function requestCastReveal(): void {

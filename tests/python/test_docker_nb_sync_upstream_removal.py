@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The clone walk never sees upstream deletions; remove only files that still match the synced hash."""
-
 from __future__ import annotations
 
 import hashlib
@@ -72,7 +70,6 @@ def _setup(tmp_path: Path):
 
 
 def _advance(remote: Path):
-    """Upstream drops two notebooks and changes the third."""
     (remote / "nb" / "doomed.ipynb").unlink()
     (remote / "nb" / "edited.ipynb").unlink()
     (remote / "nb" / "keep.ipynb").write_text("keep-v2", encoding = "utf-8")
@@ -135,7 +132,6 @@ def test_a_pristine_notebook_deleted_upstream_is_removed(tmp_path: Path):
 
 @behavioural
 def test_the_removal_can_be_turned_off(tmp_path: Path):
-    """Non-vacuity as well as the opt-out: with the switch on, the same run leaves it."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 
@@ -148,8 +144,7 @@ def test_the_removal_can_be_turned_off(tmp_path: Path):
 
 @behavioural
 def test_a_case_only_rename_does_not_delete_the_file_just_published(tmp_path: Path):
-    """The clone is case-sensitive while the destination may be a macOS or Windows bind
-    mount, so the old path would resolve to the file the refresh has just written."""
+    """A case-insensitive bind mount resolves the old path to the file just written."""
     remote, template, dest = _setup(tmp_path)
     _git(remote, "mv", "nb/doomed.ipynb", "nb/Doomed.ipynb")
     _git(remote, "commit", "-qm", "rename case only")
@@ -177,8 +172,6 @@ def test_nothing_is_removed_when_upstream_removed_nothing(tmp_path: Path):
 
 
 def _refuse_rm(tmp_path: Path, target: Path) -> Path:
-    """Stubs rm earlier on PATH to fail for one path, as a writable single-file bind mount does with
-    EBUSY; the publish already works around that case for rename."""
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok = True)
     stub = bindir / "rm"
@@ -196,8 +189,7 @@ def _refuse_rm(tmp_path: Path, target: Path) -> Path:
 
 @behavioural
 def test_a_removal_that_cannot_be_unlinked_keeps_its_record_and_retries(tmp_path: Path):
-    """A removal that fails must keep its record and retry: dropping it leaves the stale copy read
-    as user-owned forever, and failed stays zero so the sync marker is stamped."""
+    """Dropping a failed removal's record leaves the stale copy read as user-owned forever."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     (dest / "nb" / "edited.ipynb").write_text("MY OWN WORK", encoding = "utf-8")
@@ -227,8 +219,6 @@ def test_a_removal_that_cannot_be_unlinked_keeps_its_record_and_retries(tmp_path
 
 @behavioural
 def test_the_successful_removal_still_stamps_the_commit(tmp_path: Path):
-    """Non-vacuity for the assertion above: without the stub the same run records it,
-    so the marker check is testing the failure and not the environment."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     (dest / "nb" / "edited.ipynb").write_text("MY OWN WORK", encoding = "utf-8")
@@ -241,8 +231,6 @@ def test_the_successful_removal_still_stamps_the_commit(tmp_path: Path):
 
 
 def _refuse_mv_to(tmp_path: Path, target: Path) -> Path:
-    """Stubs mv earlier on PATH to fail for one destination, as a full or read-only /workspace does
-    when the state file is published; other moves pass through."""
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok = True)
     stub = bindir / "mv"
@@ -260,8 +248,7 @@ def _refuse_mv_to(tmp_path: Path, target: Path) -> Path:
 
 @behavioural
 def test_a_state_that_cannot_be_published_holds_the_sync_marker(tmp_path: Path):
-    """Stamping the commit after a failed state publish wedges the tree, as stale hashes read every
-    notebook as user-edited; the state failure must hold the marker like failed does."""
+    """Stamping the commit after a failed state publish makes notebooks read as user-edited."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     before = _state(dest)
@@ -280,8 +267,7 @@ def test_a_state_that_cannot_be_published_holds_the_sync_marker(tmp_path: Path):
 
 @behavioural
 def test_the_state_temp_file_is_published_by_a_same_directory_rename(tmp_path: Path):
-    """The state temp file must sit beside the state file so publishing it is an atomic rename;
-    notebooks publish first, so a standalone state publish failure leaves disk ahead of state."""
+    """The state temp file must sit beside the state file so publishing is an atomic rename."""
     source = SYNC.read_text(encoding = "utf-8")
     assert 'TMPSTATE="$STATE.tmp"' in source, (
         "the refresh state temp file left $DEST, so publishing it is a cross-device "
@@ -297,8 +283,6 @@ def test_the_state_temp_file_is_published_by_a_same_directory_rename(tmp_path: P
 
 @behavioural
 def test_a_published_state_still_stamps_the_commit(tmp_path: Path):
-    """Non-vacuity for the assertion above: the identical run without the stub records
-    the marker, so that check is testing the failure and not the environment."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 
@@ -309,8 +293,7 @@ def test_a_published_state_still_stamps_the_commit(tmp_path: Path):
 
 @behavioural
 def test_an_unwritable_dest_publishes_nothing_and_recovers(tmp_path: Path):
-    """With DEST unwritable but its notebook subdirs writable (the container shape), staging in /tmp
-    would publish bytes it cannot record; the refresh must bail before publishing."""
+    """Staging in /tmp would publish notebooks that an unwritable DEST cannot record."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     before_state = _state(dest)
@@ -341,8 +324,6 @@ def test_an_unwritable_dest_publishes_nothing_and_recovers(tmp_path: Path):
 
 @behavioural
 def test_a_stale_state_temp_file_does_not_block_the_refresh_forever(tmp_path: Path):
-    """A stale $STATE.tmp left by a run under another uid must not block the refresh forever;
-    unlinking it needs write on DEST, which the real bail case lacks, so the guard holds."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 

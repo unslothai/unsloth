@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CP over Unsloth's fast attention (Qwen3, Mistral, Granite, Cohere) and unsloth_zoo's compiled attention: two gloo
-CPU ranks vs one process.
-GPU-only Triton RoPE / RMSNorm are swapped for torch references; the attention path is the real one."""
+"""GPU-only Triton RoPE / RMSNorm are swapped for torch references."""
 
 import importlib
 import inspect
@@ -41,7 +39,7 @@ def _fast_class(cls, forward):
     return type(f"Fast{cls.__name__}", (cls,), {"forward": forward})
 
 
-# unsloth_zoo's compiler template: the class forward only calls a module-level `<Class>_forward`.
+# unsloth_zoo's compiler template: the class forward only calls module-level `<Class>_forward`.
 def _compiled_like(cls):
     modeling = sys.modules[cls.__module__]
     source = textwrap.dedent(inspect.getsource(cls.forward))
@@ -144,7 +142,6 @@ def _family_config(family, kv_heads):
 
 
 def _fast_family_attention(family, kv_heads):
-    """The HF attention module running Unsloth's fast forward for that family, on CPU-safe kernels."""
     if family == "qwen3":
         return _fast_qwen3_attention(kv_heads)
     module = importlib.import_module(f"unsloth.models.{family}")
@@ -166,7 +163,7 @@ def _install_family_kernels(family):
         importlib.import_module(f"unsloth.models.{family}").fast_rope_embedding = _rope
 
 
-# Granite takes the model-level table (asserts position_embeddings); Mistral / Cohere build theirs per layer.
+# Granite needs the model-level table (position_embeddings); Mistral / Cohere build theirs.
 _TABLE_ROWS = 64
 
 
@@ -301,10 +298,10 @@ def _fast_parity_worker(
     ad.ulysses_attention = original
     assert calls == [1], calls
     if family == "granite":
-        # Flash's dense window must span the gathered sequence (a shard-sized one cuts attention off).
+        # Flash's dense window must span the gathered sequence, not one shard.
         assert windows[0] is not None and min(windows[0]) >= SEQ - 1, windows
     else:
-        # The rotary table must cover the global positions, not only this shard's length.
+        # The rotary table must cover global positions, not only this shard's length.
         assert attn.rotary_emb.asked and min(attn.rotary_emb.asked) >= SEQ, attn.rotary_emb.asked
     torch.testing.assert_close(out.detach(), full[:, sl], rtol = 1e-5, atol = 1e-6)
     gathered = [torch.zeros_like(x_cp.grad) for _ in range(world)]
@@ -336,7 +333,7 @@ def _fast_parity_worker(
     ],
 )
 def test_unsloth_fast_qwen3_attention_matches_one_process(kv_heads, packed):
-    _qwen3_config(kv_heads)  # skip before forking when the repo is unavailable
+    _qwen3_config(kv_heads)
     generic._spawn(_fast_parity_worker, 2, kv_heads, packed, generic._OUT)
 
 
@@ -371,7 +368,6 @@ def test_compiled_fastmodel_attention_matches_one_process(packed):
 
 
 def test_rl_context_parallel_declarations():
-    """DPO / GRPO: every fast attention is declared for RL (parity below); an undeclared one is refused."""
     from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
     from unsloth.models.llama import LlamaAttention_fast_forward
 
@@ -395,9 +391,6 @@ def test_rl_context_parallel_declarations():
 
 
 class _FastRL(torch.nn.Module):
-    """Two pre-norm blocks on a family's real fast attention under an embed_tokens + layers decoder (the RL hooks'
-    target), scored by TRL's DPO / GRPO objectives from tests/test_context_parallel_rl.py."""
-
     def __init__(
         self,
         seed,
@@ -504,7 +497,7 @@ def _fast_rl_worker(rank, world, out_dir, family):
                         ad.ulysses_attention = original
                 grads = torch.cat([p.grad.flatten() for p in policy.parameters()])
                 if use_cp:  # DDP's average over the CP group
-                    # 2 layers x (policy + reference) forwards: the fast attention exchanged every time.
+                    # 2 layers x (policy + reference) forwards, each exchanging.
                     assert len(calls) == 4, calls
                     dist.all_reduce(grads)
                     grads /= world
@@ -524,7 +517,6 @@ def _fast_rl_worker(rank, world, out_dir, family):
 
 @pytest.mark.parametrize("family", ["qwen3", *_MORE_FAMILIES])
 def test_fast_attention_dpo_grpo_match_one_process(family):
-    """rl = True: the RL decoder hooks over the family's real fast attention equal one process."""
     if family == "qwen3":
         _qwen3_config(2)
     generic._spawn(_fast_rl_worker, 2, generic._OUT, family)
@@ -554,7 +546,6 @@ print("REAL_COMPILED_OK")
 
 
 def test_real_zoo_compiled_qwen3_attention_matches_one_process(tmp_path):
-    """Real unsloth_zoo compiler output (not a copy): pins the class forward shape and runs Ulysses parity on it."""
     import os
     import subprocess
 

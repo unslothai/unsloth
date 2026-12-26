@@ -326,8 +326,6 @@ SEGMENTS = [
 UNTIMED = {key: value for key, value in VERBOSE.items() if key != "segments"}
 
 
-# A text-only answer reports the language asked for; timestamps ask for verbose_json and always
-# come back as a list, empty when the route timed no speech.
 @pytest.mark.parametrize(
     "answer,model,timestamps,segments",
     [

@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""Llama 4 configs saved on 4.51 (attn_temperature_tuning: 4) must load on transformers 5.4+."""
 
 import json
 import logging
@@ -140,9 +127,9 @@ def test_lossless_conversions():
     from transformers import LlamaConfig
 
     config = LlamaConfig(
-        hidden_size = 64.0,  # integral float for int
-        initializer_range = 1,  # int for float
-        mlp_bias = 1,  # 0/1 for bool
+        hidden_size = 64.0,
+        initializer_range = 1,
+        mlp_bias = 1,
         tie_word_embeddings = 0,
         num_attention_heads = 4,
         num_key_value_heads = 2,
@@ -168,7 +155,7 @@ def test_values_transformers_accepts_are_not_touched():
     [
         {"hidden_size": "64"},
         {"hidden_size": 64.5},
-        {"mlp_bias": 2},  # non 0/1 int for a bool
+        {"mlp_bias": 2},
         {"mlp_bias": "true"},
         {"problem_type": "not_a_problem_type"},
     ],
@@ -180,9 +167,7 @@ def test_real_errors_still_raise(kwargs):
     ((name, value),) = kwargs.items()
     field = {f.name: f for f in dataclasses.fields(LlamaConfig)}[name]
     if isinstance(field.type, str):
-        # transformers 5.18 put `from __future__ import annotations` in configuration_utils, so the base
-        # config's fields (problem_type) carry string annotations that @strict no longer validates.
-        # Transformers accepts the value there; Unsloth must pass it through untouched, not coerce it.
+        # transformers 5.18 leaves string-annotated base fields unvalidated; Unsloth must not coerce them.
         assert getattr(LlamaConfig(**kwargs), name) == value
         return
     with pytest.raises(Exception) as info:
@@ -311,7 +296,6 @@ def test_the_mlx_branch_installs_the_fix_too():
 
 @needs_strict
 def test_fields_strict_does_not_validate_are_not_touched():
-    """A config that already loads must load byte-identically."""
     from transformers import LlamaConfig
     from transformers.configuration_utils import PretrainedConfig
 

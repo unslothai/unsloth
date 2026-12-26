@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA graph captures on a second card. torch.cuda.graph keeps ONE class-level default capture stream, created on the
-first card that captured: a later stream-less capture on another card switches to that stream (and so to that card),
-while the kernels launch on the card their tensors live on, so the graph records nothing. The fake torch below keeps
-those rules (stream context switches the current card, a launch lands on its tensor's card's current stream, the
-capture holds what landed on its own stream); the last test runs the real thing on two cards."""
+"""The fake torch mimics torch.cuda.graph's single class-level capture stream, tied to one card."""
 
 from __future__ import annotations
 

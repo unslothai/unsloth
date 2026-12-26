@@ -20,8 +20,7 @@ def _reset_db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mcp_logs(monkeypatch):
-    """Everything the MCP modules log, debug included. structlog's capture_logs misses records once
-    another test has configured logging: the level filter drops them, or a cached logger does."""
+    """structlog's capture_logs misses records once another test has configured logging."""
     from core.inference import mcp_client, mcp_connectors, mcp_images, tools
     from routes import mcp_servers as routes
 
@@ -771,8 +770,6 @@ def test_mcp_specs_skip_empty_tool_name():
 
 
 def test_mcp_specs_skip_app_only_tools():
-    """MCP Apps tools marked _meta.ui.visibility without "model" are for the
-    server's rendered widget, not the LLM; keep them out of the schema set."""
     from core.inference.tools import _mcp_specs_for_server
 
     server = {"id": "srv", "display_name": "S"}
@@ -895,8 +892,6 @@ def test_call_tool_sync_respects_pre_set_cancel_event(monkeypatch):
 
 
 def test_clear_oauth_tokens_async_no_op_safe(tmp_path, monkeypatch):
-    """clear_oauth_tokens_async on a URL with no stored token must not raise;
-    the delete + update handlers call it best-effort regardless of state."""
     from core.inference import mcp_client
     import asyncio
 
@@ -907,8 +902,6 @@ def test_clear_oauth_tokens_async_no_op_safe(tmp_path, monkeypatch):
 
 
 def test_delete_server_calls_oauth_cleanup_when_oauth_was_on(tmp_path, monkeypatch):
-    """delete_mcp_server route helper must call clear_oauth_tokens_async
-    when the deleted row had use_oauth=true."""
     from core.inference import mcp_client
     import asyncio
     import routes.mcp_servers as routes_mcp
@@ -1070,8 +1063,6 @@ def test_test_endpoint_surfaces_url_validation_as_400(tmp_path, monkeypatch):
 
 
 def test_tool_xml_parser_handles_hyphenated_parameter_names():
-    """Hyphenated property names like `issue-number` must round-trip through the
-    XML parser (the old `<parameter=\\w+>` regex dropped them)."""
     import json as _json
 
     from core.inference.tool_call_parser import parse_tool_calls_from_text
@@ -1217,8 +1208,6 @@ def test_call_tool_sync_short_circuits_on_pre_set_cancel(monkeypatch):
 
 
 def test_clear_oauth_tokens_swallows_constructor_errors(tmp_path, monkeypatch):
-    """clear_oauth_tokens_async is best-effort; an OAuth constructor failure
-    must not bubble into a 500 from the delete/update routes."""
     from core.inference import mcp_client
     import asyncio
 
@@ -1238,8 +1227,6 @@ def test_clear_oauth_tokens_swallows_constructor_errors(tmp_path, monkeypatch):
 
 
 def test_tool_xml_parser_handles_hyphenated_function_names():
-    """Hyphenated tool names like `mcp__srv__list-issues` must parse, else the
-    model can call the tool but Unsloth can't dispatch."""
     import json as _json
 
     from core.inference.tool_call_parser import parse_tool_calls_from_text
@@ -1255,8 +1242,6 @@ def test_tool_xml_parser_handles_hyphenated_function_names():
 
 
 def test_tool_xml_strip_handles_hyphenated_function_names():
-    """routes/inference.py:_TOOL_XML_RE must strip a `<function=name-with-dash>`
-    block; else hyphenated MCP tool-call XML leaks into chat history."""
     import re as _re
     from pathlib import Path
 
@@ -1278,9 +1263,7 @@ def test_tool_xml_strip_handles_hyphenated_function_names():
 
 
 def test_safetensors_agentic_empty_allowlist_still_means_allow_all():
-    """Contract: at the safetensors_agentic layer tools=[] means "no
-    constraint". The MCP-only-no-discovery fix lives at the route level in
-    inference.py, which refuses use_tools when the resolved list is empty."""
+    """Here tools=[] means no constraint; the route refuses use_tools when the resolved list is empty."""
     import threading
 
     from core.inference.safetensors_agentic import run_safetensors_tool_loop
@@ -1808,8 +1791,7 @@ def test_update_display_name_keeps_tool_cache(tmp_path, monkeypatch):
 
 
 def test_update_rename_keeps_stdio_session(tmp_path, monkeypatch):
-    """The edit dialog resends url/headers/oauth on a rename, so only a real endpoint or auth change
-    may close the live stdio session."""
+    """The edit dialog resends url/headers/oauth on a rename."""
     from models.mcp_servers import McpServerUpdate
     import asyncio
     import routes.mcp_servers as routes_mcp
@@ -2124,8 +2106,6 @@ def test_get_enabled_mcp_tools_skips_cache_when_config_changes_mid_probe(tmp_pat
 def test_get_enabled_mcp_tools_no_cooloff_when_config_changes_mid_failed_probe(
     tmp_path, monkeypatch
 ):
-    """An edit made while a probe of the old config fails must not park a cool-off on the new
-    config, which would skip the fixed server."""
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
     import asyncio
@@ -2224,8 +2204,6 @@ def test_cache_tools_clears_failure_cooloff(monkeypatch):
 
 
 def test_oauth_failure_cools_off_longer_than_plain(monkeypatch):
-    """An OAuth server's failure cools off longer than a plain server's, so its
-    multi-minute probe hang doesn't recur every minute."""
     from core.inference import mcp_client
 
     monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
@@ -2327,8 +2305,6 @@ def test_refresh_failure_no_cooloff_when_config_changes_mid_probe(tmp_path, monk
 
 
 def test_get_enabled_mcp_tools_drops_result_when_server_deleted_mid_probe(tmp_path, monkeypatch):
-    """A delete during a probe must drop the orphan result (the `fresh is None` arm of the mid-probe
-    TOCTOU guard), which is neither served nor cached."""
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
     import asyncio
@@ -2356,8 +2332,6 @@ def test_get_enabled_mcp_tools_drops_result_when_server_deleted_mid_probe(tmp_pa
 
 
 def test_oauth_probe_failure_in_chat_path_uses_long_cooloff(tmp_path, monkeypatch):
-    """An OAuth server failing discovery in chat must record the long OAuth cool-off, not the plain
-    one, or its browser hang recurs every minute."""
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
     import asyncio

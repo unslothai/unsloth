@@ -7691,6 +7691,7 @@ export const ptBR = {
     skippedUpdates: "Atualizações de {components} puladas por enquanto",
     vulkanFaster: "Mais de 10% mais rápido",
     noRestart: "Não é preciso reiniciar",
+    takenBack: "{component} {version} tem uma falha e foi retirada. A atualização volta para {target}.",
     downloadSize: "Download de {size}",
     backendChange: "Backend {change}",
     updating: "Atualizando {component}...",
@@ -8393,8 +8394,6 @@ export const ptBR = {
     loadingSelectedGguf: "Carregando o modelo GGUF local selecionado.",
     loadingDroppedGguf: "Carregando o modelo GGUF local solto.",
     replacingWithDroppedGguf: "Substituindo pelo modelo GGUF local solto.",
-    imageSnippet: "Imagem",
-    audioSnippet: "Áudio",
     project: {
       newChatIn: "Novo chat em {name}",
       chats: "Chats",

@@ -50,8 +50,6 @@ def _edit_loop(
     scale = 4.0,
     swap_neg_at = None,
 ):
-    """The diffusers Qwen-Image-Edit-Plus loop: one ``latent_model_input`` per step (target + source image tokens),
-    cond then uncond call with their own prompt lengths and masks, normalised true CFG."""
     g = torch.Generator().manual_seed(1)
     latents = torch.randn(1, 16, 16, generator = g)
     image_latents = torch.randn(1, 16, 16, generator = g)
@@ -167,9 +165,6 @@ def test_a_lora_scale_or_controlnet_call_stays_plain():
         pf.run(model, model.forward, None, ((), {"controlnet_block_samples": [1]}), ((), {}))
 
 
-# ---------------------------------------------------------------------------------------------- Qwen-Image-2.1
-
-
 def _q21_mod():
     return pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
 
@@ -201,7 +196,6 @@ def _q21_loop(
     swap_neg_at = None,
     scale = 4.0,
 ):
-    """The diffusers Qwen-Image-2.1 loop: per-branch prompts, masks and prefix KV caches; step 1 prefills."""
     qmod = _q21_mod()
     g = torch.Generator().manual_seed(3)
     th, tw, ch, cw = 4, 6, 4, 4
@@ -273,7 +267,7 @@ def test_q21_decode_steps_pair_bit_identical_one_upload_per_block(_q21_fast, con
     assert torch.equal(got, ref)
     for (c, u), (rc, ru) in zip(outs, ref_outs):
         assert torch.equal(c, rc) and torch.equal(u, ru)
-    # step 1 prefills both caches plain (2 calls per block); steps 2-5 pair (1 call per block)
+    # Step 1 prefills both caches plain (two calls per block); later steps pair.
     assert counts == [2 + 4] * len(counts)
     assert len(shared) == 2 + 4
     assert router.stats["paired_steps"] == 4 and router.stats["hits"] == 4
@@ -324,7 +318,7 @@ def test_compile_warmup_env_name():
 
 
 def _q21_compiled_below_hooks(layers = 1):
-    """Every block's forward compiled below its offload hook (diffusion_block_graph), counting Dynamo frames."""
+    """Compiles each block's forward below its offload hook, counting Dynamo frames."""
     from torch._dynamo.testing import CompileCounter
 
     torch._dynamo.reset()
@@ -357,20 +351,19 @@ def _q21_renders(
 
 
 def test_q21_lazy_compile_in_the_first_render_keeps_pairing(monkeypatch):
-    """The prefill and the first decode step compile their graphs during render 1: that is warm-up, not churn."""
+    """Prefill and the first decode compile during render 1: that is warm-up, not churn."""
     monkeypatch.delenv(_WARMUP_ENV, raising = False)
     ref, _ = _q21_loop(_offload(_q21(layers = 1)), steps = 4)
     model, counter = _q21_compiled_below_hooks()
     router, per_render, outs = _q21_renders(model)
     assert router.disabled is None and router.pending_disable is None
-    # step 1 prefills plain (2 calls), steps 2-4 pair (1 call each), every render
     assert per_render == [[5], [5], [5]]
     assert router.stats["paired_steps"] == 9
     assert all(torch.equal(o, ref) for o in outs)
     graphs = counter.frame_count
     assert graphs > 0
     _q21_loop(model, steps = 4)
-    assert counter.frame_count == graphs  # no graph after warm-up
+    assert counter.frame_count == graphs
     assert not torch._dynamo.utils.counters["graph_break"]
 
 
@@ -396,7 +389,7 @@ def test_q21_a_graph_after_the_warm_up_render_still_turns_pairing_off(monkeypatc
     _q21_loop(model, steps = 4)
     cb.end_cfg_batch_render(pipe)
     assert router.disabled is None
-    graphs["churn"] = True  # render 2: every block call compiles again
+    graphs["churn"] = True
     _q21_loop(model, steps = 4)
     cb.end_cfg_batch_render(pipe)
     assert router.disabled == "the paired call compiled a graph after its warm-up render"
@@ -462,5 +455,5 @@ def test_unload_releases_cfg_denoiser(monkeypatch, streamed):
     refs = load()
     assert all(ref() is not None for ref in refs)
     assert not backend.unload()["loaded"]
-    # The cache flush has already run. Another collection here would hide retained weights.
+    # The cache flush already ran; another collection here would hide retained weights.
     assert all(ref() is None for ref in refs)

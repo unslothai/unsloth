@@ -1,4 +1,4 @@
-"""The xformers gate probes the real op, not the compute-capability major version."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import pytest
 from real_accelerator import (
@@ -31,17 +31,17 @@ def test_capability_gate(capability, probe_result, expect_disabled):
         ad._xformers_disabled_for_capability(capability, probe = probe, fa3_enabled = lambda: True)
         is expect_disabled
     )
-    # Below sm_120 the probe must not run at all (no import-time kernel launch there).
+    # Below sm_120 the probe must not run: no import-time kernel launch.
     assert calls["n"] == (0 if capability[0] < 12 else 1)
 
 
 @pytest.mark.parametrize(
     "capability, fa3_enabled, probe_result, expect_disabled, expect_probed",
     [
-        ((9, 0), True, None, False, False),  # sm_90a build (PyPI wheels): FA3 kept, never probed
+        ((9, 0), True, None, False, False),
         ((9, 0), False, True, False, True),  # sm_90 build whose FA2 / cutlass run (#3963)
-        ((9, 0), False, False, True, True),  # build with no sm_90 kernel at all: SDPA
-        ((8, 0), False, None, False, False),  # FA3 off elsewhere does not probe
+        ((9, 0), False, False, True, True),
+        ((8, 0), False, None, False, False),
     ],
 )
 def test_hopper_gate_probes_only_when_fa3_was_turned_off(
@@ -80,7 +80,7 @@ class _Flash3:
 @pytest.mark.parametrize(
     "arch_list, capability, expect",
     [
-        # conda-forge xformers 0.0.32.post2 (#3963) and 0.0.34: no sm_90a anywhere.
+        # conda-forge xformers 0.0.32.post2 (#3963) and 0.0.34 have no sm_90a.
         ("5.0;6.0;7.0;7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX", (9, 0), True),
         ("8.0;8.9;10.0;12.0+PTX", (9, 0), True),
         ("7.5 8.0+PTX 9.0a", (9, 0), False),
@@ -121,7 +121,6 @@ def test_fa3_lacks_sm90a_fails_open_on_unreadable_metadata():
     "sm_120 kernel, so asserting True there would be a false failure",
 )
 def test_probe_shapes_are_valid_on_working_gpu():
-    # A probe that raises everywhere would silently disable xformers on working GPUs.
     assert ad._xformers_runs_on_device() is True
 
 
@@ -130,7 +129,6 @@ def test_probe_shapes_are_valid_on_working_gpu():
     [(True, torch.bfloat16), (False, torch.float16)],
 )
 def test_probe_dtype_follows_bf16_support(monkeypatch, supports_bf16, expected_dtype):
-    # Pre-Ampere GPUs lack bf16 attention, so the probe dtype must follow SUPPORTS_BFLOAT16.
     captured = {}
 
     def fake_zeros(
@@ -148,7 +146,7 @@ def test_probe_dtype_follows_bf16_support(monkeypatch, supports_bf16, expected_d
 
 
 def test_probe_syncs_and_fails_on_deferred_async_error(monkeypatch):
-    # Kernel launches are async; the probe must synchronize to catch deferred errors.
+    # Kernel launches are async, so the probe must synchronize.
     _bias = type(
         "B",
         (),
@@ -181,7 +179,6 @@ _MASK_ONLY_BIAS = type(
 
 
 def _fake_xformers(monkeypatch, backward_error = None):
-    """A fake xformers whose forward always runs and whose backward raises backward_error."""
     calls = {"forward": 0, "backward": 0}
 
     class _Attention(torch.autograd.Function):
@@ -207,14 +204,11 @@ def _fake_xformers(monkeypatch, backward_error = None):
 
 
 def test_probe_fails_when_only_the_backward_kernel_is_missing(monkeypatch):
-    # A build with the forward kernel for a card but no backward one passed a forward-only
-    # probe and then failed on the first training step; the probe must reject it.
     calls = _fake_xformers(
         monkeypatch, RuntimeError("CUDA error: no kernel image is available for execution")
     )
     assert ad._xformers_runs_on_device("cpu") is False
     assert calls == {"forward": 1, "backward": 1}
-    # The capability gate then drops xformers on that card.
     assert ad._xformers_disabled_for_capability(
         (12, 0), probe = lambda: ad._xformers_runs_on_device("cpu"), fa3_enabled = lambda: True
     )
@@ -227,7 +221,7 @@ def test_probe_passes_when_forward_and_backward_run(monkeypatch):
 
 
 def test_probe_runs_backward_under_inference_mode(monkeypatch):
-    # The per-device probe is lazy and can first run inside generate()'s inference_mode.
+    # The lazy per-device probe can first run inside generate()'s inference_mode.
     calls = _fake_xformers(monkeypatch)
     with torch.inference_mode():
         assert ad._xformers_runs_on_device("cpu") is True

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The macOS "Unsloth Studio.app" shortcut must start the launcher natively on Apple Silicon (#9467).
-
-Its executable is a shell script, which Launch Services may run under Rosetta; a translated shell
-then runs the x86_64 slice of a universal2 venv python against arm64 wheels and `unsloth` dies on
-`incompatible architecture (have 'arm64', need 'x86_64')`. The live tests rebuild the bundle from
-install.sh's own heredocs and compare it with the pre-fix shape, which must still come up
-translated on the same host, or the run proves nothing and skips.
-"""
+"""Launch Services may run a shell-script app under Rosetta, breaking arm64 wheels (#9467)."""
 
 import json
 import os

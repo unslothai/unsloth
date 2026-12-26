@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain-RoPE remote configs must read `rope_scaling` as None, not the dict transformers 5 aliases."""
-
 import pytest
 import torch
 import transformers
@@ -10,7 +8,6 @@ import transformers
 import unsloth
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 
-# On 4.x the None rope_scaling is native and the shim is a no-op.
 only_v5 = pytest.mark.skipif(
     int(transformers.__version__.split(".")[0]) < 5, reason = "transformers 4.x needs no shim"
 )
@@ -18,9 +15,7 @@ only_v5 = pytest.mark.skipif(
 
 @only_v5
 def test_the_shared_rope_table_is_not_given_a_default():
-    """transformers 5.17's `_init_weights` spreads ROPE_INIT_FUNCTIONS over a rotary's own default,
-    so a global "default" entry would replace every native model's own. Remote modules get theirs
-    from their own namespace instead."""
+    """A global "default" rope entry would replace native models' own in transformers 5.17."""
     assert "default" not in ROPE_INIT_FUNCTIONS
 
 
@@ -31,7 +26,7 @@ def _config_class(
 ):
     from transformers import PretrainedConfig
 
-    if legacy:  # written for 4.x: takes rope_scaling
+    if legacy:
 
         def __init__(
             self,
@@ -40,7 +35,7 @@ def _config_class(
         ):
             PretrainedConfig.__init__(self, **kwargs)
 
-    else:  # written for 5.x: takes rope_parameters
+    else:
 
         def __init__(
             self,
@@ -82,7 +77,6 @@ def test_remote_config_with_plain_rope_reads_rope_scaling_none():
 
 @only_v5
 def test_a_native_default_rope_is_not_replaced_on_load(tmp_path):
-    """ERNIE-4.5-VL pre-rotates its default inv_freq; loading must keep the model's own."""
     ernie = pytest.importorskip("transformers.models.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe")
     from transformers import AutoConfig
 
@@ -121,7 +115,7 @@ def test_a_native_default_rope_is_not_replaced_on_load(tmp_path):
 
 @only_v5
 def test_remote_scaling_dict_does_not_repeat_the_base_its_config_keeps():
-    # InternLM2's 4.x config rejects any rope_scaling that is not exactly {type, factor}.
+    # InternLM2's 4.x config rejects rope_scaling unless it is exactly {type, factor}.
     from transformers import PretrainedConfig
 
     class InternLM2LikeConfig(PretrainedConfig):
@@ -150,13 +144,12 @@ def test_remote_scaling_dict_does_not_repeat_the_base_its_config_keeps():
     getattr(unsloth, "_IS_MLX", False), reason = "the MLX path leaves it to unsloth_zoo.mlx.loader"
 )
 def test_is_torch_fx_available_imports_as_in_4x():
-    # Ling / BailingMoe, DeepSeek-V3 and Kimi-K2 remote code import it at module level.
     from transformers.utils.import_utils import is_torch_available, is_torch_fx_available
     assert is_torch_fx_available() == is_torch_available()
 
 
 def test_rope_scaling_none_also_runs_on_the_mlx_branch():
-    # Apple Silicon never reaches _gpu_init, and remote configs are built there too.
+    # Apple Silicon skips _gpu_init but builds remote configs.
     import ast
     from pathlib import Path
 

@@ -160,7 +160,6 @@ test("no context length means no rate rather than a wrong one", () => {
 });
 
 test("KV rate labels pick sane units", () => {
-  // Divides are by 1024, so units are KiB/MiB.
   assert.equal(formatKvRate(0), "0 KiB");
   assert.equal(formatKvRate(6234), "6.1 KiB");
   assert.equal(formatKvRate(1024 * 1024 * 3), "3.0 MiB");
@@ -191,7 +190,7 @@ test("bar holds the accent below 80% of budget", () => {
 });
 
 test("bar warns from 80% and turns critical from 90%", () => {
-  // Totals against the 15.52 GiB budget: 13 GiB is 83.8%, 14.5 GiB is 93.4%.
+  // Of 15.52 GiB, 13 GiB is 83.8% and 14.5 GiB is 93.4%.
   const high = computeModelMemory({
     weightsBytes: 11 * GB,
     kvBytes: 2 * GB,

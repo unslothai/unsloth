@@ -1,23 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unfolded LoRA delta accumulated in the GEMM epilogue: ``addmm(base(x), x @ A^T, B^T, alpha = scale)``.
-
-PEFT's ``Linear.forward`` runs ``result + lora_B(lora_A(x)) * scaling``: the full-width B output, a scaled copy and
-the sum are three [rows, out] passes per adapted layer. When the adapters stay unfolded (GGUF, a group-offloaded
-pipe, the first render after a change) that is every step. Here the sum and the scale ride in the B GEMM's epilogue
-(fp32, one rounding). L4, FLUX.2 klein 4B at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0
-GGUF +20.9% -> +10.4%, bf16 resident (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
-On Radeon the sum also runs in the base output's own memory where nothing else can read it (``_addmm``).
-
-A stack, or a 0-d tensor scale (baked LoRAs pin theirs so a weight change keeps the compiled graphs), runs as one
-adapter of the summed rank: scales applied in fp32 on the [rows, rank] intermediate, one ``addmm`` with ``B_cat``.
-
-Only the plain case is taken: one or more vanilla adapters (no dropout, DoRA, LoRA bias, variant), float or 0-d
-tensor scales on the input's device, no mixed batch, nothing merged or disabled, adapters, input, base output and any
-autocast dtype all one dtype, no autograd. Anything else runs PEFT's own forward. UNSLOTH_DIFFUSION_LORA_ADDMM=0
-disables."""
-
 from __future__ import annotations
 
 import os
@@ -29,15 +12,15 @@ from .rocm_bf16 import is_rocm_torch
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
 CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
-# Kill switch cached by eager calls; traced code reads it since os.environ graph-breaks dynamo on torch 2.4.
+# Kill switch cached by eager calls, since reading os.environ in traced code graph-breaks dynamo on torch 2.4.
 _ENABLED = [True]
 
 _ALLOCATING = ("GGUFLinear", "NativeWeightOnlyLinear")
-_OP: list = [None]  # the mutating op of compiled blocks, registered on ROCm builds only
+_OP: list = [None]
 
 
 def _register_op() -> Any:
-    """``out += alpha * h @ up^T`` as an op that writes its first argument. Autograd-free callers only."""
+    """Mutates out; autograd-free callers only."""
     try:
         import torch
 
@@ -59,7 +42,7 @@ def _register_op() -> Any:
 
 
 def _count(path: int) -> None:
-    # a traced write to a global is guarded on its value: every compiled call would recompile
+    # A traced global write is guarded on its value, so every compiled call would recompile.
     if not _thread_compiling():
         CALLS[path] += 1
 
@@ -75,10 +58,7 @@ def _enabled_now() -> bool:
 
 
 def _autocast_on(device_type: str) -> bool:
-    """``torch.is_autocast_enabled`` for a device type that may have no autocast (meta raises on the query)."""
     import torch
-
-    # eager only: a traced call runs on a real device, and older dynamo may not trace the availability query
     if not _thread_compiling():
         available = getattr(getattr(torch, "amp", None), "is_autocast_available", None)
         if available is not None and not available(device_type):
@@ -87,8 +67,7 @@ def _autocast_on(device_type: str) -> bool:
 
 
 def _hooked(module: Any) -> bool:
-    """Whether a module's own forward does more than its matmul: offload / execution hooks (diffusers group or leaf
-    offload, accelerate cpu / sequential offload) move its weights onto the device only inside that forward."""
+    """Offload hooks move weights onto the device only inside the module's own forward."""
     return bool(
         getattr(module, "_diffusers_hook", None) is not None
         or getattr(module, "_hf_hook", None) is not None
@@ -98,9 +77,6 @@ def _hooked(module: Any) -> bool:
 
 
 def _plain_adapters(layer: Any, x: Any) -> Any:
-    """The active adapters when every one is a vanilla LoRA the epilogue path computes exactly, else None. An adapter
-    whose modules carry offload hooks, or whose weights are not already on ``x``'s device, runs PEFT's forward, which
-    goes through those hooks."""
     import torch
 
     dtype = x.dtype
@@ -142,22 +118,18 @@ def _plain_adapters(layer: Any, x: Any) -> Any:
 
 
 def _active(layer: Any, x: Any) -> Any:
-    """The active adapters when the epilogue path takes this call, else None (PEFT's forward)."""
     import torch
 
-    # autograd (training, or a grad-mode call) keeps PEFT's graph
     if not _enabled_now() or x.dim() < 2 or torch.is_grad_enabled():
         return None
     device_type = x.device.type
     if _autocast_on(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
-        # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
+        # Autocast would also recast the base output: a bf16 base overflows under fp16.
         return None
     return _plain_adapters(layer, x)
 
 
 def _owns_output(base: Any) -> bool:
-    """Whether ``base`` allocates every output it returns and nothing can have kept it: a Linear class whose forward we
-    know, with no forward of its own and no hook, global ones included."""
     import torch
 
     known = type(base) is torch.nn.Linear or type(base).__name__ in _ALLOCATING
@@ -167,7 +139,7 @@ def _owns_output(base: Any) -> bool:
 
 
 def _in_place(out: Any) -> bool:
-    """Radeon only: an RTX 4080 Super gains nothing in compiled layers and loses 8% in eager ones."""
+    """Radeon only: eager layers are slower in place on NVIDIA."""
     return _OP[0] is not None and out.device.type == "cuda"
 
 
@@ -178,8 +150,7 @@ def _addmm(
     own: bool,
     alpha: float = 1,
 ) -> Any:
-    """``out + alpha * h @ up^T`` with ``torch.addmm``'s bits, on Radeon without its copy of ``out`` where nothing else
-    can read it: eager with ``own``; compiled, Inductor drops the ``clone`` when it can prove that."""
+    """own: out may be overwritten in place when eager on Radeon."""
     import torch
 
     compiling = _thread_compiling()
@@ -199,7 +170,6 @@ def _add(
     active: list,
     own: bool = False,
 ) -> Any:
-    """``result`` (the base layer's output) plus the ``active`` adapters; ``own``: nothing else reads ``result``."""
     import torch
 
     if not active:
@@ -210,8 +180,6 @@ def _add(
         or result.requires_grad
         or result.shape[:-1] != x.shape[:-1]
     ):
-        # Rare base layers (a subclass output, another dtype): PEFT's own sum on the output already computed.
-        # PEFT casts its sum back to the base output's dtype.
         _count(1)
         result_dtype = result.dtype
         for a in active:
@@ -225,7 +193,7 @@ def _add(
         h = x2 @ layer.lora_A[first].weight.t()
         out = _addmm(out, h, layer.lora_B[first].weight, own, float(layer.scaling[first]))
         return out.view(result.shape)
-    # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
+    # A tensor scale is read at run time, so a weight change does not recompile.
     if len(active) == 1:
         a_cat, b_cat = layer.lora_A[first].weight, layer.lora_B[first].weight
     else:
@@ -242,7 +210,7 @@ def _add(
     scale = scales[0] if len(scales) == 1 else torch.cat(scales)
     h = x2 @ a_cat.t()
     if h.dtype == torch.float16:
-        # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
+        # Scale B, not h: h * scale can pass fp16's 65504 where PEFT's scaled delta does not.
         out = _addmm(out, h, (b_cat.float() * scale).to(h.dtype), own)
     else:
         out = _addmm(out, (h.float() * scale).to(h.dtype), b_cat, own)
@@ -250,7 +218,6 @@ def _add(
 
 
 def add_adapters(layer: Any, x: Any, result: Any) -> Any:
-    """What the patched forward returns for ``x`` when its base layer gave ``result``; None: PEFT's own sum."""
     active = _active(layer, x)
     return None if active is None else _add(layer, x, result, active)
 
@@ -267,8 +234,6 @@ def _forward(original: Any) -> Any:
             return original(self, x, *args, **kwargs)
         if active and not _hooked(self.base_layer):
             from .diffusion_rdna_lora import sums
-
-            # Radeon's native int8 layers add them inside the GEMM
             outs = sums(x, (self.base_layer,), (self,), [active])
             if outs is not None:
                 _count(0)
@@ -281,7 +246,6 @@ def _forward(original: Any) -> Any:
 
 
 def install() -> bool:
-    """Patch ``peft.tuners.lora.layer.Linear.forward`` once; False when PEFT is missing or its forward moved."""
     try:
         from peft.tuners.lora import layer as lora_layer
     except Exception:  # noqa: BLE001 -- no PEFT, no adapters
@@ -302,6 +266,6 @@ def install() -> bool:
 
 
 def prepare() -> None:
-    """Per adapter load, before anything compiles: the cards whose int8 GEMM adds adapters itself."""
+    """Call per adapter load, before anything compiles."""
     from .diffusion_rdna_lora import prepare_cards
     prepare_cards()

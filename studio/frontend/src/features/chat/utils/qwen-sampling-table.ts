@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Kept free of store imports to avoid a cycle with qwen-params.ts. */
-
 import { parseExternalModelId } from "../external-providers";
 
 export type QwenThinkingParams = {
@@ -13,8 +11,14 @@ export type QwenThinkingParams = {
   presencePenalty?: number;
 };
 
-// Boundary-anchored so "Qwen3.80" or "Qwen3.8B" do not match.
-const PRESENCE_BUMP_QWEN = /(?:^|[^a-z0-9])qwen3\.(?:5|6|8)(?:$|[^a-z0-9])/;
+const QWEN_CARD = /(?:^|[^a-z0-9])(qwen3\.[568])(?:[-_:\\/](\d+b))?(?![a-z0-9])/g;
+const QWEN_CARD_THINKING: Record<string, readonly [number, number]> = {
+  "qwen3.5": [1.0, 1.5],
+  "qwen3.5-397b": [0.6, 0.0],
+  "qwen3.6": [1.0, 1.5],
+  "qwen3.6-27b": [1.0, 0.0],
+  "qwen3.8": [1.0, 0.0],
+};
 
 const OLLAMA_MANIFEST_REF_PREFIX = "ollama-manifest:";
 
@@ -53,15 +57,22 @@ export const MODEL_FAMILIES = [
   "kimi-k2", "kimi", "lfm2", "smollm", "olmo", "falcon", "ernie", "seed", "grok", "mimo",
 ];
 
-/** The file name, else its nearest folder, that names a family; mirrors get_inference_family. */
 function familyName(checkpoint: string): string {
   const id = bareModelId(checkpoint).toLowerCase();
-  const parts = id.split(/[\\/]/).reverse();
-  return parts.find((part) => MODEL_FAMILIES.some((family) => part.includes(family))) ?? id;
+  const parts = id.split(/[\\/]/);
+  const named = parts.map((part) => MODEL_FAMILIES.some((family) => part.includes(family)));
+  return parts.slice(Math.max(named.lastIndexOf(true), 0)).join("/");
+}
+
+function qwenCardThinking(name: string): readonly [number, number] | null {
+  const family = MODEL_FAMILIES.find((pattern) => name.includes(pattern));
+  const card = [...name.matchAll(QWEN_CARD)].filter((match) => match[1] === family).at(-1);
+  if (!card) return null;
+  return QWEN_CARD_THINKING[`${card[1]}-${card[2]}`] ?? QWEN_CARD_THINKING[card[1]];
 }
 
 export function isPresenceBumpQwen(modelId: string): boolean {
-  return PRESENCE_BUMP_QWEN.test(familyName(modelId));
+  return qwenCardThinking(familyName(modelId)) !== null;
 }
 
 export function resolveQwenThinkingParams(
@@ -85,9 +96,11 @@ export function resolveQwenThinkingParams(
     return null;
   }
 
-  const needsPresencePenalty = PRESENCE_BUMP_QWEN.test(normalized);
-  const base = thinkingOn
-    ? { temperature: 0.6, topP: 0.95, topK: 20, minP: 0.0 }
-    : { temperature: 0.7, topP: 0.8, topK: 20, minP: 0.0 };
-  return needsPresencePenalty ? { ...base, presencePenalty: 1.5 } : base;
+  const card = qwenCardThinking(normalized);
+  if (!thinkingOn) {
+    const base = { temperature: 0.7, topP: 0.8, topK: 20, minP: 0.0 };
+    return card ? { ...base, presencePenalty: 1.5 } : base;
+  }
+  const base = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0.0 };
+  return card ? { ...base, temperature: card[0], presencePenalty: card[1] } : base;
 }

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers under a layout that cuts the model: the request waits for the cut. CPU; the runs against one card
-are in test_layout_offload_nccl.py."""
-
 import types
 
 import pytest
@@ -29,7 +26,6 @@ class Model(torch.nn.Module):
 
 @pytest.fixture
 def launch(monkeypatch):
-    """launch(name): the environment looks like that layout's; a card is present."""
     for key in (
         "UNSLOTH_FSDP2",
         "UNSLOTH_TP_SIZE",
@@ -70,7 +66,7 @@ def test_tensor_parallel_asks_for_a_zoo_that_keeps_its_shards(launch, monkeypatc
     with pytest.raises(ImportError, match = "pip install --upgrade unsloth_zoo"):
         layout_offload.take({"offload_layers": 3})
     monkeypatch.setattr(tp_env, "env_layout", lambda: types.SimpleNamespace(tp = 1, pp = 2))
-    assert layout_offload.take({"offload_layers": 3}) == (3, 2)  # the other layouts never needed it
+    assert layout_offload.take({"offload_layers": 3}) == (3, 2)
 
 
 def test_cpu_keeps_the_loaders_own_message(launch, monkeypatch):
@@ -167,7 +163,7 @@ def test_install_needs_checkpointing(launch, monkeypatch):
     layout_offload.note(model, (2, 2))
     with pytest.raises(ValueError, match = "use_gradient_checkpointing"):
         layout_offload.install(model)
-    assert not calls and layout_offload.install(Model()) is None  # nothing asked, nothing done
+    assert not calls and layout_offload.install(Model()) is None
 
 
 def test_vllm_keeps_the_refusal(launch, monkeypatch):
@@ -246,7 +242,7 @@ def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkey
         config = layout_offload.fsdp2_config(model, FSDP2Config(), yes)
         assert config == FSDP2Config(shard_frozen = False)
         assert layout_offload.asked(model) == (count, 2)  # install takes it after shard_model
-        # Another rank cannot, or this one cannot, or the frozen weights must be sharded: FSDP2 offloads instead.
+        # FSDP2 offloads if any rank cannot swap or frozen weights must be sharded.
         for here, agree, given in (
             (True, lambda ok: False, FSDP2Config()),
             (False, yes, FSDP2Config()),
@@ -396,7 +392,7 @@ def test_memory_the_allocator_holds_unused_counts_as_free(monkeypatch):
 
 
 def test_auto_moves_out_what_the_step_needs(monkeypatch):
-    # 4 layers of 10 + 40 for the step fit 100 bytes; in 70 bytes 20 are missing: 2 layers, and 3 slots to fetch into.
+    # 4 layers of 10 + 40 for the step fit 100 bytes; 70 needs 2 layers and 3 fetch slots.
     assert _stage(monkeypatch, ("auto", 2), range(0, 4)).indices == []
     assert len(_stage(monkeypatch, ("auto", 1), range(0, 8), free = 100).indices) == 4
     assert (
@@ -417,7 +413,6 @@ def test_layers_swapped_before_the_layout_are_refused():
 
 
 def test_tensor_parallel_refuses_layers_swapped_before_it():
-    """The shape checks reported "expects a Linear (got Linear)" for the empty placeholders."""
     from unsloth.models import tp_native
 
     model = Model()
@@ -427,7 +422,7 @@ def test_tensor_parallel_refuses_layers_swapped_before_it():
 
 
 def test_expert_shards_follow_a_swapped_stack():
-    """tensor parallel caches a local view of each frozen expert stack: it must read the slot the swap fetched into."""
+    """TP caches a local view of each frozen expert stack; it must read the swap's fetched slot."""
     import tempfile
 
     import torch.distributed as dist

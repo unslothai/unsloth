@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon GPU temperature and power -- no sudo required.
-
-Mirrors macmon's approach (https://github.com/vladkens/macmon):
-  * Temperature: average of the AppleSMC "Tg*" float keys (available since
-    macOS 14; on older systems the keys are absent and this returns None).
-  * Power: IOReport "Energy Model" group, "GPU Energy" channel. Each poll
-    diffs the energy counter against the previous poll's sample, so the
-    result is the average wattage over the polling window. The first poll
-    only sets the baseline and returns None.
-
-Public API (never raises; returns None when sensors are unavailable):
-    read_gpu_temperature_c()
-    read_gpu_power_w()
-"""
+"""Apple GPU temperature/power, no sudo; readers never raise. Mirrors https://github.com/vladkens/macmon"""
 
 import ctypes
 import struct

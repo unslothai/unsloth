@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tokens are bound to the verified credential version, so a login racing a rotation gets dead ones."""
-
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -97,7 +95,6 @@ def test_refresh_cannot_outlive_a_rotation_it_raced(admin):
 
 
 def test_desktop_login_cannot_outlive_a_rotation_it_raced(admin):
-    # The reset deletes the desktop secret, so a login that validated it just before must not survive.
     raw = storage.create_desktop_secret()
     verified = storage.validate_desktop_secret_with_credential(raw)
     assert verified is not None
@@ -113,7 +110,6 @@ def test_desktop_login_cannot_outlive_a_rotation_it_raced(admin):
 
 
 def test_change_password_cannot_overwrite_a_rotation_it_raced(admin):
-    # A change-password that verified the old hash must not clobber a reset committed meanwhile.
     _salt, verified_hash, _secret, _must_change = storage.get_user_and_secret(admin)
 
     storage.update_password(admin, "reset-by-the-cli-789", revoke_refresh_tokens = True)
@@ -151,7 +147,6 @@ def test_api_key_creation_under_the_current_credential_still_works(admin):
 
 
 def test_change_password_tokens_are_bound_to_its_own_write(admin):
-    # Tokens must be signed with the secret this write produced, not a later reset's.
     _salt, verified_hash, _secret, _must = storage.get_user_and_secret(admin)
     new_secret = storage.update_password(
         admin,

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image quantisation wiring: the frozen keep-list and ConvRot spec the hosted builds were made with, the hosted
-file names for SFT and Base, the shared text encoder, the automatic scheme order, and a clean fallback when the hosted
-repos are unreachable. CPU only, no network."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +31,6 @@ def _fam(repo = SFT):
 
 @pytest.fixture
 def offline_empty(tmp_path, monkeypatch):
-    """No mirror, no Hub, an empty cache: the hosted repos are unreachable."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PREQUANT_MIRROR", raising = False)
     cache = tmp_path / "hub"
@@ -63,12 +58,12 @@ def test_keep_list_and_convrot_spec_match_the_hosted_builds():
 @pytest.mark.parametrize("family", ["moss-image", "moss-image-base"])
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_quant_tables_answer_to_both_recorded_family_names(family, scheme):
-    """The Base files record family "moss-image-base": the validator's exclude check reads it from the file."""
+    """Base files record family "moss-image-base", which the validator's exclude check reads."""
     from core.inference import diffusion_transformer_quant as tq
 
     tokens = tq.exclude_tokens_for_scheme(scheme, family)
     assert set(KEEP) <= set(tokens)
-    # The hosted files' recorded exclude lists (int8 adds the generic M = 1 tokens; fp8 is the keep-list alone).
+    # int8 records the generic M = 1 tokens too; fp8 records the keep-list alone.
     recorded = {
         "int8": [
             "norm",
@@ -127,7 +122,6 @@ def test_each_base_resolves_its_own_hosted_files(base, repo, names):
         assert positions == sorted(positions), candidates
         other = "SFT" if "Base" in repo else "Base"
         assert not any(f"MOSS-Image-{other}-" in n for n in candidates), candidates
-    # Base never takes SFT's artifact for a scheme it has no row for
     assert resolve_prequant_source(fam, "nvfp4", base_repo = base) is None
 
 
@@ -144,7 +138,6 @@ def test_auto_never_picks_fp8_but_an_explicit_fp8_is_allowed(family):
 
 
 def test_auto_takes_int8_on_a_card_that_holds_bf16():
-    """AUTO takes INT8-ConvRot even where bf16 fits; explicit precisions are untouched."""
     from types import SimpleNamespace
 
     from core.inference.diffusion import _auto_keeps_bf16_reason, _auto_quant_eager_reason
@@ -178,7 +171,7 @@ def test_text_encoder_file_and_equivalence():
         and tp.resolve_te_prequant_source(fam, "text_encoder", "fp8") is None
     )
     assert family_trims_lm_head("moss-image")
-    # Base reuses the SFT file: the validator accepts the SFT base_model_id on a Base load, and nothing else
+    # A Base load accepts the SFT file's base_model_id, and nothing else.
     assert tp.te_base_equivalent(SFT, BASE) and tp.te_base_equivalent(BASE, SFT)
     assert not tp.te_base_equivalent(SFT, "Qwen/Qwen3.5-9B")
     # 11,488,171,720 bytes against the 15.9 GB table price: 0.723, rounded up
@@ -197,7 +190,7 @@ def test_absent_hosted_repos_fall_back_to_runtime_quant_and_the_dense_encoder(of
             assert not denoiser_prequant_cached(
                 fam, scheme, base_repo = base, cache_dir = offline_empty
             )
-            # {} = the released denoiser is loaded and quantised at runtime (int8 rotates with the same spec)
+            # {} means the released denoiser is loaded and quantised at runtime.
             assert (
                 denoiser_prequant_pipe_kwargs(
                     fam,
@@ -229,7 +222,6 @@ def test_automatic_text_encoder_without_the_file_stays_dense_bf16():
 
 
 def test_denoiser_seed_resolves_the_in_tree_class(monkeypatch):
-    """The hosted builds are seeded into the pipeline assembly; the class is Studio's port, not a diffusers attr."""
     pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "AutoencoderKLFlux2"):
@@ -291,7 +283,7 @@ def test_a_handed_in_encoder_gets_the_vision_drop_and_offload_guard(monkeypatch)
     )
 
     class Parts(dict):
-        """Components; accepts loader-set attributes."""
+        """Accepts loader-set attributes."""
 
     monkeypatch.setattr(moss, "MOSSImagePipeline", lambda **kw: Parts(kw))
     encoder = Encoder()
@@ -326,7 +318,7 @@ def test_tokenizer_class_comes_from_its_config(tmp_path, offline_empty):
 
 
 def test_activation_casts_read_a_declared_compute_dtype():
-    """diffusers' GGUFLinear stores uint8 weights and declares ``compute_dtype``; a plain Linear casts to its weight."""
+    """diffusers' GGUFLinear stores uint8 weights and declares compute_dtype."""
     torch = pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "AutoencoderKLFlux2"):
@@ -341,7 +333,6 @@ def test_activation_casts_read_a_declared_compute_dtype():
 
 
 def test_measured_peak_seeds_the_quantised_placement():
-    """The compiled-tier seed keeps a 5 GB int8 denoiser resident on a 16 GB card instead of the flat 8 GiB estimate."""
     from core.inference.diffusion_memory import measured_image_runtime_mib
 
     assert measured_image_runtime_mib("moss-image", "default") == 3584
@@ -350,14 +341,13 @@ def test_measured_peak_seeds_the_quantised_placement():
 
 
 def test_moss_denies_nvfp4():
-    # NVFP4 W4A4 scored LPIPS 0.383 against bf16 (SFT, 12 prompts); INT8-ConvRot 0.058.
+    # NVFP4 W4A4 quality on MOSS is far worse than INT8-ConvRot.
     for repo in (SFT, BASE):
         assert "nvfp4" in _fam(repo).profile.scheme_deny
 
 
 def test_fp8_te_cast_keeps_the_gated_delta_conv1d_in_compute_dtype():
-    """Qwen3.5's gated-delta layers hand ``linear_attn.conv1d.weight`` straight to the causal-conv kernel without
-    calling the module, so the layerwise upcast hook never runs: the cast must leave conv1d out."""
+    """Qwen3.5 passes conv1d.weight straight to its kernel, so an upcast hook on conv1d never runs."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("diffusers.hooks")
 
@@ -397,8 +387,7 @@ def test_fp8_te_cast_keeps_the_gated_delta_conv1d_in_compute_dtype():
 
 
 def test_local_moss_pipeline_needs_its_transformer_shards(tmp_path):
-    """The manifest names MOSS's own ``pipeline_moss_image`` module for the transformer and scheduler; the in-tree port
-    reads them as diffusers components, so a config-only transformer/ (an interrupted copy) is not complete."""
+    """A config-only transformer/ (an interrupted copy) is not complete."""
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
     def write(rel, text = "{}"):

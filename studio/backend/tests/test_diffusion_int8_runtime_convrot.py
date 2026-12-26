@@ -440,8 +440,7 @@ def test_zimage_int8_convrot_spec_and_artifact_name():
 def test_zimage_convrot_is_default_on_and_the_env_is_its_kill_switch(monkeypatch):
     monkeypatch.delenv(tq.INT8_CONVROT_ENV)
     assert tq.int8_convrot_enabled("z-image") and tq.int8_convrot_enabled(" Z-Image ")
-    # every other family keeps the opt-in it had
-    # flux.1 only names a hosted rotated file (group 0), on by default like these
+    # flux.1 (group 0) is on by default too.
     for family in (None, "qwen-image", "minimax-h3"):
         assert not tq.int8_convrot_enabled(family)
     for off in ("0", "off", "false", "no", " OFF "):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm k/v heads-major copy (diffusion_attention._heads_major): the Triton copy equals ``permute().contiguous()``
-byte for byte (Triton interpreter on CPU), and every case it does not take keeps the stock copy."""
-
 from __future__ import annotations
 
 import contextlib
@@ -58,7 +55,7 @@ def test_the_triton_copy_is_byte_identical(interp, seq, dtype, fused, dim):
     t = _bshd(seq, dim = dim, dtype = dtype, fused = fused)
     before = A.HM_STATS["fast"]
     got = A._heads_major(t)
-    assert A.HM_STATS["fast"] == before + 1 and not A._HM_FAILED[0]  # the Triton copy itself ran
+    assert A.HM_STATS["fast"] == before + 1 and not A._HM_FAILED[0]
     ref = t.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3)
     assert got.stride() == ref.stride()
     bits = torch.int16 if dtype != torch.float32 else torch.int32
@@ -125,7 +122,7 @@ def test_forward_ad_vmap_and_zero_tensors_keep_the_stock_copy(interp):
         d = fwAD.make_dual(t, torch.ones_like(t))
         assert A._fast_heads_major(d) is None
         got = A._heads_major(d)
-        assert fwAD.unpack_dual(got)[1] is not None  # the tangent survives the stock copy
+        assert fwAD.unpack_dual(got)[1] is not None
     seen = []
     torch.func.vmap(lambda x: seen.append(A._fast_heads_major(x)) or x)(torch.stack([t, t]))
     assert seen == [None] and not A._HM_FAILED[0]

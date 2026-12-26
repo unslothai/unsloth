@@ -51,9 +51,7 @@ export function mlxOffloadStateFrom(resp: Partial<MlxRuntimeResponse>): {
   };
 }
 
-/** MLX runtime state a load response establishes (KV quantization, template verdict, int8 prefill, offload). A
- *  non-MLX response retires the verdicts but omits the chosen settings: they are
- *  dormant there, not wrong, and a preset carrying the width must survive the round-trip. */
+/** Non-MLX responses omit chosen MLX settings: they are dormant there, and presets must keep them. */
 export function mlxRuntimeStateFrom(resp: MlxRuntimeResponse): {
   mlxKvQuant?: MlxKvQuant | null;
   loadedMlxKvQuantRequested: MlxKvQuant | null;

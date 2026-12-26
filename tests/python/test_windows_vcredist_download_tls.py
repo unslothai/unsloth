@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The direct VC++ runtime download must negotiate TLS 1.2 and run only Microsoft's binary."""
-
 from __future__ import annotations
 
 import shutil
@@ -21,7 +19,6 @@ _END = "Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue\n    
 
 
 def _download_block() -> str:
-    """Slice the real download block out of setup.ps1 so the test cannot drift."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     start = source.index(_START)
     end = source.index(_END, start) + len(_END)
@@ -29,8 +26,7 @@ def _download_block() -> str:
 
 
 def test_the_download_is_verified_as_microsoft_signed_before_it_runs():
-    # Get-AuthenticodeSignature is Windows-only, so this pins step ordering: a check after Start-Process,
-    # or one that only checks Status, would still pass on a swapped binary.
+    # Get-AuthenticodeSignature is Windows-only, so this pins step ordering.
     block = _download_block()
     download = block.index("Invoke-WebRequest")
     verify = block.index("Get-AuthenticodeSignature", download)
@@ -41,7 +37,7 @@ def test_the_download_is_verified_as_microsoft_signed_before_it_runs():
 
 
 def _script(starting_protocol: str) -> str:
-    # Tls13 is the only non-zero, Tls12-free value modern .NET accepts; it stands in for PS 5.1's default.
+    # Tls13 is non-zero and Tls12-free, standing in for PS 5.1's default.
     return f"""
 function substep {{ param($a, $b) }}
 function Refresh-Environment {{ }}
@@ -57,7 +53,6 @@ Write-Output "AFTER=$([System.Net.ServicePointManager]::SecurityProtocol)"
 
 
 def _run(starting_protocol: str) -> dict[str, str]:
-    # run_pwsh: an interpreter that never reached the download block would look like a TLS failure.
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", _script(starting_protocol)],
         check = True,
@@ -86,7 +81,6 @@ def test_tls12_is_added_for_the_download_and_restored_after():
 
 @pwsh_only
 def test_system_default_is_left_alone():
-    # SystemDefault already covers TLS 1.2+; pinning Tls12 would strip TLS 1.3 process-wide.
     seen = _run("SystemDefault")
     assert seen["DURING"] == "SystemDefault"
     assert seen["AFTER"] == "SystemDefault"

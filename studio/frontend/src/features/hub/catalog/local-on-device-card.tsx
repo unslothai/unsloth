@@ -829,10 +829,7 @@ export function LocalOnDeviceCard({
             />
           )}
         </div>
-        {/* Render the full-width memory bar below the horizontal card row so it
-            does not compete with row controls for width. */}
-        {/* A direct .gguf path skips variant selection, so selectedQuant is null.
-            The path itself still supplies the local artifact identity. */}
+        {/* A direct .gguf path has no selectedQuant; the path identifies the artifact. */}
         {showMemoryBar &&
         (repoId || localGgufPath) &&
         (selectedQuant || localGgufPath.toLowerCase().endsWith(".gguf")) ? (

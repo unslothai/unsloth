@@ -44,7 +44,7 @@ function residentRunsRecipe(
   return true;
 }
 
-/** The recipe's model when the resident build does not run it. Restore only names it; never loads it. */
+/** Restore only names the recipe's model; it never loads it. */
 export function recipeModelToReload(
   recipe: RecipeBuild,
   status: ResidentBuild | null | undefined,
@@ -56,16 +56,13 @@ export function recipeModelToReload(
   return model;
 }
 
-/** A restored recipe whose model is not loaded: a pick of that model keeps the restored values, once. */
 export interface RestoredRecipe<Recipe> {
   recipe: Recipe;
   step: "waiting" | "loading" | "passed";
-  /** What the model still loaded cut its steps to. */
   cutTo?: number;
 }
 
-/** Whether the picked `id` is the build the recipe names. A local file is picked by its full path but recorded as
- *  its folder and its name, and a cached repo is recorded by the snapshot (`loadId`) it loads from. */
+/** Local picks use full paths but record folder + name; cached repos use loadId. */
 export function pickRunsRecipe(
   recipe: RecipeBuild,
   id: string,
@@ -81,8 +78,7 @@ export function pickRunsRecipe(
   return !recipe.model_kind || (norm(recipe.model_kind) === "gguf") === picked.endsWith(".gguf");
 }
 
-/** Moves the restored recipe on for this pick; true when the pick keeps its values. `repick`: the last pick has not
- *  landed yet, so choosing the same model again while it downloads keeps them too. */
+/** Advances the restored recipe; true if the pick keeps its values. repick: last pick has not landed yet. */
 export function pickKeepsRestored(
   restored: RestoredRecipe<RecipeBuild> | null,
   repick: boolean,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto DSpark on a source-built llama-server reporting build 0 (no git) or 1 (shallow clone)."""
+"""Build 0 means no git, 1 a shallow clone."""
 
 from __future__ import annotations
 

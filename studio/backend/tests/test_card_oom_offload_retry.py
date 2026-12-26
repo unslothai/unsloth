@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The graphics card fills up while a hosted quantised denoiser loads: the same file loads once more with offloading, and
-the full-size denoiser is not downloaded. Memory set to Fast gets an error instead."""
+"""OOM retries once with offloading; Fast memory mode errors instead."""
 
 from __future__ import annotations
 

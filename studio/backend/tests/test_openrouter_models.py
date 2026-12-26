@@ -283,8 +283,6 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
 
 
 def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
-    """A refresh that times out serves the stale listing and backs off; with nothing cached the
-    lookup backs off too, so the next tool turn does not wait again."""
     listing = {
         "data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]
     }

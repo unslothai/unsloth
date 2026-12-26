@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: MiniMax-H3 host pin arenas trimmed to payload; the host-looked-up vocab table stays mapped."""
-
 from __future__ import annotations
 
 import inspect
@@ -41,18 +39,17 @@ def _pin(m, arena_bytes):
 
 
 def test_an_arena_holds_what_it_is_given_not_a_whole_arena():
-    """Scaled: 304 KiB of weights against 1 MiB arenas (the 0.61 GB audio VAE against 2 GiB ones)."""
     m = _module(304)
     expect = {k: v.clone() for k, v in m.state_dict().items()}
     payload, sizes = _pin(m, 1 << 20)
     assert payload == 304 * 1024
-    assert sizes == [304 * 1024]  # page-exact, not 1 MiB
+    assert sizes == [304 * 1024]
     for k, v in m.state_dict().items():
         assert torch.equal(v, expect[k])
 
 
 def test_full_arenas_stay_full_and_only_tails_are_trimmed():
-    m = _module(2 * 1024 + 48)  # 2 MiB + 48 KiB against 1 MiB arenas
+    m = _module(2 * 1024 + 48)
     payload, sizes = _pin(m, 1 << 20)
     assert sizes == [1 << 20, 1 << 20, 48 * 1024]
     assert sum(sizes) == payload
@@ -83,7 +80,7 @@ def _host(monkeypatch, *, total_gb, available_gb, limit_gib, used_gib):
 
 
 def test_pins_stay_inside_the_cgroup_budget_they_were_admitted_against(monkeypatch):
-    """Pinned bytes = admitted payload, not arena-rounded (which overran the granted cgroup headroom)."""
+    """Pinned bytes must equal the admitted payload; arena rounding overran the cgroup headroom."""
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
@@ -92,7 +89,6 @@ def test_pins_stay_inside_the_cgroup_budget_they_were_admitted_against(monkeypat
     assert dm._pin_budget_mib() == 20 * 1024 - int(70 * 1024 * 0.15)
     assert te.h3_te_pin_allowed(int(9.0 * 2**30))
     assert not te.h3_te_pin_allowed(int(9.6 * 2**30))
-    # a payload one arena-tail over a whole arena: pinned bytes == payload rounded to a page
     m = _module(1024 + 304)
     payload, sizes = _pin(m, 1 << 20)
     assert sum(sizes) == -(-payload // 4096) * 4096
@@ -183,9 +179,7 @@ def test_the_vocabulary_table_stays_on_its_mapping_and_lookups_are_identical(mon
     table = streamed.model.embed_tokens.weight
     assert table.data_ptr() == original and not _in_arena(table, arenas)
     assert _in_arena(streamed.model.proj.weight, arenas)
-    assert (
-        sum(a.numel() for a in arenas) < table.numel() * table.element_size()
-    )  # the table is not pinned
+    assert sum(a.numel() for a in arenas) < table.numel() * table.element_size()
     assert (
         seen["low_cpu_mem_usage"] is True
     )  # diffusers keeps the pinned rest as is, makes no pinned twin
@@ -209,12 +203,12 @@ def test_trim_kill_switch_pins_the_table_again(monkeypatch):
 
 
 def test_a_table_left_in_the_stream_is_pinned_after_all(monkeypatch):
-    """Host rows off (or refused): the table streams, so it must not stream from pageable memory."""
+    """Host rows off or refused: the table streams, so it must not stream from pageable memory."""
     monkeypatch.setattr(te, "keep_h3_embedding_on_host", lambda target, logger = None: False)
     reference, streamed, mode, seen, arenas, original = _stream_pinned(monkeypatch)
     table = streamed.model.embed_tokens.weight
-    assert seen["low_cpu_mem_usage"] is True  # left out of the up-front pin...
-    assert _in_arena(table, arenas)  # ...and pinned once it stayed in the stream
+    assert seen["low_cpu_mem_usage"] is True
+    assert _in_arena(table, arenas)
     from core.inference.diffusion_memory import _offload_groups
 
     hosts = [

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 batched-row modular calls over a tiny random FLUX.3, CPU fp32."""
-
 import numpy as np
 import pytest
 
@@ -16,7 +14,7 @@ if not f3.flux3_available():
     pytest.skip("this diffusers build has no FLUX.3", allow_module_level = True)
 
 REPO = "trl-internal-testing/tiny-Qwen3VLForConditionalGeneration"
-# Read at import: the autouse fixtures point the hub cache at an empty directory for each test.
+# Read at import: autouse fixtures point the hub cache at an empty directory per test.
 try:
     from huggingface_hub import constants as _hub_constants
     _HUB_CACHE = _hub_constants.HF_HUB_CACHE
@@ -150,7 +148,7 @@ def test_rows_of_different_text_windows_render_apart(distilled):
     prompts = ["a red fox", LONG, "a ramen bowl", LONG + " at dusk"]
     seeds = [11, 22, 33, 44]
     images, rows = _render(distilled, prompts, seeds)
-    # Two windows: two batched calls of two rows each, never one row padded to the other's window.
+    # Two text windows: a row is never padded to the other's window.
     assert rows == [2] * STEPS * 2
     for i in (0, 1):
         solo, _ = _render(distilled, [prompts[i]], [seeds[i]])
@@ -158,7 +156,6 @@ def test_rows_of_different_text_windows_render_apart(distilled):
 
 
 def test_each_modular_call_starts_its_own_static_skip_trajectory(distilled, monkeypatch):
-    """The engine resets the static skip schedule once per chunk; every extra modular call in it must rewind."""
     from core.inference import diffusion_step_skip
 
     rewinds: list = []
@@ -166,14 +163,14 @@ def test_each_modular_call_starts_its_own_static_skip_trajectory(distilled, monk
         diffusion_step_skip, "rewind_static_step_skip", lambda pipe: rewinds.append(pipe) or True
     )
     _render(distilled, ["a red fox", LONG, "a ramen bowl", LONG + " at dusk"], [11, 22, 33, 44])
-    assert len(rewinds) == 1 and rewinds[0] is distilled  # two text windows: two trajectories
+    assert len(rewinds) == 1 and rewinds[0] is distilled
     rewinds.clear()
     _render(distilled, ["a red fox", "a ramen bowl"], [11, 22])
     assert rewinds == []  # one batched call: the chunk's own reset is enough
     rewinds.clear()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_BATCH", "0")
     _render(distilled, ["a red fox", "a ramen bowl", "a lighthouse"], [11, 22, 33])
-    assert len(rewinds) == 2  # one call per image
+    assert len(rewinds) == 2
 
 
 def test_rewind_restarts_the_step_count_and_keeps_the_plan():
@@ -262,7 +259,7 @@ def _ref(color, size = (SIZE, SIZE)):
 
 
 def test_edit_rows_with_different_references_never_share_a_forward(distilled):
-    # Held back until a GPU run shows a row's bytes never move with a neighbour's reference.
+    # Unbatched until a GPU run shows a neighbour's reference never changes a row's bytes.
     refs = [_ref((200, 30, 30)), _ref((30, 200, 30)), _ref((30, 30, 200))]
     images, rows = _render(distilled, PROMPTS, SEEDS, row_images = refs)
     assert rows == [1] * STEPS * 3
@@ -273,7 +270,6 @@ def test_edit_rows_with_different_references_never_share_a_forward(distilled):
 
 
 def test_edit_requests_with_references_never_coalesce():
-    # The route only shares a call between plain txt2img requests; an edit request renders on its own.
     pytest.importorskip("fastapi")
     from types import SimpleNamespace
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_TOOL_XML_RE strips tool-call XML leaked when its open/close pair straddles the DRAIN boundary."""
-
 from __future__ import annotations
 
 import sys
@@ -21,11 +19,11 @@ import re as _re
 _src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
 _m = _re.search(r"_TOOL_XML_RE = _re\.compile\((.*?)\n\)", _src, _re.DOTALL)
 assert _m, "could not extract _TOOL_XML_RE source"
-# Pin the DeepSeek + bare-Kimi arms so a lazy-match truncation fails loudly.
+# Fails loudly if a lazy match truncated the extraction.
 assert "_DS_OPEN_SRC" in _m.group(1) and "tool_call_begin" in _m.group(
     1
 ), "extracted _TOOL_XML_RE is missing expected arms (extraction truncated?)"
-# The extracted regex references _DS_OPEN_SRC, so this import is needed for it to resolve.
+# The extracted regex references _DS_OPEN_SRC.
 from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SRC
 from core.inference.tool_call_parser import (
     _strip_function_xml_calls,
@@ -58,8 +56,7 @@ assert _mc, "could not extract _TOOL_XML_CLOSED_RE source"
 exec(f"_TOOL_XML_CLOSED_RE = _re.compile({_mc.group(1)})", _ns)
 _TOOL_XML_CLOSED_RE = _ns["_TOOL_XML_CLOSED_RE"]
 
-# Signatures may span multiple lines and now carry the enabled_tool_names gate; match
-# the whole (possibly multi-line) signature up to ``-> str:`` then the indented body.
+# The signature may span lines: match it up to `-> str:`, then the indented body.
 _xml_helper = _re.search(
     r"def _strip_tool_xml\((?:.|\n)*?\) -> str:\n(?:    .+\n)+",
     _src,
@@ -71,7 +68,6 @@ assert "_strip_mistral_closed_calls" in _xml_helper.group(
 exec(_xml_helper.group(0), _ns)
 _strip_tool_xml = _ns["_strip_tool_xml"]
 
-# Extract the gate helper and display strip up to the next top-level ``logger =``.
 _helper = _re.search(
     r"def _display_tool_name_gate\(.*?(?=\nlogger = get_logger)",
     _src,
@@ -99,7 +95,6 @@ def test_route_display_strip_respects_disabled_auto_heal_contract():
 
 
 def test_route_display_strip_preserves_rehearsal_inside_think():
-    # Rehearsed calls inside think are kept as reasoning; real calls outside still strip.
     text = '<think>plan: search[ARGS]{"q":"x"}</think> answer [TOOL_CALLS]web_search{"q":"y"} tail'
     out = _strip_tool_xml_for_display(text, auto_heal_tool_calls = True)
     assert '<think>plan: search[ARGS]{"q":"x"}</think>' in out
@@ -130,8 +125,7 @@ def test_route_display_strip_removes_closed_xml_before_think_block():
 
 
 def test_all_route_cleanup_sites_use_protected_display_helper():
-    # Every route cleanup site must use _strip_tool_xml_for_display; the only raw use
-    # lives inside its helper.
+    # Raw _TOOL_XML_RE use is allowed only inside _strip_tool_xml_for_display.
     raw_sub_lines = [
         (i, line)
         for i, line in enumerate(_src.splitlines(), 1)
@@ -270,7 +264,7 @@ def test_strips_multiple_orphans():
 
 
 def test_strips_orphan_closing_tag():
-    # Real shape from Qwen3.6-27B Q8 sweep (open got DRAINED, close leaked).
+    # Real leak shape: the open tag got DRAINED, the close leaked.
     text = "...the table rows directly.\n</parameter>\n</function>\n</tool_call><think>Continuing</think>"
     cleaned = _TOOL_XML_RE.sub("", text)
     assert "</tool_call>" not in cleaned
@@ -396,7 +390,7 @@ def test_gdpval_parameter_orphans_get_stripped(leak):
 
 
 def test_no_catastrophic_backtracking_on_open_bracket_spam():
-    """Open-bracket spam must scale linearly; a fixed time budget would measure the runner instead."""
+    """A fixed time budget would measure the runner, so assert linear scaling."""
     assert_linear(
         lambda text: _TOOL_XML_RE.sub("", text),
         lambda n: "<" * n + "X",
@@ -406,12 +400,11 @@ def test_no_catastrophic_backtracking_on_open_bracket_spam():
 
 
 def test_no_catastrophic_backtracking_on_orphan_opening_spam():
-    """1000 unclosed openings: the first alternative must consume them all greedily."""
     cleaned = assert_linear(
         lambda text: _TOOL_XML_RE.sub("", text),
         lambda n: "<tool_call>X" * n,
         "orphan opens",
-        # 250, so the big leg is the 1000 openings this was previously measured at.
+        # 250 makes the big leg 1000 openings.
         250,
     )
     assert "<tool_call>" not in cleaned
@@ -441,7 +434,6 @@ def test_route_strip_removes_call_with_literal_think_in_argument():
 
 
 def test_route_strip_removes_truncated_mistral_array():
-    # A canonical array truncated by EOS is stripped by the route fallback like other orphans.
     text = 'before [TOOL_CALLS] [{"name":"a","arguments":{"x":1}}'  # missing ]
     out = _strip_tool_xml_for_display(text, auto_heal_tool_calls = True)
     assert "[TOOL_CALLS]" not in out and "{" not in out
@@ -579,7 +571,7 @@ def test_core_strip_gates_bare_rehearsal_on_enabled_tools():
 
 
 def test_route_display_strip_gate_preserves_inactive_history_rehearsal():
-    # GGUF history sanitiser passes the gate, so a documented inactive shape survives replay.
+    # The GGUF history sanitiser passes the gate, so an inactive shape survives replay.
     gate = _display_tool_name_gate([{"function": {"name": "web_search"}}])
     text = 'To call it write foo[ARGS]{"x":1} in your reply.'
     assert 'foo[ARGS]{"x":1}' in _strip_tool_xml_for_display(
@@ -607,7 +599,7 @@ def test_route_history_and_passthrough_forward_the_display_gate():
     blocks = {
         "safetensors history": r"Strip stale tool-call XML from prior assistant turns.*?\.strip\(\)",
         "anthropic history": r"Strip stale tool-call XML via the protected display helper.*?\.strip\(\)",
-        # Anchored on the code, not the comment above it, so rewrapping prose cannot break this.
+        # Anchored on code, so rewrapping the comment above cannot break this.
         "anthropic passthrough": r"if not healing_active\b.*?\.strip\(\)",
     }
     for label, pat in blocks.items():
@@ -650,7 +642,6 @@ def test_strips_bare_kimi_call_without_section_wrapper():
 @pytest.mark.parametrize(
     "text",
     [
-        # Prose naming a Kimi/DeepSeek marker with no call following must survive.
         "See <|tool_call_begin|> in the docs. More prose after it.",
         "The <|tool_calls_section_begin|> marker opens a batch. Read on.",
         "DeepSeek uses <｜tool▁calls▁begin｜> to start a call block, then continues.",
@@ -676,7 +667,6 @@ def test_deepseek_kimi_real_calls_still_strip_after_false_alarm_fix():
 
 
 def test_python_tag_strip_consumes_literal_sentinel_in_arg():
-    # A literal <|...|> token in a JSON argument must not stop the strip.
     text = '<|python_tag|>{"name": "send", "parameters": {"text": "use <|cite|> here"}}'
     cleaned = _TOOL_XML_RE.sub("", text)
     assert cleaned == "", f"python_tag call leaked at literal sentinel: {cleaned!r}"
@@ -692,7 +682,6 @@ def test_python_tag_strip_consumes_literal_sentinel_in_arg():
     ],
 )
 def test_python_tag_strip_stops_at_real_sentinel(sentinel):
-    # A real Llama control sentinel bounds the python_tag strip, keeping later text visible.
     text = f'<|python_tag|>{{"name": "x", "parameters": {{}}}}{sentinel}visible answer'
     cleaned = _TOOL_XML_RE.sub("", text)
     assert (
@@ -707,7 +696,7 @@ def test_python_tag_strip_restarts_on_second_python_tag():
 
 
 def test_glm_call_with_literal_close_tag_in_arg_value_is_stripped_whole():
-    # GLM 4.x emits <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value> ...</tool_call>.
+    # GLM 4.x: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
     text = (
         "<tool_call>web_search\n<arg_key>query</arg_key>\n"
         "<arg_value>find </tool_call> here</arg_value>\n</tool_call> done"
@@ -738,7 +727,6 @@ def test_route_strip_uses_guarded_function_scan_for_literal_nested_markup():
 
 
 def test_route_strip_gates_wrapperless_gemma_by_enabled_tools():
-    # Gate the markerless Gemma call:NAME{...} form on enabled tool names.
     prose = "To document syntax you write call:foo{query:example}. That shows the format."
     assert "call:foo{query:example}" in _strip_tool_xml(prose, {"web_search"})
     assert "call:web_search" not in _strip_tool_xml(

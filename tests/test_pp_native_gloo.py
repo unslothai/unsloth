@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_pipeline_parallel on a gloo CPU world (2 and 4 stages) vs the same model in one process, fp32."""
-
 import multiprocessing
 import os
 
@@ -26,7 +24,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    """unsloth/models/<name>.py without importing the unsloth package (which needs a GPU)."""
+    """Loads unsloth/models/<name>.py without the unsloth package, which needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -193,8 +191,7 @@ def _read_adapter(path):
 
 
 def _enable_reentrant_gc(model):
-    """Reentrant checkpointing needs a grad-requiring input: frozen LoRA embeddings need
-    enable_input_require_grads, which transformers 4.x skips for PEFT but 5.x does."""
+    """transformers 4.x skips enable_input_require_grads for PEFT, but reentrant checkpointing needs it."""
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
 
@@ -237,8 +234,7 @@ def _case_parity(
     alive = {k: r() is not None for k, r in originals.items()}
     seen = []
     if output_attentions:
-        # Unsloth's tuple-format decoder reads layer_outputs[1] when attentions are requested; a pass-through
-        # layer returns hidden states only, so the stage forward must turn them off.
+        # Unsloth's tuple decoder reads layer_outputs[1] for attentions, which pass-through layers lack.
         model.config.output_attentions = True
         hook = model.get_base_model().register_forward_pre_hook(
             lambda m, a, k: seen.append(k.get("output_attentions")), with_kwargs = True
@@ -281,7 +277,6 @@ def _case_parity(
 
 
 def _case_ga(rank, world, tmp, arch, n_mb):
-    """n_microbatches = GA steps of one process with num_items_in_batch over the whole batch."""
     from torch.distributed.device_mesh import init_device_mesh
 
     repo = ARCHS[arch]
@@ -302,9 +297,7 @@ def _case_ga(rank, world, tmp, arch, n_mb):
     # [1, seq] position_ids (the default positions) are broadcast to every micro-batch.
     loss = float(pp.step(ids, labels, position_ids = torch.arange(ids.shape[1])[None]))
     grads = {n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None}
-    # Failing before: eval_loss did not expand [1, seq] kwargs ("Expecting 2 arg_mbs but got 1").
     eval_loss = float(pp.eval_loss(ids, labels, position_ids = torch.arange(ids.shape[1])[None]))
-    # Unscaled-mean mistake check: what scale_grads=True (divide by n_mb) would have produced.
     return {
         "ga_loss": total,
         "ga_grads": ga_grads,
@@ -315,7 +308,6 @@ def _case_ga(rank, world, tmp, arch, n_mb):
 
 
 def _case_scaler(rank, world, tmp):
-    """found_inf is MAX over stages: an inf on one stage skips the step on every stage."""
     from torch.distributed.device_mesh import init_device_mesh
 
     model = build(LLAMA)
@@ -349,7 +341,6 @@ def _case_refusals(rank, world, tmp):
         except (ValueError, RuntimeError) as exc:
             out[key] = str(exc)
 
-    # Qwen3-MoE carries its router auxiliary loss between stages (test_pp_moe_aux_gloo.py); OLMoE is unproven.
     catch("moe", lambda: ppn.apply_pipeline_parallel(build(OLMOE, layers = 2), mesh))
     catch("mla", lambda: ppn.apply_pipeline_parallel(build(DEEPSEEK_V3, layers = 2), mesh))
 
@@ -434,7 +425,6 @@ def _case_refusals(rank, world, tmp):
 
 
 def _import_checkout_unsloth():
-    """`import unsloth` from this checkout (not the stub pp_native is loaded under); None, or why it failed."""
     import pathlib
 
     for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
@@ -462,7 +452,6 @@ def _raised(fn):
 
 
 def _case_guards(rank, world, tmp):
-    """Entry points that cannot run one stage alone are refused on every wrapper level."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -478,7 +467,7 @@ def _case_guards(rank, world, tmp):
     args = transformers.TrainingArguments(output_dir = tmp, report_to = [], use_cpu = True)
     model = build(LLAMA)
     pp = pp_native.apply_pipeline_parallel(model, mesh["pp"])
-    assert pp_native.apply_pipeline_parallel(model, mesh["pp"]) is pp  # idempotent
+    assert pp_native.apply_pipeline_parallel(model, mesh["pp"]) is pp
     levels = {
         "peft": model,
         "lora": model.base_model,
@@ -647,7 +636,7 @@ def _check_parity(results, saved, world):
             pp["losses"],
             ref["losses"],
         )
-        # Step 0 exact to fp32; later steps carry micro-batch summation order through AdamW (lr 1e-2).
+        # Step 0 is exact to fp32; later steps carry micro-batch summation order through AdamW.
         assert pp["norms"][0] == pytest.approx(ref["norms"][0], rel = 1e-5), (
             rank,
             pp["norms"],
@@ -665,13 +654,11 @@ def _check_parity(results, saved, world):
             torch.testing.assert_close(grad, ref["grads"][name], rtol = 1e-4, atol = 1e-6, msg = name)
         start, end = res["bounds"][rank]
         if rank < world - 1:
-            # Stage output = the 1-process hidden state entering layer `end`, micro-batch by micro-batch.
             torch.testing.assert_close(
                 torch.cat(pp["outs"]), res["hidden"][end], rtol = 1e-5, atol = 1e-5
             )
         else:
             assert all(o.dim() == 0 for o in pp["outs"])
-        # A stage keeps the embedding / lm_head module only if it owns it.
         assert res["alive"] == {"embed": rank == 0, "head": rank == world - 1}, (rank, res["alive"])
         assert res["flag"]
         assert "generation is not supported on a pipeline parallel model" in (
@@ -685,9 +672,9 @@ def _check_parity(results, saved, world):
         trained.update(res["trained"])
     assert set(trained) == set(saved["pp"]), sorted(set(trained) ^ set(saved["pp"]))[:6]
     for key, value in saved["pp"].items():
-        assert torch.equal(value, trained[key]), key  # the file holds exactly every stage's weights
+        assert torch.equal(value, trained[key]), key
     for key, value in saved["ref"].items():
-        # 3 AdamW steps (lr 1e-2) amplify fp32 micro-batch summation order (1e-6 grads) up to ~4e-4.
+        # AdamW at lr 1e-2 amplifies fp32 micro-batch summation order, hence the loose limits.
         diff = float((saved["pp"][key] - value).abs().max())
         torch.testing.assert_close(
             saved["pp"][key], value, rtol = 1e-3, atol = 2e-3, msg = f"{key}: {diff}"
@@ -730,7 +717,6 @@ def test_pp2_stage_forward_turns_off_attention_outputs():
 
 
 def test_pp2_trainable_input_and_final_norms_train_on_their_owner():
-    # Bloom: word_embeddings_layernorm before the layer list (first stage), ln_f after it (last stage).
     saved = {}
     results = _spawn("parity", 2, keep = saved, arch = "bloom", trainable_norms = True)
     _check_parity(results, saved, 2)
@@ -767,8 +753,7 @@ def test_pp2_grad_scaler_found_inf_is_max_over_stages():
 
 def test_pp2_refusals():
     out = _spawn("refusals", 2)[0]
-    # Since #18165 an uncarried MoE (OLMoE here) splits with its router aux loss off; turning the loss on is
-    # what is refused, covered in test_pp_moe_aux_off_gloo.py.
+    # An uncarried MoE (OLMoE) splits with router aux loss off; only turning it on is refused.
     assert out["moe"] is None, out["moe"]
     assert "mixture-of-experts" in (out["mla"] or "") or "latent attention" in (
         out["mla"] or ""
@@ -787,13 +772,12 @@ def test_pp2_refusals():
 
 
 def test_split_layers_balances_lm_head():
-    # Qwen3-0.6B: 28 layers of ~15.7M weights, lm_head 155.6M on the last stage.
+    # Qwen3-0.6B: 28 layers of ~15.7M weights, lm_head 155.6M.
     bounds = ppn.split_layers([15.7] * 28, 2, last_extra = 155.6)
     assert bounds == [(0, 19), (19, 28)]
     assert ppn.split_layers([1] * 8, 4) == [(0, 2), (2, 4), (4, 6), (6, 8)]
     with pytest.raises(ValueError, match = "at least one layer per stage"):
         ppn.split_layers([1] * 2, 3)
-    # Every stage keeps >= 1 layer even when the head outweighs everything.
     assert ppn.split_layers([1] * 3, 3, last_extra = 100) == [(0, 1), (1, 2), (2, 3)]
 
 
@@ -803,14 +787,13 @@ def test_derive_split_and_parts_are_structural_or_from_the_plan():
     assert parts.source == "transformers" and parts.layers_name == "layers"
     assert [n for n, _ in parts.norms] == ["norm"]
     bounds = ppn.derive_pp_split(model, 2)
-    # tiny Llama: lm_head (32000 x 16) outweighs the 8 tiny layers, so the last stage keeps one layer.
+    # lm_head (32000 x 16) outweighs the tiny layers, so the last stage keeps one layer.
     assert bounds == [(0, 7), (7, 8)], bounds
     assert ppn.derive_pp_split(model, 2, ppn.PPConfig(lm_head_cost = 0.0)) == [(0, 4), (4, 8)]
     assert ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [5, 3])) == [(0, 5), (5, 8)]
     with pytest.raises(ValueError, match = "layers_per_stage"):
         ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [4, 3]))
     assert ppn._layer_call_format(parts.decoder, parts.layers_name) == "tensor"
-    # Without base_model_pp_plan the same parts come from the structure.
     config = ppn._text_config(model)
     saved = type(config).base_model_pp_plan
     try:

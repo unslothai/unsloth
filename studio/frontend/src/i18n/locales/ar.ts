@@ -7655,6 +7655,7 @@ export const ar = {
     skippedUpdates: "تم تخطي تحديثات {components} مؤقتًا",
     vulkanFaster: "أسرع بأكثر من 10%",
     noRestart: "لا حاجة لإعادة التشغيل",
+    takenBack: "يحتوي {component} {version} على خلل وتم سحبه. يعيدك التحديث إلى {target}.",
     downloadSize: "تنزيل بحجم {size}",
     backendChange: "خلفية {change}",
     updating: "جارٍ تحديث {component}...",
@@ -8342,8 +8343,6 @@ export const ar = {
     loadingSelectedGguf: "جارٍ تحميل نموذج GGUF المحلي المحدد.",
     loadingDroppedGguf: "جارٍ تحميل نموذج GGUF المحلي المُفلَت.",
     replacingWithDroppedGguf: "جارٍ الاستبدال بنموذج GGUF المحلي المُفلَت.",
-    imageSnippet: "صورة",
-    audioSnippet: "صوت",
     project: {
       newChatIn: "محادثة جديدة في {name}",
       chats: "المحادثات",

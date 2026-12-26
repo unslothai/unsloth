@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Data Designer counts tokens with tiktoken, which has no wheel for native ARM64 Python on Windows, so every recipe
-failed there. Without it, the same tokens are counted here with the cl100k_base vocabulary Studio ships."""
+"""Stands in for tiktoken, which has no native Windows ARM64 wheel."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ _PIECES = (
     r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]++[\r\n]*"
     r"|\s*[\r\n]|\s+(?!\S)|\s+"
 )
-# Merging is quadratic, so text without any break is counted in parts, at most a token off for each.
+# Merging is quadratic, so unbroken text is counted in parts.
 _LONGEST_PIECE = 500
 
 
@@ -56,7 +55,7 @@ def _get_encoding(_name: str) -> Encoding:
 
 @contextmanager
 def tiktoken_or_stand_in():
-    """For the import of Data Designer only, so that no other package takes the stand-in for the real one."""
+    """Only for importing Data Designer, so no other package gets the stand-in."""
     if "tiktoken" in sys.modules or importlib.util.find_spec("tiktoken") is not None:
         yield
         return

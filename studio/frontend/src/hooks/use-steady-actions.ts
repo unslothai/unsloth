@@ -20,7 +20,7 @@ function createSteadyActions<T extends object>(latest: T) {
   };
 }
 
-/** The first render's functions, kept for every later render; each call runs the newest version. */
+/** Stable functions that run the newest version. */
 export function useSteadyActions<T extends object>(actions: T): ActionsOf<T> {
   const [store] = useState(() => createSteadyActions(actions));
   useLayoutEffect(() => store.write(actions), [store, actions]);

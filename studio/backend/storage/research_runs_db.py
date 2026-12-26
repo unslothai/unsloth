@@ -439,8 +439,7 @@ def rebind_cancelled(
             plan_revision = revision,
             created = now,
         )
-        # retry_count is the event attempt epoch; bump it per question so old reasoning is not joined.
-        # The retry budget is counted per question, so this spends no retry.
+        # retry_count is the attempt epoch; bumping it per question keeps old reasoning out, spends no retry.
         conn.execute(
             "UPDATE research_runs SET user_message_id=?, assistant_message_id=?, "
             "status='planning', cancel_requested=0, plan_json=NULL, plan_hash=NULL, "
@@ -842,9 +841,6 @@ def request_cancel(
     *,
     original_attempt_only: bool = False,
 ) -> str | None:
-    """Cancels run_id only if expected_attempt is still current, else None; the check shares the
-    cancel's transaction, so a newer retry or rebind is never cancelled on its predecessor's
-    behalf"""
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")

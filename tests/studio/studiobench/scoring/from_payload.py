@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam from payload rows to scoring Measures; a missing reading is never a good one, nor a zero."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -13,7 +11,7 @@ from .frames import compute_frame_stats
 from .schema import Measure
 
 
-# (action name, timing key); anything not listed comes from the window frame recorder.
+# (action name, timing key)
 
 ACTION_SOURCES: Mapping[str, tuple[str, str]] = {
     "keystroke_p95_ms": ("keystroke", "p95_ms"),
@@ -21,7 +19,7 @@ ACTION_SOURCES: Mapping[str, tuple[str, str]] = {
     "scroll_settle_ms": ("scroll_after", "gesture_ms"),
 }
 
-# Scene never measures settle time, so `gesture_ms` stands in for the anchor's settle metric.
+# No settle time is measured, so `gesture_ms` stands in.
 SCROLL_SETTLE_NOTE = (
     "recorded as scroll_after.gesture_ms; the scene does not measure settle separately, so this "
     "is gesture duration, not post-gesture settle"
@@ -29,8 +27,7 @@ SCROLL_SETTLE_NOTE = (
 
 FRAME_METRICS: tuple[str, ...] = ("time_in_jank_pct", "jank_index", "max_frame_ms")
 
-# Streaming phase, normalised per character. Taken from `stream_cost` (SSE traffic), never
-# from the window kind: `_gap_window` labels every inter-slot gap `stream:gapN`.
+# Stream windows are chosen by SSE traffic; inter-slot gaps share the label.
 STREAM_METRICS: tuple[str, ...] = (
     "stream_delta_cost_ms_per_kchar",
     "stream_cost_ms_per_kchar",
@@ -40,16 +37,15 @@ STREAM_METRICS: tuple[str, ...] = (
     "stream_max_frame_ms",
 )
 
-# Below this the per-char ratio is dominated by whatever else shared the window.
+# Below this, other work in the window dominates the per-char ratio.
 MIN_STREAM_CHARS_PER_WINDOW = 100
 
-# `clocks_agree` is null on headless engines, so `timer_clock_ratio` gates the clamp instead.
+# `clocks_agree` is null on headless engines, so this ratio gates the clamp.
 MAX_TIMER_CLOCK_RATIO = 1.2
 
-# `idle` would dilute jank shares; `setup` is Playwright's actionability script (~11 s at 500K).
+# `idle` dilutes jank shares; `setup` is Playwright's script, not app work.
 UNSCORED_WINDOW_KINDS: frozenset[str] = frozenset({"idle", "setup"})
 
-# Kinds where no scripted action runs: `gap` (inter-slot wait) and `stream` (`stream:drain`).
 UNAIDED_WINDOW_KINDS: frozenset[str] = frozenset({"gap", "stream"})
 
 
@@ -57,7 +53,7 @@ ATTEMPT_ROW_TYPES: frozenset[str] = frozenset({"cell", "action", "window"})
 
 
 def latest_attempt_rows(records: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Latest attempt is the last session to write any row; a killed run never writes its terminal row."""
+    """A killed run never writes its terminal row, so any row marks an attempt."""
     latest: dict[str, Any] = {}
     for row in records:
         if row.get("row_type") in ATTEMPT_ROW_TYPES and row.get("cell_id") is not None:
@@ -80,7 +76,6 @@ def _cell_rows(records: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 def _actions_for(
     records: Sequence[Mapping[str, Any]], cell_id: str
 ) -> dict[str, Mapping[str, Any]]:
-    """The embedded actions list drops names, so only the standalone action rows can be matched by name."""
     out: dict[str, Mapping[str, Any]] = {}
     for r in records:
         if r.get("row_type") == "action" and r.get("cell_id") == cell_id:
@@ -102,7 +97,6 @@ def _action_measure(metric_key: str, actions: Mapping[str, Mapping[str, Any]]) -
         reason = row.get("reason") or "no reason recorded"
         return Measure.failed(unit, f"{action_name} did not run: {reason}")
     if row.get("expect_ok") is False:
-        # A failed own-assertion means the timing describes something else; the report excludes these.
         reason = row.get("reason") or "no reason recorded"
         return Measure.failed(unit, f"{action_name} ran but its own assertion failed: {reason}")
 
@@ -113,7 +107,7 @@ def _action_measure(metric_key: str, actions: Mapping[str, Mapping[str, Any]]) -
 
 
 def _frame_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]:
-    """Pooled, not averaged per window: both are shares of wall time, so windows must not weigh equally."""
+    """Pooled, not averaged per window: these are shares of wall time."""
     unit_by_key = {k: METRIC_BY_KEY[k].unit for k in FRAME_METRICS}
 
     deltas: list[float] = []
@@ -148,7 +142,7 @@ def _frame_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]:
         return {k: Measure.not_attempted(unit_by_key[k], reason) for k in FRAME_METRICS}
 
     if frameless:
-        # An unscheduled-rAF window poisons the pool instead of being skipped, or a freeze scores clean.
+        # A frameless window fails the pool; skipping it would score a freeze clean.
         reason = (
             f"{frameless} window(s) recorded no frames at all (rAF may be unscheduled), so the "
             "pooled frame metrics would describe only the windows that were measured"
@@ -180,7 +174,6 @@ def _frame_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]:
 
 
 def _stream_windows(windows: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], dict]:
-    """Needs SSE traffic and reply growth together; either alone admits idle tails or a rebuilt thread."""
     picked: list[Mapping[str, Any]] = []
     rejected: dict[str, int] = {}
 
@@ -202,8 +195,7 @@ def _stream_windows(windows: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[
                 str(sc.get("reply_chars_delta_reason") or "the reply's growth was not measurable")
             )
             continue
-        # Unparsed or unterminated SSE frames lose characters, inflating per-char cost.
-        # `is False` so payloads recorded before the flag existed are still admitted.
+        # `is False` admits payloads recorded before this flag existed.
         if sc.get("reply_chars_scoreable") is False:
             reject(
                 str(
@@ -229,12 +221,10 @@ def _stream_windows(windows: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[
 
 
 def _unaided(windows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Only gap and stream:drain windows are unaided; action windows charge their own work to the stream."""
     return [w for w in windows if str(w.get("kind") or "") in UNAIDED_WINDOW_KINDS]
 
 
 def _stream_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]:
-    """Two numerators: targeted delta-task cost (sharper) and broad blocked time (honest total, noisier)."""
     unit_by_key = {
         "stream_delta_cost_ms_per_kchar": "ms/kchar",
         "stream_cost_ms_per_kchar": "ms/kchar",
@@ -254,8 +244,6 @@ def _stream_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]
             for k, u in unit_by_key.items()
         }
 
-    # A recorder crash after a qualifying window truncates the cell; poison it rather than score
-    # the partial integral.
     crashed = sorted(
         {
             str(sc.get("unavailable"))
@@ -354,7 +342,6 @@ def _stream_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]
         )
     )
     if frameless:
-        # Same rule as `_frame_measures`: an unscheduled rAF loop poisons the three frame metrics only.
         reason = (
             f"{frameless} unaided streaming window(s) recorded no frames at all (rAF may be "
             "unscheduled), so the pooled streaming frame metrics would describe only the windows "
@@ -385,7 +372,6 @@ def _stream_measures(windows: Sequence[Mapping[str, Any]]) -> dict[str, Measure]
 def measures_from_records(
     records: Sequence[Mapping[str, Any]], metric_keys: Iterable[str] | None = None
 ) -> dict[int, dict[str, Measure]]:
-    """Incomplete cells still contribute readings: dropping a rung that died would hide the failure."""
     keys = list(metric_keys) if metric_keys is not None else list(METRIC_BY_KEY)
     by_rung: dict[int, dict[str, Measure]] = {}
 
@@ -405,7 +391,7 @@ def measures_from_records(
             and str(w.get("kind") or "") not in UNSCORED_WINDOW_KINDS
         ]
         frames = _frame_measures(windows)
-        # Anchors hash into `weights_id`; one added to METRIC_BY_KEY makes runs incomparable.
+        # An anchor added to METRIC_BY_KEY changes `weights_id`, making runs incomparable.
         stream = _stream_measures(windows)
 
         readings: dict[str, Measure] = {}
@@ -421,7 +407,7 @@ def measures_from_records(
                     METRIC_BY_KEY[key].unit, f"no source is wired for {key}"
                 )
 
-        # Keep the first rep; averaging here would hide a bimodal rung.
+        # Keep the first rep; averaging would hide a bimodal rung.
         by_rung.setdefault(rung, readings)
 
     return by_rung
@@ -430,7 +416,6 @@ def measures_from_records(
 def measures_by_cell(
     records: Sequence[Mapping[str, Any]], metric_keys: Iterable[str] | None = None
 ) -> dict[tuple[int, int], dict[str, Measure]]:
-    """Keyed per cell, not per rung, so every repetition stays an independent pair for the A/B bootstrap."""
     keys = list(metric_keys) if metric_keys is not None else list(METRIC_BY_KEY)
     out: dict[tuple[int, int], dict[str, Measure]] = {}
 
@@ -455,7 +440,7 @@ def measures_by_cell(
 
 
 def probe_scripts(records: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Reads every run_meta, since --resume appends a second header that may carry a probe."""
+    """--resume appends a second run_meta header that may carry a probe."""
     found: list[str] = []
     for row in records:
         script = ""
@@ -472,7 +457,6 @@ def probe_scripts(records: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def refuse_if_probed(records: Sequence[Mapping[str, Any]], where: str) -> None:
-    """Called from every scoring entry point, so no report can be produced from a probed payload."""
     scripts = probe_scripts(records)
     if not scripts:
         return

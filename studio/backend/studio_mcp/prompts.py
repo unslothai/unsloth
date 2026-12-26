@@ -3,7 +3,7 @@
 
 """Recipe prompts for agents: each one reads what Unsloth Studio has right now and spells out the tool calls for a whole job."""
 
-# No ``from __future__ import annotations``: fastmcp would read the str annotation as non-str.
+# No `from __future__ import annotations`: fastmcp would read the str annotation as non-str.
 
 import asyncio
 from typing import Any, Optional
@@ -11,10 +11,8 @@ from typing import Any, Optional
 from studio_mcp.tools import models, status
 
 MAX_CHARS = 4000
-# What the agent asked for is clipped so the recipe always fits.
 MAX_ASK_CHARS = 800
 CANDIDATES = 5
-# The Audio page a film needs from each audio kind; the catalog also holds detectors and separators.
 FILM_PAGES = {"audio": "music", "tts": "speak"}
 # GpuDevice reports GiB; sizes and fits_now use decimal GB.
 GIB_TO_GB = 1.073741824
@@ -208,7 +206,7 @@ PROMPTS = (
     (build_dataset_and_train, "Build a dataset and train"),
 )
 
-# Tools each prompt calls itself to read live facts; the prompt is hidden while any of them is off.
+# A prompt is hidden while any tool it calls itself is off.
 PROMPT_REQUIRES = {
     "make_short_film": frozenset({"studio_status", "list_models"}),
     "build_dataset_and_train": frozenset({"studio_status", "list_models"}),

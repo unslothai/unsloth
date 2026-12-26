@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebKitGTK plays mp4s via system GStreamer (needs gst-libav + gst-plugins-good); show the apt fix once.
+// WebKitGTK needs GStreamer plugins to play mp4.
 
 export type MissingPackagesProbe = () => Promise<readonly string[]>;
 
@@ -12,7 +12,6 @@ export function mediaCodecInstallCommand(missing: readonly string[]): string | n
   return packages.length ? `sudo apt install ${packages.join(" ")}` : null;
 }
 
-/** Once per session; a failed probe (older shell, browser) shows nothing. */
 export async function checkMediaCodecsOnce(
   probe: MissingPackagesProbe,
   notify: (command: string) => void,

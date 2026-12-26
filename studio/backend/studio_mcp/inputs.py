@@ -84,7 +84,6 @@ def read_local(caller: Caller, path: str, max_bytes: int) -> bytes:
 
 
 def decode_base64(data: str, max_bytes: int, what: str) -> bytes:
-    # Checked on the encoded length, before anything is decoded.
     if len(data) > 4 * ((max_bytes + 2) // 3):
         raise ToolError(f"{what} is larger than {max_bytes // (1024 * 1024)} MiB")
     try:
@@ -223,7 +222,6 @@ async def audio_ref(caller: Caller, audio: AudioInput) -> dict[str, str]:
         data, name = audio_bytes(caller, audio)
         return {"input_id": await upload_audio(caller, data, name)}
     if audio.video_id is not None:
-        # Unsloth Studio stores the clip's sound as an audio input; the same trim answers the same id.
         trim = {"start_s": audio.start_s, "end_s": audio.end_s}
         response = await forward(
             caller,

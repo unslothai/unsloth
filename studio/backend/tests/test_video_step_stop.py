@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop inside one denoiser step: it ends before the next block, in every video family, and the next clip is unchanged."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,6 @@ saved = ltx.saved
 
 
 def _family(name, monkeypatch):
-    """(backend, render(video id)) of a tiny real pipeline."""
     if name == "wan":
         wan._wan_classes()
         backend = wan._backend(monkeypatch)
@@ -168,7 +165,7 @@ def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
     assert len(events) < 45
     stop[0] = True
     with pytest.raises(stop_pacing.StopRequested):
-        before()  # a Stop is seen at every call, looked at or not
+        before()
     stop[0], polls[0] = False, 2
     for _ in range(20):
         before()
@@ -204,7 +201,7 @@ def test_other_threads_and_whole_compiled_denoisers_are_left_alone():
 
 @pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
 def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
-    """A MiniMax-H3 denoiser streamed by diffusers: what stays on the card counts as used when the next clip is checked."""
+    """Blocks left on the card count as used when the next clip is checked."""
     pytest.importorskip("diffusers", minversion = "0.42")
     import contextlib
 
@@ -248,12 +245,12 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
             if tensor in group.cpu_param_dict
         )
 
-    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # the "card" of this test is the CPU
+    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # This test's "card" is the CPU.
 
     def on_card():
         return [group for group in groups if copied(group)]
 
-    # Outside the loop's own check, so both errors come from inside a block.
+    # Hooks outside the loop's check make errors come from inside a block.
     def fail(*_):
         assert on_card()
         raise error("no room")
@@ -271,8 +268,7 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
 
 @pytest.mark.parametrize("prefetched", [False, True])
 def test_a_failed_render_only_touches_what_is_on_the_card(monkeypatch, prefetched):
-    """An error before the denoiser ran leaves its weights alone; one inside it returns the top-level group, which
-    Studio's prefetcher does not drive."""
+    """Studio's prefetcher does not drive the top-level group."""
     from core.inference import diffusion_memory as dm
 
     class _Group:

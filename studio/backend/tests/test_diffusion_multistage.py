@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Family-agnostic multi-call render helpers: one encode per request, and the denoiser held across calls under model
-offload only when the work between the calls fits beside it."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

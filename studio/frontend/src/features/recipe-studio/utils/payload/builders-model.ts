@@ -9,8 +9,6 @@ export function buildModelProvider(
   config: ModelProviderConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // The backend overrides local providers' request settings, so skip parsing hidden JSON that
-  // could block validation with stale imported values.
   if (config.is_local === true) {
     return {
       name: config.name,

@@ -6,13 +6,9 @@ import test from "node:test";
 
 import { readSrc, readText } from "./helpers/kit.ts";
 
-// Neither the hook nor main.rs can run here, so both are asserted against source to hold
-// that they agree on the set of statuses.
-
 const USE_TAURI_BACKEND = readSrc("hooks/use-tauri-backend.ts");
 const MAIN = readText("../../src-tauri/src/main.rs");
 
-/** Module-scope and in-hook functions differ in indent, so match the declaration's own. */
 function hookFunction(hook: string, name: string): string {
   const declaration = hook.match(new RegExp(`^([ ]*)function ${name}\\(`, "m"));
   if (!declaration || declaration.index === undefined) {
@@ -47,7 +43,7 @@ function actionableStatuses(hook: string): string[] {
   if (start < 0) {
     throw new Error("the tray-toggle-server listener is gone");
   }
-  // End at the call's own close, matched by indent: a nested `});` (a .catch) ends earlier.
+  // Match the close by indent: a nested `});` ends earlier.
   const indent = hook.slice(hook.lastIndexOf("\n", start) + 1, start);
   const end = hook.indexOf(`\n${indent}});`, start);
   if (!/^[ ]*$/.test(indent) || end < 0) {
@@ -66,7 +62,6 @@ function actionableStatuses(hook: string): string[] {
 test("every status the hook commits is also pushed to the tray", async () => {
   const hook = USE_TAURI_BACKEND;
 
-  // setStatus is reached only through these three.
   const committers = ["setBackendStatus", "setBackendError", "setAuthFailure"];
   const setStatusCalls = [...hook.matchAll(/(?<!\w)setStatus\(/g)].length;
   assert.equal(
@@ -88,13 +83,11 @@ test("a tray sync never surfaces on the web build or on a binary without the com
   const hook = USE_TAURI_BACKEND;
   const sync = hookFunction(hook, "syncTrayStatus");
 
-  // The browser build has no IPC, so the import must not even be attempted.
   assert.match(
     sync,
     /if \(!isTauri\) return;/,
     "syncTrayStatus reaches for the Tauri IPC outside the desktop app",
   );
-  // An older binary rejects the unregistered command; that must not be an unhandled rejection.
   assert.match(
     sync,
     /\.catch\(\(\) => \{\}\)/,
@@ -117,7 +110,6 @@ test("an unlisted status falls through rather than going unhandled", async () =>
   const rust = MAIN;
   const table = trayToggleLabel(rust);
 
-  // A wildcard arm keeps a new status greyed instead of keeping a stale label.
   assert.match(
     table,
     /^\s*_ => \(/m,
@@ -139,10 +131,7 @@ test("an unlisted status falls through rather than going unhandled", async () =>
   }
 });
 
-// The command list passed to .invoke_handler: either written inline, or built inside a
-// closure that gates the caller first (`let handler = tauri::generate_handler![...]`), which
-// is how main.rs registers it since #13717. Read the bracketed list after the first
-// generate_handler! that follows .invoke_handler(, whichever shape wraps it.
+// The command list may be inline or built in a closure that gates the caller (#13717).
 function registeredCommands(rust: string): string {
   const call = rust.indexOf(".invoke_handler(");
   assert.ok(

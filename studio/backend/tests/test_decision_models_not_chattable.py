@@ -185,7 +185,6 @@ def test_a_chat_model_still_loads(monkeypatch, model_path):
     assert loaded == [model_path]
 
 
-# Decision models that are not built-in repos, known only by their files.
 THIRD_PARTY_CLEF = "someone/clef-finetune"
 ALICE = AccountContext("a" * 32, "alice")
 _QWEN3_CONFIG = b'{"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}'

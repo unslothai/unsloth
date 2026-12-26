@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image and Krea 2 prompt encodes without the text encoder's K/V cache, keeping only the hidden states they read.
-
-Both pipelines run one ``output_hidden_states=True`` forward and never pass ``use_cache``, so the config default
-builds a cache nobody reads, and every decoder layer's output is kept although Z-Image reads ``hidden_states[-2]``
-and Krea 2 its ``text_encoder_select_layers``. The wrapper forces ``use_cache=False`` for that one forward
-(UNSLOTH_DIFFUSION_TE_NO_KV=0 disables) and records only the read entries (diffusion_te_select;
-UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables). The embeddings are bit-identical; a pipeline whose source no
-longer has the expected call is left alone.
-"""
+"""Z-Image and Krea 2 prompt encodes without a K/V cache, keeping only the hidden states they read."""
 
 from __future__ import annotations
 
@@ -63,8 +55,6 @@ def _target(pipe: Any) -> Optional[tuple[str, Callable[[Any], Any]]]:
 
 
 def lean_text_encode(pipe: Any, logger: Any = None) -> bool:
-    """Wrap the Z-Image / Krea 2 prompt helper so its encoder forward builds no K/V cache and keeps only the hidden
-    states the helper reads. Idempotent; False when the pipeline is not one of these or the kill switch is set."""
     if not _enabled() or pipe is None:
         return False
     found = _target(pipe)

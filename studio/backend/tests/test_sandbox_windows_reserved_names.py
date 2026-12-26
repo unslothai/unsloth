@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A file named nul, con or com1 in the session workdir is a file, not the device (#12473)."""
-
 from __future__ import annotations
 
 import os
@@ -21,7 +19,6 @@ _EXTENDED = "\\\\?\\"
 
 
 def _simulate_windows_stat(monkeypatch):
-    """A plain Win32 stat of ...\\nul answers for the NUL device; the \\\\?\\ spelling reaches the file."""
     real_lstat, real_stat, real_scandir = os.lstat, os.stat, os.scandir
 
     def posix(path):
@@ -126,7 +123,7 @@ def _on_disk(path):
 
 
 def _remove_extended(path):
-    # pytest's own cleanup uses plain paths and cannot remove it.
+    # pytest's cleanup uses plain paths and cannot remove it.
     extended = _on_disk(path)
     if os.path.isdir(extended):
         shutil.rmtree(extended)
@@ -142,7 +139,7 @@ def test_a_nul_file_does_not_refuse_the_session_on_windows(tmp_path):
     with open(_on_disk(planted), "w") as handle:
         handle.write("hi\n")
     try:
-        # The defect this guards: a plain stat of the file answers for the NUL device.
+        # A plain stat of this file answers for the NUL device.
         assert not stat.S_ISREG(os.lstat(planted).st_mode)
         assert stat.S_ISREG(os.lstat(_on_disk(planted)).st_mode)
         assert os_sandbox.scan_workdir_for_host_channels(str(workdir)) == ()

@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A load_in_fp8 artifact names the 16-bit checkpoint it was converted from (unsloth_fp8_source.json), so
-save_pretrained_merged merges into those weights instead of reading torchao FP8 tensors as 16-bit weights.
-Artifacts converted before the record existed get it on their next load. Nothing is downloaded or loaded."""
 
 from __future__ import annotations
 
@@ -37,7 +34,7 @@ def test_reused_artifact_gets_its_source_recorded(cache, monkeypatch, revision):
         "from_pretrained",
         lambda *a, **k: calls.append(a) or pytest.fail("loaded"),
     )
-    # First call: find the artifact name without converting (the conversion is stubbed to fail loudly).
+    # The first call only finds the artifact name; the conversion is stubbed to fail.
     names = []
     real_isdir = os.path.isdir
 

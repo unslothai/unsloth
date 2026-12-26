@@ -9,7 +9,7 @@ __all__ = [
 
 
 def has_rust_backend(tokenizer):
-    """True when ``tokenizer._tokenizer`` is a JSON-editable backend; ``is_fast`` alone misses some on 1.x."""
+    """is_fast misses some tokenizers 1.x backends."""
     if getattr(tokenizer, "is_fast", False):
         return True
     backend = getattr(tokenizer, "_tokenizer", None)
@@ -17,7 +17,6 @@ def has_rust_backend(tokenizer):
 
 
 def backend_from_str(backend, text):
-    """``from_str`` of the backend's own class, or tokenizers' own for a wrapper that has none."""
     from_str = getattr(type(backend), "from_str", None)
     if from_str is None:
         from tokenizers import Tokenizer
@@ -26,7 +25,7 @@ def backend_from_str(backend, text):
 
 
 def encoding_view(backend):
-    """The backend itself on 0.x, its ``compile()`` snapshot on 1.x (stale after the backend is edited)."""
+    """On tokenizers 1.x this is a compile() snapshot, stale after backend edits."""
     if hasattr(backend, "encode"):
         return backend
     compile_ = getattr(backend, "compile", None)

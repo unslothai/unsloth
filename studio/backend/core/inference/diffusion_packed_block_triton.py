@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton widen for packed nvfp4; helpers are module level because Triton resolves them via globals."""
+"""Helpers are module level because Triton resolves them via globals."""
 
 import triton
 import triton.language as tl
@@ -9,7 +9,7 @@ import triton.language as tl
 
 @triton.jit
 def _e2m1(c):
-    # c: int32 nibble -> +-0, 0.5, 1, 1.5, 2, 3, 4, 6, built bit by bit (a float negation would lose -0.0)
+    # Built bit by bit: a float negation would lose -0.0.
     k = c & 7
     e = k >> 1
     m = k & 1
@@ -19,7 +19,7 @@ def _e2m1(c):
 
 @triton.jit
 def _e4m3(s):
-    # s: int32 byte of a float8_e4m3fn -> its exact float32 (NaN for 0x7f / 0xff), sign as a bit
+    # float8_e4m3fn byte to float32.
     e = (s >> 3) & 15
     m = s & 7
     normal = ((e + 120) << 23) | (m << 20)
@@ -31,27 +31,25 @@ def _e4m3(s):
 
 @triton.jit
 def _fp16_bits(value):
-    """float32 -> float16 bits, round to nearest even by integer ops (overflow to inf, subnormals kept), as torch
-    casts on every device; ROCm's own conversion differs."""
+    """float32 -> float16 bits, round to nearest even as torch casts; ROCm's own conversion differs."""
     u = value.to(tl.uint32, bitcast = True)
     sign = (u >> 16) & 0x8000
     a = u & 0x7FFFFFFF
     r = a - (112 << 23)
     normal = (r + 0x0FFF + ((r >> 13) & 1)) >> 13
-    # below 2**-14: the subnormal count, |x| * 2**24 rounded to the nearest even integer (exact scaling, one add)
+    # below 2**-14: |x| * 2**24 rounded to nearest even
     scaled = (a.to(tl.float32, bitcast = True) * 16777216.0 + 8388608.0) - 8388608.0
     sub = scaled.to(tl.uint32)
     bits = tl.where(a >= 0x38800000, normal, sub)
     bits = tl.where(a >= 0x477FF000, 0x7C00, bits)
-    # NaN: quieted, top payload bits kept, as the hardware conversion torch uses
+    # NaN: quieted, top payload bits kept, as torch casts
     bits = tl.where(a > 0x7F800000, 0x7E00 | ((a >> 13) & 0x3FF), bits)
     return (bits | sign).to(tl.uint16)
 
 
 @triton.jit
 def _store(dst, value, mask):
-    """``value`` in the output dtype; bf16 rounds to nearest even by integer ops, as torch does on every device
-    (the interpreter, pre-sm_80 and ROCm conversions are not guaranteed to); fp16 the same way."""
+    """Interpreter, pre-sm_80 and ROCm bf16 conversions may not round to nearest even."""
     ty = dst.dtype.element_ty
     if ty == tl.bfloat16:
         u = value.to(tl.uint32, bitcast = True)

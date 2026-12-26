@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""New chat is hover-revealed, pointer-events none until hovered; the click must hover first."""
-
 from __future__ import annotations
 
 import sys
@@ -17,7 +15,7 @@ if str(_STUDIO_TESTS) not in sys.path:
 from studiobench.runtime.types import ActionContext, Cell  # noqa: E402
 from studiobench.scene import actions as A  # noqa: E402
 
-#: Unsloth's real 20x20 action in a 279x49 header row; a bigger target could be hit by chance.
+# Unsloth's real geometry; a bigger target could be hit by chance.
 FIXTURE = """
 <!doctype html><meta charset="utf-8">
 <style>
@@ -49,7 +47,6 @@ FIXTURE = """
 
 SELECTOR = 'button[aria-label="New chat"]'
 
-#: A URL that loads, so the navigation branch (not the nav-failed branch) is exercised.
 FALLBACK_URL = "about:blank"
 
 
@@ -78,7 +75,7 @@ def browser():
 
 @pytest.fixture()
 def page(browser):
-    # One page per test: mouse position is page state and a prior hover would pre-reveal the control.
+    # One page per test: a prior hover would pre-reveal the control.
     pg = browser.new_page(viewport = {"width": 1280, "height": 900})
     pg.set_content(FIXTURE)
     yield pg
@@ -99,7 +96,6 @@ def _ctx(page, log = None) -> ActionContext:
 
 
 def test_the_control_really_is_unreachable_until_it_is_hovered(page):
-    """If the button were hit-testable at rest, every assertion passes either way."""
     box = page.eval_on_selector(SELECTOR, "(el) => el.getBoundingClientRect().toJSON()")
     assert round(box["width"]) == 20 and round(box["height"]) == 20, "the fixture lost its geometry"
     style = page.eval_on_selector(
@@ -117,14 +113,12 @@ def test_hovering_reveals_the_control_and_returns_a_point_on_it(page):
     point = A._reveal_by_hover(_ctx(page), SELECTOR)
     assert point is not None, "hovering did not make the control hit-testable"
     x, y = point
-    # Compare against the control's own box, not hard-coded app coordinates.
     box = page.eval_on_selector(SELECTOR, "(el) => el.getBoundingClientRect().toJSON()")
     assert box["left"] <= x <= box["right"], (point, box)
     assert box["top"] <= y <= box["bottom"], (point, box)
 
 
 def test_the_action_clicks_the_control_instead_of_substituting_a_navigation(page):
-    """The action clicks the control rather than page.goto, which thread_reopen would refuse."""
     got = A._click_or_navigate(_ctx(page), SELECTOR, FALLBACK_URL)
     assert got.path == "click", got.reason
     assert got.navigated is False
@@ -132,19 +126,15 @@ def test_the_action_clicks_the_control_instead_of_substituting_a_navigation(page
 
 
 def test_the_hover_is_reported_so_the_gesture_is_not_silent(page):
-    """Quiet extra steps that make a control work hid the last defect; the reveal is logged."""
     said: list[str] = []
     A._click_or_navigate(_ctx(page, said.append), SELECTOR, FALLBACK_URL)
     assert any("hover-revealed" in m for m in said), said
 
 
 def test_an_ordinary_control_is_not_hovered_first(page):
-    """The reveal is a FALLBACK. A control that hit-tests at rest is clicked without any mouse
-    movement being introduced into a measured window, which is checked here by its absence from
-    the log rather than by asking `_reveal_by_hover` what it would have done."""
     page.eval_on_selector(
         SELECTOR,
-        # `opacity` transitions over 150ms, so getComputedStyle would still read 0 without this.
+        # Without this, the 150ms opacity transition may still read 0.
         "(el) => { el.style.transition = 'none'; el.style.opacity = '1';"
         " el.style.pointerEvents = 'auto'; }",
     )
@@ -156,8 +146,6 @@ def test_an_ordinary_control_is_not_hovered_first(page):
 
 
 def test_a_genuinely_unreachable_control_is_still_reported_unreachable(page):
-    """The fix must not click what a user cannot: a control under a real overlay stays unreachable
-    after hovering, and the navigation fallback is taken with the reason saying so."""
     page.evaluate(
         "() => { const d = document.createElement('div');"
         " d.style.cssText = 'position:fixed;inset:0;z-index:9;background:#000';"

@@ -8081,6 +8081,7 @@ export const cs = {
     skippedUpdates: "Aktualizace {components} jsou zatím přeskočeny",
     vulkanFaster: "O více než 10 % rychlejší",
     noRestart: "Restart není potřeba",
+    takenBack: "{component} {version} obsahuje chybu a byla stažena. Aktualizace vás vrátí na {target}.",
     downloadSize: "Stažení {size}",
     backendChange: "Backend {change}",
     updating: "Aktualizace {component}...",
@@ -8776,8 +8777,6 @@ export const cs = {
     loadingSelectedGguf: "Načítá se vybraný místní model GGUF.",
     loadingDroppedGguf: "Načítá se přetažený místní model GGUF.",
     replacingWithDroppedGguf: "Nahrazuje se přetaženým místním modelem GGUF.",
-    imageSnippet: "Obrázek",
-    audioSnippet: "Zvuk",
     project: {
       newChatIn: "Nový chat v projektu „{name}“",
       chats: "Chaty",

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() on a model whose weights are on the CPU while the machine has a GPU (device_map = "cpu", or a
-load that did not fit): the fused kernels cannot read host memory, so every part must run on the CPU.
-
-One subprocess with a fake GPU loads tiny models on the CPU; any Triton or bitsandbytes CUDA launch raises.
-"""
+"""On a CPU-loaded model the fused kernels cannot read host memory, even with a GPU."""
 
 import importlib.util
 import json

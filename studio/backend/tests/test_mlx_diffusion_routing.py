@@ -584,8 +584,7 @@ def test_a_conditional_unload_refused_by_the_mlx_recheck_keeps_the_fallback_mode
 
 
 def test_the_routed_load_epoch_survives_the_fallback(rig):
-    # media_load_ids reads _load_token as the load's epoch: a diffusers fallback serves the same load,
-    # so the epoch must not jump to the other engine's own counter.
+    # media_load_ids reads _load_token as the load's epoch.
     from core.inference import media_load_ids
     from hub.services.models import account_access
 

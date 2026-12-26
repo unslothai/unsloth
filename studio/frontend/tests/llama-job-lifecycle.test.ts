@@ -412,14 +412,15 @@ test("chat settings offer the llama.cpp update only for a llama.cpp release", ()
 });
 
 // whisper.cpp rides along: its own releases never open the card, so it has no notification setting.
-test("whisper.cpp is listed in the update card but never opens it", () => {
+test("whisper.cpp opens the update card only for a retry or a withdrawn release", () => {
   const banner = readSrc("components/llama-update-banner.tsx");
   assert.match(banner, /const due: UpdateComponentFlags = \{[^}]*whisper: whisperRetry,/);
   assert.match(banner, /const muted: UpdateComponentFlags = \{[^}]*whisper: !whisperRetry,/);
   assert.match(
     banner,
-    /const whisperRetry =\s*status\?\.job\.state === "error" && status\.job\.whisperFailed;/,
+    /const whisperRetry =\s*Boolean\(status\?\.whisper\?\.withdrawn\) \|\|\s*\(status\?\.job\.state === "error" && status\.job\.whisperFailed\);/,
   );
+  assert.match(banner, /\.filter\(\(row\) => row\.withdrawn\)[\s\S]*?t\("runtimeUpdate\.takenBack"/);
   const general = readSrc("features/settings/tabs/general-tab.tsx");
   assert.doesNotMatch(general, /channel="whisper"/);
   const listed = ["whisper.cpp"] as const;

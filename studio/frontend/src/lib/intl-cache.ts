@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Building an Intl formatter costs ~20x a format() call, and toLocale*String builds one each time.
 const dateFormats = new Map<string, Intl.DateTimeFormat>();
 const numberFormats = new Map<string, Intl.NumberFormat>();
 
-// Cached DateTimeFormats keep their build-time zone; the OS zone can change while open.
+// The OS time zone can change while cached formatters keep the old one.
 const JAN = Date.UTC(2026, 0, 1);
 const JUL = Date.UTC(2026, 6, 1);
 let zoneOffsets = "";
@@ -30,13 +29,11 @@ function dropFormatsFromOldZone(): void {
 const keyOf = (locale: string | undefined, options: object) =>
   `${locale ?? ""}\u0000${JSON.stringify(options)}`;
 
-/** Same output as date.toLocaleString(locale, options) with explicit fields, from a cached formatter. */
 export function formatDate(
   date: Date,
   locale: string | undefined,
   options: Intl.DateTimeFormatOptions,
 ): string {
-  // format() throws on an invalid Date where toLocale*String returns "Invalid Date".
   if (Number.isNaN(date.getTime())) {
     return date.toLocaleString(locale, options);
   }
@@ -50,7 +47,6 @@ export function formatDate(
   return formatter.format(date);
 }
 
-/** Same output as value.toLocaleString(locale, options), from a cached formatter. */
 export function formatNumber(
   value: number,
   locale: string | undefined,

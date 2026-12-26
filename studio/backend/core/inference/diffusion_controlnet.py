@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Family-gated ControlNet discovery; requests carry only a discovery id or owner/name, never a path."""
+"""Requests carry only a discovery id or owner/name, never a path."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any, Optional
 from utils.paths.storage_roots import account_path
 from utils.paths.path_utils import is_appledouble_metadata
 
-# Control map types. "passthrough": the supplied image IS the control map. "canny": derive an edge map here.
+# "passthrough": the supplied image is the control map; "canny": derive an edge map here.
 CONTROL_TYPES = ("passthrough", "canny")
 
 QUANTIZED_ENV = "UNSLOTH_DIFFUSION_QUANT_CONTROLNET"
@@ -27,8 +27,6 @@ _WEIGHT_FILE = re.compile(r"diffusion_pytorch_model(-\d+-of-\d+)?\.(safetensors|
 
 @dataclass(frozen = True)
 class ControlNetCatalogEntry:
-    """One discoverable ControlNet model."""
-
     id: str
     display_name: str
     source: str
@@ -42,15 +40,12 @@ class ControlNetCatalogEntry:
 
 @dataclass(frozen = True)
 class ResolvedControlNet:
-    """A ControlNet resolved to something ``from_pretrained`` can load."""
-
     id: str
     path: str
     is_local: bool
     size_bytes: Optional[int] = None
 
 
-# Key naming mirrors the adaLN curve contract (adaln_form, curve_dim, curve_grid): a form tag plus the parameters needed to reproduce the form
 _CURATED: tuple[ControlNetCatalogEntry, ...] = (
     ControlNetCatalogEntry(
         id = "flux-union-pro",
@@ -76,7 +71,6 @@ _CURATED: tuple[ControlNetCatalogEntry, ...] = (
 
 
 def controlnets_dir() -> Path:
-    """Local directory Unsloth scans for user-provided ControlNet model folders; per-account, with the owner on the install root."""
     d = account_path("controlnets/diffusion")
     d.mkdir(parents = True, exist_ok = True)
     return d
@@ -89,8 +83,7 @@ def sanitize_id(raw: str) -> str:
 
 
 def _has_controlnet_weights(p: Path) -> bool:
-    """Needs real weights, not only config, so an interrupted download is rejected before
-    from_pretrained."""
+    """Rejects an interrupted download before from_pretrained."""
     names = (
         "diffusion_pytorch_model.safetensors",
         "diffusion_pytorch_model.bin",
@@ -110,7 +103,6 @@ def _has_controlnet_weights(p: Path) -> bool:
 
 
 def _scan_local() -> list[ControlNetCatalogEntry]:
-    """A local ControlNet is a directory containing a diffusers config + weights."""
     entries: list[ControlNetCatalogEntry] = []
     root = controlnets_dir()
     try:
@@ -120,7 +112,6 @@ def _scan_local() -> list[ControlNetCatalogEntry]:
     for p in children:
         if not p.is_dir():
             continue
-        # Require BOTH config and a loadable weight/index (a config-only folder is incomplete).
         if not (p / "config.json").exists() or not _has_controlnet_weights(p):
             continue
         entries.append(
@@ -136,7 +127,6 @@ def _scan_local() -> list[ControlNetCatalogEntry]:
 
 
 def list_controlnets(*, family: Optional[str] = None) -> list[ControlNetCatalogEntry]:
-    """Curated + local ControlNets, optionally family-filtered; network only in resolve()."""
     merged = list(_CURATED) + _scan_local()
     if family:
         fam = family.strip().lower()
@@ -150,12 +140,11 @@ def _catalog_by_id() -> dict[str, ControlNetCatalogEntry]:
 
 
 def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> ResolvedControlNet:
-    """Refuses a ControlNet tagged for another family (architecture-specific; loads wrongly)."""
+    """A ControlNet is architecture-specific and loads wrongly on another family."""
     entry = _catalog_by_id().get(spec_id)
     if entry is None:
         entry = next((e for e in _CURATED if e.repo_id and e.repo_id == spec_id), None)
     if entry is not None:
-        # A direct API call could send an entry for another family; reject it before any download.
         fam = (family or "").strip().lower()
         if entry.families and fam and fam not in {f.lower() for f in entry.families}:
             raise ValueError(
@@ -173,7 +162,7 @@ def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> Resolve
             spec_id, entry.repo_id, is_local = False, size_bytes = entry.size_bytes
         )
 
-    # A bare HF repo id (owner/name). STRICT shape so a filesystem-looking id can never reach from_pretrained.
+    # Strict shape so a filesystem-looking id never reaches from_pretrained.
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", spec_id):
         return ResolvedControlNet(spec_id, spec_id, is_local = False)
 
@@ -190,7 +179,7 @@ def is_downloaded(entry: ControlNetCatalogEntry) -> bool:
 
 
 def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) -> Optional[int]:
-    """Size of the weights at 16 bits, asked before any download; None when unknown."""
+    """Size at 16 bits, before any download; None when unknown."""
     if resolved.size_bytes:
         return resolved.size_bytes >> 20
     from . import diffusion_component_sizes as sizes
@@ -231,7 +220,7 @@ def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) ->
         return None
 
 
-# Union ControlNet mode indices: a union model selects its head via an integer ``control_mode``.
+# Integer control_mode that selects a union model's head.
 _UNION_CONTROL_MODES: dict[str, int] = {
     "canny": 0,
     "tile": 1,
@@ -244,10 +233,10 @@ _UNION_CONTROL_MODES: dict[str, int] = {
 
 
 def union_control_mode(spec_id: str, control_type: str) -> Optional[int]:
-    """A typo'd control type raises so the route returns 400, never running the wrong union head."""
+    """Raises on a typo'd control type so the union never runs the wrong head."""
     entry = _catalog_by_id().get(spec_id)
     if entry is None:
-        # match on repo_id too (the catalog is keyed by short id), else the union runs the wrong head
+        # The catalog is keyed by short id, so match repo_id too or the union runs the wrong head.
         entry = next((e for e in _CURATED if e.repo_id and e.repo_id == spec_id), None)
     if entry is None or not entry.is_union:
         return None
@@ -294,7 +283,6 @@ def supports_controlnet(
     model_kind: Optional[str],
     transformer_quant: Optional[str],
 ) -> bool:
-    """GGUF, INT8 and FP8 only for _QUANTIZED_FAMILIES; an SDXL GGUF is a whole pipeline."""
     if not family or not has_controlnet_pipeline:
         return False
     if engine != "diffusers":

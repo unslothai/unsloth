@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An all-zero reading means unmeasured, not empty; only zeros are ignored because bytes can
-// legitimately fall within one generation (XET to HTTP reclaim, partial purge).
+// Only zeros are ignored; bytes may legitimately fall.
 
 import assert from "node:assert/strict";
 import test from "node:test";

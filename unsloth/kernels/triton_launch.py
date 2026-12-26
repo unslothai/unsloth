@@ -3,7 +3,8 @@
 
 # Low overhead eager launches: the first call per specialization goes through Triton, later ones
 # launch the compiled kernel directly, skipping JITFunction's per-call argument binding. The key
-# covers what Triton specializes on: dtypes, 16 byte alignment, ints == 1 / % 16 / > int32, options.
+# covers what Triton specializes on: dtypes, 16 byte alignment, ints == 1 / % 16 / > int32, options,
+# and on ROCm whether a tensor's storage is below 2 GiB (its kernels then use 32 bit offsets).
 
 import hashlib
 import os
@@ -26,6 +27,7 @@ except ImportError:
 
 __all__ = [
     "launch",
+    "launch_eager",
     "relaunch",
     "tag_compile_cache",
     "sync_compile_cache_tag_to_workers",
@@ -33,12 +35,27 @@ __all__ = [
 
 # CPU-only torch builds have no CUDA stream binding.
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_HIP = is_rocm_torch(torch)
+_INT32 = 1 << 31
+
+
+def _launcher_known():
+    # The ROCm launchers of Triton 3.6 and newer take the arguments used here.
+    try:
+        return tuple(int(part) for part in triton.__version__.split(".")[:2]) >= (3, 6)
+    except Exception:
+        return False
+
+
 _ENABLED = (
     _raw_stream is not None
-    and not is_rocm_torch(torch)
+    and (not _HIP or _launcher_known())
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
+# id(kernel) -> (kernel, positions of the constexprs among its args). The key holds the id (hashing a JITFunction runs
+# Python code), so the kernel is kept alive here.
+_KERNELS = {}
 _knobs = getattr(triton, "knobs", None)
 
 
@@ -58,10 +75,19 @@ def _hooks_set():
     )
 
 
+def _tensor_key(arg):
+    if not _HIP:
+        return arg.dtype, arg.data_ptr() & 15
+    # Triton up to 3.9 compares the storage with 2**31 - 1, newer ones with 2**31 - 2.
+    size = arg.untyped_storage().nbytes()
+    return arg.dtype, arg.data_ptr() & 15, (size < _INT32 - 1) + (size < _INT32)
+
+
 def relaunch(entry, grid, device_index, args):
     """Re-runs the cache entry from launch() on device_index (the current device); args must match
-    its dtypes, 16 byte alignment and integer specialization; False means use launch()."""
-    if not _ENABLED or _hooks_set():
+    its dtypes, 16 byte alignment and integer specialization; False means use launch() (always on ROCm,
+    where the size of each tensor's storage has to be looked at too)."""
+    if not _ENABLED or _HIP or _hooks_set():
         return False
     compiled, tail = entry
     compiled.run(
@@ -80,21 +106,31 @@ def relaunch(entry, grid, device_index, args):
     return True
 
 
+def _number_key(arg):
+    return (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
+
+
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """kernel[grid](*args, **constexprs, **options) on the current stream of device_index, which
-    must be the current device. args are the runtime arguments in signature order, before every
-    constexpr: n_tensors tensors, then integers or floats. Returns the cache entry relaunch() takes, or None."""
+    must be the current device. args are the arguments in signature order up to the trailing
+    constexprs: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or
+    None (always on ROCm, so callers keep no plan, and no tensors with it, that relaunch() would refuse)."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
+        known = _KERNELS.get(id(kernel))
+        if known is None:
+            baked = [i for i in getattr(kernel, "constexprs", ()) if i < len(args)]
+            known = _KERNELS[id(kernel)] = (kernel, baked)
         key = (
-            kernel,
+            id(kernel),
             device_index,
             tuple(constexprs.values()),
             tuple(options.values()),
-            tuple([(arg.dtype, arg.data_ptr() & 15) for arg in args[:n_tensors]]),
+            tuple([args[i] for i in known[1]]),
+            tuple(map(_tensor_key, args[:n_tensors])),
             tuple(
                 [
-                    (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
+                    _tensor_key(arg) if isinstance(arg, torch.Tensor) else _number_key(arg)
                     for arg in args[n_tensors:]
                 ]
             ),
@@ -116,7 +152,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
                     *args,
                     *tail,
                 )
-                return entry
+                return None if _HIP else entry
             except Exception:
                 # A Triton build whose launcher takes other arguments: use its own path from now.
                 _ENABLED = False
@@ -127,10 +163,20 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             if len(names) == len(constexprs):
                 compiled.run  # loads the module now, so the fast path never does
                 entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
-                return entry
+                return None if _HIP else entry
         return None
     kernel[grid](*args, **constexprs, **options)
     return None
+
+
+def launch_eager(kernel, grid, args, n_tensors, constexprs, device, **options):
+    """launch() for a plain call on a GPU, kernel[grid] while compiling and everywhere else."""
+    # is_compiling first: Dynamo must not read (and guard on) the mutable _ENABLED.
+    if not torch.compiler.is_compiling() and _ENABLED and device.type == "cuda":
+        if isinstance(kernel, triton.runtime.jit.JITFunction):
+            launch(kernel, grid, args, n_tensors, constexprs, device.index, **options)
+            return
+    kernel[grid](*args, **constexprs, **options)
 
 
 try:

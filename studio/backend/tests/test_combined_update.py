@@ -53,8 +53,6 @@ LEGACY_JOB_FIELDS = {
 
 
 class _FakeInstallerPopen:
-    """Stands in for the streamed llama installer process."""
-
     def __init__(
         self,
         cmd,
@@ -104,7 +102,6 @@ def _patch_llama_installer(
 
 
 def _write_llama_install(dir_: Path, tag: str) -> str:
-    """Create a fake llama prebuilt install and return the llama-server path."""
     bin_dir = dir_ / "build" / "bin"
     bin_dir.mkdir(parents = True, exist_ok = True)
     binary = bin_dir / "llama-server"
@@ -127,7 +124,6 @@ def _write_whisper_install(
     tag: str,
     backend: str = "cpu",
 ) -> str:
-    """Create a fake whisper prebuilt install and return the whisper-server path."""
     bin_dir = dir_ / "build" / "bin"
     bin_dir.mkdir(parents = True, exist_ok = True)
     binary = bin_dir / "whisper-server"
@@ -194,7 +190,6 @@ def _setup_llama(
     installed = "b9493",
     latest = "b9518",
 ):
-    """Marker-managed llama install; behind when installed != latest."""
     install_dir = tmp_path / "llama.cpp"
     binary = _write_llama_install(install_dir, installed)
     monkeypatch.setattr(upd, "_find_binary", lambda: binary)
@@ -210,7 +205,6 @@ def _setup_whisper(
     installed = "v1.9.1-unsloth.1",
     latest = "v1.9.2-unsloth.1",
 ):
-    """Marker-managed whisper install; behind when latest is newer."""
     install_dir = tmp_path / "whisper.cpp"
     binary = _write_whisper_install(install_dir, installed)
     monkeypatch.setattr(wupd, "_find_binary", lambda: binary)
@@ -226,8 +220,6 @@ def _patch_whisper_phase(
     to_tag = "v1.9.2-unsloth.1",
     error = None,
 ):
-    """Record whisper phase runs without touching a real installer."""
-
     def _run(phase, set_progress):
         events.append("whisper")
         if error is not None:
@@ -256,7 +248,6 @@ def _setup_audio(
     error = None,
     reload_required = False,
 ):
-    """An offered audio.cpp phase whose runs are recorded instead of installing."""
     plans = []
 
     def _plan(**kw):
@@ -309,7 +300,6 @@ def test_status_payload_is_exact_superset_of_legacy_fields(monkeypatch, tmp_path
 
 
 def test_status_whisper_only_release_waits_for_llama(monkeypatch, tmp_path):
-    # llama current, whisper behind: whisper.cpp alone never raises the update item.
     _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
     _setup_whisper(monkeypatch, tmp_path)
     st = upd.get_update_status(force_refresh = True)
@@ -434,7 +424,7 @@ def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path, platform, pin)
     assert plan["phase"]["install_dir"] == install_dir
     assert plan["phase"]["repo"] == "unslothai/whisper.cpp"
     assert plan["phase"]["backend"] == "cpu"
-    # Unpinned, /releases/latest can lag and loop reinstalls. A Mac stays unpinned: an older release may have its build.
+    # Unpinned latest can lag and loop reinstalls; a Mac stays unpinned for an older build.
     assert plan["phase"]["pin_release_tag"] == pin
 
 
@@ -685,7 +675,6 @@ def test_apply_llama_only_when_whisper_current(monkeypatch, tmp_path):
 
 
 def test_apply_whisper_only_release_starts_no_job(monkeypatch, tmp_path):
-    # llama current + whisper behind: nothing to ride with, so the apply refuses as up to date.
     _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
     _setup_whisper(monkeypatch, tmp_path)
     (tmp_path / "install_whisper_prebuilt.py").write_text("stub")
@@ -701,7 +690,6 @@ def test_apply_whisper_only_release_starts_no_job(monkeypatch, tmp_path):
 
 
 def test_a_failed_whisper_phase_can_be_retried_alone(monkeypatch, tmp_path):
-    # llama updated but whisper failed: llama is now current, and Retry must still reach whisper.
     _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
     _setup_whisper(monkeypatch, tmp_path)
     (tmp_path / "install_whisper_prebuilt.py").write_text("stub")
@@ -724,7 +712,6 @@ def test_a_failed_whisper_phase_can_be_retried_alone(monkeypatch, tmp_path):
 
 
 def test_apply_whisper_rides_with_audio(monkeypatch, tmp_path):
-    # llama current, whisper and audio.cpp behind: whisper updates in the audio.cpp round.
     _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
     _setup_whisper(monkeypatch, tmp_path)
     (tmp_path / "install_whisper_prebuilt.py").write_text("stub")
@@ -742,10 +729,7 @@ def test_apply_whisper_rides_with_audio(monkeypatch, tmp_path):
 
 
 def test_whisper_reload_never_raises_job_reload_flag(monkeypatch, tmp_path):
-    # A whisper update (riding with audio.cpp) that had to unload a warm sidecar reports
-    # reload_required on its phase, but the JOB flag stays down: the chat
-    # frontend resyncs (and clears the local checkpoint) off the job flag,
-    # which must mean "the llama server changed", not "the sidecar restarted".
+    # Whisper reloads must not raise the job flag, which makes the frontend clear its checkpoint.
     _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
     _setup_whisper(monkeypatch, tmp_path)
     _setup_audio(monkeypatch, [])
@@ -885,8 +869,7 @@ def test_chained_progress_windows(monkeypatch, tmp_path):
     assert upd.start_update()["started"] is True
     job = _wait_for_job()
     assert job["state"] == "success", job
-    # Slices are normalized over the runnable phases: llama, whisper, and the model reload that rides along
-    # with every llama update (#21984) even when it then finds nothing to reload.
+    # Progress counts the reload phase even when it is skipped (#21984).
     assert job["phases"]["reload"]["state"] == "skipped"
     total = upd._LLAMA_PHASE_WEIGHT + upd._WHISPER_PHASE_WEIGHT + upd._RELOAD_PHASE_WEIGHT
     llama, whisper = upd._LLAMA_PHASE_WEIGHT / total, upd._WHISPER_PHASE_WEIGHT / total
@@ -918,8 +901,7 @@ def _llama_installed_as(monkeypatch, backend, asset, *, whisper_kind):
 
 
 def test_a_migrated_llama_re_pairs_the_chained_phase(monkeypatch):
-    """The plan named the backend whisper was installed against, and the llama phase has
-    since replaced it: a slim install would hardlink a ggml that is no longer there."""
+    """A slim install hardlinks llama's ggml, which a backend migration replaced."""
     seen = {}
     monkeypatch.setattr(
         wupd,
@@ -938,8 +920,6 @@ def test_a_migrated_llama_re_pairs_the_chained_phase(monkeypatch):
 
 
 def test_a_self_contained_install_keeps_its_own_backend(monkeypatch):
-    """The control: only a slim install rides llama's ggml, so only it follows the
-    migration. A fat one carries its own and llama's backend is not its backend."""
     monkeypatch.setattr(
         wupd, "_resolve_prebuilt_for_host", lambda **_kw: {"prebuilt_available": True}
     )
@@ -951,7 +931,6 @@ def test_a_self_contained_install_keeps_its_own_backend(monkeypatch):
 
 
 def test_an_ordinary_update_leaves_the_phase_alone(monkeypatch):
-    """No migration, no re-pair: the backend the plan named is the one llama still has."""
     monkeypatch.setattr(
         wupd, "_resolve_prebuilt_for_host", lambda **_kw: {"prebuilt_available": True}
     )
@@ -965,8 +944,6 @@ def test_an_ordinary_update_leaves_the_phase_alone(monkeypatch):
 
 
 def test_a_slim_pairing_gap_skips_instead_of_failing_the_job(monkeypatch):
-    """The state the pipeline was in for ten days: no whisper release paired to the
-    llama being installed, so the phase exits 2 and fails a job llama already won."""
     monkeypatch.setattr(
         wupd,
         "_resolve_prebuilt_for_host",
@@ -985,8 +962,7 @@ def test_a_slim_pairing_gap_skips_instead_of_failing_the_job(monkeypatch):
 
 
 def test_the_pre_flight_probes_the_release_that_would_be_installed(monkeypatch):
-    """Probe the release that will be installed, since probing another can skip a valid update or
-    wave through a doomed one; latest can lag the published_at pin (issue 6219)."""
+    """Probe the release that will install: latest can lag the published_at pin (issue 6219)."""
     seen = {}
 
     def spy(**kw):
@@ -1015,7 +991,6 @@ def test_a_workable_pairing_still_installs(monkeypatch):
 
 
 def test_a_legacy_fat_install_is_pre_flighted_too(monkeypatch):
-    """The pre-flight checks the target release, since a fat marker omits install_kind by design."""
     monkeypatch.setattr(
         wupd,
         "_resolve_prebuilt_for_host",
@@ -1027,7 +1002,7 @@ def test_a_legacy_fat_install_is_pre_flighted_too(monkeypatch):
 
     monkeypatch.setattr(wupd, "run_chained_phase", must_not_install)
 
-    # No install_kind at all: the legacy fat marker, read because llama moved backends.
+    # Missing install_kind marks a legacy fat marker, read after llama moved backends.
     _llama_installed_as(monkeypatch, "vulkan", "vulkan.zip", whisper_kind = None)
     assert wupd.run_chained_phase_after_llama(_slim_phase(), lambda _f: None) == {
         "skipped": True,
@@ -1036,8 +1011,7 @@ def test_a_legacy_fat_install_is_pre_flighted_too(monkeypatch):
 
 
 def test_a_fat_target_release_is_never_reported_incompatible(monkeypatch):
-    """Why probing unconditionally costs nothing: _slim_release_incompatibility explains
-    only a slim pairing failure, so a fat target can never be reported incompatible."""
+    """Probing unconditionally costs nothing: only a slim pairing failure reads as incompatible."""
     monkeypatch.setattr(
         wupd,
         "_resolve_prebuilt_for_host",
@@ -1058,7 +1032,6 @@ def test_a_fat_target_release_is_never_reported_incompatible(monkeypatch):
     ],
 )
 def test_a_pre_flight_that_cannot_answer_still_attempts_the_install(monkeypatch, resolved):
-    """A pre-flight that cannot answer must attempt the install, not skip it as a pairing gap."""
     monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", lambda **_kw: resolved)
     monkeypatch.setattr(wupd, "run_chained_phase", lambda phase, _sp: {"to_tag": "v1"})
 
@@ -1076,7 +1049,6 @@ def test_a_probe_that_raises_still_attempts_the_install(monkeypatch):
 
 
 def test_an_incompatible_release_that_slips_past_the_pre_flight_still_errors(monkeypatch):
-    """The pre-flight narrows when exit 2 happens; it must never swallow it."""
     monkeypatch.setattr(
         wupd, "_resolve_prebuilt_for_host", lambda **_kw: {"prebuilt_available": True}
     )
@@ -1088,9 +1060,6 @@ def test_an_incompatible_release_that_slips_past_the_pre_flight_still_errors(mon
 
     with pytest.raises(wupd._flow.InstallerExit):
         wupd.run_chained_phase_after_llama(_slim_phase(), lambda _f: None)
-
-
-# --- audio.cpp: the third phase ---
 
 
 def test_status_union_audio_only_surfaces_update(monkeypatch, tmp_path):
@@ -1195,7 +1164,6 @@ def test_apply_runs_llama_then_whisper_then_audio(monkeypatch, tmp_path):
     job = _wait_for_job()
     assert job["state"] == "success", job
     assert events == ["llama", "whisper", "audio"]
-    # The legacy to_tag still names the llama build.
     assert job["to_tag"] == "b9518"
 
 

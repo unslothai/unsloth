@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled sm75 fp16 no-bias native W8A8 Linears run CUTLASS through an opaque op only when armed at load from a
-shipped verdict (others keep _int_mm and race at idle). CPU: fake CUDA tensors; card, probe, store, kernel stubbed."""
-
 from __future__ import annotations
 
 import contextlib

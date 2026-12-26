@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan ordinals must not be read as ROCm ids: a Ryzen iGPU is Vulkan0 and ROCm 1 beside an R9700
-that is Vulkan1 and ROCm 0. No GPU required."""
+"""A Ryzen iGPU is Vulkan0 and ROCm 1 beside an R9700 that is Vulkan1 and ROCm 0."""
 
 from __future__ import annotations
 

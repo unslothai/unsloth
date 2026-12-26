@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
+// No app imports: node tests load this.
 
 import type { AudioGalleryClip } from "./api";
 
-/** Display order. Mirrors _STEM_ORDER in studio/backend/routes/inference.py. */
+/** Mirrors _STEM_ORDER in studio/backend/routes/inference.py. */
 export const STEM_ORDER: readonly string[] = [
   "vocals",
   "drums",
@@ -74,7 +74,6 @@ function settingsStems(clip: AudioGalleryClip): string[] | null {
     : null;
 }
 
-/** A row's summary: "4 stems", "2 of 4 stems", or a lone output's name ("Voice"). */
 export function separationGroupSummary(
   group: Pick<SeparationGroup, "stems" | "complete" | "expectedStems">,
 ): string {

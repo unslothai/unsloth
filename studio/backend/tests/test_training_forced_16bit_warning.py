@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A forced 4-bit -> 16-bit load must surface as a run warning, not only a log line."""
-
 import ast
 from pathlib import Path
 
@@ -31,7 +29,7 @@ def _sets(node, key, value):
 
 
 def test_route_marks_the_flip_it_makes():
-    """Each 4-bit -> 16-bit flip is marked forced, except GGUF runs, which never had a 4-bit load."""
+    """GGUF runs never had a 4-bit load, so their flip is not marked forced."""
     tree = ast.parse((BACKEND / "routes" / "training.py").read_text(encoding = "utf-8"))
     flips = [
         node

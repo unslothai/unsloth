@@ -71,8 +71,7 @@ def _model(arch):
 def _trainable_model(arch):
     model = _model(arch)
     if arch == "dbrx":
-        # Some transformers releases (5.5.x) size the DBRX router on ffn_hidden_size instead of
-        # d_model, so plain transformers cannot run a forward pass when the two differ.
+        # transformers 5.5.x may size the DBRX router wrongly.
         router = [m for n, m in model.named_modules() if n.endswith("router.layer")]
         if router and router[0].in_features != H:
             pytest.skip(

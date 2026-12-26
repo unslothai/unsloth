@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// engramPrecision: null loads the quant's own Engram table, a precision swaps in the repo's
-// standalone table. GGUF llama-server loads only.
+// null loads the quant's own Engram table.
 
 import assert from "node:assert/strict";
 import test from "node:test";

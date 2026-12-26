@@ -13,10 +13,8 @@ import {
 
 type Handling = "applied" | "reported" | "ignored";
 
-// Lists every infotext key AUTOMATIC1111 and Forge write; applied keys change the image, ignored
-// keys (hashes, writer, version) set nothing, and unhandled keys fall through to reported.
+// Applied keys change the image, ignored keys set nothing, unhandled keys are reported.
 const KEYS: Array<[string, string, Handling]> = [
-  // create_infotext
   ["Steps", "30", "applied"],
   ["Sampler", "Euler a", "applied"],
   ["Schedule type", "Karras", "applied"],
@@ -45,8 +43,7 @@ const KEYS: Array<[string, string, Handling]> = [
   ["RNG", "CPU", "reported"],
   ["Version", "v1.10.1", "ignored"],
   ["User", "someone", "ignored"],
-  // extra_generation_params (modules, scripts, extensions-builtin)
-  // Maps onto Hires fix (lib/hires-choice.ts); the others need a factor beside them, so alone they are reported.
+  // Of the Hires keys only upscale applies; the others alone lack a factor and are reported.
   ["Hires upscale", "2", "applied"],
   ["Hires steps", "10", "reported"],
   ["Hires upscaler", "Latent", "reported"],
@@ -106,17 +103,14 @@ const KEYS: Array<[string, string, Handling]> = [
   ["Script", "X/Y/Z plot", "reported"],
   ["Lora hashes", '"add-detail-xl: 9c783c8ce46c"', "ignored"],
   ["TI hashes", '"easynegative: c74b4e810b03"', "reported"],
-  // Forge
   ["Distilled CFG Scale", "3.5", "reported"],
   ["Module 1", "ae", "reported"],
   ["Diffusion in Low Bits", "bnb-nf4", "reported"],
   ["Original Size", "1024x1024", "reported"],
-  // Civitai and other writers
   ["Hashes", '{"model": "31e35c80fc"}', "ignored"],
   ["Civitai resources", '[{"type": "checkpoint"}]', "ignored"],
   ["Civitai metadata", "{}", "ignored"],
   ["Created Date", "2024-05-01T00:00:00.000Z", "ignored"],
-  // A key nobody lists yet still falls through to "reported", never silently.
   ["Some future setting", "on", "reported"],
 ];
 
@@ -160,8 +154,7 @@ test("numbers past the request bounds are reported as clamped", () => {
   ]);
 });
 
-// Prompt content, not a key: A1111 attention syntax and its escaped literal brackets are kept in the
-// prompt as written and named unless the engine (sd.cpp) parses A1111 syntax itself.
+// A1111 attention syntax stays in the prompt and is named unless the engine parses it.
 const PROMPT_CONTENT: Array<[string, string[], string[]]> = [
   ["a (red:1.2) car", ["(red:1.2)"], []],
   ["a ((red)) car, [blurry]", ["((red))", "[blurry]"], []],

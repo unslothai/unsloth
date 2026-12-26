@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued LTX-2.5 image-to-video clips that share one denoise (video_batch): each row is built from its own start
-frame (its own CRF round trip, VAE encode, first-frame overwrite and noise draw, in both stages), a neighbour never
-changes a clip, each clip's prompt still reaches the encoder alone through the condition pipeline, and text-to-video and
-image-to-video clips never share a batch. Auto renders them one at a time unless UNSLOTH_VIDEO_BATCH_LTX25_I2V=1 or
-UNSLOTH_VIDEO_BATCH=force.
-
-The numeric tests run the tiny real Diffusers LTX-2 pipeline of test_video_batch_ltx25 on the CPU through the real
-VideoBackend; they skip where this Diffusers has no LTX-2 pipeline."""
-
 from __future__ import annotations
 
 import base64
@@ -60,7 +51,7 @@ def backend(monkeypatch):
     from core.inference import video_ltx25
 
     monkeypatch.setenv(_I2V_ENV, "1")
-    # The reference scales a start frame to a 1536 px long side before its CRF round trip; a tiny canvas needs less.
+    # The reference scales start frames to a 1536 px long side; a tiny canvas needs less.
     monkeypatch.setattr(video_ltx25, "LTX25_FIRST_FRAME_LONG_EDGE", 64)
     calls: list = []
     backend = base._backend(monkeypatch, calls)
@@ -94,9 +85,6 @@ def _batch(backend, rows):
     base._wait_idle(backend)
 
 
-# ---- numerics on a tiny real pipeline ----------------------------------------------------------
-
-
 def test_each_batched_first_frame_clip_is_its_own_solo_render(backend, saved, stages):
     import numpy as np
 
@@ -120,12 +108,9 @@ def test_each_batched_first_frame_clip_is_its_own_solo_render(backend, saved, st
     after = video_batch.counts()
     assert after["batches"] == before["batches"] + 1
     assert after["rows"] == before["rows"] + 2
-    # One denoiser call per step holds both clips (8 distilled steps, plus 3 in stage two).
     steps = 8 + (3 if stages == "two_stage" else 0)
     assert rows_seen == [2] * steps
-    # Each start frame is encoded alone, once per stage, as in its own render.
     assert encodes == [1, 1] * (2 if stages == "two_stage" else 1)
-    # Each clip's prompt reaches the encoder alone, through the condition pipeline too.
     assert backend.encode_calls and all(
         len(p) == 1 for p in backend.encode_calls
     ), backend.encode_calls
@@ -134,7 +119,7 @@ def test_each_batched_first_frame_clip_is_its_own_solo_render(backend, saved, st
         frames, audio = base._clip(saved, batched)
         solo_frames, solo_audio = base._clip(saved, solo)
         assert frames.shape == solo_frames.shape and audio.shape == solo_audio.shape
-        # A batch-shape GEMM floor (float32 here), never a neighbour's frame, noise or prompt.
+        # A batch-shape GEMM floor (float32), never a neighbour's frame, noise or prompt.
         assert np.abs(frames.astype(np.int16) - solo_frames.astype(np.int16)).max() <= 1
         assert np.abs(audio - solo_audio).max() < 1e-4
         assert saved[batched][1]["conditioning"] == saved[solo][1]["conditioning"]
@@ -161,7 +146,6 @@ def test_a_neighbours_start_frame_prompt_and_seed_never_change_a_clip(
     _batch(backend, rows("b", ("a very long and loud parade with drums", 91, GREEN)))
     frames_a, audio_a = base._clip(saved, f"a-{target_row}")
     frames_b, audio_b = base._clip(saved, f"b-{target_row}")
-    # Same execution shape, only the neighbour changed: the target clip is bit-identical, frames and soundtrack.
     assert np.array_equal(frames_a, frames_b)
     assert np.array_equal(audio_a, audio_b)
     other = 1 - target_row
@@ -179,7 +163,7 @@ def test_auto_renders_first_frame_clips_one_at_a_time_until_opted_in(
 ):
     monkeypatch.setenv(video_batch.ENV, batch_mode)
     if batch_mode == "auto":
-        # A CPU load never batches on Auto; take the load gate out so only the first-frame switch decides.
+        # A CPU load never batches on Auto; bypass the load gate so only the first-frame switch decides.
         monkeypatch.setattr(video_batch, "load_decline_reason", lambda state: None)
     if switch is None:
         monkeypatch.delenv(_I2V_ENV, raising = False)
@@ -213,12 +197,8 @@ def test_a_text_clip_never_joins_a_first_frame_batch(backend, saved):
     assert "i1" in saved and "t1" not in saved
 
 
-# ---- the condition pipeline's prompt encoder ---------------------------------------------------
-
-
 def test_the_condition_pipeline_encodes_through_the_pipes_current_encoder(monkeypatch):
-    """Built once and cached, the condition pipeline must still see a per-clip encoder a batch installs later on the
-    pipe; a copy of the pipe's encoder taken at build time would encode every clip's prompt as one batch."""
+    """The cached condition pipeline must see a per-clip encoder a batch installs later on the pipe."""
     from core.inference import video_ltx25
 
     calls: list = []
@@ -230,12 +210,8 @@ def test_the_condition_pipeline_encodes_through_the_pipes_current_encoder(monkey
         cond.encode_prompt(prompt = ["a cat on a sofa", "a dog"], negative_prompt = None, **kwargs)
     assert calls == [["a cat on a sofa"], ["a dog"]]
     calls.clear()
-    # Outside a batch it is the pipe's own encoder again.
     cond.encode_prompt(prompt = "a fox", negative_prompt = None, **kwargs)
     assert calls == [["a fox"]]
-
-
-# ---- per-row conditions, on a stub ------------------------------------------------------------
 
 
 class _Condition:
@@ -250,7 +226,7 @@ class _Condition:
 
 
 class _Runner:
-    """Records each ``prepare_latents`` call; a row's latents carry its start frame's id and its generator's."""
+    """A row's latents carry its start frame's id and its generator's."""
 
     def __init__(self):
         self.seen: list = []
@@ -306,14 +282,12 @@ def test_per_row_conditions_give_each_row_its_own_start_frame_and_generator():
     assert [s["generator"] for s in runner.seen] == [1, 2, 3]
     assert [s["batch_size"] for s in runner.seen] == [1, 1, 1]
     assert [s["latents"] for s in runner.seen] == [[[0.0]], [[1.0]], [[2.0]]]
-    # The stage's strength and every other argument pass through untouched.
     assert {s["strength"][0] for s in runner.seen} == {0.7}
     assert {s["noise_scale"] for s in runner.seen} == {0.9}
     latents, mask, clean, coords = out
     assert latents[:, 0, 0].tolist() == [10.0, 20.0, 30.0]
     assert mask[:, 0, 0].tolist() == [1.0, 2.0, 3.0]
     assert clean.shape == latents.shape and coords is None
-    # Restored on exit.
     assert runner.prepare_latents == original and "prepare_latents" not in runner.__dict__
 
 
@@ -349,9 +323,6 @@ def test_a_dev_render_never_batches_start_frames():
         video_ltx25._render(object(), {"width": 64, "height": 64}, dev = True, image = [1, 2])
 
 
-# ---- which clips batch -----------------------------------------------------------------------
-
-
 def test_auto_keeps_ltx25_first_frame_clips_alone_until_opted_in(monkeypatch):
     frame = object()
     monkeypatch.delenv(video_batch.ENV, raising = False)
@@ -367,7 +338,6 @@ def test_auto_keeps_ltx25_first_frame_clips_alone_until_opted_in(monkeypatch):
     monkeypatch.delenv(video_batch.LTX25_I2V_ENV)
     monkeypatch.setenv(video_batch.ENV, "force")
     assert video_batch.first_frame_batches("ltx-2.5")
-    # An explicit 0 wins over force.
     monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "0")
     assert not video_batch.first_frame_batches("ltx-2.5")
 
@@ -382,7 +352,6 @@ def test_ltx25_first_frame_clips_batch_when_opted_in_unless_switched_off(monkeyp
         monkeypatch.setenv(video_batch.LTX25_I2V_ENV, off)
         assert not video_batch.first_frame_batches("ltx-2.5")
         assert video_batch.request_decline_reason(first_frame = frame, family = "ltx-2.5")
-        # Text-to-video LTX-2.5 and Wan first-frame clips are not this switch's.
         assert video_batch.request_decline_reason(family = "ltx-2.5") is None
         assert video_batch.first_frame_batches("wan2.2-ti2v-5b")
     monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "1")
@@ -412,14 +381,12 @@ def test_the_queue_hands_ltx25_first_frame_clips_to_a_first_frame_head(monkeypat
         entries.append(entry)
     head, image, text = entries
     monkeypatch.setattr(video_batch, "admitted_rows", lambda family, waiting, state = None: waiting)
-    # Auto: no first-frame batch until opted in.
     assert routes._batch_mates(head, [head, image, text]) == []
     monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "1")
     assert routes._batch_mates(head, [head, image, text]) == [image]
     assert routes._batch_mates(text, [text, image]) == []
     monkeypatch.setenv(video_batch.LTX25_I2V_ENV, "0")
     assert routes._batch_mates(head, [head, image]) == []
-    # Text-to-video clips still batch under the switch.
     other_text, _ = wan_base._entry("u", "u")
     other_text.clip_key = text.clip_key
     assert routes._batch_mates(text, [text, other_text]) == [other_text]

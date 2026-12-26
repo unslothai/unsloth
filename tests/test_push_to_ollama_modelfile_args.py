@@ -50,7 +50,6 @@ def _mappers():
 
 
 def _load(modelfile):
-    """Exec push_to_ollama beside stubs that carry the REAL signatures of what it calls."""
     seen = {}
 
     def create_ollama_modelfile(tokenizer, base_model_name, model_location):
@@ -77,7 +76,6 @@ def _load(modelfile):
 
 
 def _load_real():
-    """Same, but the real create_ollama_modelfile and the real templates."""
     mappers = _mappers()
     calls = []
     namespace = {

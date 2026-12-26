@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 with whole-module offload (24 GB cards) page-locks its weights beside the load, not in the first clip."""
-
 import gc
 import sys
 import threading
@@ -43,7 +41,6 @@ def _plan():
 
 @pytest.fixture
 def placed(fake, monkeypatch):  # noqa: F811
-    """A pipe placed by the real ``apply_memory_plan``; one 32 KiB chunk per module, "page-locked" on the CPU."""
     monkeypatch.delenv("UNSLOTH_DIFFUSION_MODULE_BACKGROUND_PIN", raising = False)
     monkeypatch.delenv(dm.BACKGROUND_PIN_ENV, raising = False)
     monkeypatch.setattr(dm, "_MODULE_PIN_MIN_BYTES", 1, raising = False)
@@ -59,9 +56,7 @@ def placed(fake, monkeypatch):  # noqa: F811
         pipe.model_cpu_offload_seq = "text_encoder->connectors->transformer->vae"
         dm.request_fast_pins(pipe)
         dm.request_background_pins(pipe)
-        if hasattr(
-            dm, "request_background_module_pins"
-        ):  # absent on main: the behaviour tests fail there
+        if hasattr(dm, "request_background_module_pins"):
             dm.request_background_module_pins(pipe, spare)
         dm.apply_memory_plan(pipe, _plan(), device = device)
         return pipe
@@ -74,7 +69,6 @@ def placed(fake, monkeypatch):  # noqa: F811
 
 
 def _locked(module):
-    """Whether the module's kept host weights lie in page-locked buffers (its parameters may be on the card)."""
     spans = [(h._arr.ctypes.data, h.size) for h in _FakeRegistered.made if h.registered]
     kept = module.__dict__[dm._KEEP_ATTR]["host"].values()
     return bool(kept) and all(any(a <= t.data_ptr() < a + n for a, n in spans) for t in kept)
@@ -91,7 +85,7 @@ def test_the_weights_are_locked_before_the_first_request(placed):
         assert all(torch.equal(a, b) for a, b in zip(before[name], module.parameters())), name
     made = len(_FakeRegistered.made)
     pipe.transformer._hf_hook.pre_forward(pipe.transformer, torch.zeros(1, 8))
-    assert len(_FakeRegistered.made) == made  # the first onload uploads what is locked already
+    assert len(_FakeRegistered.made) == made
     assert next(pipe.transformer.parameters()).device.type == "meta"
     assert _locked(pipe.transformer)
 
@@ -133,7 +127,6 @@ def test_an_onload_waits_for_the_pin_that_replaces_its_weights(placed, monkeypat
 
 
 def test_a_clip_starts_beside_the_pin_and_each_module_waits_for_its_own(placed, monkeypatch):
-    """The prompt encodes while the denoiser is still being locked, and the connectors run without waiting for it."""
     pipe = placed()
     inside, release = threading.Event(), threading.Event()
     real = dm._pin_host_weights
@@ -212,7 +205,7 @@ def test_without_room_beside_the_encoders_copy_each_module_pins_on_its_first_use
 
 
 def test_without_that_room_the_load_only_waits_for_the_encoder(placed, monkeypatch):
-    """The room must also hold for the check in front of the encoder's start, which asks for less by itself."""
+    """The room must also cover the check before the encoder starts, which alone asks for less."""
     from core.inference import video_ltx25 as ltx25
 
     monkeypatch.delenv(ltx25.PIN_BESIDE_WORKER_ENV, raising = False)
@@ -278,7 +271,7 @@ def pipe_24gb(placed):
 
 
 def test_a_load_locks_the_weights_while_the_encoder_starts(pipe_24gb, fake_runtime, monkeypatch):  # noqa: F811
-    """The real ``load_pipeline``. Its stand-in torch cannot place modules, so it gets the pipe placed above."""
+    """The stand-in torch cannot place modules, so load_pipeline gets the pipe placed above."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     asked, events = [], []
 

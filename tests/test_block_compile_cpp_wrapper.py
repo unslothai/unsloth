@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Compiled decoder blocks run Inductor's C++ wrapper where it is available (unsloth/models/_block_compile.py).
-
-CPU: who gets it (UNSLOTH_BLOCK_CPP_WRAPPER, NVIDIA CUDA, Linux, torch floor, a C++ compiler), that the
-graphs-off region is the C++ one while CUDA graph regions keep the Python wrapper, that auto mode times
-launches on the Python wrapper first, and that a failed C++ build compiles the block with the Python
-wrapper in the same mode instead of demoting it. GPU: one compiled block forward and backward match the
-Python wrapper bit for bit.
-"""
-
 import importlib.util
 import os
 import sys
@@ -34,9 +25,9 @@ def _block_env(monkeypatch, tmp_path):
         "CXX",
     ):
         monkeypatch.delenv(key, raising = False)
-    # Warm-cache markers go to Inductor's cache dir: a fresh one per test, never the user's.
+    # Warm-cache markers go to Inductor's cache dir; never touch the user's.
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor_cache"))
-    # The toolchain probe installs a wrapper on torch's lazy C++ launch; restore it after each test.
+    # The toolchain probe patches torch's lazy C++ launch; restore it.
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
     except Exception:
@@ -53,17 +44,15 @@ def _load():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    # The fake-compile tests must not depend on this torch having the lazy C++ launch (torch < 2.14 has
-    # none); test_lazy_cpp_launch_reads_the_params_its_own_kernel_saved runs the real install.
+    # torch < 2.14 has no lazy C++ launch, so fake-compile tests stub the install.
     mod._real_install_cpp_wrapper_param_fix = mod._install_cpp_wrapper_param_fix
     mod._install_cpp_wrapper_param_fix = lambda: True
-    # A long Trainer run in progress; test_auto_switch_waits_for_enough_steps_left covers the gate.
     mod._cpp_wrapper_steps_left = lambda: 10**6
     return mod
 
 
 class BackendCompilerFailed(Exception):
-    """Named like torch's: _backend_compile_failed matches the class name in the MRO."""
+    """_backend_compile_failed matches this class name in the MRO."""
 
 
 def _toy_class():
@@ -86,11 +75,11 @@ def _fake_compile(calls, fail_cpp = False):
     def fake_compile(fn, **kwargs):
         cpp = bool((kwargs.get("options") or {}).get("cpp_wrapper"))
 
-        # fail_cpp: the block's C++ build fails while the toolchain probe passes (an op it cannot wrap).
+        # fail_cpp: the block's C++ build fails while the toolchain probe passes.
         probe = getattr(fn, "__name__", "") == "_cpp_wrapper_probe_fn"
 
         def compiled(*args, **kw):
-            if not probe:  # the toolchain probe passes and is not a block call
+            if not probe:
                 calls.append("cpp" if cpp else "python")
             if cpp and fail_cpp and not probe:
                 raise BackendCompilerFailed("C++ compile error: g++ not found")
@@ -107,7 +96,7 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "0")
     assert M._cpp_wrapper_reason() == "UNSLOTH_BLOCK_CPP_WRAPPER=0"
     monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
-    assert M._cpp_wrapper_reason() is None  # forced on wherever Inductor has the option
+    assert M._cpp_wrapper_reason() is None
     monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
 
     import shutil
@@ -120,7 +109,6 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
     assert M._cpp_wrapper_reason() is None
-    # Auto mode only on the GPU class measured to gain; forcing it on still works anywhere.
     for name in (
         "NVIDIA L40S",
         "NVIDIA RTX PRO 6000 Blackwell Server Edition",
@@ -179,8 +167,6 @@ def test_graphs_off_region_is_the_cpp_one(monkeypatch):
 
 
 def test_cpp_region_waits_for_a_long_run(monkeypatch, capsys):
-    """Short runs never pay the C++ build: until the layers average the threshold in calls, the
-    Python region runs."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     M = _load()
     assert M._CPP_WRAPPER_AFTER == 2000
@@ -193,7 +179,7 @@ def test_cpp_region_waits_for_a_long_run(monkeypatch, capsys):
     first, second = cls(), cls()
     x = torch.randn(2, 4, 8)
     with torch.no_grad():
-        # Each layer's first call also runs the grad-mode trial: 2 + 2 + 1 + 1 counted calls, 2 layers.
+        # Each layer's first call also runs the grad-mode trial, which counts as a call.
         first(x)
         second(x)
         first(x)
@@ -206,7 +192,6 @@ def test_cpp_region_waits_for_a_long_run(monkeypatch, capsys):
     assert calls and set(calls) == {"cpp"}, calls
     assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 0}
     assert "C++ wrapper (once, about a minute)" in capsys.readouterr().out
-    # A deleted first model does not stall the count for the next one.
     calls.clear()
     M2 = _load()
     monkeypatch.setattr(M2, "_CPP_WRAPPER_REASON", None)
@@ -225,8 +210,6 @@ def test_cpp_region_waits_for_a_long_run(monkeypatch, capsys):
 
 
 def test_auto_switch_waits_for_enough_steps_left(monkeypatch, capsys):
-    """Past the call threshold, auto mode builds the C++ region only if the Trainer run has enough
-    optimizer steps left to win the cold build back; unknown steps left keep the Python wrapper."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     M = _load()
     assert M._CPP_WRAPPER_MIN_REMAINING == 700
@@ -273,9 +256,6 @@ def _run_toy(
 
 
 def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys):
-    """A C++ region that built and ran before (same Inductor cache dir) starts at the first call of a
-    later process, without the call threshold or the steps-left gate; a fresh cache dir or
-    UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 keeps both gates."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "warm"))
 
@@ -283,21 +263,18 @@ def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys)
         M = _load()
         monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
         assert M._CPP_WRAPPER_AFTER == 2000
-        monkeypatch.setattr(M, "_cpp_wrapper_steps_left", lambda: 150)  # a short run
+        monkeypatch.setattr(M, "_cpp_wrapper_steps_left", lambda: 150)
         return M
 
-    # Cold cache: a short auto run keeps the Python wrapper.
     calls = []
     _run_toy(auto_process(), monkeypatch, calls)
     assert set(calls) == {"python"}, calls
-    # A run that built the C++ region (forced here; a long auto run does the same) leaves the marker.
     M = _load()
     monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
     monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
     calls = []
     _run_toy(M, monkeypatch, calls)
     assert set(calls) == {"cpp"}, calls
-    # Warm cache: the next short auto run uses the C++ region from its first block call.
     capsys.readouterr()
     M = auto_process()
     calls = []
@@ -305,13 +282,11 @@ def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys)
     assert calls and set(calls) == {"cpp"}, calls
     assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 0}
     assert "from the first step" in capsys.readouterr().out
-    # Kill switch.
     monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "0")
     calls = []
     _run_toy(auto_process(), monkeypatch, calls)
     assert set(calls) == {"python"}, calls
     monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM")
-    # Another cache dir is cold again.
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "other"))
     calls = []
     _run_toy(auto_process(), monkeypatch, calls)
@@ -336,7 +311,6 @@ def test_failed_cpp_build_leaves_no_warm_marker(monkeypatch, tmp_path):
 
 
 def test_later_cpp_build_failure_drops_the_warm_marker(monkeypatch, tmp_path):
-    """The grad-mode C++ graph built and ran (marker written), then the no-grad one fails: the marker goes."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
     M = _load()
@@ -364,7 +338,6 @@ def test_later_cpp_build_failure_drops_the_warm_marker(monkeypatch, tmp_path):
 
 
 def test_warm_marker_waits_for_a_backward(monkeypatch, tmp_path):
-    """No-grad calls and a C++ backward that fails at .backward() leave no marker; a backward that ran does."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
     M = _load()
@@ -462,7 +435,7 @@ def test_wrapped_oom_is_not_a_failed_cpp_build(monkeypatch):
 
 
 def _fake_compile_backward_fails(calls):
-    """C++ regions run their forward, then fail like a lazily lowered backward whose C++ build breaks."""
+    """Mimics a lazily lowered C++ backward whose build breaks."""
 
     class _FailingBackward(torch.autograd.Function):
         @staticmethod
@@ -487,9 +460,7 @@ def _fake_compile_backward_fails(calls):
 
 
 def test_backward_build_failure_never_reaches_training(monkeypatch, capsys):
-    """Flip test: the C++ backward fails to build (AOTAutograd builds it lazily, at loss.backward()).
-    The switch-time probe catches it, every block keeps the Python wrapper, and training steps go on
-    with the same gradients as the Python wrapper alone."""
+    """AOTAutograd builds the C++ backward lazily, at loss.backward()."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
     M = _load()
     monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
@@ -502,14 +473,12 @@ def test_backward_build_failure_never_reaches_training(monkeypatch, capsys):
     for step in range(6):
         x = torch.randn(2, 4, 8, generator = torch.Generator().manual_seed(step), requires_grad = True)
         layer.zero_grad()
-        layer(x).square().sum().backward()  # must not raise, before or after the switch
+        layer(x).square().sum().backward()
         assert x.grad is not None and layer.proj.weight.grad is not None
-    # The switch-time probe (a small forward + backward built with the C++ wrapper) caught it: no block
-    # region was built, every block keeps the Python wrapper.
+    # No block region was built, so every block keeps the Python wrapper.
     assert M.CPP_WRAPPER_STATS == {"regions": 0, "fallbacks": 1}
     assert M._CPP_WRAPPER_BROKEN
     assert "failed a forward + backward probe" in capsys.readouterr().out
-    # The trial touched no parameter gradient: one more step equals the plain forward's.
     layer.zero_grad()
     x = torch.randn(2, 4, 8)
     layer(x).square().sum().backward()
@@ -517,7 +486,6 @@ def test_backward_build_failure_never_reaches_training(monkeypatch, capsys):
         cls.forward._unsloth_block_original(layer, x).square().sum(), layer.proj.weight
     )[0]
     torch.testing.assert_close(layer.proj.weight.grad, want)
-    # Later calls (and a new class) stay on the Python wrapper.
     calls.clear()
     other = _toy_class()
     M._wrap(other, dict(M._COMPILE_OPTIONS))
@@ -528,9 +496,7 @@ def test_backward_build_failure_never_reaches_training(monkeypatch, capsys):
 
 
 def test_lazy_cpp_launch_reads_the_params_its_own_kernel_saved(monkeypatch):
-    """Kernel names repeat across graphs and CudaKernelParamCache is keyed by name: a kernel object
-    that already ran (shared through Inductor's source cache) took run()'s fast path, saved nothing,
-    and the lazy C++ launch read another graph's same-named kernel (invalid argument, segfault, NaN)."""
+    """CudaKernelParamCache is keyed by name, and kernel names repeat across graphs."""
     lazy = pytest.importorskip("torch._inductor.runtime.triton_lazy_compile")
     from torch._inductor.codecache import CudaKernelParamCache
 
@@ -556,13 +522,13 @@ def test_lazy_cpp_launch_reads_the_params_its_own_kernel_saved(monkeypatch):
         CudaKernelParamCache, "cache", {"k_0": {"from": "another graph"}, "k_1": {"x": 1}}
     )
     assert M._real_install_cpp_wrapper_param_fix() is True
-    assert M._real_install_cpp_wrapper_param_fix() is True  # idempotent
+    assert M._real_install_cpp_wrapper_param_fix() is True
     patched = lazy.run_triton_kernel_with_autotune
     assert patched is not original and patched._unsloth_saves_params
-    # The stale same-named entry is gone and run() cannot take the fast path, so it saves its own.
+    # The stale entry must go and the fast path be off, so run() saves its own params.
     assert patched({"k_0": Kernel(True)}, "k_0", 0, []) == "launched"
     assert seen[-1] == ("k_0", None, False)
-    # A kernel whose launchers would not save keeps torch's behaviour (nothing to read otherwise).
+    # A kernel whose launchers would not save keeps torch's behaviour.
     keep = Kernel(False)
     fast = keep._cached_launcher
     patched({"k_1": keep}, "k_1", 0, [])
@@ -608,8 +574,7 @@ def test_cuda_graph_regions_keep_the_python_wrapper(monkeypatch):
 
 
 def test_auto_mode_times_launches_on_the_python_wrapper(monkeypatch):
-    """Auto mode's launch / GPU ratio thresholds were measured on the Python wrapper: while it is
-    undecided the block runs that region; packed rows (never graphed) take the C++ one at once."""
+    """Auto mode's launch / GPU ratio thresholds were measured on the Python wrapper."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "auto")
     M = _load()
     monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
@@ -653,12 +618,10 @@ def test_failed_cpp_build_compiles_with_the_python_wrapper(monkeypatch, capsys):
     with torch.no_grad():
         torch.testing.assert_close(layer(x), original(layer, x))
         layer(x)
-    # The block keeps its compiled mode: only the wrapper changed.
     assert layer._unsloth_block_mode == M._FULL
     assert calls[0] == "cpp" and set(calls[1:]) == {"python"}, calls
     assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 1}
     assert "C++ wrapper failed (C++ compile error: g++ not found)" in capsys.readouterr().out
-    # A sibling of the same class never tries the C++ build again.
     calls.clear()
     with torch.no_grad():
         cls()(x)
@@ -668,8 +631,6 @@ def test_failed_cpp_build_compiles_with_the_python_wrapper(monkeypatch, capsys):
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_cpp_wrapper_block_matches_the_python_wrapper_on_cuda(monkeypatch):
-    """A real Inductor block (norm, projections, SiLU gate, residual) with dynamic sequence length:
-    forward and input / weight gradients from the C++ wrapper match the Python wrapper's."""
     if torch.version.hip is not None:
         pytest.skip("NVIDIA CUDA only")
     M = _load()
@@ -720,7 +681,7 @@ def test_cpp_wrapper_block_matches_the_python_wrapper_on_cuda(monkeypatch):
             layer.zero_grad()
         outs[arm] = got
     assert M.CPP_WRAPPER_STATS["regions"] == 1 and M.CPP_WRAPPER_STATS["fallbacks"] == 0
-    # Two compiles may tune reductions apart, so equal up to fp32 rounding rather than bit for bit.
+    # Two compiles may tune reductions apart, so compare to fp32 rounding, not bit for bit.
     for a, b in zip(outs["python"], outs["cpp"]):
         for x, y in zip(a, b):
             torch.testing.assert_close(x, y, atol = 1e-5, rtol = 1e-5)
@@ -754,8 +715,7 @@ print("SAME_NAME_OK")
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 @pytest.mark.parametrize("warm", [False, True])
 def test_same_named_kernels_of_two_graphs_launch_their_own_cubin(tmp_path, warm):
-    """pytorch#199612: with one compile thread (or a warm cache) the second call of fb launched fc's
-    same-named kernel and segfaulted. Run in a subprocess: the unfixed failure kills the process."""
+    """pytorch#199612 segfaults the process, hence the subprocess."""
     import subprocess
 
     if torch.version.hip is not None:

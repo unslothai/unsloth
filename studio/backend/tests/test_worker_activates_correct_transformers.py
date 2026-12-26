@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After activation the in-process transformers must be the sidecar version, not the base 4.57.x"""
-
 from __future__ import annotations
 
 import subprocess
@@ -88,9 +86,7 @@ def _parse(stdout: str) -> dict[str, str]:
 
 
 def test_worker_activates_correct_transformers_version(tmp_path):
-    """The worker's real preflight + activation for a transformers-5.x model (Qwen3.5, tier 530) must
-    leave the in-process ``transformers`` on the 5.x sidecar. A stale pre-activation import leaves the
-    default 4.57.x pinned and fails this assertion -- exactly the #6951 ``TokenizersBackend`` regression."""
+    """A stale pre-activation transformers import leaves 4.57.x pinned (#6951)."""
     result = subprocess.run(
         [sys.executable, "-c", _SNIPPET],
         cwd = str(_BACKEND_DIR),

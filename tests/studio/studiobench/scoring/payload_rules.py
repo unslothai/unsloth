@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rules every payload reader must apply; a flat null shows repeatability, never comparability."""
-
 from __future__ import annotations
 
 from typing import Any, Iterable
@@ -17,7 +15,6 @@ UNCOMPARABLE_ACROSS_ARMS: dict[str, str] = {
 
 
 def completed_cell_ids(records: Iterable[dict]) -> set[str]:
-    """Window rows exist for unfinished cells too, so window readers must intersect with this set."""
     return {
         r.get("cell_id")
         for r in records
@@ -26,7 +23,6 @@ def completed_cell_ids(records: Iterable[dict]) -> set[str]:
 
 
 def aborted_cell_ids(records: Iterable[dict]) -> set[str]:
-    """Cell ids explicitly marked as not having finished, from the terminal `cell_aborted` row."""
     return {
         r.get("cell_id")
         for r in records
@@ -35,7 +31,7 @@ def aborted_cell_ids(records: Iterable[dict]) -> set[str]:
 
 
 def windows_of_completed_cells(records: list[dict]) -> list[dict]:
-    """Reduces to the latest attempt first, since a resumed retry reuses the cell id of the dead attempt."""
+    """Retries reuse the cell id; keep only the latest attempt."""
     from .from_payload import latest_attempt_rows
 
     records = list(latest_attempt_rows(records))
@@ -44,7 +40,6 @@ def windows_of_completed_cells(records: list[dict]) -> list[dict]:
 
 
 def censored_metrics(records: Iterable[dict]) -> dict[str, set[str]]:
-    """Censored and discarded-action timings are absent, and pooling the rest is survivorship bias."""
     out: dict[str, set[str]] = {}
     for r in records:
         if r.get("row_type") != "action":
@@ -63,7 +58,6 @@ def censored_metrics(records: Iterable[dict]) -> dict[str, set[str]]:
 
 
 def measured_cells(records: Iterable[dict], metric: str) -> set[str]:
-    """Completed cells where the action ran, its own assertion did not fail, and the timing is real."""
     action, _, key = metric.partition(".")
     done = completed_cell_ids(records)
     out: set[str] = set()
@@ -79,7 +73,7 @@ def measured_cells(records: Iterable[dict], metric: str) -> set[str]:
 
 
 def refuse_partial_censoring(records: list[dict], metric: str) -> str | None:
-    """Checked per cell, not per rung name, since the surviving repetitions select against the effect."""
+    """Checked per cell: surviving repetitions select against the effect."""
     censored = censored_metrics(records).get(metric, set())
     done = completed_cell_ids(records)
     censored = {c for c in censored if c in done}
@@ -87,7 +81,6 @@ def refuse_partial_censoring(records: list[dict], metric: str) -> str | None:
         return None
     measured = measured_cells(records, metric)
     if not measured:
-        # Censored everywhere: nothing to bias, so do not refuse.
         return None
     rungs_censored = sorted({c.split(".", 1)[0] for c in censored if c})
     rungs_measured = sorted({c.split(".", 1)[0] for c in measured if c})
@@ -103,7 +96,6 @@ def refuse_partial_censoring(records: list[dict], metric: str) -> str | None:
 
 
 def refuse_uncomparable(metric: str) -> str | None:
-    """Why `metric` must not be differenced between arms, or None if it may be."""
     for key, why in UNCOMPARABLE_ACROSS_ARMS.items():
         if metric == key or metric.startswith(key + "."):
             return f"{metric} is not comparable across arms: {why}"
@@ -111,27 +103,22 @@ def refuse_uncomparable(metric: str) -> str | None:
 
 
 def settled(action_row: dict) -> bool:
-    """Did this action's census come from a DOM that had stopped changing?"""
     return bool((action_row.get("expect") or {}).get("settled"))
 
 
 def comparability_key(run_meta: dict) -> str:
-    """Keyed on the computed corpus hash, not the harness commit: a commit only claims provenance."""
     import hashlib
     import json
 
-    # Hashed over `comparability_fields` so the key and its explanation cannot disagree.
     blob = json.dumps(comparability_fields(run_meta), sort_keys = True, default = str).encode()
     return "cmp:" + hashlib.sha256(blob).hexdigest()[:10]
 
 
 def run_metas(records: Iterable[dict]) -> list[dict]:
-    """EVERY `run_meta` row in the payload, in the order written. There is rarely only one."""
     return [r for r in records if r.get("row_type") == "run_meta"]
 
 
 def merged_run_meta(records: Iterable[dict]) -> tuple[dict | None, list[str]]:
-    """Merges all run_meta headers, since --resume appends one; disagreeing fields mean no single key."""
     metas = run_metas(records)
     if not metas:
         return None, []
@@ -157,7 +144,6 @@ def merged_run_meta(records: Iterable[dict]) -> tuple[dict | None, list[str]]:
 
 
 def comparability_fields(run_meta: dict) -> dict:
-    """The fields the key is computed over, so a mismatch can be explained rather than asserted."""
     platform = run_meta.get("platform") or {}
     return {
         "corpus_hash": run_meta.get("corpus_hash"),
@@ -169,23 +155,20 @@ def comparability_fields(run_meta: dict) -> dict:
         "cadence": run_meta.get("cadence"),
         "stream_tail_chars": run_meta.get("stream_tail_chars"),
         "corpus_dollars": run_meta.get("corpus_dollars"),
-        # These change what is measured and `--resume` refuses to toggle them; an injected-cost arm
-        # must never compare against a clean one. `bool` maps pre-field payloads to False.
+        # `bool` maps payloads from before `click_probe` to False.
         "click_probe": bool(run_meta.get("click_probe")),
         "probe_init_script": run_meta.get("probe_init_script"),
         "inject_stream_cost_ms": run_meta.get("inject_stream_cost_ms"),
-        # The host matters: webkit is the default on both Darwin and Linux, so engine alone misses it.
+        # webkit runs on Darwin and Linux, so engine alone misses the host.
         "system": platform.get("system"),
         "machine": platform.get("machine"),
-        # `node()` separates hosts that `machine()` cannot; pre-field None is not comparable.
         "node": platform.get("node"),
-        # Headed/headless Chromium differ since Playwright 1.57; old payloads default headless.
+        # Headed and headless Chromium differ since Playwright 1.57.
         "headed": bool(run_meta.get("headed")),
     }
 
 
 def explain_incomparable(a: dict, b: dict) -> list[str]:
-    """Which comparability fields differ between two `run_meta` rows."""
     fa, fb = comparability_fields(a), comparability_fields(b)
     return [
         f"{k}: {fa[k]!r} != {fb[k]!r}" for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)

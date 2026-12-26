@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""web_search image results: server-side registry, model-facing tokens, the
-frontend envelope, and the thumbnail proxy that keeps image hosts away from the
-browser."""
-
 from __future__ import annotations
 
 import asyncio
@@ -121,7 +117,7 @@ def test_strip_images_suffix_only_removes_a_valid_envelope():
 
     assert search_images.strip_images_suffix(wrapped) == body
     assert strip_result_for_model(wrapped, "web_search") == body
-    # A sibling sentinel after ours bounds the payload, as in the frontend parser and _strip_files_sentinel.
+    # A sibling sentinel after ours bounds the payload, as in _strip_files_sentinel.
     trailing = wrapped + "\n__FILES__:[]"
     text, entries = search_images.split_images_envelope(trailing)
     assert text == body + "\n__FILES__:[]"
@@ -341,7 +337,6 @@ def test_web_search_with_image_queries_gives_one_picture_per_subject(monkeypatch
 
 
 def test_named_subjects_survive_a_text_sweep_that_finds_nothing(monkeypatch):
-    # image_queries works without a query, so an empty text sweep must not drop the pictures.
     class NoText(_SubjectDDGS):
         def text(
             self,
@@ -351,7 +346,7 @@ def test_named_subjects_survive_a_text_sweep_that_finds_nothing(monkeypatch):
         ):
             return []
 
-    # ddgs signals an empty sweep by raising; the name is what tools.py matches on.
+    # ddgs raises on an empty sweep; tools.py matches on the exception name.
     class DDGSException(Exception):
         pass
 
@@ -419,12 +414,11 @@ def test_a_genuine_search_failure_carries_no_pictures(monkeypatch):
     )
     result = tools._web_search("top dog breeds", include_images = True, image_queries = ["Pug"])
     assert result.startswith("Search failed:") and "[[img:" not in result
-    # The lookup may already be under way beside the text search; its answer is dropped unregistered.
     assert registered == []
 
 
 def test_clear_all_chats_beats_a_thumbnail_write_already_in_flight(monkeypatch, tmp_path):
-    # The fetch copies its registry entry up front; without the generation check it could restore a cleared thumbnail.
+    # Without the generation check, an in-flight fetch could restore a cleared thumbnail.
     entry = search_images.register_images(RAW_IMAGES)[0]
 
     def clear_then_serve(url, **kwargs):
@@ -495,7 +489,6 @@ def test_clear_all_chats_invalidates_an_image_lookup_already_in_a_thread(monkeyp
 
 
 def test_clear_all_chats_invalidates_the_plain_query_image_sweep(monkeypatch, tmp_path):
-    # Same race without image_queries: registering after a clear would keep the picture fetchable.
     started = threading.Event()
     release = threading.Event()
 
@@ -533,13 +526,13 @@ def test_clear_all_chats_invalidates_the_plain_query_image_sweep(monkeypatch, tm
 
 
 def test_a_clear_between_the_two_registry_reads_still_wins(monkeypatch, tmp_path):
-    # Entry and cache generation must be read under one lock acquisition, or a clear in the gap is missed.
+    # Entry and generation must be read under one lock, or a clear in the gap is missed.
     entry = search_images.register_images(RAW_IMAGES)[0]
     real_lookup = search_images._lookup_locked
 
     def clearing_lookup(image_id):
         found = real_lookup(image_id)
-        # Inline: the caller holds _registry_lock; a full clear must bump _full_clear_generation too.
+        # The caller holds _registry_lock; a full clear must bump _full_clear_generation too.
         search_images._registry.clear()
         search_images._cache_generation += 1
         search_images._full_clear_generation = search_images._cache_generation
@@ -553,7 +546,6 @@ def test_a_clear_between_the_two_registry_reads_still_wins(monkeypatch, tmp_path
 
 
 def test_an_id_still_resolves_after_a_restart_that_never_cached_it(monkeypatch, tmp_path):
-    # The registry does not survive a restart and unscrolled thumbnails have no bytes; the sidecar resolves them.
     entry = search_images.register_images(RAW_IMAGES)[0]
     assert (tmp_path / f"{entry['id']}.json").is_file()
     assert not (tmp_path / f"{entry['id']}.jpg").exists(), "never materialized"
@@ -801,7 +793,7 @@ def test_thumbnail_bytes_unknown_id():
 
 
 def test_thumbnail_fetch_keeps_the_website_policy_of_the_search(monkeypatch):
-    # The proxy fetch happens later, so the policy must be carried for every redirect hop.
+    # The fetch happens later, so the policy must be carried for every redirect hop.
     policy = {"allowedDomains": ["tse1.mm.bing.net", "akc.org"]}
     entry = search_images.register_images(RAW_IMAGES, policy)[0]
     seen = {}
@@ -868,7 +860,7 @@ def test_lookup_route_returns_subject_images_only_when_enabled(client, monkeypat
 
 
 def test_route_has_no_url_parameter(client):
-    # A URL-taking proxy would be an open fetch relay; the route must ignore one.
+    # A URL-taking proxy would be an open fetch relay.
     response = client.get(
         "/api/inference/search-images/0123456789ab", params = {"url": "https://evil.test/x"}
     )
@@ -885,7 +877,7 @@ def test_route_requires_auth():
 
 
 def test_one_locked_thumbnail_does_not_strand_the_rest_of_the_clear(monkeypatch, tmp_path):
-    # On Windows unlinking a held file raises; the sweep must continue, since reads check the cache first.
+    # On Windows unlinking a held file raises; the clear must continue.
     entries = [search_images.register_images(RAW_IMAGES)[0] for _ in range(3)]
     monkeypatch.setattr(
         tools, "_fetch_url_raw", lambda url, **kw: (None, _png_bytes((40, 30)), "image/png")
@@ -1027,7 +1019,7 @@ def test_a_failing_image_only_lookup_still_returns_a_string(monkeypatch):
 
 
 def test_an_unreadable_cache_dir_snapshots_as_clear_everything(monkeypatch, tmp_path):
-    """The OSError fallback must be None (full-clear sentinel), not `set()`."""
+    """The OSError fallback must be None (full clear), not set()."""
 
     class _UnreadableDir(type(tmp_path)):
         def glob(self, _pattern):
@@ -1046,7 +1038,6 @@ def test_an_unreadable_cache_dir_snapshots_as_clear_everything(monkeypatch, tmp_
 
 
 def test_a_selective_clear_does_not_abort_a_fetch_for_an_image_it_spared(monkeypatch, tmp_path):
-    """A selective clear must not abort a fetch in flight for a spared image; the card never recovers."""
     spared = search_images.register_images(RAW_IMAGES)[0]
     doomed_id = "0123456789ab"
     search_images._registry[doomed_id] = dict(search_images._registry[spared["id"]])
@@ -1069,7 +1060,6 @@ def test_a_selective_clear_does_not_abort_a_fetch_for_an_image_it_spared(monkeyp
 
 
 def test_a_selective_clear_still_aborts_the_fetch_for_an_image_it_reaped(monkeypatch, tmp_path):
-    """Publishing a reaped image's thumbnail would be served again by the cache-first read."""
     doomed = search_images.register_images(RAW_IMAGES)[0]
     real_lookup = search_images._lookup_locked
 
@@ -1089,7 +1079,6 @@ def test_a_selective_clear_still_aborts_the_fetch_for_an_image_it_reaped(monkeyp
 
 
 def test_an_overflowing_reap_record_drops_the_oldest_not_everything(monkeypatch, tmp_path):
-    """Overflow drops the oldest reap records, not all of them, so live fetches keep answering."""
     monkeypatch.setattr(search_images, "_REAPED_AT_MAX", 4)
     monkeypatch.setattr(search_images, "_reaped_at", {})
     monkeypatch.setattr(search_images, "_reaped_floor_generation", 0)
@@ -1111,7 +1100,6 @@ def test_an_overflowing_reap_record_drops_the_oldest_not_everything(monkeypatch,
 
 
 def test_the_overflow_floor_still_refuses_a_fetch_older_than_every_record(monkeypatch):
-    """The one case the floor gives up on, kept honest: older than anything still held."""
     monkeypatch.setattr(search_images, "_REAPED_AT_MAX", 4)
     monkeypatch.setattr(search_images, "_reaped_at", {})
     monkeypatch.setattr(search_images, "_reaped_floor_generation", 0)
@@ -1127,7 +1115,6 @@ def test_the_overflow_floor_still_refuses_a_fetch_older_than_every_record(monkey
 
 
 def test_a_full_clear_still_aborts_every_fetch_including_unknown_ids():
-    """The blunt signal is still right for a clear-everything: nothing survives it."""
     before = search_images.cache_generation()
     search_images.clear_cache()
     with search_images._registry_lock:
@@ -1135,7 +1122,6 @@ def test_a_full_clear_still_aborts_every_fetch_including_unknown_ids():
 
 
 def test_a_lookup_already_running_when_a_clear_starts_publishes_nothing(monkeypatch, tmp_path):
-    """A lookup running when a clear starts must publish nothing, or its sidecars survive Clear all."""
     monkeypatch.setattr(search_images, "_cache_dir", lambda: tmp_path)
 
     sampled = search_images.cache_generation()
@@ -1152,7 +1138,6 @@ def test_a_lookup_already_running_when_a_clear_starts_publishes_nothing(monkeypa
 
 
 def test_a_lookup_that_starts_after_the_clear_boundary_still_registers(monkeypatch, tmp_path):
-    """Lookups after the clear boundary are spared by the snapshot, so they still register."""
     monkeypatch.setattr(search_images, "_cache_dir", lambda: tmp_path)
 
     search_images.snapshot_and_fence_registrations()
@@ -1163,8 +1148,7 @@ def test_a_lookup_that_starts_after_the_clear_boundary_still_registers(monkeypat
 
 
 def test_the_fence_does_not_abort_an_in_flight_fetch(monkeypatch, tmp_path):
-    """The fence bumps the generation, but invalidation is per id, so spared fetches keep running;
-    reading the bare generation here would undo the per-id work."""
+    """Invalidation is per id, so the fence's generation bump must not abort fetches."""
     monkeypatch.setattr(search_images, "_cache_dir", lambda: tmp_path)
     started_at = search_images.cache_generation()
 

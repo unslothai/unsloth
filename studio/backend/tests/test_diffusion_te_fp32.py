@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in fp32 prompt encoding for FLUX.2 klein, on tiny random Qwen3 encoders (CPU)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,7 +35,6 @@ def _family(name):
 
 
 def _measured_family(name, sizes = (64,)):
-    """``name`` with the tiny encoder's size among the measured ones."""
     return dataclasses.replace(_family(name), te_fp16_weights = sizes)
 
 
@@ -63,7 +60,7 @@ def _tiny_qwen3(seed = 0):
 
 
 def _hidden(model, ids):
-    # the residual stream inside the encoder (each decoder layer's output); what leaves the model is stored dtype
+    # Layer outputs are hooked because what leaves the model is in the stored dtype.
     got = []
 
     def grab(module, args, out):
@@ -134,8 +131,7 @@ def test_installed_encoder_matches_fp32_reference():
 
 
 def test_outputs_leave_in_the_stored_dtype():
-    # Qwen-Image-2.1 takes its latent dtype from prompt_embeds.dtype: an fp32 hidden state reaching the bf16 DiT
-    # failed in img_in ("expected scalar type Float but found BFloat16"). Compute is fp32, outputs are not.
+    # Qwen-Image-2.1 takes its latent dtype from prompt_embeds, so outputs must not be fp32.
     ids = torch.randint(0, 256, (1, 12))
     model = _tiny_qwen3().to(torch.bfloat16)
     te32.install_te_fp32(model)
@@ -149,7 +145,7 @@ def test_outputs_leave_in_the_stored_dtype():
 
 
 def test_selective_hidden_states_leave_in_the_stored_dtype():
-    # Qwen-Image-2.1 / FLUX.3 encode through diffusion_te_select, which records layer outputs inside the encoder
+    # Qwen-Image-2.1 / FLUX.3 encode through diffusion_te_select, which records inside the encoder.
     from core.inference.diffusion_te_select import run_selected
 
     ids = torch.randint(0, 256, (1, 12))
@@ -395,7 +391,7 @@ def test_gated_delta_causal_conv_runs_in_fp32(direct):
     enc = _TinyGatedDeltaEncoder(direct).to(torch.bfloat16)
     convs = [layer.conv1d.weight for layer in enc.layers]
     assert te32.install_te_fp32(enc) == 6
-    # Group offloading (use_stream) looks each Parameter up in a dict of pinned copies: the objects must not change.
+    # Group offloading keys pinned copies by Parameter, so the objects must not change.
     params = {p: None for layer in enc.layers for p in layer.conv1d.parameters()}
     seen = []
     for layer in enc.layers:
@@ -451,8 +447,6 @@ def test_qwen3_5_gated_delta_encoder_matches_fp32_reference():
 
 
 def _plain_kernels():
-    """What the three Triton kernels compute, in PyTorch; test_the_kernels_match_pytorch checks the kernels."""
-
     def rms(x, weight, eps):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + eps) * weight.float()
 
@@ -472,7 +466,7 @@ def _plain_kernels():
 
 
 def test_the_kernels_match_pytorch():
-    """In Triton's interpreter, on the CPU, in its own process: it must be chosen before Triton is imported."""
+    """Triton's interpreter must be chosen before Triton is imported, hence a separate process."""
     pytest.importorskip("triton")
     code = """
 import torch
@@ -492,7 +486,6 @@ assert not fused.check(cfg, "cpu")
 
 @pytest.fixture
 def fp16_gemm(monkeypatch):
-    """The fp16 mode on the CPU: plain PyTorch for the Triton kernels, and the device check passes."""
     for name, plain in _plain_kernels().items():
         monkeypatch.setattr(te_fused, name, plain)
     monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
@@ -656,7 +649,6 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
 
 
 def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm):
-    """The real pipeline call, under the wrapper that drops the K/V cache."""
     pipeline = pytest.importorskip("diffusers").ZImagePipeline
     from core.inference.diffusion_te_lean import lean_text_encode
 
@@ -804,11 +796,11 @@ def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
     assert enc._unsloth_te_fp16_state.fused == n and te32.te_compute_tag(pipe) is None
     monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: True)
-    assert te32.te_compute_tag(pipe) == "fp16"  # back on the card
+    assert te32.te_compute_tag(pipe) == "fp16"
 
 
 def test_a_whole_module_offloaded_encoder_stays_as_it_was(fp16_gemm):
-    # what every 8 and 12 GB card gets: all weights are on the card during the encode, but leave after it
+    # 8 and 12 GB cards: weights are on the card during the encode, but leave after it.
     accelerate = pytest.importorskip("accelerate")
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
@@ -848,7 +840,6 @@ def test_the_same_hidden_state_is_cast_once_and_not_kept(fp16_gemm):
 
 
 def _held(ref):
-    """A copy of ``ref`` after one fp16 encode, its pipeline, and what that prompt gave."""
     enc = copy.deepcopy(ref)
     pipe, _ = _installed(enc)
     ids = torch.randint(0, 256, (1, 12))
@@ -986,7 +977,7 @@ def test_a_lora_merged_into_a_held_weight_counts(fp16_gemm):
 
 
 def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm, monkeypatch):
-    """Studio turns fp16 accumulation on after the first image: later prompts must encode as the first did."""
+    """Studio enables fp16 accumulation after the first image; later encodes must not change."""
     matmul = torch.backends.cuda.matmul
     if not hasattr(matmul, "allow_fp16_accumulation"):
         pytest.skip("torch without fp16 accumulation")

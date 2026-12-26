@@ -9,7 +9,6 @@ import { createPanelWidthStore } from "@/hooks/use-panel-width";
 const LIST_MIN = 260;
 const DETAIL_MIN = 420;
 
-// 480px from the 4xl breakpoint (160rem), as before.
 const fallback =
   typeof window !== "undefined" &&
   window.matchMedia?.("(min-width: 160rem)").matches

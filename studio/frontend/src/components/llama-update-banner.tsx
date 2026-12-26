@@ -137,6 +137,7 @@ interface UpdateRow {
   latestTag: string | null;
   sizeBytes: number | null;
   versionChanged: boolean;
+  withdrawn: boolean;
 }
 
 function VersionLine({
@@ -223,13 +224,15 @@ export function LlamaUpdateBanner({
     trackEngineUpdate(trackerId, applying);
     return () => trackEngineUpdate(trackerId, false);
   }, [trackerId, applying]);
-  // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase.
+  // whisper.cpp rides along; it opens the card only to retry its failed phase or to leave a withdrawn release.
   const whisperRetry =
-    status?.job.state === "error" && status.job.whisperFailed;
+    Boolean(status?.whisper?.withdrawn) ||
+    (status?.job.state === "error" && status.job.whisperFailed);
+  // a release with a fault does not wait for the next weekly reminder; "off" still hides it.
   const due: UpdateComponentFlags = {
-    llama: llamaDue,
+    llama: llamaDue || Boolean(status?.llama.withdrawn),
     whisper: whisperRetry,
-    audio: audioDue,
+    audio: audioDue || Boolean(status?.audio?.withdrawn),
   };
   const muted: UpdateComponentFlags = {
     llama: llamaMuted,
@@ -262,6 +265,7 @@ export function LlamaUpdateBanner({
         installedTag,
         latestTag,
       ),
+      withdrawn: Boolean(offer?.withdrawn),
     };
   });
   // treat errors as in flight so a failed phase keeps its retry visible.
@@ -404,7 +408,9 @@ export function LlamaUpdateBanner({
     llamaRow?.versionChanged && llamaRow.installedTag && llamaRow.latestTag
       ? { installedTag: llamaRow.installedTag, latestTag: llamaRow.latestTag }
       : null;
-  const changelogAvailable = Boolean(changelogTags && !status?.source_build);
+  const changelogAvailable = Boolean(
+    changelogTags && !status?.source_build && !llamaRow?.withdrawn,
+  );
   // a different offer starts collapsed.
   const detailsKey = [
     ...rows.map(
@@ -556,6 +562,21 @@ export function LlamaUpdateBanner({
             >
               {summary}
             </p>
+            {rows
+              .filter((row) => row.withdrawn)
+              .map((row) => (
+                <p
+                  key={row.component}
+                  className="mt-1 text-xs text-foreground"
+                  data-testid="llama-update-withdrawn"
+                >
+                  {t("runtimeUpdate.takenBack", {
+                    component: updateComponentName(row.component),
+                    version: row.installedTag ?? "",
+                    target: row.latestTag ?? "",
+                  })}
+                </p>
+              ))}
             {applying ? null : (
               <button
                 type="button"

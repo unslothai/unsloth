@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load on a Windows PC whose Radeon shares the RAM frees file cache pages first, and only then and only as needed."""
-
 from __future__ import annotations
 
 import inspect
@@ -19,7 +17,6 @@ from core.inference import windows_free_pages as W
 
 @pytest.fixture
 def pc(monkeypatch, tmp_path):
-    """A faked PC: free pages rise when a cached file is dropped or memory is taken and given back."""
     state = types.SimpleNamespace(free = 100, available = 100_000, commit = 120_000, dropped = [], taken = [])
     monkeypatch.setattr(W.sys, "platform", "win32")
     monkeypatch.delenv(W.FREE_PAGES_ENV, raising = False)
@@ -91,7 +88,7 @@ def test_the_rest_is_taken_from_the_file_cache_and_given_back(pc):
 
 @pytest.mark.parametrize("field", ["available", "commit"])
 def test_other_programs_keep_their_memory(pc, field):
-    """Never more than what is available, less the reserve: beyond that Windows would page other programs out."""
+    """Beyond what is available less the reserve, Windows would page other programs out."""
     setattr(pc, field, 20_000)
     W.make_room(40_000, ())
     assert pc.taken == [20_000 - W._RESERVE_MIB]
@@ -131,7 +128,6 @@ def test_only_a_radeon_that_shares_the_ram(pc, monkeypatch):
 
 
 def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
-    """The chat server, a second slot, the Transformers chat model and the other image and video engines."""
     ns = types.SimpleNamespace
     llama = ns(is_active = True, gguf_path = "C:\\hub\\models--Chat--GGUF\\snapshots\\1\\m-Q4.gguf")
     idle = ns(is_active = False, gguf_path = "C:\\hub\\models--Old--GGUF\\snapshots\\1\\m.gguf")
@@ -166,14 +162,12 @@ def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
     pc.add("other/model", "other", 20)
     W.make_room(40_000, ("my/model",))
     assert pc.dropped == ["idle", "other"]
-    monkeypatch.setitem(
-        sys.modules, "core.inference.video", ns()
-    )  # an engine that cannot be read hides no other
+    monkeypatch.setitem(sys.modules, "core.inference.video", ns())
     assert len(W.models_in_use()) == len(held)
 
 
 def test_the_loads_own_mirror_and_hosted_files_stay_cached(pc, monkeypatch):
-    """MiniMax-H3 is asked for by its upstream name and read from the mirror and the hosted INT8 repo."""
+    """MiniMax-H3 is asked for by its upstream name, but read from the mirror and hosted INT8 repo."""
     from core.inference import video
 
     backend = video.VideoBackend()
@@ -275,7 +269,7 @@ def test_what_fits_is_taken_when_memory_runs_out(ram):
 
 
 def test_memory_is_given_back_only_after_every_thread_ended(ram):
-    """No new thread to be had: the ones already touching the memory finish before it is freed."""
+    """The threads already touching the memory must finish before it is freed."""
     ram.refuse_after = 3
     with pytest.raises(RuntimeError, match = "new thread"):
         W._take_and_give_back(64)
@@ -301,13 +295,82 @@ def test_a_stopped_load_ends_the_step(pc, monkeypatch):
     assert W.make_room_for_load(60_000, "cuda:0", (), None, check = check) is None
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_minimax_h3_clip_load_makes_room_before_it_reads_weights(pc, monkeypatch, shared):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion_prequant, host_pinning, video
+    from core.inference.diffusion_memory import DeviceMemory
+
+    class FirstWeights(Exception):
+        pass
+
+    def read(*_args, **_kwargs):
+        raise FirstWeights
+
+    pipe = types.SimpleNamespace(
+        get_component_spec = lambda name: types.SimpleNamespace(
+            pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3"
+        ),
+        update_components = lambda **kwargs: None,
+        load_components = read,
+    )
+    diffusers = types.SimpleNamespace(
+        ComponentsManager = object,
+        ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *a, **k: pipe),
+        MiniMaxH3Transformer3DModel = object,
+    )
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 76_800, 78_600)
+    monkeypatch.setattr(video, "settled_snapshot_device_memory", lambda target: memory)
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: shared)
+    monkeypatch.setattr(
+        diffusion_prequant,
+        "resolve_prequant_source",
+        lambda *a, **k: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(diffusion_prequant, "load_prequantized_transformer", read)
+    pc.available = 113_000
+    pc.add("other/model", "other")
+    pc.add("unsloth/MiniMax-H3", "mine")
+    pc.add("unsloth/MiniMax-H3-FP8", "mine_too")
+    fam = video.detect_video_family("MiniMaxAI/MiniMax-H3")
+    with pytest.raises(FirstWeights):
+        video.VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = torch,
+            fam = fam,
+            repo_id = fam.base_repo,
+            base = fam.base_repo,
+            kind = "pipeline",
+            dtype = torch.bfloat16,
+            device = "cuda",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "int8",
+            text_encoder_quant = "int8",
+            target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
+            _base_fetch_repo = "unsloth/MiniMax-H3",
+        )
+    if not shared:
+        assert not pc.dropped and not pc.taken and pc.free == 100
+        return
+    assert pc.dropped == ["other"]
+    # The card's 58.6 GB of weights, times the step's factor.
+    assert pc.free == pc.taken[0] and 65_000 < pc.free < 75_000
+
+
 def test_every_image_load_asks_before_it_reads_weights():
     from core.inference import diffusion, diffusion_minimax_h3_image, video
 
     source = inspect.getsource(diffusion.DiffusionBackend.load_pipeline)
     assert source.index("make_room_for_load(") < source.index("start_load_prefetch(")
-    # Not for video: LTX-2.5 loads took 26 s longer and each clip only about 6 s less.
-    assert "make_room_for_load" not in inspect.getsource(video)
+    # Not for other video models: LTX-2.5 loads got much slower for little gain per clip.
+    assert "make_room_for_load" not in inspect.getsource(video.VideoBackend.load_pipeline)
+    # MiniMax-H3 video: again for the clip's own memory, once no file is left to read.
+    h3_video = inspect.getsource(video.VideoBackend._load_h3_modular_pipeline)
+    assert h3_video.index("_h3_place_whole_set(pipe, device, logger)") < h3_video.index(
+        "make_room()\n"
+    )
     h3 = inspect.getsource(diffusion_minimax_h3_image.load_minimax_h3_image_pipeline)
     assert h3.index("make_room_for_load(") < h3.index("load_h3_image_text_encoder(")
 

@@ -17,7 +17,6 @@ import {
 import { readSrc } from "./helpers/kit.ts";
 
 test("one pass is ceil(rows / (batch x grad accum)) steps", () => {
-  // the default 4 x 8 = 32 rows per step
   assert.deepEqual(llmStepGuidance(10_000, 4, 8), {
     rows: 10_000,
     effectiveBatch: 32,
@@ -125,13 +124,11 @@ test("the Max Steps field shows the hint and applies it only on click", () => {
 });
 
 test("data-parallel replicas multiply the per-device batch", () => {
-  // 10k rows, 4 x 8 per device on 4 DDP replicas = 128 rows per step.
   const ddp = llmStepGuidance(10_000, 4, 8, 4);
   assert.equal(ddp?.effectiveBatch, 128);
   assert.equal(ddp?.passSteps, 79);
   assert.equal(llmStepGuidance(10_000, 4, 8, 1)?.passSteps, 313);
   assert.equal(llmStepGuidance(10_000, 4, 8)?.passSteps, 313);
-  // An unknown replica count withholds the hint instead of overestimating it.
   assert.equal(llmStepGuidance(10_000, 4, 8, null), null);
   assert.equal(llmStepGuidance(10_000, 4, 8, 0), null);
   assert.equal(llmStepGuidance(10_000, 4, 8, Number.NaN), null);
@@ -177,7 +174,6 @@ test("the run's replicas: 1 off multi-GPU hosts, the plan's on one, else unknown
     }),
     1,
   );
-  // No multi-GPU routes on the backend: one process.
   for (const status of ["unsupported", "error"]) {
     assert.equal(
       runDataParallelSize({
@@ -204,7 +200,6 @@ test("the run's replicas: 1 off multi-GPU hosts, the plan's on one, else unknown
     }),
     2,
   );
-  // Multi-GPU host with no plan yet, or a refused one: withheld.
   assert.equal(
     runDataParallelSize({
       capabilitiesStatus: "ready",
@@ -245,7 +240,6 @@ test("a plan for an older GPU selection gives no replicas until the new plan lan
   const base = { capabilitiesStatus: "ready", gpuCount: 4, plan: ddp4 };
   assert.equal(runDataParallelSize({ ...base, planFresh: true }), 4);
   assert.equal(runDataParallelSize({ ...base, planFresh: false }), null);
-  // Single-GPU hosts never wait on a plan.
   assert.equal(
     runDataParallelSize({
       capabilitiesStatus: "ready",

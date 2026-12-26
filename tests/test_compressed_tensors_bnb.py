@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Packed INT4/INT8 checkpoints load into bnb 4-bit; GPU tests match a bf16 decompress bit for bit."""
 
 import inspect
 import json
@@ -22,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 import torch
 
 import unsloth  # noqa: F401
@@ -94,8 +82,6 @@ def _w4a16(**overrides):
 
 
 class _Config(SimpleNamespace):
-    """Enough of PretrainedConfig for the classifier: attribute access plus to_dict."""
-
     def to_dict(self):
         return dict(self.__dict__)
 
@@ -105,7 +91,7 @@ def test_plan_accepts_w4a16_pack_quantized():
 
 
 def _mxfp4(**weights):
-    """moonshotai/Kimi-K3's layout: MXFP4 routed experts, everything else left in bf16."""
+    """moonshotai/Kimi-K3's layout: MXFP4 routed experts, everything else in bf16."""
     quant = _w4a16(
         format = "mxfp4-pack-quantized",
         weights = {"type": "float", "num_bits": 4, "group_size": 32, "scale_dtype": "torch.uint8"},
@@ -292,7 +278,7 @@ def test_prepared_config_is_the_armed_config_and_nothing_else():
 
 
 def test_planner_gets_the_prepared_config_instead_of_rebuilding_it(monkeypatch):
-    """Planner must size the armed config, not one rebuilt from the name, which keeps compressed-tensors."""
+    """A config rebuilt from the name keeps compressed-tensors; size the armed one."""
     import sys
     import types
     from unsloth.models import loader_utils
@@ -408,9 +394,7 @@ def test_check_and_disable_still_disables_8bit_and_other_methods():
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_check_and_disable_does_not_arm_when_the_4bit_load_is_not_happening():
-    """`fast_inference` hands the packed checkpoint to vLLM and `full_finetuning` turns 4-bit off
-    right after this call: arming there stripped the checkpoint's own quantization config with
-    nothing left to consume the plan, so the packed tensors loaded as unmatched keys."""
+    """Arming with no 4-bit consumer strips the quantization config and packed keys go unmatched."""
     from transformers import LlamaConfig
 
     config = LlamaConfig(
@@ -433,8 +417,6 @@ def test_check_and_disable_does_not_arm_when_the_4bit_load_is_not_happening():
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_arm_leaves_the_config_alone_when_the_quantizer_cannot_be_installed(monkeypatch):
-    """A foreign class in the bitsandbytes quantizer slot would load the packed tensors without
-    the converters; the config must then keep its own quantization config."""
     from transformers import LlamaConfig
     from unsloth.models import compressed_tensors_bnb
 
@@ -458,10 +440,7 @@ def test_arm_leaves_the_config_alone_when_the_quantizer_cannot_be_installed(monk
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_arm_declines_a_plan_the_installed_compressed_tensors_cannot_parse(monkeypatch):
-    """Fields get retired between compressed-tensors releases (`actorder = "group"` left in
-    0.19.0) and the parse used to happen inside `from_pretrained`, after the checkpoint's own
-    quantization config had already been stripped, so the load died with nothing to fall back
-    to. The plan is parsed before anything is touched."""
+    """The plan must be parsed before the checkpoint's quantization config is stripped."""
     from transformers import LlamaConfig
     from unsloth.models import compressed_tensors_bnb
 
@@ -486,8 +465,7 @@ def test_arm_declines_a_plan_the_installed_compressed_tensors_cannot_parse(monke
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_the_planner_pass_does_not_consume_the_plan():
-    """The device-map planner's pass must not consume the plan on the shared config; otherwise
-    multi-GPU loads add no converters and quantize packed experts from random init."""
+    """The planner pass must not consume the plan, or experts quantize from random init."""
     from transformers import LlamaConfig, LlamaForCausalLM
     from transformers.quantizers import AutoHfQuantizer
     from transformers.utils.quantization_config import BitsAndBytesConfig
@@ -534,9 +512,6 @@ def test_the_planner_pass_does_not_consume_the_plan():
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_armed_conversions_still_run_a_composed_subclass_hook(monkeypatch):
-    """When another bitsandbytes 4-bit subclass is already registered, ours is layered on top of
-    it. An armed load used to build its converter list and return it directly, so the other
-    subclass's ``update_weight_conversions`` never ran."""
     from accelerate import init_empty_weights
     from transformers import LlamaConfig, LlamaForCausalLM
     from transformers.quantizers import AutoHfQuantizer
@@ -609,8 +584,7 @@ def _write_tiny_packed_llama(
     group_size = 32,
     mxfp4 = False,
 ):
-    """A 2-layer Llama with every Linear but lm_head packed by compressed-tensors' compressor.
-    Returns (packed_dir, bf16_dir) where bf16_dir holds the exact decompressed weights."""
+    """bf16_dir holds the exact decompressed weights of packed_dir; lm_head is not packed."""
     from safetensors.torch import save_file
     from transformers import LlamaConfig, LlamaForCausalLM
     from compressed_tensors.compressors import BaseCompressor
@@ -663,7 +637,7 @@ def _write_tiny_packed_llama(
         else:
             grouped = wf.reshape(out_f, in_f // group_size, group_size)
         if mxfp4:
-            # One power-of-two scale per 32 so the group maximum lands in E2M1's top binade.
+            # One power-of-two scale per 32 puts the group maximum in E2M1's top binade.
             amax = grouped.abs().amax(-1).clamp_min(2**-126)
             scale, zp = 2.0 ** (torch.floor(torch.log2(amax)) - 2), None
         else:
@@ -712,7 +686,6 @@ def _same_linear4bit(a, b):
 
 
 def _tokenizer_free_load(path, root):
-    """Unsloth's loader wants a tokenizer next to the weights; a tiny one is enough."""
     from transformers import AutoTokenizer
 
     tok_dir = os.path.join(root, "tok")
@@ -795,10 +768,7 @@ def test_packed_checkpoint_trains_with_lora(tmp_path, monkeypatch, route):
     not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
 )
 def test_many_to_many_expert_op_keeps_its_source_contract():
-    """transformers' ErnieFuseAndSplitTextVisionExperts iterates the converter's
-    source_patterns and requires every one of them in the collected dict. After
-    decompression the packed metadata patterns are gone, so the op must see the
-    patterns it was declared with and the decompressed buckets under them."""
+    """The Ernie op requires every source_pattern, so it needs the declared ones after decompression."""
     from transformers.core_model_loading import ErnieFuseAndSplitTextVisionExperts, WeightConverter
     from compressed_tensors.compressors import BaseCompressor
     from compressed_tensors.quantization import QuantizationConfig
@@ -858,7 +828,6 @@ def test_many_to_many_expert_op_keeps_its_source_contract():
     for k in targets:
         assert torch.equal(got[k], want[k]), k
 
-    # Without the adapter the many-to-many op fails on the consumed metadata patterns.
     got = dict(packed)
     got = ops[0].convert(
         got,
@@ -873,8 +842,7 @@ def test_many_to_many_expert_op_keeps_its_source_contract():
 
 
 def test_classification_load_under_fast_inference_still_requantizes():
-    """fast_inference with num_labels loads through transformers (vLLM has no classification
-    head), so the packed re-quantization must stay armed there."""
+    """vLLM has no classification head, so num_labels loads through transformers."""
     import inspect
     from unsloth.models import llama
 
@@ -886,8 +854,7 @@ def test_classification_load_under_fast_inference_still_requantizes():
 
 @pytest.mark.skipif(not HAS_CONVERTERS, reason = "needs the transformers 5 loader")
 def test_wrapped_many_to_many_op_still_passes_the_converter_type_check():
-    """transformers WeightConverter allows many-to-many only when operations holds an Ernie op
-    instance, so the adapter feeding it must stay that class or building the converter raises."""
+    """transformers allows many-to-many only for an Ernie op instance, so the adapter must be one."""
     from transformers.core_model_loading import ErnieFuseAndSplitTextVisionExperts, WeightConverter
     from unsloth.models.compressed_tensors_bnb import _WithOriginalSources, _with_original_sources
 
@@ -906,8 +873,7 @@ def test_wrapped_many_to_many_op_still_passes_the_converter_type_check():
 
 
 def test_a_pickled_shard_is_refused_rather_than_read_in_the_model_dtype():
-    """A .bin shard is materialised in the model dtype before any converter runs, so the packed
-    words would be cast to bf16 garbage; the plan builder refuses it with an instruction."""
+    """A .bin shard is cast to the model dtype before converters run, corrupting packed words."""
     from unsloth.models.compressed_tensors_bnb import _checkpoint_keys
 
     with pytest.raises(RuntimeError, match = "safetensors"):
@@ -916,8 +882,7 @@ def test_a_pickled_shard_is_refused_rather_than_read_in_the_model_dtype():
 
 
 def test_load_only_converters_are_dropped_before_save():
-    """transformers reverses every converter in model._weight_conversions on save_pretrained, so
-    decompression converters must be dropped or the model saves under the packed names."""
+    """save_pretrained reverses every converter, so load-only ones must be dropped."""
     from unsloth.models.compressed_tensors_bnb import (
         _DecompressPackedWeights,
         drop_load_only_conversions,
@@ -1087,7 +1052,6 @@ def test_both_loaders_treat_an_explicit_bnb_4bit_config_as_the_4bit_request():
         requantize_packed = quantization_config_selects_bnb_4bit(explicit),
     )
     assert getattr(config, UNSLOTH_COMPRESSED_TENSORS_ATTR, None) is not None
-    # Unarmed (vLLM reads the checkpoint itself), the check clears 4-bit.
     unarmed = _Config(quantization_config = _w4a16())
     checked_4bit, _, _ = check_and_disable_bitsandbytes_loading(
         unarmed, load_in_4bit = True, load_in_8bit = False, verbose = False, requantize_packed = False
@@ -1096,7 +1060,6 @@ def test_both_loaders_treat_an_explicit_bnb_4bit_config_as_the_4bit_request():
 
 
 def test_the_flag_only_dict_shorthand_is_a_bnb_4bit_request():
-    # transformers' AutoQuantizationConfig.from_dict reads {"load_in_4bit": True} as bitsandbytes.
     from unsloth.models.loader_utils import (
         _bnb_bits_requested,
         quantization_config_selects_bnb_4bit,
@@ -1113,7 +1076,7 @@ def test_the_flag_only_dict_shorthand_is_a_bnb_4bit_request():
     [(8, True, (False, True)), (4, True, (True, False)), (8, False, (True, False))],
 )
 def test_the_planner_sizes_a_packed_int8_checkpoint_at_8_bits(bits, route, want, monkeypatch):
-    # Packed INT8 weights stay 8-bit: planning them as bnb 4-bit halves their budget and OOMs.
+    # Planning packed INT8 as bnb 4-bit halves its budget and OOMs.
     import unsloth.models.compressed_tensors_int4 as ct_int4
     from unsloth.models.loader_utils import compressed_tensors_planner_bits
 
@@ -1180,7 +1143,6 @@ def test_exact_and_regex_targets_win_when_the_module_is_known():
 
 
 def test_expert_scheme_is_resolved_per_layer():
-    # One converter serves every layer: each layer must get its own scheme.
     from types import SimpleNamespace
     from unsloth.models.compressed_tensors_bnb import _layer_expert_scheme
 
@@ -1223,9 +1185,7 @@ def test_expert_scheme_is_resolved_per_layer():
 )
 @pytest.mark.parametrize("stack_only_merge", [False, True])
 def test_chained_expert_ops_all_see_the_original_sources(stack_only_merge):
-    """Qwen2/Qwen3-MoE gate/up is MergeModulelist then Concatenate. Every op of the rebuilt chain
-    must run under the original source names, and a MergeModulelist that only stacks lists
-    (transformers 5.0 to 5.6) must be handed the per-expert list, not the stacked bucket."""
+    """A MergeModulelist that only stacks lists (transformers 5.0-5.6) needs the per-expert list."""
     from transformers.core_model_loading import Concatenate, MergeModulelist
     from compressed_tensors.compressors import BaseCompressor
     from compressed_tensors.quantization import QuantizationConfig
@@ -1297,7 +1257,7 @@ def test_chained_expert_ops_all_see_the_original_sources(stack_only_merge):
 
 
 def test_wrapped_converter_op_survives_the_loaders_deepcopy():
-    # transformers' loader deep-copies every WeightConverter per target key (native MoE merges).
+    # transformers' loader deep-copies every WeightConverter per target key.
     pytest.importorskip("transformers.core_model_loading")
     import copy
 

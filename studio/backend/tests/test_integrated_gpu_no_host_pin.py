@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No page-locked host memory on an integrated GPU (Strix Halo, Jetson, DGX Spark), as ComfyUI does.
-
-The device is stubbed through ``torch.cuda.get_device_properties(...).is_integrated``: 1 must reach no pinning call
-at any diffusion / video site, 0 (a discrete card) must reach the same calls as before. GPU-free throughout."""
+"""No page-locked host memory on an integrated GPU; the device is stubbed, so no GPU is needed."""
 
 from __future__ import annotations
 
@@ -20,7 +17,7 @@ torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_memory as dm  # noqa: E402
 
-# Imported before any test stubs the device properties: importing diffusers under the stub reads fields it lacks.
+# Import before device properties are stubbed: diffusers would read fields the stub lacks.
 pytest.importorskip("diffusers.hooks.group_offloading")
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -53,8 +50,6 @@ def _forget_answers() -> None:
 
 @pytest.fixture
 def gpu(monkeypatch):
-    """``gpu(True)`` stubs an integrated device, ``gpu(False)`` a discrete one."""
-
     def make(integrated: bool, arch: str = "") -> None:
         props = _props(integrated, arch)
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -68,7 +63,6 @@ def gpu(monkeypatch):
 
 @pytest.fixture
 def pins(monkeypatch):
-    """Every pinning request (``torch.empty(pin_memory=True)``, ``Tensor.pin_memory()``), served as plain host memory."""
     calls: list = []
     real_empty = torch.empty
 
@@ -250,7 +244,7 @@ def test_the_controlnet_offload_streams_without_pinning_on_an_integrated_gpu(
 
 @pytest.mark.parametrize("integrated", [True, False])
 def test_the_fast_upload_ring_is_skipped_on_an_integrated_gpu(monkeypatch, gpu, integrated):
-    """Weights in host memory; on Windows the ring still takes those of a mapped file (test_mapped_file_read.py)."""
+    """On Windows the ring still takes weights of a mapped file (test_mapped_file_read.py)."""
     from core.inference import diffusion_fast_load as fl
 
     gpu(integrated)
@@ -713,11 +707,8 @@ def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
     assert gate.index("_fast_pin_supported(device)") < gate.index("_h3_block_pinner_cls()")
 
 
-# Mixed hosts: the current device (0) and the target (1) differ, one integrated and one discrete.
 @pytest.fixture
 def mixed_gpu(monkeypatch):
-    """``mixed_gpu(current_integrated, target_integrated)``: device 0 is current, device 1 is the target."""
-
     def make(current_integrated: bool, target_integrated: bool) -> None:
         props = {0: _props(current_integrated), 1: _props(target_integrated)}
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)

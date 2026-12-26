@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Unsloth wraps methods of transformers.Trainer after its trainers are built: at the end of the import, when a model is
-loaded, when training starts. A wrapper on GRPOTrainer, SFTTrainer ... must call those too, not the method it found."""
 
 import os
 import subprocess
@@ -31,7 +29,7 @@ def test_an_inherited_method_is_looked_up_when_it_is_called():
     try:
         _Base.train = lambda self, steps = 1: ["later", *first(self, steps)]
         assert kept(_Child(), 3) == ["later", "base", 3]
-        # Bound to no class: UnslothTrainer.create_optimizer is called for trainers that are no UnslothTrainer.
+        # UnslothTrainer.create_optimizer is called for trainers that are no UnslothTrainer.
         assert kept(object(), 3) == ["later", "base", 3]
     finally:
         _Base.train = first
@@ -42,7 +40,7 @@ def test_an_own_or_a_missing_method_is_returned_as_it_is():
     assert method_to_wrap(_Child, "evaluate") is None
 
 
-# On the GPU import path, which a machine without a GPU does not take otherwise.
+# This is the GPU import path, so a machine without a GPU must spoof CUDA.
 _EVERY_TRAINER = """
 import sys, types
 sys.path.insert(0, sys.argv[1])

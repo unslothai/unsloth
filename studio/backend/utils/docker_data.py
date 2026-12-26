@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether a folder is lost with its container, False when unsure. Stdlib only: docker/studio_password.sh runs this file."""
+"""Whether a folder is lost with its container, False if unsure. Stdlib only: studio_password.sh runs this."""
 
 from __future__ import annotations
 

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU, Triton interpreter: the stand-in's 2 to 16 row NF4 tl.dot kernel adds the bias to its fp32 sum before
-the one rounding to 16 bits, as F.linear and bitsandbytes' fused fp16 gemm_4bit do. Rounding first turned a
-finite fp16 result into inf where the bias cancels a sum above 65504. Both the direct store and the split K
-reduce are covered. TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
+"""TRITON_INTERPRET must be set before triton imports, hence the subprocess."""
 
 import json
 import os

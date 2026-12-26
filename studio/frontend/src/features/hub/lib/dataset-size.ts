@@ -29,7 +29,7 @@ interface DatasetSizeApiResponse {
   };
 }
 
-// Transient misses cache briefly; "longlived" covers datasets-server 404; "permanent" a missing repo.
+// "longlived" covers datasets-server 404; "permanent" a missing repo.
 const TRANSIENT_MISS_TTL_MS = 60_000;
 const LONGLIVED_MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -236,7 +236,6 @@ export function fetchDatasetSize(
         FETCH_TIMEOUT_MS,
       );
       if (!res.ok) {
-        // datasets-server 404 often means "not processed yet".
         return { miss: res.status === 404 ? "longlived" : "transient" };
       }
       const data = (await res.json()) as DatasetSizeApiResponse;
@@ -281,13 +280,12 @@ const SNAPSHOT_WEIGHT_FILE_RE =
 const SNAPSHOT_NON_BIN_WEIGHT_FILE_RE =
   /\.(safetensors|pt|pth|ckpt|h5|msgpack|npz)$/i;
 const SNAPSHOT_BIN_WEIGHT_PREFIX_RE = /^(model|pytorch_model|adapter_model).*\.bin$/i;
-// [0-9], not \d, to match the backend's SHARDED_SAFETENSORS_RE in snapshot_filters.py.
+// [0-9], not \d, to match SHARDED_SAFETENSORS_RE in snapshot_filters.py.
 const SHARDED_SAFETENSORS_RE = /^model[-_][0-9]+-of-[0-9]+\.safetensors$/;
 const SAFETENSORS_INDEX = "model.safetensors.index.json";
 const DUPLICATE_WEIGHT_FORMAT_RE =
   /^(?:(?:original|metal|coreml)\/|(?:tf_model.*\.h5|flax_model.*\.msgpack)$|(?:tf_model\.h5|flax_model\.msgpack)\.index\.json$|rust_model\.ot$)/s;
-// Mirrors redundant_torch_bin_files in snapshot_filters.py: a dtype variant is redundant only when
-// the same variant ships as safetensors. Both shard layouts are recognised.
+// Mirrors redundant_torch_bin_files in snapshot_filters.py.
 const BIN_WEIGHT_RES = [
   /^pytorch_model(?:\.([A-Za-z0-9_]+))?(?:[-_][0-9]+-of-[0-9]+)?\.bin$/,
   /^pytorch_model[-_][0-9]+-of-[0-9]+\.([A-Za-z0-9_]+)\.bin$/,
@@ -324,12 +322,10 @@ function redundantTorchBinFiles(names: string[]): Set<string> {
   return out;
 }
 
-// Mirrors pipeline_pickle_files (diffusers_safetensors.py, via diffusers_pickle_files in snapshot_filters.py):
-// a diffusers pipeline repo skips a .pt / .pth / .ckpt / .pkl inside a component folder or beside its same-stem
-// .safetensors twin (a root pickle with no twin is the only copy and stays), and a .bin beside safetensors weights.
+// Mirrors pipeline_pickle_files (diffusers_safetensors.py); a root pickle with no safetensors twin stays.
 const PIPELINE_MANIFESTS = ["model_index.json", "modular_model_index.json"];
 const NEVER_READ_PICKLE_RE = /\.(pt|pth|ckpt|pkl|pickle)$/i;
-// Mirrors _MODEL_SAFETENSORS: only a component's own non-variant weights make its .bin redundant.
+// Mirrors _MODEL_SAFETENSORS: only non-variant weights make a component's .bin redundant.
 const MODEL_SAFETENSORS_RE =
   /^(diffusion_pytorch_model|model)(-\d+-of-\d+)?\.safetensors(\.index\.json)?$/;
 
@@ -480,7 +476,7 @@ export function fetchModelSize(
       const data = (await res.json()) as ModelInfoApiResponse;
       const siblings = data.siblings ?? [];
       const names = siblings.map((s) => s.rfilename ?? "");
-      // SDXL repos can package alternate whole checkpoints alongside their Diffusers component folders.
+      // SDXL repos can ship alternate whole checkpoints beside component folders.
       const checkpointRe = data.config?.diffusers?._class_name === "StableDiffusionXLPipeline"
         ? /^[^/\\]+\.safetensors$/i
         : !names.includes("model_index.json") && !names.includes("config.json")

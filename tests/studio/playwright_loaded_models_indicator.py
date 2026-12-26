@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loaded-models card on stubbed /status; position restore, drag and polling need a real engine."""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +44,6 @@ STEP_BUDGET_S = step_budget_s(240)
 CARD = 'text="Loaded models"'
 EJECT = '[aria-label^="Eject "]'
 HANDLE = '[aria-label="Drag to move"]'
-# Named here so a failed presence check can say whether it found a pill instead of the card.
 PILL = 'button[aria-label*="Show details"]'
 POSITION_KEY = "unsloth_loaded_models_position"
 COLLAPSED_KEY = "unsloth_loaded_models_collapsed"
@@ -70,7 +67,6 @@ def step(s: str) -> None:
 
 
 def appears_within(page, selector: str, window_ms: int) -> bool:
-    """Returns True as soon as selector attaches; a False after the full window means it stayed absent."""
     try:
         page.wait_for_selector(selector, state = "attached", timeout = window_ms)
     except Exception:
@@ -79,7 +75,6 @@ def appears_within(page, selector: str, window_ms: int) -> bool:
 
 
 def watch(page, predicate, window_s: float, what: str) -> None:
-    """Polls through the page so stubbed routes keep running; a timeout here is not a verdict."""
     try:
         wait_until(predicate, timeout_s = window_s, what = what, interval_s = 0.1, page = page)
     except TimeoutError:
@@ -150,8 +145,6 @@ def chat(**overrides) -> dict:
 
 
 class Runtime:
-    """Mutable stub state: scenarios change runtime contents between polls without re-routing."""
-
     def __init__(self) -> None:
         self.reset()
 
@@ -221,7 +214,7 @@ def install_routes(context, state: Runtime) -> None:
 
 
 def rows(page) -> list[str]:
-    # One round trip: count() then nth(i) races the row disappearing and blocks for the full timeout.
+    # One round trip: count() then nth(i) races a disappearing row and blocks.
     return page.locator(EJECT).evaluate_all(
         "els => els.map((el) => el.getAttribute('aria-label') || '')"
     )
@@ -240,8 +233,6 @@ def why_no_card(
     waited: str = "",
     reads_before: int | None = None,
 ) -> str:
-    """Explains a failed presence check; status reads count only from the caller's pre-navigation mark."""
-
     def probe(expression: str):
         try:
             return page.evaluate(expression)
@@ -270,7 +261,6 @@ def why_no_card(
 
 
 def await_selector(page, selector: str, timeout: int) -> str:
-    """Returns what ended a failed wait, so a timeout is told apart from a closed page or other error."""
     try:
         page.wait_for_selector(selector, timeout = timeout)
     except Exception as exc:
@@ -280,7 +270,6 @@ def await_selector(page, selector: str, timeout: int) -> str:
 
 
 def await_selector_state(page, selector: str, state: str, timeout: int) -> str:
-    """await_selector for a state other than visible (for example "detached")."""
     try:
         page.wait_for_selector(selector, state = state, timeout = timeout)
     except Exception as exc:
@@ -290,7 +279,7 @@ def await_selector_state(page, selector: str, state: str, timeout: int) -> str:
 
 
 def counted(page, selector: str) -> int | None:
-    """Returns None, not zero, when the page cannot answer; zero means it answered and had no match."""
+    """None, not zero, when the page cannot answer."""
     try:
         return page.locator(selector).count()
     except Exception:
@@ -304,9 +293,7 @@ def boot(
     seed: dict | None = None,
     show: bool = True,
 ) -> None:
-    """Reload with a known localStorage, then wait for the card to settle."""
     page.goto(BASE, wait_until = "domcontentloaded")
-    # The indicator ships off, so checks that want the card switch it on.
     seeded = dict(seed or {})
     if show:
         seeded.setdefault(SHOW_KEY, "true")
@@ -327,7 +314,7 @@ def boot(
         )
     except Exception:
         pass
-    # The card is hidden on /login, so an auth slip would make every "no card" check pass.
+    # The card is hidden on /login, so an auth slip would pass every "no card" check.
     path = page.evaluate("location.pathname")
     if path.startswith(("/login", "/change-password")):
         raise AssertionError(f"not authenticated: landed on {path}")
@@ -361,7 +348,7 @@ def main() -> int:
 
     with sync_playwright() as p:
         global _watchdog
-        # total_deadline_s keeps 720s an absolute wall; begin_step() would otherwise restart it.
+        # total_deadline_s keeps an absolute wall; begin_step() would otherwise restart it.
         _watchdog = install_wall_clock_watchdog(
             WALL_TIMEOUT_S,
             label = "ui-indicator",
@@ -399,7 +386,7 @@ def main() -> int:
             run(page, state)
         finally:
             page.screenshot(path = str(ART / f"final-{PLAYWRIGHT_BROWSER}.png"))
-            # Closing over a parked route dumps a CancelledError traceback that reads like a failure.
+            # Abort parked routes, or closing dumps a misleading CancelledError traceback.
             for parked in state.parked:
                 try:
                     parked.abort()
@@ -445,11 +432,9 @@ def run(page, state: Runtime) -> None:
         console_errors.clear()
         reads_before = state.status_reads
         page.goto(BASE + route, wait_until = "domcontentloaded")
-        # Hard navigation: wait for the card rather than a fixed budget.
         waited = await_selector(page, CARD, SETTLE_MS)
         nodes = counted(page, CARD)
         present = bool(nodes)
-        # `count` is attached nodes and the wait is visible ones; present-but-invisible is a stacking bug.
         if waited and present:
             info(
                 f"NOTE card survives {route}: attached but not visible in {SETTLE_MS}ms ({waited})"
@@ -519,7 +504,6 @@ def run(page, state: Runtime) -> None:
         page.wait_for_selector(CARD, timeout = 30_000)
         check(name, expected in card_text(page), card_text(page).replace("\n", " | "))
 
-    # An audio VLM is a chat model, neither Speech nor Dictation.
     state.diffusion = dict(NOTHING_DIFFUSION)
     state.chat = chat(active_model = "unsloth/gemma-3n-E4B-it", is_audio = True, audio_type = "audio_vlm")
     boot(page, state)
@@ -549,7 +533,6 @@ def run(page, state: Runtime) -> None:
     check("a hung runtime still lets the other rows render", len(rows(page)) == 1, str(rows(page)))
     state.hang = set()
 
-    # A failed read is not evidence the runtime is empty; the row must survive it.
     step("a failed status read keeps the row, a readable empty one retires it")
     state.chat = chat(active_model = "unsloth/Qwen3-4B", loaded = ["unsloth/Qwen3-4B"])
     boot(page, state)
@@ -587,7 +570,6 @@ def run(page, state: Runtime) -> None:
     state.chat = chat(active_model = "unsloth/Qwen3-4B", loaded = ["unsloth/Qwen3-4B"])
     state.hang = set()
 
-    # The position restore: the bug this suite exists for.
     step("position restore, drag, released pointer")
     state.chat = chat(active_model = "unsloth/Qwen3-4B-GGUF", is_gguf = True, gguf_variant = "Q4_K_M")
     boot(page, state, seed = {POSITION_KEY: json.dumps({"left": 2300, "top": 1300})})
@@ -664,7 +646,7 @@ def run(page, state: Runtime) -> None:
         "" if restored else why_no_card(page, state, waited, reads_before),
     )
 
-    # A load via the OpenAI API or auto-switch raises no lifecycle event; the poll is the only witness.
+    # An OpenAI API load or auto-switch raises no lifecycle event; only the poll sees it.
     state.chat = chat(active_model = "unsloth/Qwen3-4B", loaded = ["unsloth/Qwen3-4B"])
     boot(page, state)
     page.wait_for_selector(CARD, timeout = 30_000)
@@ -701,8 +683,7 @@ def run(page, state: Runtime) -> None:
     )
     state.diffusion = NOTHING_DIFFUSION
 
-    # Grip and pill share one drag sentinel; without dropping it after a click-less drag, the first pill
-    # click is swallowed. No reload, which would clear the flag.
+    # Grip and pill share a drag sentinel; a reload would clear it, so do not reload.
     step("grip drag, collapse, one click reopens")
     boot(page, state)
     page.wait_for_selector(CARD, timeout = 30_000)
@@ -744,7 +725,6 @@ def run(page, state: Runtime) -> None:
     check("the chat row is present before ejecting", index is not None, str(labels))
     if index is not None:
         page.locator(EJECT).nth(index).click()
-        # A read in flight when the eject lands used to put the row back.
         reappeared = False
         gone = False
         for _ in range(60):
@@ -763,7 +743,6 @@ def run(page, state: Runtime) -> None:
             str(state.unloads),
         )
 
-    # A row the runtime already replaced must not unload the replacement.
     state.reset()
     state.diffusion = dict(
         NOTHING_DIFFUSION,
@@ -784,7 +763,6 @@ def run(page, state: Runtime) -> None:
         str(state.unloads),
     )
 
-    # An already-idle runtime: nothing is unloaded, so the toast must not report an eject.
     state.reset()
     state.diffusion = dict(
         NOTHING_DIFFUSION,
@@ -816,7 +794,6 @@ def run(page, state: Runtime) -> None:
     step("the preference: off by default, and off stops the poll")
     state.reset()
     state.chat = chat(active_model = "unsloth/Qwen3-4B", loaded = ["unsloth/Qwen3-4B"])
-    # A fresh install shows no card even with a model resident.
     boot(page, state, show = False)
     check("the card is off by default", not appears_within(page, CARD, SETTLE_MS // 2))
     state.status_reads = 0
@@ -826,7 +803,7 @@ def run(page, state: Runtime) -> None:
         state.status_reads <= 1,
         f"{state.status_reads} status reads while off",
     )
-    # What the old default wrote when turned down; still off.
+    # The old default wrote "false" when turned down.
     boot(page, state, seed = {SHOW_KEY: "false"}, show = False)
     check(
         "an older explicit false still hides the card",

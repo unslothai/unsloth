@@ -26,8 +26,7 @@ export const UserMessageTime: FC = () => {
   }
   const date = new Date(createdAt);
   const fullDate = formatFullMessageDate(createdAt, locale);
-  // A button only so the keyboard reaches the tooltip; clicks do nothing, so the cursor stays an
-  // arrow even with pointer cursors on; the spacer confines the tooltip to the time.
+  // A button for keyboard tooltip access; the spacer confines the tooltip to the time.
   return (
     <div className="mr-2 flex min-w-8 flex-1 justify-end self-center">
       <Tooltip>

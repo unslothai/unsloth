@@ -20,6 +20,7 @@ _METHODS = (
     "_finalize_training",
     "_export_gguf_lora",
     "_gguf_export_is_collective",
+    "_finish_adapter_files",
     "_patch_adapter_config",
 )
 
@@ -87,6 +88,7 @@ def _trainer(rank, world, out, base, save_pretrained_gguf):
         model = SimpleNamespace(save_pretrained_gguf = save_pretrained_gguf),
         load_in_4bit = False,
         is_cpt = False,
+        _text_decoder_only = False,
         _early_stopping = None,
         _early_stopping_summary = lambda: "",
         _report_fp8_lora_gemms = lambda: None,

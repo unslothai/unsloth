@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume a real SFTTrainer run (save at step 2, resume to step 4) across quantized AdamW backends:
-
-* torchao AdamW4bit / AdamW8bit -> Unsloth AdamW4bit: the packed torchao moment reached AdamW4bit's
-  dense loader ("OptimState4bit only supports .view()" / aten.amax not implemented), one CPU and TP
-* Unsloth AdamW4bit embedding_bits = 32 -> torchao: "different number of parameter groups" on one
-  CPU, AttributeError '_local_tensor' under TP (the trailing FP32 group was not rejoined)
-* bitsandbytes AdamW8bit (and Unsloth AdamW4bit's 8-bit TP embedding state) -> torchao: KeyError
-  'exp_avg' at the first step (no moment was converted)
-* a one-process AdamW4bit save resumed under TP with another embedding_bits: refused (positional
-  groups of sizes [7, 5, 2] vs [2, 7, 5])
-
-Each resumed moment must equal the writer's decoded moment, passed through or re-encoded by the
-receiving optimizer's own encoder, bit for bit; same-optimizer resumes must end on the uninterrupted
-run's weights."""
+"""Resumed moments must equal the writer's decoded ones, passed through or re-encoded, bit for bit."""
 
 from __future__ import annotations
 

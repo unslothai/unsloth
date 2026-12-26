@@ -16,7 +16,6 @@ import type { PreferenceTrainingRequest } from "../types/api";
 export const DPO_LOSS_TYPES: readonly DpoLossType[] = ["sigmoid", "ipo", "hinge"];
 export const KTO_LOSS_TYPES: readonly KtoLossType[] = ["kto", "apo_zero_unpaired"];
 
-/** The training_type the API takes for each method (a LoRA/QLoRA run with that rl_method). */
 export const PREFERENCE_TRAINING_TYPE: Record<PreferenceMethod, string> = {
   dpo: "DPO",
   orpo: "ORPO",
@@ -40,7 +39,6 @@ function blankToNull(value: string): string | null {
   return trimmed ? trimmed : null;
 }
 
-/** The preference section of /api/train/start; fields the method does not read are left out. */
 export function preferenceRequestFrom(
   config: PreferenceConfig,
 ): PreferenceTrainingRequest {
@@ -82,7 +80,6 @@ export function preferenceMethodFrom(value: unknown): PreferenceMethod | null {
   return PREFERENCE_METHODS.find((method) => method === value) ?? null;
 }
 
-/** The inverse of preferenceRequestFrom, for a saved run or an imported YAML; unknown fields keep defaults. */
 export function preferenceConfigFrom(
   value: unknown,
   method: unknown,
@@ -111,7 +108,6 @@ export function preferenceConfigFrom(
   };
 }
 
-/** The first preference setting the backend would refuse, as a validation message key. */
 export function preferenceValidationError(
   config: PreferenceConfig,
   batchSize: number,

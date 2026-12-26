@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-only host that trains on the CPU backend exports its LoRA adapters (safetensors, or a GGUF LoRA for
-llama.cpp), while merged and full-model GGUF exports stay gated on an accelerator."""
-
 import asyncio
 
 import pytest
@@ -20,7 +17,7 @@ def _cpu_host(monkeypatch, verdict):
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)
     monkeypatch.setattr(hw, "current_chat_only_verdict", lambda: (verdict, None))
     monkeypatch.setattr(hw, "_gpu_present_but_unusable_message", lambda *a, **k: None)
-    # Module state detection sets: a CPU-only non-Mac host with PyTorch trains on the CPU backend.
+    # Module state that detection sets on a CPU-only non-Mac host with PyTorch.
     monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", "no_gpu")
 
 
@@ -81,8 +78,7 @@ def test_route_gate_refuses_adapters_where_nothing_exports(monkeypatch):
 
 
 def test_export_worker_takes_the_cpu_backend_where_training_does():
-    """The export subprocess imports Unsloth under the server's UNSLOTH_DISABLE_CPU_FALLBACK=1; without the
-    training worker's UNSLOTH_FORCE_CPU it fails "Unsloth cannot find any torch accelerator? You need a GPU."."""
+    """Without UNSLOTH_FORCE_CPU, the export subprocess's Unsloth import fails on a CPU host."""
     import ast
     from pathlib import Path
 

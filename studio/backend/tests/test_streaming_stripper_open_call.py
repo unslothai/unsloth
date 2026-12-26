@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An open ``<tool_call>`` body is not re-stripped per token, and the strip results do not change."""
-
 import json
 import random
 import sys
@@ -20,8 +18,6 @@ ENABLED = {"web_search", "python", "terminal"}
 
 
 class _FullStripEveryToken(StreamingMarkupStripper):
-    """The stripper before the open-call gate: the gate never arms, so every token strips the open tail."""
-
     __slots__ = ()
 
     def _gate_try_arm(self, *args):
@@ -57,7 +53,6 @@ class _CountingStripper(StreamingMarkupStripper):
     "preamble", ["I'll search. ", "", "Running it:\n", "<think>plan</think>\n\n"]
 )
 def test_open_call_work_does_not_grow_with_the_body(seg_final, preamble):
-    """Counts characters handed to the full strip, not time: re-stripping the open tail per token is quadratic."""
     opener = preamble + '<tool_call>{"name": "python", "arguments": {"code": "'
     seen = {}
     for count in (250, 2000):
@@ -66,13 +61,12 @@ def test_open_call_work_does_not_grow_with_the_body(seg_final, preamble):
         outs = _replay(_CountingStripper(ENABLED, seg_final = seg_final), chunks)
         seen[count] = tuple(_CountingStripper.seen)
         assert outs == _replay(_FullStripEveryToken(ENABLED, seg_final = seg_final), chunks)
-    # The few calls left fall in the first ~128 characters, before ``_is_extension`` samples a middle.
+    # The few calls left come before _is_extension samples a middle (~128 characters).
     assert seen[250] == seen[2000], seen
     assert seen[2000][0] < 40, seen
 
 
 def test_open_call_engages_and_matches_on_close(monkeypatch):
-    """The close tag, split at every offset, still ends the gate on the token that completes it."""
     body = (
         'Searching.\n<tool_call>{"name": "web_search", "arguments": {"query": "a \\"quoted\\" {x}'
     )
@@ -103,13 +97,13 @@ _TRIGGERS = (
     "call \n\t :python{code:1}",
     "<|python_tag|>",
     "<param",
-    # Closed forms: the non-final strip removes these, so a missed trigger changes its result.
+    # The non-final strip removes closed forms, so a missed trigger changes its result.
     "<function=web_search>x</function>",
     '[TOOL_CALLS]web_search{"q": 1}',
     "[TOOL_CALLS][]",
     "<|tool_call>call:web_search{q:1}<tool_call|>",
     "<｜tool▁calls▁begin｜>x<｜tool▁calls▁end｜>",
-    # Kimi K2: only ``<|tool_call`` sees these, as neither holds ``<tool_call``.
+    # Only `<|tool_call` matches these Kimi K2 tokens, not `<tool_call`.
     "<|tool_calls_section_begin|><|tool_call_begin|>x<|tool_call_end|><|tool_calls_section_end|>",
     "<|tool_call_begin|>x<|tool_call_end|>",
     "<think>t</think>",
@@ -119,8 +113,7 @@ _TRIGGERS = (
 
 
 def test_every_strip_sentinel_is_an_open_call_trigger():
-    """A new strip arm adds its literal to ``_STRIP_SENTINELS``; the gate must see it too. The two
-    left out have no arm a non-final strip runs, and a final strip cuts them with the open call."""
+    """The two left out have no non-final strip arm."""
     from core.inference import tool_call_parser as parser
 
     missing = (
@@ -134,7 +127,7 @@ def test_every_strip_sentinel_is_an_open_call_trigger():
 @pytest.mark.parametrize("trigger", _TRIGGERS)
 @pytest.mark.parametrize("seg_final", [True, False])
 def test_every_trigger_split_one_char_at_a_time_matches(trigger, seg_final):
-    # Past the ~128 characters ``_is_extension`` needs, so the gate answers later tokens.
+    # Past ~128 characters, so the gate answers later tokens.
     prefix = 'ok <tool_call>{"name": "web_search", "arguments": {"query": "' + "words " * 40
     chunks = [prefix] + list(trigger + ' more" }}') + ["</tool_call>", " after"]
     for names in (ENABLED, None):
@@ -220,7 +213,6 @@ def test_gate_matches_full_strip_on_seeded_open_calls():
                     was_on = gated._gate_on
                     assert gated.strip(text[:pos]) == plain_stripper.strip(text[:pos]), (text, pos)
                     engaged += was_on and gated._gate_on
-    # The gate must actually answer calls here, or this test proves nothing.
     assert engaged > 1000, engaged
 
 

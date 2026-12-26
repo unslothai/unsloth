@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Radeon AI PRO R9700: Auto takes int8 for Krea-2 where bf16 would stream, and an int8 picked by hand for
-FLUX.3 Klein reads the hosted file."""
-
 from __future__ import annotations
 
 import pytest
@@ -32,7 +29,6 @@ def _auto_reason(
     total_mib = R9700_MIB,
     used_mib = 0,
 ):
-    """What the load's own rule answers for an Auto pipeline load, through the real memory planner."""
     _card(monkeypatch, arch, total_mib)
     memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", total_mib - 70 - used_mib, total_mib)
     for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
@@ -104,7 +100,7 @@ def test_a_picked_int8_reads_kleins_hosted_file_and_auto_keeps_bf16(monkeypatch)
 
 
 def test_klein_auto_on_a_busy_card_keeps_its_weight_only_int8(monkeypatch):
-    """Other programs hold 16 GB: AUTO already took int8 there, built from the dense shards without rotation."""
+    """Other programs hold 16 GB: AUTO builds int8 from the dense shards without rotation."""
     reason = _auto_reason(monkeypatch, KLEIN, used_mib = 16_000)
     assert reason is not None
     assert not _built_as_w8a8(KLEIN[1], reason)

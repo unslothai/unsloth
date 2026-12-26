@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Workflow-reading guards must run in workflow-trigger-lint, the one job a path filter cannot skip."""
-
 import re
 from pathlib import Path
 
@@ -13,12 +11,12 @@ REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "tests" / "studio"
 LINT = REPO / ".github" / "workflows" / "workflow-trigger-lint.yml"
 
-# Modules that read a workflow file but cannot run in that job; growing it needs a written reason.
+# Exempt modules cannot run in that lint job; adding one needs a written reason.
 EXEMPT = {
-    # Imports PIL, which that lint job deliberately does not install.
+    # The lint job deliberately does not install PIL.
     "test_tauri_branding_contract.py",
     "test_update_release_notes.py",
-    # Imports numpy/torch through the studio backend; runs in the Studio backend job instead.
+    # Imports numpy/torch, so it runs in the Studio backend job.
     "test_mlx_context_platform_matrix.py",
 }
 
@@ -49,7 +47,6 @@ def _modules_that_read_a_workflow() -> set:
 
 
 def test_the_scan_finds_the_guards_it_claims_to():
-    """A scan that matched nothing would pass the check below on an empty set."""
     found = _modules_that_read_a_workflow()
     assert len(found) >= 10, f"only found {len(found)} workflow-reading guards; scan is wrong"
     for expected in ("test_playwright_suites_run_in_ci.py", "test_backend_ci_matrix.py"):
@@ -69,7 +66,6 @@ def test_every_workflow_reading_guard_runs_in_the_unfiltered_job():
 
 @pytest.mark.parametrize("name", sorted(EXEMPT))
 def test_the_exemptions_still_exist_and_are_still_needed(name):
-    """An exemption that outlives its file, or its reason, quietly shrinks the check."""
     assert (TESTS / name).is_file(), f"EXEMPT names {name}, which no longer exists"
     assert name not in _modules_run_by_the_lint_job(), (
         f"{name} is exempted from the unfiltered job but that job now runs it. Remove it "
@@ -78,7 +74,6 @@ def test_the_exemptions_still_exist_and_are_still_needed(name):
 
 
 def test_the_guards_run_in_one_pytest_invocation():
-    """One pytest invocation: a step per module pays this repo's expensive conftest import every time."""
     doc = yaml.safe_load(LINT.read_text(encoding = "utf-8"))
     steps = doc["jobs"]["workflow-trigger-lint"]["steps"]
     invocations = [s for s in steps if "-m pytest" in str(s.get("run", ""))]
@@ -90,7 +85,6 @@ def test_the_guards_run_in_one_pytest_invocation():
 
 
 def test_the_job_that_runs_them_has_no_paths_filter():
-    """The entire premise. If this job gains a filter, every guard above loses its point."""
     doc = yaml.safe_load(LINT.read_text(encoding = "utf-8"))
     on = doc.get(True) if True in doc else doc.get("on")
     for trigger in ("pull_request", "push"):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The picker, UNSLOTH_LLAMA_CPP_BACKEND and --llama-backend all record one backend in the marker."""
-
 from __future__ import annotations
 
 import importlib
@@ -25,7 +23,6 @@ FORK = ilp.DEFAULT_PUBLISHED_REPO
 
 @pytest.fixture(autouse = True)
 def _no_ambient_backend_env(monkeypatch):
-    """A backend exported in the developer's shell would override every case here."""
     for name in ("UNSLOTH_LLAMA_CPP_BACKEND", "UNSLOTH_FORCE_VULKAN", "UNSLOTH_FORCE_ROCM_TORCH"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: None)
@@ -69,7 +66,6 @@ def _linux_host(machine: str) -> ilp.HostInfo:
 
 
 def test_every_install_kind_the_installer_can_select_names_a_backend():
-    """Every install_kind the installer selects must map to a backend in INSTALL_KIND_BACKENDS."""
     source = Path(ilp.__file__).read_text(encoding = "utf-8")
     # assignments only: the validate-install CLI also names kinds in help text
     selected = set(re.findall(r'install_kind = "([a-z0-9-]+)"', source))
@@ -192,10 +188,9 @@ def test_an_unknown_environment_value_falls_through_to_the_install(monkeypatch, 
         ("cpu", "linux-cpu", "cpu"),
         ("auto", "linux-cuda", "auto"),
         (None, "linux-cuda", "auto"),
-        # an unhonourable request is kept, not erased to "auto", so a later update can retry
+        # An unhonourable request is kept so a later update can retry.
         ("vulkan", "linux-cpu", "vulkan"),
-        # Except where no release could ever honour it: macOS ships one universal Metal
-        # bundle and the picker offers only "auto", so a preserved "cpu" is unappliable.
+        # macOS ships one universal Metal bundle, so a preserved "cpu" could never be applied.
         ("cpu", "macos-arm64", "auto"),
         ("vulkan", "macos-x64", "auto"),
     ],
@@ -211,14 +206,11 @@ def test_the_request_is_recorded_verbatim(request_backend, kind, expected):
         ("cpu", "linux-cpu", True),
         ("auto", "linux-cuda", True),
         (None, "linux-cuda", True),
-        # a single-build platform cannot owe a request
         ("cpu", "macos-arm64", True),
         ("vulkan", "linux-cpu", False),
     ],
 )
 def test_a_request_the_install_could_not_honour_is_flagged(request_backend, kind, satisfied):
-    """The other half of the pair: the request is preserved, so something has to say it
-    is not what runs, or every reader would treat it as the installed backend."""
     assert ilp.marker_backend_request_was_satisfied(request_backend, _choice(kind)) is satisfied
 
 
@@ -616,7 +608,6 @@ def test_backend_resolver_rejects_cross_repository_switches(monkeypatch):
     payload = ilp.resolve_backends_payload("latest", args = args, install_dir = Path("unused"))
 
     assert not any(entry["available"] for entry in payload["backends"])
-    # Its own reason, so the picker says "update" rather than "no build for this machine".
     assert all(entry["reason"] == "other_release" for entry in payload["backends"])
 
 
@@ -693,9 +684,7 @@ def _stub_selection(
     available,
     install_kind = "linux-cuda",
 ):
-    """Record which backend the install path asked for, and answer for it."""
     seen = []
-    # avoid the unrelated DiffusionGemma backfill download
     monkeypatch.setattr(ilp, "diffusion_visual_server_backfill_needed", lambda *a, **k: False)
 
     def _select(
@@ -765,7 +754,7 @@ def test_a_recorded_choice_this_host_cannot_serve_falls_back_to_detection(monkey
 
     assert seen == ["rocm", "auto"]
     marker = json.loads((tmp_path / "UNSLOTH_PREBUILT_INFO.json").read_text())
-    # the choice survives, flagged; erasing it to "auto" let a Vulkan install revert to ROCm
+    # Erasing the choice to "auto" let a Vulkan install revert to ROCm.
     assert marker["backend_request"] == "rocm"
     assert marker["backend_request_unsatisfied"] is True
 

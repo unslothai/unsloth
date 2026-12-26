@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A CUDA spoof must supply torch._C._cuda_getCurrentRawStream; kernels/utils.py reads it at import."""
-
 from __future__ import annotations
 
 import pathlib
@@ -17,7 +15,6 @@ _SPOOFS = ("_zoo_aggressive_cuda_spoof.py", "_zoo_rocm_spoof.py")
 
 
 def _probe(spoof_module: str) -> str:
-    """Delete the symbol, apply the spoof, then evaluate what unsloth evaluates."""
     script = textwrap.dedent(
         f"""
         import ctypes, sys
@@ -67,7 +64,6 @@ def test_the_spoof_supplies_the_raw_stream_handle(filename):
 
 
 def test_the_spoof_leaves_a_real_raw_stream_alone():
-    """Only supplied when absent: a machine with CUDA keeps the handle its driver gives."""
     script = textwrap.dedent(
         f"""
         import sys
@@ -87,9 +83,7 @@ def test_the_spoof_leaves_a_real_raw_stream_alone():
 
 
 def test_the_spoof_replaces_a_raw_stream_that_has_no_driver_behind_it():
-    """A CUDA wheel on a GPU-less runner has the symbol but raises when called; torch 2.13.0+cu130
-    pulled in by vLLM made import die in kernels/utils.py with a driver-insufficient error, so
-    the spoof must cover it."""
+    """A CUDA wheel without a GPU has the symbol, but calling it raises."""
     script = textwrap.dedent(
         f"""
         import ctypes, sys

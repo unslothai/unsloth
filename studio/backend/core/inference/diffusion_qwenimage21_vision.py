@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vision SDPA gives NaN on gfx1151; query-chunked eager there (UNSLOTH_QWEN_IMAGE_ROCM_VISION_EAGER)."""
+"""Vision SDPA gives NaN on gfx1151; use query-chunked eager there."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _eager_vision_attention(module, query, key, value, attention_mask, **kwargs)
         )
         del weights
         outputs.append(output)
-    # Transformers' attention interface returns [batch, query, heads, head_dim].
+    # Transformers expects [batch, query, heads, head_dim].
     return torch.cat(outputs, dim = 1), None
 
 
@@ -59,7 +59,7 @@ def configure_vision_attention(pipe, *, family, target, logger) -> bool:
     visual = getattr(getattr(encoder, "model", None), "visual", None)
     if visual is None or type(visual).__name__ != "Qwen3VLVisionModel":
         return False
-    # Correctness fix for native SDPA (Speed Off too); explicit non-SDPA backends are kept.
+    # Correctness fix, with Speed Off too; explicit non-SDPA backends are kept.
     if visual.config._attn_implementation != "sdpa":
         return False
     # Never skip silently: that renders blank images.

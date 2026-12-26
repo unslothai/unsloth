@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Grid vision DPO collator reuses TRL's padded pixel rows: bitwise identical to per-row conversion, else falls back."""
-
 from __future__ import annotations
 
 import ast
@@ -50,7 +48,6 @@ def _patched_collator_class(base_cls = None):
 
 
 def _reference(examples):
-    """The previous behaviour: TRL's batch, then every row converted again and concatenated."""
     out = _dpo.DataCollatorForPreference(pad_token_id = 0).torch_call(examples)
     out["pixel_values"] = torch.cat([torch.as_tensor(e["pixel_values"]) for e in examples], dim = 0)
     out["image_grid_thw"] = torch.cat(

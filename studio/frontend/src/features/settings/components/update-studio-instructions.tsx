@@ -359,8 +359,7 @@ export function UpdateStudioInstructions({
             {t("settings.about.update.title")}
           </p>
         ) : null}
-        {/* The check/update control lives in General, next to the version
-            rows, so there is exactly one place to update from. */}
+        {/* Updating lives only in General. */}
         <UpdateDocsLinks />
       </div>
     );

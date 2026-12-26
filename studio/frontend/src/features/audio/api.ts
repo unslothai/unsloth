@@ -39,9 +39,9 @@ export interface GenerateAudioResponse {
   audio: GeneratedAudio;
   clip_id?: string | null;
   choices: { finish_reason: string }[];
-  /** The seed the take used; null when the model takes none. */
+  /** Null when the model takes no seed. */
   seed?: number | null;
-  /** Option names the model doesn't take, so they weren't sent. */
+  /** Not sent, because the model doesn't take them. */
   ignored_options?: string[];
 }
 
@@ -52,7 +52,7 @@ export interface GenerateAudioOptions {
   audio_instructions?: string;
   audio_language?: string;
   seed?: number;
-  /** A GGUF audio model's own options by name, from its status `audio_options` schema. */
+  /** A GGUF audio model's own options; keys come from its status `audio_options` schema. */
   audio_options?: Record<string, boolean | number | string>;
   signal?: AbortSignal;
 }
@@ -82,13 +82,12 @@ export async function getAudioDownloadPlan(
   return parseJson<AudioDownloadPlan>(response);
 }
 
-/** Every audio.cpp model the backend can place: umbrella folders plus Community repos. */
 export async function fetchAudioCatalog(): Promise<AudioCatalogResponse> {
   const response = await authFetch("/api/inference/audio/catalog");
   return parseJson<AudioCatalogResponse>(response);
 }
 
-// The speech model kept beside the chat model (routing id, status name); null when it is the active one.
+// The speech model kept beside the chat model; null when it is the active one.
 let audioSlotModel: string | null = null;
 let audioSlotLabel: string | null = null;
 
@@ -144,7 +143,7 @@ export interface AudioGalleryClip {
   pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
-  /** The Audio workflow that made the clip. Older servers omit it; read it through clipWorkflow. */
+  /** Older servers omit it; read it through clipWorkflow. */
   workflow?: string | null;
   reference_name?: string | null;
   source_clip_id?: string | null;
@@ -283,7 +282,6 @@ export async function fetchClipBlob(url: string): Promise<Blob> {
   return response.blob();
 }
 
-/** Let the media element buffer and seek without downloading the entire WAV first. */
 export async function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
   const response = await authFetch(
     `/api/inference/audio/gallery/${encodeURIComponent(id)}/signed-url`,
@@ -338,7 +336,7 @@ export async function deleteTranscript(id?: string): Promise<void> {
   );
 }
 
-/** Carries the status so callers can tell an expired upload (404) from a refusal, and `detail` with its `code`. */
+/** The status tells an expired upload (404) from a refusal. */
 export class AudioApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -380,7 +378,7 @@ interface AudioInputRecord {
   expires_at: string;
 }
 
-/** XHR is the only browser API with upload progress; the caller retries a 401 via authFetch to refresh the token. */
+/** XHR gives upload progress; the caller retries a 401 via authFetch. */
 function uploadWithProgress(
   url: string,
   blob: Blob,
@@ -388,7 +386,7 @@ function uploadWithProgress(
   signal?: AbortSignal,
 ): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
-    // Same fence as authFetch: mid-switch, this tab's file would be stored under the next account.
+    // Same fence as authFetch: mid-switch, the file would be stored under the next account.
     if (accountTransitionPending()) {
       reject(new Error("Another tab is switching accounts; this tab will reload."));
       return;
@@ -454,7 +452,7 @@ export async function uploadAudioInput(
   return parseAudioJson<AudioInputRecord>(response);
 }
 
-/** Upload alive unless 404. GET, not HEAD: FastAPI answers HEAD with 405. */
+/** GET, not HEAD: FastAPI answers HEAD with 405. */
 export async function audioInputAlive(inputId: string): Promise<boolean> {
   try {
     const response = await authFetch(

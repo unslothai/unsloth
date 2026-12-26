@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO no-grad pass must never put more rows in one forward than the autotune says fit."""
-
 import ast
 import math
 import textwrap
@@ -80,7 +78,6 @@ def _validate(splits, generation_batch_size = 8):
 
 @pytest.mark.parametrize("splits", [0, -1, 9])
 def test_config_rejects_split_counts_outside_one_to_the_batch(splits):
-    # 0 / negative divided by zero or ran no forward in the scoring pass.
     with pytest.raises(ValueError, match = "at least 1"):
         _validate(splits)
 

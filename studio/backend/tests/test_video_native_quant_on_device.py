@@ -131,6 +131,84 @@ def test_a_device_failure_builds_that_layer_and_the_rest_on_the_host(monkeypatch
     )
 
 
+@pytest.fixture
+def shared_memory_radeon(monkeypatch):
+    """``meta`` stands in for the card; the way back to RAM is counted."""
+    from core.inference import host_pinning
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: True)
+    monkeypatch.delenv("UNSLOTH_NATIVE_QUANT_KEEP_ON_CARD", raising = False)
+    back = []
+
+    def _to_host(self, tensor):
+        back.append(tuple(tensor.shape))
+        return torch.zeros(tensor.shape, dtype = tensor.dtype)
+
+    monkeypatch.setattr(nq._HostLinearMover, "_to_host", _to_host)
+    return back
+
+
+def test_a_resident_build_stays_on_a_radeon_that_shares_the_memory(shared_memory_radeon, caplog):
+    dit = _dit()
+    log = logging.getLogger("nq-test")
+    with (
+        caplog.at_level(logging.INFO, logger = "nq-test"),
+        nq.keep_built_layers_on_card(True),
+        nq.quantise_host_linears_on("meta"),
+    ):
+        assert _quant(dit, logger = log) == 10
+    assert shared_memory_radeon == []
+    assert {b.q.weight_q.device.type for b in dit.blocks} == {"meta"}
+    assert "kept there" in caplog.text
+    assert nq._KEEP_BUILT.get() is False
+
+
+@pytest.mark.parametrize("why", ["offloaded", "switch", "discrete"])
+def test_other_builds_go_back_to_ram(shared_memory_radeon, monkeypatch, why):
+    from core.inference import host_pinning
+
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_NATIVE_QUANT_KEEP_ON_CARD", "0")
+    if why == "discrete":
+        monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: False)
+    dit = _dit()
+    with nq.keep_built_layers_on_card(why != "offloaded"), nq.quantise_host_linears_on("meta"):
+        assert _quant(dit) == 10
+    assert len(shared_memory_radeon) >= 20  # codes and scale of each layer
+    assert {b.q.weight_q.device.type for b in dit.blocks} == {"cpu"}
+
+
+def test_kept_layers_read_their_weights_in_groups(shared_memory_radeon, monkeypatch):
+    from core.inference import diffusion_fast_load as fl
+
+    a, b = _dit(), _dit()
+    _quant(a)
+    groups = []
+
+    def upload(
+        sources,
+        device,
+        logger = None,
+        *,
+        windows_igpu = False,
+    ):
+        assert windows_igpu
+        groups.append(len(sources))
+        # The last of a group stands for a weight that does not lie in a file.
+        return {id(w): w.detach().clone() for w in sources[:-1]}
+
+    alone = []
+    monkeypatch.setattr(fl, "upload_mapped", upload)
+    monkeypatch.setattr(nq._HostLinearMover, "_AHEAD_BYTES", 3 << 20)
+    monkeypatch.setattr(
+        nq._HostLinearMover, "_to_device", lambda self, t: alone.append(1) or t.clone()
+    )
+    with nq.keep_built_layers_on_card(True), nq.quantise_host_linears_on("cpu"):
+        assert _quant(b) == 10
+    assert sum(groups) == 10 and 1 < len(groups) < 10 and len(alone) == len(groups)
+    _assert_same_bytes(_tensors(a), _tensors(b))
+
+
 def test_video_load_routes_offloaded_native_builds_through_the_card():
     import core.inference.video as V
 

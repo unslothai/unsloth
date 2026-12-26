@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs the TypeScript vision check under node type stripping; studio/frontend has no JS test runner."""
-
 import shutil
 import subprocess
 from pathlib import Path

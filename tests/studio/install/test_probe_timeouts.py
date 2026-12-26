@@ -1,4 +1,4 @@
-"""NVIDIA probes must be timeout-bounded; the Windows probe must need a GPU listing, not exit code 0."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import re
@@ -19,7 +19,6 @@ SETUP_PS1 = PACKAGE_ROOT / "studio" / "setup.ps1"
 
 
 def _extract_sh_function_body(source: str, name: str) -> str:
-    """Return a shell function body from `source` by brace matching."""
     needle = f"{name}() {{"
     start = source.find(needle)
     if start < 0:
@@ -51,7 +50,6 @@ class TestInstallShBoundedProbe:
         ), "_run_bounded must check for the `timeout` binary before using it"
         assert "_rb_secs=10" in body, "_run_bounded must apply a 10s timeout by default"
         assert 'timeout "$_rb_secs"' in body, "_run_bounded must pass its bound to timeout"
-        # Falls back to unbounded when `timeout` is absent (e.g. macOS), keeping semantics there.
         assert (
             "else" in body and '"$@"' in body
         ), "_run_bounded must run the command unbounded when `timeout` is absent"
@@ -75,7 +73,6 @@ class TestInstallShBoundedProbe:
         assert "_nvidia_detected" in body
 
     def test_no_unbounded_nvidia_smi_invocation_remains(self):
-        """Every nvidia-smi execution goes through _run_bounded (resolution checks are allowed)."""
         body_nvidia = _extract_sh_function_body(self._src(), "_has_usable_nvidia_gpu")
         body_torch = _extract_sh_function_body(self._src(), "get_torch_index_url")
         assert '"$_nvsmi" -L' not in body_nvidia.replace(
@@ -131,7 +128,6 @@ def _have_timeout() -> bool:
 
 @pytest.mark.skipif(not _have_timeout(), reason = "`timeout` binary not available")
 def test_has_usable_nvidia_gpu_returns_under_timeout():
-    """Point _has_usable_nvidia_gpu at a fake nvidia-smi that sleeps 30s; the probe must return early."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     helper = _extract_sh_function_body(src, "_run_bounded")
     fn = _extract_sh_function_body(src, "_has_usable_nvidia_gpu")
@@ -148,7 +144,7 @@ def test_has_usable_nvidia_gpu_returns_under_timeout():
         real_bins = {Path(shutil.which(c)).parent for c in ("timeout", "awk", "ls", "sh")}
         path_env = os.pathsep.join([str(fake_dir)] + [str(p) for p in real_bins])
 
-        # Force /proc fallback off so the result depends only on the probe (real NVIDIA host won't mask it).
+        # Either result passes, since a real NVIDIA host may still be detected.
         script = (
             f"{helper}\n{fn}\n"
             "if _has_usable_nvidia_gpu; then echo DETECTED; else echo NONE; fi\n"
@@ -178,7 +174,6 @@ _ROCM_SOURCE_PROBES = [
 
 
 def _exec_lines(body: str, pattern: str) -> list:
-    """Lines that run the probe: matches `pattern` and is not a comment or a lookup guard."""
     return [
         line
         for line in body.splitlines()
@@ -217,7 +212,6 @@ class TestRocmVersionSourcesBounded:
 @pytest.mark.skipif(not _have_timeout(), reason = "`timeout` binary not available")
 @pytest.mark.parametrize("hanging_tool", ["dpkg-query", "hipconfig", "amd-smi"])
 def test_detect_rocm_version_tag_returns_when_a_source_hangs(hanging_tool):
-    """A wedged version source must make _detect_rocm_version_tag decline, not hang the install."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     parts = [
         _extract_sh_function_body(src, name)

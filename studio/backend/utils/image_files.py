@@ -21,7 +21,7 @@ _IMAGE_MAGIC = (
 
 
 def sniff_image_type(data: bytes) -> Optional[str]:
-    """The type the bytes say, never the client's claim; callers narrow it to what they accept."""
+    """Sniffs the bytes, never the client's claim; callers narrow it to what they accept."""
     for magic, mime in _IMAGE_MAGIC:
         if data.startswith(magic):
             return mime
@@ -46,7 +46,6 @@ def atomic_write_bytes(
 
 
 async def read_limited_body(request: "Request", limit: int, detail: str) -> bytes:
-    """The raw body, refused with 413 as soon as it passes *limit* (declared or streamed)."""
     from fastapi import HTTPException
 
     declared = request.headers.get("content-length")

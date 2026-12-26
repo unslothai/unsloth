@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A positional ratio is only reusable with the ordered GPU IDs it was written for. */
+/** A ratio only fits the ordered GPU IDs it was written for. */
 export function normalizeTensorSplit(
   value: unknown,
   gpuIds: number[] | null | undefined,
@@ -34,7 +34,6 @@ export function reconcileTensorSplit(
   savedIds: number[] | null | undefined,
   resolvedIds: number[] | null | undefined,
 ): number[] | null {
-  // Unpinned on both sides: the ratio spans every visible GPU, as a resident unpinned manual load reports it.
   if (savedIds == null && resolvedIds == null) {
     return Array.isArray(value)
       ? normalizeTensorSplit(value, value.map((_, index) => index))

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The training picker calls a model OOM only when the GPU and system RAM together cannot hold it:
-// Offload layers (Auto by default) keeps the layers that do not fit in system RAM.
+// OOM only when GPU plus system RAM cannot hold it, since Offload layers uses RAM.
 
 import assert from "node:assert/strict";
 import test from "node:test";

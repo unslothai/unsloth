@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""nudge_tool_calls of None follows nudge_enabled, off unless UNSLOTH_TOOL_CALL_NUDGE=1."""
-
 import inspect
 import pathlib
 
@@ -25,7 +23,7 @@ _CHAT_ADAPTER_SOURCE = (
 )
 
 try:
-    # InferenceBackend needs unsloth_zoo, absent from the light CI job; checked only if importable.
+    # InferenceBackend needs unsloth_zoo, absent from the light CI job.
     from core.inference.inference import InferenceBackend
 except ImportError:
     InferenceBackend = None
@@ -51,7 +49,6 @@ def test_backends_accept_the_flag():
 
 
 def test_delegating_backends_forward_the_flag_to_the_shared_loop():
-    # safetensors and MLX delegate to run_safetensors_tool_loop; GGUF has its own loop.
     methods = [InferenceOrchestrator.generate_chat_completion_with_tools]
     if InferenceBackend is not None:
         methods.append(InferenceBackend.generate_chat_completion_with_tools)
@@ -63,7 +60,6 @@ def test_delegating_backends_forward_the_flag_to_the_shared_loop():
 def test_gguf_and_external_loops_use_the_shared_nudge_normalizer():
     gguf_src = inspect.getsource(LlamaCppBackend.generate_chat_completion_with_tools)
     assert "_nudge_enabled(nudge_tool_calls)" in gguf_src
-    # The public generator wraps the loop body, which is where the nudge is read.
     external_src = inspect.getsource(studio_tool_loop._stream_with_studio_tools)
     assert "nudge_enabled(policy.nudge_tool_calls)" in external_src
     assert "nudge_tool_calls" in ToolLoopPolicy.__dataclass_fields__
@@ -99,8 +95,6 @@ def test_studio_routes_forward_the_request_flag():
 
 
 def _external_request_body(src: str) -> str:
-    """Brace-match the whole literal: carving only the spread let a re-added
-    nudge_tool_calls elsewhere in the external body pass the guard."""
     anchor = src.find("run_tools_locally: true")
     assert anchor != -1, "external branch lost its run_tools_locally marker"
     start = src.rfind("return {", 0, anchor)
@@ -120,21 +114,19 @@ def test_studio_external_adapter_disables_the_nudge_on_the_external_loop():
     src = _CHAT_ADAPTER_SOURCE.read_text(encoding = "utf-8")
     external_body = _external_request_body(src)
 
-    # false, not omitted (#9686); chat-adapter.ts carries the why. A browser-use or computer-use
-    # turn is the exception: a step announced and not taken ends the task there.
+    # false, not omitted (#9686); browser-use and computer-use turns are the exception.
     assert "nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false" in external_body
     assert "const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;" in src
     assert "nudge_tool_calls: runtime.nudgeToolCalls" not in external_body
 
     local_src = src.replace(external_body, "")
     assert "nudge_tool_calls: runtime.nudgeToolCalls" in local_src
-    # Character chats keep it off in both arms, so --enable-tools cannot turn it back on.
+    # Character chats keep it off so --enable-tools cannot turn it back on.
     assert "stop: characterRun.stop, nudge_tool_calls: false" in local_src
     assert "run_tools_locally: true" not in local_src
 
 
 def test_safetensors_loop_runs_identical_generate_image_calls_in_one_turn():
-    # Two identical renders are two images; an identical web_search is still deduplicated.
     ran = []
     turns = iter(
         [

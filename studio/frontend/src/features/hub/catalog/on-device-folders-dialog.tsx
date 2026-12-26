@@ -147,8 +147,7 @@ export function OnDeviceFoldersDialog({
     };
   }, [open]);
 
-  // updateHuggingFaceCacheSettings bumps the inventory version, which re-fetches every source;
-  // refreshing here too would scan twice under two keys that cannot be deduplicated.
+  // The settings update already re-fetches; don't refresh here.
   const saveDownloadLocation = useCallback(async (nextPath: string | null) => {
     setDownloadSaving(true);
     try {

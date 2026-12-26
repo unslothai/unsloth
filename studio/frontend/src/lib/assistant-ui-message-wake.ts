@@ -14,7 +14,6 @@ type Runtime = {
   _getMessageRuntime(path: MessagePath, read: () => unknown): unknown;
 };
 
-/** True when `now` is `was` with a new version of its last message, which is all a streamed token does. */
 export function onlyLastReplaced(was: readonly Message[], now: readonly Message[]): boolean {
   const last = now.length - 1;
   if (last < 0 || was.length !== now.length || was[last] === now[last] || was[last].id !== now[last].id) return false;
@@ -22,11 +21,6 @@ export function onlyLastReplaced(was: readonly Message[], now: readonly Message[
   return true;
 }
 
-/**
- * Upstream, every message listens to its thread and rebuilds its state on each notification, so a
- * streamed token costs O(messages). Here one listener per thread wakes the last message alone when
- * only that one changed, and every message for anything else.
- */
 export function wakeByMessage(thread: Thread): (id: string, wake: () => void) => () => void {
   const listeners = new Map<string, Set<() => void>>();
   let seen: readonly Message[] = [];
@@ -36,7 +30,7 @@ export function wakeByMessage(thread: Thread): (id: string, wake: () => void) =>
     const [was, wasBranches, core] = [seen, seenBranches, thread.getState()];
     seen = core.messages;
     const last = seen.at(-1)?.id;
-    // A new array whenever a branch was added or removed there, or the whole history was imported again.
+    // getBranches gives a new array on branch add/remove or history reimport.
     seenBranches = last === undefined ? undefined : core.getBranches(last);
     if (last !== undefined && seenBranches === wasBranches && onlyLastReplaced(was, seen))
       for (const wake of listeners.get(last) ?? []) wake();
@@ -45,7 +39,7 @@ export function wakeByMessage(thread: Thread): (id: string, wake: () => void) =>
   return (id, wake) => {
     const own = listeners.get(id) ?? new Set();
     listeners.set(id, own.add(wake));
-    // It may have missed a change since it read its state: the next notification wakes everyone.
+    // It may have missed a change: the next notification wakes everyone.
     seen = [];
     stop ??= thread.subscribe(onThread);
     return () => {
@@ -61,7 +55,6 @@ export function wakeByMessage(thread: Thread): (id: string, wake: () => void) =>
 
 const wakers = new WeakMap<Thread, ReturnType<typeof wakeByMessage>>();
 
-/** `thread` as the message `id` sees it: the same, except that it hears only what concerns it. */
 function threadFor(thread: Thread, id: string): Thread {
   let waker = wakers.get(thread);
   if (!waker) wakers.set(thread, (waker = wakeByMessage(thread)));

@@ -22,7 +22,7 @@ def test_research_api_is_isolated_and_cursor_based() -> None:
     assert "runs.at(-1) ?? null" in api
     assert "getResearchThreadState" in api
     assert "/events?after=${Math.max(0, after)}" in api
-    # POST, not GET: proxies that buffer a streamed GET leave the activity panel empty.
+    # POST, not GET: proxies buffering a streamed GET leave the activity panel empty.
     assert 'method: "POST", headers: { accept: "text/event-stream" }' in api
     assert "export async function* followResearchRun" in api
     assert "Math.min(8_000, 500 * 2 ** (failures - 1))" in api
@@ -46,7 +46,6 @@ def test_research_api_is_isolated_and_cursor_based() -> None:
         r"`cancel\?expected_attempt=\$\{attempt\}&original_attempt_only=true`",
         api,
     )
-    # Retry carries the current time budget and website access (#11837).
     assert re.search(r'mutate\(\s*id,\s*"retry",', api)
     assert 'mutate(id, "approve", { planRevision, planHash })' in api
     assert "JSON.stringify({ plan, expectedRevision })" in api
@@ -76,15 +75,14 @@ def test_research_mode_is_single_chat_and_detaches_without_cancel() -> None:
     assert '{ type: "text" as const, text: report }' in adapter
     # Yields are deduped by status, or every delta drives an autosave the server rejects.
     assert "run.status === yieldedStatus" in adapter
-    # Per-run controller, so one chat's Stop cannot abort a sibling streaming in the background.
+    # Per-run controller: one chat's Stop must not abort a sibling streaming in the background.
     assert "if (runSignal.aborted) return" in adapter
-    # The run starts off the tool events, never off the toggle alone.
     assert "deep_research_armed: true" in adapter
     assert 'toolEvent.tool_name === "deep_research"' in adapter
     assert "readDeepResearchToolEvent(deepResearchHandoff, toolEvent)" in adapter
     assert "if (deepResearchHandoff.question !== null && !runSignal.aborted)" in adapter
     assert 'yield* startDeepResearch("")' not in adapter
-    # Armed research must request the tool loop on the external body, or the tool is never offered.
+    # Armed research must request the tool loop on the external body, or the tool is not offered.
     assert "projectRagEnabled ||" in adapter
     assert "deepResearchArmed)" in adapter
     research = adapter.split("const startDeepResearch = async function*", 1)[1].split(
@@ -133,7 +131,7 @@ def test_research_handoff_transition_honors_the_original_run_stop() -> None:
 
 
 def test_research_reasoning_effort_is_clamped_to_the_loaded_model() -> None:
-    # llama.cpp drops a level the model lacks, so this must share local chat's helper and levels.
+    # llama.cpp drops a level the model lacks, so share local chat's helper and levels.
     adapter = source("features/chat/api/chat-adapter.ts")
     inference_request = source("features/chat/research-inference-request.ts")
     assert "buildResearchInferenceRequest({" in adapter
@@ -192,8 +190,7 @@ def test_research_presentation_is_integrated() -> None:
     assert "<ResearchMessage />" in thread
     assert "if (researchRunId) return null" in thread
     assert "!researchRunId &&" in thread
-    # Research messages have no Delete, so the hook reports hidden; the Delete component moved
-    # between bar, More-menu (ref 12735) and bar (ref 13615), so it is found via its hook.
+    # The Delete component moves between bar and More-menu, so find it via its hook.
     delete_hook = thread.split("function useDeleteMessage()", 1)[1].split("\n}\n", 1)[0]
     assert re.search(
         r"hidden:\s*Boolean\(\s*researchRunId\s*\|\|\s*ownsResearchMessage\s*\)", delete_hook
@@ -278,8 +275,6 @@ def test_research_presentation_is_integrated() -> None:
     assert "MutationObserver" in activity
     assert "[overflow-anchor:none]" in activity
     assert 'behavior: "smooth"' not in activity
-    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854). The editor
-    # preview (#22785) and research (#24570) are browser tabs, so the browser panel alone decides.
     assert "collapsible={IMMEDIATE_CONTEXT_PANEL || showBrowserPanel}" in page
     assert "showEditorPreview" not in page
     assert "(!artifactLayoutActive || browserFullView) &&" in page
@@ -292,14 +287,11 @@ def test_research_presentation_is_integrated() -> None:
         1
     ].split("setActiveThreadId:", 1)[0]
     assert "saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY" not in checkpoint_update
-    # Since ref 8686 a chat-scoped override precedes the global read, so the read must stay per
-    # call: toggling deep research re-resolves permission from the chat or the persisted global;
-    # scoped to the setter because a whole-file match would hit the initial-state constant.
+    # Scoped to the setter: a whole-file match would hit the initial-state constant.
     deep_research_update = store.split(
         "setDeepResearchEnabled: (deepResearchEnabled, options) =>", 1
     )[1].split("setResearchWebsitePolicy:", 1)[0]
-    # Since #24061 the setter (and cross-tab received edits) builds the state change through
-    # pillChange; accept the resolution inline in the setter or in that helper's enable branch.
+    # #24061: accept the resolution inline in the setter or in pillChange's enable branch.
     resolution_sites = [deep_research_update]
     if re.search(
         r"pillChange\(\s*state\s*,\s*[\"']deepResearchEnabled[\"']\s*,\s*deepResearchEnabled\s*\)",
@@ -370,7 +362,6 @@ def test_research_is_one_shot_per_thread_without_disabling_normal_chat() -> None
     assert "effectiveDeepResearchEnabled" in thread
     assert re.search(r"const researchOff = researchUsed \|\| inSideChat;", thread)
     assert "researchAvailable={!researchOff}" in thread
-    # #13679: the + menu is a keyed list.
     assert "deepResearch: researchAvailable ? (" in thread
     assert "setToolsEnabled" in thread
     assert 't("settings.chat.menu.webSearch")' in thread
@@ -388,8 +379,7 @@ def test_settled_terminal_research_never_stays_disconnected() -> None:
 
 
 def test_replayed_history_never_borrows_another_attempts_step_result() -> None:
-    # A retry keeps the old attempt's events, so matching steps by position alone shows the
-    # newest attempt's evidence in the older one.
+    # A retry keeps old events; matching steps by position alone shows the newest attempt's evidence.
     coordinator = source("features/chat/stores/research-run-store.ts")
 
     assert "const snapshotIsSameAttempt = attempt === (event.run.retryCount ?? 0);" in coordinator
@@ -421,7 +411,7 @@ def test_research_stop_is_prompt_only_and_deduplicated() -> None:
 
 
 def test_the_handoff_is_keyed_on_the_result_the_backend_writes() -> None:
-    """The handoff keys on the backend's result, since tool_end also fires for denied or skipped calls."""
+    """tool_end also fires for denied or skipped calls, so key on the backend's result."""
     helper = source("features/chat/utils/deep-research-handoff.ts")
     tools = (ROOT / "studio" / "backend" / "core" / "inference" / "tools.py").read_text(
         encoding = "utf-8"
@@ -433,7 +423,6 @@ def test_the_handoff_is_keyed_on_the_result_the_backend_writes() -> None:
     # A gated call keeps its Allow / Deny card, or the turn hangs on a verdict never asked.
     assert "if (event.awaiting_confirmation === true) {\n      return false;" in helper
 
-    # The clamp is the endpoint's own limit; a longer question 422s the whole handoff.
     routes = (ROOT / "studio" / "backend" / "routes" / "research_runs.py").read_text(
         encoding = "utf-8"
     )
@@ -446,8 +435,6 @@ def test_the_handoff_is_keyed_on_the_result_the_backend_writes() -> None:
 
 
 def test_the_handoff_uses_the_turn_that_asked_for_it() -> None:
-    """The handoff must use the turn that asked for it, not the model selected since, which may lack
-    tools."""
     adapter = source("features/chat/api/chat-adapter.ts")
     research = adapter.split("const startDeepResearch = async function*", 1)[1].split(
         "const deepResearchHandoff = newDeepResearchHandoff();", 1
@@ -471,7 +458,6 @@ def test_a_local_model_without_tools_cannot_consume_research_without_classifying
 
 
 def test_a_tool_that_ran_starts_its_run_even_if_the_reply_never_finished() -> None:
-    """The acknowledgement can error, time out or drop; the run it announced is still owed."""
     adapter = source("features/chat/api/chat-adapter.ts")
     stream_error = adapter.split("} catch (streamError) {", 1)[1].split("throw streamError;", 1)[0]
     assert "deepResearchHandoff.question !== null && !runSignal.aborted" in stream_error

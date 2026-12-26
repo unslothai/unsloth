@@ -9,16 +9,13 @@ import { openStreamResponse } from "../src/lib/open-stream-response.ts";
 const GET_METHOD_RE = /method:\s*"GET"/;
 const OPEN_STREAM_RE = /openStreamResponse\s*\(/;
 
-/** Drop comments first: a stale "// method: GET" note would fail the test and a
- * commented-out call would pass it. Own-the-line only, so "https://" in a string lives. */
 function stripComments(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^[ \t]*\/\/[^\n]*/gm, "");
 }
 
-/** Brace-balanced, so an object literal closing at column 0 cannot end the body early.
- * Skips the parameter list first: an inline options type opens a brace before the body. */
+/** Brace-balanced; skips the parameter list, whose options type may open a brace. */
 function functionBody(source: string, name: string): string {
   const start = source.search(
     new RegExp(`(async )?function\\*?\\s+${name}\\b`),
@@ -54,7 +51,7 @@ for (const [relativePath, functionName] of [
     );
     const body = functionBody(stripComments(source), functionName);
     assert.match(body, OPEN_STREAM_RE);
-    // A caller that pinned GET itself would silently opt out of the tunnel fix.
+    // A caller pinning GET would silently opt out of the tunnel fix.
     assert.doesNotMatch(body, GET_METHOD_RE);
   });
 }
@@ -97,7 +94,7 @@ for (const status of [400, 401, 403, 404, 409, 500]) {
       fetcher,
       "/api/rag/jobs/x/events",
     );
-    // 404 is a real answer here (unknown job); retrying would double every miss.
+    // 404 is a real answer (unknown job); retrying would double every miss.
     assert.equal(response.status, status);
     assert.deepEqual(
       calls.map((c) => c.method),

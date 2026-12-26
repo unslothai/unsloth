@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-repo partial verdict of the local model listing, kept across requests.
-
-Every writer of what the verdict reads (huggingface_hub, the Studio download worker, a delete)
-creates, renames or unlinks a directory entry, so a verdict is kept with stats of: the repo dir,
-``snapshots/``, ``blobs/``, ``refs/`` and every snapshot subdir; every file under ``refs/`` and in a
-snapshot, and link targets outside ``blobs/`` (rewritable in place); shared-store blobs and their dir;
-and a per-scan token over the whole Hub state tree. Nothing is stored on a non-ENOENT stat error, a
-too-recent timestamp, a signature moved during compute, an invalidation meanwhile, or a linked
-directory. Linux local filesystems that move directory mtimes only; entries expire after a minute.
-"""
+"""Partial verdicts are reused for up to a minute while stats hold; only on local Linux fs with dir mtimes."""
 
 from __future__ import annotations
 
@@ -25,7 +16,7 @@ from typing import Callable, Hashable, NamedTuple, Optional, TypeVar
 from utils.scan_memo import memoized, scan_memo_active
 
 _MAX_ENTRIES = 4096
-# A change inside this window of the signature can share its timestamp (coarse clocks, FAT 2 s).
+# A change this soon after the signature can share its timestamp (coarse clocks, FAT 2 s).
 _RACY_NS = 3_000_000_000
 # Bounds a wrong verdict from a transient OSError (EMFILE, EIO) the checks swallow.
 _MAX_AGE_NS = 60_000_000_000
@@ -90,14 +81,13 @@ def _mount_fs_types() -> dict[tuple[int, int], set[str]]:
 
 
 def _trusted_devices(devices: set[int]) -> bool:
-    """Whether every device is a mount of a trusted filesystem, read once per scan."""
     try:
         types = memoized(("partial_verdict_mount_types",), _mount_fs_types)
     except (OSError, ValueError):
         return False
     for dev in devices:
         found = types.get((os.major(dev), os.minor(dev)))
-        # A device mounted twice with different types, or not listed at all, is not vouched for.
+        # A device mounted twice with different types, or not listed, is not vouched for.
         if not found or len(found) != 1 or not found <= _TRUSTED_FS_TYPES:
             return False
     return True
@@ -170,7 +160,7 @@ def _compute_token() -> Optional[tuple]:
 
 
 def scan_token() -> Optional[tuple]:
-    """The Hub state token for this scan, taken once; call it before the state is first read."""
+    """Call before the Hub state is first read."""
     if not enabled() or not scan_memo_active():
         return None
     return memoized(("partial_verdict_token",), _scan_token_uncached)
@@ -183,7 +173,6 @@ def _scan_token_uncached() -> Optional[tuple]:
     if token is None:
         return None
     stats = [stat for _path, stat in token[3]]
-    # Too fresh, or untrusted directory mtimes: this scan neither stores nor serves.
     if _newest(stats) > start_ns - _RACY_NS or not _trusted_devices(_devices(stats)):
         return None
     with _lock:
@@ -195,11 +184,10 @@ def _scan_token_uncached() -> Optional[tuple]:
 
 
 def _walk_repo(repo_dir: str) -> Optional[tuple[tuple, tuple]]:
-    """Directories and files whose stats decide the verdict; None when the layout cannot be vouched for."""
     blobs = os.path.join(repo_dir, "blobs")
     snapshots = os.path.join(repo_dir, "snapshots")
     refs = os.path.join(repo_dir, "refs")
-    # Snapshot links resolve from where snapshots/ really is, so a linked one points them at blobs this walk would not stat.
+    # Links under a symlinked snapshots/ would resolve to blobs this walk does not stat.
     if os.path.islink(snapshots):
         return None
     dirs = [repo_dir, snapshots, blobs, refs]
@@ -238,13 +226,12 @@ def _walk_repo(repo_dir: str) -> Optional[tuple[tuple, tuple]]:
                     parent = os.path.dirname(target)
                     if parent == blobs:
                         if blob_entries is None:
-                            # One listing answers every link; an absent name is a broken link.
                             blob_entries = {blob.name: blob for blob in _scandir(blobs)}
                         blob = blob_entries.get(os.path.basename(target))
                         if blob is None or blob.path in linked_blobs:
                             continue
                         if blob.is_symlink():
-                            # Shared store (<hub>/blobs/<xx>/<xet hash>), sweepable from another repo; resolved from the real blobs/.
+                            # Shared-store blob, sweepable from another repo; resolve it from the real blobs/.
                             linked_blobs.add(blob.path)
                             try:
                                 shared = os.readlink(blob.path)
@@ -277,7 +264,6 @@ def _signature(dirs: tuple, files: tuple) -> tuple:
 
 
 def cached_verdict(key: Hashable, repo_dir: Path, compute: Callable[[], _V]) -> _V:
-    """compute()'s verdict for *repo_dir*, reused while nothing it reads has changed."""
     token = scan_token()
     if token is None:
         return compute()

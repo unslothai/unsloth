@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Run settings "Load in 4-bit" switch (#5639): a 16-bit choice is remembered per model and
-reaches every load that rebuilds the picker's request, while an untouched model stores nothing."""
-
 import sys
 from pathlib import Path
 

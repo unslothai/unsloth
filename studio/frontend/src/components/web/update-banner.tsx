@@ -14,7 +14,7 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import { Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// Only native Windows needs the PowerShell one-liner; WSL uses the POSIX installer.
+// Only native Windows needs the PowerShell command; WSL uses the POSIX installer.
 const STUDIO_INSTALL_UNIX_CMD = "curl -fsSL https://unsloth.ai/install.sh | sh";
 const STUDIO_INSTALL_WINDOWS_CMD = "irm https://unsloth.ai/install.ps1 | iex";
 const RELEASE_NOTES_URL = "https://unsloth.ai/docs/new/changelog";
@@ -28,7 +28,7 @@ function installCommandForDevice(deviceType: DeviceType): string {
 
 interface WebUpdateBannerProps {
   enabled?: boolean;
-  // false: fill the parent to stack with the llama.cpp banner; true anchors standalone.
+  // false: fill the parent to stack with the llama.cpp banner.
   positioned?: boolean;
 }
 
@@ -64,7 +64,7 @@ export function WebUpdateBanner({
     if (dismissTimerRef.current) {
       clearTimeout(dismissTimerRef.current);
     }
-    // Copying is not updating: snooze so the banner returns if the install is still behind.
+    // Snooze, not dismiss: copying is not updating.
     dismissTimerRef.current = setTimeout(() => snooze(), 1200);
   }
 
@@ -85,21 +85,13 @@ export function WebUpdateBanner({
               ? "fixed bottom-4 right-4 z-[9999] w-[calc(100vw-2rem)] max-w-[calc(448px*var(--ui-space-scale,1))]"
               : cn(
                   "pointer-events-auto flex w-[calc(100vw-2rem)] max-w-[calc(448px*var(--ui-space-scale,1))] shrink-0 flex-col",
-                  // Only rendered notes may shrink; the floor is the surface's own content, not a constant.
+                  // Only rendered notes may shrink.
                   "has-[[data-slot=update-release-notes]]:shrink",
                 ),
           )}
           data-testid="web-update-banner"
         >
-          {/* Paint the full floor even when the notes content is short.
-              No min-h-0 and no overflow-hidden here on purpose: both of them
-              set this box's automatic minimum size to zero, which is what made
-              the card need a hand-written floor at all. Left alone it floors
-              itself at header + notes + actions, and the notes panel carries
-              its own min-h-0 and clipping, so it stays the one part that
-              yields. That is the floor the constant was approximating, except
-              it is measured rather than guessed and it holds at every type
-              size. */}
+          {/* No min-h-0 or overflow-hidden: either would zero this box's automatic minimum height. */}
           <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem)] grow flex-col rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
 
             <button
@@ -163,7 +155,6 @@ export function WebUpdateBanner({
               >
                 {notesOpen ? "Hide release notes" : "Show release notes"}
               </Button>
-              {/* wrap + right-align so buttons stack instead of clipping on very narrow banners */}
               <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
                 <Button
                   size="sm"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An A/B resumes by pair: the pair is the unit of comparison, and drift across sessions reached 8%."""
+"""An A/B resumes by pair, because drift across sessions skews comparisons."""
 
 from __future__ import annotations
 
@@ -31,8 +31,6 @@ RUNG_TOKENS = {"1K": 1_000, "10K": 10_000, "100K": 100_000, "500K": 500_000, "1M
 
 
 def _work(reps = 1, rungs = ("10K",)):
-    """The real `interleave` over real cells: exactly what `run()` iterates."""
-
     cells = []
     for rung in rungs:
         for rep in range(reps):
@@ -88,8 +86,6 @@ def test_a_pair_interrupted_between_its_two_arms_is_re_run_whole():
 
 
 def test_a_pair_recorded_on_both_arms_is_skipped():
-    """The control: pair granularity must not turn into refusing to resume anything."""
-
     work = _work()
     done = {"r10K.base.rep0", "r10K.treatment.rep0"}
 
@@ -97,8 +93,6 @@ def test_a_pair_recorded_on_both_arms_is_skipped():
 
 
 def test_a_comparison_with_work_left_re_runs_every_pair():
-    """A complete pair from an old session is as unusable as a lone arm, so both arms re-run together."""
-
     work = _work(reps = 2)
     done = {"r10K.base.rep0", "r10K.treatment.rep0", "r10K.base.rep1"}
 
@@ -106,7 +100,7 @@ def test_a_comparison_with_work_left_re_runs_every_pair():
 
 
 def test_a_comparison_with_nothing_left_still_skips_everything():
-    """A finished A/B under --resume runs nothing; _render_ab keeps its table, not NO READING."""
+    """A finished A/B under --resume runs nothing, and _render_ab must keep its table."""
 
     work = _work(reps = 2)
     done = {
@@ -120,8 +114,6 @@ def test_a_comparison_with_nothing_left_still_skips_everything():
 
 
 def test_a_run_without_ab_skips_exactly_what_it_recorded():
-    """The other control. Without `--ab` every pair holds one cell, so nothing changes."""
-
     work = [
         (None, Cell(cell_id = make_cell_id(rung, "A0", 0), rung = rung, rung_tokens = 1), None)
         for rung in ("1K", "10K", "100K")
@@ -132,8 +124,6 @@ def test_a_run_without_ab_skips_exactly_what_it_recorded():
 
 
 def _resumed_table(tmp_path, *, pair_granular: bool) -> str:
-    """Runs an interrupted A/B then its resume end to end; returns the ab.md table it writes."""
-
     paths = Paths.under(tmp_path / "out")
     interrupted = Recorder(paths.payload_jsonl, "sess-1")
     interrupted.emit(_cell_row("r10K.base.rep0", "base"))
@@ -165,16 +155,12 @@ def test_the_resumed_session_measures_both_arms_and_gets_a_table(tmp_path):
 
 
 def test_without_pair_granularity_the_same_resume_reports_nothing(tmp_path):
-    """Without pair granularity, skipping the base arm leaves nothing to pair: NO READING."""
-
     table = _resumed_table(tmp_path, pair_granular = False)
 
     assert "VERDICT: NO READING" in table
 
 
 def _two_rung_resumed_table(tmp_path, *, whole_table: bool) -> str:
-    """Two rungs, the first pair fully recorded in session one, then the run dies inside the 100K pair."""
-
     paths = Paths.under(tmp_path / "out")
     interrupted = Recorder(paths.payload_jsonl, "sess-1")
     for cell_id, arm, rung, p95 in (
@@ -210,8 +196,6 @@ def _two_rung_resumed_table(tmp_path, *, whole_table: bool) -> str:
 
 
 def test_a_resumed_comparison_publishes_a_verdict_over_every_rung(tmp_path):
-    """Both pairs are re-measured in the new session, so the verdict covers the whole ladder."""
-
     table = _two_rung_resumed_table(tmp_path, whole_table = True)
 
     assert "keystroke_p95_ms         2" in table, table
@@ -220,8 +204,6 @@ def test_a_resumed_comparison_publishes_a_verdict_over_every_rung(tmp_path):
 
 
 def test_skipping_the_recorded_pair_publishes_a_verdict_over_the_remainder(tmp_path):
-    """The session filter drops the recorded 30% regression; the verdict covers the remainder."""
-
     table = _two_rung_resumed_table(tmp_path, whole_table = False)
 
     assert "keystroke_p95_ms         1" in table, table
@@ -234,7 +216,7 @@ if __name__ == "__main__":
 
 
 def test_a_resume_killed_inside_a_cell_does_not_read_as_a_finished_run(tmp_path):
-    """A cell killed before its terminal row must not let an older completed attempt read as finished."""
+    """A cell killed before its terminal row must not let an older attempt read as finished."""
 
     paths = Paths.under(tmp_path / "out")
     first = Recorder(paths.payload_jsonl, "sess-1")

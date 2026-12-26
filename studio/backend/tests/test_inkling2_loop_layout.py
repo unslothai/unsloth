@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Both GGUF layouts of a looped Inkling 2 read as the same model: the physical-layer layout
-(`inkling2_loop`, block_count 24 + loop keys) expands to the cache slots llama.cpp allocates,
-matching the visit-indexed layout (`inkling2`, block_count 48)."""
-
 from __future__ import annotations
 
 import pytest
@@ -18,7 +14,6 @@ PHYS_SWA = [(i + 1) % 6 != 0 for i in range(N_PHYS)]
 
 
 def _visit_layers():
-    """Physical layer of each visit: prelude, three passes over the core, coda."""
     core = list(range(START, END))
     return list(range(START)) + core * COUNT + list(range(END, N_PHYS))
 
@@ -99,7 +94,6 @@ def test_kv_and_compute_estimates_match_between_layouts(layouts, ctx, ct):
 
 def test_the_loop_layout_takes_the_relative_bias_branch(layouts, tmp_path):
     _, mainline = layouts
-    # The same dims under an unrelated architecture take the generic attention rate.
     generic = _read(_write(tmp_path / "plain.gguf", "llama", list(range(N_PHYS)), {}))
     assert mainline._compute_buffer_ctx_bytes(
         800000, 512, "q8_0"
@@ -125,13 +119,11 @@ def test_a_loop_layout_without_valid_loop_keys_is_left_alone(tmp_path):
     assert bad._n_layers == N_PHYS
 
 
-# ---------------------------------------------------------------------------
-# The -ngl / -ts / --n-cpu-moe unit: llama.cpp counts physical layers (24 for Inkling-2-Mini on
-# either layout), while KV and recurrent state stay per cache slot (48).
+# -ngl / -ts / --n-cpu-moe count physical layers (24); KV and recurrent state per cache slot (48).
 
 
 def _row_bytes(p):
-    """Distinct per physical layer, so the offload order is visible in the layout."""
+    """Distinct per physical layer, so the offload order shows in the layout."""
     return 32 * (p + 1)
 
 
@@ -143,7 +135,6 @@ def _write_with_weights(
     *,
     n_phys = N_PHYS,
 ):
-    """A header plus the physical layers' tensors: both real layouts name them blk.0 .. blk.(n_phys - 1)."""
     import numpy as np
     from gguf import GGUFWriter
 
@@ -202,14 +193,14 @@ def test_the_offload_unit_is_the_physical_layer_and_kv_keeps_the_slots(weighted,
     assert b.n_layers == N_PHYS
     assert b.n_moe_layers == N_PHYS
     assert len(b._n_kv_heads_by_layer) == N_SLOT
-    # KV: one cache per slot, 48 x 8 heads x (128 + 128) x 2 bytes per token at f16, both layouts.
+    # 48 slots x 8 heads x (128 + 128) x 2 bytes per token at f16.
     assert b._estimate_kv_cache_bytes(4096, "f16", swa_full = True) >= N_SLOT * 8 * 256 * 2 * 4096
 
 
 @pytest.mark.parametrize("which", ["legacy", "mainline"])
 def test_the_ngl_comparisons_use_physical_layers(weighted, which):
     b = _read(weighted[which])
-    # -ngl 25 (> 24) offloads every layer plus the output; -ngl 24 leaves the output on the host.
+    # -ngl 25 offloads all 24 layers plus output; -ngl 24 leaves the output on the host.
     for full, ngl in ((True, 25), (False, N_PHYS)):
         assert (
             b._offloads_every_layer(gpu_memory_mode = "manual", gpu_layers = ngl, extra_args = None)
@@ -247,7 +238,6 @@ def test_the_offload_layout_lists_physical_layers_in_order(weighted, which):
     assert sorted(set(layout.cache_slot_rows)) == list(range(N_PHYS))
     assert layout.kv_bytes_per_token_f16 == N_SLOT * 8 * (128 + 128) * 2
     if which == "legacy":
-        # Visit order: prelude + first core pass, two repeat passes, coda.
         assert layout.cache_slot_rows[:END] == tuple(range(END))
         assert layout.cache_slot_rows[N_SLOT - (N_PHYS - END) :] == tuple(range(END, N_PHYS))
     else:
@@ -286,7 +276,6 @@ def test_the_per_device_split_folds_slot_caches_onto_physical_rows(weighted):
     assert err is None
     # -ts rows are the 24 physical layers plus the output row.
     assert sorted(r for rows in slots for r in rows) == list(range(N_PHYS + 1))
-    # A slot-length vector is accepted (not abstained on) and the whole cache lands on some row.
     assert sum(usage) >= layout.kv_bytes(4096)
 
 

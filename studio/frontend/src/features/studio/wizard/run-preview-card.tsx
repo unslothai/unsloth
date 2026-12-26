@@ -175,8 +175,7 @@ function ResourceNoticeList({
   );
 }
 
-/** The method row is what the user picked: a model routed to the latest-transformers sidecar
- * always loads 16-bit, and with custom code only one dialog path keeps 4-bit. */
+/** The latest-transformers sidecar always loads 16-bit. */
 function TransformersUpgradeNotice(): ReactElement | null {
   const t = useT();
   const { installVersion, fourBitUnavailable, installSwitchesTo16Bit } =

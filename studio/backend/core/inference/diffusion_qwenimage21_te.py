@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 prompt encoding without the text encoder's K/V cache (UNSLOTH_QWEN21_TE_NO_KV=0 disables): the
-pipeline's one hidden-state forward never passes ``use_cache``, so the config default built a cache nobody reads.
-It also keeps only the one hidden state it reads (``hidden_states[-1]``) instead of every decoder layer's output
-(diffusion_te_select; UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables)."""
+"""Encode prompts without the text encoder's K/V cache: the pipeline never reads it but the config builds it."""
 
 from __future__ import annotations
 
@@ -15,8 +12,7 @@ from typing import Any
 _ENV = "UNSLOTH_QWEN21_TE_NO_KV"
 _MARK = "_unsloth_te_no_kv"
 _SELECT_MARK = "_unsloth_te_select_final"
-# The pipeline's own norm-neutralizing hook makes its ``hidden_states[-1]`` the final norm's input on every
-# transformers version; the selective encode records that input, so it is used only when the source still has it.
+# The pipeline's norm hook makes ``hidden_states[-1]`` the final norm's input, which selective encode records.
 _NEUTRALIZED_NORM = ("norm.register_forward_hook", "outputs.hidden_states[-1]")
 
 
@@ -30,7 +26,6 @@ def _no_cache(module: Any, args: tuple, kwargs: dict) -> tuple:
 
 
 def skip_text_encoder_kv_cache(pipe: Any, logger: Any = None) -> bool:
-    """Wrap ``pipe._get_qwen_prompt_embeds`` so its encoder forward runs with ``use_cache=False``. Idempotent."""
     if not _enabled():
         return False
     encoder = getattr(pipe, "text_encoder", None)
@@ -71,8 +66,6 @@ def skip_text_encoder_kv_cache(pipe: Any, logger: Any = None) -> bool:
 
 
 def select_final_hidden_state(pipe: Any, logger: Any = None) -> bool:
-    """Wrap ``pipe._get_qwen_prompt_embeds`` so its encoder forward records only the final norm's input, the one
-    entry the pipeline reads. Idempotent; False when the pipeline is not the expected one."""
     from .diffusion_te_select import enabled as select_enabled
     from .diffusion_te_select import run_selected
 

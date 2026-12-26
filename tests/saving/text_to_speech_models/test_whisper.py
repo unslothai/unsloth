@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # ruff: noqa
 import sys as _sys
 from pathlib import Path as _Path

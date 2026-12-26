@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The bf16 MiniMax-H3 / H3-Image conditioner loads only the 50 decoder layers ``hidden_states[50]`` reads (the hosted
-int8 layout), and its ``hidden_states[50]`` is bit-identical to the whole released encoder's."""
-
 from __future__ import annotations
 
 import ast
@@ -56,7 +53,6 @@ def _config(layers = LAYERS):
 
 @pytest.fixture(scope = "module")
 def release(tmp_path_factory):
-    """A tiny random bf16 release folder with a ``text_encoder/`` deeper than the read layer."""
     root = tmp_path_factory.mktemp("h3_te_release")
     torch.manual_seed(0)
     model = transformers.Qwen3VLForConditionalGeneration(_config()).eval()
@@ -216,7 +212,7 @@ def test_video_spec_swap_loads_the_read_layers_and_restores(release):
 @pytest.mark.parametrize(
     "pipe_kwargs",
     [
-        {"text_encoder_layer": 49},  # another read layer: the trim would be wrong
+        {"text_encoder_layer": 49},
         {"text_encoder": object()},  # already seeded (hosted int8)
     ],
 )
@@ -230,7 +226,6 @@ def test_video_spec_swap_stays_off(pipe_kwargs):
 
 
 def test_video_h3_load_components_runs_under_the_read_layer_spec():
-    """The H3 modular loader's load_components_strict call sits inside ``h3_read_layers_spec``."""
     src = Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py"
     tree = ast.parse(src.read_text(encoding = "utf-8"))
     fn = next(
@@ -254,7 +249,6 @@ def test_video_h3_load_components_runs_under_the_read_layer_spec():
 
 
 def test_real_config_saving():
-    """Bytes the trim never allocates at the released MiniMax-H3 conditioner's sizes (bf16)."""
     hidden, inter, heads, kv, head_dim, vocab, layers = 5120, 25600, 64, 8, 128, 151936, 64
     per_layer = (
         hidden * heads * head_dim * 2  # q, o
@@ -270,7 +264,6 @@ def test_real_config_saving():
 
 
 def test_release_shape_matches_the_tiny_count(release):
-    """The byte formula counts exactly what the read-layer load drops, checked on a real (tiny) model."""
     cfg = _config().text_config
     shape = {
         "num_hidden_layers": LAYERS,
@@ -285,8 +278,6 @@ def test_release_shape_matches_the_tiny_count(release):
     trimmed = sum(p.numel() * p.element_size() for p in _trimmed(release).parameters())
     assert full - trimmed == te.h3_te_unread_bytes(shape)
 
-
-# ---- memory planner budgets ---------------------------------------------------------------------------------------
 
 STOCK_GB = 66.7
 
@@ -306,7 +297,6 @@ def test_bf16_budget_is_the_read_layer_size_only_where_that_class_loads(release)
     read_gb = te.h3_te_read_layers_gb(STOCK_GB)
     assert abs(read_gb - (STOCK_GB - 15.2086)) < 1e-3
     stock_cls = transformers.Qwen3VLForConditionalGeneration
-    # Spec swapped at load, or a loaded read-layer encoder: the read-layer size.
     assert te.h3_bf16_te_gb(STOCK_GB, pipe = _spec_pipe(stock_cls)) == read_gb
     assert te.h3_bf16_te_gb(STOCK_GB, module = _trimmed(release)) == read_gb
     assert (
@@ -340,12 +330,10 @@ def test_h3_image_plan_refused_at_the_whole_encoder_is_admitted_at_the_read_laye
     assert h3i.te_gb_for(None) == te.h3_te_read_layers_gb(h3i.H3_IMAGE_TE_BF16_GB)
     assert h3i.te_gb_for("int8") == h3i.H3_IMAGE_TE_INT8_GB
     args = dict(vram_gb = 80.0, dit_gb = 40.3)
-    # 60 GB host: the whole 66.7 GB encoder is refused, the read-layer one is kept on the host.
     with pytest.raises(RuntimeError, match = "free system memory"):
         h3i.plan_placement(host_gb = 60.0, te_gb = h3i.H3_IMAGE_TE_BF16_GB, **args)
     plan = h3i.plan_placement(host_gb = 60.0, te_gb = h3i.te_gb_for(None), **args)
     assert plan.te_kept_on_host
-    # 70 GB host: the whole encoder would be re-read every prompt, the read-layer one stays.
     assert not h3i.plan_placement(
         host_gb = 70.0, te_gb = h3i.H3_IMAGE_TE_BF16_GB, **args
     ).te_kept_on_host
@@ -438,7 +426,6 @@ def test_h3_video_others_bytes_follow_the_spec():
         )
 
     assert abs(others(None) - others(_spec_pipe(stock_cls)) - te.h3_te_unread_bytes()) <= 2
-    # int8 is priced at its hosted size whatever the spec says.
     assert video_mod._h3_others_bytes(
         fam,
         comps,
@@ -452,7 +439,6 @@ def test_h3_video_others_bytes_follow_the_spec():
 
 
 def test_h3_video_runtime_checks_price_the_loaded_encoder():
-    """Every runtime H3 budget in video.py sizes the bf16 encoder from the loaded pipeline, none from the constant."""
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
         encoding = "utf-8"
     )

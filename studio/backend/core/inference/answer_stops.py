@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop sequences matched against a reply's answer only, never its reasoning.
-
-llama-server and the MLX decoders match ``stop`` over everything sampled, so a thought that quotes a
-stop string (a speaker label in a character chat) would end the reply before its answer.
-"""
+"""Stops match only the answer, so a stop string quoted in reasoning cannot end the reply."""
 
 import json
 from typing import Iterable, Optional
@@ -50,8 +46,7 @@ def partial_stop_len(text: str, stops: Iterable[str]) -> int:
 
 
 def usage_at_answer_stop(usage: Optional[dict], timings: Optional[dict]) -> Optional[dict]:
-    """Usage for a stream closed at a stop, before llama-server's usage chunk: from the live timings,
-    whose ``prompt_n`` leaves out the KV-cache hit that ``usage.prompt_tokens`` counts."""
+    """Usage from live timings for a stream stopped before the usage chunk; adds cache_n (KV hit) to prompt_n."""
     if usage or not timings or timings.get("predicted_n") is None:
         return usage
     prompt = int(timings.get("prompt_n") or 0) + int(timings.get("cache_n") or 0)

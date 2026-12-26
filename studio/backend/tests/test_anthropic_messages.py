@@ -359,8 +359,7 @@ def test_thinking_effort_matrix_reaches_enable_thinking_templates(thinking_type,
     from routes.inference import _anthropic_reasoning_args, _reasoning_template_kwargs
 
     class _QwenStyleBackend:
-        """Mirrors LlamaCppBackend._request_reasoning_kwargs for reasoning_style
-        'enable_thinking': the boolean is the only dial, effort is ignored."""
+        """Mirrors LlamaCppBackend._request_reasoning_kwargs; keep both in sync."""
 
         def _request_reasoning_kwargs(self, enable_thinking, reasoning_effort, preserve_thinking):
             kwargs = {}
@@ -432,8 +431,6 @@ def test_replayed_thinking_preserved_only_when_requested():
 
 
 def test_the_current_turns_thinking_survives_without_preservation():
-    # Templates render reasoning after the last real query, so an agent's tool rounds keep theirs;
-    # dropping it made every round re-read the previous one's reasoning.
     from core.inference.anthropic_compat import anthropic_messages_to_openai
 
     def _round(trace, call_id):
@@ -1229,9 +1226,7 @@ class TestAnthropicMessagesToOpenAI:
         assert _sanitize_anthropic_openai_messages(msgs, object()) == msgs
 
     def test_folding_follows_the_passthrough_capability_not_the_tool_loop_one(self):
-        """DiffusionGemma reports supports_tools=False to stay out of the agentic
-        loop, but its template renders tool roles and client tools dispatch on
-        supports_tool_passthrough; folding on the former strips that framing."""
+        """Fold on supports_tool_passthrough; supports_tools=False would strip tool framing."""
         from routes.inference import _sanitize_anthropic_openai_messages, _template_supports_tools
 
         class DiffusionGemma:
@@ -3118,10 +3113,6 @@ class TestAnthropicPassthroughStreamAdapter:
 
 
 class TestReasoningContentReachesTheClient:
-    """llama-server puts the thinking trace in `reasoning_content`, not `content`.
-    Reading only `content` drops it and the model looks like it never thought --
-    which is what every Claude Code turn hit, since tool turns always split."""
-
     def test_stream_emits_thinking_block(self):
         from core.inference.anthropic_compat import AnthropicPassthroughEmitter
 
@@ -3146,9 +3137,7 @@ class TestReasoningContentReachesTheClient:
         assert "thinking_delta" in blob and "only" in blob
 
     def test_stream_reasoning_reconstructed_as_text_when_thinking_off(self):
-        """Thinking effectively off: llama-server may still shunt a literal
-        <think> example into reasoning_content; the client asked for those
-        bytes, so they come back as text with the tags restored."""
+        """A literal <think> may land in reasoning_content; the client wants those bytes as text."""
         from core.inference.anthropic_compat import AnthropicPassthroughEmitter
 
         emitter = AnthropicPassthroughEmitter(reasoning_as_thinking = False)
@@ -3251,8 +3240,7 @@ class TestAnthropicReasoningArgs:
 
     @pytest.mark.parametrize("thinking_type", ["adaptive", "auto", "high", "future_tier"])
     def test_unknown_thinking_type_never_400s(self, thinking_type):
-        """A strict Literal here regressed real Claude Code traffic to a 400:
-        `thinking.type: Input should be 'enabled' or 'disabled'`."""
+        """A strict Literal on thinking.type once returned 400 to Claude Code."""
         payload = self._payload(thinking = {"type": thinking_type})
         assert payload.resolved_enable_thinking() is True
 
@@ -3620,8 +3608,7 @@ class TestAnthropicMessagesToolRouting:
     def test_client_tool_passthrough_sends_the_resolved_preserve_thinking(
         self, monkeypatch, stream
     ):
-        # Claude Code brings its own tools, so its turns ride the passthrough: a thinking-off
-        # follow-up must replay the empty think blocks generation would, or every turn re-reads.
+        # Thinking-off follow-ups must replay the empty think blocks generation writes.
         import routes.inference as inf_mod
         from fastapi.responses import JSONResponse
 
@@ -4029,8 +4016,7 @@ class TestAnthropicMessagesToolRouting:
         assert [t["function"]["name"] for t in seen["tools"]] == expected
 
     def test_replayed_thinking_keeps_the_callers_preserve_setting(self, monkeypatch):
-        # Conversion drops thinking it does not preserve, so the resolver must not read that
-        # history as reasoning-free and swap real thoughts for empty think blocks.
+        # Conversion drops unpreserved thinking, so history must not look reasoning-free.
         import routes.inference as inf_mod
         from fastapi.responses import JSONResponse
 
@@ -5596,8 +5582,6 @@ def test_parallel_disabled_dropped_call_output_emits_rate_limited_keepalives(mon
 
 
 def test_plain_stream_emits_keepalive_during_prompt_stall(monkeypatch):
-    """The no-tool Anthropic stream needs SSE keepalives during a long prompt prefill, since an
-    unbounded to_thread(next, ...) could sit silent past a proxy idle cap."""
     import threading as _threading
     import time as _time
 
@@ -5946,8 +5930,7 @@ class TestAnthropicStreamGrammar:
 
 
 class TestThinkTagSplitAcrossDeltas:
-    """A <think> tag can be cut at any offset by tokenisation, so the emitter holds back a partial
-    tag; only sweeping every split proves it never leaks or eats prose."""
+    """Tokenisation can split a <think> tag anywhere; hold back a partial tag."""
 
     TEXT = "<think>abc</think>def"
 
@@ -6100,8 +6083,6 @@ class TestReasoningSurvivesTheWholeChain:
         assert "just thinking" in blocks[0][1]
 
     def test_a_literal_think_tag_in_content_stays_text(self, monkeypatch):
-        """No reasoning_content, so the generator wraps nothing and provenance
-        stays at zero -- the model merely quoted the tag."""
         blocks = self._run(
             monkeypatch,
             [
@@ -6131,8 +6112,6 @@ class TestReasoningSurvivesTheWholeChain:
         assert blocks == [("text", "plain answer")]
 
     def test_a_blank_reasoning_trace_does_not_open_a_thinking_block(self, monkeypatch):
-        """Qwen3 with thinking off renders "<think>\\n\\n</think>" and llama-server
-        reports it as reasoning_content, on every single reply."""
         blocks = self._run(
             monkeypatch,
             [
@@ -6271,8 +6250,7 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
 
     @staticmethod
     def _norm(blocks):
-        """The stream conformance helper accumulates a tool_use block's
-        input_json_delta, the reducer reports its name; compare the rest."""
+        """tool_use input is not reported by the helper, so its value is blanked."""
         return [(t, "" if t == "tool_use" else v) for t, v in blocks]
 
     def _literal_then_genuine(self):
@@ -6304,8 +6282,7 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
         assert self._norm(streamed) == self._norm(reduced)
 
     def test_a_literal_tag_between_two_genuine_turns_keeps_both_traces(self, monkeypatch):
-        """Three turns: wrap, literal, wrap; block-order attribution gave the literal turn the
-        second wrap and left the third turn's trace as tagged text."""
+        """Block-order attribution gave the literal turn the second wrap; attribute by turn."""
         streams = [
             [
                 self._sse({"reasoning_content": "first I check"}),
@@ -6358,8 +6335,7 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
         assert self._norm(self._streamed(monkeypatch, streams)) == self._norm(expected)
 
     def test_call_only_final_answer_retry_keeps_both_traces(self, monkeypatch):
-        """#18802: the final pass answers with only a call, so it is re-asked without tools; that
-        retry is its own turn and its trace must not land in the answer text."""
+        """#18802: the call-only final retry must not put its trace in the answer text."""
         call = "<|tool_call_start|>[get_weather(city='LA')]<|tool_call_end|>"
         streams = [
             [self._tool_call_sse("call_1", "SF"), "data: [DONE]\n"],
@@ -6480,9 +6456,7 @@ class TestPreserveThinkingHonoursTheBackendDefault:
     def test_the_route_hands_the_block_to_the_generator(
         self, monkeypatch, default, override, expect_block
     ):
-        """End to end over /v1/messages and /v1/messages/count_tokens against a
-        deterministic backend double: what reaches the generator is what the
-        counter prices."""
+        """Prompt sent to the generator must be what the token counter prices."""
         import asyncio
         from types import SimpleNamespace
 
@@ -6961,8 +6935,7 @@ def test_a_real_mcp_tool_still_promotes_through_the_anthropic_naming():
 
 
 def test_repeated_anthropic_call_ids_are_paired_positionally():
-    """A conversation-wide id map renamed every earlier result with that id after the
-    newest call, suppressing an earlier MCP picture or trusting an earlier non-MCP one."""
+    """Pair results by position; an id map renamed earlier results that reused an id."""
     from routes.inference import _named_anthropic_tool_results
 
     def _call(name):
@@ -6990,8 +6963,7 @@ def test_repeated_anthropic_call_ids_are_paired_positionally():
 
 
 def test_promoted_parts_take_the_anthropic_normalizer_off_the_loop():
-    """_anthropic_has_image was read off the original blocks, so a replay-only request
-    took the synchronous branch and re-decoded up to eight promoted PNGs on the loop."""
+    """Replay-only images must take the async branch too, or PNGs decode on the loop."""
     import inspect
 
     from routes import inference
@@ -7001,8 +6973,7 @@ def test_promoted_parts_take_the_anthropic_normalizer_off_the_loop():
 
 
 def test_the_anthropic_count_refusal_is_name_aware():
-    """Names are stamped from the calls just before the check, so a client tool whose output merely
-    ends in a valid envelope must not turn a countable prompt into a 400."""
+    """A client tool output that merely looks like an envelope must not cause a 400."""
     import inspect
     import json
 

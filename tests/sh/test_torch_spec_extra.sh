@@ -78,7 +78,7 @@ assert_eq "empty arg"          "__none__"       "$(run_gfx '')"
 
 echo ""
 echo "=== UNSLOTH_TORCH_EXTRA is ignored without a pinned index ==="
-# Restated from install.sh: no auto-picked index publishes extras.
+# Copy of install.sh's guard; keep in sync.
 run_guard() {
     UNSLOTH_TORCH_EXTRA="$1" UNSLOTH_TORCH_INDEX_URL="$2" UNSLOTH_TORCH_INDEX_FAMILY="$3" bash -c '
         _torch_index_pinned=false
@@ -101,13 +101,11 @@ assert_eq "extra + URL pin honoured"     "device-gfx1010" "$(run_guard device-gf
 assert_eq "extra + family pin honoured"  "device-gfx1010" "$(run_guard device-gfx1010 '' 'rocm7.2')"
 assert_eq "extra alone ignored"          "__empty__"      "$(run_guard device-gfx1010 '' '')"
 assert_eq "whitespace extra ignored"     "__empty__"      "$(run_guard '   ' 'https://example.invalid/whl/' '')"
-# A whitespace-only pin is unset in get_torch_index_url, so it must not arm the extra either.
 assert_eq "whitespace pin does not arm"  "__empty__"      "$(run_guard device-gfx1010 '   ' '')"
 assert_eq "no extra set"                 "__empty__"      "$(run_guard '' 'https://rocm.nightlies.amd.com/whl-multi-arch/' '')"
 
 echo ""
 echo "=== torchaudio never carries the extra ==="
-# TheRock torchaudio stays bare; torch's rocm[libraries] dependency picks the right build.
 assert_eq "audio bare in _install_torch_default_index" "0" \
     "$(awk '/^_install_torch_default_index\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$INSTALL_SH" \
         | grep -c '_torch_spec_with_extra "\$TORCHAUDIO_CONSTRAINT"')"
@@ -117,7 +115,7 @@ assert_eq "torch+vision rewritten on every uv line" "6" \
 
 echo ""
 echo "=== the extras install reports back instead of failing silently ==="
-# Flavor enforcement skips unrecognised leaves, so this block is the only CPU-landing check.
+# This block is the only CPU-landing check for unrecognised leaves.
 run_probe_block() {
     _stub_out="$1"
     _tmp=$(mktemp -d)
@@ -135,7 +133,6 @@ run_probe_block() {
         . "$1/block.sh"' _ "$_tmp" 2>&1
     rm -rf "$_tmp"
 }
-# The block filters stdout to UNSLOTH_CUDA_OK= lines, so a bare "True" is dropped.
 assert_contains "usable GPU is confirmed, not silent" \
     "$(run_probe_block 'echo UNSLOTH_CUDA_OK=True')" "torch reports the GPU is usable"
 assert_contains "a startup banner does not hide the answer" \
@@ -158,7 +155,7 @@ assert_eq "no extra: block is inert" "" \
 
 echo ""
 echo "=== an existing extra is merged, not stacked ==="
-# torch[a][b] is not a PEP 508 requirement and uv rejects it; torch[a,b] is.
+# torch[a][b] is not a PEP 508 requirement and uv rejects it.
 _stack=$(bash -c '
     _TORCH_EXTRA="device-gfx1010"
     '"$(sed -n '/^_torch_spec_with_extra()/,/^}/p' "$INSTALL_SH")"'
@@ -167,7 +164,7 @@ assert_eq "existing extra joins the same bracket" "torch[rocm,device-gfx1010]>=2
 
 echo ""
 echo "=== the spec rewriter is POSIX, not bashism ==="
-# install.sh runs under /bin/sh on hosts where that is dash.
+# install.sh runs under /bin/sh, maybe dash.
 for _sh in dash sh bash; do
     command -v "$_sh" >/dev/null 2>&1 || continue
     _posix=$("$_sh" -c '
@@ -184,7 +181,6 @@ done
 
 echo ""
 echo "=== a migrated venv still reaches the pinned index ==="
-# The ROCm repair is gated on a family whl-multi-arch is not, so this arm is required.
 _migrated_block=$(awk '/^    # The ROCm repair above cannot reach an extras pin/{p=1} p{print} p&&/^    fi$/{exit}' "$INSTALL_SH")
 assert_contains "the migrated arm exists" "$_migrated_block" "_install_torch_default_index --force-reinstall"
 run_migrated() {

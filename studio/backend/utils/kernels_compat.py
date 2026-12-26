@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps ``kernels`` at a version the installed transformers imports: transformers < 5.13 builds unversioned
-``LayerRepository`` objects at import, which kernels >= 0.15 rejects. Stdlib only."""
+"""transformers < 5.13 builds unversioned LayerRepository at import, which kernels >= 0.15 rejects."""
 
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ from typing import Any, Optional
 
 # flash_4_hub's floor and the installer's pin (requirements/extras-no-deps.txt).
 KERNELS_FLOOR = "0.12.3"
-# First kernels release that rejects a LayerRepository without a revision or version.
 KERNELS_STRICT = (0, 15)
 # First transformers release whose hub_kernels mapping passes version= to every LayerRepository.
 TRANSFORMERS_KERNELS_STRICT_OK = (5, 13)
@@ -55,7 +53,6 @@ def _is_prerelease(text: str) -> bool:
 
 
 def transformers_accepts_strict_kernels(transformers_version: Optional[str]) -> bool:
-    """Known to import next to kernels >= 0.15 (not a 5.13.0 pre-release or an unknown version)."""
     have = _release(transformers_version)
     if have is None:
         return False
@@ -69,7 +66,7 @@ def transformers_accepts_strict_kernels(transformers_version: Optional[str]) -> 
 def kernels_install_spec(
     transformers_version: Optional[str] = None, hub_version: Optional[str] = None
 ) -> str:
-    """Pip spec for --no-deps; exact below 5.13, as 0.14.x needs kernels-data that --no-deps skips."""
+    """Pip spec for --no-deps: exact below transformers 5.13, as kernels 0.14.x needs kernels-data, which it skips."""
     hub = _release(hub_version)
     if not transformers_accepts_strict_kernels(transformers_version) or (
         hub is not None and hub[:2] < _KERNELS_HUB_FLOOR
@@ -79,7 +76,7 @@ def kernels_install_spec(
 
 
 def _sidecar_transformers_versions() -> list[str]:
-    """Studio sidecar transformers installed --no-deps over this env, so they import its kernels too."""
+    """Sidecar transformers are installed --no-deps over this env, so they import its kernels too."""
     try:
         from utils.paths.storage_roots import studio_root
         dirs = [d for d in studio_root().glob(".venv_*") if d.is_dir()]
@@ -97,7 +94,6 @@ def _sidecar_transformers_versions() -> list[str]:
 
 
 def oldest_transformers_version() -> Optional[str]:
-    """The oldest transformers that will import this env's kernels: this env's own or an older sidecar's."""
     versions = [
         v
         for v in (_dist_version("transformers"), *_sidecar_transformers_versions())
@@ -122,7 +118,6 @@ def predicted_conflict(kernels_version: Optional[str], transformers_version: Opt
 
 
 def verify_transformers_import(timeout: float = _VERIFY_TIMEOUT_S) -> tuple[Optional[bool], str]:
-    """Fresh-interpreter import check: True, False (with stderr tail) or None (could not tell)."""
     try:
         proc = subprocess.run(
             [sys.executable, "-c", _VERIFY_CODE],
@@ -144,7 +139,7 @@ def verify_transformers_import(timeout: float = _VERIFY_TIMEOUT_S) -> tuple[Opti
 
 
 def hide_kernels(reason: str) -> None:
-    """Make ``kernels`` unimportable here; transformers' hub_kernels tolerates the ImportError."""
+    """Makes kernels unimportable in this process; transformers' hub_kernels tolerates the ImportError."""
     global _hidden_reason
     for name in [m for m in sys.modules if m == "kernels" or m.startswith("kernels.")]:
         sys.modules.pop(name, None)
@@ -197,7 +192,6 @@ def restore_kernels(previous_version: Optional[str]) -> bool:
 
 
 def check_kernels_install(previous_version: Optional[str], logger: Any = None) -> bool:
-    """True when transformers still imports after the install; else roll back and hide kernels."""
     if _dist_version("transformers") is None:
         return True
     ok, detail = verify_transformers_import()
@@ -234,7 +228,6 @@ def check_kernels_install(previous_version: Optional[str], logger: Any = None) -
 
 
 def heal_kernels_conflict(logger: Any = None) -> Optional[str]:
-    """Once per process before diffusers imports: repair or hide a kernels transformers cannot import."""
     global _healed
     if _healed:
         return None

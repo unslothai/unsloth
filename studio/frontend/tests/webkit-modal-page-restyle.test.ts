@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * WebKit restyles the whole page (about 2-2.5 s each on a 100-turn chat) when window or document
- * wheel, touch or pointer listener sets change, a style is removed, or a dialog exits with focus.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -28,7 +23,7 @@ test("react-remove-scroll resolves to the listener-free scroll lock, and only th
     config,
     /find: \/\^react-remove-scroll\$\/,\s*replacement: path\.resolve\(__dirname, "\.\/src\/lib\/remove-scroll\.tsx"\)/,
   );
-  // The stand-in imports the library's own UI half, which an unanchored alias would swallow.
+  // An unanchored alias would swallow the library's own UI import.
   assert.match(readSrc("lib/remove-scroll.tsx"), /from "react-remove-scroll\/UI"/);
 });
 
@@ -37,7 +32,7 @@ test("the scroll lock keeps the body counter and adds no listeners or stylesheet
   assert.match(source, /data-scroll-locked/);
   assert.doesNotMatch(source, /addEventListener|createElement\(|<style|styleSingleton/);
   assert.match(source, /export const RemoveScroll\b/);
-  // JSX skips the library's defaultProps, so the defaults Radix relies on are explicit.
+  // JSX skips the library's defaultProps, so set Radix's defaults.
   assert.match(source, /enabled = true, removeScrollBar = true, inert = false/);
   assert.match(source, /classNames: RemoveScrollUI\.classNames/);
 });
@@ -86,9 +81,7 @@ test("document pointer listeners are pinned once per type, before the app mounts
     [...new Set(added.map(([type]) => type))].sort(),
     [...PINNED_POINTER_EVENTS].sort(),
   );
-  // One shared function, so the browser dedupes repeated calls.
   assert.equal(new Set(added.map(([, listener]) => listener)).size, 1);
-  // The types react-resizable-panels adds and removes on the document.
   for (const type of ["pointermove", "pointerleave", "pointerout", "pointerdown", "pointerup"]) {
     assert.ok((PINNED_POINTER_EVENTS as readonly string[]).includes(type), type);
   }
@@ -125,15 +118,14 @@ test("the side pane sits under the same modal cover as the thread", () => {
   const selector =
     "[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,\n\t[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after";
   const cover = rule(css, selector);
-  // will-change: its own layer, or Chromium's compositor scrolls the pane's scroller under it.
+  // will-change makes a layer, or Chromium's compositor scrolls the pane beneath.
   for (const declaration of ['content: "";', "position: absolute;", "inset: 0;", "pointer-events: auto;", "will-change: transform;"]) {
     assert.ok(cover.includes(declaration), `side pane cover lost ${declaration}`);
   }
   const z = Number(/z-index: (\d+);/.exec(cover)?.[1]);
   assert.ok(z > 0 && z < 50, `cover z-index ${z} must sit under the z-50 portaled layers`);
-  // The shown pane opts out of the body lock, which is why it needs the cover.
   assert.match(rule(css, '.chat-artifact-pop-surface[data-artifact-surface-visible="true"]'), /pointer-events: auto;/);
-  // Static class on pane roots, which position the cover; a :is() subject restyled the thread.
+  // An :is() subject restyled the thread, so pane roots take a static class.
   assert.match(readSrc("features/browser/browser-panel.tsx"), /"side-pane-lock-cover relative flex h-full min-h-0 flex-col overflow-hidden/);
   assert.match(readSrc("features/chat/components/research-activity-panel.tsx"), /"relative flex min-h-0 flex-col[\s\S]{0,120}variant === "panel" && "side-pane-lock-cover"/);
 });
@@ -143,17 +135,13 @@ test("pointer-events-auto restorations go inert in a lower modal layer, not in t
   const lower =
     ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-modal-lock-lower] .pointer-events-auto:not([data-radix-popper-content-wrapper] *)';
   assert.match(rule(css, lower), /pointer-events: none !important;/);
-  // The Skills rows (the confirmed case) restore pointer-events with exactly this class.
   assert.match(readSrc("features/chat/components/skills-section.tsx"), /className="pointer-events-auto absolute inset-0/);
-  // No page-wide rule: dialogs portaled into the page (Recipe Studio) host live comboboxes there.
+  // No page-wide rule: dialogs portaled into the page host live comboboxes.
   assert.doesNotMatch(css, /\[data-slot="sidebar-inset"\] \.pointer-events-auto/);
-  // Page restorations (toolbars) go inert under the body lock, with one rule:
-  // inside a page region, or on a region root or a thread root's ancestor itself.
   const not =
     ':not(.aui-thread-root *):not([role="dialog"] *):not([role="alertdialog"] *):not([data-radix-popper-content-wrapper] *):not(.modal-pe-live):not(.modal-pe-live *)';
   const page = `[data-modal-lock-region] :is(.pointer-events-auto, .sidebar-row-action)${not},\n\t:is([data-modal-lock-region], [data-modal-lock-path]):is(.pointer-events-auto, .sidebar-row-action)${not}`;
   assert.match(rule(css, page), /pointer-events: none !important;/);
-  // What is meant to work over a modal stays live.
   const live: Array<[string, RegExp]> = [
     ["components/tauri/window-titlebar.tsx", /"modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-\[70\]/],
     ["components/tauri/startup-screen.tsx", /"pointer-events-auto modal-pe-live fixed inset-0 z-\[9999\]"/],

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""oMLX's fused Qwen4 runtime (studio/backend/vendor/omlx_qwen4_exp) served as mlx_vlm.models.qwen4_exp.
-
-On CPU MLX the Metal / NAX kernels cannot run, so these check registration, the opt-out, that both pack layouts load,
-and that the vendored model's logits match the compat layer over mlx-vlm's own qwen4_exp within float32 rounding
-(1e-4; the fused Metal kernels and the gathered-QSA prefill sum in another order), with the same top-1 token."""
-
 from __future__ import annotations
 
 import ast
@@ -71,7 +65,7 @@ def test_served_by_default_and_opt_out_restores_mlx_vlm(monkeypatch):
     assert V.MODEL_REMAPPING["qwen4_moe"] == "qwen4_exp"
     assert getattr(V.get_model_and_args, "_unsloth_qwen4_fused", False)
     assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is fused
-    # No oMLX install: every omlx.* import is served from the vendored _omlx package.
+    # omlx.* imports must come from the vendored _omlx package.
     assert not any(name == "omlx" or name.startswith("omlx.") for name in sys.modules)
 
     for value in ("0", "false", "off"):
@@ -85,7 +79,6 @@ def test_served_by_default_and_opt_out_restores_mlx_vlm(monkeypatch):
     )
     native = sys.modules.get("mlx_vlm.models.qwen4_moe") if Q._has_native_qwen4_moe() else None
     assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is (native or stock)
-    # Switching back reuses the loaded vendored package; repeated patching is idempotent.
     assert _serve(monkeypatch, True) is fused
     assert _serve(monkeypatch, True) is fused
 
@@ -173,7 +166,6 @@ def test_metal_and_nax_paths_are_off_without_metal(monkeypatch):
 
 @pytest.fixture(scope = "module")
 def packs(tmp_path_factory):
-    """Tiny packs saved by the compat layer over mlx-vlm's own qwen4_exp, in both layouts, with and without PLE."""
     env = pytest.MonkeyPatch()
     env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
@@ -195,7 +187,6 @@ def _full(model):
 
 
 def _cached(model, steps = 4):
-    """Prefill all but the last `steps` tokens, then decode those one at a time."""
     lm = model.language_model
     cache = lm.make_cache()
     split = _IDS.shape[1] - steps
@@ -218,10 +209,8 @@ def test_fused_logits_equal_the_mlx_vlm_path(monkeypatch, caplog, packs, pack):
     with caplog.at_level(logging.INFO, logger = _FUSION_LOG):
         fused = load_model(packs / pack)
     assert type(fused).__module__ == _PACKAGE + ".qwen4_exp"
-    # The load-time fusions ran (compiled decode paths for every hyper-connection) and fell back cleanly.
     assert any("compiled decode paths" in r.getMessage() for r in caplog.records)
-    # Float32 rounding only: on Metal the fused kernels reduce in another order (max abs diff ~3e-5), and through the
-    # cache the vendored gathered-QSA prefill (prompt past indexer_budget) does on CPU too.
+    # rtol 1e-4 covers float32 rounding: Metal kernels and gathered-QSA sum in another order.
     full = _full(fused)
     np.testing.assert_allclose(full, ref_full, rtol = 1e-4, atol = 1e-4)
     assert (full.argmax(-1) == ref_full.argmax(-1)).all()
@@ -252,7 +241,7 @@ def test_replayed_sanitize_and_merged_save_reload(monkeypatch, packs, tmp_path, 
     from mlx_vlm.utils import load_model, save_weights
 
     _serve(monkeypatch, True)
-    # Joined PLE shards (hosts of 192 GB or more) save as one table no build reads back.
+    # Joined PLE shards (hosts of 192 GB+) save as one table no build reads back.
     qwen4_exp = importlib.import_module("mlx_vlm.models.qwen4_exp.qwen4_exp")
     monkeypatch.setattr(qwen4_exp, "fuse_resident_ple_embeddings", lambda model: 0)
     model = load_model(packs / pack)
@@ -272,7 +261,7 @@ def test_processor_still_reads_tokenizer_compat(monkeypatch, tmp_path):
 
 
 def _zoo(name):
-    """An unsloth_zoo module, or skip; off macOS unsloth_zoo initialises torch unless told not to."""
+    """Off macOS, unsloth_zoo initialises torch unless told not to."""
     import os
 
     skip_init = "UNSLOTH_ZOO_DISABLE_GPU_INIT"
@@ -286,7 +275,7 @@ def _zoo(name):
 
 
 def _gated_residual(package):
-    """A quantized hyper-connection block in the geometry the fused kernels take (4 streams, 64-aligned widths)."""
+    """The fused kernels take this geometry: 4 streams, 64-aligned widths."""
     import mlx.nn as nn
 
     language = importlib.import_module(_PACKAGE + ".language")
@@ -300,7 +289,6 @@ def _gated_residual(package):
 
 
 def _zoo_generation_classes():
-    """The QuantizedLinear subclasses unsloth-zoo swaps in for a generation, or stand-ins named like them."""
     import mlx.nn as nn
 
     classes = []
@@ -332,10 +320,6 @@ def _zoo_generation_classes():
 
 
 def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
-    """Studio holds unsloth-zoo's generation scopes around every request, and on GPUs with NAX its NAX scope swaps each
-    eligible QuantizedLinear's class for its own subclass until the request ends. The fused hyper-connection layout
-    check (and the exact hybrid projection) must still take those projections, or Studio decodes on the canonical
-    path while plain mlx-vlm runs the kernels."""
     import mlx.nn as nn
 
     package = _serve(monkeypatch, True)
@@ -355,7 +339,7 @@ def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
         assert hc_projection.compatible_projections(down, inject) == stock_hybrid
         for projection in (down, inject):
             projection.__class__ = nn.QuantizedLinear
-    # Any other subclass may compute something else, so it still refuses.
+    # Any other subclass may compute something else, so it is refused.
     foreign = type("Lora", (nn.QuantizedLinear,), {})
     down.__class__ = foreign
     assert not hc_projection.stock_quantized_linear(down)
@@ -366,12 +350,6 @@ def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
 
 @pytest.mark.parametrize("layout", ["vlm", "lm"])
 def test_zoo_norm_offset_replay_measures_no_shift(monkeypatch, tmp_path, layout):
-    """unsloth-zoo replays a loaded checkpoint's sanitize on probes whose 1-D floats are all 0, then all 1, to find
-    norm offsets a sanitizer adds (loader._restore_reapplied_offsets on load, the norm offsets an export subtracts).
-    On the all-ones probe the vendored centering check sees a ones-centered checkpoint and logs that it canonicalized
-    it ("median 1.0000"), but that output is the probe's: the measured offset is none, so zoo restores and subtracts
-    nothing and the served norms are the real sanitize's. An mlx-lm-layout source is never replayed on load (its keys
-    are not native); its measured shift is the mlx-lm fold sanitize undoes."""
     import copy
 
     import mlx.core as mx
@@ -397,9 +375,8 @@ def test_zoo_norm_offset_replay_measures_no_shift(monkeypatch, tmp_path, layout)
         lambda probe: copy.copy(model).sanitize(probe), weights
     )
     if layout == "vlm":
-        # The load-time replay case: every key already native.
         assert offsets == {}
     else:
-        # mlx-lm stores each Qwen4ExpRMSNorm as 1 + weight, which sanitize unfolds: a real, measured shift.
+        # mlx-lm stores Qwen4ExpRMSNorm as 1 + weight, which sanitize unfolds: a real shift.
         assert offsets and set(offsets.values()) == {-1.0}
         assert "language_model.model.layers.0.attn_hyper_connection.hc_norm.weight" in offsets

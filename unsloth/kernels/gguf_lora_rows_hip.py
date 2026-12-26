@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One decode step of a layer whose weight stays packed as GGUF blocks on AMD Radeon, with or without LoRA, in a single
-launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 128 rows, which are
-one token of as many answers or a short prompt.
-
-The design is nf4_lora_rows_hip.py's: one pass over K, matrix instructions, fp32 sums, one rounding at the end. The
-integer codes enter the products as exact 16-bit floats; a group of 16 or 32 codes shares a scale and an offset, and those
-multiply the group's fp32 sums, so the weight is never rounded to 16 bits. UNSLOTH_GGUF_LORA_ROWS_HIP=0 turns it off, =all
-takes every RDNA 3 to 4 card.
-
-FP8 (e4m3) weights with a scale per block, row or tensor run through it as one more type (fp8_lora_linear)."""
+"""out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias), W packed GGUF or FP8."""
 
 import ctypes
 import os
@@ -47,9 +38,7 @@ TYPES = {
 }
 FP8 = 1000  # no ggml type: one byte per value, the scales in a tensor of their own
 
-# A lane covers 32 of a unit's 64 values of K in STEPS products. Product s takes the group (S, P) of 16 values: on gfx11 a
-# lane has all 16 and P is its half wave; on gfx12 the two half waves share them, 8 each. A type says where a group's codes,
-# scale and offset are in the block, and where its 16 values are in the row (`start`).
+# Product s takes group (S, P) of 16 values: a gfx11 lane has all 16, on gfx12 two half waves share them.
 _DECODE = r"""
 #define Q4_0 (TYPE == 2)
 #define Q8_0 (TYPE == 8)
@@ -473,9 +462,7 @@ def gguf_lora_rows(
     out = None,
     weight_scale = None,
 ):
-    """X [M, K], W the packed rows [N, bytes], A [R, K] and B [N, R] or None, bias [N] or None; one 16-bit dtype. X and
-    out [M, N] may have a row stride (X a multiple of 64), the rest is contiguous. For FP8, W [N, K] and weight_scale (scales, rows per scale, scales per row). None where the
-    kernel does not apply."""
+    """X's row stride must be a multiple of 64; weight_scale is (scales, rows per scale, scales per row)."""
     M, K = X.shape
     R = 0 if A is None else A.shape[0]
     index = X.device.index
@@ -535,8 +522,7 @@ def gguf_lora_linear(
     bias = None,
     out = None,
 ):
-    """X [M, 1, K] through a packed GGUF weight (models/gguf_packed.GgufPackedState) with LoRA A [R, K], B [N, R] if given,
-    or None: the caller runs base and LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
+    """Returns None where the caller must run base and LoRA one by one; no gradient flows through it."""
     if not _asked(X):
         return None
     N, K = (int(n) for n in state.shape)

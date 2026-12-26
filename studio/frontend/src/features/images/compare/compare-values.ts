@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * A1111 X/Y/Z syntax: comma or newline lists with CSV quoting, ranges 1-5, steps 1-9 (+2), counts
- * 1-10 [4]; descending range keeps its end (5-1 (-1) is 5..1); decimal step may omit sign.
- */
-
 export type AxisValueType = "int" | "float" | "str";
 
 export type ParsedValues =
   | { ok: true; values: Array<number | string> }
   | { ok: false; error: string };
 
-// One more than A1111's own limit would never matter here: the grid is capped far below this.
 const MAX_EXPANDED = 1000;
 
 const NUM = String.raw`[+-]?\s*\d+(?:\.\d*)?`;
@@ -24,25 +18,24 @@ const FLOAT_RANGE = new RegExp(
 );
 const FLOAT_COUNT = new RegExp(String.raw`^\s*(${NUM})\s*-\s*(${NUM})\s*\[\s*(\d+)\s*\]\s*$`);
 
-// A space may follow a sign (A1111's `[+-]?\s*\d+`); anywhere else inside a number it is a typo (`1 2`, `1 e2`).
+// A space may follow a sign, as in A1111; elsewhere inside a number it is a typo.
 const literal = (text: string): string => text.trim().replace(/^([+-])\s+/, "$1");
 const num = (text: string): number => {
   const t = literal(text);
   return /\s/.test(t) ? Number.NaN : Number(t);
 };
 
-/** Labels and requests use the same rounding as A1111's format_value (8 decimals), so 0.1+0.2 reads 0.3. */
+/** Same 8-decimal rounding as A1111's format_value. */
 export function roundValue(value: number): number {
   return Number(value.toFixed(8));
 }
 
-/** Like csv.reader(skipinitialspace=True): fields stripped; empty ones are dropped later. */
 export function splitAxisList(text: string): string[] {
   const out: string[] = [];
   let field = "";
   let quoted = false;
   let atStart = true;
-  // csv.reader yields no field for a blank line, so a trailing newline adds no empty item.
+  // As in csv.reader, a blank line yields no field.
   let lineHasField = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -96,12 +89,10 @@ function inclusiveRange(start: number, end: number, step: number): number[] | nu
   return Array.from({ length: count }, (_, i) => start + step * i);
 }
 
-/** Parse axis text to typed values; str skips range expansion; empties drop unless keepEmpty. */
 export function parseAxisValues(text: string, type: AxisValueType, options: { keepEmpty?: boolean } = {}): ParsedValues {
   const items = splitAxisList(text);
   if (type === "str") {
-    // Prompt S/R keeps an empty replacement (A1111 csv_string_to_list_strip drops nothing): `red, ""` compares the
-    // prompt with the search text removed. Its first value is what it searches for, so that one cannot be empty.
+    // Prompt S/R keeps empty replacements, but not an empty search value.
     if (options.keepEmpty) {
       if (items.length === 0 || !items[0]) return { ok: false, error: items.some(Boolean) ? "The first value (searched for) is empty" : "No values" };
       return { ok: true, values: items };
@@ -140,7 +131,6 @@ export function parseAxisValues(text: string, type: AxisValueType, options: { ke
   return values.length ? { ok: true, values } : { ok: false, error: "No values" };
 }
 
-/** CSV-quote a list back into the box (A1111 list_to_csv_string), for the fill button and swaps. */
 export function joinAxisList(values: readonly string[]): string {
   return values.map((v) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join(", ");
 }

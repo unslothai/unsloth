@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of kit.ts so only tests that need it load the TypeScript compiler.
-
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -24,7 +22,6 @@ function resolveSibling(fromPath: string, specifier: string): URL {
 
 const transpiled = new Map<string, { source: string; outputText: string }>();
 
-/** Tests reload the same module for fresh state; only its evaluation has to repeat. */
 function transpileCommonJs(path: string, source: string): string {
   const known = transpiled.get(path);
   if (known?.source === source) return known.outputText;
@@ -34,7 +31,7 @@ function transpileCommonJs(path: string, source: string): string {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.CommonJS,
       jsx: ts.JsxEmit.ReactJSX,
-      // TypeScript 6 turns this on by default, which would wrap the stubs in __importDefault.
+      // TypeScript 6 defaults this on, which would wrap the stubs in __importDefault.
       esModuleInterop: false,
     },
   });
@@ -55,9 +52,8 @@ export function loadWithStubs<T>(
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
     if (specifier in stubs) return stubs[specifier];
-    // Registers English surface strings as a side effect; stubbed modules translate through stubs.
     if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
-    // Opt-in so unrelated new imports do not break tests; off by default to keep the throw.
+    // Opt-in, as unknown imports must throw.
     if (options.relativePassthrough && specifier.startsWith(".")) {
       return loadWithStubs(resolveSibling(path, specifier), stubs, options);
     }

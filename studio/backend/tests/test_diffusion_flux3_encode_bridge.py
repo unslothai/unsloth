@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3's modular text step routes its per-prompt encode through the facade's ``encode_prompt``, so the
-cross-render prompt cache and the dead-tail probe apply. CPU only; a fake step stands in for diffusers'."""
-
 import sys
 import types
 from types import SimpleNamespace
@@ -46,8 +43,6 @@ class _TextStep:
 
 
 class _Modular:
-    """Runs the text step as diffusers' block does: the pipeline's components, the step's own defaults."""
-
     def __init__(self):
         self._blocks = SimpleNamespace(sub_blocks = {"text_encoder": _TextStep()})
         self.text_encoder = self.tokenizer = self.transformer = self.vae = None
@@ -157,7 +152,7 @@ def test_another_encoder_runs_the_steps_own_helper(face):
 
 
 def test_encode_prompt_defaults_come_from_the_step_and_the_probe_can_call_it(face):
-    # The dead-tail probe calls encode_prompt with only the prompt and a device: it must read what the step reads.
+    # The dead-tail probe passes only prompt and device, so defaults must match what the step reads.
     kwargs = _encode_kwargs(face, torch.device("cpu"))
     assert kwargs == {"prompt": "a photo of a cat", "device": torch.device("cpu")}
     face.encode_prompt(**kwargs)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child processes inherit a KILL_ON_JOB_CLOSE Job Object on Windows; the desktop updater clears it."""
+"""Windows children inherit KILL_ON_JOB_CLOSE; the updater clears it."""
 
 import os
 import subprocess
@@ -66,7 +66,6 @@ PARENT = textwrap.dedent(
 
 
 def _run_case(tmp_path: Path, mode: str) -> bool:
-    """Returns True if a shell-wrapped payload survives a hard kill of its parent."""
     pidfile = tmp_path / f"{mode}.pid"
     script = tmp_path / f"parent_{mode}.py"
     script.write_text(PARENT)
@@ -84,7 +83,7 @@ def _run_case(tmp_path: Path, mode: str) -> bool:
         else:
             os.kill(parent.pid, 9)
         parent.wait(timeout = 30)
-        # Poll out the 5s reaping grace; payloads that die (PR_SET_PDEATHSIG) die in ms.
+        # Wait out the 5s grace; PR_SET_PDEATHSIG payloads die within ms.
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and _alive(payload_pid):
             time.sleep(0.05)
@@ -101,20 +100,16 @@ def _run_case(tmp_path: Path, mode: str) -> bool:
 
 @pytest.mark.skipif(not IS_WINDOWS, reason = "job objects are Windows-only")
 def test_job_object_reaps_the_whole_tree(tmp_path):
-    """With the guarantee in force, even a shell grandchild is reaped."""
     assert _run_case(tmp_path, "job") is False
 
 
 @pytest.mark.skipif(not IS_WINDOWS, reason = "job objects are Windows-only")
 def test_without_the_job_the_grandchild_is_orphaned(tmp_path):
-    """The desktop updater leaves KILL_ON_JOB_CLOSE cleared on the job, so a hard exit leaks every child."""
     assert _run_case(tmp_path, "nojob") is True
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "POSIX contrast")
 def test_posix_orphan_behaviour(tmp_path):
-    """Linux reaps via PR_SET_PDEATHSIG on the direct child; macOS has no
-    equivalent and relies entirely on the cooperative shutdown path."""
     survived = _run_case(tmp_path, "job")
     if sys.platform == "darwin":
         assert survived, "macOS now reaps orphans -- update this repro"

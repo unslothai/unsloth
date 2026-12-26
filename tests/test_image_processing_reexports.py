@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests never assert a literal name list: the set transformers 5 dropped differs per release."""
-
 import importlib
 import uuid
 
@@ -23,7 +21,6 @@ SIGLIP2 = "transformers.models.siglip2.image_processing_siglip2"
 
 
 def _import_or_skip(name):
-    """Skip, not error, when the module cannot import: production treats that as nothing to patch."""
     try:
         return importlib.import_module(name)
     except ImportError as exception:
@@ -31,7 +28,7 @@ def _import_or_skip(name):
 
 
 def _fresh_module(name):
-    """Removing only __getattr__ leaves setattr-cached names behind, so the test skips into passing."""
+    """Removing only __getattr__ leaves setattr-cached names behind, so tests skip into passing."""
     _import_or_skip(name)
     _remove_legacy_image_reexports(name)
     return importlib.import_module(name)
@@ -45,7 +42,6 @@ def siglip2_module():
 
 
 def test_homes_are_importable():
-    """Every home the fix resolves from must exist, or it silently finds nothing."""
     for home in _IMAGE_PROCESSING_SYMBOL_HOMES:
         importlib.import_module(home)
 
@@ -56,11 +52,9 @@ def test_probe_matches_reality(siglip2_module):
 
 
 def test_fix_restores_every_name_the_remote_code_reads(siglip2_module):
-    """Restore the names Phi-4-reasoning-vision reads, whichever are missing here."""
     if not _image_processing_reexports_are_missing(siglip2_module):
         pytest.skip("this transformers still re-exports the image helpers")
 
-    # The exact set the checkpoint's modeling file reads off the module.
     names = [
         "BatchFeature",
         "ChannelDimension",
@@ -96,7 +90,6 @@ def test_resolved_symbol_is_the_real_one(siglip2_module):
 
 
 def test_unknown_names_still_raise(siglip2_module):
-    """A genuine typo must not turn into a confusing failure later on."""
     _install_legacy_image_reexports(SIGLIP2)
     with pytest.raises(AttributeError):
         siglip2_module.unsloth_definitely_not_a_transformers_symbol
@@ -116,7 +109,6 @@ def test_fix_is_idempotent(siglip2_module):
 
 
 def test_fix_can_be_undone(siglip2_module):
-    """Keep the original reachable, so the patch can be tested and undone."""
     if not _image_processing_reexports_are_missing(siglip2_module):
         pytest.skip("this transformers still re-exports the image helpers")
     _install_legacy_image_reexports(SIGLIP2)
@@ -126,13 +118,12 @@ def test_fix_can_be_undone(siglip2_module):
 
 
 def test_every_target_module_is_real():
-    """A typo in the module list would make the fix quietly do nothing."""
     for name in _IMAGE_PROCESSING_MODULES:
         _import_or_skip(name)
 
 
 def test_import_unsloth_does_not_pull_in_the_image_stack():
-    """The fix must stay lazy: importing the siglip2 image module costs seconds."""
+    """The fix must stay lazy: importing the siglip2 image module is slow."""
     import subprocess
     import sys
 
@@ -142,7 +133,6 @@ def test_import_unsloth_does_not_pull_in_the_image_stack():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
     if out.returncode != 0:
-        # No import happened, so there is nothing to measure; CPU runners raise varied exceptions.
         pytest.skip(
             "import unsloth does not complete on this host; nothing to measure. "
             + out.stderr.strip()[-400:]
@@ -150,12 +140,8 @@ def test_import_unsloth_does_not_pull_in_the_image_stack():
     assert out.stdout.strip().splitlines()[-1] == "False", out.stdout[-2000:]
 
 
-# The tests above prove the helper works; the ones below prove it is wired up.
-
-
 def _unsloth_import_or_skip():
-    """Any exception from importing unsloth skips, so unrelated host failures never read as a
-    missing fix."""
+    """Any import exception skips, so unrelated host failures never read as a missing fix."""
     try:
         import unsloth  # noqa: F401
     except Exception as e:
@@ -179,7 +165,6 @@ def test_the_fix_is_actually_installed_on_import():
 
 
 def test_remote_code_reading_siglip_helpers_loads(tmp_path):
-    """Loads through get_class_in_module with the same decorator and class-body timing as a checkpoint."""
     import pathlib
 
     _unsloth_import_or_skip()
@@ -228,7 +213,6 @@ def test_retained_helpers_accept_the_numpy_arrays_remote_code_passes(siglip2_mod
 
     patches = siglip2_module.convert_image_to_patches(_numpy_image(), 2)
     assert isinstance(patches, np.ndarray)
-    # 2x2 patches of 2x2x3 = 4 patches of 12 values, the transformers 4.x shape
     assert patches.shape == (4, 12)
 
     padded, mask = siglip2_module.pad_along_first_dim(patches, 6)
@@ -238,7 +222,7 @@ def test_retained_helpers_accept_the_numpy_arrays_remote_code_passes(siglip2_mod
 
 
 def test_the_torch_contract_is_untouched(siglip2_module):
-    """Shim dispatches on argument type, since Siglip2ImageProcessor still passes tensors to these."""
+    """Siglip2ImageProcessor still passes tensors to these helpers."""
     torch = pytest.importorskip("torch")
     image = torch.arange(3 * 4 * 4, dtype = torch.float32).reshape(3, 4, 4)
 
@@ -246,7 +230,6 @@ def test_the_torch_contract_is_untouched(siglip2_module):
         before = siglip2_module.convert_image_to_patches(image, 2).clone()
         before_pad, before_mask = siglip2_module.pad_along_first_dim(before, 6)
     except Exception:
-        # transformers 4.x specified these for numpy only, so there is no torch contract.
         pytest.skip("this transformers has no torch contract for these helpers")
 
     _install_legacy_image_reexports(SIGLIP2)
@@ -261,7 +244,7 @@ def test_the_torch_contract_is_untouched(siglip2_module):
 def test_numpy_shim_is_idempotent_and_removable(siglip2_module):
     _install_legacy_image_reexports(SIGLIP2)
     once = siglip2_module.convert_image_to_patches
-    _install_legacy_image_reexports(SIGLIP2)  # no-op, already flagged
+    _install_legacy_image_reexports(SIGLIP2)
     assert siglip2_module.convert_image_to_patches is once
 
     restored = _fresh_module(SIGLIP2)
@@ -270,7 +253,6 @@ def test_numpy_shim_is_idempotent_and_removable(siglip2_module):
 
 @pytest.mark.parametrize("style", ["positional", "keyword", "legacy-keyword"])
 def test_numpy_dispatch_covers_the_keyword_forms(siglip2_module, style):
-    """pad_along_first_dim renamed array to tensor in 5.x, so 4.x keyword calls must work too."""
     np = pytest.importorskip("numpy")
     if not _image_processing_reexports_are_missing(siglip2_module):
         pytest.skip("this transformers still re-exports the image helpers")
@@ -299,7 +281,7 @@ def test_numpy_dispatch_covers_the_keyword_forms(siglip2_module, style):
 
 
 def test_every_import_path_installs_the_fix():
-    """Every import path must install the fix: the MLX early return in __init__.py skips _gpu_init.py."""
+    """The MLX early return in __init__.py skips _gpu_init.py, so both must install the fix."""
     import pathlib
 
     root = pathlib.Path(__file__).parents[1] / "unsloth"
@@ -309,7 +291,7 @@ def test_every_import_path_installs_the_fix():
 
 
 def test_the_wrapper_is_reinstalled_after_a_module_reload():
-    """Reload keeps the module flag but restores upstream code, so the guard checks the live function."""
+    """Reload keeps the module flag but restores upstream code."""
     from packaging.version import Version
 
     if Version(transformers.__version__) < Version("5.0.0"):
@@ -324,7 +306,6 @@ def test_the_wrapper_is_reinstalled_after_a_module_reload():
     try:
         importlib.reload(dynamic_module_utils)
         assert not hasattr(dynamic_module_utils.get_class_in_module, "__wrapped__")
-        # The module flag is exactly what survived, which is why it cannot be the guard.
         assert getattr(dynamic_module_utils, "_unsloth_patched_get_class_in_module", False)
 
         fix_transformers5_image_processing_reexports()
@@ -335,7 +316,6 @@ def test_the_wrapper_is_reinstalled_after_a_module_reload():
 
 
 def test_the_module_shims_are_reinstalled_after_a_module_reload(siglip2_module):
-    """Reload restores body-assigned helpers to upstream while the flag survives: a half-patched module."""
     if not _image_processing_reexports_are_missing(siglip2_module):
         pytest.skip("this transformers still re-exports the image helpers")
 
@@ -355,8 +335,7 @@ def test_the_module_shims_are_reinstalled_after_a_module_reload(siglip2_module):
         _remove_legacy_image_reexports(SIGLIP2)
 
 
-# transformers 5 puts a torchvision backend in every image processor's MRO, so remote-code
-# subclasses passing channel-last numpy to `self.normalize` raise.
+# transformers 5's torchvision backend raises on channel-last numpy from remote-code processors.
 
 from unsloth.import_fixes import (  # noqa: E402
     _IMAGE_METHOD_BOUND,
@@ -372,7 +351,7 @@ REMOTE_MODULE = "transformers_modules.unsloth_probe.image_processing_probe"
 
 
 def _backend_module():
-    """Use transformers' torchvision probe: a bare import succeeds while tvF stays unbound."""
+    """A bare import can succeed while tvF stays unbound."""
     module = pytest.importorskip("transformers.image_processing_backends")
     from transformers.utils import is_torchvision_available
 
@@ -383,7 +362,6 @@ def _backend_module():
 
 @pytest.fixture
 def remote_processor_class():
-    """A real Siglip2ImageProcessor subclass; only its remote __module__ string is faked."""
     siglip2 = _import_or_skip(SIGLIP2)
     base = siglip2.Siglip2ImageProcessor
 
@@ -399,7 +377,6 @@ def _probe_image():
 
 
 def test_the_numpy_contract_is_restored_on_a_remote_subclass(remote_processor_class):
-    """The whole point: channel-last numpy through the methods remote code calls."""
     np = pytest.importorskip("numpy")
     image_transforms = importlib.import_module("transformers.image_transforms")
     _backend_module()
@@ -436,7 +413,7 @@ def test_the_numpy_contract_is_restored_on_a_remote_subclass(remote_processor_cl
 
 
 def test_rescale_is_in_scope_because_it_is_wrong_not_because_it_raises(remote_processor_class):
-    """rescale must be patched though it never raises: it returns float64 where 4.x returned float32."""
+    """rescale never raises, but returns float64 where 4.x returned float32."""
     np = pytest.importorskip("numpy")
     siglip2 = importlib.import_module(SIGLIP2)
     _backend_module()
@@ -462,7 +439,6 @@ def test_rescale_is_in_scope_because_it_is_wrong_not_because_it_raises(remote_pr
 
 
 def test_transformers_own_image_processor_is_untouched(remote_processor_class):
-    """Negative control, and the invariant the whole design rests on."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("PIL")
     np = pytest.importorskip("numpy")
@@ -488,7 +464,7 @@ def test_transformers_own_image_processor_is_untouched(remote_processor_class):
 
 
 def test_the_probe_decides_not_the_version(remote_processor_class):
-    """Numpy-honouring classes stay untouched; a version compare would wrongly patch them."""
+    """A version compare would wrongly patch numpy-honouring classes."""
     utils = importlib.import_module("transformers.image_processing_utils")
     cls = type("ProbeLegacyEraProcessor", (utils.BaseImageProcessor,), {})
     cls.__module__ = REMOTE_MODULE
@@ -541,7 +517,7 @@ def test_the_classifier_rejects_everything_that_is_not_remote_remote(remote_proc
         NotAClass,
         remote_config,
         remote_processor,
-        siglip2.Siglip2ImageProcessor,  # transformers' own, the one that must never match
+        siglip2.Siglip2ImageProcessor,
     ):
         assert _is_remote_image_processor_class(rejected) is False, rejected
 
@@ -571,7 +547,6 @@ def test_a_method_the_remote_code_owns_is_never_replaced():
 
 
 def test_install_is_idempotent_and_the_guard_reads_the_live_descriptor(remote_processor_class):
-    """Second install is a no-op; a method that went back to upstream re-patches."""
     _backend_module()
     assert _install_legacy_numpy_image_methods(remote_processor_class) == ["rescale", "normalize"]
     first = remote_processor_class.__dict__["normalize"]
@@ -579,14 +554,12 @@ def test_install_is_idempotent_and_the_guard_reads_the_live_descriptor(remote_pr
     assert _install_legacy_numpy_image_methods(remote_processor_class) == []
     assert remote_processor_class.__dict__["normalize"] is first
 
-    # A class-body redefinition drops the flagged function while `_IMAGE_METHOD_BOUND` survives.
     delattr(remote_processor_class, "normalize")
     assert getattr(remote_processor_class, _IMAGE_METHOD_BOUND, None) is not None
     assert _install_legacy_numpy_image_methods(remote_processor_class) == ["normalize"]
 
 
 def test_a_subclass_of_a_patched_class_is_not_double_wrapped(remote_processor_class):
-    """It inherits one layer, and installing on it again does nothing."""
     np = pytest.importorskip("numpy")
     _backend_module()
     _install_legacy_numpy_image_methods(remote_processor_class)
@@ -607,7 +580,6 @@ def test_a_subclass_of_a_patched_class_is_not_double_wrapped(remote_processor_cl
 
 
 def test_the_method_shim_is_fully_removable(remote_processor_class):
-    """Removal is delattr, because the method was always inherited."""
     backends = _backend_module()
     assert _install_legacy_numpy_image_methods(remote_processor_class) == ["rescale", "normalize"]
 
@@ -652,7 +624,6 @@ def test_no_shim_state_reaches_the_saved_config(remote_processor_class):
 
 
 def test_the_remote_image_processor_finder_is_installed_once():
-    """The unpickle path: one finder, and it answers for nothing else."""
     import sys
 
     from unsloth.import_fixes import (
@@ -673,7 +644,6 @@ def test_the_remote_image_processor_finder_is_installed_once():
 
 
 def test_one_thread_inside_the_finder_does_not_blind_another():
-    """Re-entrancy guard is thread-local: a concurrent import on another thread is still patched."""
     import shutil
     import sys
     import threading
@@ -693,7 +663,7 @@ def test_one_thread_inside_the_finder_does_not_blind_another():
         thread = threading.Thread(target = ask)
         thread.start()
         thread.join()
-        # Still guarded on the thread that raised it, or find_spec recurses.
+        # This thread must still be guarded, or find_spec recurses.
         result["same_thread"] = finder.find_spec(module_name)
     finally:
         finder._finding.active = False
@@ -707,7 +677,6 @@ def test_one_thread_inside_the_finder_does_not_blind_another():
 
 
 def test_remote_code_calling_the_backend_methods_on_numpy_loads_and_runs(tmp_path):
-    """Reverting the wrapper's _install_legacy_numpy_image_methods_now() call makes this raise TypeError."""
     import pathlib
 
     np = pytest.importorskip("numpy")
@@ -754,23 +723,22 @@ def test_remote_code_calling_the_backend_methods_on_numpy_loads_and_runs(tmp_pat
 
 
 def _remote_probe_package():
-    """A real package under the remote-code root, so its module name is realistic."""
     import pathlib
 
     from transformers.dynamic_module_utils import init_hf_modules
     from transformers.utils import HF_MODULES_CACHE
 
-    # Puts HF_MODULES_CACHE on sys.path, or the spawn test errors on the harness.
+    # Puts HF_MODULES_CACHE on sys.path, which the spawn test needs.
     init_hf_modules()
 
     root = pathlib.Path(HF_MODULES_CACHE) / "transformers_modules"
-    # A unique package per call: xdist workers share the modules cache and rmtree it on teardown.
+    # Unique per call: xdist workers share the modules cache and rmtree it on teardown.
     name = f"unsloth_spawn_probe_{uuid.uuid4().hex[:12]}"
     package = root / name
     package.mkdir(parents = True, exist_ok = True)
     (root / "__init__.py").touch(exist_ok = True)
     (package / "__init__.py").write_text("")
-    # The decorator is read while the class body executes, as in the real checkpoint's file.
+    # The decorator must run during the class body, as in the real checkpoint's file.
     (package / "image_processing_probe.py").write_text(
         "import transformers.models.siglip2.image_processing_siglip2 as siglip2_ips\n"
         "\n"
@@ -842,7 +810,7 @@ def pickled_remote_processor(tmp_path):
         target = tmp_path / "processor.pkl"
         with open(target, "wb") as handle:
             pickle.dump(module.SpawnProbeImageProcessor(), handle)
-        # The parent of the `transformers_modules` package, not the package itself.
+        # Yields the parent of `transformers_modules`, not the package itself.
         yield target, package.parent.parent
     finally:
         shutil.rmtree(package, ignore_errors = True)
@@ -851,7 +819,6 @@ def pickled_remote_processor(tmp_path):
 
 
 def test_a_spawn_started_worker_rebuilds_a_patched_class(pickled_remote_processor):
-    """The finder's test: a fresh interpreter must still honour numpy."""
     out = _run_spawn_child(pickled_remote_processor, "import unsloth")
     # Skip only before the sentinel; past it every failure is this test's to report.
     if "PREAMBLE_OK" not in out.stdout:
@@ -861,11 +828,10 @@ def test_a_spawn_started_worker_rebuilds_a_patched_class(pickled_remote_processo
 
 
 def test_a_spawn_started_worker_without_unsloth_is_the_documented_limit(pickled_remote_processor):
-    """A spawned child without unsloth stays unpatched and fails loudly, not with a silent dtype change."""
     out = _run_spawn_child(pickled_remote_processor, "")
     assert "PREAMBLE_OK" in out.stdout, out.stderr[-2000:]
     assert out.returncode != 0, out.stdout
-    # Either failure mode counts: unpatched, the child may die on the decorator or on `normalize`.
+    # Unpatched, the child may die on the decorator or on `normalize`; either counts.
     assert (
         "filter_out_non_signature_kwargs" in out.stderr
         or "Functional F.normalize" in out.stderr
@@ -874,7 +840,6 @@ def test_a_spawn_started_worker_without_unsloth_is_the_documented_limit(pickled_
 
 
 def test_deepcopy_and_pickle_keep_the_override_in_process(pickled_remote_processor):
-    """Both keep `instance.__class__` by reference, so the patch travels with it."""
     import copy
     import pickle
 

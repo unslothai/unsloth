@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein int8 at a 6 GiB budget keeps more of the streamed transformer resident; CPU only.
-
-Numbers from the Colab L4 load log: 5732 MiB free, 6144 MiB int8 DiT, 4619 MiB int8 text encoder, 161 MiB VAE,
-703 MiB prefetch window, 647 MiB top-level group, tiled VAE."""
-
 from __future__ import annotations
 
 import types

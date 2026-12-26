@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fail-closed admission policy for serving Unsloth without an API key. Off by default; when an admin turns it on, a request that sends no usable credential authenticates as the local admin, so ``curl`` and the OpenAI SDKs reach this server the way they reach LM Studio and Ollama. Two scopes, so opening up chat does not also open up training: ``inference`` covers the OpenAI-compatible endpoints only, named one by one in ``_INFERENCE_ROUTES``, and everything else keeps needing a key; ``full`` covers every route, but only for callers arriving and connecting over loopback. Server-side tools (python, terminal, web search) stay off for a keyless caller whatever the scope, until the admin ticks them on separately: ``/v1/chat/completions`` runs that tool loop on this machine, so it is a bigger grant than chat itself. Public tunnels and Colab never receive keyless access, private-LAN inference is accepted only through a live settings listener or the launch-managed bind that matches the ASGI accepting address and port, and signing in to Unsloth is unaffected."""
-
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +10,7 @@ import weakref
 from typing import Any, Optional
 
 from utils.account_context import OWNER, is_owner_context, run_as
+from utils.bool_settings import coerce_bool as _coerce_bool
 
 KEYLESS_API_ACCESS_SETTING_KEY = "keyless_api_access_scope"
 KEYLESS_API_TOOLS_SETTING_KEY = "keyless_api_access_tools"
@@ -22,12 +21,12 @@ KEYLESS_SCOPE_FULL = "full"
 KEYLESS_SCOPES = (KEYLESS_SCOPE_OFF, KEYLESS_SCOPE_INFERENCE, KEYLESS_SCOPE_FULL)
 DEFAULT_KEYLESS_API_ACCESS_SCOPE = KEYLESS_SCOPE_OFF
 APPROVED_DUMMY_BEARERS = frozenset(
-    # ``no-key-required`` is what hermes-agent substitutes when no key is configured, because the OpenAI SDK refuses an empty one (hermes_cli/runtime_provider_backends.py).
+    # no-key-required is what hermes-agent sends when no key is configured.
     {"not-needed", "lm-studio", "ollama", "no-key-required"}
 )
 KEYLESS_ADMISSION_STATE_KEY = "keyless_api_admitted"
 
-# Named by method and normalized path: /v1 also aliases model loading, media, sandbox, validation, and streaming side-effect routes.
+# Named by method and path: /v1 also aliases model loading and other side-effect routes.
 _INFERENCE_ROUTES = frozenset(
     {
         ("POST", "/v1/chat/completions"),
@@ -41,15 +40,15 @@ _INFERENCE_ROUTES = frozenset(
         ("GET", "/api/inference/loaded-models"),
         ("POST", "/v1/responses"),
         ("POST", "/v1/systemone"),
-        # Safe only because the handler holds these callers to the resident model and its built-in voices.
+        # Safe only because the handler holds these callers to the resident model and built-in voices.
         ("POST", "/v1/audio/speech"),
-        # Discovery probes, read-only. A keyless client that may list models and chat but gets 401 on /props reads that as an auth wall in front of the whole surface and stops, which is the opposite of what the scope grants.
+        # Read-only probes: a client may treat a 401 on /props as an auth wall over the whole API.
         ("GET", "/props"),
         ("GET", "/v1/props"),
         ("GET", "/version"),
-        # /v1/models for Open WebUI's management view; /models/load and /models/unload stay keyed.
+        # /models/load and /models/unload stay keyed.
         ("GET", "/models"),
-        # Token counters, like /v1/chat/count_tokens. Not /slots or /metrics: those are server-wide.
+        # Not /slots or /metrics: those are server-wide.
         ("POST", "/tokenize"),
         ("POST", "/detokenize"),
     }
@@ -68,22 +67,9 @@ def _coerce_scope(value: Any) -> Optional[str]:
     return None
 
 
-def _coerce_bool(value: Any) -> Optional[bool]:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
-
-
-# each read opens its own sqlite connection (~0.5ms), so hold the answer for a moment
 _SETTINGS_CACHE_TTL_S = 1.0
 _cached_settings: Optional[tuple[float, str, bool]] = None
-# bumped by every write, so a refresh can tell whether its read still describes the db
+# Bumped by every write, so a refresh can tell whether its read is stale.
 _settings_generation = 0
 _cache_lock = threading.Lock()
 _write_lock = threading.Lock()
@@ -94,7 +80,6 @@ _async_settings_pending_tasks: set[asyncio.Task] = set()
 
 
 def _reset_scope_cache() -> None:
-    """Test hook: forget settings cached before the DB was written directly."""
     global _cached_settings
     with _cache_lock:
         _cached_settings = None
@@ -104,7 +89,7 @@ def _read_settings_from_db() -> tuple[str, bool]:
     from storage.studio_db import get_app_settings
 
     keys = [KEYLESS_API_ACCESS_SETTING_KEY, KEYLESS_API_TOOLS_SETTING_KEY]
-    # The cache is installation-wide, so a managed account's private settings must never be published as the authentication policy.
+    # The cache is installation-wide: never publish a managed account's private settings as auth policy.
     values = get_app_settings(keys) if is_owner_context() else run_as(OWNER, get_app_settings, keys)
     scope = _coerce_scope(values.get(KEYLESS_API_ACCESS_SETTING_KEY))
     tools = _coerce_bool(values.get(KEYLESS_API_TOOLS_SETTING_KEY))
@@ -122,7 +107,7 @@ def _read_settings() -> tuple[str, bool]:
 
 
 def _settings_once() -> tuple[str, bool, bool, int]:
-    """Read the persisted scope and tool grant; anything unreadable counts as off. Unlike a normal setting these remove an authentication requirement, so a damaged settings DB must never resolve to an open scope, and neither may a refresh that read the DB before a write closed it: sqlite reads block, so a request can be holding the old answer when the setting is turned off, and publishing it would keep the server open for the rest of the TTL. The generation counter dates each read against the writes, so only a read that still describes the DB is published. One caller refreshes SQLite; async followers retry without worker tokens; sync followers fail closed."""
+    """Unreadable or stale reads must resolve to off: these settings remove an authentication requirement."""
     global _cached_settings, _settings_refresh_inflight
     owner_marker: Optional[object] = None
     try:
@@ -162,7 +147,6 @@ def _settings() -> tuple[str, bool]:
 
 
 def _fresh_settings() -> Optional[tuple[str, bool, int]]:
-    """``_settings_once``'s answers that need no SQLite read (a write in flight, a fresh cache), or None."""
     now = time.monotonic()
     with _cache_lock:
         if _settings_write_inflight is not None:
@@ -224,17 +208,14 @@ def get_keyless_api_access_scope() -> str:
 
 
 def get_keyless_api_access_settings() -> tuple[str, bool]:
-    """Return the canonical scope and tool grant from one settings generation."""
     return _settings()
 
 
 def get_keyless_api_tools_enabled() -> bool:
-    """Whether a keyless caller may drive the server-side tool loop."""
     return _settings()[1]
 
 
 def set_keyless_api_access(value: Any, *, tools: Any = None) -> tuple[str, bool]:
-    """Persist which routes are served without a key, and whether tools come with them."""
     global _cached_settings, _settings_generation, _settings_write_inflight
     if not is_owner_context():
         raise ValueError("Only the installation owner can change keyless API access.")
@@ -253,7 +234,7 @@ def set_keyless_api_access(value: Any, *, tools: Any = None) -> tuple[str, bool]
                 allow_tools = _read_settings_from_db()[1] if tools is None else _coerce_bool(tools)
             if allow_tools is None:
                 raise ValueError("Keyless tool access must be true or false.")
-            # tools are meaningless without a scope, and leaving them ticked would surprise whoever turns keyless back on later
+            # Clear tools without a scope, so they do not reappear when keyless is turned back on.
             allow_tools = allow_tools and scope != KEYLESS_SCOPE_OFF
 
             from storage.studio_db import upsert_app_settings
@@ -284,7 +265,7 @@ def set_keyless_api_access(value: Any, *, tools: Any = None) -> tuple[str, bool]
 
 
 def access_exposure(app_state: Any) -> Optional[str]:
-    """How far this server reaches beyond the machine, or None for localhost only. Advisory: it decides how bluntly the UI words the warning, never whether the setting may be used. An unknown bind host is reported as network-reachable."""
+    """Advisory, for UI warning wording only; an unknown bind host counts as network-reachable."""
     from utils.host_policy import (
         is_external_host,
         lan_connector_active,
@@ -328,7 +309,6 @@ def access_exposure(app_state: Any) -> Optional[str]:
 
 
 def normalize_request_path(path: str, root_path: str = "") -> str:
-    """Normalize trailing slash and an ASGI/FastAPI mount root."""
     if not isinstance(path, str) or not path.startswith("/"):
         return ""
     root = root_path.rstrip("/") if isinstance(root_path, str) else ""
@@ -346,7 +326,6 @@ def scope_covers(
     path: str,
     root_path: str = "",
 ) -> bool:
-    """Whether ``scope`` includes this exact method and normalized route."""
     normalized = normalize_request_path(path, root_path)
     normalized_method = method.upper() if isinstance(method, str) else ""
     if scope == KEYLESS_SCOPE_FULL:
@@ -355,7 +334,6 @@ def scope_covers(
         return False
     if (normalized_method, normalized) in _INFERENCE_ROUTES:
         return True
-    # The router intentionally exposes one dynamic retrieval template. Its method is still explicit; an empty id and every non-GET alias remain denied.
     return normalized_method == "GET" and normalized.startswith("/v1/models/")
 
 
@@ -367,7 +345,6 @@ def _request_app_state(request: Any):
 
 
 def _hosted_mode_forbidden(app_state: Any) -> bool:
-    """Whether the whole launch mode forbids keyless admission."""
     if app_state is None:
         return True
     if bool(getattr(app_state, "remote_access_is_colab", False)) or bool(
@@ -382,7 +359,6 @@ def _hosted_mode_forbidden(app_state: Any) -> bool:
 
 
 def _public_tunnel_active(app_state: Any) -> bool:
-    """Whether loopback transport may actually be carrying a public tunnel request."""
     if getattr(app_state, "cloudflare_url", None):
         return True
     try:
@@ -416,7 +392,7 @@ def _full_scope_transport_allowed(request: Any, app_state: Any) -> bool:
 
 
 def _repeated_header(request: Any, name: bytes) -> bool:
-    """Whether the raw ASGI headers carry ``name`` more than once. ``Headers.get()`` returns the first of a repeated header, so a predicate built on it may decide on a different value than an intermediary acted on. An ambiguous request is refused rather than resolved, as `asgi_request_is_keyless` already does for a repeated `Authorization`. h11 rejects a repeated `Host`, httptools does not, and neither rejects a repeated `Sec-Fetch-Site`, so this cannot be left to the parser."""
+    """Headers.get() returns only the first of a repeated header, so ambiguous requests are refused."""
     try:
         headers = request.scope.get("headers") or ()
         return sum(1 for key, _ in headers if key.lower() == name) > 1
@@ -425,7 +401,7 @@ def _repeated_header(request: Any, name: bytes) -> bool:
 
 
 def _browser_initiated_elsewhere(request: Any) -> bool:
-    """Whether a page on another site made this request, as the browser reports it. ``Origin`` cannot say: no browser attaches it to a same-origin GET or to a cross-site ``no-cors`` GET, and such a fetch at ``http://127.0.0.1:<port>`` does arrive; only Chromium's Local Network Access (141, enforced from 142, replacing Private Network Access) holds it back, and Firefox and Safari ship no equivalent. ``Sec-Fetch-Site`` is set on every request to a URL the browser considers *potentially trustworthy*, and the ``Sec-`` prefix makes it unforgeable. Absence stays admitted: curl, the OpenAI SDKs and Safari before 16.4 send nothing, and serving them is the point of the setting. Two limits, because the header is weaker than it first appears: absence only *means* "not a browser" where the URL is potentially trustworthy, which is what `_host_authority_is_direct` enforces, so on the plain-HTTP private-LAN limb no such URL exists, this predicate is inert there and `Origin` is the only signal left; and ``none`` is refused, because it is computed before the redirect chain is walked, so an attacker-controlled 302 from a user-initiated navigation still arrives saying ``none`` (measured: Firefox 153, WebKit 26.5), and nobody types an API route into an address bar."""
+    """Origin cannot say: browsers omit it on same-origin GETs and cross-site no-cors GETs."""
     if _repeated_header(request, b"sec-fetch-site"):
         return True
     try:
@@ -438,12 +414,11 @@ def _browser_initiated_elsewhere(request: Any) -> bool:
 
 
 def _port_suffix_is_numeric(suffix: str) -> bool:
-    """Whether ``suffix`` is a well formed ``:<port>`` tail, the only tail an authority has."""
     return len(suffix) > 1 and suffix[0] == ":" and suffix[1:].isdigit()
 
 
 def _host_authority_is_direct(request: Any, scope: str) -> bool:
-    """Whether the caller addressed this server directly rather than through a name. Guards DNS rebinding, which the socket checks cannot see: a page on ``evil.example`` re-pointed at ``127.0.0.1`` keeps its own origin, so every signal above reads as a local client and the response is readable by the page, while ``Host`` still names the site the page was served from. A direct client sends the literal address or ``localhost``; anything else is a name, whether rebound or a legitimate mDNS / internal-DNS / reverse-proxy alias, and keyless declines both, as `lan_access_settings` also never trusts a name. Absent stays admitted: HTTP/1.0 callers send none and no browser omits it. The literal is matched as written rather than canonicalised, because this predicate and the browser must agree on how "loopback" is spelled, and two families are refused for that reason, both measured reaching a ``127.0.0.1`` listener while the browser sent no ``Sec-Fetch-*`` at all, neither being potentially trustworthy (``127.0.0.0/8``, ``::1/128``): IPv4-mapped IPv6 (``[::ffff:127.0.0.1]``, ``[::ffff:7f00:1]``) on Chromium 151, Firefox 153 and WebKit 26.5, and the unspecified ``0.0.0.0`` and ``[::]``, which connect to loopback on Linux. Canonicalising them, as a general purpose normaliser would, is what turned absence-means-not-a-browser into a bypass, so parsing happens here rather than through `lan_access_settings._normalized_ip`, whose leniency suits the socket addresses it was written for and not an authority off the wire. The literal must also be one ``scope`` could legitimately be reached at: the socket checks see only the hop that connected, so an SSH forward or a reverse proxy in front of a loopback bind makes both ASGI endpoints loopback while ``Host`` is the public address the page came from. ``full`` is loopback-only by construction (`_full_scope_transport_allowed` demands a loopback bind and peer), so its authority must be loopback too; ``inference`` may also be reached across the private LAN. This cannot be spelled with `is_private`, which means "not globally reachable" and counts the documentation ranges in as well."""
+    """Guards against DNS rebinding, which socket checks cannot see; Host still names the attacking site."""
     import ipaddress
 
     from utils.lan_access_settings import _private_non_loopback
@@ -473,7 +448,7 @@ def _host_authority_is_direct(request: Any, scope: str) -> bool:
         if separator and not _port_suffix_is_numeric(":" + suffix):
             return False
         literal = literal.lower()
-        # Exactly `localhost`, no trailing root-label dot. Measured on WebKit 26.5, a page dialling `http://localhost.:<port>` sends no `Sec-Fetch-*` while Chromium 151 and Firefox 153 send `cross-site`. No client spells it.
+        # Exactly `localhost`: WebKit sends no Sec-Fetch-* when a page dials `localhost.`.
         if literal == "localhost":
             return True
         try:
@@ -485,7 +460,7 @@ def _host_authority_is_direct(request: Any, scope: str) -> bool:
 
 
 def keyless_authority_address_allowed(address: Any, scope: str) -> bool:
-    """Whether a parsed authority literal is one ``scope`` could be reached at. The single place this is answered, so admission and anything that advertises an address to the user cannot drift apart: `lan_access_settings` reported a keyless-eligible LAN URL for an IPv4-mapped literal admission refuses, having kept its own copy of the test. Takes an already-parsed address, which must NOT have been canonicalised: the mapped form is refused precisely because the browser does not treat it as loopback, so un-mapping it erases the distinction being tested."""
+    """The single test for admission and advertised addresses, so the two cannot drift apart."""
     from utils.lan_access_settings import _private_non_loopback
 
     if address is None:
@@ -500,7 +475,6 @@ def keyless_authority_address_allowed(address: Any, scope: str) -> bool:
 
 
 def keyless_transport_allowed(request: Any, scope: str) -> bool:
-    """Enforce the loopback/private-LAN boundary from authoritative ASGI state."""
     try:
         if request.headers.get("origin") is not None:
             return False
@@ -533,12 +507,11 @@ def keyless_transport_allowed(request: Any, scope: str) -> bool:
 
 
 def keyless_request_allowed(request: Any) -> bool:
-    """Whether the route and transport are eligible for keyless authentication."""
     return _keyless_request_allowed_for_scope(request, get_keyless_api_access_scope())
 
 
 async def keyless_request_may_load_models(request: Any) -> bool:
-    """Uses the async settings read like admission; the sync read fails closed during a cache refresh."""
+    """Use the async settings read: the sync read fails closed during a cache refresh."""
     from starlette.concurrency import run_in_threadpool
 
     scope, _tools, _generation = await _settings_async()
@@ -567,7 +540,6 @@ def _keyless_request_allowed_for_scope(
 
 
 def mark_keyless_admission(request: Any, admitted: bool) -> None:
-    """Publish the authoritative admission result for downstream policy decisions."""
     try:
         setattr(request.state, KEYLESS_ADMISSION_STATE_KEY, bool(admitted))
     except Exception:
@@ -575,7 +547,6 @@ def mark_keyless_admission(request: Any, admitted: bool) -> None:
 
 
 def request_was_admitted_keyless(request: Any) -> Optional[bool]:
-    """Return a recorded admission decision, or None before auth has classified it."""
     try:
         value = getattr(request.state, KEYLESS_ADMISSION_STATE_KEY)
     except Exception:
@@ -588,7 +559,7 @@ def request_was_admitted_keyless(request: Any) -> Optional[bool]:
 
 
 class KeylessToolPolicyMiddleware:
-    """Hard-disable server-side tools for a keyless caller that was not granted them. ``/v1/chat/completions`` runs python and terminal on this machine through the tool loop, and ``unsloth studio run`` turns tools on by default, so serving that route without a key would otherwise hand the loop to anyone who can reach it. Mirrors what routes/preview.py does for the public ``/p`` surface."""
+    """/v1/chat/completions can run python and terminal here, so keyless callers need a tool grant."""
 
     def __init__(self, app):
         self.app = app
@@ -601,7 +572,6 @@ class KeylessToolPolicyMiddleware:
 
         scope, tools, generation = await _settings_async()
         settings = (scope, tools)
-        # Off admits nobody, so no worker-thread hop.
         if scope == KEYLESS_SCOPE_OFF:
             admitted = False
         else:
@@ -620,12 +590,13 @@ class KeylessToolPolicyMiddleware:
             return
         from state.tool_policy import tools_force_disabled
 
+        # routes/preview.py does the same for /p.
         with tools_force_disabled():
             await self.app(asgi_scope, receive, send)
 
 
 def asgi_request_is_keyless(asgi_scope, settings: Optional[tuple[str, bool]] = None) -> bool:
-    """Whether this ASGI request is admitted by the setting rather than by a credential. Middleware-side twin of ``auth.authentication.admitted_without_credential``, reading the raw scope because it runs before the request object exists. An Unsloth session and a working API key both authenticate as themselves, so neither is keyless: applying the tool restriction to an existing API client would take away tools it already had."""
+    """A session or working API key authenticates as itself, so neither counts as keyless."""
     try:
         from starlette.requests import Request
         request = Request(asgi_scope)
@@ -647,7 +618,7 @@ def asgi_request_is_keyless(asgi_scope, settings: Optional[tuple[str, bool]] = N
         return True
     if len(authorization) != 1:
         return False
-    # The same parser the dependency uses, not a second hand-rolled split: they disagreed on `bearer  not-needed`, making a shape keyless to every route but not-keyless to the middleware that clamps the tool grant.
+    # Use the dependency's parser: a hand-rolled split disagreed with it and skipped the tool clamp.
     from fastapi.security.utils import get_authorization_scheme_param
 
     if is_empty_bearer(authorization[0]):

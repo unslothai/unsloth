@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pure functions over a trace: a residual bucket is not a finding; replace it with a named frame."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -22,7 +20,7 @@ __all__ = [
 
 
 class CellFailure(RuntimeError):
-    """Raised, never downgraded: a truncated trace reads as if the thing never ran."""
+    """Never downgrade: cut traces read as not run."""
 
     def __init__(self, gate: str, detail: str) -> None:
         super().__init__(f"{gate}: {detail}")
@@ -30,23 +28,20 @@ class CellFailure(RuntimeError):
         self.detail = detail
 
 
-# The no-bare-zero convention (INTERFACES.md): `0` means measured zero, never "did not run".
+# 0 is a measured zero, not a skipped run.
 
 
 def measured(key: str, value: Any) -> dict:
-    """A value that WAS measured, even if it came out zero."""
     return {key: value, f"{key}_attempted": True}
 
 
 def unmeasured(key: str, reason: str) -> dict:
-    """Emits None, never 0; the reason tells a missing mechanism from a missing instrument."""
     if not reason:
         raise ValueError(f"unmeasured({key!r}) requires a reason")
     return {key: None, f"{key}_attempted": False, f"{key}_reason": reason}
 
 
 def merge(*fragments: dict) -> dict:
-    """Combine helper fragments, refusing silent key collisions."""
     out: dict = {}
     for frag in fragments:
         for k, v in frag.items():
@@ -57,7 +52,6 @@ def merge(*fragments: dict) -> dict:
 
 
 def assert_no_bare_zero(payload: dict, path: str = "payload") -> None:
-    """A numeric 0 or None needs a sibling <key>_attempted; a prose key with nothing to say is omitted."""
     for k, v in payload.items():
         if k.endswith(("_attempted", "_reason")):
             continue

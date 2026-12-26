@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A GGUF load that would dequantize more than host RAM holds goes packed (one log line) instead of being OOM-killed;
-explicit requests, the kill switch and options a packed load refuses keep the dense load."""
-
 import pytest
 import torch
 

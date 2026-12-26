@@ -150,8 +150,7 @@ def test_invalid_large_and_pixel_bomb_files(workdir, monkeypatch):
 
     from core.inference import mcp_images
 
-    # image.png was normalized by earlier tests, and the PNG memo (#18256) answers it without
-    # re-checking a budget that is fixed in production; start from an empty memo.
+    # The PNG memo (#18256) would skip the budget check, so empty it.
     monkeypatch.setattr(mcp_images, "_PNG_MEMO", collections.OrderedDict())
     monkeypatch.setattr(mcp_images, "_png_memo_chars", 0)
     monkeypatch.setattr(mcp_images, "MAX_IMAGE_PIXELS", 100)

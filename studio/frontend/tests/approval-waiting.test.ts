@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A chat awaiting Allow or Deny is marked in the sidebar and on Desktop asks for window attention;
-// app-sidebar.tsx cannot be imported by node type stripping, so it is checked from source.
+// app-sidebar.tsx can't be imported under node type stripping, so source is checked.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -15,7 +14,7 @@ const page = { visibilityState: "visible", focused: true };
 
 Object.assign(globalThis, {
   __TAURI_WINDOW_STUB__: control,
-  // lib/api-base reads this to decide it is running inside the desktop app.
+  // lib/api-base reads this to detect the desktop app.
   window: { __TAURI_INTERNALS__: {}, location: { protocol: "tauri:" } },
   document: {
     get visibilityState() {
@@ -48,11 +47,10 @@ function parked(entries: Record<string, string>) {
   );
 }
 
-// Loaded once up front, so the module's own dynamic import is a cache hit in every case.
+// Preloaded so the module's dynamic import is a cache hit in every case.
 await import("@tauri-apps/api/window");
 
-// Waits on the attention calls rather than a turn count, since the request is a dynamic import; a
-// case expecting none waits real time, as setTimeout and Date are mocked.
+// setTimeout and Date are mocked, so expecting no call waits real time.
 async function attention(
   expected: number,
 ): Promise<(number | null | undefined)[]> {
@@ -85,7 +83,6 @@ test("a parked call marks its chat only once it has waited out the settle window
 
 test("a call answered inside the settle window never marks its chat or asks for attention", async () => {
   reset(true);
-  // "Always allow": the card answers in one request, well inside the window.
   syncApprovalWaiting(parked({ "s:a:1": "chat-a" }));
   mock.timers.tick(50);
   syncApprovalWaiting({});
@@ -188,7 +185,7 @@ test("both writers record which chat a parked call belongs to", () => {
 });
 
 test("the live stream records which tool a parked call is for", () => {
-  // From the tool_start that parked it, not from the card: tool_start can reuse a card drawn for another call.
+  // Take the tool from the parking tool_start; its card may belong to another call.
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
     /\.setToolConfirmation\(\s*id,\s*approvalId,[^;]*?\bcancelId,\s*computerUseAsk\(toolEvent\.computer_use\),\s*toolEvent\.tool_name as string,\s*sandboxPathsFrom\(toolEvent\.sandbox_paths\),\s*mcpConnection,\s*\)/,
@@ -205,7 +202,6 @@ test("the sidebar watches once and swaps the row spinner for the approval mark",
     sidebar,
     /const awaitingApproval =\s*isGenerating &&\s*threadIds\.some\(\(threadId\) => approvalWaitingElsewhere\.has\(threadId\)\);/,
   );
-  // Inside the spinner's own anchor, so it takes the same column, padding and hover fade.
   const anchor = sidebar.indexOf("{showWorkSpinner ? (");
   const mark = sidebar.indexOf("{awaitingApproval ? (\n", anchor);
   const spinner = sidebar.indexOf('data-testid="chat-row-spinner"', anchor);
@@ -222,12 +218,11 @@ test("the approval mark is a static amber disc with a glyph, apart from the unre
   const component = /function ApprovalMark\([\s\S]*?\n\}\n/.exec(sidebar)?.[0] ?? "";
   assert.ok(component, "ApprovalMark not found");
   assert.match(component, /<svg[^>]*aria-hidden="true"/);
-  // Amber in both themes, never the accent the unread dot uses.
   assert.match(component, /<circle cx="7" cy="7" r="7" className="fill-amber-700 dark:fill-amber-400" \/>/);
   assert.doesNotMatch(component, /primary/);
   assert.match(component, /<path\s+d="M7 3\.6v4\.1"[\s\S]*?className="stroke-white dark:stroke-neutral-900"/);
   assert.match(component, /<circle cx="7" cy="10\.3" r="1" className="fill-white dark:fill-neutral-900" \/>/);
-  // Static: motion is the spinner's cue for work, and the wait can last an hour.
+  // No animation: motion is the spinner's cue for work.
   assert.doesNotMatch(component, /animate-/);
 });
 
@@ -250,7 +245,6 @@ test("the New Chat item shows the mark instead of its spinner while a chat waits
     sidebar,
     /const anyChatWaiting = useMemo\(\s*\(\) => \[\.\.\.approvalWaitingElsewhere\]\.some\(\(id\) => runningByThreadId\[id\]\),/,
   );
-  // On every route, since the waiting chat's own row may not be on screen.
   assert.match(
     sidebar,
     /waiting=\{\s*anyChatWaiting\s*\? t\("shell\.navigation\.chatAwaitingApproval"\)\s*: undefined\s*\}/,
@@ -273,14 +267,13 @@ test("the open chat is left out of the waiting marks: its card is on screen", ()
   const owner =
     /const approvalWaitingElsewhere = useMemo\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\);/.exec(sidebar)?.[0] ?? "";
   assert.ok(owner, "approvalWaitingElsewhere not found");
-  // Only the chat route has an open chat; elsewhere every waiting chat is marked.
+  // Only the chat route has an open chat.
   assert.match(owner, /if \(!activeThreadId\) return approvalWaitingThreadIds;/);
   // A compare chat is open as its pair id while its panes wait under their own ids.
   assert.match(owner, /const open = allChatItems\.find\(\(item\) => item\.id === activeThreadId\);/);
   assert.match(owner, /new Set\(open \? getSidebarItemThreadIds\(open\) : \[activeThreadId\]\)/);
   assert.match(owner, /\.filter\(\(id\) => !openIds\.has\(id\)\)/);
   assert.match(owner, /\[approvalWaitingThreadIds, activeThreadId, allChatItems\]/);
-  // Defined after the open chat is known, and the only reader of the raw store besides it.
   assert.ok(sidebar.indexOf("const activeThreadId = isChatRoute") < sidebar.indexOf("const approvalWaitingElsewhere"));
   const readers = sidebar.match(/approvalWaitingThreadIds/g) ?? [];
   assert.equal(readers.length, 4, "a reader skips the open-chat exclusion");

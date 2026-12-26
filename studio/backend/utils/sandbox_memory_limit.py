@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sandbox memory limit: a present env var wins, then the saved value, then half the RAM (at least 8 GiB)."""
-
 from __future__ import annotations
 
 import os
@@ -47,7 +45,7 @@ def _stored_memory_limit_gb() -> int | None:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as
 
-        # Installation-wide: the owner's store, whichever account's tool call is asking.
+        # Read the owner's store: the limit is installation-wide.
         stored = run_as(OWNER, get_app_setting, MEMORY_LIMIT_SETTING_KEY, None)
     except Exception:  # noqa: BLE001 - an unreadable store keeps the shipped default
         stored = None
@@ -63,7 +61,7 @@ def saved_memory_limit_gb() -> int:
 
 
 def effective_memory_limit_gb() -> int | None:
-    """GiB the next sandboxed run is capped at; None = no cap (an env value int() rejects, as before)."""
+    """None means no cap, including for an env value int() rejects."""
     if locked_by_environment():
         try:
             return int(os.environ[MEMORY_LIMIT_ENV])

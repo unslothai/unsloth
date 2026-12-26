@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A small .ppt whose slide list names one big slide many times must not multiply its text
-in the shared backend's memory; a normal deck (each slide listed once) reads as before."""
+"""A .ppt slide list naming one big slide many times must not multiply its text in memory."""
 
 import struct
 

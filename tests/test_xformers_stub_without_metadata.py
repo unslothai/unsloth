@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Studio's Windows ROCm run.py puts an xformers stub in sys.modules without installing xformers;
-a spawned worker re-runs run.py, so `import unsloth` meets that stub."""
-
 import importlib.machinery
 import importlib.metadata
 import json
@@ -29,7 +26,6 @@ def test_xformers_stub_without_metadata_is_skipped(monkeypatch):
 
 
 def test_studios_stand_in_counts_as_not_installed():
-    """Every name in the stand-in is a class whose call returns None, so training stopped at `out.view`."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     code = """
         import json, sys

@@ -108,8 +108,7 @@ test("the pinned sidebar edge is drawn with borders, not a box over the chat", (
   );
 });
 
-// A top-* class at a call site makes twMerge drop the base's chrome-aware centre, so a plain
-// top-1/2 centres on the whole window and the titlebar covers the dialog's top.
+// twMerge: a top-* class drops the chrome-aware centre.
 test("dialogs that set their own top still centre below the window chrome", () => {
   let checked = 0;
   for (const file of COMPONENTS) {

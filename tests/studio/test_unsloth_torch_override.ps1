@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Windows twin of tests/sh/test_unsloth_torch_override.sh. The overrides file can hold
-# credentials, and Remove-Item -ErrorAction cannot suppress the provider's terminating error.
-# Run: pwsh -NoProfile -File tests/studio/test_unsloth_torch_override.ps1
+# The overrides file can hold credentials.
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")
@@ -39,7 +37,6 @@ Check "helper defined exactly once" ($fnAst.Count -eq 1)
 $fnText = $fnAst[0].Extent.Text
 Check "helper returns null under --no-torch" ($fnText -match 'if \(\$SkipTorch\) \{ return \$null \}')
 Check "helper folds in caller UV_OVERRIDE files" ($fnText -match '\$env:UV_OVERRIDE')
-# An unresolvable 8.3 alias fails the install and then throws during cleanup.
 Check "the 8.3 alias is accepted only once it resolves" (
     $fnText -match 'Test-Path -LiteralPath \$short -PathType Leaf')
 # Every give-up path must clear the tracked path, or the outer sweep gets a missing file.
@@ -63,7 +60,6 @@ foreach ($label in @("install unsloth (no-torch)", "install unsloth (migrated no
 
 Write-Host "the generated temp file never outlives the run"
 $removals = [regex]::Matches($installText, 'Remove-UnslothTempFileQuietly -Path \$script:TorchOverridesFile')
-# One in-flow removal per with-deps install (local, release, migrated), plus the outer-finally sweep.
 Check "in-flow removal after each with-deps install, plus a final sweep" ($removals.Count -eq 4)
 Check "no unguarded Remove-Item on the tracked overrides path survives" (
     $installText -notmatch 'Remove-Item -LiteralPath \$script:TorchOverridesFile')
@@ -87,8 +83,7 @@ $guardAst = $ast.FindAll({ param($n)
     $n.Name -eq "Remove-UnslothTempFileQuietly"
 }, $true)
 Check "Remove-UnslothTempFileQuietly defined exactly once" ($guardAst.Count -eq 1)
-# A function nested in Install-UnslothStudio is gone when it returns, so the outer finally
-# would hit CommandNotFoundException; the guard must be defined at top level.
+# The guard must be top level so the outer finally can see it.
 $guardEnclosing = $null
 $_guardParent = $guardAst[0].Parent
 while ($_guardParent) {
@@ -120,9 +115,8 @@ Set-Content -LiteralPath $leakFile -Encoding ascii -Value @(
     "private-pkg @ https://svc:TOKEN123@pkgs.corp.example/private-1.0-py3-none-any.whl")
 $script:TorchOverridesFile = $leakFile
 $env:UNSLOTH_KEPT_TORCH = "2.11.0"
-# No mirror fallback ran: nothing was saved, which must not stop the cleanup below.
 $script:MirrorEnvSaved = $null
-# Strip the `finally { ... }` wrapper and run the statements: Invoke-Expression uses this scope.
+# Strip the `finally { ... }` wrapper: Invoke-Expression uses this scope.
 $finallyBody = ($finallyText.Trim() -replace '(?s)^\{', '') -replace '(?s)\}$', ''
 try {
     try { throw "simulated terminating error mid-install" }
@@ -151,7 +145,6 @@ Remove-Item -LiteralPath $mirrorLeak -Force -ErrorAction SilentlyContinue
 $script:MirrorEnvSaved = $null
 
 Write-Host "and it deletes it in a scope built only from install.ps1's own top-level definitions"
-# A fresh runspace seeded with only top-level definitions matches what the outer finally sees.
 $topLevelDefs = @($ast.FindAll({ param($n)
     $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     -not ($n.Parent.Parent -is [System.Management.Automation.Language.FunctionDefinitionAst])
@@ -174,7 +167,7 @@ Check "the file is gone when the finally runs with install.ps1's own scope" (-no
 Remove-Item -LiteralPath $isolatedLeak -Force -ErrorAction SilentlyContinue
 
 Write-Host "an unresolvable tracked path cannot abort the cleanup (#11290)"
-# The provider's terminating error cannot be suppressed by -ErrorAction, so the mock throws.
+# -ErrorAction cannot suppress the provider's terminating error, so the mock throws.
 $script:RemoveItemCalls = @()
 function Remove-Item {
     param([Parameter(ValueFromRemainingArguments = $true)]$Rest)
@@ -208,15 +201,13 @@ Check "and the existing path really was attempted" (
 [System.IO.File]::Delete($presentFile)
 
 Write-Host "an unreadable alias path cannot abort the install (#11290)"
-# Under "Stop", Test-Path inside an ACL-denied dir throws, so every 8.3 guard needs
-# -ErrorAction SilentlyContinue.
+# Under "Stop", Test-Path in an ACL-denied dir throws, so 8.3 guards need SilentlyContinue.
 $guardedPaths = [regex]::Matches($installText, 'Test-Path -LiteralPath \$(short|dirShort)\b[^\)]*\)')
 Check "the 8.3 guards were found" ($guardedPaths.Count -ge 3)
 $bareGuards = @($guardedPaths | Where-Object { $_.Value -notmatch '-ErrorAction SilentlyContinue' })
 Check "no 8.3 guard asks the filesystem without -ErrorAction SilentlyContinue" ($bareGuards.Count -eq 0)
 foreach ($b in $bareGuards) { Write-Host "        bare: $($b.Value)" -ForegroundColor Red }
 
-# chmod 000 reproduces the Windows deny-ACE throw class; POSIX-only, skipped under root.
 if ($IsWindows -or $env:OS -eq "Windows_NT") {
     Write-Host "  SKIP  Windows: chmod cannot build a denied directory here (the guards are pinned by text above)"
 } elseif ((& id -u) -eq "0") {
@@ -235,12 +226,11 @@ if ($IsWindows -or $env:OS -eq "Windows_NT") {
         $guardedThrew = $false
         try { $null = Test-Path -LiteralPath $deniedLeaf -PathType Leaf -ErrorAction SilentlyContinue } catch { $guardedThrew = $true }
         $ErrorActionPreference = $prevEap
-        # Negative control: if a bare Test-Path stops throwing here, the check above tests nothing.
         Check "a bare Test-Path really does throw here (negative control)" $bareThrew
         Check "the guarded form does not throw" (-not $guardedThrew)
     } finally {
         & chmod 755 $deniedRoot
-        # Fully qualified: the advanced-function mock would swallow the throw and leave the dir behind.
+        # Fully qualified: the mock would swallow the throw and leave the dir behind.
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath $deniedRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     Check "the denied directory is cleaned up rather than left behind" (
@@ -248,7 +238,6 @@ if ($IsWindows -or $env:OS -eq "Windows_NT") {
 }
 
 Write-Host "the inherited-override filter drops the torch trio in any casing"
-# PowerShell's -match is case-insensitive, so a caller override `Torch<2.11` is dropped.
 $filterPattern = $null
 if ($fnText -match '\$ovEntry\.Line -match ''([^'']+)''') { $filterPattern = $Matches[1] }
 Check "filter pattern extracted from the helper" ($null -ne $filterPattern)
