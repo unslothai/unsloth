@@ -29,6 +29,7 @@ export interface GpuDevice {
   /** A unified host pool is not a VRAM ceiling. */
   unified_memory?: boolean;
   shared_memory_host_backed_gb?: number | null;
+  vram_dedicated_gb?: number | null;
   no_torch_kernels?: boolean;
   no_llama_kernels?: boolean;
   metal_working_set_gb?: number | null;
