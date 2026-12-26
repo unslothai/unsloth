@@ -294,7 +294,7 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    // For llama.cpp, free RAM excludes the GPU pool; an iGPU can still use the rest.
+    // llama.cpp free RAM excludes the GPU pool; an iGPU can use the rest.
     hostPooledMemory:
       isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });

@@ -94,7 +94,7 @@ const HUB_INVENTORY_KEYS: ReadonlySet<CacheKey> = new Set<CacheKey>([
 
 type PurgeTarget = { kind: "bulk" } | { kind: "single"; key: CacheKey };
 
-/** The generic "downloaded models are untouched" text is false for model caches. */
+/** Model caches can't promise downloaded models are untouched. */
 export function singleClearDescriptionKeys(key: CacheKey): TranslationKey[] {
   const cost = OPT_IN_COST_KEYS[key];
   const spared: TranslationKey[] =
@@ -138,7 +138,6 @@ export function useCacheStorage() {
   const [clearing, setClearing] = useState(false);
   const [measured, setMeasured] = useState(0);
 
-  // Only the newest measurement installs itself.
   const latestRequest = useRef(0);
   const followUp = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rechecking = useRef(false);

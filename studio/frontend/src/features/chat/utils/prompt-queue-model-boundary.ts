@@ -23,7 +23,6 @@ export type PromptQueueModelStopItem = {
 export type LocalPromptQueueStopPlan = {
   cancelActiveItem: boolean;
   retainedItemIndexes: number[];
-  /** Indexes into the original items of unsent local prompts to hold until Resume. */
   heldItemIndexes: number[];
 };
 

@@ -328,8 +328,7 @@ jobs:
             # Non-blocking until install.sh's hand-rolled patterns are cleaned up.
             continue-on-error: true
             run: |
-              # SC1090: installers source runtime paths shellcheck cannot resolve.
-              # SC2034 fires on the export-only assignments in install.sh.
+              # SC1090: installers source runtime paths; SC2034: install.sh's export-only assignments.
               shellcheck -e SC1090,SC2034 $(git ls-files '*.sh')
 
           - name: ruff format drift (informational)

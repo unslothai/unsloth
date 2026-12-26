@@ -49,7 +49,7 @@ function refuseWithTranscript(reason: string, file: File): never {
 }
 
 export class AudioAttachmentAdapter implements AttachmentAdapter {
-  // No .webm/.mp4/.m4v: that would claim video.
+  // No .webm/.mp4/.m4v: those claim video.
   accept = AUDIO_ATTACHMENT_ACCEPT;
   private readonly attachmentSizes = new Map<string, number>();
 

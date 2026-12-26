@@ -29,7 +29,7 @@ const EMBEDDING_TASKS: readonly PipelineType[] = [
   "sentence-similarity",
   "feature-extraction",
 ];
-/** Listed first on an empty search; ordered by downloads, a new release would sit at the bottom. */
+/** Listed first on an empty search; by downloads a new release sinks. */
 const PINNED_EMBEDDING_MODELS: readonly string[] = ["unsloth/embeddinggemma-2"];
 type EmbeddingModelPickerProps = {
   value: string;

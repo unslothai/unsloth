@@ -34,7 +34,7 @@ export function useMediaLoadCards(
   },
 ): MediaListCards {
   const { backend, mediaCards } = useGpuInfo();
-  // A stored pick of a card that is gone loads on Automatic.
+  // A stored pick of a vanished card loads on Automatic.
   const automatic = !mediaCards?.some((card) => String(card.index) === gpu);
   const wanted = automatic && backend === "cuda" && cardsDiffer(mediaCards);
   const [asked, setAsked] = useState<readonly string[]>([]);

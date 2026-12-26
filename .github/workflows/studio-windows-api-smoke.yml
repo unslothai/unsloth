@@ -166,7 +166,7 @@ jobs:
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           New-Item -ItemType Directory -Force -Path logs | Out-Null
-          # install.ps1 runs as a CHILD process so its [Console]::Out output reaches Tee-Object.
+          # Child process, so install.ps1's [Console]::Out output reaches Tee-Object.
           $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
           # Timestamps go to the step log only; logs/install.log keeps raw output.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -223,7 +223,7 @@ jobs:
           fi
           cygpath -w "$SHIM_DIR" >> "$GITHUB_PATH"
 
-      # `wait:` rejects `if:`, so units are collected here; a failure does not skip the !cancelled() API steps.
+      # `wait:` rejects `if:`; a failure here does not skip the !cancelled() API steps.
       - name: Collect the PowerShell unit tests
         wait: [ps-uninstall-units, ps-modulepath-units, ps51-uninstall-guard]
 
@@ -254,7 +254,7 @@ jobs:
           bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
 
       - name: Save HF_HOME for ${{ env.GGUF_REPO }}
-        # Main only: PR-scoped caches serve one PR and evict shared copies from the repo cache.
+        # Main only: PR caches evict shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -297,7 +297,7 @@ jobs:
       - name: Run Unsloth API & Auth tests
         id: api_test
         if: ${{ !cancelled() && steps.api_pw.outcome == 'success' }}
-        # Do NOT pin STUDIO_AUTH_DIR: the Windows path varies by image; the default is right.
+        # Do NOT pin STUDIO_AUTH_DIR: the Windows path varies by image.
         env:
           BASE_URL: http://127.0.0.1:18895
         run: python tests/studio/studio_api_smoke.py

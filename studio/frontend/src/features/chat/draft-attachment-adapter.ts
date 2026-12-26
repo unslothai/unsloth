@@ -82,7 +82,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
       if (!isCurrent()) cancel();
     } catch (error) {
       if (isCurrent()) throw error;
-      // A throw after a running yield would make assistant-ui resurrect the cleared chip as an error.
+      // A throw after a running yield makes assistant-ui resurrect the cleared chip as an error.
       cancel();
     } finally {
       if (cancelled && last) {
@@ -95,7 +95,6 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
     }
   }
 
-  // Carried by the attachment: its file can sit in several chats, each with an adapter that read its own copy.
   private readable(attachment: PendingAttachment): ReadableAttachment {
     return this.delegate.read ? { ...attachment, read: () => this.delegate.read?.(attachment) } : attachment;
   }
