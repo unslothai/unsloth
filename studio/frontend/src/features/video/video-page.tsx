@@ -3095,7 +3095,7 @@ function VideoGenerator({
         const inputs = CONDITIONING_INPUTS[video.conditioning ?? ""];
         toast.success(
           inputs ? `Settings restored. Add ${inputs} again to make this clip again.` : "Settings restored to inputs",
-          { description: connectedRestoreNote(video.model, connection, generator) },
+          { description: connectedRestoreNote(video.model, connection, generator, connectedModels) },
         );
         return;
       }

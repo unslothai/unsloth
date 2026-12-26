@@ -57,8 +57,14 @@ export function connectedRestoreNote(
   made: string | null | undefined,
   connection: ConnectedVideoModel | null,
   current: string | null,
+  models: readonly ConnectedVideoModel[],
 ): string | undefined {
-  if (!connection) return made ? `This clip was made with ${made}, which is not connected now.` : undefined;
+  if (!connection) {
+    if (!made) return undefined;
+    return models.some((m) => m.label === made)
+      ? `This clip was made with ${made}. Choose it under Run on: more than one provider offers it.`
+      : `This clip was made with ${made}, which is not connected now.`;
+  }
   if (connectedVideoId(connection) === current) return undefined;
   return `Run on is now ${connection.label}. ${connection.provider_name} charges for each clip.`;
 }

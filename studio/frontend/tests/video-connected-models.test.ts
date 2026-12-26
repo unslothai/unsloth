@@ -47,10 +47,13 @@ test("a restored clip never moves to another account's connection", () => {
 
 test("a file that moves Run on to a paid model says so", () => {
   const note = "Run on is now Clip 1. My key charges for each clip.";
-  assert.equal(connectedRestoreNote(MODEL.label, MODEL, ""), note);
-  assert.equal(connectedRestoreNote(MODEL.label, MODEL, connectedVideoId(MODEL)), undefined);
-  assert.equal(connectedRestoreNote("Clip 9", null, ""), "This clip was made with Clip 9, which is not connected now.");
-  assert.equal(connectedRestoreNote(null, null, ""), undefined);
+  assert.equal(connectedRestoreNote(MODEL.label, MODEL, "", [MODEL]), note);
+  assert.equal(connectedRestoreNote(MODEL.label, MODEL, connectedVideoId(MODEL), [MODEL]), undefined);
+  const gone = "This clip was made with Clip 9, which is not connected now.";
+  assert.equal(connectedRestoreNote("Clip 9", null, "", [MODEL]), gone);
+  const twice = [MODEL, { ...MODEL, provider_id: "p2" }];
+  assert.match(connectedRestoreNote(MODEL.label, null, "", twice) ?? "", /Choose it under Run on/);
+  assert.equal(connectedRestoreNote(null, null, "", twice), undefined);
 });
 
 test("a setting kept from another model applies only where this one offers it", () => {
