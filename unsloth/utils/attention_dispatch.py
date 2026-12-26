@@ -1436,12 +1436,16 @@ def _efficient_varlen_packed(
     if not Q.is_cuda or torch.version.hip is not None or _compiling():
         return None
     from .hf_packed_attention import (
+        _autocast_float32,
         _efficient_before_flash,
         _efficient_varlen,
         _efficient_varlen_takes,
     )
 
-    if not _efficient_before_flash(Q.device) or K.dtype != Q.dtype or V.dtype != Q.dtype:
+    if not _efficient_before_flash(Q.device):
+        return None
+    Q, K, V = _autocast_float32(Q, K, V)
+    if K.dtype != Q.dtype or V.dtype != Q.dtype:
         return None
     if set(sdpa_kwargs) - {"scale", "dropout_p"} or sdpa_kwargs.get("dropout_p"):
         return None

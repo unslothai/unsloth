@@ -133,6 +133,47 @@ def test_run_attention_takes_the_route(no_flash_card):
     assert no_flash_card == [(LENGTHS, None, True)]
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_every_layer_of_a_chain_takes_the_route_in_the_autocast_dtype(
+    no_flash_card, monkeypatch, dtype
+):
+    kernel, dtypes = HP._efficient_varlen, []
+
+    def record(q, k, v, *args):
+        dtypes.append((q.dtype, k.dtype, v.dtype))
+        return kernel(q, k, v, *args)
+
+    monkeypatch.setattr(HP, "_efficient_varlen", record)
+    monkeypatch.setattr(AD, "_torch_varlen_takes", lambda *args: False)
+    layers, total = 6, sum(LENGTHS)
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.randn(64, 64, generator = generator).div(8).requires_grad_()
+    first = hidden = torch.randn(1, total, 64, generator = generator).requires_grad_()
+    config = AD.AttentionConfig(backend = AD.SDPA, n_kv_heads = 2, n_groups = 2)
+    context = AD.AttentionContext(
+        bsz = 1,
+        q_len = total,
+        kv_seq_len = total,
+        n_heads = 4,
+        head_dim = 16,
+        requires_grad = True,
+        seq_info = _info(),
+        attention_mask = None,
+        causal_mask = None,
+    )
+    with torch.autocast("cpu", dtype = torch.float16):
+        for _ in range(layers):
+            heads = (hidden @ weight).to(dtype).unflatten(-1, (4, 16)).transpose(1, 2)
+            q, k, v = (x.as_subclass(_CudaLooking) for x in (heads, heads[:, :2], heads[:, 2:]))
+            out = AD.run_attention(config = config, context = context, Q = q, K = k, V = v)
+            assert out.dtype == torch.float16
+            hidden = hidden + out.flatten(2).float()
+    grads = torch.autograd.grad(hidden.sum(), (first, weight))
+    assert all(g.isfinite().all() and g.abs().sum() > 0 for g in grads)
+    assert no_flash_card == [(LENGTHS, None, True)] * layers
+    assert dtypes == [(torch.float16,) * 3] * layers
+
+
 def test_grouped_query_transformers_models_take_the_route(no_flash_card, monkeypatch):
     """Regression: grouped heads without flash got SDPA's MATH choice, read as an SDPA request: the dense mask."""
     monkeypatch.setattr(HP, "_mask_is_block_causal", lambda *args: True)
