@@ -220,8 +220,6 @@ def test_continuation_is_capped_so_a_small_window_cannot_loop(monkeypatch):
 
 
 def test_giving_up_says_so_instead_of_returning_an_empty_turn(monkeypatch):
-    """Giving up must name the lever (effort, window, task size), never return an empty turn silently."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -240,8 +238,6 @@ def test_giving_up_says_so_instead_of_returning_an_empty_turn(monkeypatch):
 
 
 def test_a_good_tool_round_restores_the_full_allowance(monkeypatch):
-    """A good tool round restores the continuation allowance, so a later stall gets full retries."""
-
     payloads: list[dict] = []
     _truncated = [_sse({"reasoning_content": _LONG_THOUGHT}), _finish("length"), _done()]
     _calls_a_tool = [
@@ -306,7 +302,7 @@ def test_thinking_stays_on_after_a_good_tool_round(monkeypatch):
 
 
 def test_a_turn_that_answers_is_handled_as_an_answer_not_a_stalled_thought(monkeypatch):
-    """Only an empty length stop triggers this path; a truncated answer resumes elsewhere, thinking kept."""
+    """Only an empty length stop triggers this path; a truncated answer resumes elsewhere."""
 
     payloads: list[dict] = []
     backend = _make_backend(
@@ -332,8 +328,6 @@ def test_a_turn_that_answers_is_handled_as_an_answer_not_a_stalled_thought(monke
 
 
 def test_a_clean_reasoning_only_stop_is_left_alone(monkeypatch):
-    """A thought that ENDED is promoted as the answer; only a cut-off one is resumed."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -380,8 +374,6 @@ def test_prompt_refusal_on_retry_is_not_a_reasoning_cut(monkeypatch):
 
 
 def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
-    """Giving up silently is the original defect. The user needs something to act on."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -498,7 +490,7 @@ def _tool_call_sse(index: int) -> str:
 
 
 def test_a_request_that_never_stalls_keeps_the_bound_it_always_had(monkeypatch):
-    """Continuation credit is granted on use, not reserved, so requests that never stall are unchanged."""
+    """Continuation credit is granted on use, not reserved."""
 
     streams = [[_tool_call_sse(i), _done()] for i in range(6)]
     streams.append([_sse({"content": "Done."}), _done()])
@@ -515,7 +507,7 @@ def test_a_request_that_never_stalls_keeps_the_bound_it_always_had(monkeypatch):
 
 
 def test_a_stall_does_not_eat_the_tool_budget(monkeypatch):
-    """Stall retries must not spend the real tool budget, or the requested action is never performed."""
+    """Stall retries must not spend the real tool budget."""
 
     streams = [
         [_sse({"content": "I will search for the prices now."}), _done()],
@@ -542,8 +534,6 @@ def test_a_stall_does_not_eat_the_tool_budget(monkeypatch):
 
 
 def test_the_final_pass_blames_the_cap_when_the_cap_is_what_was_spent(monkeypatch):
-    """The final pass must blame Max Tokens when that cap was spent, not the context window."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -560,8 +550,6 @@ def test_the_final_pass_blames_the_cap_when_the_cap_is_what_was_spent(monkeypatc
 
 
 def test_the_final_pass_still_blames_the_window_when_no_cap_was_set(monkeypatch):
-    """The other side of the same fork, so the fix above cannot swallow the window case."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -580,7 +568,7 @@ def test_the_final_pass_still_blames_the_window_when_no_cap_was_set(monkeypatch)
 
 
 def test_the_final_pass_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(monkeypatch):
-    """Admission must price the retry with the kwargs it is actually sent with, not the original turn."""
+    """Admission must price the retry with the kwargs it is actually sent with."""
 
     seen: list[object] = []
     payloads: list[dict] = []
@@ -612,7 +600,7 @@ def test_the_final_pass_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(
 
 
 def test_the_in_loop_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(monkeypatch):
-    """In-loop retry admission priced the previous kwargs with thinking on, not the retry actually sent."""
+    """In-loop retry admission must price the retry's kwargs, not the previous ones with thinking on."""
 
     seen: list[object] = []
     payloads: list[dict] = []

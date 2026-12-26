@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# docker/test_locally-rocm.sh must refuse a LOG_DIR another user owns (a pre-created shared /tmp
-# path), since the container later runs a script from it as root with the HF cache and HF_TOKEN.
+# SPDX-License-Identifier: AGPL-3.0-only
+# The container later runs a LOG_DIR script as root.
 set -u
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 STUB="$(mktemp -d)"; trap 'rm -rf "${STUB:?}"' EXIT
 printf '#!/bin/sh\necho REACHED_DOCKER; exit 1\n' > "$STUB/docker"; chmod +x "$STUB/docker"
-FOREIGN=/tmp   # owned by root, not by the test user
+FOREIGN=/tmp
 [[ -O "$FOREIGN" ]] && { echo "SKIP: running as the owner of $FOREIGN"; exit 0; }
 out="$(PATH="$STUB:$PATH" bash "$HERE/docker/test_locally-rocm.sh" --skip-build --skip-notebook --log-dir "$FOREIGN" 2>&1)"
 if grep -q REACHED_DOCKER <<<"$out"; then echo "FAIL: ran with a foreign-owned LOG_DIR"; exit 1; fi

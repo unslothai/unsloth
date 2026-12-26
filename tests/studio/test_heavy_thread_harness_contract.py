@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every metric recorded must be compared, and no verdict may rest on a Chromium-only counter."""
-
 import re
 from pathlib import Path
 
@@ -39,14 +37,11 @@ def growth_axes() -> str:
 
 
 def verdict() -> str:
-    """Everything from `def harness_failures` on: the only place a metric turns into an exit
-    code."""
     text = source(HARNESS)
     return text[text.index("def harness_failures") :]
 
 
 def test_every_measured_action_has_a_growth_axis() -> None:
-    # The axes are generated from ACTIONS, so ACTIONS must be the generator and list all six.
     text = source(HARNESS)
     declared = section(text, "ACTIONS = (", ")")
     for action in ACTIONS:
@@ -92,7 +87,7 @@ def test_the_longtask_api_is_recorded_as_supported_or_not() -> None:
 
 
 def test_the_stall_detector_is_a_timer_and_not_a_message_channel() -> None:
-    # The MessageChannel ping-pong halves Firefox's frame rate before any app code runs.
+    # A MessageChannel ping-pong halves Firefox's frame rate.
     text = source(HARNESS)
     assert "new MessageChannel(" not in text, "the recorder must not spin a port"
     assert "setTimeout(stall, 1)" in text
@@ -119,13 +114,13 @@ def test_a_fence_may_be_deferred_or_highlighted_but_not_neither() -> None:
 
 
 def test_the_verdict_asserts_the_keystroke_reached_the_runtime() -> None:
-    # A keystroke that reached nothing still reports the ~33ms paint floor.
+    # A keystroke that reached nothing still reports the paint floor.
     decision = verdict()
     assert 'keystroke["runtimeText"] != keystroke["domText"]' in decision
 
 
 def test_the_paint_floor_is_measured_and_subtracted() -> None:
-    # Two rAFs take two vsyncs, so a no-op reports ~33ms; left in, it squashes ratios toward 1.
+    # Two rAFs take two vsyncs, so even a no-op reports about 33ms.
     text = source(HARNESS)
     assert "PAINT_FLOOR_JS" in text
     # One floor per double-rAF wait: `menu open+close ms` carries two.
@@ -164,9 +159,7 @@ def test_the_smoke_page_is_served_and_owns_its_dev_server() -> None:
 
 
 def test_the_fork_count_stub_answers_the_shape_the_endpoint_returns() -> None:
-    # Only {"counts":{}} is a valid no-forks answer; any other shape is empty only by accident.
     page = (FRONTEND / "smoke-heavy-thread-main.tsx").read_text(encoding = "utf-8")
-    # Scoped to the fork-count entry: other allowlisted endpoints legitimately answer "{}".
     forks = next(
         (line for line in page.splitlines() if "forks$/" in line),
         "",
@@ -179,13 +172,11 @@ def test_the_fork_count_stub_answers_the_shape_the_endpoint_returns() -> None:
 
 
 def _stub_patterns(page: str) -> list[str]:
-    """STUBBED_API regexes are kept plain so the JS and Python patterns differ only in escaped slashes."""
     block = page[page.index("const STUBBED_API") : page.index("const stubbedApiCalls")]
     return [literal.replace("\\/", "/") for literal in re.findall(r"\[/(.+?)/,", block)]
 
 
 def test_the_stub_matches_the_fork_count_url_the_app_actually_requests() -> None:
-    # Checked against the app's URLs: an unanswered request is a round trip in a timed region.
     api = (FRONTEND / "src" / "features" / "chat" / "api" / "chat-api.ts").read_text(
         encoding = "utf-8"
     )
@@ -203,7 +194,6 @@ def test_the_stub_matches_the_fork_count_url_the_app_actually_requests() -> None
 
 
 def test_the_fetch_stub_only_intercepts_fork_counts() -> None:
-    # A blanket `/api/` match hides requests from `stray_api_requests`.
     page = (FRONTEND / "smoke-heavy-thread-main.tsx").read_text(encoding = "utf-8")
     assert 'url.includes("/api/")' not in page, (
         "the fetch stub is matching every /api/ request again, which hides stray requests from "
@@ -223,7 +213,6 @@ def test_the_api_stub_is_an_allowlist_not_a_blanket_match() -> None:
 
 
 def test_every_stubbed_endpoint_is_reported() -> None:
-    # Answered requests must still be recorded, or their cost is invisible.
     page = (FRONTEND / "smoke-heavy-thread-main.tsx").read_text(encoding = "utf-8")
     assert "__stubbedApi" in page, "stubbed requests must be recorded on the page"
     harness = source("playwright_heavy_thread.py")

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Hub sentence-transformers Router route is a folder joined onto the module and probed: a UNC / rooted /
-`..` route must be refused before it reaches the filesystem (Windows: SMB + NTLM to a host the repo chose),
-as a top-level modules.json path already is. Local folders are the user's own and are left alone."""
+"""A repo-chosen UNC, rooted or `..` Router route must be refused before any filesystem probe."""
 
 import ast
 import json
@@ -28,7 +26,7 @@ WANTED = {
 
 
 def _gate():
-    """FastSentenceTransformer's route walk, from source (the module needs the GPU package)."""
+    """Read from source because the module needs the GPU package."""
     tree = ast.parse(SOURCE.read_text(encoding = "utf-8"))
     cls = next(
         n

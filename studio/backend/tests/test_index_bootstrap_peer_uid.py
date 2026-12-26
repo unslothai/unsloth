@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The first-run password is not served to a loopback connection owned by another OS user."""
-
 import os
 import socket
 import sys
@@ -62,7 +60,7 @@ def test_same_user_loopback_browser_still_gets_the_autofill(loopback_pair):
 def test_other_os_user_on_loopback_does_not_get_the_password(loopback_pair, monkeypatch):
     from main import _should_inject_bootstrap
 
-    # The real peer socket is owned by our UID; pretend the server runs as someone else.
+    # The peer socket has our UID, so pretend the server runs as another user.
     real = os.geteuid()
     if real == 0:
         pytest.skip("root peers are allowed by design")
@@ -103,7 +101,7 @@ def _tables(
 def test_a_stale_entry_sharing_only_the_ports_cannot_stand_in_for_the_live_client(
     tmp_path, monkeypatch
 ):
-    # TIME_WAIT from 127.0.0.2 (owned by root) listed before the live 127.0.0.1 client of another user.
+    # A root-owned TIME_WAIT from 127.0.0.2 is listed before the live 127.0.0.1 client.
     lp = _tables(
         tmp_path,
         monkeypatch,
@@ -122,7 +120,7 @@ def test_orphaned_time_wait_alone_is_not_an_identity(tmp_path, monkeypatch):
 
 
 def test_half_closed_client_is_still_found_under_its_own_uid(tmp_path, monkeypatch):
-    # shutdown(SHUT_WR) moves the client to FIN_WAIT2 while it can still read the response.
+    # shutdown(SHUT_WR) moves the client to FIN_WAIT2 while it can still read.
     lp = _tables(tmp_path, monkeypatch, tcp = _row("0100007F:C350", "0100007F:22B8", "05", 65534))
     assert lp.loopback_peer_uid(("127.0.0.1", 50000), ("127.0.0.1", 8888)) == 65534
 

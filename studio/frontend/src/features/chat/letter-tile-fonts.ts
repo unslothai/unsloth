@@ -10,15 +10,10 @@ async function settled(fonts: TileFonts, { family, letter }: TileText) {
   } catch {
     // Missing in this web view, or the font failed.
   }
-  // Imported fonts reach the page a moment later: the repaint picks them up too.
   await fonts.ready;
 }
 
-/**
- * Repaints once the fonts of tiles drawn too early have loaded. Each is waited for once, at any size:
- * WebKitGTK can leave `fonts.ready` resolved while a font loads, so waiting on it at every repaint
- * never ended and froze the page (#24580).
- */
+/** Repaints after late fonts load, waiting once per font: awaiting fonts.ready each time froze WebKitGTK (#24580). */
 export function createFontRepaint(
   repaint: () => void,
 ): (fonts: TileFonts | undefined, drawn: readonly TileText[]) => void {

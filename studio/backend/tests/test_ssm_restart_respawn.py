@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An SSM kernel installed after the worker's transformers imported the model's modeling module is
-only bound by a fresh worker: the worker asks for one and the orchestrator respawns once."""
-
 import sys
 import threading
 from types import SimpleNamespace
@@ -108,7 +105,7 @@ def _stall():
 
 
 def test_a_worker_that_survives_shutdown_is_not_respawned_over(monkeypatch):
-    # A worker surviving terminate/kill keeps its handle; no respawn while it holds the GPU.
+    # A worker surviving terminate/kill may still hold the GPU, so no respawn.
     orchestrator, spawned, _ = _orchestrator(
         monkeypatch, [_restart(), _loaded()], shutdown_results = [False]
     )
@@ -208,7 +205,7 @@ def test_no_restart_when_nothing_new_was_installed_or_nothing_was_imported(monke
     assert inference_worker._ensure_ssm_kernels([("acme/hybrid", "acme/hybrid")], _Queue())
 
 
-# Only modeling modules capture kernel functions at import; a config or tokenizer import does not.
+# Only modeling modules capture kernel functions at import.
 
 
 def test_a_configuration_import_alone_needs_no_restart(monkeypatch):
@@ -265,7 +262,7 @@ def test_an_imported_remote_code_modeling_module_needs_a_restart(monkeypatch, mo
 
 
 def test_any_auto_map_module_name_counts_not_just_modeling(monkeypatch, tmp_path):
-    # transformers loads whatever module auto_map names: `model.CustomForCausalLM` is `model`.
+    # transformers loads whatever module auto_map names, not only modeling_*.
     from utils import ssm_runtime
 
     checkpoint = tmp_path / "custom-remote-checkpoint"

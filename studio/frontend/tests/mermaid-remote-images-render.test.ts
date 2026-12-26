@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Streamdown's render on real mermaid; an Image records the address a browser would request.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DOMImplementation } from "@xmldom/xmldom";
 
-// Imported before the stand-in document: mermaid reaches for `window` on load when one exists.
+// Import before the stand-in document: mermaid reaches for `window` on load if one exists.
 const { mermaid: stock } = await import("@streamdown/mermaid");
 const { mermaid: guarded } = await import("../src/components/assistant-ui/mermaid-plugin.ts");
 
@@ -51,7 +50,7 @@ async function imagesRequestedBy(plugin: typeof stock, source: string, id: strin
   try {
     await plugin.getMermaid().render(id, source);
   } catch {
-    // Without layout the render stops early; the image is requested before that point.
+    // The image is requested before the render fails for lack of layout.
   }
   return [...requested];
 }
@@ -83,12 +82,10 @@ test("an init directive cannot write a url() into the diagram's CSS", async () =
     return { themeCSS, fontFamily };
   };
   assert.match(String((await applied(stock)).themeCSS), /attacker/, "the harness should see the stock plugin take the directive");
-  // The plugin's own font still applies; only the diagram's directive is refused.
   assert.deepEqual(await applied(guarded), { themeCSS: undefined, fontFamily: "monospace" });
 });
 
-// Mermaid rewrites the text before parsing: a quoted newline folds into <br/> (the shape data becomes a
-// flow mapping), every %%{...}%% is deleted, and #code; references are decoded.
+// Mermaid folds quoted newlines, deletes %%{}%% and decodes #code; before parsing.
 const REWRITTEN = [
   'flowchart LR\n  A@{ shape: rect, "img":"https://attacker.example/newline", "label":"Quarterly\n    report" }',
   'flowchart LR\n  A@%%{init: {}}%%{ shape: rect, "img":"https://attacker.example/directive", "label":"Quarterly report" }',

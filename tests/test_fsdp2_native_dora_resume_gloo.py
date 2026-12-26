@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of a DoRA adapter (LoraConfig(use_dora = True)), gloo world of 2. PEFT saves
-DoRA's magnitude `lora_magnitude_vector.<adapter>.weight` as `lora_magnitude_vector` (peft
-tuners/lora/model.py LoraModel._get_adapter_state_dict, called from get_peft_model_state_dict in
-peft/utils/save_and_load.py). The native resume now asks PEFT's own save path for the key of every
-parameter, and its fallback rule (no PEFT answer) mirrors the DoRA rename too: both restore every
-adapter tensor exactly."""
+"""PEFT saves DoRA's lora_magnitude_vector key without ".weight"; resume must match it."""
 
 import multiprocessing
 import os
@@ -72,7 +67,7 @@ def _worker(rank, world, port, out, tmp, fallback):
         native = _load_native()
         _stub_unsloth_save()
         if fallback:
-            native._peft_save_keys = lambda root, adapter: {}  # no PEFT answer: the rule alone
+            native._peft_save_keys = lambda root, adapter: {}
         cfg = native.FSDP2Config(param_dtype = torch.float32)
         ckpt = os.path.join(tmp, "ckpt")
         src = native.shard_model(_dora(1), cfg)
@@ -143,6 +138,5 @@ def test_dora_adapter_resumes_exactly(tmp_path, fallback):
     pytest.importorskip("peft")
     for rank, r in _run(tmp_path, fallback).items():
         assert r["magnitudes"] > 0, (rank, r)
-        # PEFT answers on its own (DoRA's key without ".weight"), unless switched off for the rule.
         assert r["peft_magnitude_keys"] == (0 if fallback else r["magnitudes"]), (rank, r)
         assert "load_error" not in r and r["max_diff"] == 0.0, (rank, r)
