@@ -49,6 +49,7 @@ import {
 } from "react";
 import { Download01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+// cap for interpolation between coarse backend progress updates.
 const RUNNING_CAP = 0.95;
 
 type Translate = ReturnType<typeof useT>;
@@ -82,7 +83,7 @@ function useSmoothedProgress(
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
-      // The first rAF timestamp can precede `last`.
+      // Guard against a first rAF timestamp before the captured start time.
       const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
       last = now;
       const current = displayRef.current;
@@ -120,6 +121,7 @@ function useSmoothedProgress(
 
 interface LlamaUpdateBannerProps {
   enabled?: boolean;
+  // false fills a shared stack; true self-anchors.
   positioned?: boolean;
 }
 
@@ -135,6 +137,7 @@ interface UpdateRow {
   latestTag: string | null;
   sizeBytes: number | null;
   versionChanged: boolean;
+  withdrawn: boolean;
 }
 
 function VersionLine({
@@ -194,6 +197,7 @@ export function LlamaUpdateBanner({
 }: LlamaUpdateBannerProps): ReactElement | null {
   const t = useT();
   const locale = useLocale();
+  // an open card remains allowed after recording its components as shown.
   const [shownChannels, setShownChannels] = useState<
     readonly NotificationChannel[]
   >([]);
@@ -208,24 +212,27 @@ export function LlamaUpdateBanner({
     message: string;
   } | null>(null);
   const clearSkipped = useCallback(() => setSkipped(null), []);
-  // Listen even when muted, so cross-tab reload_required resync still works.
+  // listen regardless of banner preference so muting the UI does not silence cross-tab reload_required resync.
   const { status, visible, applying, apply, dismiss, undoDismiss, snooze } =
     useLlamaUpdateCheck({
       enabled,
       onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     });
+  // The desktop update screen names the engine when it starts while this install runs.
   const trackerId = useId();
   useEffect(() => {
     trackEngineUpdate(trackerId, applying);
     return () => trackEngineUpdate(trackerId, false);
   }, [trackerId, applying]);
-  // whisper.cpp rides with llama.cpp and audio.cpp, opening the card only for retries.
+  // whisper.cpp rides along; it opens the card only to retry its failed phase or to leave a withdrawn release.
   const whisperRetry =
-    status?.job.state === "error" && status.job.whisperFailed;
+    Boolean(status?.whisper?.withdrawn) ||
+    (status?.job.state === "error" && status.job.whisperFailed);
+  // a release with a fault does not wait for the next weekly reminder; "off" still hides it.
   const due: UpdateComponentFlags = {
-    llama: llamaDue,
+    llama: llamaDue || Boolean(status?.llama.withdrawn),
     whisper: whisperRetry,
-    audio: audioDue,
+    audio: audioDue || Boolean(status?.audio?.withdrawn),
   };
   const muted: UpdateComponentFlags = {
     llama: llamaMuted,
@@ -239,11 +246,11 @@ export function LlamaUpdateBanner({
     whisper: Boolean(status?.whisper?.update_available),
     audio: Boolean(status?.audio?.update_available),
   });
-  // Update installs muted components too: list them, don't record them.
+  // muted components stay listed because update installs them, but they are not recorded.
   const recordKey = audibleComponents(listed, muted)
     .map(updateComponentKey)
     .join(" ");
-  // Top-level release fields are llama.cpp's, so read each component's own.
+  // use each component's release pair and size because the top-level fields belong to llama.cpp.
   const liveRows: UpdateRow[] = listed.map((component) => {
     const offer = status?.[updateComponentKey(component)];
     const installedTag = offer?.installed_tag ?? null;
@@ -258,6 +265,7 @@ export function LlamaUpdateBanner({
         installedTag,
         latestTag,
       ),
+      withdrawn: Boolean(offer?.withdrawn),
     };
   });
   // treat errors as in flight so a failed phase keeps its retry visible.
@@ -283,6 +291,7 @@ export function LlamaUpdateBanner({
   const primary = rows[0] ?? null;
 
   async function handleUpdate() {
+    // prefer the job message for bundles, migrations, and unchanged audio runtimes after refresh.
     const fromJob =
       migrationPending || bundled || primary?.component === "audio.cpp";
     const offerTag = primary?.latestTag ?? null;
@@ -305,6 +314,7 @@ export function LlamaUpdateBanner({
         }),
       );
     } else if (result) {
+      // the failing phase may differ from the component named by the card.
       toast.error(
         t("runtimeUpdate.failed", {
           error: result.error ?? t("runtimeUpdate.unknownError"),
@@ -319,7 +329,7 @@ export function LlamaUpdateBanner({
     muted,
     shownChannels.length > 0,
   );
-  // Chained applies drop finished components from status, so hold the pref.
+  // keep the preference while a chained apply removes completed components from status.
   const [heldPref, setHeldPref] = useState<boolean | null>(null);
   useEffect(() => {
     setHeldPref((prev) => heldUpdateBannerPref(prev, inFlight, livePref));
@@ -333,6 +343,7 @@ export function LlamaUpdateBanner({
     (llamaUpdateOffered(status) || applying);
   const tabVisible = useDocumentVisible();
   useEffect(() => {
+    // record every audible listed component to suppress separate cards during the quiet period.
     if (show && tabVisible && livePref) {
       const fresh = (recordKey.split(" ") as NotificationChannel[])
         .filter(Boolean)
@@ -344,16 +355,18 @@ export function LlamaUpdateBanner({
         setShownChannels([...shownChannels, ...fresh]);
       }
     } else if (!(show || skipped) && shownChannels.length > 0) {
-      // A skip notice stands for the card, so Undo passes the frequency gate.
+      // the skip notice still stands for the card, so Undo can reopen it past the frequency gate.
       setShownChannels([]);
     }
   }, [show, skipped, tabVisible, livePref, recordKey, shownChannels]);
+  // a migration can reapply the automatic backend at the installed release.
   const backendChange =
     llamaRow && status?.backend_migration_available && status.to_backend
       ? `${backendLabel(status.from_backend, t)} \u2192 ${backendLabel(status.to_backend, t)}`
       : null;
   const llamaVersionChanged = Boolean(llamaRow?.versionChanged);
   const backendOnly = Boolean(backendChange) && !llamaVersionChanged;
+  // a skip dismisses the whole offer, so a bundle reads plural even when llama.cpp only migrates.
   const skipLabel = bundled
     ? t("runtimeUpdate.skipVersions")
     : backendOnly
@@ -368,7 +381,7 @@ export function LlamaUpdateBanner({
     }
     setSkipped({
       key,
-      // detail is 0 for Enter or Space.
+      // detail is 0 for Enter or Space, so only keyboard users get focus moved to Undo.
       fromKeyboard: event.detail === 0,
       message: skippedTag
         ? t("runtimeUpdate.skippedVersion", { component: label, version: skippedTag })
@@ -377,12 +390,14 @@ export function LlamaUpdateBanner({
           : t("runtimeUpdate.skippedUpdate", { component: label }),
     });
   }
+  // show the backend pair when a migration has no version change.
   const backendPair = backendOnly
     ? ([
         backendLabel(status?.from_backend, t),
         backendLabel(status?.to_backend, t),
       ] as const)
     : null;
+  // only the measured migration pair gets the speed note; other updates do not.
   const restartNote =
     backendOnly &&
     status?.from_backend === "rocm" &&
@@ -393,7 +408,10 @@ export function LlamaUpdateBanner({
     llamaRow?.versionChanged && llamaRow.installedTag && llamaRow.latestTag
       ? { installedTag: llamaRow.installedTag, latestTag: llamaRow.latestTag }
       : null;
-  const changelogAvailable = Boolean(changelogTags && !status?.source_build);
+  const changelogAvailable = Boolean(
+    changelogTags && !status?.source_build && !llamaRow?.withdrawn,
+  );
+  // a different offer starts collapsed.
   const detailsKey = [
     ...rows.map(
       (row) => `${row.component}\0${row.installedTag}\0${row.latestTag}`,
@@ -401,6 +419,7 @@ export function LlamaUpdateBanner({
     backendChange ?? "",
   ].join("\n");
   const detailsOpen = !applying && detailsVersion === detailsKey;
+  // the panel and its protective height floor must use the same predicate.
   const changelogPanelOpen = Boolean(
     detailsOpen && changelogAvailable && changelogTags,
   );
@@ -409,6 +428,7 @@ export function LlamaUpdateBanner({
       ? rows.reduce((total, row) => total + (row.sizeBytes ?? 0), 0)
       : null,
   );
+  // Bundles leave versions and the restart note to What's new so the line fits.
   const releaseOf = (row: UpdateRow) =>
     !bundled && row.versionChanged && row.latestTag
       ? `${updateComponentName(row.component)} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
@@ -424,11 +444,12 @@ export function LlamaUpdateBanner({
   ]
     .filter(Boolean)
     .join(" · ");
-  // Migration/source-build offers vanish mid-job; use the phase record.
+  // use the phase record because migration and source-build offers disappear while jobs run.
   const runningPhase = status?.job.runningPhase ?? null;
   const phaseIndex = rows.findIndex(
     (row) => updateComponentKey(row.component) === runningPhase,
   );
+  // no audio.cpp runtime yet, so this offer installs it.
   const firstInstall =
     !bundled &&
     primary?.component === "audio.cpp" &&
@@ -458,11 +479,13 @@ export function LlamaUpdateBanner({
   }
   const updateProgress = status?.job.progress ?? null;
   const jobSucceeded = status?.job.state === "success";
+  // aria reports real progress while the visible value is smoothed.
   const displayProgress = useSmoothedProgress(
     applying,
     updateProgress,
     jobSucceeded,
   );
+  // a returning card or a hidden banner retires the notice.
   useEffect(() => {
     if (show || !enabled) {
       setSkipped(null);
@@ -492,7 +515,7 @@ export function LlamaUpdateBanner({
           ? "fixed bottom-4 right-4 z-[9998] w-[calc(100vw-2rem)] max-w-[calc(448px*var(--ui-space-scale,1))]"
           : cn(
               "pointer-events-auto flex w-[calc(100vw-2rem)] max-w-[calc(448px*var(--ui-space-scale,1))] flex-col",
-              // Desktop floor plus 22px for details toggle; each bundled row adds a text-xs line.
+              // the desktop floor plus 22px for the details toggle; each bundled row adds one text-xs line.
               changelogPanelOpen
                 ? "min-h-[calc(117px+(115px+18px*var(--llama-update-extra-rows,0))*var(--ui-font-scale,1))] max-[383px]:min-h-[calc(24px+(246px+18px*var(--llama-update-extra-rows,0))*var(--ui-font-scale,1))]"
                 : "shrink-0",
@@ -505,7 +528,9 @@ export function LlamaUpdateBanner({
       }
       data-testid="llama-update-banner"
     >
+      {/* fill the height floor even when the changelog content is short. */}
       <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+        {/* Hides the card until the app is reopened, the same skip What's new offers. */}
         {applying ? null : (
           <button
             type="button"
@@ -537,6 +562,21 @@ export function LlamaUpdateBanner({
             >
               {summary}
             </p>
+            {rows
+              .filter((row) => row.withdrawn)
+              .map((row) => (
+                <p
+                  key={row.component}
+                  className="mt-1 text-xs text-foreground"
+                  data-testid="llama-update-withdrawn"
+                >
+                  {t("runtimeUpdate.takenBack", {
+                    component: updateComponentName(row.component),
+                    version: row.installedTag ?? "",
+                    target: row.latestTag ?? "",
+                  })}
+                </p>
+              ))}
             {applying ? null : (
               <button
                 type="button"
@@ -617,6 +657,7 @@ export function LlamaUpdateBanner({
             <Button
               size="sm"
               variant="primary"
+              // align the pill edge with the card padding.
               className="-mr-1 h-auto whitespace-nowrap rounded-full px-3 py-2 text-ui-13"
               onClick={handleUpdate}
               data-testid="llama-update-button"
@@ -630,6 +671,7 @@ export function LlamaUpdateBanner({
   );
 }
 
+// long enough to read and reach Undo; hover or focus holds it open.
 const SKIPPED_NOTICE_MS = 6000;
 
 function SkippedNotice({
@@ -649,12 +691,13 @@ function SkippedNotice({
   const undoRef = useRef<HTMLButtonElement>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  // the skip button is gone, so keyboard focus moves to Undo instead of the page.
   useEffect(() => {
     if (focusUndo) {
       undoRef.current?.focus({ preventScroll: true });
     }
   }, [focusUndo]);
-  // Expiring under focus would drop focus to body.
+  // expiring under focus would drop it on the page body.
   useEffect(() => {
     if (hovered || focused) {
       return;
@@ -681,6 +724,7 @@ function SkippedNotice({
       data-testid="llama-update-skipped"
     >
       <div className="toast-surface relative flex items-center gap-1 rounded-[calc(var(--radius-lg)+2px)] bg-white py-2.5 pl-5 pr-[calc(44px*var(--ui-space-scale,1))] shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+        {/* <output> carries the implicit status role, so screen readers announce the skip. */}
         <output
           className="mr-2 block min-w-0 grow truncate text-ui-13 text-foreground"
           title={message}
@@ -701,6 +745,7 @@ function SkippedNotice({
           type="button"
           onClick={onExpire}
           aria-label={t("common.close")}
+          // Sonner's toast close button, as Toaster styles it (index.css [data-close-button]).
           className="absolute top-[calc(11px*var(--ui-space-scale,1))] right-3 flex size-5 items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="llama-update-skipped-close"
         >

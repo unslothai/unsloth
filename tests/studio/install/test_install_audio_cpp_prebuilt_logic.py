@@ -629,6 +629,7 @@ def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, c
     root = tmp_path / "audio.cpp"
     before = _tree_digest(root)
     calls = _real_head(monkeypatch, HOTFIX_TAG)
+    monkeypatch.setattr(M, "_fetch_release", lambda *a, **k: {"prerelease": False, "body": ""})
     monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
     monkeypatch.setattr(M, "_download", lambda *a: pytest.fail("no download expected"))
     capsys.readouterr()
@@ -636,6 +637,74 @@ def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, c
     assert f"audio.cpp: already matches {CPU_ZIP}" in capsys.readouterr().out
     assert calls == [FORK]
     assert _tree_digest(root) == before
+
+
+WITHDRAWN = {"prerelease": True, "body": "Notes\n\nwithdrawn: no sound on some cards\n"}
+
+
+def _newer_than_latest(monkeypatch, tmp_path, answer, **install):
+    _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto", **install)
+    _real_head(monkeypatch, HOTFIX_TAG)
+    asked = []
+
+    def fetch(
+        repo,
+        tag,
+        token,
+        timeout = 30.0,
+    ):
+        asked.append((repo, tag))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(M, "_fetch_release", fetch)
+    older = _release(tmp_path / "older", OLDER_ZIP, tag = HOTFIX_TAG)
+    monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, older, OLDER_ZIP))
+    return asked
+
+
+def test_setup_leaves_a_release_that_was_taken_back(monkeypatch, tmp_path, capsys):
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert M.read_install_record(root)["release_tag"] == HOTFIX_TAG
+    assert f"{FORK_TAG} has a fault and was taken back" in capsys.readouterr().out
+    before = _tree_digest(root)
+    monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [(FORK, FORK_TAG)] and _tree_digest(root) == before
+
+
+@pytest.mark.parametrize(
+    "answer, env",
+    [
+        ({"prerelease": True, "body": "hold: tests"}, {}),
+        ({**WITHDRAWN, "prerelease": False}, {}),
+        (None, {}),
+        (OSError("offline"), {}),
+        (WITHDRAWN, {"UNSLOTH_KEEP_WITHDRAWN_ENGINE": "1"}),
+    ],
+)
+def test_setup_keeps_every_other_newer_release(monkeypatch, tmp_path, answer, env):
+    _newer_than_latest(monkeypatch, tmp_path, answer)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert _tree_digest(root) == before
+
+
+def test_setup_keeps_a_withdrawn_release_the_user_named(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_TAG", FORK_TAG)
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.read_install_record(root)["release_pinned"] is True
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_TAG")
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [] and _tree_digest(root) == before
 
 
 def test_a_lookup_naming_an_older_release_does_not_downgrade(monkeypatch, tmp_path, capsys):
