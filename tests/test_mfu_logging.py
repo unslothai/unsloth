@@ -6,6 +6,7 @@ import pathlib
 
 import pytest
 import torch
+from own_thread_clock import patch_own_clock
 
 pytest.importorskip("transformers")
 
@@ -355,7 +356,7 @@ class _State:
 
 def test_eval_and_save_time_excluded_from_window(monkeypatch):
     clock = iter([0.0, 1.0, 11.0, 12.0, 21.0, 22.0, 22.0])
-    monkeypatch.setattr(mfu.time, "perf_counter", lambda: next(clock))
+    patch_own_clock(monkeypatch, mfu.time, "perf_counter", lambda: next(clock))
     monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
     callback = mfu.UnslothMFUCallback()
     callback.on_train_begin(None, _State(), None, model = _model())
@@ -616,7 +617,7 @@ def test_runs_unsloth_head_window_follows_the_pre_patch_gate():
 def test_pause_after_a_step_excludes_only_time_after_the_gpu_finished(monkeypatch):
     # Step ends at CPU t=1 with 3 s of kernels still queued; eval until t=11.
     clock = iter([0.0, 1.0, 11.0, 12.0, 12.0])
-    monkeypatch.setattr(mfu.time, "perf_counter", lambda: next(clock))
+    patch_own_clock(monkeypatch, mfu.time, "perf_counter", lambda: next(clock))
     events = []
 
     class Event:
