@@ -426,7 +426,11 @@ def _png():
 
 def test_status_after_a_native_load_is_truthful(engine):
     status = engine.load(WAN5B, transformer_cache = "static", speed_mode = "max")
-    assert (status["engine"], status["device"], status["gguf_variant"]) == ("sd_cpp", "mps", "Q4_K_M")
+    assert (status["engine"], status["device"], status["gguf_variant"]) == (
+        "sd_cpp",
+        "mps",
+        "Q4_K_M",
+    )
     assert status["loaded"] and status["supports_first_frame"]
     for refused in ("last_frame", "references", "video_continuation"):
         assert status[f"supports_{refused}"] is False
@@ -576,7 +580,11 @@ def test_a_second_clip_reuses_the_loaded_model_and_unload_ends_it(served):
     _wait(lambda: not _running(start[2]))
 
 
-def _request(files, init = None, **params):
+def _request(
+    files,
+    init = None,
+    **params,
+):
     call = dict(prompt = "a <lora:x:1>cat", width = 384, height = 256, num_frames = 9)
     params = sd_cpp_args.SdCppClipParams(**call, **params)
     return sd_cpp_args.build_clip_request(SdCppModelFiles(**files), params, init_image_b64 = init)
