@@ -40,7 +40,7 @@ on:
 env:
   REGISTRY: docker.io
   IMAGE_NAME: unsloth/unsloth-rocm
-  # The org name: Docker Hub authenticates an org access token as the organization.
+  # The org name: Docker Hub authenticates org access tokens as the org.
   REGISTRY_USERNAME: unsloth
   DEFAULT_ROCM_VERSION: '7.2.4'
   DEFAULT_TORCH_INDEX_URL: 'https://download.pytorch.org/whl/rocm7.2'
@@ -52,7 +52,7 @@ concurrency:
   group: docker-publish-rocm-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || '' }}
   cancel-in-progress: false
 
-# Pushes use Docker Hub registry creds, not GITHUB_TOKEN, so read is enough.
+# Pushes use Docker Hub creds, not GITHUB_TOKEN, so read suffices.
 permissions:
   contents: read
 

@@ -8,7 +8,7 @@ import type { LoadedModelEntry } from "@/features/loaded-models";
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
 import { create } from "zustand";
 
-/** No "full": it skips the Full Access confirmation. */
+/** No "full": skips Full Access confirmation. */
 export const PALETTE_PERMISSION_MODES = ["ask", "auto", "off"] as const;
 
 export type DirectPermissionMode = (typeof PALETTE_PERMISSION_MODES)[number];
@@ -152,7 +152,7 @@ export function scheduledTaskKeywords(
   return keywords;
 }
 
-/** Wall-clock deadline, so 120-240 Hz displays don't expire before the exit animation ends. */
+/** Wall-clock deadline, so 120-240 Hz displays don't expire before exit animation ends. */
 export function scheduleAfterModalClose(
   action: () => void,
   isModalStillOpen: () => boolean,

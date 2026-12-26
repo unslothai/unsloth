@@ -28,7 +28,7 @@ _MIB = 1024 * 1024
 _STREAM_MIN_MIB = 512
 _HOST_RESERVE_MIN_MIB = 3072
 _HOST_RESERVE_FRACTION = 0.10
-# Shared with fp8_storage_wanted, so the single-file refusal never refuses a widened load that rule chose.
+# Shared with fp8_storage_wanted, so single-file refusal never refuses a widened load that rule chose.
 FP8_STORAGE_HOST_RESERVE_MIB = 4096
 # fp16 T5 keeps wo in fp32 (_keep_in_fp32_modules), so it loads larger than stored.
 _CONVERT_MARGIN = 1.15
@@ -79,7 +79,7 @@ def spill_disabled() -> bool:
     return _env(SPILL_ENV) in ("0", "off", "false", "no")
 
 
-# A first load fetches the weights before the host-RAM decision, which reads their headers.
+# A first load fetches weights before the host-RAM decision, which reads their headers.
 DOWNLOAD_FIRST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_DOWNLOAD_FIRST"
 
 
@@ -244,7 +244,7 @@ class StoredComponent:
     name: str
     mib: int
     dtype: str
-    # Stored MiB of _keep_in_fp32_modules tensors, which convert to fp32 on the host even on the route.
+    # Stored MiB of _keep_in_fp32_modules tensors, converted to fp32 on the host even on the route.
     kept_fp32_mib: int = 0
     library: str = ""
     # largest embedding (text encoders), converted on the host
@@ -268,7 +268,7 @@ def _keep_fp32_from_config(sub: Path) -> tuple[str, ...]:
 
 def _weight_files(sub: Path) -> list[Path]:
     files = sorted(sub.glob("*.safetensors"))
-    # from_pretrained does not read a model.fp16.safetensors variant next to model.safetensors.
+    # from_pretrained does not read a model.fp16.safetensors variant beside model.safetensors.
     plain = [f for f in files if "." not in f.name[: -len(".safetensors")]]
     return plain or files
 
@@ -365,7 +365,7 @@ def stored_components(snapshot: Any) -> dict[str, StoredComponent]:
 def small_host_components(
     stored: dict[str, StoredComponent], supplied: Any = ()
 ) -> dict[str, StoredComponent]:
-    """The small-host decision and the float16 encoder pick must both call this, to price the same set."""
+    """The small-host decision and the float16 encoder pick must call this to price the same set."""
     skip = set(supplied or ())
     return {name: comp for name, comp in stored.items() if name not in skip}
 
@@ -745,11 +745,11 @@ def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
 
 
 INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
-# Families whose W8A8 quality was checked by LPIPS against a bf16 reference.
+# Families with W8A8 quality checked by LPIPS against a bf16 reference.
 INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
-# Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
+# Activations too outlier-heavy for plain W8A8: ConvRot (block Hadamard) on weights and inputs.
 INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
-# Prompt layers that stay weight-only: int8 inputs there added most of the error.
+# Prompt layers kept weight-only: int8 inputs there added most of the error.
 INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
@@ -832,12 +832,12 @@ def int8_act_device_ok(device: Any) -> bool:
 
 
 def enable_int8_act_(module: Any) -> int:
-    """Enables W8A8, but the per-call gate still applies; returns the count."""
+    """Enables W8A8 (the per-call gate still applies); returns the count."""
     if int8_act_disabled() or _INT8_CLS is None:
         return 0
     count = 0
     linears = [sub for sub in module.modules() if isinstance(sub, _INT8_CLS)]
-    # a rotated build leaves some Linears weight-only on purpose
+    # rotated builds keep some Linears weight-only by design
     rotated = any(sub.rot_group for sub in linears)
     for sub in linears:
         if rotated and not sub.rot_group:
@@ -1294,7 +1294,7 @@ def _host_token_table_(module: Any) -> int:
 
 
 def _host_resident_first_layer_(module: Any) -> int:
-    """Give the first decoder layer a host copy: every encode starts there, so it must not wait on the file."""
+    """Host copy of the first decoder layer: every encode starts there, so it must not wait on the file."""
     import torch
 
     from .diffusion_te_truncate import _find_stack
@@ -1399,7 +1399,7 @@ def decide_encoder_resident(
     host_commit_mib: Optional[int] = None,
     int8_spill: bool = False,
 ) -> tuple[bool, str]:
-    """``host_available_mib`` is read after placement, so it already excludes the int8 DiT."""
+    """``host_available_mib`` is read after placement, so already excludes the int8 DiT."""
     mode = encoder_resident_mode()
     if streamed_mib <= 0:
         return False, "no memory-mapped encoder weights"
@@ -1575,7 +1575,7 @@ class _EncoderPrefetcher:
     def _ensure_stage(self) -> None:
         import torch
         if not self.stage:
-            # inference_mode is thread-local: the worker cannot write inference tensors made on the forward thread.
+            # inference_mode is thread-local: the worker cannot write the forward thread's inference tensors.
             with torch.inference_mode(False):
                 self.stage = [
                     torch.empty(_STAGE_SLOT_BYTES, dtype = torch.uint8, pin_memory = True)
@@ -1584,7 +1584,7 @@ class _EncoderPrefetcher:
             self.stage_events = [None] * _STAGE_SLOTS
 
     def _copy_group(self, group: Any) -> tuple:
-        # Held through the slot event so the other thread cannot reuse a slot in between.
+        # Held through the slot event so the other thread cannot reuse a slot early.
         with self.copy_lock:
             return self._copy_group_locked(group)
 
@@ -1742,7 +1742,7 @@ class _EncoderPrefetcher:
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
     def end(self, aborted: bool = False) -> None:
-        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
+        """``aborted``: the encode raised, so the layers it reached are no prefetch order."""
         if not self.active:
             return
         self.active = False

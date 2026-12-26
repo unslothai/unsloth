@@ -12,12 +12,12 @@ async function loadSavedPageBase(endpoint: string): Promise<void> {
   pending.add(endpoint);
   try {
     const { pageBase, pageBaseRelay } = await loadHubSettings();
-    // The route reads current settings, so it may answer for a newer relay than this `endpoint`.
+    // Route reads current settings: its relay may be newer than `endpoint`.
     if (pageBase && pageBaseRelay && endpoint.endsWith(pageBaseRelay)) {
       setHubPageBase(endpoint, pageBase);
     }
   } catch {
-    // Not the owner, or offline: the relay URL stays until links next mount.
+    // Not owner or offline: relay URL stays until links next mount.
   } finally {
     pending.delete(endpoint);
   }

@@ -543,7 +543,7 @@ def _approved_grants(paths: "tuple[str, ...]", *, refused: "tuple[str, ...]") ->
             # tools.py passes realpaths: a link here was swapped in after approval.
             if os.path.realpath(path) not in _sbpl_spellings(path, resolve = False):
                 raise SandboxUnavailableError(f"a symbolic link: {path!r}")
-            # The home itself or an ancestor of it would hand back every credential under it.
+            # The home or an ancestor of it would hand back every credential under it.
             if any(_within(home, spelling) for spelling in spellings):
                 raise SandboxUnavailableError(f"the home or an ancestor of it: {path!r}")
             # Keep the deny, drop the grant: Seatbelt's last-match order must not decide this.
@@ -756,7 +756,7 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
             "XDG_RUNTIME_DIR": private_tmp,
             "PIP_PREFIX": packages,
             "PIP_IGNORE_INSTALLED": "1",
-            # <target>/bin goes last: it is tool-writable and must not shadow a command approval treats as safe.
+            # <target>/bin is last: it is tool-writable and must not shadow a command approval treats as safe.
             "PATH": os.pathsep.join(
                 part for part in (env.get("PATH") or "", *session_script_dirs(packages)) if part
             ),

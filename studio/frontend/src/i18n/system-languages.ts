@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** OS languages, saved because desktop spell check's WebView2 --lang overrides the browser languages. */
+/** Saved OS languages: desktop spell check's WebView2 --lang overrides browser ones. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 
 export function savedSystemLanguages(): string[] | null {
@@ -30,7 +30,7 @@ export function setSystemLanguages(tags: readonly string[] | null): void {
       globalThis.localStorage?.removeItem(SYSTEM_LANGUAGES_STORAGE_KEY);
     }
   } catch {
-    // Without storage the navigator keeps the spell check language.
+    // No storage: navigator keeps spell check language.
   }
 }
 

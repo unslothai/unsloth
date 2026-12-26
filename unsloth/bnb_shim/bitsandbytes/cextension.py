@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""No native library: handles raise when called and lack `restype`, which callers probe to detect that."""
+"""No native library: handles raise if called; callers detect it by missing `restype`."""
 
 import torch
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported from unsloth: this stand-in can be imported before unsloth.
+    # Inlined: this stand-in can be imported before unsloth.
     if getattr(torch.version, "hip", None):
         return True
     version = getattr(torch, "__version__", None)
@@ -23,7 +23,7 @@ ROCM_WARP_SIZE_64 = False
 BNB_BACKEND = "Unsloth"
 
 
-# On Windows the stand-in answers even where the package is installed, so installing it is not enough.
+# On Windows installing the package is not enough: the stand-in still answers.
 USE_PACKAGE = "To use the package instead: `pip install bitsandbytes`, then start Python with UNSLOTH_BNB_SHIM=0."
 
 
