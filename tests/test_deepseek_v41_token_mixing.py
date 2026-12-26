@@ -88,6 +88,54 @@ def test_the_rest_of_the_step_equals_the_module():
         assert torch.equal(got, want)
 
 
+class _OnCard(torch.Tensor):
+    is_cuda = True
+
+
+def test_an_offloaded_layer_leaves_the_kernel_to_the_others(monkeypatch):
+    import contextlib
+
+    from accelerate.hooks import attach_align_device_hook
+
+    from unsloth.models.deepseek_v41 import modeling
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+
+    config = DeepseekV41TextConfig(
+        hidden_size = 32,
+        num_hidden_layers = 1,
+        engram_layer_ids = [],
+        kv_source_layer_ids = [],
+        index_source_layer_ids = [],
+        compress_ratios = [0],
+    )
+    chain = [modeling.DeepseekV41HyperConnection(config) for _ in range(4)]
+    with torch.no_grad():
+        for hc in chain:
+            hc.fn.normal_(), hc.base.normal_(), hc.scale.normal_()
+    x = torch.randn(3, 1, config.hc_mult, 32)
+    want = [hc(x) for hc in chain]
+    weights = {name: value.clone() for name, value in chain[1].state_dict().items()}
+    attach_align_device_hook(chain[1], execution_device = "cpu", offload = True, weights_map = weights)
+    launches = []
+
+    def rounds(comb, count, eps):
+        launches.append(count)
+        comb = comb / (comb.sum(-2, keepdim = True) + eps)
+        for _ in range(count - 1):
+            comb = comb / (comb.sum(-1, keepdim = True) + eps)
+            comb = comb / (comb.sum(-2, keepdim = True) + eps)
+        return comb
+
+    monkeypatch.setattr(modeling, "_MIXING_ROUNDS", {"kernel": rounds, "failed": False})
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.version, "hip", None)
+    for hc, expected in zip(chain, want):
+        for got, value in zip(modeling._token_mixing(hc, x.as_subclass(_OnCard)), expected):
+            assert torch.equal(got.as_subclass(torch.Tensor), value)
+    assert len(launches) == 3
+    assert not modeling._MIXING_ROUNDS["failed"]
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.hip is not None, reason = "NVIDIA card"
 )

@@ -505,6 +505,7 @@ def _token_mixing(hc, x):
         or torch.version.hip is not None
         or _MIXING_ROUNDS["failed"]
         or hc.hc_mult & (hc.hc_mult - 1)
+        or hc.fn.is_meta  # offloaded: accelerate loads the weights in the module's forward hook
     ):
         return hc(x)
     try:
