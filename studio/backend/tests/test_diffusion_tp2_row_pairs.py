@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two Qwen-Image-2.1 images on a tensor-parallel load render at once, one whole image per card, each as its one-card
-render; a single image keeps the tensor-parallel path. Tiny model, two CPU "cards"."""
-
 from __future__ import annotations
 
 import contextlib
@@ -51,9 +48,7 @@ def _clean(monkeypatch):
 
 
 def _quantized(model):
-    """The split layers as Studio's int8 loads hold them."""
     from core.inference.diffusion_native_quant import native_linear_class
-
     for block in model.transformer_blocks:
         for paths in tp2._paths(block):
             for path in paths:
@@ -98,7 +93,7 @@ def test_a_single_image_keeps_the_tensor_parallel_path_bit_for_bit(int8):
     texts, lat = _texts(7), _latents(1)
     before = _render(two, _inputs(texts, lat))
     _pair(pipe, _texts(5, 9), _latents(2))
-    # the row shards are views of the whole weights now: same bits, half the extra memory
+    # Row shards become views of the whole weights: same bits, half the extra memory.
     shard = two.transformer_blocks[0].shards()[1][0].attn.to_q
     weight = shard.weight_q if int8 else shard.weight
     assert weight.untyped_storage().nbytes() == 2 * weight.numel() * weight.element_size()
@@ -250,10 +245,9 @@ def test_make_room_frees_the_whole_blocks_for_an_edit_only():
     assert state.blocks is None and rows.pair_refusal(pipe) is None
     weight = two.transformer_blocks[0].shards()[0][0].attn.to_q.weight_q
     assert weight.untyped_storage().nbytes() == weight.numel()
-    assert torch.equal(_pair(pipe, texts, lat), first)  # built again for the next pair
+    assert torch.equal(_pair(pipe, texts, lat), first)
 
 
-# ------------------------------------------------------------------------------------------- which requests pair
 def _engine(
     monkeypatch,
     *,
@@ -316,9 +310,8 @@ def test_two_waiting_users_share_a_pair(monkeypatch):
     plan = engine.coalesce_plan("a fox", False)
     assert plan is not None and plan == engine.coalesce_plan("a much longer prompt", False)
     assert engine.coalesce_batch_sizes(1024, 1024, guidance = 1.0, steps = 8) == frozenset({2})
-    # a fixed seed keeps the picture it has alone
     assert engine.coalesce_seeded_sizes(1024, 1024, 1.0, 1, steps = 8) == frozenset()
-    assert engine.coalesce_plan("a fox", True) is None  # LoRAs run on the shards
+    assert engine.coalesce_plan("a fox", True) is None
 
 
 @pytest.mark.parametrize(
@@ -370,11 +363,10 @@ def test_four_users_render_as_two_pairs(studio):  # noqa: F811
     responses = _post_while_rendering(app, backend, posts, waiting = 4)
     assert [r.status_code for r in responses] == [200] * 4
     assert [len(call["prompts"] or ()) for call in backend.calls][:1] == [2]
-    # one user's prompts list to the engine: labelled as a batch of 2, the rows would not go one per card
+    # One user's prompt list: labelled as a batch of 2, rows would not go one per card.
     assert labels == [None] * len(labels)
 
 
-# ----------------------------------------------------------------------- whole requests through generate()
 SIDE, STEPS = 256, 4
 
 
@@ -413,7 +405,6 @@ def _tiny_engine(monkeypatch, *, parallel):
             num_images_per_prompt = 1,
             **kwargs,
         ):
-            """One token per letter, right-padded, as the real encoder lays out a list of prompts."""
             prompts = [prompt] if isinstance(prompt, str) else list(prompt)
             rows = [_texts(len(p), seed = sum(map(ord, p)))[0] for p in prompts]
             width = max(len(r) for r in rows)
@@ -454,9 +445,7 @@ def _images(engine, **kw):
 
 
 def _same(a, b):
-    return (
-        abs(a - b).max() <= 1
-    )  # two rows share the embedders and the decode, which may round by one
+    return abs(a - b).max() <= 1  # two rows share embedders and decode, which may round by one
 
 
 def test_a_request_for_three_pictures_is_a_pair_and_a_single(monkeypatch):
@@ -481,7 +470,6 @@ def test_two_users_prompts_of_different_lengths_pair(monkeypatch):
 
 
 def _out_of_memory_once(monkeypatch, engine, model, where):
-    """The next call at ``where`` runs out of memory while the whole blocks are on the cards."""
     from core.inference import diffusion_tp2_rows as rows
 
     state = rows._state(model.transformer_blocks[0])
@@ -512,14 +500,13 @@ def test_running_out_of_memory_renders_the_pair_one_after_the_other(monkeypatch,
 
     engine, model = _tiny_engine(monkeypatch, parallel = True)
     want = [_images(engine, seed = s)[0] for s in (7, 8)]
-    _images(engine, seed = 7, batch_size = 2)  # the whole blocks are built
+    _images(engine, seed = 7, batch_size = 2)
     state = _out_of_memory_once(monkeypatch, engine, model, where)
     before = tp2.status(model)["pair_calls"]
     got = _images(engine, seed = 7, batch_size = 2)
     assert len(got) == 2 and all(_same(a, b) for a, b in zip(got, want))
     assert state.blocks is None
     assert "ran out of memory" in rows.pair_refusal(engine._state.pipe)
-    # the load stays usable: the next request renders one image after the other from the start
     pairs = tp2.status(model)["pair_calls"]
     assert pairs - before <= STEPS
     assert len(_images(engine, seed = 7, batch_size = 2)) == 2

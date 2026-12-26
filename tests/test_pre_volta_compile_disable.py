@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inductor raises GPUTooOldForTriton on pre-Volta GPUs, so torch.compile must be disabled there."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -15,14 +13,14 @@ from unsloth import device_type
 @pytest.mark.parametrize(
     "major, applied",
     [
-        (5, True),  # Maxwell: Quadro M4000 / M6000 in the issue
-        (6, True),  # Pascal: GTX 1070 / 1080, Kaggle P100
-        (7, False),  # Volta / Turing: Inductor's own floor, T4 keeps compiling
+        (5, True),
+        (6, True),
+        (7, False),
         (8, False),
         (9, False),
         (10, False),
         (12, False),
-        (None, False),  # unreadable capability: never guess
+        (None, False),
     ],
 )
 def test_only_pre_volta_turns_compile_off(major, applied):
@@ -40,7 +38,7 @@ def test_only_pre_volta_turns_compile_off(major, applied):
 
 
 def test_dynamo_config_is_set_not_just_the_env():
-    """Regions zoo wrapped at import never reread TORCHDYNAMO_DISABLE; env-only left MoE failing."""
+    """Import-time regions never reread TORCHDYNAMO_DISABLE."""
     config = SimpleNamespace(disable = False)
     device_type.apply_pre_volta_compile_workaround(6, {}, config)
     assert config.disable is True
@@ -60,7 +58,7 @@ def test_other_compile_switches_the_user_set_are_kept():
 
 
 def test_worker_threads_see_the_disable_too():
-    """torch 2.12+ config writes are ContextVar-local, so autograd worker threads need the disable too."""
+    """torch 2.12+ config writes are ContextVar-local."""
     import ast
     import subprocess
     import sys

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A mid-stream llama-server error must reach the user with its cause intact."""
-
 import pytest
 
 from core.inference.stream_errors import (
@@ -64,7 +62,7 @@ class TestDescribeStreamError:
     def test_starvation_explains_concurrency_rather_than_repeating_the_server(self):
         described = describe_stream_error("Context size has been exceeded.")
         assert described == KV_STARVATION_MESSAGE
-        # Server's wording urges shortening a conversation never too long; it must not be shown.
+        # The server's wording urges shortening a conversation that was never too long.
         assert "Context size has been exceeded" not in described
         assert "at the same time" in described
 
@@ -92,8 +90,6 @@ class TestDescribeStreamError:
 
 
 class TestSurvivesTheRouteLayer:
-    """The route's catch-all hid the cause, and context beside window misread starvation as overflow."""
-
     @staticmethod
     def _routes():
         import routes.inference as routes_inference
@@ -270,9 +266,7 @@ class TestSurvivesTheRouteLayer:
         assert routes._friendly_error(self._error("tokenizer failed")) == "tokenizer failed"
 
     def test_deep_research_shows_the_friendly_text_not_the_server_text(self):
-        """`_safe_error` reads str(exc), which is deliberately the server's own wording.
-        Reading it here showed the raw "Context size has been exceeded." on the very
-        path this exception was introduced to explain."""
+        """_safe_error must not show str(exc), which is deliberately the server's own wording."""
         from core.research_runs import _safe_error
 
         assert _safe_error(self._error("Context size has been exceeded.")) == KV_STARVATION_MESSAGE
@@ -295,8 +289,6 @@ class TestSurvivesTheRouteLayer:
 
 
 class TestTheNonStreamingPathAlsoReportsTheCause:
-    """Non-streaming errors keep curated messages; safe_error_detail's fixed fallback hides the cause."""
-
     def _error(self, message):
         return stream_error_from_chunk({"error": {"message": message}})
 
@@ -315,9 +307,7 @@ class TestTheNonStreamingPathAlsoReportsTheCause:
         assert "2358" in detail and "2048" in detail
 
     def test_an_ordinary_exception_is_still_generalised(self):
-        """The leak guard must keep working: only the curated message is exempt."""
         from utils.utils import safe_error_detail
-
         assert (
             safe_error_detail(RuntimeError("/srv/secret/path blew up"))
             == "An internal error occurred"
@@ -348,7 +338,6 @@ class TestTheStarvationTextDoesNotReadAsAContextLimitOnTheClient:
         assert "context length" in lowered
 
     def test_the_server_wording_it_replaces_would_have_hit_the_heuristic(self):
-        """Guards the test itself: the raw text is what the rewrite exists to avoid."""
         raw = "Context size has been exceeded."
         assert any(m in raw.lower() for m in self.CLIENT_CONTEXT_LIMIT_MARKERS)
         assert describe_stream_error(raw) == KV_STARVATION_MESSAGE

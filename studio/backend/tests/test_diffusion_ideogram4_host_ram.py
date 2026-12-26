@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 fp8 on a small host: the vendor DiTs are float8 on disk, so a widened load puts both ~9.3B DiTs and
-the encoder (~53 GB) into anonymous host memory, and a 53 GB Colab L4 was OOM-killed while finalizing. The loader now
-reads lazily into meta-built modules, and where the widened pipeline does not fit host RAM it keeps the DiTs' fp8
-Linears stored (widened per call to the same values), or refuses up front. CPU only."""
-
 from __future__ import annotations
 
 import pytest
@@ -51,23 +46,19 @@ def _clean_env(monkeypatch):
 
 
 def test_colab_l4_host_keeps_the_dits_stored_instead_of_widening():
-    # Colab L4: 53 GB total, ~50 GiB available after the download. The widened load (~50.4 GiB + reserve) is what
-    # the memcg OOM killer ended at anon-rss 53,058,212 kB.
+    # Colab L4: 53 GB total, about 50 GiB available after the download.
     storage, refuse, reason = _plan(50.6, 49.5)
     assert storage is True and refuse is None, reason
 
 
 def test_float32_target_sizes_the_stored_codes_at_one_byte():
-    # A float32 target (the CPU default) widens the encoder and the DiTs' norms to 4 bytes, but the stored fp8 codes
-    # stay 1 byte: ~49 GiB before reserve, which fits a 64 GiB host with 62 GiB free. Scaling the whole stored DiT
-    # by the compute width priced it at ~67 GiB and refused.
+    # A float32 target widens the encoder and norms, but stored fp8 codes stay 1 byte.
     storage, refuse, reason = _plan(64.0, 62.0, te = 2 * _TE, compute_width = 2.0)
     assert storage is True and refuse is None, reason
 
 
 @pytest.mark.parametrize("total_gib, available_gib", [(83.5, 80.0), (167.0, 160.0), (177.0, 170.0)])
 def test_hosts_that_load_today_keep_the_widened_load(total_gib, available_gib):
-    # A100-40 (83 GB), A100-80 / H100 hosts, G4 (177 GB): unchanged.
     storage, refuse, _ = _plan(total_gib, available_gib)
     assert storage is False and refuse is None
 
@@ -109,11 +100,7 @@ def test_unreadable_host_ram_keeps_todays_widened_load():
     assert storage is False and refuse is None
 
 
-# ---------------------------------------------------------------- loader: stored codes widen to the dense values
-
-
 def _vendor_fp8_repo(tmp_path):
-    """A tiny Ideogram 4 checkpoint in the vendor layout: fused qkv, ``o``, float8 Linears with row scales."""
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "Ideogram4Transformer2DModel") or not hasattr(torch, "float8_e4m3fn"):
         pytest.skip("diffusers without Ideogram4 / torch without float8")
@@ -163,10 +150,8 @@ def test_stored_dit_widens_to_exactly_the_dense_load(tmp_path):
     stored = ide.load_ideogram4_transformer(repo, "transformer", torch.bfloat16, fp8_storage = True)
     assert fp8_stored_layers(dense) == 0
     native = {n: m for n, m in stored.named_modules() if is_native_linear(m)}
-    # every Linear of the dense load (all are fp8 in the vendor checkpoint) is stored
     linears = {n for n, m in dense.named_modules() if type(m) is torch.nn.Linear}
     assert set(native) == linears and len(native) == fp8_stored_layers(stored) > 0
-    # host bytes of the stored Linears are 1 per weight, not 2
     for name, layer in native.items():
         assert layer.weight_q.element_size() == 1
         ref = dense.get_submodule(name)
@@ -184,7 +169,6 @@ def test_stored_dit_widens_to_exactly_the_dense_load(tmp_path):
 
 
 def test_widened_load_still_matches_a_plain_dequantization(tmp_path):
-    # The lazy, meta-built loader holds the same weights as dequantising the shard in memory (the old path).
     from safetensors.torch import load_file
 
     repo = _vendor_fp8_repo(tmp_path)
@@ -199,8 +183,7 @@ def test_widened_load_still_matches_a_plain_dequantization(tmp_path):
 
 
 def test_loader_never_holds_a_materialised_scaffold(tmp_path, monkeypatch):
-    # Meta-built: no parameter tensor of the built module is a real allocation before the checkpoint is assigned.
-    repo = _vendor_fp8_repo(tmp_path)  # skips when diffusers (or its Ideogram 4 model) is missing
+    repo = _vendor_fp8_repo(tmp_path)
     import diffusers
 
     seen = []
@@ -246,7 +229,6 @@ def test_pipeline_threads_storage_to_both_dits(monkeypatch):
 
 
 def test_backend_plans_storage_from_the_host_reading(monkeypatch):
-    """The backend wiring: a 53 GB host reading turns storage on, a large one leaves the widened load."""
     from core.inference import diffusion as mod
     from core.inference.diffusion_families import detect_family
 

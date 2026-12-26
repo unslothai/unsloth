@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-M2 / M2.1 ``<minimax:tool_call>`` calls that reach Studio as text: llama-server leaves them
-in content whenever its own tool parser does not run (tool_choice "none", the final answer pass)."""
+"""MiniMax-M2 tool calls that llama-server leaves in content when its tool parser does not run."""
 
 import json
 import random
@@ -186,12 +185,11 @@ def test_the_displayed_answer_drops_the_block_and_keeps_the_prose():
     text = "Let me look that up.\n" + SEARCH
     assert strip_tool_markup(text, final = True, enabled_tool_names = ENABLED) == "Let me look that up."
     assert _streamed(text).strip() == "Let me look that up."
-    # An unclosed block at the end of the turn is a truncated call, not prose.
+    # An unclosed block at turn end is a truncated call, not prose.
     truncated = text[: -len("</invoke>\n</minimax:tool_call>")]
     assert strip_tool_markup(truncated, final = True, enabled_tool_names = ENABLED) == (
         "Let me look that up."
     )
-    # Mid-stream (final answer pass) a closed block goes and an open one stays buffered.
     assert strip_tool_markup(text + "\nDone.") == "Let me look that up.\n\nDone."
 
 
@@ -237,7 +235,7 @@ def test_a_pasted_block_opener_is_neutralized():
 
 
 def _content_snapshots(events):
-    """Content events are cumulative snapshots of the visible answer."""
+    """Content events are cumulative snapshots."""
     return [event.get("text", "") for event in events if event.get("type") == "content"]
 
 
@@ -262,7 +260,7 @@ def test_the_gguf_tool_loop_runs_a_text_block_and_hides_it(monkeypatch, chunk):
 
     assert calls == [("web_search", {"query": "weather in Paris"})]
     snapshots = _content_snapshots(events)
-    # A half-streamed opener can show for one snapshot, as with every other format; a complete one never does.
+    # A half-streamed opener may show for one snapshot; a complete one never does.
     assert not any(
         "<minimax:tool_call>" in text or "<invoke" in text for text in snapshots
     ), snapshots
@@ -271,7 +269,6 @@ def test_the_gguf_tool_loop_runs_a_text_block_and_hides_it(monkeypatch, chunk):
 
 
 def test_the_value_index_answers_like_the_shared_helper():
-    """The parser asks the index, not the per-tag scan; both must agree on every offset."""
     rng = random.Random(0)
     pieces = (
         "<minimax:tool_call>",
@@ -316,8 +313,7 @@ def test_a_megabyte_of_adversarial_markup_parses_in_linear_time(text):
 
 
 def _client_view(events, strip):
-    """What the GGUF streaming route sends: each cumulative event goes through the display strip and only the
-    growth is forwarded (append-only); an empty status or a tool_start starts a new turn."""
+    """Mimics the GGUF route: each cumulative event is stripped and only the growth is forwarded."""
     shown, prev = "", ""
     for event in events:
         if event.get("type") == "tool_start" or (
@@ -346,8 +342,7 @@ def test_the_route_display_strip_hides_a_block(closed):
 
 
 def test_a_block_in_the_final_answer_pass_never_reaches_the_client(monkeypatch):
-    """The capped final pass sends tool_choice "none", so llama-server leaves the block in content; its
-    streaming stripper keeps an open block and the route forwards growth only, so the route must hide it."""
+    """tool_choice "none" leaves the block in content, so the route must hide it."""
     from routes.inference import _StreamingDisplayStrip
 
     reply = "Let me look that up.\n" + SEARCH

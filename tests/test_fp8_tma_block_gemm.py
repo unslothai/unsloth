@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block FP8 GEMM: the TMA descriptor kernel (datacenter Blackwell) must match the pointer kernel bit for bit."""
-
 import pytest
 import torch
 
