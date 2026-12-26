@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
 from . import card_room_ahead
 from .host_pinning import consume_cuda_error, host_pinning_allowed
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 
@@ -12601,6 +12602,7 @@ def _pin_rocm_klein_groups(
         rows = rows[:lo]
         arena = PinnedArena(expected_bytes = packable_bytes(cpu[t] for cpu, t in rows))
         for cpu, t in rows:
+            raise_if_load_stopped()
             src = cpu[t]
             pinned = arena.pin_plain(src)
             cpu[t] = pinned
@@ -12613,6 +12615,7 @@ def _pin_rocm_klein_groups(
                 arena.reserved_bytes >> 20,
             )
     except Exception as exc:  # noqa: BLE001
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.memory: ROCm klein pin stopped (%s), rest pins at upload", exc
@@ -13000,6 +13003,7 @@ def _apply_group_offload(
                     from .diffusion_small_host import install_encoder_prefetch
                     install_encoder_prefetch(module, onload, logger)
             except Exception as exc:  # noqa: BLE001 -- degrade this encoder, never fail the load
+                raise_if_load_stopped()
                 if not stream_transformer and installed == 0:
                     # Resident encoder here would OOM; fall back to model offload, which rejects partial hooks.
                     _remove_group_offload_hooks(module)
@@ -13079,6 +13083,7 @@ def _apply_group_offload(
                         _module_host_mib_on_cpu(module),
                     )
             except Exception as exc:  # noqa: BLE001 -- resident as before, never fail the load
+                raise_if_load_stopped()
                 if logger is not None:
                     logger.warning(
                         "diffusion.memory: group offload unavailable for %s (%s); keeping it resident",
@@ -13090,6 +13095,7 @@ def _apply_group_offload(
                 module.to(onload)
         return True
     except Exception as exc:  # noqa: BLE001 - fall back to whole-module offload
+        raise_if_load_stopped()  # the load drops the pipe: nothing to unwind or place
         if parked is not None:
             from .diffusion_multigpu import unpark_components
             unpark_components(pipe)  # every fallback below places the components on the primary
@@ -13910,6 +13916,7 @@ def _apply_streaming_offload(
                     "load returns"
                 )
     except Exception as exc:
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.memory: granular streaming offload failed after installing hooks "

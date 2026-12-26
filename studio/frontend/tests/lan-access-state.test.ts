@@ -529,6 +529,7 @@ function blocked(
 }
 
 test("every block reason the backend can emit has a message", () => {
+  // Mirrors the block_reason chain in utils/lan_access_settings.py.
   const reasons = [
     "server_starting",
     "colab",
