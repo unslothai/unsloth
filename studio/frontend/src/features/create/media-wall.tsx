@@ -993,6 +993,8 @@ export function MediaWall({
       <div
         ref={scroller}
         data-testid="media-wall"
+        // The tools turn to glass only over pictures.
+        data-filled={(active && !nothing && !waiting) || undefined}
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
           scrollTop.current = top;

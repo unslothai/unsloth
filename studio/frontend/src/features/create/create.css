@@ -113,17 +113,19 @@
     color-mix(in srgb, var(--foreground) 5%, transparent), 0 2px 8px -2px
     rgb(0 0 0 / 0.16);
 }
-.create-rail-over {
+/* Over pictures the tools are glass. On a plain page glass only turned darker, so there they match the prompt bar. */
+.create-rail-clear:has(~ [data-filled], ~ * [data-filled]) .create-rail-over {
   --tint: 42%;
   background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
   transition: background-color 200ms ease-out;
   backdrop-filter: blur(14px) saturate(1.6) brightness(1.2);
 }
-.dark .create-rail-over {
+.dark .create-rail-clear:has(~ [data-filled], ~ * [data-filled]) .create-rail-over {
   --tint: 20%;
   backdrop-filter: blur(14px) saturate(1.6) brightness(0.6);
 }
-.create-rail-over:is(:hover, :focus-within) {
+.create-rail-clear:has(~ [data-filled], ~ * [data-filled])
+  .create-rail-over:is(:hover, :focus-within) {
   --tint: 62%;
 }
 .create-rail-over button[aria-pressed="false"] {
@@ -446,6 +448,24 @@ html[data-glass] .create-pane.create-pane.create-pane.create-pane.create-pane {
 }
 html.dark[data-glass]
   .create-pane.create-pane.create-pane.create-pane.create-pane {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 3%);
+}
+html[data-glass]
+  .create-rail-clear:not(:has(~ [data-filled], ~ * [data-filled]))
+  ~ .create-dock
+  .create-composer.create-composer.create-composer.create-composer {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 4%);
+  background-color: color-mix(
+    in oklab,
+    var(--lift) calc(36% + 26% * var(--glass-opacity, 1)),
+    transparent
+  );
+  background-image: none;
+}
+html.dark[data-glass]
+  .create-rail-clear:not(:has(~ [data-filled], ~ * [data-filled]))
+  ~ .create-dock
+  .create-composer.create-composer.create-composer.create-composer {
   --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 3%);
 }
 
