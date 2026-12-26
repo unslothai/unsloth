@@ -5,7 +5,6 @@ import importlib.machinery
 import importlib.util
 import multiprocessing
 import os
-import socket
 import sys
 import types
 
@@ -56,14 +55,10 @@ def _ensure_unsloth_pkg(monkeypatch = None):
     sys.modules["unsloth"].utils = sys.modules["unsloth.utils"]
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _spawn_two(worker, *args):
-    port = _free_port()
+    from tests._rendezvous_port import free_port
+
+    port = free_port()
     ctx = multiprocessing.get_context("spawn")
     procs = [ctx.Process(target = worker, args = (r, 2, port, *args)) for r in range(2)]
     for p in procs:
