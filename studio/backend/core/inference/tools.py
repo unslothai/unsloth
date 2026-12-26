@@ -17270,6 +17270,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17333,7 +17334,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,
@@ -24509,6 +24510,11 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+# One plain `sed -n 'A,Bp' FILE`, the whole command.
+_SED_READ = re.compile(
+    r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
+)
+
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
 
 
@@ -24525,6 +24531,7 @@ def _truncate(
     reader: str | None = None,
     task = None,
     failed_command: bool = False,
+    file_read: "re.Match | None" = None,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -24607,6 +24614,12 @@ def _truncate(
         total = text.count("\n") + 1 + omitted[1]
         resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
+        if file_read and shown and _posix_tools_available():
+            # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
+            return (
+                f"{preview}\n\n... (truncated to {limit} chars for the model; {where}, {size} chars total "
+                f"-- continue with:\n  {file_read[1]}{int(file_read[3]) + shown}{file_read[4]})"
+            ) + hint
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
@@ -27344,6 +27357,10 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
@@ -27356,6 +27373,7 @@ def _bash_exec(
                 omitted = omitted,
                 task = task,
                 failed_command = proc.returncode != 0,
+                file_read = file_read,
             )
             if result.strip()
             else "(no output)" + hint

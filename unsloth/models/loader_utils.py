@@ -3467,7 +3467,10 @@ def _offline_quantize_to_fp8(
         elif device_map == "auto" and _one_real_cuda_card():
             # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
             load_kwargs["device_map"] = {"": torch.cuda.current_device()}
-        with sync_load_when_quantizing(qconfig, config), to_host as held:
+        from .onthefly_quant import no_expert_packing
+
+        # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
+        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
