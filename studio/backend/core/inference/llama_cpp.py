@@ -3690,10 +3690,16 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    return not template or any(
-        _template_replays_past_thought(template, preserve_thinking, tool_turn) is not False
+    if not template:
+        return True
+    shown = {
+        _template_replays_past_thought(template, preserve_thinking, tool_turn)
         for tool_turn in (False, True)
-    )
+    }
+    if True in shown or shown == {None}:
+        return True
+    # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
+    return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:

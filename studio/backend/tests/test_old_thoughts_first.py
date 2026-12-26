@@ -397,5 +397,11 @@ def test_a_model_that_shows_no_earlier_thought_is_not_counted_for_them():
         return llama_cpp._may_show_earlier_thoughts(backend, sent)
 
     assert not shows(drops, None) and shows(keeps, None) and shows("{{ broken", None)
+    reads_none = "{% for m in messages %}{{ m.content }}{% endfor %}"
+    # Gemma 3 refuses a tool call, Devstral 2 an answer without text.
+    for refused in ("m.tool_calls", "m.role == 'assistant' and not m.content and not m.tool_calls"):
+        refuses = "{% for m in messages if REFUSED %}{{ raise_exception('no') }}{% endfor %}"
+        refuses = refuses.replace("REFUSED", refused)
+        assert not shows(refuses + reads_none, None) and shows(refuses + drops, None)
     assert shows(switch, True, True) and not shows(switch, False, True, True)
     assert shows(switch, None, True, True) and not shows(switch, None, True)
