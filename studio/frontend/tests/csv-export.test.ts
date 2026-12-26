@@ -38,6 +38,14 @@ test("escaped rows survive a csvDocument/parseCsv round trip with non-Latin1 and
   assert.deepEqual(parsed.slice(1), rows);
 });
 
+test("a trailing comma keeps the empty last field with or without a final newline", () => {
+  assert.deepEqual(parseCsv("a,b,"), [["a", "b", ""]]);
+  assert.deepEqual(parseCsv("a,b,\n"), [["a", "b", ""]]);
+  assert.deepEqual(parseCsv('"a","b",'), [["a", "b", ""]]);
+  assert.deepEqual(parseCsv("a,"), [["a", ""]]);
+  assert.deepEqual(parseCsv(","), [["", ""]]);
+});
+
 test("parseCsv returns identical rows with and without a leading BOM", () => {
   const body = 'name,text\nczech,není potřeba\ncjk,日本語\nemoji,👍🏽';
   const withBom = "\ufeff" + body;
