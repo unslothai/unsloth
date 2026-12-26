@@ -26335,14 +26335,19 @@ async def mlx_drafters(
 _owner_resident_namespace = uuid.uuid4()
 
 
-def _owner_chat_residents():
+def _owner_chat_residents(*, include_usage = False):
     """Snapshot the serving seats, never the account-scoped model picker's aliases."""
     from core.inference.npu_backend import peek_npu_backend
+
+    from core.inference.resident_usage import ResidentUsage
+
+    usage = None
 
     names = {a["account_id"]: a["username"] for a in auth_storage.list_accounts()}
     primary_loader, primary_sharers = account_access.resident_accounts("chat")
 
     def read(slot):
+        nonlocal usage
         identifier = _loaded_slot_ident()
         if identifier is None:
             return None
@@ -26352,10 +26357,12 @@ def _owner_chat_residents():
             model = _orchestrator_public_model_id(backend)
             key = (id(backend), backend.load_generation, identifier)
             variant = None
+            runtime = {"backend": backend}
         elif llama.is_loaded:
             model = _llama_public_model_id(llama)
             key = (id(llama), llama._unload_epoch, identifier)
             variant = llama.hf_variant
+            runtime = {"llama": llama}
         else:
             npu = peek_npu_backend()
             loaded = npu.resident() if npu is not None else None
@@ -26364,6 +26371,7 @@ def _owner_chat_residents():
             model = loaded.model.display_name or identifier
             key = (id(npu), loaded.load_id, identifier)
             variant = None
+            runtime = {"npu": (npu, loaded.model)}
 
         loader, sharers = (primary_loader, primary_sharers) if slot is None else (slot.account, ())
         if loader is None and len(names) == 1:
@@ -26384,6 +26392,13 @@ def _owner_chat_residents():
                 {names[request["account_id"]] for request in active if request["account_id"] in names}
             ),
         }
+        if include_usage:
+            try:
+                if usage is None:
+                    usage = ResidentUsage()
+                row["usage"] = usage.read(row["id"], identifier, **runtime)
+            except Exception:  # noqa: BLE001 - telemetry must not make the inventory unavailable
+                row["usage"] = None
         return row, slot, identifier
 
     return [
@@ -26404,7 +26419,8 @@ async def _require_owner_resident_session(
 
 @studio_router.get("/owner-residents", dependencies = [Depends(_require_owner_resident_session)])
 async def owner_chat_residents(_subject: str = Depends(get_current_subject)):
-    return {"models": [row for row, _, _ in await asyncio.to_thread(_owner_chat_residents)]}
+    residents = await asyncio.to_thread(_owner_chat_residents, include_usage = True)
+    return {"models": [row for row, _, _ in residents]}
 
 
 @studio_router.post(
