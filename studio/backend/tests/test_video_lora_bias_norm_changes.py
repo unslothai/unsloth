@@ -248,6 +248,18 @@ def test_a_copy_in_ram_or_of_the_unpacked_layer_does_not_keep_the_old_bias(monke
     assert dropped == [dit]
 
 
+def test_a_new_strength_drops_the_recorded_steps(monkeypatch, tmp_path):
+    from core.inference import diffusion_cuda_graph
+
+    path = _file(tmp_path, "one", 1)
+    backend, _dit = _held([(path, 1.0)], torch.float32, monkeypatch)
+    backend._state.pipe._unsloth_cuda_graphs = graphs = (object(),)
+    dropped = []
+    monkeypatch.setattr(diffusion_cuda_graph, "reset_all", dropped.append)
+    assert packed._change(monkeypatch, backend, [(path, 0.4)])
+    assert dropped == [graphs]
+
+
 def test_a_denoiser_cast_since_the_load_is_loaded_again(monkeypatch, tmp_path):
     path = _file(tmp_path, "one", 1)
     backend, dit = _held([(path, 1.0)], torch.bfloat16, monkeypatch)
