@@ -96,6 +96,7 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
+from utils.models.model_config import _ACTIVE_SIZE_RE
 from utils.models.checkpoints import is_full_finetune_output
 
 from utils.api_errors import (
@@ -6558,7 +6559,6 @@ _TOOL_FILE_TIP = (
 _TOOL_OFFICE_TIP = (
     " Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
 )
-_ACTIVE_SIZE = re.compile(r"[-_/]a\d+(?:\.\d+)?b\b", re.IGNORECASE)
 # Small models claim to be sandboxed, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6789,11 +6789,10 @@ def _build_tool_action_nudge(
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
     model_size_b = _extract_model_size_b(model_name)
-    compact = brief or (model_size_b is not None and model_size_b < 9)
-    # A mixture of experts is named after its active part.
-    small = bool(model_size_b and model_size_b < 9) and not _ACTIVE_SIZE.search(model_name)
+    small = model_size_b is not None and model_size_b < 9
+    compact = brief or small
     file_tip = ""
-    if small and "python" in tool_names:
+    if small and "python" in tool_names and not _ACTIVE_SIZE_RE.search(model_name):
         # pip would put its packages between the user's own files.
         can_install = "terminal" in tool_names and not user_folder
         kinds = "Word, PDF, Excel or PowerPoint" if can_install else "Word or PDF"

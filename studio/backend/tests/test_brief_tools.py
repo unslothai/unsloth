@@ -259,7 +259,8 @@ def test_a_small_model_that_can_run_python_is_told_that_it_can_make_files(window
 
 @pytest.mark.parametrize("window", [2048, 131_072])
 @pytest.mark.parametrize(
-    "model", ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF", "my-own-model"]
+    "model",
+    ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF", "Qwen4_35B_A3B_Q4", "my-own-model"],
 )
 def test_larger_models_make_files_their_own_way(model, window):
     tips = _file_tips("python", "terminal", model = model, window = window)
