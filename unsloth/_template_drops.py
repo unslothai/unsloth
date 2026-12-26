@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Many chat templates leave out text they have no format for, without an error: tool calls, a system message, reasoning.
+The model is then trained on something else than the dataset. One warning at the start of training says what and how much."""
+
+import contextlib
+import functools
+import logging
+import os
+import tempfile
+import threading
+
+__all__ = ["counting_dropped_text", "dropped_by_template", "note_dropped_text"]
+
+logger = logging.getLogger(__name__)
+
+# Workers of Dataset.map inherit the variable and append to the file, so the rows are counted while they are rendered.
+_COUNT_FILE = "UNSLOTH_TEMPLATE_DROPS_FILE"
+_LABELS = {
+    "messages": "messages",
+    "system": "system messages",
+    "calls": "tool calls",
+    "results": "tool results",
+    "tools": "tool definitions",
+    "reasoning": "reasoning (reasoning_content)",
+    "inline": "reasoning (<think> in the answer)",
+}
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+_probing = threading.local()
+_open_files = {}
+
+
+def _user(text):
+    return {"role": "user", "content": text}
+
+
+def _answer(text, **fields):
+    return {"role": "assistant", "content": text, **fields}
+
+
+@functools.lru_cache(maxsize = 64)
+def dropped_by_template(chat_template, render):
+    """The kinds of text this template leaves out. A template that raises instead tells the user itself."""
+
+    def shown(row, tools = None):
+        parts = [
+            {
+                **m,
+                "content": [{"type": "text", "text": m["content"]}]
+                if m["content"]
+                else m["content"],
+            }
+            for m in row
+        ]
+        text = None
+        for turns in (row, parts):
+            try:
+                text = render(
+                    [turns], tools = tools, chat_template = chat_template, bos_token = "", eos_token = ""
+                )[0][0]
+            except Exception:
+                continue
+            if "Uone" in text:
+                break
+        return text
+
+    def missing(
+        row,
+        marker,
+        tools = None,
+    ):
+        text = shown(row, tools)
+        return text is not None and marker not in text
+
+    chat = [_user("Uone"), _answer("Aone"), _user("Utwo"), _answer("Atwo")]
+    call = {"id": "abcdefghi", "type": "function"}
+    call["function"] = {"name": "Ccall", "arguments": {"city": "Rome"}}
+    result = {"role": "tool", "name": "Ccall", "tool_call_id": "abcdefghi", "content": "Rone"}
+    called = [_user("Uone"), _answer("", tool_calls = [call]), result, _answer("Aone")]
+    schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+    tool = {"name": "Ttool", "description": "Tdescription", "parameters": schema}
+    tool = [{"type": "function", "function": tool}]
+    system = [{"role": "system", "content": "Sone"}, *chat]
+    _probing.on = True
+    try:
+        found = {
+            "messages": any(missing(chat, marker) for marker in ("Uone", "Aone", "Utwo", "Atwo")),
+            "system": missing(system, "Sone") or missing(system, "Uone"),
+            "calls": missing(called, "Ccall"),
+            "results": missing(called, "Rone"),
+            "tools": missing(chat, "Tdescription", tool),
+            "reasoning": missing(
+                [_user("Uone"), _answer("Aone", reasoning_content = "Tone")], "Tone"
+            ),
+            "inline": missing([_user("Uone"), _answer("<think>\nTone\n</think>\n\nAone")], "Tone"),
+        }
+    finally:
+        _probing.on = False
+    return frozenset(kind for kind, dropped in found.items() if dropped)
+
+
+def _dropped_from(row, tools, dropped):
+    kinds = {"messages"} & dropped
+    for turn in filter(lambda turn: isinstance(turn, dict), row):
+        role = turn.get("role")
+        if role == "system" and turn.get("content"):
+            kinds.add("system")
+        elif role in ("tool", "tool_results"):
+            kinds.add("results")
+        if turn.get("tool_calls"):
+            kinds.add("calls")
+    if tools:
+        kinds.add("tools")
+    # Templates leave out the reasoning of earlier turns on purpose.
+    last = row[-1]
+    if any(last.get(name) for name in _REASONING_FIELDS):
+        kinds.add("reasoning")
+    elif isinstance(last.get("content"), str) and "</think>" in last["content"]:
+        kinds.add("inline")
+    return kinds & dropped
+
+
+def note_dropped_text(conversations, tools, chat_template, render):
+    """Called after a render. Only chats that end in an answer count: the others are prompts."""
+    if getattr(_probing, "on", False) or not isinstance(chat_template, str):
+        return
+    if not isinstance(conversations, (list, tuple)):
+        return
+    rows = [
+        row
+        for row in conversations
+        if isinstance(row, (list, tuple))
+        and row
+        and isinstance(row[-1], dict)
+        and row[-1].get("role") == "assistant"
+    ]
+    if not rows:
+        return
+    path = os.environ.get(_COUNT_FILE)
+    if path is None and chat_template in _warned:
+        return
+    dropped = dropped_by_template(chat_template, render)
+    if not dropped:
+        return
+    lines = [
+        ",".join(sorted(kinds))
+        for kinds in (_dropped_from(r, tools, dropped) for r in rows)
+        if kinds
+    ]
+    if not lines:
+        return
+    if path is None:
+        # The user renders the text column. The rows are not known to be all of the dataset: no number.
+        if _first_worker():
+            _warned.add(chat_template)
+            _warn("this chat template", {kind: None for line in lines for kind in line.split(",")})
+        return
+    key = (os.getpid(), path)
+    if key not in _open_files:
+        _open_files[key] = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.write(_open_files[key], ("\n".join(lines) + "\n").encode())
+
+
+_warned = set()
+
+
+def _first_worker():
+    try:
+        from multiprocess import current_process
+    except ImportError:
+        from multiprocessing import current_process
+    return getattr(current_process(), "_identity", ())[-1:] in ((), (1,))
+
+
+def _warn(template, counts):
+    parts = [
+        _LABELS[kind] + (f" ({counts[kind]:,} chats)" if counts[kind] else "")
+        for kind in _LABELS
+        if kind in counts
+    ]
+    logger.warning(
+        f"Unsloth: {template} leaves out text of your dataset: {', '.join(parts)}. The model is trained without it. "
+        "Use a model whose chat template supports it, or set another one with get_chat_template."
+    )
+
+
+@contextlib.contextmanager
+def counting_dropped_text(model = None):
+    """Around the preparation of a trainer's datasets."""
+    if os.environ.get(_COUNT_FILE):
+        yield
+        return
+    handle, path = tempfile.mkstemp(prefix = "unsloth_template_drops_")
+    os.close(handle)
+    os.environ[_COUNT_FILE] = path
+    try:
+        yield
+    finally:
+        os.environ.pop(_COUNT_FILE, None)
+        opened = _open_files.pop((os.getpid(), path), None)
+        if opened is not None:
+            os.close(opened)
+        counts = {}
+        with contextlib.suppress(OSError):
+            with open(path) as lines:
+                for line in lines:
+                    for kind in line.strip().split(","):
+                        counts[kind] = counts.get(kind, 0) + 1
+            os.remove(path)
+        if counts:
+            name = model if isinstance(model, str) else ""
+            name = name or getattr(getattr(model, "config", None), "_name_or_path", "")
+            _warn(f"the chat template of {name or 'this model'}", counts)
