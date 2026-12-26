@@ -19425,7 +19425,7 @@ async def _validate_reasoning_budget_preflight(
 
 
 async def _override_gpu_ids_still_resolve(
-    gpu_ids: List[int], stored_index_kind: Optional[str] = "physical"
+    gpu_ids: List[int], stored_index_kind: Optional[str] = "physical", *, runtime = None
 ) -> bool:
     """Checks the pin's stored index space first: Vulkan ordinals and CUDA ids name different devices."""
     try:
@@ -19438,7 +19438,14 @@ async def _override_gpu_ids_still_resolve(
 
         # One hop: resolve_requested_gpu_ids() calls get_device() and waits on the detection lock.
         def _device_and_resolution() -> tuple[object, bool, list]:
-            is_vulkan = LlamaCppBackend._is_vulkan_backend()
+            if runtime is not None and not runtime.allows_stock_recovery:
+                from utils.llama_runtime_resolution import assert_current_authority
+                assert_current_authority(runtime)
+                if not runtime.executable:
+                    raise RuntimeError("Selected llama.cpp runtime is unavailable")
+                is_vulkan = LlamaCppBackend._is_vulkan_backend(runtime.executable)
+            else:
+                is_vulkan = LlamaCppBackend._is_vulkan_backend()
             device = get_device()
             if device == DeviceType.CPU and not is_vulkan:
                 torchless_ids = torchless_cuda_gpu_ids()
@@ -19465,7 +19472,7 @@ async def _override_gpu_ids_still_resolve(
             return False
         if is_vulkan and resolved:
             # Vulkan ordinals are their own index space, so presence needs the ggml probe.
-            binary = LlamaCppBackend._find_llama_server_binary()
+            binary = runtime.executable if runtime is not None and not runtime.allows_stock_recovery else LlamaCppBackend._find_llama_server_binary()
             if binary:
                 probed = {
                     gpu[0]
@@ -19508,6 +19515,7 @@ async def _resolve_gguf_gpu_ids_for_request(
     gpu_ids: Optional[List[int]],
     *,
     diffusion_kind: Optional[bool] | object = _DIFFUSION_KIND_UNSET,
+    runtime = None,
 ) -> tuple[Optional[List[int]], bool]:
     """Validate GGUF GPU IDs and report whether they are Vulkan ordinals."""
     if not gpu_ids:
@@ -19517,7 +19525,16 @@ async def _resolve_gguf_gpu_ids_for_request(
     from utils.hardware.hardware import resolve_requested_gpu_ids
 
     llama_backend = get_llama_cpp_backend()
-    is_vulkan_build = await asyncio.to_thread(llama_backend.is_vulkan_build)
+    selected_binary = None
+    if runtime is not None and not runtime.allows_stock_recovery:
+        from utils.llama_runtime_resolution import assert_current_authority
+        assert_current_authority(runtime)
+        selected_binary = runtime.executable
+        if not selected_binary:
+            raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime is unavailable")
+        is_vulkan_build = await asyncio.to_thread(llama_backend._is_vulkan_backend, selected_binary)
+    else:
+        is_vulkan_build = await asyncio.to_thread(llama_backend.is_vulkan_build)
     if diffusion_kind is _DIFFUSION_KIND_UNSET:
         diffusion_kind = _classify_diffusion_gguf(config)
     confirmed_diffusion = diffusion_kind is True
@@ -19564,7 +19581,7 @@ async def _resolve_gguf_gpu_ids_for_request(
         and not ids_are_vulkan_ordinals
         and definitively_non_diffusion
         and callable(lacks_gpu_lib)
-        and await asyncio.to_thread(lacks_gpu_lib)
+        and await asyncio.to_thread(lacks_gpu_lib, *([selected_binary] if selected_binary else []))
     ):
         raise HTTPException(
             status_code = 400,
@@ -19598,7 +19615,7 @@ async def _resolve_gguf_gpu_ids_for_request(
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
     if ids_are_vulkan_ordinals and resolved:
-        binary = LlamaCppBackend._find_llama_server_binary()
+        binary = selected_binary or LlamaCppBackend._find_llama_server_binary()
         if binary:
             probed = {
                 gpu[0] for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)
@@ -20000,8 +20017,9 @@ async def _prepare_load_placement(
     if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return _LoadPlacement(requested, None, False, False)
     diffusion_kind = _classify_diffusion_gguf(config)
+    runtime = getattr(request, "_resolved_llama_runtime", None)
     resolved, is_vulkan = await _resolve_gguf_gpu_ids_for_request(
-        config, requested, diffusion_kind = diffusion_kind
+        config, requested, diffusion_kind = diffusion_kind, **({"runtime": runtime} if runtime is not None else {})
     )
     _reject_draft_device_with_gpu_ids(resolved, extra_args, gpu_ids_are_vulkan_ordinals = is_vulkan)
     return _LoadPlacement(requested, resolved, is_vulkan, diffusion_kind)

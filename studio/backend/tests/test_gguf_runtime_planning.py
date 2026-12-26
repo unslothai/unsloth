@@ -105,3 +105,25 @@ def test_replay_only_public_runtime_id_and_saved_settings_win():
     assert "runtime" not in _REPLAY_LOAD_FIELDS and "_resolved_llama_runtime" not in _REPLAY_LOAD_FIELDS
     kwargs = _replay_load_kwargs({"kwargs": {"llama_runtime_id": "default", "max_seq_length": 4096}}, {"llama_runtime_id": "default"})
     assert set(kwargs) <= {"llama_runtime_id", "max_seq_length"}
+
+
+def test_selected_gpu_placement_uses_named_binary_not_stock(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import LlamaCppBackend
+    from routes import inference as routes
+    from utils import hardware
+    from utils.hardware import hardware as hw
+    pid, binary = _register(tmp_path)
+    runtime = _resolve(pid)
+    seen = []
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("global discovery used")))
+    monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda path: seen.append(("backend", path)) or True))
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", staticmethod(lambda path: seen.append(("memory", path)) or [(0, 20, 16)]))
+    monkeypatch.setattr(routes, "get_llama_cpp_backend", lambda: LlamaCppBackend.__new__(LlamaCppBackend))
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hw, "resolve_requested_gpu_ids", lambda ids, **kwargs: ids)
+    monkeypatch.setattr(hw, "current_gpu_index_kind", lambda is_vulkan: "vulkan" if is_vulkan else "physical")
+    assert asyncio.run(routes._resolve_gguf_gpu_ids_for_request(SimpleNamespace(), [0], diffusion_kind = False, runtime = runtime)) == ([0], True)
+    assert asyncio.run(routes._override_gpu_ids_still_resolve([0], "vulkan", runtime = runtime))
+    assert seen == [("backend", str(binary)), ("memory", str(binary)), ("backend", str(binary)), ("memory", str(binary))]
