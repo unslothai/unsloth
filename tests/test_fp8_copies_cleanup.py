@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""load_in_fp8 replaces the copy of older weights, sweeps stopped conversions and leaves copies in use alone."""
 
 import errno
 import importlib.util
@@ -96,7 +95,7 @@ def test_a_copy_built_again_at_the_same_name_is_held_again(tmp_path):
     folder = _copy(tmp_path, "m-fp8-row-1")
     assert copies.hold(str(folder))
     if os.name == "nt":
-        copies._HELD[str(folder)].close()  # Windows keeps a folder with an open file
+        copies._HELD[str(folder)].close()
         copies._HELD.clear()
     shutil.rmtree(folder)
     _copy(tmp_path, "m-fp8-row-1", marked = False)

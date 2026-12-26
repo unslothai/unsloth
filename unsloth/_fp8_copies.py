@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Where load_in_fp8 keeps its converted copies, and which may go. Standard library only: Studio loads this file alone."""
+"""Standard library only: Studio loads this file alone."""
 
 import json
 import os
@@ -8,16 +8,15 @@ import shutil
 import tempfile
 import time
 
-SOURCE_FILE = "unsloth_fp8_source.json"  # _fp8_adapter.FP8_SOURCE_FILE
+SOURCE_FILE = "unsloth_fp8_source.json"  # must match _fp8_adapter.FP8_SOURCE_FILE
 IN_USE_FILE = ".in_use"
 PARTIAL = ".partial-"
-TEXT_ONLY = "text"  # folder of the text-only copies inside the cache
+TEXT_ONLY = "text"
 _DAY = 24 * 60 * 60
-_HELD = {}  # folder -> open file: its lock lasts as long as this process
+_HELD = {}
 
 
 def cache_path():
-    """UNSLOTH_FP8_CACHE_DIR names the parent folder: the copies get a folder of their own there."""
     chosen = os.environ.get("UNSLOTH_FP8_CACHE_DIR", "").strip()
     own = "unsloth-fp8-%d" % os.getuid() if hasattr(os, "getuid") else "unsloth-fp8"
     if chosen:
@@ -56,7 +55,7 @@ def hold(folder):
                 return True
         except OSError:
             pass
-        _HELD.pop(folder).close()  # that copy is gone: another one stands at its name, or none
+        _HELD.pop(folder).close()
     try:
         handle = open(path, "a+b")  # NFS shares a lock only on a file open for reading
     except OSError:
@@ -83,8 +82,7 @@ def _last_used(folder):
 
 
 def remove(folder, even_unmarked = False):
-    """Remove one copy unless a process uses it; True when it is gone. Copies of older versions have no mark: those
-    count as used for two days after their last read (Linux updates that time once a day)."""
+    """Remove one copy unless a process uses it. Unmarked copies are kept 2 days past last use (atime updates daily)."""
     path = os.path.join(folder, IN_USE_FILE)
     try:
         if (
@@ -127,7 +125,6 @@ def _folders(root):
 
 
 def remove_stale_partials(root):
-    """Conversions that were stopped halfway; one that still runs has written something in the last day."""
     left = 0
     for entry in _folders(root):
         if PARTIAL not in entry.name:
@@ -159,7 +156,6 @@ def _source(folder):
 
 
 def remove_replaced(folder, mode):
-    """After a conversion into `folder`: earlier copies of the same model, revision and mode, made from older weights."""
     if os.environ.get("UNSLOTH_FP8_KEEP_OLD_COPIES", "0") == "1":
         return []
     parent, source, gone = os.path.dirname(folder), _source(folder), []
@@ -181,7 +177,6 @@ def remove_replaced(folder, mode):
 
 
 def clear(root):
-    """Remove every copy no process uses; the names of those left."""
     left = [
         entry.name
         for entry in _folders(root)
