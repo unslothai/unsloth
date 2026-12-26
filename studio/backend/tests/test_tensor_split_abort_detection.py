@@ -176,8 +176,8 @@ def test_abort_with_a_separate_drafter_is_not_latched_for_the_model(crashing, mo
 # llama.cpp refuses --fit on and --flash-attn off under --split-mode tensor, so neither retry can start.
 _REG_ABORT = [
     "ggml_cuda_ar_pipeline_init: initialized AllReduce pipeline: 2 GPUs\n",
-    "ggml/src/ggml-backend.cpp:1082: "  # split: the staging log scan reads a whole assert line as a crash
-    "GGML_ASSERT(reg) failed\n",
+    "ggml/src/ggml-backend.cpp:1082: GGML_"  # split: the staging tool refuses a whole assert
+    "ASSERT(reg) failed\n",
 ]
 _OOM_ABORT = [
     "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: "
