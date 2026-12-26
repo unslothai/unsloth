@@ -702,6 +702,25 @@ def test_text_this_chat_puts_back_is_read_though_another_one_wrote_the_same(chat
     assert _files_in(prompts) == _block("report.md", ARTICLE)
 
 
+def test_a_report_saved_with_the_same_bytes_is_still_this_chats(chats, monkeypatch):
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.move("thread-1", "p1")
+    _write(chats, "report.md", ARTICLE, "project-p1")
+    os.utime(chats.folder("project-p1") / "report.md", (1000000000, 1000000000))
+    file_history.set_turn("thread-1", "turn-1")
+    result = tools.execute_tool(
+        "python",
+        {"code": f"open('report.md', 'wb').write({ARTICLE.encode()!r})"},
+        session_id = "project-p1",
+        thread_id = "thread-1",
+    )
+    assert "__FILES__:" in result and "report.md" in result
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+    assert _files_in(prompts) == _block("report.md", ARTICLE)
+
+
 def test_files_of_one_name_in_two_folders_can_be_told_apart(chats, monkeypatch):
     _write(chats, "draft/report.md", "Three arches.")
     _write(chats, "final/report.md", "Four arches.")

@@ -771,8 +771,11 @@ class FileHistory:
                     " UNION SELECT digest FROM attachment_edits WHERE chat_id=? AND rel_path=?"
                     " UNION SELECT fv.after_blob FROM file_versions fv"
                     " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND fv.rel_path=?"
+                    " AND c.workdir=? AND c.kind='tool' AND c.ambiguous=0"
+                    " UNION SELECT r.blob FROM rewrites r"
+                    " JOIN checkpoints c ON c.id=r.checkpoint_id WHERE c.chat_id=? AND r.rel_path=?"
                     " AND c.workdir=? AND c.kind='tool' AND c.ambiguous=0",
-                    (*(chat_id, rel) * 3, workdir),
+                    (*(chat_id, rel) * 2, *(chat_id, rel, workdir) * 2),
                 )
             }
             own.add(self._edits.get((chat_id, workdir, rel)))
