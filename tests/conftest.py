@@ -236,9 +236,28 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+# On Apple Silicon unsloth_zoo puts stubs in place of bitsandbytes and triton: a test that needs the real one skips.
+_pytest_importorskip = pytest.importorskip
+
+
+def _importorskip(modname, *args, **kwargs):
+    module = _pytest_importorskip(modname, *args, **kwargs)
+    package = sys.modules.get(modname.partition(".")[0])
+    if getattr(module, "IS_UNSLOTH_STUB", False) is True or getattr(
+        package, "__name__", ""
+    ).startswith("unsloth_zoo.stubs."):
+        pytest.skip(f"{modname} is unsloth_zoo's stub", allow_module_level = True)
+    return module
+
+
+pytest.importorskip = _importorskip
+
+
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    if getattr(optimizer, "IS_UNSLOTH_STUB", False):
+        return
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
