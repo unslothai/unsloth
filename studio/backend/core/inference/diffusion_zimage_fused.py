@@ -88,6 +88,9 @@ def _qkv_intact(attn: Any) -> Any:
 
 def _swapped_rotated(lin: Any) -> bool:
     from . import diffusion_int8_gemm as gemm
+
+    if gemm.rdna_native_rotated(lin):
+        return True  # Radeon: its INT8 Linears are not swapped
     rec = gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2])
 

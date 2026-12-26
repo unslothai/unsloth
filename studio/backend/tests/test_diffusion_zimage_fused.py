@@ -379,6 +379,75 @@ def test_shared_qkv_and_w1_w3_match_stock(monkeypatch, compiled):
     assert not getattr(zmod.FeedForward.__dict__["forward"], zf._FF_MARK, False)
 
 
+@pytest.mark.parametrize(
+    "case, compiled, rotations",
+    [
+        ("plain", False, 6),
+        ("plain", True, 4),
+        ("lora", False, 6),
+        ("lora", True, 4),
+        ("streamed", False, 7),
+        ("streamed", True, 7),
+        ("unrotated", True, 7),
+    ],
+)
+def test_a_radeon_block_rotates_each_input_once(monkeypatch, case, compiled, rotations):
+    from core.inference import diffusion_native_quant as nq
+    from core.inference import diffusion_native_w8a8_rdna as rdna
+
+    counted = {"rotq": 0}
+
+    def rotq(x, group):
+        counted["rotq"] += 1
+        return rdna.reference_rotq(x, group)
+
+    state = {"devices": {}, "on": {None: True}, "broken": None, "rotq": rotq}
+    monkeypatch.setattr(rdna, "_STATE", {**state, "mm": rdna.reference_mm})
+    monkeypatch.setattr(rdna, "prepare", lambda device = None: True)
+    cls = nq.native_linear_class()
+    monkeypatch.setattr(cls, "_rdna_on", lambda self, x: bool(self._rdna))
+
+    torch.manual_seed(0)
+    dim, seq = 768, 24
+    blk = zmod.ZImageTransformerBlock(0, dim, 6, 6, 1e-5, True, modulation = True).eval()
+    attn, ff = blk.attention, blk.feed_forward
+
+    def native(lin):
+        rot_group = 0 if case == "unrotated" else 256
+        layer = cls(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = rot_group)
+        layer._rdna = True
+        return layer
+
+    for parent, name in ((attn, "to_q"), (attn, "to_k"), (attn, "to_v"), (attn.to_out, "0")):
+        setattr(parent, name, native(getattr(parent, name)))
+    for name in ("w1", "w2", "w3"):
+        setattr(ff, name, native(getattr(ff, name)))
+    if case == "lora":
+        peft = pytest.importorskip("peft")
+        from core.inference.diffusion_lora_files import _native_layers_as_linears
+
+        cfg = peft.LoraConfig(target_modules = ["to_q", "to_v", "w1"], init_lora_weights = False)
+        with _native_layers_as_linears(blk):
+            peft.inject_adapter_in_model(cfg, blk)
+    if case == "streamed":
+        attn.to_v.register_forward_pre_hook(lambda module, args: None)
+        ff.w3.register_forward_pre_hook(lambda module, args: None)
+    x, adaln = torch.randn(1, seq, dim), torch.randn(1, 256)
+    ang = torch.rand(1, seq, dim // 12) * 6.28
+    freqs = torch.polar(torch.ones_like(ang), ang).to(torch.complex64)
+    args = (x, torch.ones(1, seq, dtype = torch.bool), freqs, adaln)
+    with torch.no_grad():
+        ref = blk(*args)
+        assert counted["rotq"] == 7
+        assert zf._patch_class() and zf._patch_ff()
+        run = torch.compile(blk, backend = "eager", fullgraph = True) if compiled else blk
+        run(*args)
+        counted["rotq"] = 0
+        out = run(*args)
+    torch._dynamo.reset()
+    assert counted["rotq"] == rotations and torch.equal(out, ref)
+
+
 def test_unswapped_feedforward_runs_stock(monkeypatch):
     from core.inference import diffusion_int8_gemm as g8
 
