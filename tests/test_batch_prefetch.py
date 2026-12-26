@@ -362,11 +362,39 @@ def test_auto_starts_only_when_steps_wait(make, monkeypatch):
             clock[0] += self.seconds
             return super().__call__(rows)
 
-    fast, slow = Timed(0.001), Timed(0.02)  # 3 batches per step, the limit is 0.005 s
-    for collator in (fast, slow):
+    fast, small, slow = Timed(0.001), Timed(0.02), Timed(0.03)  # the limit is 0.025 s for a batch
+    for collator in (fast, small, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
-    assert fast.threads == {True}
+    assert fast.threads == small.threads == {True}
     assert slow.threads == {True, False}
+
+
+@pytest.mark.parametrize(
+    "waits, batches, step, starts",
+    [
+        # Measured waits. RTX 3090 with a slow CPU: the thread made these steps up to 5% slower ...
+        ([0.0095] * 20, 1, 0.381, False),
+        ([0.0184] * 20, 1, 0.388, False),
+        ([0.0159] * 20, 1, 0.2315, False),
+        # ... and these up to 26% faster, as with 4 batches a step on an RTX 5060 Ti and on a T4.
+        ([0.0625] * 20, 1, 0.297, True),
+        ([0.134] * 20, 4, 1.122, True),
+        ([0.285] * 20, 4, 6.311, True),
+        # Less than 1% of the step, and single slow reads.
+        ([0.13] * 20, 4, 14.4, False),
+        ([0.002, 0.2, 0.2, 0.002, 0.2] * 4, 1, 0.3, False),
+    ],
+)
+def test_auto_weighs_the_wait_for_each_batch(monkeypatch, waits, batches, step, starts):
+    now = [0.0]
+    monkeypatch.setattr(prefetch.time, "perf_counter", lambda: now[0])
+    run, state = prefetch._Run("auto", 1), types.SimpleNamespace(max_steps = 0, global_step = 0)
+    for wait in waits:
+        for _ in range(batches):
+            run.note_inline(wait / batches, {"x": torch.zeros(1)}, False)
+        now[0] += step
+        run.step_end(state)
+    assert run.engaged is starts
 
 
 def test_auto_leaves_cpu_training_and_worker_processes_alone(make, monkeypatch):
