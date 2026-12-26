@@ -141,6 +141,16 @@ def test_server_and_worker_exits_drain_before_os_exit(monkeypatch):
     assert order == ["drain 0", "exit 0"]
 
 
+def test_conv3d_prebuild_child_fault_exit_terminates_with_the_fault_status(monkeypatch):
+    from core.inference import diffusion_rocm_triton_conv3d as conv3d
+
+    _, terminated = _install(monkeypatch, raises = True)
+    monkeypatch.setattr(conv3d.os, "_exit", lambda code: None)
+
+    conv3d._child_abort(conv3d.FAULT_EXIT)
+    assert terminated == [conv3d.FAULT_EXIT]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason = "TerminateProcess is Windows only")
 def test_terminate_current_process_ends_with_the_status():
     code = (
