@@ -250,7 +250,7 @@ def _ademamix8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
     BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
-    V_FLOOR: tl.constexpr,  # a positive second moment never encodes to zero (own_8bit.v_floor)
+    V_FLOOR: tl.constexpr,
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]

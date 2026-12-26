@@ -24,7 +24,6 @@ HALF = "torch.float16" if _SM75 else BF16
 
 @pytest.fixture(scope = "module", autouse = True)
 def _bitsandbytes_encoding():
-    # Bit for bit against bitsandbytes, which lets a second moment encode to zero (own_8bit.floors_second_moment).
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
         yield

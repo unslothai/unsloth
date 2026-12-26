@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's 8-bit AdamW: a weight whose gradient stops must not jump far beyond the learning rate."""
-
 import importlib.util
 import os
 import subprocess
@@ -55,7 +53,6 @@ def _main():
     which, folder = sys.argv[1:]
     floor = None if which == "stock" else _load().floor_torchao_8bit_state
     largest = max(_steps(0, 5, dtype, floor = floor)[0] for dtype in (torch.float32, torch.bfloat16))
-    # One step, a checkpoint, and the rest: the checkpoint is always one that torchao alone wrote.
     saved = os.path.join(folder, "optimizer.pt")
     if which == "stock":
         torch.save(_steps(0, 1, torch.float32)[1], saved)
@@ -79,8 +76,9 @@ def _run(which, folder):
 
 def test_a_weight_whose_gradient_stops_does_not_jump(tmp_path):
     stock, resumed = _run("stock", tmp_path)
-    assert stock > 0.1 and resumed > 0.1  # torchao alone: hundreds of times the learning rate
-    # The same cache folder: a step compiled by torchao alone is not used. The same checkpoint: its zeros are lifted.
+    assert (
+        stock > 0.1 and resumed > 0.1
+    )  # The same cache folder: a step compiled by torchao alone is not used. The same checkpoint: its zeros are lifted.
     stock, resumed = _run("patched", tmp_path)
     assert stock < 1.1e-3 and resumed < 1.1e-3
 

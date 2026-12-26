@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's 8-bit Adam / AdamW: a positive second moment never encodes to zero.
-
-A value far below the largest of its 256-element block rounds to code 0 while its first moment does not. Once its
-gradient is 0 (a token absent from the batch), the update is m / eps and throws the weight far off.
-"""
+"""torchao's 8-bit Adam/AdamW: a positive second moment never encodes to zero, else a zero gradient steps by m/eps."""
 
 import sys
 
@@ -52,8 +48,7 @@ def _lift_after_load(optimizer, cls):
 
 
 def floor_torchao_8bit_state(optimizer = None):
-    """Patch torchao's OptimState8bit, if torchao's optimizers are loaded, and lift the zeros `optimizer` loads from
-    an older checkpoint. True when patched. Never imports torchao."""
+    """Patch torchao's OptimState8bit if loaded and lift old checkpoints' zeros in `optimizer`. Never imports torchao."""
     module = sys.modules.get("torchao.optim.subclass_8bit")
     cls = getattr(module, "OptimState8bit", None)
     table = getattr(cls, "_ATEN_OP_TABLE", None)
@@ -78,7 +73,7 @@ def floor_torchao_8bit_state(optimizer = None):
     setattr(copy_, _MARK, True)
     table[torch.ops.aten.copy_.default] = copy_
     if not hasattr(cls, "_stable_hash_for_caching"):
-        # torch's disk cache may hold a step compiled before this patch.
+
         def _stable_hash_for_caching(self):
             parts = [
                 (tuple(t.shape), str(t.dtype), str(t.device)) for t in (self.codes, self.scale)

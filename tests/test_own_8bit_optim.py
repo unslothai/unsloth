@@ -16,7 +16,6 @@ PATH = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 
 @pytest.fixture(scope = "module", autouse = True)
 def _only_marked_weights():
-    # The floor for marked weights alone, as with UNSLOTH_8BIT_SECOND_MOMENT_FLOOR=0 (own_8bit.floors_second_moment).
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
         yield

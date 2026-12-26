@@ -501,17 +501,13 @@ def _mark_v_floor(p):
 
 
 def floors_second_moment():
-    """8-bit Adam / AdEMAMix keep a positive second moment on a nonzero code. bitsandbytes' CUDA kernels do not: a weight
-    whose gradient stops (an expert no token is routed to) then steps by m / eps, hundreds of times the learning rate.
-    UNSLOTH_8BIT_SECOND_MOMENT_FLOOR=0 keeps bitsandbytes' encoding bit for bit."""
+    """Positive second moments never encode to zero; UNSLOTH_8BIT_SECOND_MOMENT_FLOOR=0 gives bitsandbytes' encoding."""
     value = os.environ.get("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "1")
     return value.strip().lower() not in ("0", "false", "no", "off")
 
 
 def v_floor(p):
-    """True when p's 8-bit step keeps a positive second moment off the zero code. A small one shares its 256-element
-    block's absmax with large ones (rare token rows, experts that get few tokens), so it can encode to 0 while m does
-    not, and m / eps then throws the weight far off. Without the floor only weights embedding_state_8bit marked."""
+    """True if p's second moment is floored: a small one sharing a block's absmax can encode to 0 while m does not."""
     if floors_second_moment():
         return True
     ref = _V_FLOOR.get(id(p))
@@ -697,8 +693,7 @@ def _paged_on_device(a):
 
 
 def lift_zero_second_moment(state1, state2, qmap1):
-    """The floor for codes another kernel wrote (bitsandbytes' own, a checkpoint from before the floor): a zero second
-    moment beside a nonzero first one becomes the smallest code. state1 may hold AdEMAMix's two moments."""
+    """Lift zero state2 codes beside nonzero state1 (two moments for AdEMAMix), for codes another kernel wrote."""
     if not all(torch.is_tensor(t) for t in (state1, state2, qmap1)) or not floors_second_moment():
         return
     if state1.dtype != torch.uint8 or state2.dtype != torch.uint8 or not state2.numel():
@@ -715,7 +710,6 @@ def lift_zero_second_moment(state1, state2, qmap1):
 
 
 def lift_loaded_zeros(optimizer):
-    """Before the first step after a load, for the states of an 8-bit bitsandbytes Adam or AdEMAMix. True if hooked."""
     if getattr(optimizer, "optimizer_name", None) not in ("adam", "ademamix"):
         return False
     if _lift_before_step not in optimizer._optimizer_step_pre_hooks.values():
@@ -732,8 +726,7 @@ def _lift_before_step(optimizer, args, kwargs):
         return
     optimizer.__dict__[_LIFTED] = True
     if len(optimizer._optimizer_step_pre_hooks) == 1:
-        # Alone: gone after its one use, since the step folds the gradient clipping in only without hooks. A new dict,
-        # because torch is iterating over this one.
+        # Alone: gone after one use, as the step folds clipping in only without hooks. New dict: torch iterates the old.
         optimizer._optimizer_step_pre_hooks = type(optimizer._optimizer_step_pre_hooks)()
     for state in optimizer.state.values():
         s1, s2, qmap = (

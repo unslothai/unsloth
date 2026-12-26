@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""8-bit AdamW / AdEMAMix: a weight whose gradient stops must not jump far beyond the learning rate."""
-
 import importlib.util
 import os
 import subprocess
@@ -44,7 +42,6 @@ def _shim_steps(
     state = None,
     lift = False,
 ):
-    """The torch steps of Unsloth's bitsandbytes stand-in, with bitsandbytes' CUDA encoding."""
     q1, q2 = _maps()
     p = torch.zeros(16, 256)
     if state is None:
