@@ -57446,6 +57446,7 @@ async def _outgrows_torch_kwarg(
     kind: Optional[str],
     *,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
     from core.inference.mac_native_route import gguf_outgrows_torch
     outgrows = await asyncio.to_thread(
@@ -57460,6 +57461,7 @@ async def _outgrows_torch_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        gpu_ordinal = gpu_ordinal,
     )
     return {"outgrows_torch": True} if outgrows else {}
 
@@ -57591,7 +57593,11 @@ async def diffusion_download_plan(
                 request.gpu_ids, allow_ranking = not training, request = request, fam = fam
             )
         # Plan for the engine /images/load will pick; card-scoped, since failure records are per card.
-        outgrows_torch = await _outgrows_torch_kwarg(request, fam, kind) if fam is not None else {}
+        outgrows_torch = (
+            await _outgrows_torch_kwarg(request, fam, kind, gpu_ordinal = gpu_ordinal)
+            if fam is not None
+            else {}
+        )
         # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
             await asyncio.to_thread(
@@ -57980,7 +57986,7 @@ async def load_diffusion_model_gated(
             )
 
         outgrows_torch = await _outgrows_torch_kwarg(
-            request, fam, kind, allow_network = allow_network
+            request, fam, kind, allow_network = allow_network, gpu_ordinal = gpu_ordinal
         )
 
         # Refuse a gated companion repo before selection unloads the current engine; fails open on offline/transient errors.

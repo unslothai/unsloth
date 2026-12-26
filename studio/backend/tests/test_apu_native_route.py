@@ -239,7 +239,7 @@ def engine_host(monkeypatch, tmp_path):
         )
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (16 * 1024, free_mib))
         monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
-        monkeypatch.setattr(dm, "_cuda_memory_reading", lambda _b: (gpu_mib, 7800, "", None))
+        monkeypatch.setattr(dm, "_cuda_memory_reading", lambda _b, **_k: (gpu_mib, 7800, "", None))
         return sd_cpp_backend._with_mmap_when_ram_short(
             offload,
             sd_cpp_args.SdCppModelFiles(**{k: k for k in sizes}),
@@ -301,6 +301,19 @@ def test_cards_and_picked_memory_modes_are_unchanged(engine_host):
     assert engine_host(11000, device = "cpu") == ()
     assert engine_host(11000, device = "vulkan") == ()
     assert engine_host(60000, offload = ("--offload-to-cpu",)) == ("--offload-to-cpu",)
+
+
+def test_the_card_the_user_picked_decides(ryzen, monkeypatch):
+    ryzen(16)
+    shared = dm._cuda_memory_reading
+    card = (7900, 8176, "discrete_vram", None)
+    seen = lambda own: lambda _b, *, ordinal = None: shared(_b) if ordinal == own else card  # noqa: E731
+    monkeypatch.setattr(dm, "_cuda_memory_reading", seen(1))
+    assert _outgrows(KLEIN) is False
+    assert _outgrows(KLEIN, gpu_ordinal = 1) is True
+    monkeypatch.setattr(dm, "_cuda_memory_reading", seen(None))
+    assert _outgrows(KLEIN) is True
+    assert _outgrows(KLEIN, gpu_ordinal = 0) is False
 
 
 def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypatch):

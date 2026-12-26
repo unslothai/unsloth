@@ -1557,14 +1557,16 @@ def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
     return _mac_memory(target.backend, target.device, free, total, working_set, 0)
 
 
-def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
+def apu_memory_at_best(
+    target: Any, ordinal: Optional[int] = None
+) -> Optional[tuple[DeviceMemory, int]]:
     total, _free = _system_memory_mib()
-    _pool_free, pool, kind, _basis = _cuda_memory_reading(target.backend)
+    _pool_free, pool, kind, _basis = _cuda_memory_reading(target.backend, ordinal = ordinal)
     if total is None or pool is None or kind != "unified_memory":
         return None
     if sys.platform == "win32":
         # The engine takes Vulkan there, so the whole shared part counts, not just what HIP can use.
-        share = windows_apu_share_mib(whole = True)
+        share = windows_apu_share_mib(ordinal, whole = True)
         if share is None:
             return None
         pool = min(pool, share[1])
@@ -1605,9 +1607,9 @@ def apu_dedicated_mib() -> int:
     return _apu_dedicated_mib or 0
 
 
-def free_apu_dedicated_mib() -> int:
+def free_apu_dedicated_mib(ordinal: Optional[int] = None) -> int:
     own = apu_dedicated_mib()
-    return min(own, int(_cuda_memory_reading("rocm")[0] or 0)) if own else 0
+    return min(own, int(_cuda_memory_reading("rocm", ordinal = ordinal)[0] or 0)) if own else 0
 
 
 def small_windows_radeon_pc() -> bool:
@@ -1621,14 +1623,18 @@ def small_windows_radeon_pc() -> bool:
     return total + apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
 
 
-def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
-    free = _cuda_memory_reading("rocm")[0]
+def shared_gpu_room_mib(
+    resident_mib: int,
+    encoder_mib: int,
+    ordinal: Optional[int] = None,
+) -> Optional[int]:
+    free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
     ram = _available_system_memory_mib()
     if free is None or ram is None:
         return None
     ram += apu_dedicated_mib() - SHARED_GPU_KEEP_FREE_MIB
     if sys.platform == "win32":
-        free = min(free, (windows_apu_share_mib(whole = True) or (free, 0))[0])
+        free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
         ram -= encoder_mib
     return max(0, min(int(free), int(ram)) - resident_mib)
 

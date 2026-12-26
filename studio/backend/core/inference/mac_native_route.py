@@ -99,7 +99,6 @@ def _outgrows(
 ) -> bool:
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
     from core.inference.diffusion_memory import (
-        apu_memory_at_best,
         apu_pool_offload_fits,
         estimate_gguf_resident_mib,
         estimate_image_runtime_mib,
@@ -115,7 +114,7 @@ def _outgrows(
     if target.backend == "mps":
         memory = mac_memory_at_best(target)
     else:
-        memory, ram = best or apu_memory_at_best(target) or (None, None)
+        memory, ram = best or (None, None)
         headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if table is None or memory is None:
         return False
@@ -156,7 +155,6 @@ def _native_holds(
     from core.inference import diffusion_memory as dm
 
     if target.backend != "mps":
-        best = best or dm.apu_memory_at_best(target)
         if best is None:
             return False
         need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
@@ -195,9 +193,10 @@ def gguf_outgrows_torch(
     load_blocker: Optional[str] = None,
     allow_oversized: bool = False,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> bool:
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
-    from core.inference.diffusion_memory import _unified_oversize_env
+    from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
 
     if fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
         return False
@@ -224,10 +223,13 @@ def gguf_outgrows_torch(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
+        best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
+        if target.backend != "mps" and best is None:
+            return False
         return (
             bool(size)
-            and _native_holds(fam, base, size, target)
-            and _outgrows(fam, base, size, target)
+            and _native_holds(fam, base, size, target, best)
+            and _outgrows(fam, base, size, target, best)
         )
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine
         logger.debug("native route: could not size %s: %s", repo_id, exc)

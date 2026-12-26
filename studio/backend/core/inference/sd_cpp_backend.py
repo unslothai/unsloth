@@ -3548,11 +3548,12 @@ def _shared_gpu_flags(
     device: Optional[str],
     cancel_event: threading.Event,
     family: Optional[str] = None,
+    ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
     from core.inference.diffusion_memory import free_apu_dedicated_mib, small_windows_radeon_pc
     from core.inference.host_pinning import rocm_is_integrated
 
-    if device != "cuda" or not rocm_is_integrated():
+    if device != "cuda" or not rocm_is_integrated(ordinal):
         return ()
     if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
         return ()
@@ -3564,11 +3565,11 @@ def _shared_gpu_flags(
         logger.info(
             "sd_cpp.placement: the GPU shares 16 GB of RAM; the text encoder runs on the processor"
         )
-        return _SHARED_GPU_FLAGS + attention + _shared_gpu_vae_tile(files, binary, family)
+        return _SHARED_GPU_FLAGS + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
     mapped = _SHARED_GPU_FLAGS + ("--mmap",)
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, mapped):
         return ()
-    own = free_apu_dedicated_mib()
+    own = free_apu_dedicated_mib(ordinal)
     spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB - own)
     if spare is not None:
         spare += own
@@ -3579,11 +3580,11 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
-    return mapped + attention + _shared_gpu_vae_tile(files, binary, family)
+    return mapped + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
 
 
 def _shared_gpu_vae_tile(
-    files: Any, binary: Optional[str], family: Optional[str]
+    files: Any, binary: Optional[str], family: Optional[str], ordinal: Optional[int]
 ) -> tuple[str, ...]:
     try:
         from core.inference.diffusion_memory import shared_gpu_room_mib
@@ -3591,7 +3592,7 @@ def _shared_gpu_vae_tile(
 
         encoders = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
         vae = file_mib(getattr(files, "vae", None))
-        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders)
+        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders, ordinal)
         if room is None or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
             return ()
         tile = sd_cpp_args_mod.gpu_vae_tile_size(
@@ -3610,11 +3611,12 @@ def _with_mmap_when_ram_short(
     device: Optional[str],
     cancel_event: threading.Event,
     family: Optional[str] = None,
+    ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
     flags = tuple(offload or ())
     if not flags:
-        return _shared_gpu_flags(files, binary, device, cancel_event, family)
+        return _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
@@ -4857,7 +4859,13 @@ class SdCppDiffusionBackend:
                     # A started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
                     offload = _with_mmap_when_ram_short(
-                        offload, files, server_binary, device, cancel_event, fam.name
+                        offload,
+                        files,
+                        server_binary,
+                        device,
+                        cancel_event,
+                        fam.name,
+                        _ordinal(),
                     )
                     try:
                         server_offload = _offload_with_device_pin_impl(
@@ -4943,6 +4951,7 @@ class SdCppDiffusionBackend:
                         device,
                         cancel_event,
                         fam.name,
+                        _ordinal(),
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(

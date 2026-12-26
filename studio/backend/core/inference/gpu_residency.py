@@ -794,6 +794,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         load_blocker = blocker,
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
+        gpu_ordinal = gpu_ordinal,
     )
     engine = predict_engine(
         fam,
