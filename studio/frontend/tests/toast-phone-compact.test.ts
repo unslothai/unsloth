@@ -10,7 +10,7 @@ const TOASTER = readSrc("components/ui/sonner.tsx");
 const CSS = readSrc("index.css").replace(/\/\*[\s\S]*?\*\//g, "");
 
 function phoneBlock(): string {
-  const start = CSS.lastIndexOf("@media", CSS.indexOf("--full-text-growth"));
+  const start = CSS.lastIndexOf("@media", CSS.indexOf("--toast-shift"));
   assert.ok(start >= 0, "a phone media block exists");
   let depth = 0;
   for (let i = CSS.indexOf("{", start); i < CSS.length; i++) {
@@ -24,11 +24,11 @@ test("phone toasts cut the description, warnings and errors keep two lines", () 
   const block = phoneBlock();
   assert.match(
     block,
-    /\[data-type\]:not\(\[data-full-text\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 1;[^}]*overflow: hidden;/,
+    /\[data-type\]:not\(\[data-full-text='true'\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 1;[^}]*overflow: hidden;/,
   );
   assert.match(
     block,
-    /:is\(\[data-type='warning'\], \[data-type='error'\]\):not\(\[data-full-text\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 2;/,
+    /:is\(\[data-type='warning'\], \[data-type='error'\]\):not\(\[data-full-text='true'\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 2;/,
   );
 });
 
@@ -39,10 +39,10 @@ test("the untyped model load toast keeps its progress bar whole", () => {
 });
 
 test("a tap on the toast body toggles the whole text and moves the toast below", () => {
-  assert.match(TOASTER, /toast\.toggleAttribute\("data-full-text"\)/);
+  assert.match(TOASTER, /toast\.dataset\.fullText = String\(toast\.dataset\.fullText !== "true"\)/);
   assert.match(TOASTER, /if \(target\.closest\("a,button"\)\) return;/);
-  assert.match(TOASTER, /"--full-text-growth"/);
-  assert.match(phoneBlock(), /~ \[data-sonner-toast\]\s*\{\s*margin-top: var\(--full-text-growth\);/);
+  assert.match(TOASTER, /if \(toast\) shiftToastsBelow\(toast\);/);
+  assert.match(phoneBlock(), /~ \[data-sonner-toast\]\s*\{\s*margin-top: var\(--toast-shift\);/);
 });
 
 test("a phone still shows every toast the caller allows", () => {

@@ -5364,19 +5364,19 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 		padding-top: calc(10px * var(--ui-space-scale, 1)) !important;
 		padding-bottom: calc(12px * var(--ui-space-scale, 1)) !important;
 	}
-	[data-sonner-toast][data-type]:not([data-full-text]) [data-description] {
+	[data-sonner-toast][data-type]:not([data-full-text='true']) [data-description] {
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 1;
 		line-clamp: 1;
 		overflow: hidden;
 	}
-	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text]) [data-description] {
+	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text='true']) [data-description] {
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
 	}
 	[data-sonner-toast][data-full-text]:not([data-removed='true']) ~ [data-sonner-toast] {
-		margin-top: var(--full-text-growth);
+		margin-top: var(--toast-shift);
 	}
 }
 

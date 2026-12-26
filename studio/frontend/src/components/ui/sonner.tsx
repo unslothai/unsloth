@@ -13,6 +13,20 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
+// Sonner places toasts from heights it measures only when their content changes, not on a tap.
+function shiftToastsBelow(toast: HTMLElement): void {
+  const list = toast.parentElement;
+  const next = toast.nextElementSibling as HTMLElement | null;
+  if (!(list && next)) return;
+  const px = (element: HTMLElement, name: string) =>
+    Number.parseFloat(element.style.getPropertyValue(name)) || 0;
+  const measured = px(next, "--offset") - px(toast, "--offset") - px(list, "--gap");
+  const shift = `${toast.offsetHeight - measured}px`;
+  if (list.style.getPropertyValue("--toast-shift") !== shift) {
+    list.style.setProperty("--toast-shift", shift);
+  }
+}
+
 // Phones shorten a toast's description (index.css); a tap shows it whole, a second tap shortens it.
 function toggleFullTextOnTap(scope: HTMLElement): () => void {
   const onClick = (event: MouseEvent) => {
@@ -24,16 +38,23 @@ function toggleFullTextOnTap(scope: HTMLElement): () => void {
     for (const other of scope.querySelectorAll("[data-full-text]")) {
       if (other !== toast) other.removeAttribute("data-full-text");
     }
-    const height = toast.offsetHeight;
-    toast.toggleAttribute("data-full-text");
-    // Sonner places the toasts below from heights it measured earlier.
-    toast.parentElement.style.setProperty(
-      "--full-text-growth",
-      `${toast.offsetHeight - height}px`,
-    );
+    toast.dataset.fullText = String(toast.dataset.fullText !== "true");
   };
+  const changed = new MutationObserver(() => {
+    const toast = scope.querySelector<HTMLElement>("[data-full-text]");
+    if (toast) shiftToastsBelow(toast);
+  });
+  changed.observe(scope, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributeFilter: ["style", "data-full-text"],
+  });
   scope.addEventListener("click", onClick);
-  return () => scope.removeEventListener("click", onClick);
+  return () => {
+    changed.disconnect();
+    scope.removeEventListener("click", onClick);
+  };
 }
 
 // Sonner's setPointerCapture blocks selecting toast text.
