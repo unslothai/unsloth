@@ -8,12 +8,14 @@ import type { ConnectedVideoModel, VideoGenerateRequest } from "../src/features/
 import {
   chargesAfterStop,
   isSecondClick,
+  isUnanswered,
   newRequestId,
   orderNotice,
   requestToSend,
   sendClip,
 } from "../src/features/video/clip-order.ts";
 import { NO_CONNECTED_SETTINGS, parseConnectedSettings } from "../src/features/video/connected-video.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const lost = Object.assign(new Error("interrupted"), { unslothTransportFailure: true });
 const request = (extra: Partial<VideoGenerateRequest> = {}): VideoGenerateRequest => ({
@@ -98,4 +100,22 @@ test("settings kept from the last visit survive a reload, and anything broken is
   for (const raw of [null, "", "{", "null", "[]", '{"duration":"6","ratio":4,"choices":{"resolution":1}}']) {
     assert.deepEqual(parseConnectedSettings(raw), NO_CONNECTED_SETTINGS, String(raw));
   }
+});
+
+test("an answer cut off while it is read counts as unanswered, and a refusal does not", async () => {
+  let response = new Response("{");
+  const { generateVideo } = loadWithStubs<{ generateVideo: (body: object) => Promise<unknown> }>(
+    new URL("../src/features/video/api.ts", import.meta.url),
+    {
+      "@/features/auth": { authFetch: async () => response },
+      "@/lib/format-fastapi-error": { readFastApiError: async () => "no credit" },
+      "@/lib/api-base": {},
+      "@/lib/model-lifecycle-events": {},
+      "@/lib/multi-model-refusal": {},
+      "@/lib/unified-memory-load-refusal": {},
+    },
+  );
+  await assert.rejects(generateVideo({}), isUnanswered);
+  response = new Response("{}", { status: 402 });
+  await assert.rejects(generateVideo({}), (err: Error) => err.message === "no credit" && !isUnanswered(err));
 });
