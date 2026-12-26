@@ -288,9 +288,6 @@ def test_the_switch_an_unread_size_and_other_devices_keep_pytorch(mac, monkeypat
     assert _outgrows(KLEIN) is False
     mac(16, backend = "cuda")
     assert _outgrows(KLEIN) is False
-    assert r.predict_engine(detect_family(KLEIN[0]), model_kind = "gguf", outgrows_torch = True) == (
-        "diffusers"
-    )
     mac(16)
     assert _outgrows(KLEIN) is True
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0")

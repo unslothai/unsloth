@@ -1163,12 +1163,12 @@ const SMALL_SHARED_GPU_GB = 9;
 
 export function isSmallSharedGpu(gpu: {
   loadDeviceSharesHostMemory?: boolean;
-  memoryTotalGb: number;
+  loadDeviceMemoryGb: number;
 }): boolean {
   return (
     gpu.loadDeviceSharesHostMemory === true &&
-    gpu.memoryTotalGb > 0 &&
-    gpu.memoryTotalGb <= SMALL_SHARED_GPU_GB
+    gpu.loadDeviceMemoryGb > 0 &&
+    gpu.loadDeviceMemoryGb <= SMALL_SHARED_GPU_GB
   );
 }
 

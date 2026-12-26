@@ -243,6 +243,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  isSmallSharedGpu,
   pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
@@ -4564,6 +4565,7 @@ export function HubModelPicker({
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   const hostClass = useHostClass(mediaCard);
+  const smallSharedGpu = isSmallSharedGpu(gpu);
   const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
   const slowRows = useSlowMediaRows(mediaCard);
 
@@ -4867,7 +4869,7 @@ export function HubModelPicker({
           }))
       );
     };
-    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
     const unslothRows = orderRecommendedRows({
       seeds: catalogSeedRows,
       results: recommendedSearch.results,
@@ -4924,6 +4926,7 @@ export function HubModelPicker({
     runsCheckpointQuant,
     chatSupportedCheckpointQuant,
     hostClass,
+    smallSharedGpu,
     denseQuantSchemes,
   ]);
 

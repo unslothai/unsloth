@@ -141,8 +141,9 @@ export function imageModelChoices(
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
   host: HostClass = "unknown",
+  smallSharedGpu = false,
 ): ImageModelChoice[] {
-  const pinned = pinnedGroupsFor(catalog, host);
+  const pinned = pinnedGroupsFor(catalog, host, smallSharedGpu);
   const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
