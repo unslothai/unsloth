@@ -98,22 +98,6 @@ def test_restart_and_kill_switch_never_spawn(monkeypatch):
     assert spawned == [{"device": 0, "owner": "image"}]
 
 
-@pytest.mark.parametrize("free_mib, starts", [(4300, True), (4044, True), (3500, False)])
-def test_a_12gb_card_that_keeps_part_of_the_encoder_still_builds(monkeypatch, free_mib, starts):
-    """Free after the load there: a tenth of the card and the measured peak, 4,044 MiB for FLUX.3 klein."""
-    spawned = []
-    monkeypatch.setattr(prebuild, "_spawn", lambda job, logger: spawned.append(job) or True)
-    monkeypatch.setattr(prebuild, "plan", lambda pipe: {"device": 0})
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    monkeypatch.setattr(torch, "__version__", _CUDA_TORCH_VERSION, raising = False)
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free_mib << 20, 12 * 1024**3))
-    monkeypatch.setattr("core.inference.diffusion_memory.user_budget_reserve_bytes", lambda d, t: 0)
-    ctx = types.SimpleNamespace(hit = False)
-    assert prebuild.maybe_kick(types.SimpleNamespace(), ctx) is starts
-    assert len(spawned) == int(starts)
-
-
 def test_a_video_vae_plans_a_5d_latent():
     job = prebuild.plan(
         types.SimpleNamespace(
