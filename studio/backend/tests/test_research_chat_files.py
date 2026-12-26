@@ -737,6 +737,48 @@ def test_a_report_another_chat_writes_before_the_edit_ends_is_not_this_chats(
     assert _files_in(prompts) == ""
 
 
+def test_an_edit_another_chats_call_records_first_is_still_this_chats(chats, monkeypatch):
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    folder, store = str(chats.folder("project-p1")), file_history.store()
+    ended = tools._history_end_file
+
+    def after_the_other_call(history):
+        call = store.begin("thread-2", folder, "turn-2", *tools._history_walk(folder)[:1])
+        ended(history)
+        store.end(call, tools._history_walk(folder)[0])
+
+    monkeypatch.setattr(tools, "_history_end_file", after_the_other_call)
+    chats.edit("thread-1", "report.md", "Paul", old = "Peter")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert _files_in(prompts) == _block("report.md", ARTICLE.replace("Peter", "Paul"))
+
+
+def test_the_numbered_copy_of_an_attachment_is_read_after_a_move_back(chats, monkeypatch):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    chats.attach("thread-2", "draft.md", ARTICLE.encode())
+    chats.edit("thread-1", path, "Paul", old = "Peter")
+    chats.move("thread-1", None)
+    chats.edit("thread-1", path, "1791", old = "1788")
+    chats.edit("thread-2", path, "LOTUS-184", old = "BIRCH-114")
+    chats.move("thread-1", "p1")
+    folder = (chats.folder("project-p1") / path).parent
+    assert sorted(file.name for file in folder.iterdir()) == ["draft (2).md", "draft.md"]
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+
+    text = ARTICLE.strip().replace("Peter", "Paul").replace("1788", "1791")
+    assert _files_in(prompts) == f"<attachment name=draft.md>\n{text}\n</attachment>"
+
+
 def test_an_attachment_written_anew_in_a_project_is_read(chats, monkeypatch):
     chats.project("p1")
     chats.move("thread-1", "p1")

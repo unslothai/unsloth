@@ -461,6 +461,7 @@ def _chat_file(
     thread_id: str,
     session: str,
     name: str,
+    label: str,
     original: str = "",
 ) -> str:
     from core.chat_originals import MAX_BYTES
@@ -491,20 +492,15 @@ def _chat_file(
     except Exception:
         logger.debug("research.chat_file_unreadable", exc_info = True)
         return ""
-    label = os.path.basename(name) if original else name
     return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
 
 
-def _saved_names(thread_id: str, reply: dict, session: str, project: dict) -> list[str]:
-    from core.inference.moved_chats import _history
+def _saved_names(copies: dict, reply: dict, session: str, project: dict) -> list[str]:
     from core.inference.tools import _ATTACHMENTS_DIR
     from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
     from core.rag.conversation_archive import _sandbox_wrapper
 
     kinds = SUPPORTED_UPLOAD_EXTS | DOCUMENT_UPLOAD_EXTS | {".csv", ".tsv"}
-    # A moved chat works on a copy, which can have another name.
-    moved = _history("moved_files", thread_id, session).items()
-    copies = {name: copy for copy, (_digest, name) in moved}
     content = reply.get("content")
     names: list[str] = []
     for part in reversed(content if isinstance(content, list) else []):
@@ -528,12 +524,16 @@ def _read_chat_files(
     thread_id: str, user_message_id: str, changed: dict[str, str], made: dict[str, str]
 ) -> None:
     from core.chat_originals import attachment_sha256
+    from core.inference.moved_chats import _history
     from core.inference.tools import project_session_id, sandbox_attachment_path
     from core.scheduled_tasks.scheduler import _message_pictures
 
     until = time.monotonic() + _CHAT_FILES_SECONDS
     project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
     session = project_session_id(project["id"]) if project else thread_id
+    # A moved chat works on a copy, which can have another name.
+    moved = _history("moved_files", thread_id, session).items()
+    copies = {name: copy for copy, (_digest, name) in moved}
     by_id = {message["id"]: message for message in list_chat_messages(thread_id)}
     branch: list[dict] = []
     message = by_id.pop(user_message_id, None)
@@ -545,13 +545,14 @@ def _read_chat_files(
         if original is None:
             continue
         path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
-        if time.monotonic() < until and (text := _chat_file(thread_id, session, path, original)):
+        file = copies.get(path, path), os.path.basename(path), original
+        if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
             changed[content_to_text(attachment.get("content")).strip()] = text
     # A photo at the question comes first, and can need the room.
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
-    for name in _saved_names(thread_id, branch[1], session, project):
-        if time.monotonic() < until and (text := _chat_file(thread_id, session, name)):
+    for name in _saved_names(copies, branch[1], session, project):
+        if time.monotonic() < until and (text := _chat_file(thread_id, session, name, name)):
             made[text] = name
 
 

@@ -595,13 +595,13 @@ class FileHistory:
                         running.remove(token)
                     if not running:
                         self._active.pop(token.workdir, None)
+            # edit_file writes only the file it names, whoever else runs in the folder.
+            for rel in (paths or ()) if wrote else ():
+                entry = self._load_state(token.workdir).get(rel)
+                if entry is not None:
+                    # Not entry.blob: another chat can have written since.
+                    self._edits[token.chat_id, token.workdir, rel] = entry.blob and wrote
             if checkpoint is not None:
-                # edit_file writes only the file it names, whoever else runs in the folder.
-                for rel in paths or ():
-                    entry = self._load_state(token.workdir).get(rel)
-                    if entry is not None and wrote:
-                        # Not entry.blob: another chat can have written since.
-                        self._edits[token.chat_id, token.workdir, rel] = entry.blob and wrote
                 self._trim_chat(token.chat_id)
             return checkpoint
 
