@@ -905,7 +905,13 @@ def packed_rows_keep_window(model) -> bool:
             alone = last_token(0, 0)
             before = last_token(first, first + outside)
             inside = last_token(first + outside, first + outside + edge)
-        before, inside = ((x - alone).abs().amax(-1).tolist() for x in (before, inside))
+            # The probe before this one runs in evaluation only, where such a model may keep documents apart by itself.
+            other = last_token(0, first) if own_attention else alone
+        before, inside, other = (
+            (x - alone).abs().amax(-1).tolist() for x in (before, inside, other)
+        )
+        if any(o > 0.01 * i for o, i in zip(other, inside)):
+            return False
         # Without the window both changes are of one size. Exactly 0 before it, but for int8's shared scales.
         limited = [i > 0 and b <= 0.01 * i for b, i in zip(before, inside)]
         return limited == [kind == "sliding_attention" for kind in kinds] and any(limited)

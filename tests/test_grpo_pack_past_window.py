@@ -307,6 +307,50 @@ def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
     assert model.training and attention.training
 
 
+def _mixes_documents(attention, when):
+    """The attention of an unsloth_zoo that knows no document borders."""
+    forward = attention.forward
+
+    def mixing(
+        *args,
+        attention_mask = None,
+        **kwargs,
+    ):
+        if when(attention):
+            length = kwargs["position_embeddings"][0].shape[-2]
+            seen = torch.ones(length, length).tril().bool()
+            if attention.sliding_window:
+                seen = seen.triu(1 - attention.sliding_window)
+            attention_mask = torch.zeros(seen.shape).masked_fill(~seen, float("-inf"))[None, None]
+        return forward(*args, attention_mask = attention_mask, **kwargs)
+
+    return mixing
+
+
+def test_gpt_oss_with_an_older_unsloth_zoo_is_not_packed(packing_module, monkeypatch):
+    model = _tiny("gpt_oss", impl = "eager").train()
+    for layer in model.model.layers:
+        monkeypatch.setattr(
+            layer.self_attn, "forward", _mixes_documents(layer.self_attn, lambda attention: True)
+        )
+    _namespace()[HELPER](_trainer(), model)
+    assert model._unsloth_seq_packing_grad_ok is False
+    assert model._unsloth_seq_packing_nograd_ok is False
+    assert not getattr(model, "_unsloth_packed_rows_keep_window", False)
+
+
+def test_gpt_oss_that_mixes_documents_only_in_training_keeps_long_rows_padded(
+    packing_module, monkeypatch
+):
+    model = _tiny("gpt_oss", impl = "eager").train()
+    for layer in model.model.layers:
+        monkeypatch.setattr(
+            layer.self_attn, "forward", _mixes_documents(layer.self_attn, lambda a: a.training)
+        )
+    _namespace()[HELPER](_trainer(), model)
+    assert model._unsloth_packed_rows_keep_window is False
+
+
 def test_gpt_oss_stays_padded_on_rocm(packing_module, monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "7.0")
     model = _tiny("gpt_oss", impl = "eager")
