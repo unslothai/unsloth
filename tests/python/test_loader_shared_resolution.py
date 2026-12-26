@@ -80,13 +80,25 @@ def _resolve(
     base,
     load_in_4bit = False,
     prequantized = False,
+    converted = None,
     **kwargs,
 ):
     monkeypatch.setattr(loader, "USE_MODELSCOPE", False)
     monkeypatch.setattr(loader, "_adapter_base_is_mistral_format", lambda *a: False)
     monkeypatch.setattr(loader, "_fp8_checkpoint_is_prequantized", lambda *a: prequantized)
-    options = dict(use_exact_model_name = False, fast_inference = True, on_model_resolved = None)
-    name, _, _, _, load_in_fp8, _ = loader._resolve_adapter_base(
+    monkeypatch.setattr(
+        loader, "_adapter_base_in_fp8", lambda base, mapped, *a, **k: converted or (mapped, None)
+    )
+    options = dict(
+        use_exact_model_name = False,
+        fast_inference = True,
+        vllm_loads = True,
+        full_finetuning = False,
+        text_only = False,
+        fp8_source = None,
+        on_model_resolved = None,
+    )
+    name, _, _, _, load_in_fp8, *_ = loader._resolve_adapter_base(
         base,
         load_in_4bit,
         False,
@@ -108,6 +120,12 @@ def test_an_fp8_adapter_base_is_not_quantized_to_fp8_again(offline, monkeypatch)
     assert _resolve(monkeypatch, "org/base-FP8", **exact) == ("org/base-FP8", False)
     # No FP8 weights anywhere: the request stays for vLLM to serve.
     assert _resolve(monkeypatch, "unsloth/DeepSeek-R1-0528-Qwen3-8B")[1] is True
+    # A base converted here is tagged with its FP8 mode by the caller, although its folder is named as an FP8 repo.
+    copy = ("/cache/base-fp8-block", "block")
+    assert _resolve(monkeypatch, "org/base", converted = copy, fast_inference = False) == (
+        copy[0],
+        True,
+    )
     # The caller's precision check still has to see a conflicting request.
     assert _resolve(monkeypatch, "unsloth/Llama-3.2-1B-Instruct", load_in_4bit = True)[1] is True
 

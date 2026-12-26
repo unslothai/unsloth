@@ -143,6 +143,14 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
         functools = functools,
         os = os,
         kwargs = {},
+        full_finetuning = False,
+        text_only = False,
+        adapter_fp8_source = None,
+        # No load_in_fp8 here: the mapped name comes back as it is.
+        _adapter_base_in_fp8 = lambda base, mapped, *a, **k: (mapped, None),
+        _adapter_base_revision = lambda *a: None,
+        _vllm_will_load_weights = lambda *a: False,
+        is_vLLM_available = lambda: False,
     )
     with pytest.raises(Probed):
         _run(block.body, scope)

@@ -7,17 +7,35 @@ import {
   artifactForRepoId,
   curatedArtifactFit,
   metOffloadTierRamGb,
+  metSharedMemoryTier,
   type CatalogGroup,
   type DeviceBudget,
 } from "./model-catalog.ts";
 
 export type PickerFitStatus = GgufFitClass | VramFitStatus | "offload";
 
-/** Listing offloadable media keeps Auto's pick; a host pool is never a second allowance. */
+/** No verdict while the one it would get depends on what the backend has not answered yet. */
 export function curatedPickerFit(
   repoId: string,
   catalog: CatalogGroup[],
-  budget: DeviceBudget & { hostPooledMemory?: boolean },
+  budget: DeviceBudget,
+) {
+  const fit = settledPickerFit(repoId, catalog, budget);
+  if (!fit || budget.mediaCapabilitiesPending !== true) return fit;
+  const capable = settledPickerFit(repoId, catalog, {
+    ...budget,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+  });
+  return capable && capable.status !== fit.status
+    ? { ...capable, status: null, ramGb: undefined }
+    : fit;
+}
+
+function settledPickerFit(
+  repoId: string,
+  catalog: CatalogGroup[],
+  budget: DeviceBudget,
 ) {
   const fit = curatedArtifactFit(repoId, catalog, budget);
   if (!fit) return undefined;
@@ -37,7 +55,8 @@ export function curatedPickerFit(
   const withinPool = fit.sizeGb <= allowanceGb;
   const measuredRamGb = hit ? metOffloadTierRamGb(hit.artifact, budget) : undefined;
   const fits = tiered
-    ? fit.fits && (!budget.hostPooledMemory || withinPool)
+    ? fit.fits &&
+      (!budget.hostPooledMemory || withinPool || (hit != null && metSharedMemoryTier(hit.artifact, budget)))
     : (!budget.hostPooledMemory && (fit.fits || measuredRamGb != null)) || withinPool;
   const offloads = fits && ramGb > 0 && fit.sizeGb > budget.gpuGb * 0.7;
   const status = !fits ? ("exceeds" as const) : offloads ? ("offload" as const) : null;

@@ -46,7 +46,7 @@ def _counting_target(
 def _counting_rank(monkeypatch, answer = 1):
     calls = []
 
-    def _rank():
+    def _rank(**_rule):
         calls.append(1)
         return answer
 

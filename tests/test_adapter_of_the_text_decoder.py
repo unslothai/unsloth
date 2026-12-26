@@ -28,7 +28,7 @@ def _run_loader_block(**names):
         if isinstance(node, ast.Try) and "adapter_layout_kwargs" in ast.unparse(node.body)
     ]
     assert len(block) == 1, "FastModel.from_pretrained does not map the names of a saved LoRA"
-    names = dict(names, token = None, revision = None, local_files_only = True)
+    names = dict(names, token = None, adapter_commit = None, local_files_only = True)
     exec(compile(ast.Module(body = block, type_ignores = []), str(LOADER), "exec"), names)
     return names
 

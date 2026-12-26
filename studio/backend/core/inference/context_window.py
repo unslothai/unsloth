@@ -10,6 +10,7 @@ import os
 import bisect
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, Optional
 
 _OMITTED_TOOL_EXCHANGE = "[Earlier tool exchange omitted from the rolling context window.]"
@@ -153,10 +154,6 @@ def estimate_message_tokens_without_unpriced_media(message: dict) -> int:
     return estimate_message_tokens(_message_without_unpriced_media(message))
 
 
-def estimate_messages_tokens_without_unpriced_media(messages: list[dict]) -> int:
-    return sum(estimate_message_tokens_without_unpriced_media(message) for message in messages)
-
-
 def estimate_messages_tokens(messages: list[dict]) -> int:
     return sum(estimate_message_tokens(message) for message in messages)
 
@@ -230,9 +227,37 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+def goes_on_from_notes(message: dict) -> bool:
+    """The user turn Studio writes behind the notes of a cut thought."""
+    from core.inference.tool_call_parser import continue_after_length_message
+    return (
+        message.get("role") == "user" and message.get("content") == continue_after_length_message()
+    )
+
+
+def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    for at in range(len(groups) - 1, -1, -1):
+        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+            return at
+    return None
+
+
+def window_groups(messages: list[dict]) -> list[list[dict]]:
+    """``group_turns``, with the notes of a cut thought beside the turn that goes on from them."""
+    groups: list[list[dict]] = []
+    for group in group_turns(messages):
+        if goes_on_from_notes(group[0]) and groups:
+            notes = groups[-1][-1]
+            if notes.get("role") == "assistant" and not notes.get("tool_calls"):
+                group.insert(0, groups[-1].pop())
+                if not groups[-1]:
+                    groups.pop()
+        groups.append(group)
+    return groups
+
+
 class Shortened(dict):
-    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
-    messages by identity must not take it for dropped."""
+    """A shorter copy. What tracks messages by identity must not take its ``source`` for dropped."""
 
     def __init__(self, message: dict, **shown):
         super().__init__(message, **shown)
@@ -240,6 +265,16 @@ class Shortened(dict):
 
     def __reduce__(self):
         return dict, (dict(self),)
+
+
+class WithoutThought(Shortened):
+    def __init__(self, message: dict):
+        super().__init__(message)
+        self.pop("reasoning_content", None)
+
+
+# Set while a prompt is counted as if the template did not keep the thoughts of earlier turns.
+counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
 
 
 def source_of(message: dict) -> dict:
@@ -265,7 +300,7 @@ def truncate_oldest_messages(
     if not messages or (keep_ratio >= 1.0 and min_dropped <= 0):
         return messages, 0
 
-    groups = group_turns(messages)
+    groups = window_groups(messages)
 
     if len(groups) <= 1:
         return messages, 0
@@ -275,19 +310,21 @@ def truncate_oldest_messages(
     target_estimate = int(current_estimate * max(0.0, keep_ratio))
     dropped = 0
     protected_ids = protected_message_ids or set()
-    latest_user_group = next(
+    latest_user_group = newest_users_group(groups)
+    # The newest notes are the only copy of a cut thought: each set is made from the ones before.
+    newest_notes = max(
         (
             index
-            for index in range(len(groups) - 1, -1, -1)
-            if any(message.get("role") == "user" for message in groups[index])
+            for index in range(1 + (latest_user_group or 0), len(groups))
+            if any(map(goes_on_from_notes, groups[index]))
         ),
-        None,
+        default = None,
     )
     protected_groups = {
         index
         for index, group in enumerate(groups)
         if index == len(groups) - 1
-        or index == latest_user_group
+        or index in (latest_user_group, newest_notes)
         or any(message.get("role") in ("system", "developer") for message in group)
         or any(id(message) in protected_ids for message in group)
     }
@@ -619,7 +656,6 @@ _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceb
 _INCONCLUSIVE_REPLY_MARKERS = (
     "no context room left",
     "chars for the model;",
-    # A creation whose other edits were left out.
     "edit(s) of this call were not made",
 )
 
@@ -649,19 +685,26 @@ def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[
 _THOUGHT_END_CHARS = 600
 
 
+def ends_of_own_text(message: dict) -> dict:
+    ends = {}
+    for key, mark in (("reasoning_content", ""), ("content", "[… omitted …]\n")):
+        if not isinstance(message.get(key), str):
+            continue
+        # A thought written into the answer stays closed.
+        *thought, text = message[key].rsplit("</think>", 1)
+        if len(text) > 2 * _THOUGHT_END_CHARS:
+            end = text[-_THOUGHT_END_CHARS:]
+            ends[key] = "</think>".join([*thought, mark + (end.partition(" ")[2] or end)])
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    return Shortened(message, tool_calls = [*message["tool_calls"]], **ends) if ends else message
+
+
 def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
-    """One just-run call with its arguments compacted, and of a long thought before it only the end:
-    both give way to its result, which is what the model asked for."""
     shortened = compact_executed_call_arguments(messages, call_id)
     at = _last_index_with_call(shortened, call_id) if call_id else -1
-    thought = shortened[at].get("reasoning_content") if at >= 0 else None
-    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+    if at < 0:
         return shortened
-    end = thought[-_THOUGHT_END_CHARS:]
-    end = end.partition(" ")[2] or end
-    # Its own list of calls: later calls of the batch join the copy and its source.
-    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
-    return [*shortened[:at], cut, *shortened[at + 1 :]]
+    return [*shortened[:at], ends_of_own_text(shortened[at]), *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
@@ -738,6 +781,7 @@ _DID_NOT_RUN_MARKERS = (
     "nothing ran",
     "nothing was run",
     "nothing was written",
+    "this call did not run",
 )
 
 
@@ -1269,13 +1313,15 @@ def fit_rolling_context(
 # withSandboxAttachmentPaths' note (sandbox-attachments.ts): only these attachments have a copy to point at.
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
-    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*)?\]\n'
+    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
+    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 # The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
 # The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
 _LABELLED_TEXT_RE = re.compile(r"\[[A-Z]+: [^\n]*\]\n")
+_TRAILING_NOTES_RE = re.compile(r"(?:\n{1,2}\[[^\n]*\])*")
 # Room left for the fit's own additions (carried block, recall), so a cut turn is not refused one step later.
 _ATTACHMENT_FIT_MARGIN = 0.125
 # No tokenizer packs more characters than this into one token, so a longer body cannot fit and is never counted.
@@ -1348,10 +1394,12 @@ def _attachment_spans(text: str):
 
 def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
     """Attachments longer than ``keep_chars`` keep their first whole lines (``excerpt``) or only their path."""
-    spans = list(_attachment_spans(text))
+    # Split off first: a PDF's text has no closing tag, so they would be cut as part of it.
+    files, named = _split_named_lines(text)
+    spans = list(_attachment_spans(files))
     if not spans:
         return text
-    out = [text[: spans[0][0].start()]]
+    out = [files[: spans[0][0].start()]]
     for note, opened, inner, close, tail in spans:
         name, path = note.group("name"), note.group("path")
         if len(inner) <= keep_chars:
@@ -1372,9 +1420,10 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
             )
         else:
             out.append(
-                f"[{name} ({total} lines) is too long for the context window to show. {where}.]{tail}"
+                f"[{name} ({total} lines) is too long for the context window to show. "
+                f"{where}{note.group('edit') or ''}.]{tail}"
             )
-    return "".join(out)
+    return "".join(out) + named
 
 
 def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
@@ -1392,6 +1441,30 @@ def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
     return content
 
 
+def _split_named_lines(text: str) -> tuple[str, str]:
+    """The text without the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with, and those blocks."""
+    closing, named = "\n</attachment_lines>", ""
+    while (end := text.rfind(closing)) >= 0:
+        end += len(closing)
+        start = text.rfind("\n<attachment_lines name=", 0, end)
+        # Only Studio's own bracketed notes (mcp_image.note_attached_image) may follow.
+        if start < 0 or not _TRAILING_NOTES_RE.fullmatch(text, end):
+            break
+        text, named = text[:start] + text[end:], text[start:end] + named
+    return text, named
+
+
+def _without_named_lines(content: Any) -> Any:
+    if isinstance(content, list):
+        return [
+            {**part, "text": _without_named_lines(part["text"])}
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            else part
+            for part in content
+        ]
+    return _split_named_lines(content)[0] if isinstance(content, str) else content
+
+
 def _attachment_body_chars(message: dict) -> int:
     content = message.get("content")
     if isinstance(content, str):
@@ -1404,7 +1477,10 @@ def _attachment_body_chars(message: dict) -> int:
         ]
     else:
         return 0
-    return max((len(span[2]) for text in texts for span in _attachment_spans(text)), default = 0)
+    return max(
+        (len(span[2]) for text in texts for span in _attachment_spans(_without_named_lines(text))),
+        default = 0,
+    )
 
 
 def fit_oversized_attachments(
@@ -1423,7 +1499,13 @@ def fit_oversized_attachments(
         for index, message in enumerate(messages)
         if message.get("role") == "user" and _attachment_body_chars(message)
     ]
-    if not attached:
+    named = [
+        (index, bare)
+        for index, message in enumerate(messages)
+        if message.get("role") == "user"
+        and (bare := _without_named_lines(message.get("content"))) != message.get("content")
+    ]
+    if not attached and not named:
         return messages
     budget = prompt_budget(context_length, max_tokens)
     # The margin sizes a cut; it never decides one, or a file that fits would lose its end.
@@ -1432,6 +1514,16 @@ def fit_oversized_attachments(
         return messages
     latest = max(index for index, message in enumerate(messages) if message.get("role") == "user")
     base = [message for message in messages if message.get("role") == "system"]
+    for index, bare in named:
+        message = messages[index]
+
+        def smallest(content: Any) -> int:
+            content = _cut_content(content, 0, excerpt = index == latest)
+            return count_tokens([*base, {**message, "content": content}])
+
+        # Named lines only repeat the file, so they never cost the turn its place.
+        if smallest(message["content"]) > budget >= smallest(bare):
+            message["content"] = bare
     for index in attached:
         message = messages[index]
         excerpt = index == latest

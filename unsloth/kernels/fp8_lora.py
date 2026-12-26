@@ -1081,10 +1081,13 @@ def eligible_base(module) -> Optional[str]:
     return None
 
 
-def offload_supported() -> bool:
-    """The host master needs a quantized-weight dgrad and one process owning the weights."""
+def offload_supported(ddp: bool = False) -> bool:
+    """The host master needs a quantized-weight dgrad and one process owning the weights. `ddp`: the caller knows that
+    each rank holds whole weights DDP does not touch."""
     if not _OFFLOAD_MASTER or _DGRAD_DTYPE is None:
         return False
+    if ddp:
+        return True
     try:
         if int(os.environ.get("WORLD_SIZE", "1")) > 1:
             return False
@@ -1505,8 +1508,12 @@ def detach_fp8_lora_base(
     hook = module.__dict__.pop("_unsloth_fp8_lora_load_hook", None)
     if hook is not None:
         hook.remove()
+    if state is None:
+        # Detached before (a restore that ran out of memory is retried): the methods are the layer's own again.
+        return
     module.__dict__.pop("forward", None)
     module.__dict__.pop("_apply", None)
+    module.__dict__.update(getattr(state, "module_methods", {}))
 
 
 def fp8_lora_memory(model) -> dict:

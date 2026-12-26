@@ -22,9 +22,10 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from .._fp8_adapter import point_adapters_at_original, record_fp8_source
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
-from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
 from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
@@ -74,6 +75,7 @@ from .lora_init import (
 )
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .bnb_auto_offload import offload_4bit_that_does_not_fit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
@@ -83,6 +85,7 @@ from .loader_utils import (
     OFFLOAD_EMBEDDING_AUTO,
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
+    _adapter_fp8_source,
     _fp8_load_as_is,
     _fp8_checkpoint_is_prequantized,
     _is_fp8_checkpoint_name,
@@ -93,6 +96,8 @@ from .loader_utils import (
     _loaded_quant_method,
     _fp8_needs_offline_quantize,
     _offline_quantize_to_fp8,
+    _allow_perblock_checkpoint,
+    _enable_float8_tensor_backward,
     _tag_model_with_fp8_torchao_config,
     get_model_name,
     gpt_oss_checkpoint_has_fused_experts,
@@ -109,6 +114,7 @@ from .loader_utils import (
     _memo_config_probe,
     _resolved_revision,
     _cached_missing_adapter_error,
+    _probed_adapter_commit,
     _restore_load_scoped_env,
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
@@ -329,6 +335,67 @@ def _revision_for_resolved_repo(
         f"`{model_name}`, which does not have that revision.{remedy}"
     )
     return None
+
+
+def _adapter_base_in_fp8(
+    base,
+    mapped,
+    source,
+    load_in_fp8,
+    fast_inference,
+    full_finetuning,
+    load_in_4bit,
+    load_in_8bit,
+    load_in_16bit,
+    *,
+    text_only = False,
+    token = None,
+    trust_remote_code = False,
+):
+    revision = (source or {}).get("revision")
+    if load_in_fp8 == False:
+        if (source or {}).get("load_in_fp8") and _first_fp8_notice_of_this_load(base):
+            pinned = f" at revision `{revision}`" if revision is not None else ""
+            print(
+                f"Unsloth: this LoRA was trained on `{base}`{pinned} converted to FP8. To load it the same way, pass "
+                f"`load_in_4bit = False, load_in_fp8 = {source['load_in_fp8']!r}`."
+            )
+        return mapped, None
+    if (
+        _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
+        or not _fp8_needs_offline_quantize(mapped, base, fast_inference)
+        or _fp8_load_as_is(base, revision, token, trust_remote_code)
+    ):
+        return mapped, None
+    if load_in_fp8 is True and (source or {}).get("load_in_fp8") == "block":
+        load_in_fp8 = "block"
+    fp8_mode = _get_fp8_mode_and_check_settings(
+        load_in_fp8, fast_inference, full_finetuning, load_in_4bit, load_in_8bit, load_in_16bit
+    )
+    return (
+        _offline_quantize_to_fp8(
+            base,
+            fp8_mode,
+            text_only = text_only,
+            revision = revision,
+            token = token,
+            trust_remote_code = trust_remote_code,
+        ),
+        fp8_mode,
+    )
+
+
+def _adapter_base_revision(source, fp8_mode, model_name, base, use_exact_model_name, vllm_loads):
+    revision = (source or {}).get("revision")
+    if revision is None or fp8_mode is not None:
+        return None
+    if vllm_loads:
+        logger.warning_once(
+            f"Unsloth: Ignoring revision = `{revision}` of `{base}` since vLLM loads weights "
+            "from the default branch. Use `fast_inference = False` to load a pinned revision."
+        )
+        return None
+    return _revision_for_resolved_repo(revision, model_name, base, not use_exact_model_name)
 
 
 def _record_modelscope_repo_id(model, repo_id, local_dir):
@@ -966,7 +1033,9 @@ def _sync_registered_auto_classes(auto_model):
     for config_class, model_class in list(extra.items()):
         if not isinstance(model_class, type):
             continue
-        module = sys.modules.get(getattr(model_class, "__module__", None) or "")
+        # A class of Unsloth's own names the modeling module it was added to; its source lives elsewhere.
+        home = getattr(model_class, "_unsloth_modeling_module", None) or model_class.__module__
+        module = sys.modules.get(home or "")
         current = getattr(module, model_class.__name__, None) if module is not None else None
         if (
             isinstance(current, type)
@@ -1667,6 +1736,10 @@ def _reattach_saved_mtp_head(
     if not os.path.isfile(os.path.join(adapter_dir, "mtp_head.safetensors")):
         if os.path.isdir(adapter_dir):
             return
+        from .loader_utils import _cached_as_missing
+
+        if _cached_as_missing(adapter_dir, "mtp_head.safetensors", revision, cache_dir):
+            return
         try:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(
@@ -1843,11 +1916,18 @@ def _lora_dtype_peft(fn):
         from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
 
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
-        out = fn(model, *args, **kwargs)
+        from ._utils import LORA_CALL
+
+        call = {"dtype": lora_dtype}
+        token = LORA_CALL.set(call)
+        try:
+            out = fn(model, *args, **kwargs)
+        finally:
+            LORA_CALL.reset(token)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
-            if _auto_lora_dtype(model_out) is not None:
+            if call.get("planned_bf16") or _auto_lora_dtype(model_out) is not None:
                 from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
                 for name, p in model_out.named_parameters():
                     if (
@@ -2035,9 +2115,11 @@ def _probe_checkpoint_configs(
     kwargs,
     modelscope_repo_id,
     modelscope_dir,
+    revision,
+    load_in_fp8,
     user_config = None,
 ):
-    """Read a resolved name's model config and adapter config. Returns both (None for the one it lacks), the config the model types came from and the model types; raises naming both failures if it has neither."""
+    """Read a resolved name's model config and adapter config. Returns both (None for the one it lacks), the config the model types came from, the model types and the adapter's FP8 source; raises naming both failures if it has neither."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     model_config, peft_config = user_config, None
@@ -2126,7 +2208,18 @@ def _probe_checkpoint_configs(
     if peft_config is not None:
         # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
         _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
+        # Before the model types are read: it can put the original base back into peft_config.
+        adapter_fp8_source = _adapter_fp8_source(
+            model_name,
+            peft_config,
+            load_in_fp8,
+            token = token,
+            revision = revision,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+        )
     else:
+        adapter_fp8_source = None
         # The snapshot the config probe pinned, which the weight load reuses.
         _refuse_network_share_raw_adapter_base(
             modelscope_repo_id or model_name,
@@ -2144,12 +2237,18 @@ def _probe_checkpoint_configs(
     model_types = get_transformers_model_type(
         model_type_config, trust_remote_code = trust_remote_code
     )
-    return model_config, peft_config, model_type_config, model_types
+    return model_config, peft_config, model_type_config, model_types, adapter_fp8_source
 
 
 @_hub_progress_bars_off()
-def _adapter_base_config(model_name, token, trust_remote_code, kwargs):
-    # No revision: the caller's ref names the adapter repo, and the base loads unpinned.
+def _adapter_base_config(
+    model_name,
+    token,
+    trust_remote_code,
+    kwargs,
+    revision = None,
+):
+    # `revision` is the base's own, never the caller's, which names the adapter repo.
     return _memo_config_probe(
         AutoConfig.from_pretrained,
         model_name,
@@ -2157,6 +2256,7 @@ def _adapter_base_config(model_name, token, trust_remote_code, kwargs):
         trust_remote_code = trust_remote_code,
         local_files_only = kwargs.get("local_files_only", False),
         cache_dir = kwargs.get("cache_dir"),
+        **({"revision": revision} if revision is not None else {}),
     )
 
 
@@ -2173,9 +2273,13 @@ def _resolve_adapter_base(
     trust_remote_code,
     use_exact_model_name,
     fast_inference,
+    vllm_loads,
+    full_finetuning,
+    text_only,
+    fp8_source,
     on_model_resolved,
 ):
-    """Map an adapter's base to the repo to load. Returns its name, the precision flags, and the (repo id, folder) of a ModelScope download or None."""
+    """Map an adapter's base to the repo to load. Returns its name, the precision flags, the mode of an offline FP8 conversion or None, the base's revision, and the (repo id, folder) of a ModelScope download or None."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
@@ -2190,12 +2294,27 @@ def _resolve_adapter_base(
             quantization_config = None if fast_inference else quantization_config,
         )
         model_name = map_name(load_in_fp8 = load_in_fp8)
-        if load_in_fp8 != False and not _is_fp8_checkpoint_name(model_name):
-            # No FP8 copy: load the 16-bit one, not the 4-bit repo the adapter may have been trained on.
+        if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
+            # Trained on a 4-bit repo without an FP8 copy: load the 16-bit one.
             model_name = map_name(load_in_fp8 = False)
+    model_name, fp8_mode = _adapter_base_in_fp8(
+        base_name,
+        model_name,
+        fp8_source,
+        load_in_fp8,
+        fast_inference,
+        full_finetuning,
+        load_in_4bit,
+        load_in_8bit,
+        load_in_16bit,
+        text_only = text_only,
+        token = token,
+        trust_remote_code = trust_remote_code,
+    )
     # As for a requested name: no online FP8 (and its H100 gate) on top of FP8 weights. Conflicting flags are left to the caller's precision check.
     if (
         load_in_fp8 != False
+        and fp8_mode is None
         and not _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
         and (
             (model_name != base_name and _is_fp8_checkpoint_name(model_name))
@@ -2224,12 +2343,16 @@ def _resolve_adapter_base(
         folder = _modelscope_snapshot_or_none(model_name)
         if folder is not None:
             snapshot, model_name = (model_name, folder), folder
+    base_revision = _adapter_base_revision(
+        fp8_source, fp8_mode, model_name, base_name, use_exact_model_name, vllm_loads
+    )
     # After the -bf16 rule: the view path no longer carries the source's suffix.
-    # No revision: the caller's ref names the adapter repo, and the base loads unpinned.
-    if _adapter_base_is_mistral_format(model_name, token, None, local_files_only, cache_dir):
+    if _adapter_base_is_mistral_format(
+        model_name, token, base_revision, local_files_only, cache_dir
+    ):
         model_name = (
             prepare_mistral_format_checkpoint(
-                model_name, token, None, local_files_only, cache_dir = cache_dir
+                model_name, token, base_revision, local_files_only, cache_dir = cache_dir
             )
             or model_name
         )
@@ -2239,6 +2362,8 @@ def _resolve_adapter_base(
         load_in_8bit,
         load_in_16bit,
         load_in_fp8,
+        fp8_mode,
+        base_revision,
         snapshot,
     )
 
@@ -2292,6 +2417,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -2606,6 +2732,7 @@ class FastLanguageModel(FastLlamaModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        adapter_base_revision = None
         fp8_kept_for_int8 = False
         requested_fp8 = load_in_fp8
         fp8_prequantized_request = False
@@ -2746,7 +2873,7 @@ class FastLanguageModel(FastLlamaModel):
             base_revision = None
 
         local_files_only = kwargs.get("local_files_only", False)
-        model_config, peft_config, _, model_types = _probe_checkpoint_configs(
+        model_config, peft_config, _, model_types, adapter_fp8_source = _probe_checkpoint_configs(
             model_name,
             base_revision,
             adapter_revision,
@@ -2755,8 +2882,16 @@ class FastLanguageModel(FastLlamaModel):
             kwargs,
             modelscope_repo_id = modelscope_repo_id,
             modelscope_dir = modelscope_dir,
+            revision = revision,
+            load_in_fp8 = load_in_fp8,
         )
         is_peft = peft_config is not None
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if is_peft and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
             model_type = model_types[0]
@@ -2764,24 +2899,37 @@ class FastLanguageModel(FastLlamaModel):
             model_type = model_types
 
         if is_peft:
-            model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8, _snapshot = (
-                _resolve_adapter_base(
-                    peft_config.base_model_name_or_path,
-                    load_in_4bit,
-                    load_in_8bit,
-                    load_in_16bit,
-                    load_in_fp8,
-                    kwargs,
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    use_exact_model_name = use_exact_model_name,
-                    fast_inference = fast_inference,
-                    on_model_resolved = on_model_resolved,
-                )
+            (
+                model_name,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                fp8_mode,
+                adapter_base_revision,
+                _snapshot,
+            ) = _resolve_adapter_base(
+                peft_config.base_model_name_or_path,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                kwargs,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                use_exact_model_name = use_exact_model_name,
+                fast_inference = fast_inference,
+                vllm_loads = _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+                full_finetuning = full_finetuning,
+                text_only = text_only,
+                fp8_source = adapter_fp8_source,
+                on_model_resolved = on_model_resolved,
             )
             if _snapshot is not None:
                 modelscope_repo_id, modelscope_dir = _snapshot
-            model_config = _adapter_base_config(model_name, token, trust_remote_code, kwargs)
+            model_config = _adapter_base_config(
+                model_name, token, trust_remote_code, kwargs, adapter_base_revision
+            )
             _raise_if_modeling_ignores_config(model_config, model_types)
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
@@ -2928,8 +3076,17 @@ class FastLanguageModel(FastLlamaModel):
             base_revision = _revision_for_resolved_repo(
                 base_revision, model_name, old_model_name, mapper_moved_name
             )
+        elif adapter_base_revision is not None and fast_inference:
+            adapter_base_revision = _adapter_base_revision(
+                adapter_fp8_source,
+                fp8_mode,
+                model_name,
+                peft_config.base_model_name_or_path,
+                use_exact_model_name,
+                False,
+            )
         # A PEFT load resolved model_name to the base, which the caller's ref is not for.
-        model_revision = base_revision if not is_peft else None
+        model_revision = base_revision if not is_peft else adapter_base_revision
 
         load_in_4bit_kwargs = load_in_4bit
         load_in_8bit_kwargs = load_in_8bit
@@ -2955,6 +3112,7 @@ class FastLanguageModel(FastLlamaModel):
         except Exception as e:
             print(f"Unsloth: Could not patch bitsandbytes for torch.compile - {e}")
 
+        _allow_perblock_checkpoint(model_config)
         model, tokenizer = dispatch_model.from_pretrained(
             model_name = model_name,
             max_seq_length = max_seq_length,
@@ -2992,6 +3150,7 @@ class FastLanguageModel(FastLlamaModel):
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
         )
+        record_fp8_source(model, model_name)
         # Also a caller's FineGrainedFP8Config(dequantize = True) and transformers' own pre-sm89 / CPU
         # dequantize; a no-op unless the load kept Fp8Dequantize conversions.
         _drop_fp8_dequantize_conversions(model)
@@ -3051,6 +3210,8 @@ class FastLanguageModel(FastLlamaModel):
 
         if load_in_fp8 != False:
             _tag_model_with_fp8_torchao_config(model, fp8_mode)
+        elif _loaded_quant_method(model.config) == "torchao":
+            _enable_float8_tensor_backward(model)
 
         if is_peft:
             # From huggingface/peft#184. Warm the adapter repo: PeftModel downloads it in-process and can hang on Xet, and it always loads in-process, so warm it even under fast_inference.
@@ -3076,7 +3237,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -3088,7 +3249,7 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -3097,7 +3258,7 @@ class FastLanguageModel(FastLlamaModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -3116,12 +3277,13 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     is_trainable = True,
                     trust_remote_code = trust_remote_code,
                     **peft_load_kwargs,
                 )
+            point_adapters_at_original(model, adapter_fp8_source)
             restore_embedding_for_trained_tokens(model)
             if fast_pissa:
                 record_fast_pissa(model)
@@ -3129,7 +3291,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
@@ -3245,6 +3407,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -3542,6 +3705,7 @@ class FastModel(FastBaseModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        adapter_base_revision = None
         fp8_kept_for_int8 = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
@@ -3705,20 +3869,30 @@ class FastModel(FastBaseModel):
             return _mark_requested_float32(model, user_float32), tokenizer
 
         try:
-            model_config, peft_config, _model_type_config, model_types = _probe_checkpoint_configs(
-                model_name,
-                base_revision,
-                adapter_revision,
-                token,
-                trust_remote_code,
-                kwargs,
-                modelscope_repo_id = modelscope_repo_id,
-                modelscope_dir = modelscope_dir,
-                user_config = user_config,
+            model_config, peft_config, _model_type_config, model_types, adapter_fp8_source = (
+                _probe_checkpoint_configs(
+                    model_name,
+                    base_revision,
+                    adapter_revision,
+                    token,
+                    trust_remote_code,
+                    kwargs,
+                    modelscope_repo_id = modelscope_repo_id,
+                    modelscope_dir = modelscope_dir,
+                    revision = revision,
+                    load_in_fp8 = load_in_fp8,
+                    user_config = user_config,
+                )
             )
         except _LegacyDiffusionConfig:
             return _dispatch_diffusion()
         is_peft = peft_config is not None
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if is_peft and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
@@ -3893,6 +4067,7 @@ class FastModel(FastBaseModel):
             ):
                 _set_partial_compile_disable()
         elif "nemochonk," in model_types_all:
+            # Block compile recompiled 666 times in 26 steps (3.4 s per step, not 0.5); fused_steps.py fuses instead.
             _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
@@ -4009,26 +4184,39 @@ class FastModel(FastBaseModel):
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
 
         if is_peft:
-            model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8, _snapshot = (
-                _resolve_adapter_base(
-                    peft_config.base_model_name_or_path,
-                    load_in_4bit,
-                    load_in_8bit,
-                    load_in_16bit,
-                    load_in_fp8,
-                    kwargs,
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    use_exact_model_name = use_exact_model_name,
-                    fast_inference = fast_inference,
-                    on_model_resolved = on_model_resolved,
-                )
+            (
+                model_name,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                fp8_mode,
+                adapter_base_revision,
+                _snapshot,
+            ) = _resolve_adapter_base(
+                peft_config.base_model_name_or_path,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                kwargs,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                use_exact_model_name = use_exact_model_name,
+                fast_inference = fast_inference,
+                vllm_loads = fast_inference and is_vLLM_available(),
+                full_finetuning = full_finetuning,
+                text_only = text_only,
+                fp8_source = adapter_fp8_source,
+                on_model_resolved = on_model_resolved,
             )
             if _snapshot is not None:
                 modelscope_repo_id, modelscope_dir = _snapshot
             model_config = user_config
             if model_config is None:
-                model_config = _adapter_base_config(model_name, token, trust_remote_code, kwargs)
+                model_config = _adapter_base_config(
+                    model_name, token, trust_remote_code, kwargs, adapter_base_revision
+                )
             _raise_if_modeling_ignores_config(model_config, model_types)
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
@@ -4103,8 +4291,7 @@ class FastModel(FastBaseModel):
         use_gradient_checkpointing = apply_unsloth_gradient_checkpointing(
             use_gradient_checkpointing, max_seq_length, dtype
         )
-        restore_transformers_family(model_types)
-        with redirector:
+        with stock_transformers_family(model_types), redirector:
             patch_loss_functions(torch_compile = False)
             model_types, supports_sdpa = unsloth_compile_transformers(
                 dtype = dtype,
@@ -4179,7 +4366,7 @@ class FastModel(FastBaseModel):
         # Class probes below fetch remote modeling code exactly as the load will.
         _probe_hub_kwargs = dict(
             trust_remote_code = trust_remote_code,
-            revision = base_revision if not is_peft else None,
+            revision = base_revision if not is_peft else adapter_base_revision,
             code_revision = kwargs.get("code_revision", None),
             token = token,
             cache_dir = kwargs.get("cache_dir", None),
@@ -4243,7 +4430,7 @@ class FastModel(FastBaseModel):
                         model_name,
                         trust_remote_code = trust_remote_code,
                         token = token,
-                        revision = base_revision if not is_peft else None,
+                        revision = base_revision if not is_peft else adapter_base_revision,
                         local_files_only = local_files_only,
                         fast_inference = fast_inference,
                         subfolder = kwargs.get("subfolder"),
@@ -4410,7 +4597,7 @@ class FastModel(FastBaseModel):
                 base_revision, model_name, old_model_name, mapper_moved_name
             )
         # A PEFT load resolved model_name to the base, which the caller's ref is not for.
-        model_revision = base_revision if not is_peft else None
+        model_revision = base_revision if not is_peft else adapter_base_revision
 
         # _grow_vocab_for_adapter resizes the embedding after the load, which the offload hooks do not survive.
         _adapter_grows_vocab = False
@@ -4438,6 +4625,7 @@ class FastModel(FastBaseModel):
                 and _adapter_rows > _base_vocab
             )
 
+        _allow_perblock_checkpoint(model_config)
         model, tokenizer = FastBaseModel.from_pretrained(
             model_name = model_name,
             max_seq_length = max_seq_length,
@@ -4493,6 +4681,7 @@ class FastModel(FastBaseModel):
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
         )
+        record_fp8_source(model, model_name)
 
         if resize_model_vocab is not None:
             _resize_vocab(model, resize_model_vocab)
@@ -4549,6 +4738,8 @@ class FastModel(FastBaseModel):
 
         if load_in_fp8 != False:
             _tag_model_with_fp8_torchao_config(model, fp8_mode)
+        elif _loaded_quant_method(model.config) == "torchao":
+            _enable_float8_tensor_backward(model)
 
         if is_peft:
             # Gemma4 ClippableLinear wraps nn.Linear and PEFT cannot inject LoRA on it directly, so patch PEFT to target the inner .linear child (same patch as vision.py). See huggingface/peft#3129.
@@ -4622,7 +4813,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -4634,7 +4825,7 @@ class FastModel(FastBaseModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -4642,7 +4833,7 @@ class FastModel(FastBaseModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -4661,7 +4852,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         **peft_load_kwargs,
                     )
@@ -4684,7 +4875,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         is_trainable = True,
                         trust_remote_code = trust_remote_code,
@@ -4695,6 +4886,7 @@ class FastModel(FastBaseModel):
                 if _clippable_linear_cls is not None:
                     _LoraModel._create_and_replace = _original_car
 
+            point_adapters_at_original(model, adapter_fp8_source)
             restore_embedding_for_trained_tokens(model)
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code
@@ -4705,7 +4897,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )

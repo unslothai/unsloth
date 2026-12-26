@@ -84,35 +84,59 @@ def _make_base(directory):
     )
     torch.manual_seed(0)
     model = Qwen3ForCausalLM(config).to(torch.bfloat16)
-    model.save_pretrained(directory)
-    tokenizer.save_pretrained(directory)
+    # Written before the ranks start: transformers 5 writes a checkpoint on rank 0 only.
+    for path, limit in ((directory, "5GB"), (f"{directory}_in_four", "200KB")):
+        model.save_pretrained(path, max_shard_size = limit)
+        tokenizer.save_pretrained(path)
 
 
 def _load(
     base,
     lora = True,
     qat = None,
+    grow = 0,
+    second_adapter = False,
+    four_bit = False,
+    **lora_options,
 ):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from unsloth.save import patch_saving_functions
 
-    model = AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16)
+    config = None
+    if four_bit:
+        from transformers import BitsAndBytesConfig
+        config = BitsAndBytesConfig(
+            load_in_4bit = True,
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_compute_dtype = torch.bfloat16,
+        )
+    model = AutoModelForCausalLM.from_pretrained(
+        base, dtype = torch.bfloat16, quantization_config = config
+    )
+    # Older transformers record {"": "cpu"} for a 4-bit load here, which the sharding reads as offloading.
+    model.__dict__.pop("hf_device_map", None)
     tokenizer = AutoTokenizer.from_pretrained(base)
     if qat is not None:
         from unsloth.models._utils import _prepare_model_for_qat
         _prepare_model_for_qat(model, qat)
+    if grow:
+        torch.manual_seed(2)
+        model.resize_token_embeddings(model.config.vocab_size + grow)
     if lora:
         from peft import LoraConfig, get_peft_model
+
         torch.manual_seed(1)
-        model = get_peft_model(
-            model,
-            LoraConfig(
-                r = 4,
-                lora_alpha = 8,
-                target_modules = ["q_proj", "v_proj", "down_proj"],
-                init_lora_weights = False,  # random B: the merge changes the weights
-            ),
+        options = dict(
+            r = 4,
+            lora_alpha = 8,
+            target_modules = ["q_proj", "v_proj", "down_proj"],
+            init_lora_weights = False,  # random B: the merge changes the weights
         )
+        model = get_peft_model(model, LoraConfig(**{**options, **lora_options}))
+        if second_adapter:
+            # Switched off, on a layer the active one leaves alone.
+            options.update(target_modules = ["o_proj"])
+            model.add_adapter("second", LoraConfig(**options))
     return patch_saving_functions(model), patch_saving_functions(tokenizer)
 
 
@@ -183,6 +207,12 @@ def _run_cases(rank, world_size, base, out):
 
     def load(**kwargs):
         model, tokenizer = _load(base, **kwargs)
+        if sharded and kwargs.get("four_bit"):
+            from unsloth.models.fsdp2_native import shard_model
+
+            os.environ["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
+            shared = shard_model(model)
+            return (shared if isinstance(shared, torch.nn.Module) else model), tokenizer
         return (_shard(model, world_size) if sharded else model), tokenizer
 
     def mine(name):
@@ -196,9 +226,80 @@ def _run_cases(rank, world_size, base, out):
         )
         result["merged_wrote"] = os.path.isdir(mine("merged"))
 
+    def counted(
+        name,
+        broken = False,
+        **kwargs,
+    ):
+        """A merged save that notes which weights travelled to rank 0; `broken`: it reads a base weight after all."""
+        from peft.tuners.lora import LoraLayer
+
+        model, tokenizer = load(**kwargs)
+        names = {id(p): n for n, p in model.named_parameters()}
+        gathered, tries = [], []
+        real, real_merge = fsdp2_save._gather_full, save.unsloth_generic_save
+
+        def gather(param, *args):
+            gathered.append(names.get(id(param), "?"))
+            return real(param, *args)
+
+        def merge(*args, **options):
+            tries.append(1)
+            if broken:
+                layer = next(m for m in model.modules() if isinstance(m, LoraLayer))
+                try:
+                    layer.base_layer.weight.detach().cpu().clone().float().numpy()
+                except Exception as error:
+                    raise RuntimeError("a long list, " * 300 + str(error))
+            return real_merge(*args, **options)
+
+        fsdp2_save._gather_full, save.unsloth_generic_save = gather, merge
+        try:
+            model.save_pretrained_merged(mine(name), tokenizer, save_method = "merged_16bit")
+        finally:
+            fsdp2_save._gather_full, save.unsloth_generic_save = real, real_merge
+        result[f"{name}_gathered"], result[f"{name}_tries"] = gathered, len(tries)
+        result[f"{name}_restored"] = _all_dtensor(model) if sharded else None
+
+    def m_plain():
+        counted("m_plain")
+
+    def m_vocab():
+        # A larger vocabulary, trained embedding and head, and every bias of the merge read from the live model.
+        counted("m_vocab", grow = 8, modules_to_save = ["embed_tokens", "lm_head"], bias = "all")
+
+    def m_tokens():
+        counted("m_tokens", grow = 8, trainable_token_indices = [1, 5])
+
+    def m_head():
+        counted("m_head", target_modules = ["q_proj", "lm_head", "embed_tokens"])
+
+    def m_second():
+        counted("m_second", second_adapter = True)
+
+    def m_4bit():
+        import unsloth_zoo.saving_utils
+
+        # An older unsloth_zoo cannot list a gathered 4-bit model at all.
+        if hasattr(unsloth_zoo.saving_utils, "_state_dict_tensors"):
+            counted("m_4bit", four_bit = True)
+        else:
+            result["m_4bit_gathered"] = None
+
+    def m_broken():
+        counted("m_broken", broken = True)
+
     def gguf():
         model, tokenizer = load()
         stub = save.save_to_gguf = _StubGGUF(rank)
+        if sharded:
+            skip = fsdp2_save.weights_read_from_the_checkpoint(model)
+            options = dict(offload_to_cpu = True, offload_4bit = True)
+            result["gguf_host_bytes"] = (
+                fsdp2_save._gathered_host_bytes(model, **options),
+                fsdp2_save._gathered_host_bytes(model, skip = skip, **options),
+                sum(p.numel() * 2 for n, p in model.named_parameters() if n in skip),
+            )
         answer = model.save_pretrained_gguf(mine("gguf"), tokenizer, quantization_method = "q8_0")
         result["gguf_return"] = {
             k: answer[k] for k in ("gguf_files", "want_full_precision", "is_vlm")
@@ -206,6 +307,98 @@ def _run_cases(rank, world_size, base, out):
         result["gguf_calls"] = stub.calls
         result["gguf_wrote"] = os.path.isdir(mine("gguf"))
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
+
+    def g_broken():
+        # A converter that reads a base weight after all: the export runs again with everything gathered.
+        model, tokenizer = load()
+        stub, tries = _StubGGUF(rank), []
+        weight = "model.layers.0.mlp.down_proj.base_layer.weight"
+
+        def convert(**kwargs):
+            tries.append(dict(model.get_base_model().named_parameters())[weight].device.type)
+            model.get_base_model().get_parameter(weight).detach().cpu()
+            return stub(**kwargs)
+
+        save.save_to_gguf = convert
+        model.save_pretrained_gguf(mine("g_broken"), tokenizer, quantization_method = "q8_0")
+        result["g_broken_tries"], result["g_broken_calls"] = tries, stub.calls
+
+    def g_other():
+        # Any other failure is reported once, a repository named meta-llama included.
+        model, tokenizer = load()
+        tries, real_merge = [], save.unsloth_generic_save
+
+        def merge(*args, **kwargs):
+            tries.append(1)
+            raise OSError("no space left in /data/meta-llama/meta/merged")
+
+        save.unsloth_generic_save = merge
+        try:
+            model.save_pretrained_gguf(mine("g_other"), tokenizer, quantization_method = "q8_0")
+        except Exception as error:
+            result["g_other_error"] = str(error)
+        finally:
+            save.unsloth_generic_save = real_merge
+        result["g_other_tries"] = len(tries)
+
+    def p_broken():
+        # The first upload stops halfway: the second leaves the files of an undisturbed one in the repository.
+        import unsloth_zoo.saving_utils as zoo
+
+        remote, uploads, merged_shards = {}, [], []
+
+        class _Remote(_StubHub):
+            def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
+                with open(path_or_fileobj, "rb") as f:
+                    remote[path_in_repo] = f.read()
+                uploads.append(path_in_repo)
+
+            def upload_folder(self, folder_path, **kwargs):
+                for name in os.listdir(folder_path):
+                    self.upload_file(os.path.join(folder_path, name), name)
+
+            def list_repo_files(self, **kwargs):
+                return sorted(remote)
+
+        model, tokenizer = _load(f"{base}_in_four")
+        if sharded:
+            model = _shard(model, world_size)
+        weight = "model.layers.0.mlp.down_proj.base_layer.weight"
+        real = zoo._merge_and_overwrite_lora
+
+        def merge(*args, **kwargs):
+            merged_shards.append(kwargs["filename"])
+            if len(merged_shards) == 2:
+                model.get_base_model().get_parameter(weight).detach().cpu()
+            return real(*args, **kwargs)
+
+        # The merged push uploads each shard as soon as it is written.
+        here, work = os.getcwd(), os.path.join(out, f"push_{tag}")
+        os.makedirs(work)
+        real_repo, zoo._merge_and_overwrite_lora = zoo.create_huggingface_repo, merge
+        zoo.create_huggingface_repo = lambda *args, **kwargs: ("user", "user/model", _Remote())
+        os.chdir(work)
+        try:
+            model.push_to_hub_merged("user/model", tokenizer, token = "not-a-token")
+        finally:
+            os.chdir(here)
+            zoo.create_huggingface_repo, zoo._merge_and_overwrite_lora = real_repo, real
+        result["p_broken_uploads"], result["p_broken_merged"] = uploads, merged_shards
+        if remote:
+            os.makedirs(mine("p_broken"))
+            for name, data in remote.items():
+                with open(os.path.join(mine("p_broken"), name), "wb") as f:
+                    f.write(data)
+
+    def rounded_experts():
+        # Quantization-aware training rounded the frozen experts: the merge reads them from the model.
+        from unsloth.models.qat_expert_stacks import _MERGE_BASE_HOOK
+
+        model, _ = load()
+        found = [bool(fsdp2_save.weights_read_from_the_checkpoint(model))]
+        model.get_base_model().model.layers[0].mlp.__dict__[_MERGE_BASE_HOOK] = lambda *args: None
+        found.append(bool(fsdp2_save.weights_read_from_the_checkpoint(model)))
+        result["rounded_experts"] = found
 
     def lora_gguf():
         class _Converter(Exception):
@@ -387,6 +580,19 @@ def _run_cases(rank, world_size, base, out):
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
+    cases += [
+        g_broken,
+        g_other,
+        p_broken,
+        rounded_experts,
+        m_plain,
+        m_4bit,
+        m_vocab,
+        m_tokens,
+        m_head,
+        m_second,
+        m_broken,
+    ]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -526,6 +732,28 @@ def test_merged_16bit_equals_one_process(runs):
     _assert_same_files(runs["single_dir"] / "merged", runs["sharded_dir"] / "merged")
 
 
+@pytest.mark.parametrize(
+    "case", ["m_plain", "m_4bit", "m_vocab", "m_tokens", "m_head", "m_second", "m_broken"]
+)
+def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards(runs, case):
+    _no_raise(runs, case)
+    if runs["ranks"][0][f"{case}_gathered"] is None:
+        pytest.skip("needs a newer unsloth_zoo")
+    _assert_same_files(str(runs["single_dir"] / case), str(runs["sharded_dir"] / case))
+    writer, other = runs["ranks"][0], runs["ranks"][1]
+    # The gather is collective: the same weights on both ranks.
+    assert writer[f"{case}_gathered"] == other[f"{case}_gathered"] and writer[f"{case}_restored"]
+    ends = ("base_layer.weight", "proj.weight")
+    base = [n for n in writer[f"{case}_gathered"] if n.endswith(ends)]
+    layers = 3
+    if case == "m_broken":
+        # A read nobody knew of: everything is gathered and the save runs again.
+        assert writer["m_broken_tries"] == 2 and len(base) == 7 * layers
+        return
+    assert writer[f"{case}_tries"] == 1 and any("lora_A" in n for n in writer[f"{case}_gathered"])
+    assert len(base) == {"m_head": 2, "m_second": layers, "m_tokens": 1}.get(case, 0), base
+
+
 def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     _no_raise(runs, "gguf")
     r0, r1 = runs["ranks"][0], runs["ranks"][1]
@@ -539,6 +767,37 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     ]
     # The 16-bit checkpoint the converter was handed equals the one-process one.
     _assert_same_files(runs["single_dir"] / "gguf", runs["sharded_dir"] / "gguf")
+
+
+def test_an_export_that_reads_the_base_after_all_runs_again(runs):
+    _no_raise(runs, "g_broken")
+    assert runs["ranks"][0]["g_broken_tries"] == ["meta", "cpu"]
+    assert runs["ranks"][0]["g_broken_calls"] == runs["single"]["g_broken_calls"] != []
+    assert runs["ranks"][1]["g_broken_tries"] == []
+
+
+def test_another_failure_of_an_export_is_reported_once(runs):
+    for result, tries in ((runs["single"], 1), (runs["ranks"][0], 1), (runs["ranks"][1], 0)):
+        assert result["g_other_tries"] == tries
+        assert "no space left" in result["g_other_error"]
+        assert "meta device" not in result["g_other_error"]
+
+
+def test_an_upload_that_runs_again_leaves_the_files_of_an_undisturbed_one(runs):
+    _no_raise(runs, "p_broken")
+    single, writer, other = runs["single"], runs["ranks"][0], runs["ranks"][1]
+    shards = single["p_broken_merged"]
+    assert len(shards) > 2 and writer["p_broken_merged"] == shards[:2] + shards
+    assert writer["p_broken_uploads"].count(shards[0]) == 2
+    assert other["p_broken_uploads"] == []
+    a, b = runs["single_dir"] / "p_broken", runs["sharded_dir"] / "p_broken"
+    assert sorted(os.listdir(a)) == sorted(os.listdir(b))
+    _assert_same_files(str(a), str(b))
+
+
+def test_experts_rounded_in_training_are_collected(runs):
+    _no_raise(runs, "rounded_experts")
+    assert runs["ranks"][0]["rounded_experts"] == [True, False]
 
 
 def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
@@ -570,6 +829,11 @@ def test_a_rank0_failure_raises_on_every_rank(runs):
     assert r0["fail_error"] and "converter crashed" in r0["fail_error"], r0["fail_error"]
     assert r1["fail_error"] and "failed on rank 0" in r1["fail_error"], r1["fail_error"]
     assert "converter crashed" in r1["fail_error"]
+
+
+def test_the_host_ram_check_leaves_out_what_stays_on_the_cards(runs):
+    whole, needed, stays = runs["ranks"][0]["gguf_host_bytes"]
+    assert stays > 0 and whole - needed == stays
 
 
 def test_too_big_for_host_ram_is_refused_on_every_rank(runs):

@@ -439,14 +439,242 @@ def _ranking_room_mib(free_mib: int, total_mib: Optional[int]) -> int:
     return int(_safe_device_budget_mib(memory) or 0)
 
 
+RANK_OUTGOING_ENV = "UNSLOTH_DIFFUSION_RANK_OUTGOING"
+
+
+def _outgoing_vram_bytes() -> dict[int, int]:
+    """{physical GPU id: bytes} of the models this load unloads first. Never raises."""
+    if (os.environ.get(RANK_OUTGOING_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return {}
+    try:
+        from .gpu_residency import media_load_frees_vram_mib
+        return {gpu: mib << 20 for gpu, mib in media_load_frees_vram_mib().items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+RANK_FASTER_ENV = "UNSLOTH_DIFFUSION_RANK_FASTER"
+# A faster card may show the desktop, but must have about the room of the roomiest one.
+_FASTER_CARD_ROOM = 0.9
+# bf16 and INT8 run natively from Ampere on; an older card down to here renders the same.
+_AMPERE = (8, 0)
+# Memory speed alone misleads: a 3090 has 1.4x an RTX 5070's and is no faster on FLUX.3 klein.
+_OLDER_CARD_COMPUTE = 1.25
+_NEWER_CORES = ("fp8", "nvfp4", "mxfp8")
+# MiniMax-H3-Image and the MiniMax-H3 GGUF run every block on the first card, whatever the second one has free.
+_NEVER_CUT_MIB = 1 << 40
+
+
+def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
+    """(least, most) MiB of a GGUF denoiser, which stays packed on the card: its file, or before the download a guess
+    from its name."""
+    from .diffusion_auto_policy import _MIB_PER_GB, _QUANT_STEADY_FACTOR
+    from .diffusion_gguf_route import _GGUF_BITS_RE, gguf_quant_token
+    from .diffusion_memory import estimate_gguf_resident_mib, file_size_mib
+    from .gpu_residency import _cached_pick
+
+    repo = str(getattr(request, "model_path", None) or "")
+    name = getattr(request, "gguf_filename", None)
+    path = _cached_pick(repo, name)
+    size = file_size_mib(path) if path else None
+    if size is not None:
+        size *= 2 if getattr(fam, "is_moe", False) else 1
+        return size, estimate_gguf_resident_mib(size)
+    token = (gguf_quant_token(name or os.path.basename(repo)) or "").removeprefix("UD-")
+    bits = _GGUF_BITS_RE.match(token)
+    dense = "F16" in token or "F32" in token
+    bits = 16 if dense else int(bits.group(1)) if bits else 0
+    if not bits:
+        return 0, int(bf16_gb * _QUANT_STEADY_FACTOR["int8"] * _MIB_PER_GB)
+    # Bits per weight over all our files: those that keep layers dense (Z-Image Q4_0 6.0, Q4_K_M 5.0) store more.
+    if dense:
+        least, most = 0.98 * bits, 1.01 * bits
+    elif token.endswith(("_M", "_XL")):
+        least, most = bits + 0.5, bits + 1.8
+    else:
+        least, most = bits, bits + 2.7
+    whole = bf16_gb * _MIB_PER_GB / 16
+    return int(whole * least), estimate_gguf_resident_mib(int(whole * most))
+
+
+def _h3_encoder_fits_ram(request: Any, small: bool) -> bool:
+    """RAM can hold MiniMax-H3's text encoder beside the streamed denoiser, so no second card has to."""
+    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_minimax_h3_image import dit_gb_for, h3_image_te_scheme, te_gb_for
+
+    encoder = h3_image_te_scheme(getattr(request, "text_encoder_quant", None))
+    need_gb = dit_gb_for("int8" if small else None) + te_gb_for(encoder) + 4.0  # as plan_placement
+    return (_available_system_memory_mib() or 0) * 2**20 >= need_gb * 1e9
+
+
+def card_rule(request: Any, fam: Any) -> dict[str, Any]:
+    rule: dict[str, Any] = {}
+    try:
+        from .diffusion_families import named_variant_base
+        from .model_ids import hf_cache_repo_id
+
+        repo = str(getattr(request, "model_path", None) or "")
+        name = str(getattr(request, "gguf_filename", None) or "").lower()
+        if not name and repo.lower().endswith((".safetensors", ".gguf")):
+            name = os.path.basename(repo).lower()
+        quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
+        encoder = str(getattr(request, "text_encoder_quant", None) or "").strip().lower()
+        if (
+            quant.startswith(_NEWER_CORES)
+            or encoder.startswith(("fp8_dynamic", "nvfp4"))
+            or any(tag in f"{repo}/{name}".lower() for tag in _NEWER_CORES)
+        ):
+            rule["keep_generation"] = True
+        from .diffusion_auto_policy import (
+            _MIB_PER_GB,
+            _QUANT_STEADY_FACTOR,
+            base_repo_bf16_components_gb,
+            family_bf16_components_gb,
+            policy_steady_factor,
+        )
+        from .diffusion_memory import (
+            DISCRETE_RESERVE_FLOOR_MIB,
+            calibrated_image_activation,
+            estimate_image_runtime_mib,
+            estimate_video_runtime_mib,
+        )
+        from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
+
+        # A Hub id and its snapshot folder must size the same variant (klein 9B).
+        display = getattr(request, "display_repo_id", None)
+        base = getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name)
+        sizes = (
+            getattr(fam, "bf16_components_gb", None)
+            or base_repo_bf16_components_gb(hf_cache_repo_id(repo) or repo)
+            or family_bf16_components_gb(fam, base)
+        )
+        if not sizes:
+            return rule
+        if name:
+            small = any(t in name for t in ("int8", *_NEWER_CORES)) or (
+                name.endswith(".gguf") and "f16" not in name and "f32" not in name
+            )
+        else:
+            small = (
+                quant not in ("none", "off")
+                and bool(getattr(fam, "prequant_repos", None))
+                and getattr(request, "speed_mode", None) not in ("off", "eager")
+                and not getattr(request, "loras", None)
+            )
+        presets = getattr(fam, "resolution_presets", None)
+        if presets:
+            work = estimate_video_runtime_mib(
+                width = presets[0][0], height = presets[0][1], num_frames = fam.default_num_frames
+            )
+        else:
+            work = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
+        factor = _QUANT_STEADY_FACTOR["int8"] if small else 1.0
+        if "nvfp4" in f"{quant}/{repo}/{name}".lower() and nvfp4_diffusion_enabled():
+            factor = policy_steady_factor(fam, base) or _QUANT_STEADY_FACTOR["nvfp4"]
+        rule["need_mib"] = int(sizes[0] * factor * _MIB_PER_GB) + work
+        gguf = name.endswith(".gguf")
+        if gguf:
+            from .diffusion import _references_unpriced
+
+            # On top the planner asks for the decoder, two reserves and the measured working memory (FLUX.2 klein: not).
+            least, most = _gguf_mib(request, fam, sizes[0])
+            beside = int(sizes[2] * _MIB_PER_GB) + 2 * DISCRETE_RESERVE_FLOOR_MIB
+            measured = calibrated_image_activation(fam.name)
+            low = measured.headroom(tiled = True) if measured else work
+            high = work if _references_unpriced(fam) else low
+            if not getattr(request, "loras", None):  # an adapter of unknown size may need the slack
+                rule["need_mib"] = min(rule["need_mib"], most + beside + high)
+            rule["split_mib"] = least + beside + low
+        if fam.name == ("minimax-h3" if gguf else "minimax-h3-image"):
+            rule["split_mib"] = _NEVER_CUT_MIB
+            rule["needs_helper"] = not _h3_encoder_fits_ram(request, small)
+    except Exception:  # noqa: BLE001
+        pass
+    return rule
+
+
+def _faster_card(
+    chosen: int,
+    free: dict[int, float],
+    total: dict[int, float],
+    room: dict[int, float],
+    caps: dict[int, tuple[int, int]],
+    *,
+    keep_generation: bool = False,
+    need_mib: Optional[int] = None,
+    split_mib: Optional[int] = None,
+    needs_helper: bool = False,
+    links: Optional[dict[int, int]] = None,
+    quiet: bool = False,
+) -> int:
+    """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
+    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks.
+    A denoiser too large for all cards together (``split_mib``) streams on the first one alone, so the rival also takes
+    that, unless its PCIe link is slower. ``needs_helper``: a second card has to hold the text encoder, which a loader
+    refuses to a card older than the first."""
+    if (os.environ.get(RANK_FASTER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return chosen
+
+    def takes(i: int) -> bool:
+        if room[i] >= 2 * room[chosen]:
+            return True
+        if need_mib is None or (needs_helper and caps[i] > caps[chosen]):
+            return False
+        if room[i] >= need_mib * 1024**2:
+            return True
+        if split_mib is None or sum(room.values()) >= split_mib * 1024**2:
+            return False
+        link, today = ((links or {}).get(card, 0) for card in (i, chosen))
+        return room[chosen] < need_mib * 1024**2 and link >= today > 0
+
+    try:
+        floor = caps[chosen] if keep_generation else min(caps[chosen], _AMPERE)
+        rivals = [
+            i
+            for i in free
+            if i != chosen
+            and caps.get(i, (0, 0)) >= floor
+            and room[i] >= _FASTER_CARD_ROOM * room[chosen]
+            and takes(i)
+        ]
+        if not rivals:
+            return chosen
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .auto_one_card import lead_card
+
+        if hw._cuda_cards_identical([chosen, *rivals]) is True:
+            return chosen
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        rows = [
+            (i, int(free[i]))
+            for i in (chosen, *rivals)
+            if caps[i] >= caps[chosen] or speeds[i][1] >= _OLDER_CARD_COMPUTE * speeds[chosen][1]
+        ]
+        card = lead_card(rows, total, room, speeds, chosen)
+        if card != chosen and not quiet:
+            from loggers import get_logger
+            get_logger(__name__).info(
+                "diffusion.device: GPU %d is faster than GPU %d for this model, so it goes there (%s=0: most free memory)",
+                card,
+                chosen,
+                RANK_FASTER_ENV,
+            )
+        return card
+    except Exception:  # noqa: BLE001
+        return chosen
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
-    """``ordinals`` by free VRAM, most first, ties to the lowest ordinal (an unreadable card sorts last)."""
+    outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
         try:
             import torch
 
             free, total = torch.cuda.mem_get_info(ordinal)
+            free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
             if _user_budget_reserve_mib(1 << 20) <= 0:
@@ -512,22 +740,21 @@ _AUTO_FREE_TIE_BYTES = 256 * 1024**2
 _PINNED_AWAY_FROM_ZERO = False
 
 
-def resolve_auto_cuda_ordinal() -> Optional[int]:
+def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     """The torch ordinal an AUTOMATIC diffusion load should run on, or None to keep the current device.
 
     Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
     the load budgeted against that card alone and offloaded to RAM beside an idle bigger one (#8235). Neither
     engine shards, so this picks ONE card: most free VRAM, like ``auto_select_gpu_ids`` and Ollama's
-    single-GPU fit, ties to the lowest ordinal. Read from nvidia-smi alone (no CUDA context per card, so no
-    torch fallback) and keyed through the parent-visible list, so a mask keeps deciding which cards exist.
+    single-GPU fit, ties to the lowest ordinal. nvidia-smi only, no CUDA context per card; keyed by the parent-visible list.
 
     None when card 0 wins (ties included) on identical cards, on one visible card (unchanged),
     a UUID/MIG mask (no physical ids), ROCm (an APU's free reading is the
     shared host pool, which would outrank a discrete card), a CUDA order other than nvidia-smi's (its rows are
     then not torch's ordinals), an integrated GPU (its rows are a carve-out or N/A, and its real budget is the
     shared host pool), missing nvidia-smi telemetry and any failure. Never raises. Only cards at least as
-    capable as the current one compete. A pinned plan (auto-switch, or the route's own ranking) is returned
-    as is.
+    capable as the current one compete for the most room; :func:`_faster_card` may then move
+    to a faster one with enough room.
     """
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
@@ -567,7 +794,9 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         budgeted = _user_budget_reserve_mib(1 << 20) > 0
     except Exception:  # noqa: BLE001 -- unreadable setting: the default ranking
         budgeted = False
+    outgoing = _outgoing_vram_bytes()
     free_by_ordinal: dict[int, float] = {}
+    free, totals_by_index, room, links = {}, {}, {}, {}
     for device in devices:
         index, total, used = (
             device.get("index"),
@@ -576,9 +805,9 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         )
         if index not in visible or total is None or used is None:
             continue
-        if caps.get(index, (0, 0)) < floor:
-            continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
+        free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)
+        free[index], totals_by_index[index] = free_bytes, float(total) * 1024**3
         if budgeted:
             try:
                 free_bytes = float(
@@ -586,11 +815,17 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
                 )
             except Exception:  # noqa: BLE001 -- never raises: keep the raw reading
                 pass
-        free_by_ordinal[visible.index(index)] = free_bytes
+        room[index] = free_bytes
+        links[index] = (device.get("pcie_link_width") or 0) << (device.get("pcie_link_gen") or 0)
+        if caps.get(index, (0, 0)) >= floor:
+            free_by_ordinal[visible.index(index)] = free_bytes
     if not free_by_ordinal:
         return None
     best = max(free_by_ordinal.values())
-    winner = min(o for o, free in free_by_ordinal.items() if best - free <= _AUTO_FREE_TIE_BYTES)
+    winner = min(o for o, left in free_by_ordinal.items() if best - left <= _AUTO_FREE_TIE_BYTES)
+    winner = visible.index(
+        _faster_card(visible[winner], free, totals_by_index, room, caps, links = links, **rule)
+    )
     if winner:
         # Physical rows hide MIG slices (CUDA ordinals are slices or absent before R570), so a
         # row-ranked winner is not a CUDA card; unknown MIG status or MIG in the set keeps card 0.
@@ -762,7 +997,7 @@ def auto_cuda_ranking_possible() -> bool:
         return False
 
 
-def auto_cuda_ordinal_for_load() -> Optional[int]:
+def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     """``resolve_auto_cuda_ordinal`` behind the cheap gate and the CUDA target check, for automatic loads."""
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
@@ -771,7 +1006,7 @@ def auto_cuda_ordinal_for_load() -> Optional[int]:
         return None
     if resolve_diffusion_device_target().device != "cuda":
         return None
-    return resolve_auto_cuda_ordinal()
+    return resolve_auto_cuda_ordinal(**rule)
 
 
 @contextmanager

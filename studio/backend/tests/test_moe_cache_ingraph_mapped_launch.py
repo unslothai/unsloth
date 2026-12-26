@@ -83,6 +83,9 @@ def _plan(
     marker,
     retry = False,
 ):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     root = tmp_path / name
     root.mkdir()
     out = root / "res.json"

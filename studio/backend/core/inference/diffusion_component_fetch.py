@@ -9,16 +9,10 @@ with ``use_safetensors=True`` to load it or surface the real cause (e.g. a full 
 
 from __future__ import annotations
 
-import errno
 import re
 import shutil
 from typing import Any, Iterable, Iterator, Optional
 
-_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
-# hf_xet reports it as text only.
-_DISK_FULL_TEXT = re.compile(
-    r"no space left on device|os error 28|\[errno 28\]|disk quota exceeded", re.I
-)
 _NETWORK_NAMES = frozenset(
     {
         "ConnectionError",
@@ -63,13 +57,12 @@ def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def fetch_failure_kind(exc: BaseException) -> str:
-    links = list(_exception_chain(exc))
-    for link in links:
-        if isinstance(link, OSError) and link.errno in _DISK_FULL_ERRNOS:
-            return "disk_full"
-        if _DISK_FULL_TEXT.search(str(link)):
-            return "disk_full"
+    from hub.utils.disk_full import is_disk_full_error
     from hub.utils.hf_errors import hf_error_status
+
+    links = list(_exception_chain(exc))
+    if any(is_disk_full_error(link) for link in links):
+        return "disk_full"
 
     for link in links:
         if not isinstance(link, Exception):

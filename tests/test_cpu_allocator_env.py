@@ -72,7 +72,10 @@ def test_runs_before_anything_imports_torch():
     early = {
         "_import_gc",
         "_import_metadata_cache",
+        "_import_transformers_index",
         "_windows_refused_libraries",
+        "_windows_without_scipy",
+        "_windows_empty_cuda_mask",
         "_cpu_allocator_env",
     }
     for node in body[:call]:

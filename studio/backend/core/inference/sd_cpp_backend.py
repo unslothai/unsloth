@@ -103,6 +103,7 @@ from core.inference.sd_cpp_args import (
     is_ggml_unsupported_op_abort,
     offload_flags,
     sd_cli_output_paths,
+    set_request_vae_tile,
     without_device_backend_flags,
 )
 from core.inference.sd_cpp_engine import (
@@ -119,6 +120,7 @@ from core.inference.sd_cpp_engine import (
     owning_managed_root,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils import binary_scan
@@ -3396,6 +3398,8 @@ class _SdState:
     # UNSLOTH_DIFFUSION_SD_CPP_DEVICE placement: its label, and the env every spawn gets to open only that card.
     off_torch_device: Optional[str] = None
     child_env: tuple[tuple[str, str], ...] = ()
+    # The converted LoRAs of an sd-cli load; an sd-server keeps its own.
+    lora_copies: KeptLoraCopies = field(default_factory = KeptLoraCopies, repr = False, compare = False)
     # The user picked the GPU (a gpu_ids pool or UNSLOTH_DIFFUSION_SD_CPP_DEVICE): never moved to CPU behind their back.
     gpu_explicit: bool = False
     multi_gpu: Optional[dict[str, Any]] = None
@@ -3720,7 +3724,8 @@ def _cpu_vae_tile_size(
     return size
 
 
-# Card classes whose free VRAM Studio can read without torch (nvidia-smi; amdgpu sysfs for a sole AMD Vulkan card).
+# Card classes whose free VRAM Studio can read without torch (nvidia-smi; amdgpu sysfs for a sole AMD Vulkan card,
+# else the Vulkan build's own device list).
 _GPU_VAE_CLASSES = ("cuda", "vulkan")
 
 
@@ -3734,18 +3739,53 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
         return False
 
 
+VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
+
+
+def _vulkan_card_free_mib(
+    binary: Optional[str], files: Any
+) -> "tuple[Optional[int], Optional[int]]":
+    """Free/total MiB of the Vulkan card this build renders on, asked from its own ggml-vulkan library in a short
+    child process: Windows, Intel and several-card hosts have no other reading. Only for a load without a device pin:
+    its card is the one sd.cpp takes, the first discrete GPU, else the first integrated one. An integrated GPU shares
+    system RAM, so its room is what the offloaded weights leave there. (None, None) when unread."""
+    if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None, None
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
+    except Exception as exc:  # noqa: BLE001 -- a failed reading keeps the CPU VAE
+        logger.debug("sd_cpp.vae_gpu: Vulkan card unreadable: %s", exc)
+        return None, None
+    row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
+    if row is None or not row.get("free_mib"):
+        return None, None
+    if not row.get("is_igpu"):
+        return int(row["free_mib"]), int(row.get("total_mib") or 0) or None
+    spare = _offload_host_spare_mib(files)
+    return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
+
+
 def _offload_card_limit_mib(
-    klass: Optional[str], description: Optional[str], ordinal: Optional[int]
+    klass: Optional[str],
+    description: Optional[str],
+    ordinal: Optional[int],
+    reading: "Optional[tuple[Optional[int], Optional[int]]]" = None,
 ) -> Optional[int]:
     """Free VRAM of the card the offload load renders on, less the card reserve (or a larger VRAM Budget reserve),
-    read without a device context; None when unread."""
+    read without a device context; None when unread. ``reading``: (free, total) MiB that is already known."""
     if klass not in _GPU_VAE_CLASSES:
         return None
     try:
         from core.inference.diffusion_memory import _user_budget_reserve_mib
         from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
-        free, total = _unmeasured_card_free_mib(klass, description, ordinal)
+        free, total = reading or _unmeasured_card_free_mib(klass, description, ordinal)
         if free is None:
             return None
         reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
@@ -3763,19 +3803,21 @@ def _offload_vae_flags(
     ordinal: Optional[int],
     description: Optional[str] = None,
     family: Optional[str] = None,
+    off_torch_vulkan: bool = False,
 ) -> list[str]:
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal the VAE moves
-    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it when
-    ``metal_te_fits``. Otherwise (other
-    accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
-    tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
-    untiled decode)."""
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. ``off_torch_vulkan`` (torch
+    sees no card, so the load pins none): the engine's own library may read the card, which then only decodes. On
+    Apple Metal the VAE moves to the GPU, its tile sized from the host RAM left after the weights, and the text encoder
+    joins it when ``metal_te_fits``. Otherwise (other accelerators, latent-unit builds, an unread card, too little
+    VRAM) both stay on the CPU, the VAE with a RAM-sized tile. A ``family`` with a measured whole decode first tries a
+    tile covering its largest output (one tile = the untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
+    decode_only = False
     whole: tuple = ()
     metal = _offload_on_apple_metal(klass)
     if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
@@ -3786,6 +3828,11 @@ def _offload_vae_flags(
             if metal
             else _offload_card_limit_mib(klass, description, ordinal)
         )
+        if limit is None and off_torch_vulkan:
+            limit = _offload_card_limit_mib(
+                klass, description, ordinal, _vulkan_card_free_mib(binary, files)
+            )
+            decode_only = limit is not None
         try:
             from core.inference.sd_cpp_multigpu import file_mib
             vae = file_mib(getattr(files, "vae", None))
@@ -3797,7 +3844,9 @@ def _offload_vae_flags(
     if metal:
         te_gpu = sd_cpp_args_mod.metal_te_fits(family, limit, vae, gpu_tile, whole)
     else:
-        te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
+        # A card read through the Vulkan library only decodes: klein's encode moved pictures by LPIPS 0.01 to 0.06
+        # there (the decode: below 0.001) and saved 0.1 s beside a 16-core CPU.
+        te_gpu = bool(gpu_tile) and not decode_only and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
         f"the card, {gpu_tile} px tiles" if gpu_tile else "the CPU",
@@ -3845,6 +3894,24 @@ def _cpu_backend_offload(
                 if size:
                     out += ["--vae-tile-size", str(int(size))]
     return out
+
+
+def _steps_only_on_card(state: Any) -> Any:
+    """``state`` for the restart after a lost Vulkan device: an offload load that also encoded or decoded on the card
+    keeps only the steps there, as with an unread card, so a driver that resets on a long decode still renders on the
+    card. Any other load comes back as the same object."""
+    flags = list(getattr(state, "offload_flags", ()) or ())
+    if (
+        getattr(state, "device", None) != "vulkan"
+        or not {"--offload-to-cpu", "--vae-tile-size"} <= set(flags)
+        or {"--vae-on-cpu", "--backend"} & set(flags)
+    ):
+        return state
+    files, binary = state.files, getattr(state.server, "binary", None)
+    moved = _cpu_backend_offload(flags, files, binary, getattr(state.family, "name", None))
+    if "--mmap" in flags:
+        moved.append("--mmap")
+    return replace(state, offload_flags = tuple(moved))
 
 
 def _native_speed_for(speed_mode: Optional[str]) -> str:
@@ -3897,7 +3964,7 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 def _batch_one_by_one(state: Any) -> bool:
     """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
-    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    and decodes them all at the end; a server whose weights stay on their device moves none between requests and keeps the
     encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
         "0",
@@ -3911,8 +3978,7 @@ def _batch_one_by_one(state: Any) -> bool:
     # Short of memory, the engine reads what it dropped or could not place again for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    on_device = getattr(state.server, "weights_on_device", None)
-    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -3961,11 +4027,11 @@ def _vae_tile(
     width: int,
     height: int,
     has_refs: bool = False,
-) -> Optional[tuple[int, int]]:
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
     """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
-    server got a tile of its own, on a Mac, and with references: the engine encodes them in the same tile, and one of
-    another shape than the picture would be cut."""
-    if has_refs or sys.platform == "darwin" or getattr(state, "device", None) == "cpu":
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
         return None
     return sd_cpp_args_mod.vae_tile_for_picture(
         getattr(state, "offload_flags", ()),
@@ -3973,6 +4039,7 @@ def _vae_tile(
         getattr(engine, "binary", None),
         width,
         height,
+        whole = not (has_refs or sys.platform == "darwin"),
     )
 
 
@@ -4781,6 +4848,7 @@ class SdCppDiffusionBackend:
                         gpu_ordinal,
                         sd_cpp_listed_device(binary)[1] if binary else None,
                         family = fam.name,
+                        off_torch_vulkan = placed == "vulkan",
                     )
                 )
 
@@ -4883,6 +4951,9 @@ class SdCppDiffusionBackend:
                 if old_state is not None and old_state.server is not None:
                     self._stop_reserved(old_state.server)
                 self._stop_closed_replicas(old_replicas)
+                if old_state is not None:
+                    from core.inference import sd_cpp_torch_vae
+                    sd_cpp_torch_vae.release()
                 # Tree is free now, so the deferred install lands; not gated on resolved mode, since a serverless install resolves one-shot because the deferral skipped it.
                 if self._deferred_accelerator_install:
                     self._deferred_accelerator_install = False
@@ -5977,16 +6048,10 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
-                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
-                    and (
-                        hires_plan is not None
-                        or ref_pngs
-                        or lora_resolved
-                        or not _batch_one_by_one(state)
-                    )
+                    and (hires_plan is not None or ref_pngs or not _batch_one_by_one(state))
                 ):
                     finished = None
 
@@ -6155,15 +6220,18 @@ class SdCppDiffusionBackend:
         total = max(1, int(batch_size))
         # CPU-only FLUX.2 renders: the server returns the final latent and torch decodes it (sd_cpp_torch_vae).
         out_w, out_h = hires_plan.target if hires_plan is not None else (int(width), int(height))
-        torch_vae = {
-            "on": sd_cpp_torch_vae.applies(state, layers = layers)
-            and sd_cpp_torch_vae.fits_host_ram(out_w, out_h)
-        }
+        torch_vae = {"on": sd_cpp_torch_vae.applies(state, layers = layers)}
+        if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(out_w, out_h):
+            # Short of RAM: the decoder of an earlier, smaller picture would take page cache from the model files.
+            sd_cpp_torch_vae.release()
+            torch_vae["on"] = False
 
         def _torch_decoder_ready() -> bool:
-            # Load the decoder before asking for a latent: a bad file then costs no re-render.
+            # A bad file must not cost a re-render: its header is read before asking for a latent.
+            # The decoder itself loads while the server renders.
             try:
-                sd_cpp_torch_vae.prepare(state.files.vae)
+                sd_cpp_torch_vae.check(state.files.vae)
+                sd_cpp_torch_vae.preload(state.files.vae)
                 return True
             except Exception as exc:  # noqa: BLE001 -- sd.cpp's own decode is the fallback
                 torch_vae["on"] = False
@@ -6214,7 +6282,10 @@ class SdCppDiffusionBackend:
 
         def _stage_loras(server: Any) -> Optional[list[dict]]:
             """The ``lora`` block, with the adapters staged into THIS server's lora-model-dir."""
+            copies = getattr(server, "lora_copies", None)
             if not lora_resolved or not server.lora_dir:
+                if copies is not None:
+                    copies.begin(())
                 return None
             stage = Path(server.lora_dir) / f"gen_{os.urandom(6).hex()}"
             lora_stages.append(stage)
@@ -6223,6 +6294,7 @@ class SdCppDiffusionBackend:
                 stage,
                 real_files = True,
                 family = getattr(state.family, "name", None),
+                kept = copies,
             )
             return [
                 {"path": f"{stage.name}/{Path(m.path).name}", "multiplier": float(m.weight)}
@@ -6270,8 +6342,8 @@ class SdCppDiffusionBackend:
             while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                # The first image may show that the engine drops the model for each decode: the rest is one request.
-                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                # Asked again per image: a decode may drop the model, a restart may offload it. The rest is then one request.
+                single = on_images is not None and _batch_one_by_one(state)
                 count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
@@ -6329,10 +6401,19 @@ class SdCppDiffusionBackend:
                                     ) from exc
                                 moved_to_cpu = True
                             elif not device_respawned:
+                                steps_only = (
+                                    state if self._mid_steps() else _steps_only_on_card(state)
+                                )
                                 server = self._respawn_server_after_device_loss(
-                                    state, str(exc), cancel
+                                    steps_only, str(exc), cancel
                                 )
                                 device_respawned = server is not None
+                                if server is not None and steps_only is not state:
+                                    state = steps_only
+                                    set_request_vae_tile(
+                                        payload,
+                                        _vae_tile(state, server, out_w, out_h, bool(ref_pngs)),
+                                    )
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -6781,9 +6862,12 @@ class SdCppDiffusionBackend:
                     lora_resolved,
                     Path(tmpdir) / "loras",
                     family = getattr(state.family, "name", None),
+                    kept = state.lora_copies,
                 )
                 eff_prompt = diffusion_lora.inject_prompt_tags(prompt, materialized)
                 lora_dir = str(Path(tmpdir) / "loras")
+            else:
+                state.lora_copies.begin(())
             # Inside the run's temporary directory, so every exit path removes them.
             ref_paths: list[str] = []
             for i, blob in enumerate(ref_pngs or []):
@@ -6907,6 +6991,11 @@ class SdCppDiffusionBackend:
             if gen.first_step_at == 0.0:
                 gen.first_step_at = now
             gen.eta_seconds = _estimate_eta(gen.total_steps, gen.step, gen.first_step_at, now)
+
+    def _mid_steps(self) -> bool:
+        """The render ended between its first and last step, so neither the prompt nor the decode ended it."""
+        gen = self._gen
+        return gen is not None and 0 < gen.step < gen.total_steps
 
     def generate_progress(self) -> dict[str, Any]:
         pool = getattr(self, "_replicas", None)
@@ -7066,6 +7155,8 @@ class SdCppDiffusionBackend:
         # Wait for a signalled generation to exit: callers treat return as "device is free".
         with self._generate_lock:
             pass
+        if state is not None:
+            state.lora_copies.close()
         from core.inference import sd_cpp_torch_vae
 
         sd_cpp_torch_vae.release()
@@ -7165,7 +7256,7 @@ class SdCppDiffusionBackend:
                 "conditioning": None,
             }
         from core.inference import diffusion_lora
-        from core.inference.diffusion_conditioning import conditioning_capabilities
+        from core.inference.diffusion_conditioning import conditioning_capabilities, cpu_start_size
         from hub.utils.gguf import extract_quant_token
 
         if getattr(state.family, "edit", False):
@@ -7211,6 +7302,7 @@ class SdCppDiffusionBackend:
             "family": state.family.name,
             "base_repo": state.base_repo,
             "device": state.device,
+            "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -350,8 +351,14 @@ def test_too_little_free_space_fails_before_any_request(files, tmp_path, monkeyp
     assert (tmp_path / "model.q4nx.partial").stat().st_size == 1 << 20
 
 
-def test_a_full_disk_mid_download_says_so_and_keeps_the_partial(files, tmp_path, monkeypatch):
+@pytest.mark.parametrize("code, winerror", [(errno.ENOSPC, None), (errno.EINVAL, 39)])
+def test_a_full_disk_mid_download_says_so_and_keeps_the_partial(
+    files, tmp_path, monkeypatch, code, winerror
+):
     real_open = open
+    full = OSError(code, "Der Datenträger ist voll")
+    if winerror is not None:
+        full.winerror = winerror
 
     class _Full:
         def __init__(self, handle):
@@ -365,7 +372,7 @@ def test_a_full_disk_mid_download_says_so_and_keeps_the_partial(files, tmp_path,
 
         def write(self, chunk):
             if self.handle.tell() >= 4096:
-                raise OSError(ff.errno.ENOSPC, "No space left on device")
+                raise full
             return self.handle.write(chunk[:4096])
 
     def _open(
