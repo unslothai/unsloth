@@ -80,11 +80,27 @@ def test_what_has_already_started_ends_first():
 
 
 @linux_only
+def test_a_program_studio_did_not_start_is_not_marked():
+    # What /proc shows when an id was used again, or belongs to another container.
+    proc = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!; wait"], stdout = subprocess.PIPE, text = True
+    )
+    stranger = int(proc.stdout.readline())
+    try:
+        tools._end_tool_first(stranger)
+        assert Path(f"/proc/{stranger}/oom_score_adj").read_text(encoding = "ascii").strip() == _own()
+    finally:
+        os.kill(stranger, 9)
+        proc.wait()
+        proc.stdout.close()
+
+
+@linux_only
 def test_a_system_that_refuses_the_mark_changes_nothing(monkeypatch):
     real = builtins.open
 
     def refuse(file, *args, **kwargs):
-        if str(file).endswith("/oom_score_adj"):
+        if str(file).endswith("oom_score_adj"):
             raise PermissionError
         return real(file, *args, **kwargs)
 

@@ -10253,15 +10253,26 @@ def _memory_watchdog(
 def _end_tool_first(pid) -> None:
     """Out of memory, the Linux kernel ends the program with the highest score: make that the tool's, not Studio or the
     model server. What it starts later inherits the mark, what it has already started gets its own."""
-    try:
-        with open(f"/proc/{pid}/oom_score_adj", "w", encoding = "ascii") as mark:
-            mark.write("1000")
-        with open(f"/proc/{pid}/task/{pid}/children", encoding = "ascii") as children:
-            started = children.read().split()
-    except OSError:
-        return
-    for child in started:
-        _end_tool_first(child)
+    programs = [(pid, os.getpid())]
+    for pid, parent in programs:
+        try:
+            # Stays with this program: once it is gone its files fail, even if its id is used again.
+            program = os.open(f"/proc/{pid}", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            inside = partial(os.open, dir_fd = program)
+            with open("stat", "rb", opener = inside) as status:
+                if int(status.read().rpartition(b")")[2].split()[1]) != parent:
+                    continue
+            with open("oom_score_adj", "w", encoding = "ascii", opener = inside) as mark:
+                mark.write("1000")
+            with open(f"task/{pid}/children", encoding = "ascii", opener = inside) as children:
+                programs += [(int(child), pid) for child in children.read().split()]
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            os.close(program)
 
 
 def _end_tool_first_again(proc) -> None:
