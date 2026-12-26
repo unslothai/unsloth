@@ -3324,6 +3324,7 @@ class InferenceOrchestrator:
         turn_record = None,
         recalled_message_ids: Optional[set[int]] = None,
         recall_limited: bool = False,
+        branch_states: Optional[list] = None,
     ) -> dict:
         """Fit one prompt into the served window; never raises: a failed fit returns the request unchanged."""
         unchanged = {
@@ -3459,6 +3460,7 @@ class InferenceOrchestrator:
                     context_policy = context_policy,
                     can_reset = can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
+                    branch_states = branch_states,
                 )
                 if replay_boundary
                 else (0, False, False)
@@ -4201,6 +4203,7 @@ class InferenceOrchestrator:
                     turn_record = _turn_record,
                     recalled_message_ids = _epoch_recall_ids,
                     recall_limited = _recall_released,
+                    branch_states = _earlier.states,
                     images = loop_images,
                     on_compacting = _compaction_reporter(perf_callback),
                     audios = loop_audios,

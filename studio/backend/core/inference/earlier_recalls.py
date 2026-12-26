@@ -41,22 +41,24 @@ def _later(ids: Sequence[str]) -> bool:
     return bool(ids) and all(i.startswith(LATER_RECALL_PREFIX) for i in ids)
 
 
-def recorded(
-    thread_id: Optional[str], messages: Sequence[dict]
-) -> tuple[dict[str, int], Optional[int]]:
-    """The look-ups that already left this branch, and the older turns its last prompt restated."""
+def branch_states(thread_id: Optional[str], messages: Sequence[dict]) -> Optional[list]:
+    """What the saved replies of this branch say about their prompts; None without a look-up in it."""
     if not thread_id or not any(map(_card_ids, messages)):
-        return {}, None
+        return None
     from core.inference.llama_cpp import _compaction_branch_states
     from storage import studio_db
 
     try:
-        states = _compaction_branch_states(
+        return _compaction_branch_states(
             list(studio_db.list_chat_messages(thread_id) or []), messages
         )
     except Exception:
         logger.warning("Reading which look-ups left the prompt failed", exc_info = True)
-        return {}, None
+        return None
+
+
+def recorded(states: Optional[list]) -> tuple[dict[str, int], Optional[int]]:
+    """The look-ups that already left this branch, and the older turns its last prompt restated."""
     last = (states[0].truncation or {}) if states else {}
     record, turns = last.get(RECORD), last.get("kept_turns")
     if not isinstance(record, dict):
@@ -69,7 +71,8 @@ class EarlierRecalls:
     """The look-ups of the last question, held back until the new one is fitted."""
 
     def __init__(self, thread_id: Optional[str], messages: Sequence[dict]):
-        self.left, self.turns = recorded(thread_id, messages)
+        self.states = branch_states(thread_id, messages)
+        self.left, self.turns = recorded(self.states)
         self.held: list[tuple[Optional[dict], dict]] = []
         self.tokens: dict[str, int] = {}
         users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
@@ -159,9 +162,9 @@ class EarlierRecalls:
         return [m for m in messages if gone.isdisjoint(_card_ids(m))]
 
 
-def without_left_recalls(thread_id: Optional[str], messages: list[dict]) -> list[dict]:
+def without_left_recalls(messages: list[dict], states: Optional[list]) -> list[dict]:
     """``messages`` as the next prompt starts from them, for a count."""
-    left, _ = recorded(thread_id, messages)
+    left, _ = recorded(states)
     return [m for m in messages if not _card_ids(m) or not left.keys() >= set(_card_ids(m))]
 
 

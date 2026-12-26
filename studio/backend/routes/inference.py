@@ -50964,6 +50964,7 @@ def _count_chat_context_tokens(
     memory_text = None,
     skill_sections = (),
     inventory = None,
+    branch_states = None,
 ):
     """Returns (total, parts, rendered prompt); the last two only for a breakdown."""
     from core.inference.llama_cpp import (
@@ -51015,6 +51016,7 @@ def _count_chat_context_tokens(
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
+            branch_states = branch_states,
         )
         if sticky > 0 or recap.get("sticky_thoughts"):
             fitted, truncation = _fit_with_instruction_pins(
@@ -51188,15 +51190,15 @@ async def chat_count_tokens(
     if _folds_studio_tool_history(payload, llama_backend):
         _count_messages = _folded_studio_tool_messages(_count_messages)
     _count_dumped = [m.model_dump(exclude_none = True) for m in _count_messages]
+    _count_states = None
     if not _takes_passthrough:
-        from core.inference.earlier_recalls import without_left_recalls
+        from core.inference.earlier_recalls import branch_states, without_left_recalls
         from core.inference.tool_loop_controller import restore_replayed_tool_results
 
         # Off the loop: restoring may parse an envelope.
         _count_dumped = await asyncio.to_thread(restore_replayed_tool_results, _count_dumped)
-        _count_dumped = await asyncio.to_thread(
-            without_left_recalls, payload.thread_id, _count_dumped
-        )
+        _count_states = await asyncio.to_thread(branch_states, payload.thread_id, _count_dumped)
+        _count_dumped = without_left_recalls(_count_dumped, _count_states)
     _count_kept = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels(_count_dumped)
     )
@@ -51410,6 +51412,7 @@ async def chat_count_tokens(
             memory_text,
             skill_sections,
             inventory,
+            _count_states,
         )
     except CountAborted:
         raise HTTPException(

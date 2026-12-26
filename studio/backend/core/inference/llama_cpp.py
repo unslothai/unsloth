@@ -2569,8 +2569,10 @@ def _sticky_compaction_details(
     compaction_headroom_ratio: Optional[float] = None,
     allow_summary_boundary: bool = False,
     recap: Optional[dict] = None,
+    branch_states: Optional[list[_CompactionBranchState]] = None,
 ) -> tuple[int, bool, bool]:
-    """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache."""
+    """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache.
+    ``branch_states``: what the request already read of this branch, about a second in a very long chat."""
     if not thread_id:
         return 0, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
@@ -2581,8 +2583,10 @@ def _sticky_compaction_details(
         has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
         if has_truncation is not None and not has_truncation(thread_id):
             return 0, False, False
-        stored = list(studio_db.list_chat_messages(thread_id) or [])
-        states = _compaction_branch_states(stored, branch_messages)
+        states = branch_states
+        if states is None:
+            stored = list(studio_db.list_chat_messages(thread_id) or [])
+            states = _compaction_branch_states(stored, branch_messages)
         if not states:
             return 0, False, False
 
@@ -68508,6 +68512,7 @@ class LlamaCppBackend:
                 can_reset = can_reset,
                 recap = recap,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                branch_states = _earlier.states,
             )
             return {
                 "sticky_dropped": dropped,

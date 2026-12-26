@@ -601,7 +601,8 @@ def test_a_compaction_drops_them(chat, monkeypatch, records, path):
     assert "a passage of before" not in str(messages)
 
 
-def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
+@LOCAL
+def test_the_record_is_read_once_from_the_reply_of_this_branch(chat, monkeypatch, path):
     from storage import studio_db
 
     turn = _asked("conv_recall_later_1")
@@ -623,11 +624,21 @@ def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
     before = [*GONE, *KEPT, *turn]
     later = [*before, *_said("Thanks!", "You are welcome.")]
 
-    assert earlier_recalls.recorded(THREAD, [*later, FIRST])[0] == {"conv_recall_later_1": 40}
+    states = lambda messages: earlier_recalls.branch_states(THREAD, messages)
+    assert earlier_recalls.recorded(states([*later, FIRST]))[0] == {"conv_recall_later_1": 40}
     # The question after the look-up, asked again in other words: nothing was decided there yet.
-    assert earlier_recalls.recorded(THREAD, [*before, FIRST])[0] == {}
-    left = earlier_recalls.without_left_recalls(THREAD, [*later, FIRST])
+    assert earlier_recalls.recorded(states([*before, FIRST]))[0] == {}
+    left = earlier_recalls.without_left_recalls([*later, FIRST], states([*later, FIRST]))
     assert "conv_recall_later_1" not in str(left) and len(left) == len(later) - 1
+
+    # Matching a long chat against its saved replies takes long: once a request, as without a look-up.
+    reads = []
+    read = llama_cpp._compaction_branch_states
+    monkeypatch.setattr(
+        llama_cpp, "_compaction_branch_states", lambda *a: reads.append(1) or read(*a)
+    )
+    messages, _ = path([*later, FIRST], monkeypatch)
+    assert "conv_recall_later_1" not in str(messages) and len(reads) == 1
 
 
 def test_a_call_of_the_model_itself_is_no_look_up_of_studio(records):
