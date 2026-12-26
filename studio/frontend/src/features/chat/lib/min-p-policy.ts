@@ -7,7 +7,7 @@ export function isMinPMode(value: unknown): value is MinPMode {
   return value === "server-default" || value === "custom";
 }
 
-/** Only call on saved records, before merging runtime defaults or partial edits. */
+/** Only for saved records, before any merge. */
 export function normalizeSavedMinP<T extends PersistedInferenceParams>(
   params: T,
 ): T {

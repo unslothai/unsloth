@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioApiError, runAudio } from "../api";
-import { reportAudioFailure } from "../audio-failure-actions";
 import {
   type AudioOptionValues,
-  audioOptionLabel,
   audioOptionSpecsFor,
   audioOptionsForRequest,
-  missingRequiredAudioOptions,
 } from "../audio-options";
 import {
   type AudioSourceSelection,
@@ -43,9 +39,7 @@ import {
   CONVERT_EXPIRED_MESSAGE,
   REFERENCE_EXPIRED_MESSAGE,
 } from "./audio-source-state";
-import type { AudioGallery } from "./use-audio-gallery";
-import type { AudioModelSlot } from "./use-audio-model-slot";
-import { showRunResult } from "./use-clone-generation";
+import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
 export const CONVERT_SOURCE_TEXT_FIELD_ID = "convert-source-text";
@@ -61,44 +55,14 @@ function sourceBusy(status: AudioSourceStatus): boolean {
 
 export function useConvertGeneration({
   status,
-  busyRef,
-  setBusy,
-  updateGenerationPhase,
-  generateAbort,
-  setMode,
-  setAdvancedOpen,
-  refreshStatus,
-  activeRef,
-  modeRef,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-  pendingTranscribeRelease,
-  replayQueuedTtsPick,
+  runGeneration,
   audioOptionValues,
   sttRepo,
-}: Pick<
-  AudioHostState,
-  | "status"
-  | "busyRef"
-  | "setBusy"
-  | "updateGenerationPhase"
-  | "generateAbort"
-  | "setMode"
-  | "setAdvancedOpen"
-  | "refreshStatus"
-  | "activeRef"
-  | "modeRef"
-> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
-  > &
-  Pick<AudioModelSlot, "pendingTranscribeRelease" | "replayQueuedTtsPick"> & {
-    audioOptionValues: AudioOptionValues;
-    sttRepo: string | null;
-  }) {
+}: Pick<AudioHostState, "status"> & {
+  runGeneration: RunGeneration;
+  audioOptionValues: AudioOptionValues;
+  sttRepo: string | null;
+}) {
   const source = useAudioConvertStore((state) => state.source);
   const target = useAudioConvertStore((state) => state.target);
   const builtinVoice = useAudioConvertStore((state) => state.builtinVoice);
@@ -340,86 +304,58 @@ export function useConvertGeneration({
 
   const handleGenerate = useCallback(async () => {
     const state = useAudioConvertStore.getState();
-    if (!state.source || inputBlocker || !caps) return;
-    if (busyRef.current) return;
-    busyRef.current = "generating";
-    setBusy("generating");
-    updateGenerationPhase("preparing");
-    const finishEarly = () => {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-    };
-    const releaseInFlight = pendingTranscribeRelease.current;
-    if (releaseInFlight && !(await releaseInFlight)) {
-      finishEarly();
-      setMode("transcribe");
-      return;
-    }
-    const missingOptions = missingRequiredAudioOptions(
-      advancedOptionSpecs,
-      audioOptionValues,
-    );
-    if (missingOptions.length > 0) {
-      finishEarly();
-      setAdvancedOpen(true);
-      toast.error(
-        `Set ${missingOptions.map((spec) => audioOptionLabel(spec.name)).join(", ")} in Advanced before converting.`,
-      );
-      return;
-    }
-    const patch = toolRequest.patch;
     const sourceSelection = state.source;
+    if (!sourceSelection || inputBlocker || !caps) return;
+    const patch = toolRequest.patch;
     const targetSelection = builtinTarget ? null : state.target;
-    const controller = new AbortController();
-    generateAbort.current = controller;
-    setRunningNotice(switchNotice?.during ?? null);
-    updateGenerationPhase(switchNotice ? "switching" : "generating");
     const autoPitch = pitchSupport.show && pitchSupport.auto && state.pitchAuto;
-    try {
-      const response = await runAudio(
-        {
+    await runGeneration({
+      requiredOptions: {
+        specs: advancedOptionSpecs,
+        values: audioOptionValues,
+        before: "converting",
+      },
+      phase: switchNotice ? "switching" : "generating",
+      run: async ({ signal, finishing, show }) => {
+        setRunningNotice(switchNotice?.during ?? null);
+        const response = await runAudio(
+          {
+            workflow: "convert",
+            inputs: {
+              source: sourceRefOf(sourceSelection),
+              target: targetSelection ? sourceRefOf(targetSelection) : null,
+              source_text: style === "target" ? state.sourceText.trim() : null,
+            },
+            convert: {
+              mode,
+              pitch:
+                pitchSupport.show && (!autoPitch || pitchSupport.shiftWithAuto)
+                  ? state.pitch
+                  : null,
+              pitch_auto: autoPitch,
+              style: caps.style ? style : undefined,
+              voice: builtinTarget ? state.builtinVoice : null,
+            },
+            options: {
+              ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
+              ...patch.options,
+            },
+          },
+          signal,
+        );
+        finishing();
+        useAudioConvertStore.getState().setCompareSide("converted");
+        await show({
+          response,
+          text: `${sourceSelection.name} → ${
+            targetSelection?.name ?? state.builtinVoice
+          }`,
           workflow: "convert",
-          inputs: {
-            source: sourceRefOf(sourceSelection),
-            target: targetSelection ? sourceRefOf(targetSelection) : null,
-            source_text: style === "target" ? state.sourceText.trim() : null,
-          },
-          convert: {
-            mode,
-            pitch:
-              pitchSupport.show && (!autoPitch || pitchSupport.shiftWithAuto)
-                ? state.pitch
-                : null,
-            pitch_auto: autoPitch,
-            style: caps.style ? style : undefined,
-            voice: builtinTarget ? state.builtinVoice : null,
-          },
-          options: {
-            ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
-            ...patch.options,
-          },
-        },
-        controller.signal,
-      );
-      updateGenerationPhase("finishing");
-      useAudioConvertStore.getState().setCompareSide("converted");
-      await showRunResult({
-        response,
-        text: `${sourceSelection.name} → ${
-          targetSelection?.name ?? state.builtinVoice
-        }`,
-        workflow: "convert",
-        refreshGallery,
-        selectClip,
-        setFallbackClip,
-        setSelectedId,
-      });
-      if (switchNotice) await refreshStatus();
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        updateGenerationPhase("finishing");
-        reportAudioFailure(error);
+        });
+      },
+      refreshAfter: switchNotice ? ["success", "stop"] : [],
+      failed: "Voice conversion failed.",
+      expired: (error) => {
         // Only the expired-upload 404: a deleted clip or voice says otherwise and leaves uploads alone.
         const expiredRole =
           error instanceof AudioApiError && error.status === 404
@@ -440,67 +376,35 @@ export function useConvertGeneration({
               ].filter(
                 (item): item is AudioSourceSelection => item?.kind === "input",
               );
-        if (gone.length > 0) {
-          setExpiredIds((previous) => {
-            const next = new Set(previous);
-            for (const item of gone) next.add(item.id);
-            return next;
-          });
-          for (const item of gone) {
-            (item === sourceSelection
-              ? sourceHandle
-              : targetHandle
-            ).current?.markExpired();
-          }
+        if (gone.length === 0) return null;
+        setExpiredIds((previous) => {
+          const next = new Set(previous);
+          for (const item of gone) next.add(item.id);
+          return next;
+        });
+        for (const item of gone) {
+          (item === sourceSelection
+            ? sourceHandle
+            : targetHandle
+          ).current?.markExpired();
         }
-        const message =
-          gone.length > 0
-            ? REFERENCE_EXPIRED_MESSAGE
-            : error instanceof Error
-              ? error.message
-              : "Voice conversion failed.";
-        setGenerationError(message);
-        if (gone.length === 0) toast.error(message);
-        await refreshStatus();
-      } else if (switchNotice) {
-        // Stopped while switching: the server may or may not run the new task now.
-        await refreshStatus();
-      }
-    } finally {
-      generateAbort.current = null;
-      setRunningNotice(null);
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      if (activeRef.current && modeRef.current === "speak")
-        replayQueuedTtsPick();
-    }
+        return REFERENCE_EXPIRED_MESSAGE;
+      },
+      setError: setGenerationError,
+      onEnd: () => setRunningNotice(null),
+    });
   }, [
     inputBlocker,
     caps,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    pendingTranscribeRelease,
-    setMode,
+    runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
-    setAdvancedOpen,
     toolRequest,
     builtinTarget,
-    generateAbort,
     switchNotice,
     pitchSupport,
     style,
     mode,
-    refreshGallery,
-    selectClip,
-    setFallbackClip,
-    setSelectedId,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    replayQueuedTtsPick,
   ]);
 
   useEffect(() => {

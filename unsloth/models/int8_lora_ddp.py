@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base under DDP (torchrun without FSDP, DeepSpeed or a parallel layout) and context parallel.
-
-float8_training decides on one GPU from its card, free memory and first batch. Under DDP these differ per rank, so
-nothing converts at load: at the first training step the ranks vote and all train on the same base. A checkpoint
-keeps the decision, so a resumed run does not decide again from another first batch."""
+"""Under DDP the ranks vote at the first training step, so all of them train on the same base."""
 
 import os
 
@@ -31,8 +27,7 @@ def local_ranks():
 
 
 def plain_ddp_launch():
-    """Several ranks were launched and no environment variable asks for FSDP or DeepSpeed. TrainingArguments can
-    still ask for one: the first step only decides on a DDP model."""
+    """TrainingArguments can still ask for FSDP or DeepSpeed: the first step only decides on a DDP model."""
     try:
         if int(os.environ.get("WORLD_SIZE", "1")) <= 1 or "LOCAL_RANK" not in os.environ:
             return False
@@ -49,7 +44,6 @@ def plain_ddp_launch():
 
 
 def ddp_module(wrapped, trainer = None):
-    """The DistributedDataParallel around the model the trainer steps, else None."""
     from torch.nn.parallel import DistributedDataParallel
 
     manager = getattr(trainer, "_context_parallel_manager", None)
@@ -85,7 +79,7 @@ def stay(
     why = None,
     everywhere = False,
 ):
-    """Train on the base as it was loaded. `everywhere`: every rank knows `why`, so only the first one prints it."""
+    """`everywhere`: every rank knows `why`, so only the first one prints it."""
     from . import float8_training as f8t
 
     owner = f8t._fp8_lora_owner(model)
@@ -136,13 +130,16 @@ def _recorded_layers(trainer):
 
 
 def keep_record(trainer):
-    """The decision goes into every checkpoint: train() makes a new TrainerState on each call."""
+    """train() makes a new TrainerState on each call, so the record has to be added again."""
     layers = trainer.__dict__.get("_unsloth_int8_lora_ddp_layers")
     if layers is None:
         return
     record = getattr(getattr(trainer, "state", None), "stateful_callbacks", None)
     if isinstance(record, dict) and RECORD_KEY not in record:
         record[RECORD_KEY] = {"int8_layers": layers}
+        stages = trainer.__dict__.get("_unsloth_int8_lora_stage_layers")
+        if stages is not None:
+            record[RECORD_KEY]["stages"] = stages
 
 
 def _lora_bases(model):
@@ -155,7 +152,7 @@ def _lora_bases(model):
 
 
 def _parts_per_row(trainer):
-    """(GPUs that share a row, into how many parts `inputs` still has to be cut): SFT cuts before this step."""
+    """(GPUs that share a row, parts `inputs` still has to be cut into): SFT cuts before this step."""
     manager = getattr(trainer, "_context_parallel_manager", None)
     if manager is None:
         return 1, 1
@@ -190,7 +187,7 @@ def _facts(trainer, model, inputs):
 
 
 def _agree_on_exact_linears(model, ddp):
-    """Each rank measures on its own card which layers rounding would hurt: what one keeps out of int8, all do."""
+    """Each rank measures on its own card: a layer that one rank keeps out of int8, all keep out."""
     from . import float8_training as f8t
 
     bases = _lora_bases(model)
@@ -240,21 +237,20 @@ def _plan(model, ddp, inputs, nf4, tokens):
 
 
 def _same_graph_votes(ddp):
-    """Converting compiles the blocks again, which forgets that DDP owns them: block CUDA graphs would stay off. Every
-    rank starts the graph votes again, also one that failed to convert, so their schedules stay the same."""
+    """Converting recompiles the blocks and forgets that DDP owns them: every rank must restart the graph votes."""
     from . import _block_compile
     if _block_compile._AUTO_DDP:
         _block_compile._auto_ddp_enroll(ddp)
 
 
 def settle(trainer, ddp, inputs):
-    """At the first training step, on every rank of a DDP LoRA run: one decision for all. Every rank reaches each vote,
-    whatever failed on it before, so none waits for another."""
+    """Every rank must reach each vote, whatever failed on it before, so none waits for another."""
     from . import float8_training as f8t
 
     model = getattr(trainer, "model", None)
     if model is None or not getattr(model, "peft_config", None):
         return None
+    inputs = f8t._whole_batch(inputs)
     recorded = _recorded_layers(trainer)
     try:
         facts = _facts(trainer, model, inputs)

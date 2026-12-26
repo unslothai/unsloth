@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""macOS profile must not grant file-read* on shared /private/tmp; Linux grants no system temp."""
+"""Like Linux, macOS must not grant reads of system temp (/private/tmp)."""
 
 import re
 import sys
@@ -24,7 +24,7 @@ _SUBPATH = re.compile(r'\(subpath "((?:[^"\\]|\\.)*)"\)')
 
 
 def _grants_read(profile: str, path: str) -> bool:
-    """Later rules win in an SBPL profile, so the last matching rule decides."""
+    """SBPL: the last matching rule wins."""
     granted = False
     for line in profile.splitlines():
         match = _RULE.match(line.strip())

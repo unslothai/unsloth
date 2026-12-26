@@ -34,6 +34,9 @@ ALL = (
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -96,6 +99,7 @@ ALL = (
     "GGML_HIP_PROMPT_GFX11",
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_DFLASH_PROMPT_TAIL",  # Muse Glimmer
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
@@ -104,7 +108,12 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
-    # Inkling 2 on gfx1201 and gfx1151
+    # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
+    "GGML_HIP_FA_128_BANDED",
+    "GGML_HIP_MOE_FFN_SITU",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
     "GGML_HIP_PROMPT_GFX11",
@@ -121,6 +130,7 @@ ALL = (
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
+    "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
 )
@@ -654,6 +664,107 @@ def test_prompt_free_floor_only_on_16_gb(tmp_path, monkeypatch, arch, args, free
     assert value(env = {FLOOR: "300"}) == "300"
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
     assert value() is None
+
+
+GRAPHS = "GGML_CUDA_GRAPH_RESERVE_MIB"
+GRAPH_LIBS = {**FLOOR_LIBS, "libggml-cuda.so.1.2.0": (GRAPHS,)}
+LOCKED = ["--load-mode", "none"]
+Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+DFLASH_SPEC = ["--spec-type", "draft-dflash"]
+Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
+IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
+Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
+IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH_SPEC, *LOCKED))
+PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
+
+
+def _qwen4(quant, _free, ctx, ubatch, target, more):
+    model = f"/m/Qwen4-35B-A3B-UD-{quant}-00001-of-00002.gguf"
+    launch = ["-c", ctx, "--ubatch-size", ubatch, "--fit", "on", "--fit-target", target]
+    return ["-m", model, *launch, *CACHE, *more]
+
+
+def _but(launch, **changed):
+    names = ("quant", "free", "ctx", "ubatch", "target", "more")
+    return tuple(changed.get(n, v) for n, v in zip(names, launch))
+
+
+@pytest.mark.parametrize(
+    "launch,want,target",
+    [
+        (Q4_10, ("128", "288"), None),
+        (IQ3_12, ("384", "384"), None),
+        (Q4_16, ("288", "224"), "608"),
+        (_but(Q4_10, free = 7650), (None, None), None),
+        (_but(Q4_10, ubatch = "1024"), (None, None), None),
+        (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),
+        (_but(Q4_10, quant = "IQ3_XXS"), (None, None), None),
+        (_but(IQ3_12, free = 9680), (None, None), None),
+        (_but(IQ3_12, ctx = "131072"), (None, None), None),
+        (_but(IQ3_12, ubatch = "2048"), (None, None), None),
+        (_but(IQ3_12, more = tuple(MTP)), (None, None), None),
+        (_but(IQ3_12, quant = "Q4_K_XL"), (None, None), None),
+        (_but(Q4_16, more = tuple(MTP)), ("192", None), None),
+        (_but(Q4_16, more = (*DFLASH_SPEC, *LOCKED)), ("192", None), None),
+        (_but(Q4_16, quant = "Q5_K_XL"), ("192", None), None),
+        (_but(Q4_16, target = "768"), ("192", None), None),
+        (_but(Q4_16, free = 24100), (None, None), None),
+        (IQ3_16, ("192", None), None),
+    ],
+)
+def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, launch, want, target):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, GRAPH_LIBS)
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", FLOOR_LIBS)
+    args, free = _qwen4(*launch), launch[1]
+
+    def env_of(
+        binary = binary,
+        env = None,
+        args = args,
+        **kw,
+    ):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **kw}
+        return _run(binary, args, env = {**PARTIAL, **(env or {})}, **kw)[1]
+
+    def values(*a, **kw):
+        got = env_of(*a, **kw)
+        return got.get(FLOOR), got.get(GRAPHS)
+
+    def raised(
+        env,
+        args = args,
+        free = (free,),
+    ):
+        out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", free)
+        return out and out[1:]
+
+    assert values() == want
+    assert raised(env_of()) == (_qwen4(*_but(launch, target = target)) if target else None)
+    assert raised({}) is None and raised(env_of(), free = (free, free)) is None
+    generic = ("192", None) if 15360 < free <= 17408 else (None, None)
+    if want != generic:
+        assert values(old) == generic
+        assert values(env = {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "300"}) == generic
+        assert values(env = {GRAPHS: "100"})[1] == "100"
+        monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+        assert values() == generic
+        monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    assert values(env = {FLOOR: "300"}) == ("300", None)
+    assert values(backend = "rocm") == (None, None)
+    assert values(gpu_free_mib = [free, free], n_gpus = 2) == (None, None)
+    both = env_of()
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert values() == (None, None) and raised(both) is None
+
+
+def test_qwen4_q4_on_16_gb_needs_a_build_with_partial_groups(tmp_path, monkeypatch):
+    """Without them Studio plans --fit-target 1024, and nothing was measured there."""
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    kw = {"arch": "qwen4exp", "gpu_free_mib": [Q4_16[1]]}
+    got = _run(_build(tmp_path, GRAPH_LIBS), _qwen4(*Q4_16), **kw)[1]
+    assert got.get(FLOOR) == "192" and GRAPHS not in got
 
 
 HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
@@ -2265,16 +2376,30 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
         m.setenv(switch, "off")
         assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    for place in (["-ngl", "-1", "--fit", "off"], ["--fit", "on", "--moe-cache-mib", "auto"]):
+        got = run(binary, [*slots, *place], arch = "gemma4", backend = backend)
+        assert got == (on if backend == "cuda" else ([], {})), place
+    monkeypatch.setattr("platform.machine", lambda: "ARM64")
     assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
 
 
-@pytest.mark.parametrize("backend", ["rocm", "vulkan"])
-def test_the_prompt_share_waits_for_a_run_on_other_cards(tmp_path, x86, backend):
-    binary = _build(tmp_path, {"libllama-server-impl.so": ("LLAMA_SERVER_PROMPT_SHARE",)})
-    assert _run(binary, ["--parallel", "2", *MTP], arch = "gemma4", backend = backend) == ([], {})
+@pytest.mark.parametrize("backend", ["rocm", "unified", "vulkan"])
+def test_the_prompt_share_is_on_for_strix_halo_under_linux_only(
+    tmp_path, x86, monkeypatch, backend
+):
+    env = "LLAMA_SERVER_PROMPT_SHARE"
+    binary = _build(tmp_path, {"libllama-server-impl.so": (env,)})
+    run = functools.partial(_run, binary, arch = "gemma4", backend = backend)
+    slots = ["--parallel", "2", *MTP]
+    assert run(slots, hip_arch = "gfx1151") == ([env], {env: "25"})
+    assert run(MTP, hip_arch = "gfx1151") == ([], {})
+    for other in ("gfx1100", "gfx1200", "gfx1201", None):
+        assert run(slots, hip_arch = other) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run(slots, hip_arch = "gfx1151") == ([], {})
 
 
 def test_a_server_without_the_prompt_share_gets_no_switch(tmp_path, x86):

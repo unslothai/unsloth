@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image batched forward: same-layout images run every block as ONE call over all their rows.
-
-Same layout (canvas, text tokens and tags, reference grids, steps) means equal position ids, AdaLN indices, rotary
-tables and timesteps, and no block op mixes rows, so each row computes as its own forward. The fp32 patch projection
-and output head run per row at batch-1 GEMM shape (the 6-step sampler amplifies 1e-7 roundings), so batched images
-are bit-identical to their own renders on CUDA.
-
-Auto by default: a batch runs as one call only where an idle race on this load, card and shape measured it faster
-than the lockstep / one-after-another render of the same images, with every row bit-identical (diffusion_minimax_h3_
-image_batch_race); elsewhere each image runs batch 1. ``UNSLOTH_H3_IMAGE_BATCHED=1`` forces it on (rows capped by
-``UNSLOTH_H3_IMAGE_BATCH_TOKENS``, 4608), ``=0`` off. Batch 4, int8: RTX PRO 6000 1024x1024 1.11x, 2048x2048 resident
-0.88x; A100-80 1024x1024 resident 1.00x, 2048x2048 0.92x: the win depends on card and size, hence measured."""
+"""The fp32 patch projection and output head run per row, so on CUDA batched images match their solo renders."""
 
 from __future__ import annotations
 
@@ -29,14 +18,13 @@ _SHARED_FIELDS = ("position_ids", "token_tags", "image_indices", "text_indices")
 
 
 MODE_ON, MODE_OFF, MODE_AUTO = "on", "off", "auto"
-# The race's arm, overriding env and verdicts; a context variable so it follows the render thread only.
+# A context variable, so the race's arm follows the render thread only.
 _ARM: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "h3_image_batch_arm", default = None
 )
 
 
 def batched_mode() -> str:
-    """``on`` (forced by the env or a race arm), ``off`` (forced), or ``auto`` (a measured verdict decides)."""
     arm = _ARM.get()
     if arm is not None:
         return arm
@@ -54,7 +42,6 @@ def race_arm_active() -> bool:
 
 @contextmanager
 def forced_arm(mode: str) -> Iterator[None]:
-    """Run this context's renders with the batched forward forced ``on`` or ``off`` (a race arm)."""
     if mode not in (MODE_ON, MODE_OFF):
         raise ValueError(f"arm must be {MODE_ON!r} or {MODE_OFF!r}")
     token = _ARM.set(mode)
@@ -65,7 +52,7 @@ def forced_arm(mode: str) -> Iterator[None]:
 
 
 def layout_key(job: dict) -> tuple:
-    """What two set-up images must share to run one block call; tensors are compared by ``same_layout``."""
+    """Values two set-up images must share to run one block call; tensors are compared by ``same_layout``."""
     return (
         int(job["lh"]),
         int(job["lw"]),
@@ -103,7 +90,6 @@ def same_layout(a: dict, b: dict) -> bool:
 
 
 def batch_groups(jobs: Sequence[dict], cap: int) -> list:
-    """Job indices grouped by layout (first-seen order), cut into batches of at most ``cap``."""
     cap = max(1, int(cap))
     groups: list = []
     for index, job in enumerate(jobs):
@@ -154,14 +140,13 @@ def batched_row_gb(
     heads_dim: Optional[int] = None,
     itemsize: int = 2,
 ) -> float:
-    """GB one more batched row holds beyond its lockstep state; generous (every intermediate live at once)."""
+    """Generous GB estimate of what one more batched row holds beyond its lockstep state."""
     inner = int(heads_dim or hidden)
     per = seq * itemsize * (hidden * 4 + inner * 4 + ffn * 3)
     return per / 1e9
 
 
 def batch_tokens(default: Optional[int] = BATCH_TOKENS) -> Optional[int]:
-    """The env's packed-row budget, else ``default`` (None = no budget)."""
     try:
         raw = os.environ.get(BATCH_TOKENS_ENV)
         return max(1, int(raw)) if raw else default
@@ -177,9 +162,7 @@ def batch_cap(
     seq: int = 0,
     measured: Optional[int] = None,
 ) -> int:
-    """Rows per block call; 1 = one call per image. Forced on: what fits ``room`` and ``batch_tokens()``. Auto: the
-    race-measured size ``measured`` (all ``images`` in one call) when it fits ``room``, else 1; the measurement stands
-    in for the token budget, which a race arm skips too (only an explicit env budget applies there)."""
+    """Rows per block call; 1 means one call per image. Auto needs the raced size to fit ``room`` whole."""
     mode = batched_mode()
     if images < 2 or room is None or mode == MODE_OFF:
         return 1
@@ -194,50 +177,8 @@ def batch_cap(
     fit = images if row_gb <= 0 else 1 + int(left // float(row_gb))
     cap = max(1, min(images, tokens, fit))
     if mode == MODE_AUTO and cap != images:
-        return 1  # the raced batch does not fit now: lockstep, not a batch shape nobody measured
+        return 1  # the raced batch does not fit now, and a smaller batch was not measured
     return cap
-
-
-def row_layout_key(
-    pipe: Any,
-    prompt: str,
-    *,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    image: Any = None,
-    num_inference_steps: Optional[int] = None,
-    min_generation_area: Optional[int] = None,
-) -> tuple:
-    """Coalescer key: equal keys share one batched block call (tokenizer only, no text encoder)."""
-    from . import diffusion_minimax_h3_image as h3
-
-    vae_refs, vision_refs = pipe.prepare_references(image)
-    if not vae_refs:
-        default_w = default_h = h3.H3_IMAGE_DEFAULT_SIZE
-    elif h3.source_resize_enabled():
-        first = image[0] if isinstance(image, (list, tuple)) else image
-        default_w, default_h = h3.reference_edit_size(*h3.upright_size(first))
-    else:
-        default_w, default_h = h3.picture_size(vae_refs[0])
-    width, height = int(width or default_w), int(height or default_h)
-    if min_generation_area is None:
-        canvas = (width, height)
-    else:
-        canvas_h, canvas_w = h3.canvas_size(height, width, min_generation_area)
-        canvas = (canvas_w, canvas_h)
-    tokens = len(pipe.tokenizer(prompt, add_special_tokens = False)["input_ids"]) if prompt else 0
-    steps = h3.H3_IMAGE_STEPS if num_inference_steps is None else int(num_inference_steps)
-    return (
-        canvas,
-        tokens,
-        tuple(h3.picture_size(p) for p in vae_refs),
-        tuple(h3.picture_size(p) for p in vision_refs),
-        steps,
-        (width, height),
-    )
-
-
-# --- the row-mod kernel at batch > 1 ---------------------------------------------------------------------------------
 
 
 def _flat(x: Any) -> Any:
@@ -253,8 +194,7 @@ def batched_modulate(
     idx: Any,
     repeated: Any = None,
 ) -> Any:
-    """``rowmod.modulate`` over ``(B, S, D)`` flattened to ``(1, B*S, D)`` (AdaLN index repeated) for the batch-1 kernel.
-    ``repeated``: ``idx.repeat(B)`` already built (the block builds it once for its four row ops)."""
+    """Flattens ``(B, S, D)`` to ``(1, B*S, D)`` for the batch-1 kernel; ``repeated`` is ``idx.repeat(B)``."""
     b = int(x.shape[0])
     if b == 1 or x.dim() != 3:
         return rowmod.modulate(x, scale, shift, idx)
@@ -285,7 +225,6 @@ def _batched_row_mod_block_forward(
     rotary_emb: Any,
     attention_mask: Any = None,
 ) -> Any:
-    """``_row_mod_block_forward`` at any batch: batch 1 as is, else row ops over the flattened rows."""
     from . import video_minimax_h3_rowmod as rowmod
 
     if int(hidden_states.shape[0]) == 1 or hidden_states.dim() != 3:
@@ -293,8 +232,7 @@ def _batched_row_mod_block_forward(
             self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask
         )
     shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(temb)
-    # one repeated index for the block's four row ops (built per call: no cache a graph or an inference tensor could
-    # outlive)
+    # Built per call on purpose: do not cache it across graphs or inference mode.
     rows = adaln_indices.repeat(int(hidden_states.shape[0]))
 
     residual = hidden_states

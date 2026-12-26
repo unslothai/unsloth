@@ -43,7 +43,6 @@ const QUEUED_SETTING_KEYS = [
   "ragAutoInject",
   "ragAutoInjectMinScore",
   "loadedContextLength",
-  // A queued local turn is served by the model it was queued against; keeps GGUF compaction policy.
   "loadedIsGguf",
   "loadedIsMlx",
   "loadedEngine",
@@ -57,9 +56,7 @@ const QUEUED_SETTING_KEYS = [
   "autoCompactPercentByModel",
   "chatAutoCompactPercent",
   "chatAutoCompactThreadId",
-  // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
-  // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
   "activePresetSource",
   "presetEditedKeys",
 ] as const;
@@ -71,11 +68,12 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
-  // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
+  // Sampling keys the chat itself held at queue time; the load's recommendation cannot replace them.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
-  // When the turn was decided: a pick made after queueing outranks this turn's model.
+  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
+  chatThinking?: boolean;
+  // A model pick made after this time outranks the turn's model.
   modelIntent?: number;
-  // Create image lives in its own store; a queued turn sent with it off stays off.
   createImageEnabled?: boolean;
 };
 
@@ -93,6 +91,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatThinking?: boolean;
     modelIntent?: number;
   },
 ): QueuedChatRunSettings {
@@ -105,6 +104,9 @@ export function snapshotQueuedChatRunSettings(
   snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.chatThinking !== undefined) {
+    snapshot.chatThinking = options.chatThinking;
   }
   if (options?.modelIntent !== undefined) {
     snapshot.modelIntent = options.modelIntent;
@@ -209,6 +211,6 @@ export function consumeQueuedChatRunSettings(
   if (index < 0) {
     return null;
   }
-  // Tool calls invoke the adapter repeatedly per run; the owning queue discards it when idle.
+  // Tool calls re-invoke the adapter; the queue discards this when idle.
   return pendingSettings[index].settings;
 }

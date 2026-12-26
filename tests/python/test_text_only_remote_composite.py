@@ -99,8 +99,6 @@ def _config_commit_hash_fix():
 def _utils_segments(
     source: str, constant_names: frozenset
 ) -> tuple[dict[str, str], tuple[str, ...]]:
-    """Top-level function sources and the selected constant assignments of _utils.py. Parsed per
-    call; only the slicing is memoised (cached_source_segment). Each test execs them afresh."""
     tree = ast.parse(source)
     funcs = {
         n.name: cached_source_segment(source, n)
@@ -128,10 +126,7 @@ def _ns():
         "Version": Version,
         "transformers_version": transformers.__version__,
     }
-    # The helpers run outside the package, so `from ..import_fixes import ...` (the torch < 2.6 pickle guard in
-    # _adapter_fits_text_model) would raise ImportError inside its own try and read every .bin adapter as unreadable.
-    # Serve that one relative import with the real guard functions, without importing the unsloth package. It is set
-    # before the helpers are defined: a function keeps the builtins of the globals it was defined in.
+    # Serve the real ..import_fixes guards, and set this before defining helpers so they see it.
     import builtins
 
     fixes = _import_fixes_namespace()

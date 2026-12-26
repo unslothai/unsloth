@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic CPU-only tests for the diffusion memory planner and applier, with no torch or GPU."""
-
 from __future__ import annotations
 
 import sys
@@ -41,7 +39,6 @@ def _target(
     backend = "cuda",
     supports_offload = True,
 ):
-    """Duck-typed DiffusionDeviceTarget stand-in with only the fields the planner reads."""
     return types.SimpleNamespace(
         device = device,
         backend = backend,
@@ -212,7 +209,7 @@ def test_host_memory_reclaimer_caches_unsupported_or_missing_apis(monkeypatch):
     reason = "exercises the real glibc allocator symbol",
 )
 def test_host_memory_reclaimer_calls_the_real_glibc_symbol():
-    """Spy on the real CDLL, not a stub: a fresh CDLL(None).malloc_trim would carry default argtypes."""
+    """Spy on the real CDLL: a fresh CDLL(None).malloc_trim would carry default argtypes."""
     import ctypes
 
     if not hasattr(ctypes.CDLL(None), "malloc_trim"):
@@ -243,7 +240,6 @@ def test_host_memory_reclaimer_calls_the_real_glibc_symbol():
 
 
 def test_host_memory_reclaimer_survives_a_python_without_ctypes(monkeypatch):
-    """Without _ctypes (no libffi), the reclaimer must degrade to None, not stop backends from starting."""
     monkeypatch.setattr(diffusion_memory, "ctypes", None)
     diffusion_memory._resolve_host_memory_reclaimer.cache_clear()
     try:
@@ -255,8 +251,6 @@ def test_host_memory_reclaimer_survives_a_python_without_ctypes(monkeypatch):
 
 
 def test_host_memory_reclaimer_reports_an_unsupported_allocator_once(monkeypatch):
-    """The call site discards the return value, so an allocator we can never trim has to say so
-    itself or a permanent no-op is invisible while host RAM climbs."""
     messages = []
     logger = types.SimpleNamespace(
         info = lambda fmt, *args: messages.append(fmt % args),
@@ -275,7 +269,7 @@ def test_host_memory_reclaimer_reports_an_unsupported_allocator_once(monkeypatch
 
 
 def test_estimate_gguf_resident_mib_matches_packed_size():
-    # GGUF stays packed on device and dequantises per matmul, so resident ~= on-disk size plus margin.
+    # GGUF stays packed on device, so resident is about on-disk size plus margin.
     assert estimate_gguf_resident_mib(1000) == 1050
     assert estimate_gguf_resident_mib(7220) == 7581
     assert estimate_gguf_resident_mib(None) is None
@@ -299,7 +293,6 @@ def test_cpu_target_never_offloads_but_tiles():
         runtime_headroom_mib = 2000,
     )
     assert plan.offload_policy == OFFLOAD_NONE
-    # CPU/MPS have no separate device pool, so VAE tiling caps the spike.
     assert plan.vae_tiling and plan.vae_slicing
 
 
@@ -315,7 +308,6 @@ def test_mps_unified_never_auto_offloads():
 
 
 def test_unified_cuda_skips_offload_even_if_offload_capable():
-    # An integrated CUDA SoC has unified memory; CPU offload would free nothing.
     plan = plan_diffusion_memory(
         target = _target(device = "cuda", backend = "cuda", supports_offload = True),
         device_memory = DeviceMemory("cuda", "cuda", "unified_memory", 2000, 16000),
@@ -375,7 +367,6 @@ def test_auto_model_offload_when_companions_exceed_budget():
 
 
 def test_auto_model_offload_when_companion_size_unknown():
-    # Without a companion estimate group cannot be proven to fit, so take the safest cut.
     plan = plan_diffusion_memory(
         target = _target(),
         device_memory = _discrete(8000, 8000),
@@ -454,7 +445,6 @@ def test_explicit_cpu_offload_overrides_resident_auto_choice():
 
 
 def test_explicit_memory_mode_wins_over_legacy_cpu_offload():
-    # memory_mode is documented to override cpu_offload.
     plan = plan_diffusion_memory(
         target = _target(),
         device_memory = _discrete(80000),
@@ -556,7 +546,6 @@ def _plan(policy, *, tiling):
 
 
 def _manual_plan(policy, *, tiling):
-    """Build a plan for a policy the auto/explicit modes no longer emit (sequential)."""
     return MemoryPlan(
         requested_mode = "manual",
         offload_policy = policy,
@@ -592,7 +581,6 @@ def test_apply_model_offload_passes_target_device():
 
 
 def test_apply_vae_tiling_falls_back_to_vae_submodule():
-    # Z-Image-style pipeline: no pipeline-level enable_vae_tiling, only pipe.vae.
     class _VaeOnly:
         def __init__(self):
             self.vae = types.SimpleNamespace(
@@ -617,14 +605,12 @@ def test_apply_vae_tiling_falls_back_to_vae_submodule():
 
 
 def test_apply_group_falls_back_to_model_without_transformer():
-    # No .transformer, so group offload cannot engage and the applier falls back to whole-module.
     pipe = _RecordingPipe()
     effective, _ = apply_memory_plan(pipe, _plan(OFFLOAD_GROUP, tiling = True), device = "cuda")
     assert effective == OFFLOAD_MODEL and "model_offload" in pipe.calls
 
 
 def _install_fake_torch_and_hooks(monkeypatch, apply_group_offloading):
-    """Fake torch.nn.Module + diffusers.hooks.apply_group_offloading for _apply_group_offload."""
     import sys
 
     class _Mod:
@@ -643,7 +629,7 @@ def _install_fake_torch_and_hooks(monkeypatch, apply_group_offloading):
 
 
 def test_apply_group_partial_hooks_propagates_not_crash_fallback(monkeypatch):
-    # A partially hooked pipe is rejected by enable_model_cpu_offload, so the failure must propagate.
+    # enable_model_cpu_offload rejects a partially hooked pipe, so the failure must propagate.
     import core.inference.diffusion_memory as mem
 
     calls = {"n": 0}
@@ -681,10 +667,9 @@ def test_apply_group_single_transformer_failure_falls_back(monkeypatch):
 
 
 def test_apply_group_fallback_enables_vae_tiling():
-    # A group plan leaves tiling off; falling back to whole-module offload must turn it on.
     plan = _plan(OFFLOAD_GROUP, tiling = True)
     assert plan.vae_tiling is False
-    pipe = _RecordingPipe()  # no .transformer -> group offload falls back to model
+    pipe = _RecordingPipe()
     effective, tiled = apply_memory_plan(pipe, plan, device = "cuda")
     assert effective == OFFLOAD_MODEL
     assert tiled is True and "vae_tiling" in pipe.calls
@@ -755,8 +740,6 @@ def test_refine_model_offload_streams_only_when_a_component_exceeds_budget(monke
 
 
 def test_refine_with_headroom_streams_a_component_that_fits_only_without_activations(monkeypatch):
-    """Video: a GGUF DiT under the budget by itself but not with the forward's headroom beside it (LTX-2.5 Q4_K_M at a
-    16 GiB budget OOMed in its first forward under whole-module offload) streams; the bare check keeps the plan."""
     Module = _install_sized_torch(monkeypatch)
     plan = MemoryPlan(
         requested_mode = "auto",
@@ -826,7 +809,6 @@ def test_refine_keeps_model_offload_for_a_torchao_transformer(monkeypatch):
 
 
 def test_refine_keeps_model_offload_when_streaming_cannot_help(monkeypatch):
-    """Only a component streaming can actually hook justifies leaving whole-module offload."""
     Module = _install_sized_torch(monkeypatch)
     plan = MemoryPlan(
         requested_mode = "low_vram",
@@ -926,7 +908,7 @@ def test_apply_streaming_uses_block_and_leaf_hooks_with_bounded_cpu_memory(monke
     )
     import core.inference.diffusion_memory as mem
 
-    # No pinnable host RAM: streamed modules stay unpinned; record_stream keeps the compute stream undrained.
+    # No pinnable host RAM: record_stream keeps the compute stream undrained.
     monkeypatch.delenv(mem.STREAMING_PREFETCH_ENV, raising = False)
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 0)
@@ -951,7 +933,6 @@ def _streaming_apply_kwargs(
     env = None,
     request_background = False,
 ):
-    """{component: apply kwargs} and the modules handed to a deferred pinner, for one streaming apply."""
     import sys
 
     import core.inference.diffusion_memory as mem
@@ -1009,7 +990,7 @@ def _streaming_apply_kwargs(
 
 
 def test_streaming_pins_the_transformer_within_the_host_budget(monkeypatch):
-    # Unpinned copies are re-pinned per onload, and record_stream=False syncs the compute stream per group.
+    # Unpinned copies re-pin per onload; record_stream=False syncs the compute stream per group.
     seen, deferred = _streaming_apply_kwargs(monkeypatch, 6000)
     assert seen["transformer"]["low_cpu_mem_usage"] is False
     assert seen["transformer"]["record_stream"] is True
@@ -1062,7 +1043,6 @@ def test_apply_sequential_offload():
 
 
 def test_apply_sequential_falls_back_to_model_offload_when_unsupported():
-    # Sequential offload is unreliable for GGUF on some diffusers versions.
     class _NoSeqPipe(_RecordingPipe):
         def enable_sequential_cpu_offload(self, device = None):
             raise RuntimeError("sequential offload not supported for this transformer")
@@ -1118,7 +1098,6 @@ def test_settled_snapshot_stops_early_when_device_already_idle(monkeypatch):
 
 
 def _fake_torch_allocator(monkeypatch, *, reserved: int, allocated: int):
-    """Stub torch.cuda's allocator counters for the reclaimable snapshot."""
     import sys
 
     torch = types.ModuleType("torch")
@@ -1130,8 +1109,7 @@ def _fake_torch_allocator(monkeypatch, *, reserved: int, allocated: int):
 
 
 def test_reclaimable_snapshot_credits_cached_blocks_without_flushing(monkeypatch):
-    # mem_get_info counts the caching allocator's reusable blocks as used, so a warm card looks full.
-    # The guard must not mistake that for a shortfall or pay empty_cache() per image.
+    # mem_get_info counts the caching allocator's reusable blocks as used.
     from core.inference import diffusion_memory as dm
 
     monkeypatch.setattr(
@@ -1147,7 +1125,7 @@ def test_reclaimable_snapshot_credits_cached_blocks_without_flushing(monkeypatch
 
 
 def test_reclaimable_snapshot_does_not_credit_a_live_cuda_graph_pool(monkeypatch):
-    # A captured graph's pool is reserved but unusable by others while it lives, so it counts as used.
+    # A live captured graph's pool is reserved but unusable by others, so it counts as used.
     from core.inference import diffusion_cuda_graph as cg
     from core.inference import diffusion_memory as dm
 
@@ -1166,7 +1144,6 @@ def test_reclaimable_snapshot_does_not_credit_a_live_cuda_graph_pool(monkeypatch
 
 
 def test_reclaimable_snapshot_never_claims_more_than_the_card(monkeypatch):
-    # The credit is arithmetic: a bogus allocator reading must not invent memory.
     from core.inference import diffusion_memory as dm
 
     monkeypatch.setattr(
@@ -1231,7 +1208,6 @@ def test_settled_snapshot_passthrough_off_cuda(monkeypatch):
 
 
 def test_plan_fits_total_capacity():
-    # True when required fits (total - reserve) * 0.85: only then can a settled retry help.
     from core.inference.diffusion_memory import plan_fits_total_capacity
 
     def plan(
@@ -1252,9 +1228,6 @@ def test_plan_fits_total_capacity():
     assert plan_fits_total_capacity(types.SimpleNamespace()) is False
 
 
-# Apple Silicon shares one pool and PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0 lifts the allocator limit,
-# so an oversized load is SIGKILLed by the OS; the load-time refusal replaces that with a message.
-
 _MPS_TOTAL_MIB = 16 * 1024
 _MPS_FREE_MIB = int(_MPS_TOTAL_MIB * 0.80)
 
@@ -1268,7 +1241,6 @@ def _unified_plan(
     kind = "unified_memory",
     device = "mps",
 ):
-    """Built by the shipped planner, so the tests exercise real budget arithmetic, not a copy."""
     return plan_diffusion_memory(
         target = _target(device = device, backend = device, supports_offload = False),
         device_memory = DeviceMemory(device, device, kind, free_mib, total_mib),
@@ -1281,11 +1253,10 @@ def test_mps_plan_is_tight_past_the_resident_margin_only():
     from core.inference.diffusion_memory import mps_plan_tight
 
     budget = _unified_plan(model_dense_mib = 1000).estimates["safe_device_budget_mib"]
-    # resident_required = weights + the 3072 runtime headroom + the 2048 base overhead
+    # resident_required = weights + 3072 runtime headroom + 2048 base overhead
     at_margin = int(budget * 0.85) - 3072 - 2048
     assert not mps_plan_tight(_unified_plan(model_dense_mib = at_margin))
     assert mps_plan_tight(_unified_plan(model_dense_mib = at_margin + 1))
-    # far past their budgets, but only MPS changes: discrete VRAM, an integrated GPU and the CPU keep their rules
     for kind, device in (
         ("discrete_vram", "cuda"),
         ("unified_memory", "cuda"),
@@ -1315,20 +1286,17 @@ def test_unified_oversize_refuses_and_names_family_and_both_numbers():
 
 
 def test_unified_oversize_ignores_the_soft_runtime_headroom():
-    """Refusal budgets weights only; VAE tiling cuts the decode peak, so marginal loads are not refused."""
     from core.inference.diffusion_memory import unified_memory_shortfall_message
 
     budget = _MPS_FREE_MIB - max(2048, int(_MPS_TOTAL_MIB * 0.20))
-    weights = budget - 2048  # weights + the 2048 base overhead land exactly on the budget
+    weights = budget - 2048  # weights + 2048 base overhead = budget
     plan = _unified_plan(model_dense_mib = weights, runtime_headroom_mib = 8192)
-    assert plan.estimates["resident_required_mib"] > budget  # refused if headroom counted
+    assert plan.estimates["resident_required_mib"] > budget
     assert unified_memory_shortfall_message(plan) is None
     assert unified_memory_shortfall_message(_unified_plan(model_dense_mib = weights + 1)) is not None
 
 
 def test_unified_oversize_never_refuses_discrete_vram():
-    """Discrete VRAM keeps its fallback ladder: an oversized model streams from host RAM under
-    group / whole-module offload, so refusing it would break a load that works today."""
     from core.inference.diffusion_memory import unified_memory_shortfall_message
 
     plan = plan_diffusion_memory(
@@ -1342,7 +1310,6 @@ def test_unified_oversize_never_refuses_discrete_vram():
 
 
 def test_unified_oversize_never_refuses_plain_cpu_system_memory():
-    # A CPU target has swap and is an opt-in fringe path: unchanged.
     from core.inference.diffusion_memory import unified_memory_shortfall_message
     plan = _unified_plan(model_dense_mib = 80 * 1024, kind = "system_memory", device = "cpu")
     assert unified_memory_shortfall_message(plan) is None
@@ -1356,10 +1323,7 @@ def test_unified_oversize_never_refuses_plain_cpu_system_memory():
     ],
 )
 def test_unified_oversize_fails_open_on_unknown_inputs(kwargs):
-    """Matches the planner's own "budget or model size unknown; staying resident": never turn a
-    failed probe into a refusal."""
     from core.inference.diffusion_memory import unified_memory_shortfall_message
-
     kwargs = {"model_dense_mib": 80 * 1024, **kwargs}
     assert unified_memory_shortfall_message(_unified_plan(**kwargs)) is None
 
@@ -1387,7 +1351,7 @@ def test_unified_oversize_message_survives_a_malformed_plan():
 
 
 def test_raise_on_unified_memory_shortfall_raises_runtime_error_with_the_message():
-    """RuntimeError, not a 409: loader threads' _run_load copies it to load_progress for the UI toast."""
+    """RuntimeError, not a 409: _run_load copies it to load_progress for the UI toast."""
     from core.inference.diffusion_memory import (
         raise_on_unified_memory_shortfall,
         unified_memory_shortfall_message,
@@ -1401,7 +1365,6 @@ def test_raise_on_unified_memory_shortfall_raises_runtime_error_with_the_message
 
 
 def test_unified_oversize_decision_matrix_for_the_real_video_families():
-    """The video family tables must refuse oversize models exactly where weights cannot fit on Mac RAM."""
     from core.inference.video_families import _FAMILIES
     from core.inference.diffusion_memory import (
         DEFAULT_BASE_OVERHEAD_MIB,
@@ -1412,17 +1375,16 @@ def test_unified_oversize_decision_matrix_for_the_real_video_families():
     mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)  # the tables are DECIMAL GB
     # family: RAM sizes (GiB) at which the load must be refused.
     expected_refusals = {
-        # 144.2 GB bf16: refused on every Mac here by design; users reach H3 via GGUF or prequant artifacts.
+        # 144.2 GB bf16: refused on every Mac here by design.
         "minimax-h3": {16, 24, 32, 64, 96, 128},
         "ltx-2": {16, 24, 32, 64, 96},
-        # 75.1 GB of bf16 weights (the Gemma 4 encoder counted, though it lives in its worker process).
+        # 75.1 GB bf16 counts the Gemma 4 encoder, though it lives in its worker process.
         "ltx-2.5": {16, 24, 32, 64, 96},
         "wan2.2-ti2v-5b": {16, 24, 32},
         "wan2.2-t2v-a14b": {16, 24, 32, 64, 96},
-        # Wan 1.3B (14.7 GB) misses a 24 GiB Mac's ~14.4 GiB budget; fits from 32 GiB up.
+        # 14.7 GB misses a 24 GiB Mac's ~14.4 GiB budget.
         "wan2.1-t2v-1.3b": {16, 24},
-        # 40.5 GB (one 14B DiT, same encoder + VAE): plus overhead it just misses the ~38.4 GiB budget
-        # at 64 GiB, and fits at 96 GiB and above (unlike the two-expert A14B at 69.1 GB).
+        # 40.5 GB plus overhead just misses the ~38.4 GiB budget at 64 GiB.
         "wan2.1-t2v-14b": {16, 24, 32, 64},
         "hunyuanvideo-1.5": {16, 24, 32},
         "hunyuanvideo-1.5-720p": {16, 24, 32},
@@ -1456,9 +1418,7 @@ def test_unified_oversize_decision_matrix_for_the_real_video_families():
 
 
 def test_unified_memory_policy_cannot_express_a_misfit():
-    """Why the dense-quant fast path needed its own explicit check: on unified memory the planner
-    returns OFFLOAD_NONE for ANY size (offload just shuffles bytes within one pool), so the
-    "policy is not none" test the dense re-plan relied on can never fire there."""
+    """On unified memory the planner returns OFFLOAD_NONE for any size."""
     from core.inference.diffusion_memory import (
         DeviceMemory,
         OFFLOAD_NONE,
@@ -1478,22 +1438,20 @@ def test_unified_memory_policy_cannot_express_a_misfit():
     assert unified_memory_shortfall_message(plan, family = "flux.1") is not None
 
 
-# Text encoders run once before step 0, yet group offload keeps them resident all denoise;
-# streaming them keeps the group tier instead of dropping to whole-module offload.
+# Group offload keeps text encoders resident all denoise, so stream them before whole-module offload.
 
-# Free 15,870 of 16,305 MiB, reserve max(2048, 10%) = 2048: budget is exactly 13,822 MiB.
+# Reserve is max(2048, 10% of total) = 2048 MiB.
 _16G_FREE_MIB = 15_870
 _16G_TOTAL_MIB = 16_305
 _16G_BUDGET_MIB = 13_822
 
-# Z-Image int8: transformer 6451 + companions 7820 (text encoders 7629, VAE the rest).
+# Z-Image int8 MiB: companions are text encoders plus VAE.
 _ZIMAGE_MODEL_DENSE_MIB = 14_271
 _ZIMAGE_COMPANION_MIB = 7_820
 _ZIMAGE_TEXT_ENCODER_MIB = 7_629
 
 
 def test_safe_budget_matches_the_reported_16g_card():
-    # Anchors every number below: fails first if the reserve rule changes.
     from core.inference.diffusion_memory import _safe_device_budget_mib
     assert _safe_device_budget_mib(_discrete(_16G_FREE_MIB, _16G_TOTAL_MIB)) == _16G_BUDGET_MIB
 
@@ -1511,7 +1469,7 @@ def _zimage_plan(text_encoder_dense_mib):
 
 
 def test_streamed_text_encoders_rescue_the_48_minute_plan():
-    # Group floor 7820 + 8192 + 2048 = 18,060 > 13,822; streamed encoders give 10,431, which fits.
+    # Group floor 7820 + 8192 + 2048 exceeds 13,822; streamed encoders give 10,431, which fits.
     before = _zimage_plan(None)
     assert before.offload_policy == OFFLOAD_MODEL
     assert before.stream_text_encoders is False
@@ -1525,13 +1483,12 @@ def test_streamed_text_encoders_rescue_the_48_minute_plan():
     assert after.estimates["group_floor_streamed_te_mib"] == 10_431
     assert any("text encoders" in reason for reason in after.reasons)
     assert after.vae_slicing is True and after.vae_tiling is False
-    # The applier and status/logging read the public dict.
     assert after.as_public_dict()["stream_text_encoders"] is True
 
 
 @pytest.mark.parametrize("mode", [None, MEMORY_MODE_FAST])
 def test_plain_group_is_preferred_over_streaming_the_text_encoders(mode):
-    # Tier must only rescue whole-module offload; auto and fast reach it by separate branches.
+    # Streaming only rescues whole-module offload; auto and fast use separate branches.
     plan = plan_diffusion_memory(
         target = _target(),
         device_memory = _discrete(_16G_FREE_MIB, _16G_TOTAL_MIB),
@@ -1561,7 +1518,6 @@ def test_streamed_text_encoders_still_fall_through_when_even_that_floor_is_over(
 
 
 def test_fast_mode_also_reaches_the_streamed_text_encoder_tier():
-    # fast has its own does-not-fit branch; it must offer the same ladder as auto.
     plan = plan_diffusion_memory(
         target = _target(),
         device_memory = _discrete(_16G_FREE_MIB, _16G_TOTAL_MIB),
@@ -1593,7 +1549,7 @@ def test_text_encoder_split_larger_than_the_companions_clamps_at_zero():
 def _legacy_offload_policy(
     *, budget, model_dense_mib, companion_dense_mib, runtime_headroom_mib, base_overhead_mib
 ):
-    """Pre-streamed-encoder auto policy, kept separate so back-compat tests catch new-tier leaks."""
+    """Auto policy without streamed encoders, kept separate to catch new-tier leaks."""
     required = model_dense_mib + runtime_headroom_mib + base_overhead_mib
     if required <= int(budget * 0.85):
         return OFFLOAD_NONE
@@ -1604,7 +1560,6 @@ def _legacy_offload_policy(
 
 
 def test_no_text_encoder_split_reproduces_the_previous_decision():
-    # Back-compat: with no split the planner must land exactly where it did before.
     from core.inference.diffusion_memory import _safe_device_budget_mib
     for free, total in ((6_000, 8_192), (11_000, 12_288), (15_870, 16_305), (80_000, 81_920)):
         for model_dense in (2_000, 14_271, 40_000):
@@ -1633,7 +1588,6 @@ def test_no_text_encoder_split_reproduces_the_previous_decision():
 
 
 def _stream_te_pipe(monkeypatch):
-    """Two-encoder pipe that records which modules got group-offload hooks or stayed resident."""
     applied: list[Any] = []
     Mod = _install_fake_torch_and_hooks(monkeypatch, lambda module, **kw: applied.append(module))
 
@@ -1675,7 +1629,6 @@ def test_apply_group_offload_leaves_text_encoders_resident_by_default(monkeypatc
 
 
 def test_apply_group_offload_streams_text_encoders_when_asked(monkeypatch):
-    # Placing text encoders resident would defeat the tier: their bytes are what did not fit.
     import core.inference.diffusion_memory as mem
 
     pipe, applied, transformer, te, te2, vae = _stream_te_pipe(monkeypatch)
@@ -1686,7 +1639,7 @@ def test_apply_group_offload_streams_text_encoders_when_asked(monkeypatch):
 
 
 def _stream_te_kwargs(monkeypatch, **call_kw):
-    """Use a signature-complete fake so the group-offload kwargs gate is actually exercised."""
+    """The fake needs the full signature so the group-offload kwargs gate is exercised."""
     seen: dict = {}
 
     def _apply(
@@ -1720,8 +1673,7 @@ def _stream_te_kwargs(monkeypatch, **call_kw):
 
 
 def test_the_split_leaves_the_weights_only_estimate_terms_untouched():
-    # The unified refusal uses model_dense_mib, base_overhead_mib and safe_device_budget_mib;
-    # the split must not move any of them.
+    # The unified refusal reads these estimate terms, so the split must not move them.
     without = _zimage_plan(None).estimates
     with_split = _zimage_plan(_ZIMAGE_TEXT_ENCODER_MIB).estimates
     for key in ("safe_device_budget_mib", "model_dense_mib", "base_overhead_mib"):
@@ -1744,7 +1696,6 @@ def test_streaming_the_text_encoders_does_not_pin_host_memory(monkeypatch):
 
 
 def test_the_unchanged_group_tier_still_pins_for_speed(monkeypatch):
-    # The existing group plan was chosen because companions fit, so pinning stays the default.
     seen = _stream_te_kwargs(monkeypatch)
     assert seen, "the applier never reached diffusers"
     assert all(kw["low_cpu_mem_usage"] is False for kw in seen.values()), seen
@@ -1752,7 +1703,6 @@ def test_the_unchanged_group_tier_still_pins_for_speed(monkeypatch):
 
 
 def _swap_group_offloading(monkeypatch, apply_group_offloading):
-    """Swap apply_group_offloading in place; reinstalling the fake mints a new Module class."""
     import sys
     monkeypatch.setattr(
         sys.modules["diffusers.hooks"], "apply_group_offloading", apply_group_offloading
@@ -1760,8 +1710,7 @@ def _swap_group_offloading(monkeypatch, apply_group_offloading):
 
 
 def test_a_text_encoder_that_refuses_group_offload_stays_resident(monkeypatch):
-    # By the encoder stage the transformer is hooked and whole-module fallback is gone,
-    # so an encoder offload refusal must degrade to resident, not fail the load.
+    # Whole-module fallback is gone by the encoder stage, so a refusal must leave the encoder resident.
     import core.inference.diffusion_memory as mem
 
     applied: list[Any] = []
@@ -1781,7 +1730,6 @@ def test_a_text_encoder_that_refuses_group_offload_stays_resident(monkeypatch):
 
 
 def test_one_refusing_text_encoder_does_not_cost_the_other_its_streaming(monkeypatch):
-    # Each encoder is decided alone, so one refusing encoder must not revert the whole rescue.
     import core.inference.diffusion_memory as mem
 
     applied: list[Any] = []
@@ -1801,7 +1749,7 @@ def test_one_refusing_text_encoder_does_not_cost_the_other_its_streaming(monkeyp
 
 
 def test_a_failing_dit_keeps_its_all_or_nothing_semantics(monkeypatch):
-    # Encoder tolerance only: a DiT failing after another hooked still propagates (partial denoiser).
+    # Only encoders are tolerated: a partly hooked denoiser failure must still propagate.
     import core.inference.diffusion_memory as mem
 
     calls = {"n": 0}
@@ -1826,7 +1774,6 @@ def test_a_failing_dit_keeps_its_all_or_nothing_semantics(monkeypatch):
 
 
 def test_apply_memory_plan_threads_the_stream_flag_to_the_group_applier(monkeypatch):
-    # The flag must reach _apply_group_offload, else the encoders are placed resident and OOM.
     import core.inference.diffusion_memory as mem
 
     seen = {}
@@ -1848,10 +1795,9 @@ def test_apply_memory_plan_threads_the_stream_flag_to_the_group_applier(monkeypa
     assert seen["stream_text_encoders"] is False
 
 
-# Load-time plans budget 1024x1024; larger frames OOM on Linux, and on Windows WDDM spill
-# into system RAM silently and freeze the desktop. This guard refuses before sampling.
+# Plans budget 1024x1024; larger frames OOM on Linux or silently spill on Windows WDDM.
 
-# The base repo carries the distilled marker, so the estimate is the discounted one (0.85).
+# The base repo carries the distilled marker, so the estimate is discounted (0.85).
 _TURBO_HINT = (
     "z-image Z-Image-Turbo-Q4_K_S.gguf unsloth/Z-Image-Turbo-GGUF Tongyi-MAI/Z-Image-Turbo"
 )
@@ -1863,18 +1809,17 @@ def _shortfall(
     memory = None,
     **kw,
 ):
-    from core.inference.diffusion_memory import image_activation_shortfall_message
-    return image_activation_shortfall_message(
+    from core.inference.diffusion_memory import image_activation_verdict
+    return image_activation_verdict(
         device_memory = memory if memory is not None else _discrete(_16G_FREE_MIB, _16G_TOTAL_MIB),
         width = width,
         height = height,
         family = kw.pop("family", _TURBO_HINT),
         **kw,
-    )
+    ).message
 
 
 def test_estimate_image_runtime_scales_with_the_real_dimensions():
-    # 1088x1920 is 1.99x the area of 1024x1024, so the headroom must be ~2x.
     base = estimate_image_runtime_mib(width = 1024, height = 1024)
     tall = estimate_image_runtime_mib(width = 1088, height = 1920)
     assert base == 8192
@@ -1884,12 +1829,10 @@ def test_estimate_image_runtime_scales_with_the_real_dimensions():
 
 
 def test_guard_refuses_the_oversized_frame_and_passes_the_default_one():
-    # 13,872 MiB of working memory against a 13,822 MiB budget: refuse.
     message = _shortfall(1088, 1920)
     assert message is not None
     assert "1088x1920" in message
-    # Quote the total compared (activations + 2,048 MiB overhead), not activations alone.
-    assert "15.55 GB" in message  # needed, overhead included
+    assert "15.55 GB" in message
     assert "2.00 GB of fixed overhead" in message
     assert "13.50 GB" in message
     assert "15.50 GB" in message
@@ -1899,18 +1842,16 @@ def test_guard_refuses_the_oversized_frame_and_passes_the_default_one():
 
 
 def test_guard_counts_the_base_overhead_alongside_the_activations():
-    # Base overhead shares the pass's tensors; omitting it lets 13,872 MiB pass unflagged.
     from core.inference.diffusion_memory import _safe_device_budget_mib
 
     reported_card = _discrete(16_302, 16_302)
     assert _safe_device_budget_mib(reported_card) == 14_254
     assert _shortfall(1088, 1920, memory = reported_card) is not None
-    # Zeroing the overhead makes it silent again, so the term is load-bearing.
     assert _shortfall(1088, 1920, memory = reported_card, base_overhead_mib = 0) is None
 
 
 def test_guard_never_refuses_at_or_below_the_resolution_the_load_planned_for():
-    # Flat headroom is a planning figure, so the guard acts only above the planned resolution.
+    # Headroom is a planning figure, so the guard acts only above the planned resolution.
     small = _discrete(
         int(8 * 1024 * 0.97), 8 * 1024
     )  # safe budget 5898 MiB, under the 6963 default
@@ -1926,7 +1867,6 @@ def test_guard_scales_with_batch_size():
 
 
 def test_guard_is_skipped_on_unified_memory():
-    # On unified memory the load-time unified refusal owns this device class.
     unified = DeviceMemory("cuda", "cuda", "unified_memory", _16G_FREE_MIB, _16G_TOTAL_MIB)
     assert _shortfall(1088, 1920, memory = unified) is None
     mps = DeviceMemory("mps", "mps", "unified_memory", _16G_FREE_MIB, _16G_TOTAL_MIB)
@@ -1939,7 +1879,7 @@ def test_guard_is_skipped_when_free_memory_is_unknown():
 
 
 def test_guard_is_skipped_off_cuda_and_rocm():
-    # ROCm reports device "cuda" so stays covered; XPU / CPU allocators differ and are untouched.
+    # ROCm reports device "cuda" so stays covered.
     xpu = DeviceMemory("xpu", "xpu", "discrete_vram", _16G_FREE_MIB, _16G_TOTAL_MIB)
     assert _shortfall(1088, 1920, memory = xpu) is None
     cpu = DeviceMemory("cpu", "cpu", "system_memory", _16G_FREE_MIB, _16G_TOTAL_MIB)
@@ -1957,7 +1897,6 @@ def test_guard_env_override_lets_an_oversized_generation_through(monkeypatch):
 
 
 def test_guard_fails_open_when_the_probe_raises():
-    # A broken probe must never cost a generation that would have worked.
     class _Exploding:
         device = "cuda"
         memory_kind = "discrete_vram"
@@ -1972,8 +1911,7 @@ def test_guard_fails_open_when_the_probe_raises():
 
 
 def test_raiser_raises_valueerror_so_the_route_answers_400():
-    # ValueError, not RuntimeError: the route maps ValueError to a 400 with the reason;
-    # RuntimeError is reserved for sentinels and otherwise becomes an opaque 500.
+    # The route maps ValueError to a 400; a RuntimeError may become an opaque 500.
     from core.inference.diffusion_memory import raise_on_image_activation_shortfall
     with pytest.raises(ValueError, match = "1088x1920"):
         raise_on_image_activation_shortfall(
@@ -2003,7 +1941,6 @@ def _zimage_plan_on(memory, text_encoder_dense_mib):
 
 
 def test_default_resolution_plans_identically_across_card_sizes():
-    # At the default resolution the guard is silent and the no-split plan is unchanged.
     from core.inference.diffusion_memory import _safe_device_budget_mib
     for gigabytes in (8, 12, 16, 24, 32, 48, 80):
         total = gigabytes * 1024
@@ -2020,9 +1957,7 @@ def test_default_resolution_plans_identically_across_card_sizes():
 
 
 def test_the_refusal_reports_the_number_it_compared():
-    """A refusal that quotes less than it compared reads as a bug in the guard. On the 15.92 GiB
-    card in #8188 (14,254 MiB usable) it printed "needs about 13.55 GB ... only about 13.92 GB
-    usable" and then refused, which is a contradiction on its face."""
+    """The refusal must quote the total it compared, or it contradicts itself (#8188)."""
     from core.inference.diffusion_memory import DEFAULT_BASE_OVERHEAD_MIB
 
     message = _shortfall(1088, 1920, base_overhead_mib = 1_024)
@@ -2034,7 +1969,7 @@ def test_the_refusal_reports_the_number_it_compared():
 
 
 def test_the_activation_refusal_is_its_own_error_type():
-    """OpenAI route sanitises errors to a bare 500, so refusal needs its own type; still a ValueError."""
+    """The OpenAI route sanitises errors to a bare 500, so the refusal needs its own type."""
     import pytest as _pytest
 
     from core.inference.diffusion_memory import (
@@ -2059,7 +1994,7 @@ def test_the_activation_refusal_is_its_own_error_type():
 
 
 def test_the_streamed_encoders_are_hooked_leaf_by_leaf(monkeypatch):
-    # Text encoders are not uniform block stacks, so they must use leaf_level, not the DiTs' block_level.
+    # Text encoders are not uniform block stacks, so they need leaf_level.
     seen = _stream_te_kwargs(monkeypatch, stream_text_encoders = True)
     assert seen, "the applier never reached diffusers"
     encoders = {name: kw for name, kw in seen.items() if str(name).startswith("text_encoder")}
@@ -2067,7 +2002,6 @@ def test_the_streamed_encoders_are_hooked_leaf_by_leaf(monkeypatch):
     assert encoders and denoisers, seen
     for name, kw in encoders.items():
         assert kw["offload_type"] == "leaf_level", name
-        # diffusers only requires num_blocks_per_group for block_level.
         assert kw["num_blocks_per_group"] is None, name
     for name, kw in denoisers.items():
         assert kw["offload_type"] == "block_level", name
@@ -2075,8 +2009,6 @@ def test_the_streamed_encoders_are_hooked_leaf_by_leaf(monkeypatch):
 
 
 def test_the_batch_remedy_appears_only_when_a_batch_was_budgeted():
-    """Smaller-batch advice only when a batch was budgeted, since it cannot change a single-image
-    refusal."""
     single = _shortfall(1088, 1920)
     assert single is not None
     assert "smaller batch size" not in single
@@ -2088,8 +2020,7 @@ def test_the_batch_remedy_appears_only_when_a_batch_was_budgeted():
 
 
 def test_cpu_offload_hooks_take_the_indexed_card_not_a_bare_cuda():
-    # Without an index diffusers falls back to _offload_gpu_id 0 and onloads to cuda:0 (0.39),
-    # so a load pinned to another GPU would page onto the wrong one.
+    # Without an index diffusers 0.39 onloads to cuda:0, the wrong card for a load pinned elsewhere.
     for build, policy, call in (
         (_plan, OFFLOAD_MODEL, "model_offload"),
         (_manual_plan, OFFLOAD_SEQUENTIAL, "sequential_offload"),
@@ -2123,7 +2054,6 @@ def test_an_automatic_load_still_hands_over_a_bare_device():
 
 
 def _a100_40gb():
-    """An idle A100-SXM4-40GB, the card the pipeline-load report came from."""
     return diffusion_memory.DeviceMemory("cuda", "cuda", "discrete_vram", 40200, 40960)
 
 
@@ -2132,7 +2062,6 @@ def _offloadable():
 
 
 def test_a_pipeline_load_without_a_companion_split_says_unknown_not_over_budget():
-    # An unknown split fails both group tiers by construction; it must not be reported as over budget.
     plan = diffusion_memory.plan_diffusion_memory(
         target = _offloadable(),
         device_memory = _a100_40gb(),
@@ -2148,7 +2077,6 @@ def test_a_pipeline_load_without_a_companion_split_says_unknown_not_over_budget(
 
 
 def test_the_same_load_reaches_group_offload_once_the_split_is_known():
-    # Control: Qwen-Image-2.1 on 40 GB, 31,566 MiB weights do not fit but the 28,264 MiB group floor does.
     plan = diffusion_memory.plan_diffusion_memory(
         target = _offloadable(),
         device_memory = _a100_40gb(),
@@ -2338,7 +2266,7 @@ def test_the_resident_transformer_tier_pins_its_encoders_when_ram_allows(monkeyp
 
 
 def _background_pin_calls(monkeypatch, sizes, budget, **call_kw):
-    """(low_cpu_mem_usage per module, modules handed to a deferred pinner) for one apply."""
+    """Returns (low_cpu_mem_usage per module, modules handed to a deferred pinner)."""
     import core.inference.diffusion_memory as mem
 
     usage: dict = {}
@@ -2377,7 +2305,7 @@ _BG_SIZES = {"transformer": 7000, "text_encoder": 8000, "text_encoder_2": 500}
 
 
 def test_a_video_load_defers_every_planned_pin_off_the_load_path(monkeypatch):
-    # Pinning at load reads every streamed byte first (125-139 s for LTX-2.3); pinning is deferred, not reduced.
+    # Pinning at load reads every streamed byte first, so it is deferred, not reduced.
     usage, deferred = _background_pin_calls(
         monkeypatch, _BG_SIZES, 40_000, stream_text_encoders = True, background_pin = True
     )
@@ -2507,7 +2435,6 @@ def test_a_first_encoder_refusal_is_unhooked_before_whole_module_offload(monkeyp
 
 
 def test_an_encoder_kept_resident_after_a_partial_leaf_apply_is_unhooked(monkeypatch):
-    """A refusal that raised after hooking part of the encoder must not leave those hooks on the resident encoder."""
     import core.inference.diffusion_memory as mem
 
     def _apply(module, **kw):
@@ -2546,7 +2473,6 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
         ("Linux version 6.6.87.2-microsoft-standard-WSL2 (gcc)", True),
         ("Linux version 6.17.0-1007-aws (gcc)", False),
     ):
-        # WSL2 pins like native Linux until it refuses once
         monkeypatch.setattr(mem, "_WSL2_PIN_REFUSED", __import__("threading").Event())
         monkeypatch.setattr(
             builtins,
@@ -2583,7 +2509,6 @@ def test_the_pin_budget_leaves_the_reserve_free(monkeypatch):
     import core.inference.diffusion_memory as mem
     from utils import host_memory
 
-    # the host's own memory limit must not reach the numbers below
     monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
     # nor the commit headroom of a Windows host
     monkeypatch.setattr(mem, "_windows_commit_headroom_mib", lambda: 1 << 30)
@@ -2673,7 +2598,7 @@ def test_only_resident_and_encoder_only_plans_keep_the_transformer_in_place():
 
 
 class _TorchaoLikeTensor:
-    """Stands in for a torchao subclass: only its defining module is read."""
+    """Only its defining module is read."""
 
 
 _TorchaoLikeTensor.__module__ = "torchao.quantization.linear_activation_quantized_tensor"
@@ -2796,7 +2721,6 @@ def _top_group_module(
     stream = None,
     torchao = False,
 ):
-    """A module whose diffusers registry holds a top-level group, on a fake diffusers.hooks.group_offloading."""
     import sys
 
     torch = pytest.importorskip("torch")
@@ -2850,7 +2774,7 @@ def test_top_level_group_respects_the_pinned_allocator_rounding(monkeypatch):
     monkeypatch.delenv(mem.PIN_TOP_GROUP_ENV, raising = False)
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pinned_memory_capped", lambda: False)
-    # A 3 MiB weight pins as a 4 MiB block, so a 3 MiB budget must refuse it.
+    # A 3 MiB weight pins as a 4 MiB block.
     group.modules = [
         types.SimpleNamespace(
             parameters = lambda: [__import__("torch").empty(3 << 18)], buffers = lambda: []
@@ -2874,7 +2798,7 @@ def test_top_level_group_counts_against_the_running_pin_total(monkeypatch):
         )
     ]
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 8)
-    # pin_memory raises on a host with no CUDA device (CPU CI), so a plain copy stands in.
+    # pin_memory raises on CPU CI, so a plain copy stands in.
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self.clone())
     assert mem._pin_top_level_group(module, None, [8]) is False
@@ -2939,7 +2863,7 @@ def test_top_level_weights_onload_from_one_pinned_copy_on_a_real_gpu(monkeypatch
     with torch.no_grad():
         got = [net(x.cuda()).cpu() for _ in range(3)]
     torch.cuda.synchronize()
-    # Offloaded onto the same pinned host copy: no device-to-host copy into a fresh buffer.
+    # Offload must reuse the pinned host copy, with no device-to-host copy.
     ptr = net.proj_out.weight.data_ptr()
     assert net.proj_out.weight.device.type == "cpu" and net.proj_out.weight.is_pinned()
     with torch.no_grad():
@@ -2991,7 +2915,7 @@ def test_top_level_weights_replaced_while_offloaded_are_picked_up(monkeypatch):
 
 
 def test_streaming_counts_pinned_encoders_before_a_torchao_denoiser_pins(monkeypatch):
-    # The torchao denoiser pins within a running total that must include plan-pinned encoders.
+    # The pin running total must include plan-pinned encoders.
     import core.inference.diffusion_memory as mem
 
     seen_totals: dict = {}
@@ -3008,15 +2932,13 @@ def test_streaming_counts_pinned_encoders_before_a_torchao_denoiser_pins(monkeyp
 
     monkeypatch.setattr(mem, "_torchao_group_offload_kwargs", _spy)
     _streaming_apply_kwargs(monkeypatch, 40_000)
-    # The 7500 MiB encoder, rounded up to a power of two like the pinned allocator.
+    # 7500 MiB rounded up to a power of two, as the pinned allocator does.
     assert seen_totals["transformer"] == 8192
 
 
 @pytest.mark.parametrize("tier", ["group", "streaming"])
 def test_top_level_weights_never_copied_back_when_the_pin_budget_is_spent(monkeypatch, tier):
-    """No pinnable host RAM (a 31 GB Kaggle host holding a 10 GB DiT and an 11 GB encoder reports 0 MiB): the top-level
-    group still must not copy its weights device to host on every offload. It re-points to the host tensors it was
-    loaded from, so the host pointer survives every forward and the output is unchanged."""
+    """With no pinnable RAM, offload must still re-point to loaded host tensors, not copy back."""
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA device")
@@ -3042,7 +2964,7 @@ def test_top_level_weights_never_copied_back_when_the_pin_budget_is_spent(monkey
             return self.proj_out(x)
 
     torch.manual_seed(0)
-    net = Net().eval()  # 4 MiB per Linear: a whole MiB, so a 0 MiB budget really refuses the pin
+    net = Net().eval()  # 4 MiB per Linear, so a 0 MiB budget really refuses the pin.
     x = torch.randn(8, 1024)
     with torch.no_grad():
         want = net(x)
@@ -3110,8 +3032,6 @@ def test_both_offload_tiers_fall_back_to_the_no_copy_back_top_group():
 
 
 def test_refine_headroom_applies_to_the_denoiser_not_a_larger_text_encoder(monkeypatch):
-    """The denoise headroom prices only denoisers: a text encoder larger than the DiT runs in its own phase, so a
-    whole-module plan where each fits its phase stays whole-module."""
     Module = _install_sized_torch(monkeypatch)
     plan = MemoryPlan(
         requested_mode = "auto",

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
@@ -633,6 +634,7 @@ for (const researched of [true, false]) {
       withChatMaxTokens: (chat: unknown) => chat,
       snapshotQueuedChatRunSettings: () => settings,
       chatOwnedSamplingKeys: () => [],
+      withChatOwnedSettings: (state: unknown) => state,
       persistChatModelSelection: { intent: () => 1 },
       parseExternalModelId,
       registerQueuedChatRunSettings: (_ids: unknown, run: Record<string, unknown>) => {
@@ -700,6 +702,7 @@ async function targetForSelection(
       return settings;
     },
     chatOwnedSamplingKeys: () => [],
+    withChatOwnedSettings: (state: unknown) => state,
     persistChatModelSelection: { intent: () => 1, supersededBy: () => null },
     parseExternalModelId,
     pythonToolRunsInStudio: () => false,

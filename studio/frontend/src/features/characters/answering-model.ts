@@ -15,14 +15,16 @@ type ChatRuntime = Pick<
 
 /** The character's own model when its next turn runs on it, null when the chat's model answers. */
 export function ownAnsweringModel(
-  character: Pick<Character, "model" | "assistant">,
-  chat: Omit<Parameters<typeof routeSpeakerModel>[1], "externalAvailable">,
+  character: Pick<Character, "model" | "assistant"> | undefined,
+  runtime: Pick<ChatRuntime, "activeGgufVariant" | "loadedModels"> & { params: { checkpoint: string } },
   failed?: ReadonlySet<string>,
 ): CharacterModel | null {
   const own = speakerModelOf(character);
   if (!own) return null;
   const { kind } = routeSpeakerModel(own.model, {
-    ...chat,
+    chatCheckpoint: runtime.params.checkpoint,
+    chatVariant: runtime.activeGgufVariant ?? null,
+    loadedModels: runtime.loadedModels,
     externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
   });
   if (kind === "load" && (own.preferred || failed?.has(speakerModelValue(own.model) ?? ""))) return null;
@@ -33,10 +35,5 @@ export function characterModelAnswers(runtime: ChatRuntime): boolean {
   const { scenes, characters } = useCharactersStore.getState();
   const scene = runtime.activeThreadId ? scenes[runtime.activeThreadId] : null;
   if (!scene) return false;
-  const chat = {
-    chatCheckpoint: runtime.params.checkpoint,
-    chatVariant: runtime.activeGgufVariant ?? null,
-    loadedModels: runtime.loadedModels,
-  };
-  return castOf(scene, characters).some((character) => ownAnsweringModel(character, chat) !== null);
+  return castOf(scene, characters).some((character) => ownAnsweringModel(character, runtime) !== null);
 }

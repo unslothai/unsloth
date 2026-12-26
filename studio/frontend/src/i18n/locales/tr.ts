@@ -4082,6 +4082,7 @@ export const tr = {
             matplotlib: "Matplotlib yazı tipi önbelleği",
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
+            mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
@@ -4485,6 +4486,8 @@ export const tr = {
         size: "{used} / {max} KB",
         save: "Kaydet",
         saved: "Bellek kaydedildi",
+        changedElsewhere: "Bu metin başka bir yerde değiştirildi, bu yüzden sizinki kaydedilmedi. Kayıtlı metin aşağıda. Sizinkiyle değiştirmek için yeniden kaydedin, korumak için iptal edin.",
+        savedText: "Kayıtlı metin",
         loadError: "Bellek yüklenemedi.",
         saveError: "Bellek kaydedilemedi.",
         keywords:
@@ -6571,7 +6574,7 @@ export const tr = {
       presencePenalty: "Varlık cezası",
       modelDefaultHint: "Kapalıyken sohbetin kendi ayarı kullanılır.",
       webFetch: "Web sayfalarını oku",
-      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir.",
+      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir. Model gerektiriyorsa Ara'yı açar.",
       deepResearch: "Derin araştırma",
       deepResearchHint: "Yeni sohbetlerde Derin araştırma'yı açar.",
       settings: "Ayarlar",
@@ -8053,6 +8056,7 @@ export const tr = {
     skippedUpdates: "{components} güncellemeleri şimdilik atlandı",
     vulkanFaster: "%10'dan fazla daha hızlı",
     noRestart: "Yeniden başlatma gerekmez",
+    takenBack: "{component} {version} sürümünde bir hata var ve sürüm geri çekildi. Güncelleme {target} sürümüne döner.",
     downloadSize: "{size} indirme",
     backendChange: "Arka uç: {change}",
     updating: "{component} güncelleniyor...",
@@ -8558,6 +8562,10 @@ export const tr = {
         "Eşleşen bir DFlash yardımcı (sidecar) dosyası bulunamadı. İlgili dflash-*.gguf dosyasını modelin yanına yerleştirin, ardından modeli yeniden yükleyin.",
       dflashNotFoundRemote:
         "DFlash yardımcı (sidecar) dosyası indirilemedi; bu model spekülatif kod çözme olmadan çalışıyor. Ağı veya Hugging Face erişimini denetleyin, ardından modeli yeniden yükleyin.",
+      drafterNotPublished:
+        "Bu modelin deposunda {drafter} taslak modeli yok, bu yüzden spekülatif kod çözme olmadan çalışıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
+      mtpNotInModel:
+        "Bu modelde ne MTP başlığı ne de MTP taslak modeli var, bu yüzden MTP kullanılmıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
       mtpNotFoundLocal:
         "Bu yerel model MTP'yi destekliyor ancak eşleşen bir taslakçı dosyası bulunamadı. İlgili mtp-*.gguf dosyasını modelin yanına veya modelin MTP klasörüne yerleştirin, ardından modeli yeniden yükleyin.",
       mtpNotFoundRemote:
@@ -9111,6 +9119,7 @@ export const tr = {
       fastVerifyHint: "Taslakçının tokenlarını daha hızlı denetleyerek spekülatif kod çözmeyi hızlandırır. Yanıtlar düz kod çözmeye göre biraz değişebilir, her çalıştırmada aynı şekilde. Yalnızca bir taslakçı yüklendiğinde geçerlidir; değiştirmek yeniden yükler.",
       ggufHint: "Daha hızlı üretim. Otomatik, model ve platform için en iyi stratejiyi seçer; zorlamak için birini seçin. DSpark ve DFlash bir taslakçı eki indirir (yaklaşık 11 GB ve 1,5 GB) ve VRAM karşılığında hız kazandırır; MTP ve ngram çıktıyı değiştirmez.",
       ggufDraftTokensHint: "Adım başına maksimum taslak tokenı. Varsayılan için (stratejiye ve cihaza bağlı olarak 2 veya 3) boş bırakın.",
+      noDrafter: "Bu modelin {drafter} taslak modeli yok.",
     },
     npu: {
       powerSaver: "Güç tasarrufu",
@@ -10128,6 +10137,20 @@ export const tr = {
     newFolder: "Yeni klasör",
     folderName: "Klasör adı",
     confirm: "Bu klasörü kullan",
+  },
+  recipePackages: {
+    title: "Data Recipes hazırlanıyor",
+    body: "Data Recipes için birkaç paket daha gerekiyor. Bu yalnızca bir kez olur ve yaklaşık yarım dakika sürer; ardından tarifiniz devam eder.",
+    preparing: "Hazırlanıyor...",
+    waiting: "Başka bir kurulumun bitmesi bekleniyor...",
+    downloading: "{packages} indiriliyor...",
+    installing: "Kuruluyor...",
+    failedTitle: "Data Recipes hazırlanamadı",
+    offline: "Unsloth paket sunucusuna ulaşamadı. İnternet bağlantınızı kontrol edin.",
+    diskFull: "Diskte yeterli boş alan yok.",
+    failed: "Kurulum tamamlanmadı. Ayrıntılar sunucu günlüğünde.",
+    retry: "Tekrar dene",
+    notInstalled: "Data Recipes paketleri henüz kurulu değil.",
   },
   projectDialog: {
     removeItem: "{name} öğesini kaldır",

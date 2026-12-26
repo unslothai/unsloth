@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Where a model runs, when its first parameter sits in host RAM (offloaded embedding, int8 LoRA base) or on meta."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +15,6 @@ def _parameter(place):
 
 
 class _Placed:
-    """A module whose parameters only say where they are."""
-
     def __init__(self, *places):
         self.placed = [_parameter(place) for place in places]
 
@@ -125,3 +121,28 @@ def test_the_sft_packing_check_runs_on_the_decoders_gpu(monkeypatch):
     model = _Host()
     model.get_input_embeddings = None
     assert _asked_device(monkeypatch, lambda: inspect.unwrap(_packing_honored)(model)) == {"cuda"}
+
+
+def test_a_distillation_teacher_is_scored_on_its_own_gpu(monkeypatch):
+    from unsloth.models._on_policy_distillation import score_completion_logps
+
+    ids = torch.ones((1, 4), dtype = torch.long)
+
+    def run():
+        score_completion_logps(_Host(), ids, ids, ids, ids, autocast_dtype = torch.bfloat16)
+
+    assert _asked_device(monkeypatch, run) == {"cuda"}
+
+
+def test_diffusion_inputs_go_to_the_decoders_gpu():
+    from unsloth.models.diffusion_samplers import _device
+
+    assert _device(_Placed("cpu", "cuda:0")) == torch.device("cuda:0")
+    assert _device(_Placed("cpu")) == torch.device("cpu")
+    assert _device(_Placed()) == torch.device("cpu")
+
+
+def test_a_decision_model_sends_its_inputs_to_the_decoders_gpu():
+    from unsloth.models._decision_fast import _on_gpu
+    assert _on_gpu(_Placed("cpu", "cuda:0"))
+    assert not _on_gpu(_Placed("cpu", "cpu"))

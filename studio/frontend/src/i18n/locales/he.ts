@@ -3917,6 +3917,7 @@ export const he = {
             matplotlib: "מטמון הגופנים של Matplotlib",
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
+            mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",
@@ -4302,6 +4303,8 @@ export const he = {
         size: "{used} / {max} KB",
         save: "שמירה",
         saved: "הזיכרון נשמר",
+        changedElsewhere: "הטקסט הזה השתנה במקום אחר, ולכן הטקסט שלך לא נשמר. הטקסט השמור מופיע למטה. אפשר לשמור שוב כדי להחליף אותו בטקסט שלך, או לבטל כדי להשאיר אותו.",
+        savedText: "הטקסט השמור",
         loadError: "טעינת הזיכרון נכשלה.",
         saveError: "שמירת הזיכרון נכשלה.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md זיכרון לזכור התאמה אישית פרופיל הערות",
@@ -6303,7 +6306,7 @@ export const he = {
       presencePenalty: "קנס נוכחות",
       modelDefaultHint: "כשכבוי, נעשה שימוש בהגדרה של הצ'אט עצמו.",
       webFetch: "קריאת דפי אינטרנט",
-      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים.",
+      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים. מפעיל את “חיפוש” אם המודל זקוק לזה.",
       deepResearch: "מחקר מעמיק",
       deepResearchHint: "מפעיל מחקר מעמיק בצ'אטים חדשים.",
       settings: "הגדרות",
@@ -7743,6 +7746,7 @@ export const he = {
     skippedUpdates: "דילגת על העדכונים של {components} בינתיים",
     vulkanFaster: "מהיר ביותר מ-10%",
     noRestart: "אין צורך בהפעלה מחדש",
+    takenBack: "ב-{component} {version} יש תקלה והגרסה נמשכה. העדכון מחזיר ל-{target}.",
     downloadSize: "הורדה של {size}",
     backendChange: "סביבת חישוב {change}",
     updating: "מעדכן את {component}...",
@@ -8236,6 +8240,10 @@ export const he = {
         "לא נמצא קובץ נלווה מתאים של DFlash. הנח את קובץ ה-dflash-*.gguf שלו לצד המודל ואז טען מחדש את המודל.",
       dflashNotFoundRemote:
         "לא ניתן היה להוריד את הקובץ הנלווה של DFlash, ולכן המודל הזה רץ ללא פענוח ספקולטיבי. בדוק את הרשת או את הגישה ל-Hugging Face ואז טען אותו מחדש.",
+      drafterNotPublished:
+        "במאגר של המודל הזה אין מודל טיוטה {drafter}, ולכן הוא פועל ללא פענוח ספקולטיבי. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
+      mtpNotInModel:
+        "למודל הזה אין ראש MTP וגם לא מודל טיוטה MTP, ולכן לא נעשה שימוש ב-MTP. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
@@ -8784,6 +8792,7 @@ export const he = {
       fastVerifyHint: "מאיץ את הפענוח הספקולטיבי באמצעות בדיקות מהירות יותר של טוקני המנסח. התשובות עשויות להשתנות מעט לעומת פענוח רגיל, באותו אופן בכל הרצה. חל רק כשמנסח נטען; שינוי שלו טוען מחדש.",
       ggufHint: "יצירה מהירה יותר. אוטומטי בוחר את האסטרטגיה הטובה ביותר למודל ולפלטפורמה, או בחר אחת כדי לכפות אותה. DSpark ו-DFlash מורידים מנסח נלווה (כ-11 GB ו-1.5 GB) ומחליפים VRAM במהירות; MTP ו-ngram אינם משנים את הפלט.",
       ggufDraftTokensHint: "מספר טוקני הטיוטה המרבי לכל צעד. השאר ריק לברירת המחדל (2 או 3, בהתאם לאסטרטגיה ולהתקן).",
+      noDrafter: "למודל הזה אין מודל טיוטה {drafter}.",
     },
     npu: {
       powerSaver: "חיסכון בחשמל",
@@ -9801,6 +9810,20 @@ export const he = {
     newFolder: "תיקייה חדשה",
     folderName: "שם התיקייה",
     confirm: "שימוש בתיקייה הזו",
+  },
+  recipePackages: {
+    title: "מכין את Data Recipes",
+    body: "Data Recipes צריך עוד כמה חבילות. זה קורה פעם אחת בלבד ונמשך כחצי דקה, ואז המתכון שלך ממשיך.",
+    preparing: "מתבצעת הכנה...",
+    waiting: "ממתין לסיום התקנה אחרת...",
+    downloading: "מוריד את {packages}...",
+    installing: "מתבצעת התקנה...",
+    failedTitle: "לא ניתן היה להכין את Data Recipes",
+    offline: "Unsloth לא הצליח להגיע לשרת החבילות. בדוק את החיבור לאינטרנט.",
+    diskFull: "אין מספיק מקום פנוי בדיסק.",
+    failed: "ההתקנה לא הושלמה. הפרטים נמצאים ביומן השרת.",
+    retry: "נסה שוב",
+    notInstalled: "החבילות של Data Recipes עדיין לא מותקנות.",
   },
   projectDialog: {
     removeItem: "הסרת {name}",

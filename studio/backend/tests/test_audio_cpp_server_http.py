@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AudioCppServer against a real child process: a small fake ``audiocpp_server`` speaking the HTTP contract."""
-
 import io
 import json
 import sys
@@ -151,7 +149,7 @@ def test_cancel_closes_the_socket_mid_request(fake_binary, tmp_path):
                 timeout = 20,
                 cancel_event = cancel,
             )
-        # Returns on the cancel, not on the server's reply or the timeout (Windows never woke the recv).
+        # Windows never woke the recv on cancel.
         assert time.monotonic() - started < 5
         _ctype, data = server.post_json(
             "/v1/audio/speech", {"model": server.model_id, "input": "hi"}
@@ -230,7 +228,7 @@ def test_cuda_graphs_are_off_only_for_families_that_wedge_with_them(
     nemotron = _model("Nemotron-3.5-ASR-Streaming-0.6B-GGUF", "nemotron_asr", "asr")
     for model, disabled in ((nemotron, "1"), (CANARY, None)):
         srv.AudioCppServer.start(model, str(tmp_path / "m.gguf")).stop()
-        # The last launch, not one per start: a lost port launches again.
+        # A lost port launches again, so check the last launch.
         assert seen[-1].get("GGML_CUDA_DISABLE_GRAPHS") == disabled
 
 
@@ -257,7 +255,7 @@ def test_gpu_runs_cap_host_threads_unless_the_user_set_a_budget(fake_binary, tmp
 
 
 def test_cpu_runs_never_fall_back_to_the_servers_single_thread(monkeypatch):
-    # audiocpp_server's own default is 1 compute thread (#21973): a CPU run always passes a count.
+    # audiocpp_server defaults to 1 compute thread (#21973).
     from core.inference import sd_cpp_backend
 
     monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
@@ -276,7 +274,6 @@ def test_cpu_runs_never_fall_back_to_the_servers_single_thread(monkeypatch):
 
 
 def test_a_custom_build_launches_on_a_backend_it_was_compiled_with(tmp_path, monkeypatch):
-    """No install record: a CPU or Vulkan build on an NVIDIA host must not be asked for CUDA."""
     if sys.platform == "win32":
         pytest.skip("shell-script stand-in for the binary")
     from core.inference import audio_cpp_server as srv
@@ -315,7 +312,7 @@ def _recorded_build(tmp_path, backend):
         # CUDA_VISIBLE_DEVICES="" or a container without the NVIDIA device nodes.
         ("cuda", set(), "cpu"),
         ("cuda", {"nvidia"}, "cuda"),
-        # Nothing detected at all: an unknown host keeps the build's backend.
+        # An unknown host keeps the build's backend.
         ("cuda", None, "cuda"),
         ("hip", {"nvidia"}, "cpu"),
         ("hip", {"amd"}, "hip"),
@@ -331,6 +328,35 @@ def test_a_gpu_build_launches_on_cpu_when_its_gpu_is_not_visible(
     assert srv.select_backend(_recorded_build(tmp_path, backend), False) == expected
 
 
+@pytest.mark.parametrize(
+    "returncode, stdout, override, on_cpu",
+    [
+        (0, 'CPU:0 "x" [CPU]\n', "", True),
+        (0, 'CPU:0 "x" [CPU]\n', "vulkan", False),
+        (0, 'Vulkan:0 "AMD Radeon" [GPU]\nCPU:0 "x" [CPU]\n', "", False),
+        (127, "", "", False),
+    ],
+)
+def test_a_vulkan_build_that_lists_no_gpu_runs_on_cpu(
+    tmp_path, monkeypatch, returncode, stdout, override, on_cpu
+):
+    import types
+
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_BACKEND", override)
+    monkeypatch.setattr(srv, "_gpu_vendors", lambda: {"amd"})
+    monkeypatch.setattr(srv, "_vulkan_rows_cache", {})
+    monkeypatch.setattr(
+        srv.subprocess,
+        "run",
+        lambda cmd, **kw: types.SimpleNamespace(stdout = stdout, stderr = "", returncode = returncode),
+    )
+    binary = _recorded_build(tmp_path, "vulkan")
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: binary)
+    assert srv.runtime_runs_on_cpu() is on_cpu
+    # A speech load still tries the GPU, so its CPU retry can tell the user.
+    assert srv.select_backend(binary, False) == "vulkan"
+
+
 def test_an_explicit_backend_or_cpu_request_is_not_second_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_gpu_vendors", lambda: set())
     binary = _recorded_build(tmp_path, "cuda")
@@ -343,7 +369,7 @@ def test_an_explicit_backend_or_cpu_request_is_not_second_guessed(tmp_path, monk
 
 
 def test_nvidia_smi_on_path_is_not_a_visible_gpu(tmp_path, monkeypatch):
-    """No install record: nvidia-smi stays on PATH when CUDA_VISIBLE_DEVICES hides every GPU."""
+    """nvidia-smi stays on PATH when CUDA_VISIBLE_DEVICES hides every GPU."""
     monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
     monkeypatch.setattr(srv.sys, "platform", "linux")
     monkeypatch.setattr(
@@ -379,7 +405,7 @@ def test_gpu_vendor_probe_failure_reads_as_unknown(monkeypatch):
     ],
 )
 def test_visibility_masks_hide_vendors_found_by_driver_dlls(monkeypatch, env, expected):
-    """Windows detection only globs driver DLLs, so the masks are applied on top of it."""
+    """Windows detection only globs driver DLLs, so masks are applied on top."""
     from utils import llama_cpp_path_settings
 
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
@@ -435,7 +461,7 @@ def test_a_gpu_init_failure_says_so_instead_of_blaming_the_model(
     "output",
     [
         "gguf: unknown tensor type 42",
-        # A CUDA build on the CPU backend logs its CUDA init failure before the real one.
+        # A CUDA build on CPU logs its CUDA init failure before the real one.
         "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected\n"
         "audiocpp_server failed: unknown tensor type 42",
     ],
@@ -466,7 +492,6 @@ def _backend_whose_gpu_fails(
     output,
     preference = None,
 ):
-    """The fake server exits with ``output`` unless launched on CPU."""
     from core.inference import audio_cpp_backend as acb
 
     (tmp_path / "fake_server.py").write_text(
@@ -565,7 +590,7 @@ def test_stop_survives_a_server_slow_to_exit_after_sigkill(tmp_path):
 
 
 def test_a_server_slow_to_exit_after_kill_does_not_fail_the_restart(tmp_path, monkeypatch):
-    """Seed-VC exited ~54 s after SIGTERM following a run; a reload must not raise on it."""
+    """A server may exit long after SIGTERM; a reload must not raise on it."""
     import subprocess as sp
 
     class SlowProcess:

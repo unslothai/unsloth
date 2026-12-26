@@ -4,7 +4,10 @@
 import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { parseExternalModelId } from "@/features/chat/external-providers";
+import { providerSupportsBuiltinWebFetch } from "@/features/chat/provider-capabilities";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
@@ -15,6 +18,7 @@ import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
+import { ownAnsweringModel } from "./answering-model";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
@@ -27,19 +31,18 @@ type T = ReturnType<typeof useT>;
 
 async function characterChatInput(characterIds: string[]) {
   const store = useCharactersStore.getState();
-  // Not swallowed: unloaded personas would address the stored greetings to the account instead.
+  // Not swallowed: unloaded personas would address stored greetings to the account.
   if (store.personasStatus !== "ready") await store.refreshPersonas();
   const persona = resolvePersona(null, useCharactersStore.getState().personas);
   const missing = [...new Set(characterIds)].filter((id) => !useCharactersStore.getState().characters[id]);
   for (const full of await Promise.all(missing.map((id) => charactersApi.getCharacter(id).catch(() => null)))) {
     if (full) useCharactersStore.getState().upsert(full);
   }
-  // Resolved here, where the user's clock and locale are, and stored once so history never rerolls.
+  // Macros resolve here with the user's clock and locale, once, so history never rerolls.
   const { characters } = useCharactersStore.getState();
   const cast = [...new Set(characterIds)].map((id) => characters[id]).filter((c): c is Character => Boolean(c));
   const group = cast.map((c) => c.name);
   const now = new Date();
-  // A failed read leaves them to the server, which fills in only the names.
   const groupOnly = await Promise.all(
     cast.map((c) =>
       cast.length > 1
@@ -55,12 +58,18 @@ async function characterChatInput(characterIds: string[]) {
       ),
     ]),
   );
-  // The selected model's levels: the server only knows what it has loaded, not a connection.
+  // Send the selected model's levels: the server only knows the model it has loaded, not a connection's.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
+  // Not the selected model: that can still be the one of the saved chat being left.
+  const { modelId, ggufVariant } = runtime.newChatModel;
+  const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
+  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat)?.id ?? modelId);
+  const provider = useExternalProvidersStore.getState().providers.find(({ id }) => id === connection?.providerId);
   return {
     characterIds,
     reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
+    searchOpensLinks: !providerSupportsBuiltinWebFetch(provider?.providerType),
     personaId: persona.id,
     userName: persona.name,
     greetings,
@@ -84,7 +93,6 @@ export async function startCharacterChat(
   return created.threadId;
 }
 
-/** Prepares a chat that nothing stores; resolves to the new chat's nonce. */
 async function startTemporaryCharacterChat(characterIds: string[]): Promise<string> {
   const chat = await charactersApi.createTemporaryCharacterChat(await characterChatInput(characterIds));
   const nonce = createNavigationNonce();
@@ -100,7 +108,6 @@ interface OpenChatOptions {
   temporary?: boolean;
 }
 
-/** Starts a chat and opens it; resolves false (after a toast) when it could not start. */
 export function useOpenCharacterChat(): {
   open: (characterIds: string[], options?: OpenChatOptions) => Promise<boolean>;
   starting: boolean;
@@ -136,14 +143,14 @@ export function useOpenCharacterChat(): {
 export const CARD_EXTENSIONS = ".png,.json,.charx";
 const CARD_ACCEPT = `${CARD_EXTENSIONS},image/png,application/json`;
 
-/** Opens the file chooser for character cards; call it from a click (needs user activation). */
+/** Needs user activation: call from a click. */
 export function pickCardFiles(t: T): void {
   openFilePicker(CARD_ACCEPT, (files) => void importCards(files, t));
 }
 
 export async function importCards(files: File[], t: T): Promise<Character[]> {
   const imported: Character[] = [];
-  // A sign-in to another account mid-batch must not import the rest into it, nor show these there.
+  // An account switch mid-batch must not import into, or show in, the other account.
   const epoch = getAuthSessionEpoch();
   for (const file of files) {
     if (getAuthSessionEpoch() !== epoch) break;
@@ -200,7 +207,6 @@ export async function duplicateCharacter(character: Character, t: T): Promise<Ch
   }
 }
 
-/** Opens the file chooser and overwrites the character from the chosen card; chats stay. */
 export function pickReplacementCard(character: Character, t: T): void {
   openFilePicker(CARD_ACCEPT, (files) => {
     const file = files[0];
@@ -230,13 +236,13 @@ async function replaceFromCard(character: Character, file: File, t: T): Promise<
 }
 
 export async function makePersonaFromCharacter(character: Character, t: T): Promise<void> {
-  // A sign-out or account switch mid-way must not put this persona into the next session's list.
+  // An account switch mid-way must not add this persona to the next session's list.
   const epoch = getAuthSessionEpoch();
   const sameSession = () => getAuthSessionEpoch() === epoch;
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card (any-case <BOT>/<CHAR>/<USER> too).
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card.
       description: applyNameMacros(
         character.description.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
         "{{user}}",

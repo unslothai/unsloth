@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 GGUF on a Ryzen AI Max under Linux: once all its layers multiply in INT8, the load gives the video
-self-attention of the full-size stage the INT8 kernel, as it does for the INT8 file. CPU: a tiny real denoiser with packed
-layers, a faked card."""
-
 from __future__ import annotations
 
 import sys
@@ -74,7 +70,7 @@ def gguf_pipe(monkeypatch):
         pipe = _Pipe(upsampler = upsampler, quant = None)
         dit = pipe.transformer
         for name, lin in list(dit.named_modules()):
-            # the audio's 16-wide layers do not fill a GGUF block; the INT8 build leaves them alone too
+            # The 16-wide audio layers do not fill a GGUF block.
             if type(lin) is torch.nn.Linear and lin.in_features % 32 == 0:
                 parent, _, leaf = name.rpartition(".")
                 kind = T.F16 if name == dense else T.Q8_0
@@ -85,14 +81,14 @@ def gguf_pipe(monkeypatch):
 
 
 def _load(pipe, **kwargs):
-    """The two steps of a load: the attention pick, then the marks and the second look."""
     assert _load_attention(pipe, **kwargs) is None and not _routed(pipe)
     W.mark(pipe.transformer, "ltx-2.5")
     return D.install_ltx2_gguf(pipe, TARGET)
 
 
-def test_the_gguf_takes_it_once_its_layers_multiply_in_int8(radeon, gguf_pipe):  # noqa: F811
-    seen = radeon("gfx1151")
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1200", "gfx1201"])
+def test_the_gguf_takes_it_once_its_layers_multiply_in_int8(radeon, gguf_pipe, arch):  # noqa: F811
+    seen = radeon(arch)
     pipe = gguf_pipe()
     assert _load(pipe) == LAYERS
     assert _routed(pipe) == ATTN1
@@ -101,7 +97,7 @@ def test_the_gguf_takes_it_once_its_layers_multiply_in_int8(radeon, gguf_pipe): 
 
 @pytest.mark.parametrize(
     "arch, platform",
-    [("gfx1201", "linux"), ("gfx1200", "linux"), ("gfx1100", "linux"), ("gfx1151", "win32")],
+    [("gfx1100", "linux"), ("gfx1151", "win32"), ("gfx1200", "win32"), ("gfx1201", "win32")],
 )
 def test_cards_not_measured_with_the_gguf_keep_their_attention(
     radeon,  # noqa: F811
@@ -115,13 +111,14 @@ def test_cards_not_measured_with_the_gguf_keep_their_attention(
     assert not _routed(pipe) and not seen
 
 
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
 @pytest.mark.parametrize(
     "case", ["mixed", "lora", "one stage", "unmarked", "switch", "kernel off", "speed off"]
 )
-def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypatch, case):  # noqa: F811
+def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypatch, case, arch):  # noqa: F811
     from core.inference.video_lora import LORAS_BAKED_ATTR
 
-    seen = radeon("gfx1151")
+    seen = radeon(arch)
     pipe = gguf_pipe(
         dense = "transformer_blocks.1.ff.net.2" if case == "mixed" else "",
         upsampler = None if case == "one stage" else "upsampler",
@@ -132,7 +129,7 @@ def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypat
         assert W._marked(dit) and not W.whole(dit)
     elif case == "lora":
         setattr(dit, LORAS_BAKED_ATTR, True)
-    elif case == "unmarked":  # what a failed start check leaves behind
+    elif case == "unmarked":
         W.unmark(dit)
     elif case == "switch":
         monkeypatch.setenv(SWITCH, "0")
@@ -142,9 +139,36 @@ def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypat
     assert not _routed(pipe) and not seen
 
 
+def test_the_8_gb_rx_9060_xt_keeps_its_attention(radeon, gguf_pipe, monkeypatch):  # noqa: F811
+    """Its GGUF multiplies in 16 bits, so no layer has the INT8 mark."""
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_gguf_compile, rocm_bf16
+
+    seen = radeon("gfx1200")
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1200")
+    monkeypatch.setattr(diffusion_gguf_compile, "is_forward_patched", lambda: True)
+    monkeypatch.setattr(W, "_rdna", lambda: object())  # a Radeon: nothing to build ahead
+    monkeypatch.setattr(W, "_multiply_refusal", lambda *_a: None)
+    target = SimpleNamespace(
+        device = "cuda", torch_device = "cuda:0", backend = "rocm", dtype = torch.bfloat16
+    )
+    family = SimpleNamespace(name = "ltx-2.5")
+    for gib, layers in ((8, 0), (16, LAYERS)):
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda *_a, total = gib << 30: SimpleNamespace(total_memory = total, gcnArchName = "gfx1200"),
+        )
+        pipe = gguf_pipe()
+        assert bool(W.install(pipe.transformer, family, target)) is bool(layers)
+        assert D.install_ltx2_gguf(pipe, TARGET) == layers
+        assert len(_routed(pipe)) == layers == len(seen)
+
+
 def test_a_plain_denoiser_is_not_looked_at_again(radeon, monkeypatch):  # noqa: F811
     radeon("gfx1151")
-    pipe = _Pipe()  # the INT8 file took its route in the first look
+    pipe = _Pipe()
     assert _load_attention(pipe) == I.BACKEND
     monkeypatch.setattr(D, "install", lambda *_a, **_k: pytest.fail("a second look"))
     assert D.install_ltx2_gguf(pipe, TARGET) == 0
@@ -163,7 +187,6 @@ def test_the_load_looks_again_after_the_marks(
     marked,
     asked,
 ):
-    """The real ``load_pipeline``: attention pick, marks, second look, and the status names the kernel."""
     from core.inference import diffusion_autoopt as autoopt
     from core.inference import video_ltx25
     from core.inference.video import VideoBackend
