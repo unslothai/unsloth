@@ -170,10 +170,26 @@ _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+# The "^2" of a unit: "36 cm^2", "9.8 m/s^2". In "3m^2" the m is a variable.
+_UNIT_EXPONENT = _re.compile(
+    r"(\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*"
+    r"\{[^{}^$]{0,40}(?:[A-Za-z]{2}|(?<![A-Za-z])[ms])\.?\s*\}"
+    r"|(?<![A-Za-z\\])(?:[cdkmn\u00b5\u03bc]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
+    r"|(?:[a-z]{4,5})?met(?:er|re)s?|sec(?:onds?)?)"
+    r"|(?:(?<=[\s/~*\u00b7])|(?<=\\[,:;!]))[ms])"
+    r"(\}?\$?)\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+)
+
+
+def _without_unit_exponents(text: str) -> str:
+    if "^" not in text and "**" not in text:
+        return text
+    plain = _UNIT_EXPONENT.sub(r"\1\2", text)
+    return plain if _NUMBER.search(plain) else text
 
 
 def _last_number_text(text: str) -> Optional[str]:
-    found = _NUMBER.findall(text or "")
+    found = _NUMBER.findall(_without_unit_exponents(text or ""))
     return found[-1] if found else None
 
 
@@ -265,7 +281,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -378,7 +394,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
     last = None
     for last in _NUMBER.finditer(text):
         pass
