@@ -635,8 +635,8 @@ def test_a_question_reads_the_names_of_an_attached_sheet_once(rag_conn, monkeypa
     from core.inference import tools
     from core.rag import config, embeddings
 
-    monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[1.0] for _ in texts])
-    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 1)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[0.0, 1.0] for _ in texts])
+    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 2)
     monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", 500)
     scope = store.thread_scope("t")
     chunks = chunking.chunk_pages(
@@ -645,7 +645,8 @@ def test_a_question_reads_the_names_of_an_attached_sheet_once(rag_conn, monkeypa
     store.create_document(
         rag_conn, scope = scope, filename = "orders.xlsx", sha256 = "h", document_id = "d", thread_id = "t"
     )
-    store.add_chunks(rag_conn, scope, "d", chunks, [[1.0] for _ in chunks])
+    near = [[1.0, float("shop150 " in c.text)] for c in chunks]
+    store.add_chunks(rag_conn, scope, "d", chunks, near)
     store.set_document_status(rag_conn, "d", "completed", num_chunks = len(chunks))
     parsed, named = [], tool.with_column_names
     monkeypatch.setattr(tool, "with_column_names", lambda *a: parsed.append(a) or named(*a))
