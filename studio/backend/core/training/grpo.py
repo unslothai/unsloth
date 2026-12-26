@@ -98,8 +98,10 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
@@ -1102,7 +1104,8 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:

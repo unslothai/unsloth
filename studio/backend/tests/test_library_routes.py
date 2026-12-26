@@ -3081,6 +3081,23 @@ def test_a_move_across_drives_merges_skips_and_waits(client, tmp_path, monkeypat
     assert _files(old) == [] and _videos() == new.resolve()
 
 
+def test_a_save_that_finishes_right_after_a_pass_is_moved_too(client, tmp_path, monkeypatch):
+    old = _videos()
+    (old / ".late.mp4.tmp").write_text("late")
+    real, passes = library._move_entries, []
+
+    def move_then_finish(source, *args, **kwargs):
+        real(source, *args, **kwargs)
+        passes.append(source)
+        if len(passes) == 2:  # the first pass of the settle window
+            os.replace(old / ".late.mp4.tmp", old / "late.mp4")
+
+    monkeypatch.setattr(library, "_move_entries", move_then_finish)
+    new = tmp_path / "videos"
+    assert _move(client, "videos", str(new)).status_code == 200
+    assert _files(new) == ["late.mp4"] and _files(old) == []
+
+
 def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_path):
     [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
     new = tmp_path / "uploads"

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from own_thread_clock import patch_own_clock
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skills, tools
@@ -72,7 +73,7 @@ def test_enabled_skill_cache_is_fresh_after_slow_discovery(monkeypatch):
 
     clock = iter((10.0, 12.0, 12.5))
     monkeypatch.setattr(skills, "enabled_skills", discover)
-    monkeypatch.setattr(inference_routes.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, inference_routes.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {})
 
     assert inference_routes._enabled_agent_skills() == [{"name": "cached"}]

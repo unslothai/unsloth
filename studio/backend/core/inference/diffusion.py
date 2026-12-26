@@ -16759,6 +16759,12 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        if (
+            state.kind == "pipeline"
+            and state.speed_deferred
+            and not (_reported_transformer_quant(state) or state.text_encoder_quant)
+        ):
+            page_read_ahead.needed_no_checks()
         page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)

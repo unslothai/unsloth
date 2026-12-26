@@ -3584,10 +3584,10 @@ def test_stop_during_source_normalization_cancels_a_connection_edit(client, monk
     entered, release = threading.Event(), threading.Event()
     real = inference_routes._external_edit_uploads
 
-    def slow_uploads(sources):
+    def slow_uploads(sources, **options):
         entered.set()
         release.wait(5)
-        return real(sources)
+        return real(sources, **options)
 
     monkeypatch.setattr(inference_routes, "_external_edit_uploads", slow_uploads)
 

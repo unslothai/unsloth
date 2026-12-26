@@ -45,9 +45,13 @@ _POLL_S = 0.5
 _PREVIEW_WATCH_S = 3.0
 _LOST_AFTER_S = 30.0
 _STOP_WAIT_S = 60.0
+_STOP_UNHEARD_S = 10.0
+_STOP_LATER_S = 600.0
 _PICTURE_MAX_BYTES = 128 * 1024 * 1024
 _PREVIEW_MAX_CHARS = 2 * 1024 * 1024
 _PREVIEW_KINDS = ("data:image/jpeg;base64,", "data:image/png;base64,")
+_MAYBE_THERE = " If it finished the image, it is in its gallery."
+_UNCONFIRMED_STOP = "It did not confirm the stop, so it may still be drawing." + _MAYBE_THERE
 _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
@@ -187,7 +191,7 @@ async def read_all(
 @dataclass(frozen = True)
 class Picture:
     id: str
-    data: bytes = field(repr = False)
+    image: Any = field(repr = False)
     recipe: dict[str, Any] = field(repr = False)
 
 
@@ -287,15 +291,19 @@ def kept_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
     return {**kept, "gguf_filename": filename} if filename else kept
 
 
-def _recipe_of(data: bytes) -> Optional[dict[str, Any]]:
+def _read_picture(data: bytes) -> Optional[tuple[Any, dict[str, Any]]]:
+    """Decoded here, so a damaged one costs only itself and stays in the gallery there."""
     from PIL import Image
 
     from core.inference.image_gallery import _META_KEY, _parse_meta
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            return _parse_meta(image.info.get(_META_KEY))
+        # PNG only: Pillow hands some other formats, such as EPS, to an outside program.
+        with Image.open(io.BytesIO(data), formats = ("PNG",)) as image:
+            recipe = _parse_meta(image.info.get(_META_KEY))
+            image.load()
     except Exception:  # noqa: BLE001 -- not a picture this can read
         return None
+    return (image, recipe) if recipe is not None else None
 
 
 def _error_reason(response: httpx.Response) -> str:
@@ -373,10 +381,12 @@ class RemoteImageRun:
         self._http, self._base_url, self._headers = http, base_url, headers
         self._model, self._body, self._fit_size = model, body, fit_size
         self._stop = asyncio.Event()
+        self._stop_at = 0.0
         self._preview_until = 0.0
         self._sending: Optional[asyncio.Future] = None
 
     def stop(self) -> None:
+        self._stop_at = self._stop_at or time.monotonic()
         self._stop.set()
 
     def watch_preview(self) -> None:
@@ -402,7 +412,7 @@ class RemoteImageRun:
             logger.warning("remote_images.transport_failed: %s", type(exc).__name__)
             reason = problem_text(remote_unsloth.PEER_UNREACHABLE)
             if self._sending is not None and self._sending.done():
-                reason += " If it finished the image, it is in its gallery."
+                reason += _MAYBE_THERE
             raise self._error(502, reason) from exc
 
     def _left_there(self, left: int, made: int) -> RemoteImageError:
@@ -475,6 +485,9 @@ class RemoteImageRun:
 
     async def _job(self, job_id: str) -> Optional[dict]:
         response = await self._call("GET", "/queue")
+        if response.status_code in (401, 403):
+            reason = problem_text(remote_unsloth.PEER_REFUSED_KEY)
+            raise self._error(502, reason + _MAYBE_THERE)
         response.raise_for_status()
         try:
             jobs = response.json()["jobs"]
@@ -483,10 +496,17 @@ class RemoteImageRun:
             raise httpx.DecodingError("unreadable queue") from exc
 
     async def _cancel(self, job_id: str) -> bool:
+        """Whether it was heard; the queue tells what became of the job."""
         try:
-            return (await self._call("POST", f"/queue/{job_id}/cancel")).status_code == 200
+            path = f"/queue/{job_id}/cancel"
+            return (await self._call("POST", path, timeout = _PROBE_TIMEOUT)).status_code < 500
         except httpx.HTTPError:
             return False
+
+    async def _cancel_later(self, job_id: str) -> None:
+        until = time.monotonic() + _STOP_LATER_S
+        while not await self._cancel(job_id) and time.monotonic() < until:
+            await asyncio.sleep(2.0)
 
     async def _follow(self, job_id: str) -> dict:
         seen_at = time.monotonic()
@@ -497,8 +517,11 @@ class RemoteImageRun:
             if self._stop.is_set() and not cancelled:
                 asked_at = asked_at or now
                 cancelled = await self._cancel(job_id)
+                if not cancelled and time.monotonic() - self._stop_at >= _STOP_UNHEARD_S:
+                    _detach(self._cancel_later(job_id))
+                    raise self._error(502, _UNCONFIRMED_STOP)
             if asked_at is not None and now - asked_at > _STOP_WAIT_S:
-                raise self._error(502, "It did not confirm the stop, so it may still be drawing.")
+                raise self._error(502, _UNCONFIRMED_STOP)
             try:
                 job = await self._job(job_id)
             except httpx.HTTPError:
@@ -563,10 +586,10 @@ class RemoteImageRun:
         ) as response:
             if response.status_code == 200:
                 data = await remote_unsloth._read_capped(response, _PICTURE_MAX_BYTES)
-        recipe = await asyncio.to_thread(_recipe_of, data) if data is not None else None
-        if recipe is None:
+        read = await asyncio.to_thread(_read_picture, data) if data is not None else None
+        if read is None:
             raise self._error(502, "The finished image could not be copied from it.")
-        return Picture(image_id, data, recipe)
+        return Picture(image_id, *read)
 
     async def _pictures(self, image_ids: Iterable[str]) -> list[Picture]:
         kept = []
@@ -580,7 +603,7 @@ class RemoteImageRun:
     async def _delete(self, image_ids: Iterable[str]) -> None:
         for image_id in image_ids:
             try:
-                await self._call("DELETE", f"/gallery/{image_id}")
+                (await self._call("DELETE", f"/gallery/{image_id}")).raise_for_status()
             except httpx.HTTPError as exc:
                 logger.info("remote_images.left_behind: %s", type(exc).__name__)
 

@@ -21,6 +21,7 @@ const {
   lostComputer,
   pickUnconfirmed,
   replacedOnComputer,
+  recipeForPick,
 } = await import("../src/features/images/lib/connected-models.ts");
 const { workflowTabsFor } = await import("../src/features/images/workflows.ts");
 const { isCloudRun } = await import("../src/features/images/lib/connection-run.ts");
@@ -150,4 +151,15 @@ test("a picture from another computer keeps its seed; a provider's has none", ()
   assert.deepEqual([lastSeedOf([drawn]), lastSeedOf([remote])], [null, 7]);
   assert.match(infoStampText(remote), /Seed: 8/);
   assert.doesNotMatch(infoStampText(drawn), /Seed/);
+});
+
+test("leaving another computer brings back this one's settings, also after a reload", () => {
+  const [computer, now, local] = ["computer", "now", "local"];
+  const pick = (over: object) =>
+    recipeForPick<string>({ computer: undefined, leavesComputer: false, kept: null, now, local, ...over });
+  assert.deepEqual(pick({ computer }), { apply: computer, kept: now });
+  assert.deepEqual(pick({ leavesComputer: true, kept: "mine" }), { apply: "mine", kept: null });
+  assert.deepEqual(pick({ leavesComputer: true }), { apply: local, kept: null });
+  assert.deepEqual(pick({ computer, leavesComputer: true }), { apply: computer, kept: local });
+  assert.deepEqual(pick({}), { apply: null, kept: null });
 });

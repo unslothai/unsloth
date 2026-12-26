@@ -86,7 +86,10 @@ def test_paged_local_shard_step_keeps_bitsandbytes_fences(sync_calls):
         expected = len(calls)
         calls.clear()
         opt.step()
-        assert expected == len(_SHAPES) + 1
+        # The package waits for its prefetches of unified memory. Unsloth's stand-in keeps paged state in GPU memory, so
+        # there is nothing to wait for.
+        stand_in = getattr(bnb, "__unsloth_shim__", False)
+        assert expected == (0 if stand_in else len(_SHAPES) + 1)
         assert len(calls) == expected, (step, calls)
     for a, b in zip(local, ref):
         assert torch.equal(a, b)

@@ -16,8 +16,10 @@ export const GENERATION_CANCELLED_SENTINEL =
 export function shouldReportGenerateError(input: {
   message: string;
   stopRequested: boolean;
+  /** Its Stop is confirmed by the run's own answer, never by the click. */
+  onComputer?: boolean;
 }): boolean {
-  if (input.stopRequested) {
+  if (input.stopRequested && !input.onComputer) {
     return false;
   }
   return !input.message.toLowerCase().includes("cancelled");
