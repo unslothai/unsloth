@@ -424,7 +424,7 @@ PREFETCH_REPOS: tuple[str, ...] = (
 
 LOAD_REDIRECTS: dict[str, str] = {
     "unsloth/gpt-oss-20b": "unsloth/gpt-oss-20b-unsloth-bnb-4bit",
-    # Case matters: the HF cache keys on the literal string.
+    # Case matters to the HF cache (measured: unsloth/Qwen3-0.6B-unsloth-bnb-4bit).
     "unsloth/Qwen3-0.6B": "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
 }
 
