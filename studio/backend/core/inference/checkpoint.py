@@ -1242,7 +1242,11 @@ def fit_checkpoint_context(
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
-    if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
+    # In a tool run the shorter block alone would have everything read again for a few tokens.
+    barely = not dropped and hold_target < current_tokens <= prompt_target < initial_tokens
+    barely = barely and messages[-1].get("role") == "tool"
+    over = current_tokens > prompt_target or force_reset or lost_tail or barely
+    if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         restate = not force_reset
@@ -1390,8 +1394,8 @@ def fit_checkpoint_context(
             messages, projected, current_tokens, receipt_limit, count_tokens
         )
     if is_new_epoch and turn_record is not None:
-        over = prompt_target if initial_tokens > prompt_target else 0
-        turn_record.remember(messages, fitted, projected, checkpoint_source, retained, over)
+        known = prompt_target if initial_tokens > prompt_target else 0
+        turn_record.remember(messages, fitted, projected, checkpoint_source, retained, known)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,

@@ -411,6 +411,17 @@ def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
     assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
 
 
+@pytest.mark.parametrize("window", [8180, 8225, 8765])
+def test_a_shorter_note_alone_does_not_have_everything_read_again(chat, monkeypatch, window):
+    # At these sizes the note about the earlier turns is all that is over the line at some step.
+    monkeypatch.setitem(globals(), "WINDOW", window)
+    chat = chat()
+    for index in range(18):
+        sent, _ = chat.say(f"Look {index}", calls = 3)
+        for before, after in zip(sent, sent[1:]):
+            assert after[0] == before[0] or len(after) < len(before)
+
+
 def _look_ups(messages):
     ids = [call["id"] for m in messages for call in m.get("tool_calls") or ()]
     return [i for i in ids if i.startswith("conv_recall_")]
