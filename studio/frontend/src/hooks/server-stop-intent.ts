@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Survives webview reloads but not a relaunch, so a fresh launch still auto-starts.
+// Survives webview reloads, not relaunches, which still auto-start.
 export const USER_STOPPED_KEY = "unsloth_server_user_stopped";
 
 export function hasServerStopIntent(): boolean {

@@ -254,7 +254,7 @@ def _physical_reading(torch: Any, dev: Any, cuda_reusable_cache_bytes: Any) -> t
     unused = cuda_reusable_cache_bytes(dev)
     reserved = int(torch.cuda.memory_reserved(dev))
     if reserved > int(total) - int(free) and unused > 0:
-        # Cache past the card lives in system memory, so release it before fitting.
+        # Cache past the card is in system memory, so release it before fitting.
         torch.cuda.empty_cache()
         free, total = torch.cuda.mem_get_info(dev)
         unused = cuda_reusable_cache_bytes(dev)
@@ -802,7 +802,7 @@ def record_request_peak(pipe: Any, *, logger: Any = None) -> Optional[int]:
             try:
                 from .diffusion_memory import stream_window_pad_mib
 
-                # Padded to the streamed baseline: later requests may stream groups this one kept resident.
+                # Pad to the streamed baseline: later requests may stream groups this one kept resident.
                 pad = stream_window_pad_mib(pipe)
             except Exception:  # noqa: BLE001
                 pad = None

@@ -204,7 +204,7 @@ export function useFloatingPanelLayout(
         preferredHeightRef.current = desiredHeight;
         return;
       }
-      // Mid-drag the pointer owns the spot; the measured box can lag a frame.
+      // Pointer owns the spot mid-drag; the measured box can lag a frame.
       let left = session
         ? clamp(session.left, 0, maxLeft)
         : placeAxis(intentRef.current.left, maxLeft);
@@ -270,7 +270,7 @@ export function useFloatingPanelLayout(
       }
 
       setLayout((current) => {
-        // Mid-drag the box includes the transform, so keep the held position.
+        // Mid-drag the box includes the transform: keep the held position.
         const held = session && current ? current : null;
         const restLeft = held?.left ?? left;
         const restTop = held?.top ?? top;
@@ -413,7 +413,7 @@ export function useFloatingPanelLayout(
       return;
     }
 
-    // From the grab point, so an edge clamp does not make the grip slide off the pointer.
+    // From the grab point, so edge clamps don't slide the grip off the pointer.
     session.left = clamp(
       session.baseLeft + event.clientX - session.startX,
       0,
@@ -464,7 +464,7 @@ export function useFloatingPanelLayout(
       };
       storePanelIntent(storageKey, intentRef.current);
     }
-    // Write the node before state to avoid flashing the start position.
+    // Write node before state, or the start position flashes.
     const monitor = monitorRef.current;
     if (monitor) {
       monitor.style.left = `${left}px`;
@@ -643,7 +643,7 @@ export function useFloatingPanelLayout(
       return;
     }
     resizeSessionRef.current = null;
-    // A click must not turn an anchored corner into a fixed spot.
+    // A click must not unanchor a corner.
     if (session.moved) {
       const { width: last, left, top } = session.last;
       const previous = intentRef.current;
@@ -655,7 +655,7 @@ export function useFloatingPanelLayout(
       try {
         localStorage.setItem(options.storageKey, String(Math.round(last)));
       } catch {
-        // Storage blocked: the width still applies this session.
+        // Storage blocked: width still applies this session.
       }
     }
     reconcileRef.current?.();

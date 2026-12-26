@@ -3107,7 +3107,7 @@ def test_worker_security_consent_uses_exact_target_and_base():
     consent_targets: list[str] = []
     consent_kwargs: dict = {}
     file_decision = SimpleNamespace(blocked = False)
-    consent_decision = SimpleNamespace(blocked = False)
+    consent_decision = SimpleNamespace(blocked = False, code_files = ())
 
     def evaluate_consent(targets, **kwargs):
         consent_targets.extend(targets)

@@ -24,11 +24,28 @@ interface BranchMessage {
 
 const REWIND_COMMAND = "/rewind";
 const PREVIEW_MAX_CHARS = 80;
-// A cut by UTF-16 units can keep the first half of an emoji.
+// A UTF-16 cut can leave half an emoji.
 const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 
 export function isRewindCommand(text: string): boolean {
   return text.trim().toLowerCase() === REWIND_COMMAND;
+}
+
+export function collectHiddenTurnIds(
+  branch: readonly BranchMessage[],
+  userMessageId: string,
+  versions: readonly { message: BranchMessage; parentId: string | null }[],
+): string[] {
+  const shown = new Set(branch.map((message) => message.id));
+  const under = new Set([userMessageId]);
+  const hidden: string[] = [];
+  // Parents come before their children.
+  for (const { message, parentId } of versions) {
+    if (parentId === null || !under.has(parentId)) continue;
+    under.add(message.id);
+    if (message.role === "user" && !shown.has(message.id)) hidden.push(message.id);
+  }
+  return hidden;
 }
 
 export function collectRewindTurnIds(
@@ -72,7 +89,6 @@ export function userPromptPreview(singleLineText: string): string {
     : singleLineText;
 }
 
-/** An empty preview is attachment-only. */
 export function rewindPickerEntries(
   branch: readonly BranchMessage[],
 ): { id: string; preview: string; text: string }[] {

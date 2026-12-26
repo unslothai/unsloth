@@ -27,6 +27,7 @@ from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import is_unlisted
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -67,7 +68,7 @@ class LoraCatalogEntry:
 @dataclass(frozen = True)
 class ResolvedLora:
     id: str
-    alias: str  # sanitized stem for the <lora:ALIAS:w> tag / diffusers adapter name
+    alias: str
     path: str
     fmt: str
     weight: float
@@ -380,8 +381,11 @@ def _same_ends(
 
 
 def _sidecar_data(weight_path: Path) -> Optional[dict]:
+    sidecar = weight_path.with_suffix(".json")
+    if is_unlisted(sidecar):
+        return None
     try:
-        data = json.loads(weight_path.with_suffix(".json").read_text(encoding = "utf-8"))
+        data = json.loads(sidecar.read_text(encoding = "utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -830,7 +834,6 @@ def _pick_repo_weight_file(
             return f
     if safes:
         return safes[0]
-    # Skip imatrix files, which hold no adapter.
     ggufs = [
         f
         for f in files
@@ -1297,7 +1300,7 @@ def materialize_native_dir(
     family: Optional[str] = None,
     kept: Optional[KeptLoraCopies] = None,
 ) -> list[ResolvedLora]:
-    """Returns LoRAs with the aliases written, for prompt tags; real_files: hard links, as sd-server skips symlinks out."""
+    """Returns LoRAs with the aliases written; real_files: hard links, as sd-server skips symlinks leading out."""
     dest.mkdir(parents = True, exist_ok = True)
     if kept is not None:
         kept.begin(_kept_source(r.path, family) for r in resolved)
@@ -1373,7 +1376,6 @@ _NATIVE_LORA_FAMILY_TOKENS = (
 NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
 # Adapters bake before torchao quantize_: PEFT's TorchaoLoraLinear needs metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
-# No validated LoRA path.
 _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
 # Pipelines with no LoRA loader mixin would fail mid-generate.
 _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES: tuple[str, ...] = ("hunyuanimage-2.1",)
@@ -1445,7 +1447,7 @@ def lora_unavailable_reason(
         return f"LoRAs are not supported for {name} yet: its pipeline has no LoRA loader."
     quant = (transformer_quant or "").lower()
     if quant in _DIFFUSERS_LORA_BAKED_QUANT:
-        return None  # Adapters are baked at load.
+        return None
     if quant in _DIFFUSERS_LORA_BLOCKED_QUANT:
         return f"LoRAs cannot be applied to a {quant.upper()} transformer."
     # PEFT wraps each GGUFLinear, so only a whole-pipeline GGUF is refused.

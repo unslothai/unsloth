@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-shape tile race for the RDNA W8A8 int8 GEMM; a candidate must match today's tile bit for bit."""
+"""Per-shape RDNA W8A8 int8 GEMM tile race; candidates must match today's tile bitwise."""
 
 from __future__ import annotations
 
@@ -14,16 +14,15 @@ from typing import Any, Optional
 TILE_RACE_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE"
 DEFER_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_DEFER"
 MAX_ROWS_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_MAX_ROWS"
-# Renders before a never-idle client's queued keys race one per render end.
 _DEFER_TRICKLE_AFTER = 3
 _UNIT_SEED = 1234
-# free memory a unit leaves on the card beyond its operands and outputs
+# bytes a unit leaves free beyond operands and outputs
 _UNIT_HEADROOM = 512 << 20
 _RACE_ARCHS = ("gfx1151",)
 _RACE_PLATFORMS = ("linux",)
 _RACE_MIN_M = 1024
 _RACE_MAX_M = 16384
-# most rows one tile covers: a race on fewer rows keeps the call's partly filled last tile
+# max rows per tile; capped races keep the partial last tile
 _TILE_ROWS = 128
 _RACE_MARGIN = 0.03
 _ROUNDS, _REPS = 3, 3
@@ -36,13 +35,13 @@ RACE_TILES = (
     (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
-# MiniMax-H3 video is not armed for the deferred race: these would race inline in the first render.
+# MiniMax-H3 video: without deferral these would race inline.
 _H3_VIDEO_PRERACED = tuple(
     f"{nk}|m{rows}|torch.bfloat16|bias0|today128x128x128x8x8x2"
     for nk in ("7168x5376", "5376x7168", "28672x5376", "5376x14336")
     for rows in (8192, 16384)
 )
-# Its text rows with reference videos run once per render, so no race pays there.
+# Text rows with reference videos run once per render: no race pays.
 _H3_VIDEO_TEXT_PRERACED = (
     "7168x5376|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
     "5376x7168|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
@@ -50,13 +49,13 @@ _H3_VIDEO_TEXT_PRERACED = (
     "5376x5120|m4096|torch.bfloat16|bias1|today128x128x128x8x8x2",
     "5376x5120|m8192|torch.bfloat16|bias1|today128x128x128x8x8x2",
 )
-# LTX-2.5's feed-forward at 1280x704, 121 frames: racing held up the first clip.
+# LTX-2.5 feed-forward at 1280x704, 121 frames: racing held up the first clip.
 _LTX25_PRERACED = (
     "16384x4096|m2048|torch.bfloat16|bias0|today64x128x128x8x4x2",
     "16384x4096|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
     "4096x16384|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
 )
-# arch -> store keys whose race keeps today's tile; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
+# arch -> store keys keeping today's tile; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
         {
@@ -75,8 +74,7 @@ PRERACED_TODAY: dict = {
 
 _MISSING = object()
 _LOCK = threading.Lock()
-_LOCAL = threading.local()  # .suspended: the parity probe's synthetic shapes are never raced
-# "picks": key -> tile tuple or None (today's)
+_LOCAL = threading.local()  # .suspended: never race synthetic parity probe shapes
 _STATE: dict = {
     "picks": {},
     "info": {},
@@ -89,12 +87,11 @@ _STATE: dict = {
     "published": 0,
 }
 _STORE: list = [None]
-# key -> the deferred race job holding its unit (None until scheduled)
 _DEFERRED: dict = {}
 
 
 class _Preempted(Exception):
-    """A render arrived while a unit was timing: its finished steps stay in the unit's ``part``."""
+    """A render arrived mid-timing: the unit's ``part`` keeps finished steps."""
 
 
 def race_mode() -> str:
@@ -112,7 +109,7 @@ def defer_enabled() -> bool:
 
 
 def _defer_armed() -> bool:
-    """True if an image render / load armed the deferred race; video and unarmed callers race inline."""
+    """True if an image render / load armed deferral; video and unarmed callers race inline."""
     if not defer_enabled():
         return False
     try:
@@ -128,7 +125,7 @@ def _max_rows() -> Optional[int]:
 
 
 def row_bucket(m: int) -> int:
-    """Power-of-two row bucket, capped at ``_max_rows()``, so text-length changes do not re-race."""
+    """Power-of-two row bucket, capped at ``_max_rows()``: new text lengths do not re-race."""
     bucket = 1 << (max(int(m), 1).bit_length() - 1)
     limit = _max_rows()
     return bucket if limit is None else min(bucket, limit)
@@ -173,7 +170,7 @@ def _card_arch(index: int) -> Optional[str]:
 def _preraced_today(index: int, skey: str) -> bool:
     if race_mode() != "auto":
         return False
-    # redirected lanes only make today's tile faster: a race it won without them it wins with them
+    # redirected lanes only speed up today's tile: its wins hold
     skey = skey[: -len(_ZERO_TAIL_SUFFIX)] if skey.endswith(_ZERO_TAIL_SUFFIX) else skey
     return skey in PRERACED_TODAY.get(str(_card_arch(index) or ""), frozenset())
 
@@ -182,7 +179,7 @@ _ZERO_TAIL_SUFFIX = "|zero_tail"
 
 
 def _skey(key: tuple, today_cfg: tuple) -> str:
-    """Today's tile is part of the key: ``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it."""
+    """Key includes today's tile: ``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it."""
     from .diffusion_native_w8a8_rdna import zero_tail
 
     _, n, k, bucket, dtype, bias = key
@@ -206,7 +203,7 @@ def _time_ms(
     stop = None,
     got: Optional[dict] = None,
 ) -> dict:
-    """Syncs only the current stream: a device-wide sync can break a sibling capture."""
+    """Syncs only the current stream: a device sync can break a sibling capture."""
     stream = torch.cuda.current_stream()
     for f in fns.values():
         f()
@@ -235,19 +232,19 @@ def _time_ms(
 
 
 def _bits(torch, t):
-    """Bit equality: a float compare takes -0.0 == 0.0 and NaN != NaN."""
+    """Bit equality: in floats -0.0 == 0.0 and NaN != NaN."""
     return t.view({1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[t.element_size()])
 
 
 def _validate(torch, launch, tile, ref, scratch, xq, xs, wq, ws, bias, m, n, k) -> bool:
-    """Scratch starts as ~ref so unwritten elements can never match."""
+    """Scratch starts as ~ref: unwritten elements never match."""
     torch.bitwise_not(_bits(torch, ref), out = _bits(torch, scratch))
     launch(tile, xq, xs, wq, ws, bias, scratch, m, n, k)
     return bool(torch.equal(_bits(torch, scratch), _bits(torch, ref)))
 
 
 def _is_oom(torch, exc: BaseException) -> bool:
-    # Triton's HIP launcher reports hipErrorOutOfMemory as a RuntimeError
+    # Triton's HIP launcher raises hipErrorOutOfMemory as RuntimeError
     text = str(exc).lower()
     return (
         isinstance(exc, torch.cuda.OutOfMemoryError)
@@ -346,7 +343,6 @@ def pick(
     n: int,
     k: int,
 ) -> Optional[tuple]:
-    """Tile for this call (None = today's)."""
     if index is None or m < _RACE_MIN_M or getattr(_LOCAL, "suspended", 0) or race_mode() == "off":
         return None
     key = _key(index, out, m, n, k, bias)
@@ -375,7 +371,7 @@ def pick(
         return _defer(index, launch, today_cfg, key, out, bias, m, n, k)
     import torch
 
-    # The operand's card, not the caller's current one: its capture state, stream and timing events.
+    # The operand's card, not the current one: its capture state, stream, timing events.
     with torch.cuda.device(int(index)):
         if _capturing(torch):
             return None
@@ -383,7 +379,7 @@ def pick(
             got = _STATE["picks"].get(key, _MISSING)
             if got is not _MISSING:
                 return got
-            if _capturing(torch):  # a capture that began while this thread waited for the lock
+            if _capturing(torch):  # capture may begin during the lock wait
                 return None
             win, rec = _decide(torch, launch, today_cfg, key, xq, xs, wq, ws, bias, out, m, n, k)
             _STATE["picks"][key] = win
@@ -400,7 +396,7 @@ def _decide(torch, launch, today_cfg, key, xq, xs, wq, ws, bias, out, m, n, k) -
             if stored.get("pick") is None:
                 return None, dict(stored, source = "stored")
             if tile is not None:
-                # A stored winner serves only after it reproduces today's output in this process.
+                # A stored winner must match today's output in this process.
                 ref = torch.empty_like(out)
                 launch(today_cfg, xq, xs, wq, ws, bias, ref, m, n, k)
                 same = _validate(
@@ -411,7 +407,7 @@ def _decide(torch, launch, today_cfg, key, xq, xs, wq, ws, bias, out, m, n, k) -
                     return tile, dict(stored, source = "stored", recheck_equal = True)
         win, rec = _race(torch, launch, today_cfg, xq, xs, wq, ws, bias, out, m, n, k)
         _STATE["races"] += 1
-        # A candidate that raised may have failed transiently: do not store the verdict.
+        # A candidate error may be transient: store no verdict.
         if not rec["errors"] and _store().put(
             card, skey, {k_: rec[k_] for k_ in ("m", "today", "ms", "pick")}
         ):
@@ -531,7 +527,7 @@ def _unit_operands(torch, spec: dict, card: int) -> tuple:
 def _unit_bytes(torch, spec: dict) -> int:
     m, n, k = spec["m"], spec["n"], spec["k"]
     out = torch.empty((), dtype = spec["dtype"]).element_size()
-    # Operands, scales, the output and the race's two (reference, scratch).
+    # Operands, scales, output, race reference and scratch.
     return m * k + n * k + 4 * (m + 2 * n) + 3 * m * n * out
 
 
@@ -572,7 +568,7 @@ def _run_unit(torch, launch, spec: dict, key: tuple, stop) -> tuple:
 
 
 def _defer_unit(key: tuple, spec: dict, launch) -> Any:
-    """False = runs again later; 1 = a winner was published; 0 = today's tile stays."""
+    """False: reruns later; 1: winner published; 0: today's tile stays."""
     with _LOCK:
         if key not in _DEFERRED:
             return 0
@@ -610,8 +606,8 @@ def _defer_unit(key: tuple, spec: dict, launch) -> Any:
     rec = dict(rec, deferred = True, thread = _threading.current_thread().name)
     with _LOCK:
         if _DEFERRED.pop(key, _MISSING) is _MISSING or race_mode() == "off":
-            return 0  # cancelled (an unload) while it ran: nothing of it serves
-        # published between renders: a render arriving now waits for this unit in ``render_begin``
+            return 0
+        # published between renders: a new one waits for this unit in ``render_begin``
         _STATE["picks"][key] = win
         _STATE["info"][ikey] = rec
         if win is not None:
@@ -624,7 +620,7 @@ def _dropped(key: tuple) -> bool:
     try:
         from . import diffusion_int8_cutlass_defer as defer
 
-        # Check this key's own job, not any job on the card, or one requeued cancelled key could hide the others.
+        # Check this key's job: any on the card could hide a cancelled key.
         if (not job.cancelled) if job is not None else defer.pending(key[0]):
             return False
     except Exception:  # noqa: BLE001

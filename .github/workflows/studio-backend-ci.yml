@@ -10,7 +10,7 @@ on:
       - 'studio/*'
       - 'studio/native_kernels/**'
       - 'tests/_shared/**'
-      # Read by single tests outside studio/backend; ci_lock_untriggered_paths.py keeps this list complete.
+      # Read by single tests outside studio/backend; ci_lock_untriggered_paths.py keeps this complete.
       - '.github/workflows/consolidated-tests-ci.yml'
       - '.github/workflows/studio-cross-tests-ci.yml'
       - '.github/workflows/studio-mac-ui-smoke.yml'
@@ -88,6 +88,7 @@ on:
       - 'unsloth/chat_templates.py'
       - 'unsloth/context_parallel.py'
       - 'unsloth/dataset_num_proc.py'
+      - 'unsloth/disk_utils.py'
       - 'unsloth/fsdp2_launch.py'
       - 'unsloth/import_fixes.py'
       - 'unsloth/model_capabilities.py'
@@ -117,7 +118,7 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the lists agree.
+      # Main runs all backend workflows; test_push_filters_match_pull_request_filters.py checks filters match.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -144,7 +145,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # PRs cancel superseded runs; main keeps the newest pending run (test_main_runs_survive_merge_bursts.py).
+  # PRs cancel superseded runs; main keeps newest pending run (test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -152,20 +153,18 @@ permissions:
   contents: read
 
 env:
-  # Oldest supported interpreter, checked by scripts/lint_backend_python_floor.py; 3.10, not pyproject's 3.9, because the code needs it.
+  # Code needs 3.10, not pyproject's 3.9; scripts/lint_backend_python_floor.py checks.
   PYTHON_FLOOR: '3.10'
 
 jobs:
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Hang backstop, not a performance budget; the per-test --timeout names hangs.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch. --ignore=FILE does not
-        # filter explicit arguments, so shards differ only in ignores; rest catches new files (test_ci_backend_pytest_shards.py).
+        # --ignore=FILE does not filter explicit arguments, so shards differ only in ignores.
         include:
           - python: '3.13'
             scope: full
@@ -179,7 +178,7 @@ jobs:
           - python: '3.13'
             scope: full
             shard: diffusion+e-g
-            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-d.
+            # fnmatch cannot negate words: go letter by letter, so test_diffusers* stays in a-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
@@ -245,7 +244,7 @@ jobs:
           python-version: '${{ matrix.python }}'
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
+        # Apt retries are bounded: 25 min covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25
@@ -254,15 +253,15 @@ jobs:
           RETRY_ATTEMPT_TIMEOUT: '300'
           SKIP: ${{ steps.plan.outputs.skip }}
         run: |
-          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
+          # No `if:`: GitHub rejects it on the waiting step.
           if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
-          # Ubuntu 24.04 restricts user namespaces; load the bwrap AppArmor profile instead.
+          # Ubuntu 24.04 restricts user namespaces; load bwrap AppArmor profile instead.
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
             bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
               'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
-            # The package ships the profile disabled, under extra-profiles; it has to be copied in to load.
+            # The package ships the profile disabled, in extra-profiles; copy it in to load.
             [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
           fi
@@ -275,17 +274,14 @@ jobs:
       - name: Install backend test dependencies (CPU only)
         if: steps.plan.outputs.skip != 'true'
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
+          # unsafe-best-match picks across both indexes like pip --extra-index-url (checked by comparing pip freeze).
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
+          # No uv.toml or user config may add indexes or change resolution.
           UV_NO_CONFIG: '1'
-          # Installed to a separate target and called by path, so uv stays off PATH for tests.
+          # Installed to a separate target, called by path, so uv stays off tests' PATH.
           UV: ${{ runner.temp }}/uv-tool/bin/uv
         run: |
           python -m pip install --upgrade pip
@@ -296,18 +292,16 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
-          # soundfile and librosa the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile, librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
-          # Install after CPU torch; version from extras-no-deps.txt.
+          # Without peft, core/inference importorskips silently skip; install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
-          # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
+          # torchao: pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
-          # usearch is not in studio.txt: installing via Studio's installer also tests that path.
+          # usearch is not in studio.txt: using Studio's installer also tests that path.
           python studio/install_hnsw_prebuilt.py --strict --json
 
       - name: Collect the bubblewrap install
@@ -315,7 +309,7 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request' && steps.plan.outputs.skip != 'true'
-        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
+        # Permission denied in a test below: list the file above, or the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
@@ -328,7 +322,7 @@ jobs:
         #
         # -n 4 verified order-independent (same failure set as serial).
         #
-        # test_streaming_stripper is ignored here and run serially below, for the reason
+        # test_streaming_stripper is ignored here and run serially below.
         # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
         #
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
@@ -398,7 +392,7 @@ jobs:
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that read what this pull request changes
-        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
+        # Must match "Backend tests" (test_backend_ci_plan.py).
         if: matrix.scope == 'full' && steps.plan.outputs.narrow
         working-directory: studio/backend
         env:
@@ -437,9 +431,7 @@ jobs:
             tests/test_diffusion_int8_cutlass_priced_race.py
 
       - name: Studio Hub tests
-        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
-        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
-        # only for packages that cannot be imported, and must not share a session with tests/.
+        # Own process: hub conftest may install stubs and must not share a session with tests/.
         if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
@@ -455,6 +447,5 @@ jobs:
             tests/test_hf_cache_settings.py
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age

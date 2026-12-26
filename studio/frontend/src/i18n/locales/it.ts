@@ -2911,6 +2911,7 @@ export const it = {
         moreModels: "Altri modelli",
         pinMoreModels: "Fissa altri modelli",
         defaultTag: "Predefinito",
+        multilingualTag: "Multilingue · Più preciso",
         localModel: "Modello locale",
         switched: "Modello di embedding impostato su {model}",
         switchedNeedsDownload: "{model} non è ancora scaricato",
@@ -2928,6 +2929,19 @@ export const it = {
         deviceGpu: "GPU",
         deviceLocked: "Impostato da {name}.",
         deviceSaveError: "Impossibile cambiare il dispositivo di embedding",
+        rerank: {
+          label: "Riordina i risultati",
+          description:
+            "Un secondo piccolo modello mette in cima i risultati migliori prima che la chat li legga.",
+          hint:
+            "Aiuta soprattutto quando i file non sono in inglese o molti passaggi dicono quasi la stessa cosa. Aggiunge circa un secondo a ogni domanda su GPU e circa 10 secondi su CPU. Si carica quando cerchi nei documenti e si scarica dalla memoria dopo qualche minuto di inattività.",
+          downloadSize: "Scarica {size} all'attivazione",
+          downloading: "Download in corso: {done} di {total}",
+          unfinished: "Il download non è stato completato.",
+          retry: "Riprova",
+          loadError: "Impossibile caricare l'impostazione di riordino",
+          saveError: "Impossibile salvare l'impostazione di riordino",
+        },
       },
       storage: {
         sectionTitle: "Archiviazione",
@@ -3657,6 +3671,7 @@ export const it = {
             vllm: "Cache di vLLM",
             unslothCompiled: "Moduli compilati di Unsloth",
             mlxDiffusion: "Modelli di immagini convertiti per Mac",
+            unslothFp8: "Modelli convertiti in FP8",
             hfXet: "Cache di trasferimento Hugging Face",
             hfAssets: "Cache delle risorse Hugging Face",
             hfDatasets: "Cache dei set di dati Hugging Face",
@@ -9845,6 +9860,13 @@ export const it = {
     failed: "L’installazione non è terminata. I dettagli sono nel log del server.",
     retry: "Riprova",
     notInstalled: "I pacchetti di Data Recipes non sono ancora installati.",
+  },
+  recipeCommand: {
+    title: "Eseguire il comando di questa ricetta?",
+    body: "Questa ricetta è stata importata e avvia un server MCP locale: il comando qui sotto viene eseguito sul computer che esegue Unsloth, fuori dalla sandbox. Eseguilo solo se ti fidi della provenienza della ricetta.",
+    env: "Variabili d’ambiente: {names}",
+    run: "Esegui",
+    refused: "Il comando della ricetta importata non è stato approvato.",
   },
   projectDialog: {
     removeItem: "Rimuovi {name}",

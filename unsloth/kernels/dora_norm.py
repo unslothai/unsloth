@@ -161,10 +161,7 @@ def dora_row_norm(
     dtype,
     nf4 = None,
 ):
-    """Row norms of weight + scaling * B @ A as dtype; None where the kernel does not apply.
-
-    nf4 = (absmax, code, offset, absmax2, code2, blocksize, blocksize2, 16-bit dtype), the middle three None when flat.
-    """
+    """Row norms as dtype, or None; nf4=(absmax,code,offset,absmax2,code2,bs,bs2,dtype16), items 3-5 None if flat"""
     R, K = lora_A_weight.shape
     N = lora_B_weight.shape[0]
     if (

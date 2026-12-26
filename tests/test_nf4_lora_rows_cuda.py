@@ -188,6 +188,25 @@ def test_the_base_alone_and_many_rows(everywhere, dtype, N, K, rows):
     assert everywhere() == {"calls": 4, "refused": 0}
 
 
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("N, K", [(1024, 2048), (3072, 3072), (3072, 8192), (250, 1536)])
+@pytest.mark.parametrize("rows", [1, 2, 3, 8, 9, 32])
+def test_the_base_for_vllm(dtype, nested, N, K, rows):
+    w = _weight(N, K, nested, dtype)
+    X = torch.randn(rows, K, generator = torch.Generator("cuda").manual_seed(0), device = "cuda")
+    X = X.to(dtype)
+    wide = torch.full((rows, N + 64), 7.0, dtype = dtype, device = "cuda")
+    launches = L.STATS["calls"]
+    assert L.nf4_base_linear(X, w, w.quant_state, wide[:, 32 : 32 + N]) is not None
+    assert L.STATS["calls"] == launches + 1 and not L._FAILED
+    exact = X.float() @ _float32(w).t()
+    once = (exact.to(dtype).float() - exact).norm()
+    assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.25 * once
+    assert (wide[:, :32] == 7).all() and (wide[:, 32 + N :] == 7).all()
+
+
 def test_blocks_of_rows_cover_every_row():
     for M in range(1, L.MAX_ROWS + 1):
         config, blocks = L._layout(M, 2048, 2048, 1, 89, 34)
@@ -477,6 +496,22 @@ def test_every_layer_of_a_chain_takes_the_kernel(card, before):
             x = y
     assert L.STATS["calls"] - calls == 36 and L.STATS["refused"] == refused and not L._FAILED
     assert len(card) == 36 * (1 + before)
+
+
+@pytest.mark.parametrize("capability", [75, 120])
+@pytest.mark.parametrize("rows", [1, 2, 32])
+def test_every_base_of_a_chain_takes_the_kernel_for_vllm(card, monkeypatch, capability, rows):
+    monkeypatch.setattr(L.C, "arch", lambda index: capability)
+    shapes = [(1024, 2048), (3072, 3072), (3072, 8192), (8192, 3072)] * 3
+    calls, refused = L.STATS["calls"], L.STATS["refused"]
+    assert L.nf4_base_linear(_on_card(0, 2048), *_layer(1024, 2048)) is None
+    for N, K in shapes:
+        x, out = _on_card(rows, K), _on_card(rows, N + 64)[:, 32 : 32 + N]
+        assert L.nf4_base_linear(x, *_layer(N, K), out) is out
+        main = card[-1][1]
+        assert (main[0], main[8], main[9], main[13]) == (x.data_ptr(), out.data_ptr(), None, rows)
+    assert L.STATS["calls"] - calls == len(card) == len(shapes)
+    assert L.STATS["refused"] == refused and not L._FAILED
 
 
 def test_other_adapters_write_to_the_same_scratch(card, before):

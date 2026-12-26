@@ -21,7 +21,7 @@ const {
 
 const SOURCE = readSrc("features/chat/api/chat-adapter.ts");
 const COMPOSER_SOURCE = readSrc("features/chat/shared-composer.tsx");
-const CHAT_PAGE_SOURCE = readSrc("features/chat/chat-page.tsx");
+const CAPABILITIES_SOURCE = readSrc("features/chat/lib/external-model-capabilities.ts");
 
 test("a provider with its own sandbox keeps running the code there", () => {
   assert.deepEqual(
@@ -55,7 +55,7 @@ test("unsupported models on managed custom Responses never fall back to local co
     hostedCodeExecutionForThisTurn: hosted, providerHostsCodeExecution: providerHosted }),
   { local: [], hosted: [] });
   assert.match(COMPOSER_SOURCE, /providerHostsCodeExecution\(\s*selectedExternalProvider\?\.providerType,\s*selectedExternalProvider\?\.baseUrl,\s*selectedExternalProvider\?\.apiType,/);
-  assert.match(CHAT_PAGE_SOURCE, /providerHostsCodeExecution\(\s*provider\?\.providerType,\s*provider\?\.baseUrl,\s*provider\?\.apiType,/);
+  assert.match(CAPABILITIES_SOURCE, /providerHostsCodeExecution\(\s*providerType,\s*baseUrl,\s*apiType,/);
 });
 
 test("a provider with no sandbox uses Unsloth's own tools", () => {

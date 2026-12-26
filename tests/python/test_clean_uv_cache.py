@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from unsloth_pwsh_runner import run_pwsh
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "studio" / "clean_uv_cache.py"
@@ -432,7 +433,8 @@ def test_the_step_of_the_setup_script_runs(studio, tmp_path):
         script = tmp_path / "step.sh"
         command = ["bash", str(script)]
     script.write_text(values + step + "\necho done\n", encoding = "utf-8")
-    done = subprocess.run(command, env = studio.env, capture_output = True, text = True)
+    run = run_pwsh if windows else subprocess.run
+    done = run(command, env = studio.env, capture_output = True, text = True)
     assert done.returncode == 0 and "done" in done.stdout, done.stdout + done.stderr
     assert "removed 1 old packages" in done.stdout
     assert "unsloth-1.0" not in studio.cached()

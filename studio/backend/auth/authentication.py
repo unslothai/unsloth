@@ -43,7 +43,7 @@ _KEYLESS_CREDENTIALS = HTTPAuthorizationCredentials(
 
 
 class _RoutedCredentials(HTTPAuthorizationCredentials):
-    """A bearer plus the route it was sent to; with no route, an inference only key is refused."""
+    """Bearer plus route; with no route, an inference only key is refused."""
 
     route: Optional[Tuple[str, str, str]] = None
 
@@ -182,7 +182,7 @@ class _BearerOrKeyless(HTTPBearer):
         return await super().__call__(request)
 
 
-# scheme_name pinned so the OpenAPI securitySchemes entry keeps its published name
+# Pinned scheme_name keeps the published OpenAPI securitySchemes name
 security = _BearerOrKeyless(scheme_name = "HTTPBearer")
 
 
@@ -290,7 +290,7 @@ async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depend
     return subject
 
 
-# For routes that store a credential: a concurrent reset may have revoked this one.
+# For routes storing a credential: a concurrent reset may have revoked this one.
 async def get_current_credential(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Tuple[str, Optional[str]]:
@@ -303,7 +303,7 @@ async def get_current_credential(
 async def authenticated_via_api_key(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
-    """True for sk-unsloth keys and keyless callers, so every API-key guard also covers keyless access."""
+    """True for keyless callers too, so every API-key guard covers them."""
     if is_keyless(credentials):
         return True
     return bool(credentials and credentials.credentials.startswith(API_KEY_PREFIX))
@@ -335,7 +335,6 @@ async def subject_for_header_or_query_token(request: Any, token: Optional[str]) 
     read for itself. An ``<img src>`` and the native save command fetch without a header."""
     header = request.headers.get("authorization") or ""
     header_token = header[7:] if header.lower().startswith("bearer ") else ""
-    # A blank header counts as absent, so the caller's `?token=` is still used.
     credentials = await credentials_for_token(request, header_token.strip() or token or None)
     if credentials is None:
         raise HTTPException(
@@ -352,7 +351,7 @@ async def authenticated_without_credential(
 
 
 def require_ui_session_for_local_commands(via_api_key: bool) -> None:
-    """stdio MCP runs host commands outside the sandbox, so only a UI session may define one."""
+    """stdio MCP runs host commands outside the sandbox: require a UI session."""
     if via_api_key:
         raise HTTPException(
             status_code = status.HTTP_403_FORBIDDEN,
@@ -385,7 +384,7 @@ API_KEY_PLACEHOLDER = f"{API_KEY_PREFIX}YOUR_KEY"
 
 
 def _invalid_api_key_detail(token: str) -> str:
-    """Only the placeholder key gets a specific message, so no real key's existence leaks."""
+    """Only the placeholder gets a specific message: no real key's existence leaks."""
     if token == API_KEY_PLACEHOLDER:
         return (
             "This is the placeholder key from the example. Create an API key in "
@@ -395,7 +394,7 @@ def _invalid_api_key_detail(token: str) -> str:
 
 
 def _admin_credential() -> Tuple[str, Optional[str]]:
-    """Resolve the local admin for a keyless caller, without the UI password gate."""
+    """Local admin for a keyless caller, without the UI password gate."""
     record = get_user_and_secret(DEFAULT_ADMIN_USERNAME)
     if record is None:
         raise HTTPException(
@@ -409,7 +408,7 @@ def _admin_credential() -> Tuple[str, Optional[str]]:
 async def _get_current_credential(
     credentials: HTTPAuthorizationCredentials, *, allow_password_change: bool
 ) -> Tuple[str, Optional[str]]:
-    """Routes persisting credentials must bind to this generation, or a mid-request reset blesses them."""
+    """Routes storing credentials must bind to this generation, or a mid-request reset blesses them."""
     if credentials.scheme == KEYLESS_SCHEME:
         _bind_owner(via_api_key = True)
         return await run_in_threadpool(_admin_credential)
@@ -450,7 +449,7 @@ async def _get_current_credential(
                 keep_web_search = record.get("key_purpose") == CLAUDE_DESKTOP_API_KEY_PURPOSE
             )
         generation = credential_generation(secret)
-        # A second lookup by username could bind a deleted and re-created namesake.
+        # A second username lookup could bind a deleted and re-created namesake.
         bind_account(
             AccountContext(
                 record["account_id"],
@@ -507,7 +506,7 @@ async def _get_current_credential(
             credential_gen = credential_generation(jwt_secret),
         )
     )
-    # A managed token carrying the desktop marker gets no password-change bypass.
+    # A managed token with the desktop marker gets no password-change bypass.
     is_desktop = payload.get("desktop") is True and record.get("role") == "owner"
     if must_change_password and not allow_password_change and not is_desktop:
         raise HTTPException(

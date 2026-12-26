@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* A is visibility:hidden on completed messages; potency() runs outside the timed window. */
+/* A is visibility:hidden on completed messages; potency() runs untimed. */
 
 (function () {
 	"use strict";
@@ -12,7 +12,7 @@
 
 	var W = window;
 
-	// add_init_script runs for every document, iframes included.
+	// add_init_script runs in all documents, even iframes.
 	if (W.__sbArmsInstalled) {
 		return;
 	}
@@ -38,7 +38,7 @@
 	var DEFAULT_CONTROL_VISIBLE_TARGET = 3;
 	var MAX_STYLESHEET_DEPTH = 8;
 
-	// Absent config is not permission to patch a control run.
+	// No config is no license to patch a control run.
 
 	var cfg = {};
 	try {
@@ -69,7 +69,7 @@
 				W.console.debug.apply(W.console, args);
 			}
 		} catch (e) {
-			/* logging must never be the reason a run fails */
+			/* logging must never fail a run */
 		}
 	}
 
@@ -183,7 +183,7 @@
 				unavailable[armId] = String(reason);
 			}
 		} catch (e) {
-			/* nothing sensible to do, and throwing here would take the app down */
+			/* no remedy, and throwing here would crash the app */
 		}
 	}
 
@@ -217,7 +217,7 @@
 				out.push(nodeList[i]);
 			}
 		} catch (e) {
-			/* partial list is better than none */
+			/* partial list beats none */
 		}
 		return out;
 	}
@@ -260,12 +260,12 @@
 			}
 			return queryOne(RUNNING_SELECTOR, el) !== null;
 		} catch (e) {
-			// Unknown status counts as running, so the streaming message is never ablated.
+			// Unknown status counts as running: never ablate the streaming message.
 			return true;
 		}
 	}
 
-	// Filter in JS, not `:has()`: an unsupported selector drops the whole rule at parse time.
+	// Filter in JS, not `:has()`: unsupported selectors drop whole rules at parse.
 	function completedMessageRoots() {
 		var roots = messageRoots();
 		var out = [];
@@ -355,7 +355,7 @@
 		} catch (e) {
 			/* fall through */
 		}
-		// Without CSS.supports assume supported; a false UNAVAILABLE hides a working arm.
+		// No CSS.supports: assume support; false UNAVAILABLE hides a working arm.
 		return true;
 	}
 
@@ -411,7 +411,7 @@
 					rec.el.setAttribute(MARKER_ATTR, rec.prev);
 				}
 			} catch (e) {
-				/* best effort: a detached node cannot be restored and does not matter */
+				/* best effort: detached nodes can't be restored and don't matter */
 			}
 		}
 		state.markers = [];
@@ -470,7 +470,7 @@
 						left = "x";
 					}
 					if (left === "") {
-						// A leftover style="" would permanently change every later digest.
+						// A leftover style="" would change all later digests.
 						rec.el.removeAttribute("style");
 					}
 				}
@@ -481,7 +481,7 @@
 		state.inline = [];
 	}
 
-	// Emit unlayered and in @layer utilities, because the index.css override is layered.
+	// Emit unlayered and in @layer utilities: the index.css override is layered.
 
 	function ensureStyleSheet(armId, cssBody) {
 		try {
@@ -523,7 +523,7 @@
 		}
 	}
 
-	// Prefix selectors mutate nothing, so A and C can claim EXACT; [data-message-id] excludes spacers.
+	// Prefix selectors mutate nothing, so A and C can claim EXACT; [data-message-id] skips spacers.
 
 	function cssPrefixA(k) {
 		return (
@@ -568,7 +568,7 @@
 		"\tdisplay: none !important;\n" +
 		"}\n";
 
-	// k is a 1-based nth-child bound; roots are the completed roots inside it.
+	// k is a 1-based nth-child bound; roots are those completed within it.
 	function prefixInfo() {
 		try {
 			var vp = viewportEl();
@@ -615,7 +615,7 @@
 						roots.push(kids[i]);
 					}
 				} catch (e3) {
-					/* a child we cannot read is a child we do not ablate */
+					/* unreadable children are not ablated */
 				}
 			}
 			if (roots.length === 0) {
@@ -653,7 +653,7 @@
 		return ("0000000" + (h >>> 0).toString(16)).slice(-8);
 	}
 
-	// The pipe is escaped too, so diffKeys() can split() the canonical form.
+	// Escape pipes too, so diffKeys() can split() the canonical form.
 	function enc(s) {
 		try {
 			return JSON.stringify(String(s === null || s === undefined ? "" : s))
@@ -877,7 +877,7 @@
 			out.codeSpans = collected.codeSpans;
 
 			var rawKeys = {};
-			// `raw` skips nothing, so an EXACT arm that touches an attribute is caught here.
+			// `raw` skips nothing, so it catches an EXACT arm touching an attribute.
 			var rawCanonical = serialise(collected, [], [], rawKeys);
 
 			var normKeys = {};
@@ -899,7 +899,7 @@
 
 			if (keepCanonical) {
 				if (rawCanonical.length > maxCanonicalChars || normCanonical.length > maxCanonicalChars) {
-					// diffKeys() refuses a truncated pair: "not looked at" must not read as "identical".
+					// diffKeys() refuses truncated pairs: "not looked at" must not read as "identical".
 					out.truncated = true;
 				}
 				out.canonicalRaw = rawCanonical.slice(0, maxCanonicalChars);
@@ -912,7 +912,7 @@
 		return out;
 	}
 
-	// Compares raw forms against the declared diff; fails closed with an __unavailable: key.
+	// Compares raw forms to the declared diff; fails closed with an __unavailable: key.
 
 	function parseCanonical(text) {
 		var entries = {};
@@ -1093,7 +1093,7 @@
 				}
 			}
 		} catch (e) {
-			/* a partial detail list is still useful and must not throw */
+			/* partial details still help; must not throw */
 		}
 		return out;
 	}
@@ -1141,7 +1141,7 @@
 				try {
 					out.chars += String(el.textContent || "").length;
 				} catch (e2) {
-					/* a node that cannot be read contributes nothing */
+					/* unreadable nodes contribute nothing */
 				}
 				if (vpRect) {
 					var r = rectOf(el);
@@ -1185,7 +1185,7 @@
 				out.domNodes = 0;
 			}
 		} catch (e) {
-			/* whatever was counted before the failure is still returned */
+			/* counts made before the failure are still returned */
 		}
 		return out;
 	}
@@ -1217,7 +1217,7 @@
 			gauges.controlVisibleMessages = visible;
 			gauges.controlVisiblePriorMessages = visiblePrior;
 		} catch (e) {
-			/* keep the last measurement rather than zeroing it, and never throw */
+			/* keep the last measurement, don't zero it, never throw */
 		}
 	}
 
@@ -1286,7 +1286,7 @@
 		}
 		var confirmed = countComputed(roots, "visibility", "hidden");
 		if (confirmed === 0) {
-			// Inline important sorts before layers, so this escalation cannot lose.
+			// Inline important beats layers, so this escalation can't lose.
 			counters.inlineFallbacks += 1;
 			for (var i = 0; i < roots.length; i++) {
 				setInline(roots[i], "visibility", "hidden", "important");
@@ -1313,7 +1313,7 @@
 		);
 	}
 
-	// content-visibility:auto collapses offsetHeight, so read every height before writing.
+	// content-visibility:auto collapses offsetHeight: read all heights before writing.
 
 	function readHeights(els) {
 		var heights = [];
@@ -1360,7 +1360,7 @@
 		}
 		var i;
 		for (i = 0; i < blocks.length; i++) {
-			// contain-intrinsic-size is per element, so it has to be inline.
+			// contain-intrinsic-size is per element: must be inline.
 			setInline(
 				blocks[i],
 				"contain-intrinsic-size",
@@ -1468,7 +1468,7 @@
 		);
 	}
 
-	// The autoscroll observer targets .aui-stream-viewport and filters aria-expanded; never throw here.
+	// Autoscroll observer targets .aui-stream-viewport, filters aria-expanded; never throw here.
 
 	function targetIsStreamViewport(target) {
 		try {
@@ -1613,7 +1613,7 @@
 			counters.setPropertyCallsTotal += 1;
 			var name = null;
 			try {
-				// A Symbol makes String() throw; then the original throws exactly its own TypeError.
+				// String() throws on a Symbol; the original then throws its own TypeError.
 				name = typeof property === "string" ? property : String(property);
 			} catch (e) {
 				name = null;
@@ -1656,7 +1656,7 @@
 		return true;
 	}
 
-	// While frozen React renders nothing, so F's cost is an upper bound; revert() must kick it to resume.
+	// Frozen React renders nothing, so F's cost is an upper bound; revert() must kick it to resume.
 
 	function instrumentSchedulerPort(channel) {
 		var port = channel.port1;
@@ -1680,7 +1680,7 @@
 				return undefined;
 			}
 			counters.schedulerCallbacksDelivered += 1;
-			// Not wrapped: React's exceptions must propagate exactly as they would.
+			// Unwrapped: React's exceptions must propagate unchanged.
 			return fn.call(port, event);
 		}
 
@@ -1895,7 +1895,7 @@
 		);
 	}
 
-	// Viewport is scroll-smooth, so force scrollBehavior auto for the assignment.
+	// Viewport is scroll-smooth: force scrollBehavior auto to assign.
 
 	function applyG() {
 		var vp = viewportEl();
@@ -2134,7 +2134,7 @@
 		try {
 			if (id === "A" || id === "B" || id === "C") {
 				removeStyleSheet(id);
-				// Inline and marker ledgers are global, not per arm: unwind everything.
+				// Inline and marker ledgers are global, not per arm: undo all.
 				restoreInline();
 				unmarkAll();
 				out = revertResult(true, "stylesheet removed, inline properties and markers restored");
@@ -2150,7 +2150,7 @@
 						});
 						state.installed.D = false;
 					} catch (e2) {
-						/* leave it patched rather than throw */
+						/* stay patched, do not throw */
 					}
 				}
 				out = hadSuppressed
@@ -2173,7 +2173,7 @@
 						});
 						state.installed.E = false;
 					} catch (e3) {
-						/* leave it patched rather than throw */
+						/* stay patched, do not throw */
 					}
 				}
 				out = revertResult(
@@ -2239,7 +2239,7 @@
 		);
 	}
 
-	// Capability questions about the browser: false is UNAVAILABLE, never a zero difference.
+	// Browser capabilities: false is UNAVAILABLE, never zero difference.
 	if (!doc) {
 		markUnavailable("A", "no document");
 		markUnavailable("B", "no document");
@@ -2311,7 +2311,7 @@
 	try {
 		W.__sbArms = api;
 	} catch (e) {
-		/* if we cannot publish, the driver sees __sbArms undefined: the honest signal */
+		/* An unpublished API leaves __sbArms undefined for the driver. */
 	}
 
 	debug("installed", VERSION, "available:", available, "unavailable:", unavailable);

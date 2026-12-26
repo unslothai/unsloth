@@ -13,7 +13,7 @@ function defaultStorage(): TrustStorage | null {
   }
 }
 
-/** Only public http(s) hosts are remembered. */
+/** Remember only public http(s) hosts. */
 export function rememberableLinkHost(url: string): string | null {
   try {
     const { protocol, hostname, origin } = new URL(url.trim());
@@ -53,7 +53,7 @@ export function loadTrustedLinkHosts(
   }
 }
 
-/** Exact origin match: trust never extends to subdomains, other ports or another scheme. */
+/** Exact origin: no subdomains, other ports or schemes. */
 export function isTrustedLinkHost(
   url: string,
   storage: TrustStorage | null = defaultStorage(),
@@ -84,6 +84,6 @@ export function forgetTrustedLinkHosts(
   try {
     storage?.removeItem(TRUSTED_LINK_HOSTS_KEY);
   } catch {
-    // Storage unavailable: nothing was remembered.
+    // No storage: nothing was remembered.
   }
 }

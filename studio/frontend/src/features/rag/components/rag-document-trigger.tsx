@@ -18,11 +18,13 @@ export function RagDocumentTrigger({
   documentId,
   filename,
   page,
+  quote,
   children,
 }: {
   documentId: string;
   filename: string;
   page?: number;
+  quote?: string;
   children: ReactElement;
 }) {
   const panel = useBrowserPanelAvailable();
@@ -34,7 +36,8 @@ export function RagDocumentTrigger({
     canShowFile(filename, "application/octet-stream");
   if (browser) {
     return cloneElement(children as ReactElement<{ onClick?: () => void }>, {
-      onClick: () => openRagDocumentInBrowser(documentId, filename, page),
+      onClick: () =>
+        openRagDocumentInBrowser(documentId, filename, page, quote),
     });
   }
   if (isViewableSource(filename)) {
@@ -44,7 +47,6 @@ export function RagDocumentTrigger({
         MAX_DOCUMENT_PREVIEW_BYTES,
       );
       if (!file) {
-        // Too big to view: still offer opening outside.
         offerRagDocumentOutside(documentId, filename);
         throw new Error(`Couldn't preview ${filename}`);
       }
@@ -55,6 +57,7 @@ export function RagDocumentTrigger({
         name={filename.split("/").pop() ?? filename}
         load={load}
         page={page}
+        quote={quote}
       >
         {children}
       </LocalFileDialog>

@@ -3345,6 +3345,7 @@ export const nl = {
         moreModels: "Meer modellen",
         pinMoreModels: "Meer modellen vastzetten",
         defaultTag: "Standaard",
+        multilingualTag: "Meertalig · Nauwkeuriger",
         localModel: "Lokaal model",
         switched: "Embeddingmodel ingesteld op {model}",
         switchedNeedsDownload: "{model} is nog niet gedownload",
@@ -3364,6 +3365,19 @@ export const nl = {
         deviceGpu: "GPU",
         deviceLocked: "Ingesteld door {name}.",
         deviceSaveError: "Kan het embeddingapparaat niet wijzigen",
+        rerank: {
+          label: "Resultaten herschikken",
+          description:
+            "Een tweede klein model zet de beste resultaten bovenaan voordat de chat ze leest.",
+          hint:
+            "Helpt het meest als je bestanden niet in het Engels zijn of veel passages bijna hetzelfde zeggen. Voegt per vraag ongeveer een seconde toe op een GPU en ongeveer 10 seconden op een CPU. Het model wordt geladen als je in documenten zoekt en na enkele minuten zonder gebruik weer vrijgegeven.",
+          downloadSize: "Downloadt {size} bij inschakelen",
+          downloading: "Downloaden: {done} van {total}",
+          unfinished: "De download is niet voltooid.",
+          retry: "Opnieuw proberen",
+          loadError: "Kan de instelling voor herschikken niet laden",
+          saveError: "Kan de instelling voor herschikken niet opslaan",
+        },
       },
       storage: {
         sectionTitle: "Opslag",
@@ -4127,6 +4141,7 @@ export const nl = {
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
             mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
+            unslothFp8: "Naar FP8 omgezette modellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -10235,6 +10250,13 @@ export const nl = {
     failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
     retry: "Opnieuw proberen",
     notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
+  },
+  recipeCommand: {
+    title: "Opdracht van dit recept uitvoeren?",
+    body: "Dit recept is geïmporteerd en start een lokale MCP-server: de opdracht hieronder wordt buiten de sandbox uitgevoerd op de computer waarop Unsloth draait. Voer deze alleen uit als je de herkomst van het recept vertrouwt.",
+    env: "Omgevingsvariabelen: {names}",
+    run: "Uitvoeren",
+    refused: "De opdracht uit het geïmporteerde recept is niet goedgekeurd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",

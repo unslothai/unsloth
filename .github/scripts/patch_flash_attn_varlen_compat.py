@@ -2,19 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Give flash-attn's `varlen_fwd` binding back the 21-argument form callers built for 2.8.3 use.
-
-The pinned revision appends `int num_splits = 0` to mha_varlen_fwd. pybind11 drops C++ default
-arguments when binding a function pointer, so the compiled `varlen_fwd` demands all 22 and every
-21-argument call fails with "varlen_fwd(): incompatible function arguments". xFormers' FA2 operator
-makes exactly that call, so every BlockDiagonal (packed) xFormers attention breaks against our wheel.
-This adds a second overload with the 2.8.3 parameter list that forwards num_splits = 0; the 22-argument
-form is untouched. The overload's parameters are read from the source, not restated, so they cannot
-drift from the function they forward to. Same contract as patch_mamba_msvc.py: asserts the text, a
-patched tree is a no-op, anything else fails loudly.
-
-Usage: patch_flash_attn_varlen_compat.py <flash-attention checkout root>
-"""
+"""pybind11 drops C++ default arguments, so 21-argument varlen_fwd callers (xFormers) need this overload."""
 
 from __future__ import annotations
 
@@ -33,7 +21,6 @@ TRAILING = "int num_splits = 0"
 
 
 def _params(block: str) -> list[str]:
-    """Parameter declarations, comments stripped, in order."""
     text = re.sub(r"//[^\n]*", "", block)
     return [" ".join(part.split()) for part in text.split(",") if part.strip()]
 
@@ -46,7 +33,6 @@ def _name(declaration: str) -> str:
 
 
 def patch_source(source: str, name: str = FILE) -> tuple[str | None, str]:
-    """(patched text, or None when nothing is to be done; message). Raises ValueError on drift."""
     if MARKER in source:
         return None, f"{name}: already patched, nothing to do"
     signatures = list(SIGNATURE.finditer(source))

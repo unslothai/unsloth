@@ -2392,7 +2392,100 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                     if payload:
                         blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
+    git_payloads = _git_exec_payloads(tokens)
+    if git_payloads is None:
+        blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
+    for payload in git_payloads or ():
+        blocked |= _scan_blocked_shell_words(payload, posix = posix)
+
     return blocked
+
+
+# git runs these values through sh and accepts any unambiguous prefix (`--upload-pa=`).
+_GIT_EXEC_OPTIONS = ("--upload-pack", "--receive-pack", "--exec", "--extcmd")
+_GIT_EXEC_SHORT_OPTIONS = {"clone": "-u", "rebase": "-x", "difftool": "-x"}
+_GIT_RUNNERS = _COMMAND_PREFIXES | {"find", "fd", "export"}
+_GIT_EXEC_SETTING_RE = re.compile(
+    r"(?:(?:alias\.[^=]+|credential\.(?:[^=]+\.)?helper)=!"
+    r"|(?P<ssh>core\.sshcommand|GIT_SSH(?:_COMMAND)?)="
+    r"|(?:core\.(?:pager|editor|askpass|fsmonitor)|pager\.[^=]+|sequence\.editor|diff\.external"
+    r"|remote\.[^=]+\.(?:uploadpack|receivepack)"
+    r"|GIT_(?:PAGER|EDITOR|SEQUENCE_EDITOR|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND))=)(?P<command>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Everything _git_exec_payloads can return needs one of these, so other commands skip the walk.
+_GIT_EXEC_HINT_RE = re.compile(
+    r"\s-(?:-[ure]|[ux])|ext::|\bGIT_|(?:alias|core|credential|diff|pager|remote|sequence)\.",
+    re.IGNORECASE,
+)
+_LEADING_SSH_RE = re.compile(
+    r"""\s*(?:(?:[\w.:~\\/-]*[\\/])?ssh(?:\.exe)?|"[^"$`]*[\\/]ssh(?:\.exe)?"|'[^']*[\\/]ssh(?:\.exe)?')(?=\s|$)""",
+    re.IGNORECASE,
+)
+
+
+def _git_exec_payloads(tokens: "list[str]") -> "list[str] | None":
+    """None when there are too many to screen."""
+    text = " ".join(tokens)
+    if "git" not in text.lower() or not _GIT_EXEC_HINT_RE.search(text):
+        return []
+    payloads: "dict[str, None]" = {}
+    in_git = inert = wrapped = False
+    subcommand = pending = previous = ""
+    for token in tokens:
+        before, previous = previous, token
+        if _looks_like_separator(token):
+            in_git = inert = wrapped = False
+            subcommand = pending = ""
+            continue
+        option, value = "", None
+        if not in_git:
+            if (
+                inert
+                or token in _SHELL_KEYWORDS_AS_SEP
+                or _REDIR_PREFIX_RE.match(token)
+                or _REDIR_PREFIX_RE.fullmatch(before)
+            ):
+                continue
+            if _ASSIGNMENT_RE.match(token):
+                option, value = "-c", token
+            else:
+                base = _token_command_base(token)
+                in_git = base in ("git", "git.exe")
+                # Before any wrapper, a non-git command makes the rest inert (`echo git --exec=x`).
+                inert = not in_git and not wrapped and base not in _GIT_RUNNERS
+                wrapped = wrapped or base in _GIT_RUNNERS
+                continue
+        elif pending:
+            option, pending, value = pending, "", token
+        elif not subcommand and token in _GIT_GLOBAL_VALUE_FLAGS:
+            pending = token
+        elif subcommand == "clone" and token.partition("=")[0] in ("-c", "--config"):
+            option, attached, text = token.partition("=")
+            option, pending, value = ("-c", "", text) if attached else ("", "-c", None)
+        elif token.startswith("--"):
+            option, attached, text = token.partition("=")
+            if len(option) > 3 and any(name.startswith(option) for name in _GIT_EXEC_OPTIONS):
+                pending, value = ("", text) if attached else (option, None)
+        elif token.startswith("ext::"):
+            value = token[len("ext::") :]
+        elif not token.startswith("-"):
+            subcommand = subcommand or token.lower()
+        elif token[:2] == _GIT_EXEC_SHORT_OPTIONS.get(subcommand):
+            pending, value = ("", token[2:]) if len(token) > 2 else (token, None)
+        if not value or (option != "-c" and option in _GIT_GLOBAL_VALUE_FLAGS):
+            continue
+        if option == "-c":
+            setting = _GIT_EXEC_SETTING_RE.fullmatch(value)
+            if setting is None:
+                continue
+            value = setting["command"]
+            if setting["ssh"]:
+                value = _LEADING_SSH_RE.sub("", value, count = 1)
+        payloads[value] = None
+        if len(payloads) > _MAX_SUBST_SITES:
+            return None
+    return list(payloads)
 
 
 _SANDBOX_SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site")
@@ -8514,6 +8607,11 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
             return True
         if _LISTENER_PY_MODULE_RE.search(text) or _LISTENER_BIN_AT_CMD_RE.search(text):
             return True
+        git_payloads = _git_exec_payloads(tokens)
+        if git_payloads is None or any(
+            _depth >= 3 or _terminal_is_high_risk(payload, _depth + 1) for payload in git_payloads
+        ):
+            return True
         expect_command = True
         prefix_pending = False
         scan_forward = False
@@ -10250,10 +10348,43 @@ def _memory_watchdog(
         logger.debug("sandbox memory watchdog stopped", exc_info = True)
 
 
+def _end_tool_first(pid) -> None:
+    """Mark the program and its existing descendants for the OOM killer; later forks inherit the mark."""
+    programs = [(pid, os.getpid())]
+    for pid, parent in programs:
+        try:
+            # Pins this process: a reused pid is never marked in its place.
+            program = os.open(f"/proc/{pid}", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            inside = partial(os.open, dir_fd = program)
+            with open("stat", "rb", opener = inside) as status:
+                if int(status.read().rpartition(b")")[2].split()[1]) != parent:
+                    continue
+            with open("oom_score_adj", "w", encoding = "ascii", opener = inside) as mark:
+                mark.write("1000")
+            with open(f"task/{pid}/children", encoding = "ascii", opener = inside) as children:
+                programs += [(int(child), pid) for child in children.read().split()]
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            os.close(program)
+
+
+def _end_tool_first_again(proc) -> None:
+    """The OS sandbox forks at once, and a program forked just before the first mark has none."""
+    if proc.returncode is None:
+        _end_tool_first(proc.pid)
+
+
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it only notes the kernel's count for _killed_note."""
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
     if sys.platform == "linux":
+        _end_tool_first(proc.pid)
+        again = threading.Timer(0.1, _end_tool_first_again, (proc,))
+        again.daemon = True
+        again.start()
         proc._unsloth_oom_kills = _oom_kills()
         return
     if not sandboxed:
@@ -10334,8 +10465,7 @@ def _oom_kills() -> "int | None":
 
 
 def _killed_note(proc) -> str:
-    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
-    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    """Exit code -9 or 137 alone does not prove a memory kill."""
     before = getattr(proc, "_unsloth_oom_kills", None)
     if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
         return ""
@@ -11408,6 +11538,19 @@ def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int
     return fd, path
 
 
+_COMMAND_ENV = "UNSLOTH_TERMINAL_COMMAND"
+
+
+def _owner_shell_argv(argv: "list[str]", env: "dict[str, str]") -> "list[str]":
+    """With other accounts present, the owner's command goes through the environment, which their tools cannot read."""
+    from auth import policy
+
+    if sys.platform != "linux" or argv[1] != "-c" or not policy.installation_is_multi_user():
+        return argv
+    env[_COMMAND_ENV] = argv[2]
+    return [argv[0], "-c", f'eval "unset {_COMMAND_ENV}; ${_COMMAND_ENV}"']
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Other accounts' tools can read /proc/<pid>/cmdline, so a confined command stays off argv."""
     argv = _get_shell_cmd(command)
@@ -11945,11 +12088,16 @@ def recorded_workdir(session_id: str) -> "str | None":
 
 def reply_session(session_id: str, name: str) -> str:
     from storage.studio_db import ProjectWorkspaceUnavailableError
+    from utils.paths.path_utils import is_share_outside
 
     session, named = split_folder_session(session_id)
     if named not in (None, "managed"):
         with contextlib.suppress(ProjectWorkspaceUnavailableError):
-            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+            folder = reply_workdir(session_id)
+            # The join drops the folder when the name is a share path.
+            if is_share_outside(name, folder, pathmod = os.path) or not os.path.lexists(
+                os.path.join(folder, name)
+            ):
                 return session
     return session_id
 
@@ -12605,7 +12753,11 @@ def _get_workdir(session_id: str | None = None) -> str:
         elif session_id:
             workdir = _ensure_session_dir(sandbox_root_path, session_id)
         else:
-            workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+            # Until the marker exists, a parallel call sees this folder as the user's and makes another.
+            with _assign_lock:
+                workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+                os.makedirs(workdir, exist_ok = True)
+                _claim_sandbox(workdir, "_default")
         created = not os.path.isdir(workdir)
         if project_workdir:
             from storage.studio_db import require_project_directory
@@ -12614,8 +12766,6 @@ def _get_workdir(session_id: str | None = None) -> str:
             require_project_directory(workdir)
         else:
             os.makedirs(workdir, exist_ok = True)
-        if not project_workdir and not session_id:
-            _claim_sandbox(workdir, "_default")
         # Only a root we just created: the override can name a shared directory.
         if not root_existed or not (os.environ.get("UNSLOTH_STUDIO_SANDBOX_HOME") or "").strip():
             try:
@@ -12630,8 +12780,8 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        _workdirs[key] = workdir
-    return _workdirs[key]
+        _workdirs[key] = cached = workdir
+    return cached
 
 
 def get_sandbox_workdir(session_id: str | None = None) -> str:
@@ -13119,6 +13269,7 @@ def _edit_file_write(
     *,
     expect: "bytes | None" = None,
     workdir: "str | None" = None,
+    history: "dict | None" = None,
 ) -> str:
     """Atomic rename from a temp file; will not revert a file another chat rewrote since expect; containment rechecked before the rename catches a symlink swap."""
     payload = (bom + text.replace("\n", newline)).encode("utf-8")
@@ -13164,6 +13315,8 @@ def _edit_file_write(
 
         library.replace_file(tmp, path, dir_fd = dir_fd)
         tmp = ""
+        if history is not None:
+            history["written"] = payload
     except OSError as exc:
         return f"Error: cannot write '{os.path.basename(path)}': {exc}"
     finally:
@@ -13329,6 +13482,7 @@ def _edit_file_create(
     newline: str,
     workdir: "str | None" = None,
     require_absent: bool = False,
+    history: "dict | None" = None,
 ) -> str:
     """O_EXCL, not a lexists check, so two chats cannot drop each other's file."""
     payload = (new.replace("\n", newline)).encode("utf-8")
@@ -13366,6 +13520,8 @@ def _edit_file_create(
         finally:
             if dir_fd is not None:
                 os.close(dir_fd)
+        if history is not None:
+            history["written"] = payload
         return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
     try:
         st = os.stat(target)
@@ -13378,7 +13534,7 @@ def _edit_file_create(
             "creates a new file; to change this one, pass the exact text to "
             "replace."
         )
-    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir)
+    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir, history = history)
     if error:
         return error
     return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
@@ -13621,6 +13777,7 @@ def _edit_file_apply(
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
             require_absent = edit_version is not None,
+            history = history,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13678,6 +13835,7 @@ def _edit_file_apply(
         bom,
         expect = data,
         workdir = None if disable_sandbox else _get_workdir(session_id),
+        history = history,
     )
     if error:
         return error
@@ -16631,8 +16789,10 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -16641,7 +16801,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -16951,14 +17111,22 @@ _DOCUMENT_MOVED_NOTE = (
 
 
 def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
+    from core.rag.citation_numbers import first_citation, renumber
+
+    copies = []
+    for msg in conversation:
+        content = msg.get("content")
+        if (
+            msg.get("role") != "tool"
+            or msg.get("name") != "search_knowledge_base"
+            or not isinstance(content, str)
+        ):
+            continue
+        sent = renumber(document, (), first_citation(content) - 1)
+        if content.startswith(sent):
+            # What follows the attachments is project passages that nothing newer repeats.
+            copies.append((msg, _DOCUMENT_MOVED_NOTE + content[len(sent) :]))
+    return copies
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
@@ -17002,6 +17170,25 @@ def _last_searchable_text(messages):
         if text and not instruction_pin.is_thin_query(text):
             return text
     return None
+
+
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user"]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
 
 
 def _last_user_text(conversation: list[dict]) -> str:
@@ -17112,6 +17299,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17175,7 +17363,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,
@@ -17192,16 +17380,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17334,6 +17523,7 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17349,6 +17539,10 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17440,6 +17634,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         # A long document may be shortened later by the stored text of its passages.
                         column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
@@ -17460,7 +17655,7 @@ def _build_rag_autoinject(
     def retrieve(*, max_tokens = None, **scope):
         if rag_scope.get("column_names") is False:
             scope["column_names"] = False
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17545,7 +17740,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17557,7 +17752,12 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))
@@ -17573,13 +17773,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17616,6 +17812,18 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
+
+    # A file sent again keeps its numbers, which earlier replies cite.
+    resent = len(document[1]) if whole_document and copies else 0
+    text = renumber(
+        text,
+        sources,
+        last_citation(conversation),
+        resent = resent,
+        first = first_citation(copies[-1][0]["content"]) if resent else 1,
+    )
+    text += cite_reminder(sources)
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
@@ -21165,7 +21373,10 @@ def _check_signal_escape_patterns(code: str):
             if s is not None:
                 found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
-            for s in strs:
+            git_payloads = _git_exec_payloads(strs)
+            if git_payloads is None:
+                found.add(_BLOCKED_SYNTHESIZED_COMMAND)
+            for s in (*strs, *(git_payloads or ())):
                 found |= _scan_blocked_shell_words(s)
         return found
 
@@ -24348,6 +24559,11 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+# One plain `sed -n 'A,Bp' FILE`, the whole command.
+_SED_READ = re.compile(
+    r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
+)
+
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
 
 
@@ -24364,6 +24580,7 @@ def _truncate(
     reader: str | None = None,
     task = None,
     failed_command: bool = False,
+    file_read: "re.Match | None" = None,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -24446,6 +24663,12 @@ def _truncate(
         total = text.count("\n") + 1 + omitted[1]
         resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
+        if file_read and shown and _posix_tools_available():
+            # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
+            return (
+                f"{preview}\n\n... (truncated to {limit} chars for the model; {where}, {size} chars total "
+                f"-- continue with:\n  {file_read[1]}{int(file_read[3]) + shown}{file_read[4]})"
+            ) + hint
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
@@ -25993,7 +26216,9 @@ def _drain_process_output(
 
 _MAX_REPORTED_FILES = 25
 # In path segments, matching the download route, so cards never advertise refused files.
-_MAX_SANDBOX_PATH_SEGMENTS = 4
+_MAX_SANDBOX_PATH_SEGMENTS = 16
+# Files deeper than this get a walk of their own, so they never take the place of nearer ones.
+_NEAR_PATH_SEGMENTS = 4
 _MAX_SNAPSHOT_FILES = 2000
 _MAX_SNAPSHOT_DIRS = 2000
 _MAX_HISTORY_FILES = 20000
@@ -26009,6 +26234,10 @@ def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str
     ):
         return parts
     return parts[1:]
+
+
+def _is_deeper(name: str) -> bool:
+    return len(_user_path_parts(name.split("/"))) > _NEAR_PATH_SEGMENTS
 
 
 # Must match the download route's per-segment allowlist.
@@ -26089,18 +26318,48 @@ _MAX_SNAPSHOT_HASH_BYTES = 64 * 1024 * 1024
 
 # These trees would use up the walk budget, hiding new files.
 _SNAPSHOT_SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
+# Where tools keep caches below HOME, which is the chat's folder.
+_HOME_CACHES = frozenset({"Library/Caches", "pip/cache", "npm-cache", "go/pkg/mod", "go/pkg/sumdb"})
+_VENV_DIRS = frozenset({"bin", "etc", "include", "lib", "lib64", "scripts", "share"})
 
 
 def _snapshot_skips_dir(base: str, name: str) -> bool:
     return name in _SNAPSHOT_SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
 
+def _deeper_walk_skips_dir(parent: str, name: str, beside: "list[str]") -> bool:
+    if name.lower() in _VENV_DIRS and "pyvenv.cfg" in beside:
+        return True
+    return name == "site-packages" or parent + name in _HOME_CACHES
+
+
+def _is_compiled(name: str) -> bool:
+    return name.endswith(".class")
+
+
+_DEEPER = None
+
+
 def _snapshot_workdir_files(workdir: str | None, history: bool = False) -> "dict[str, tuple]":
-    return _snapshot_workdir_views(workdir, (history,))[0]
+    if history:
+        return _snapshot_workdir_views(workdir, (True,))[0]
+    return _with_deeper(*_snapshot_workdir_views(workdir, (False, _DEEPER)))
+
+
+def _snapshot_card_and_history(workdir: "str | None") -> "tuple[dict, dict]":
+    near, deeper, history = _snapshot_workdir_views(workdir, (False, _DEEPER, True))
+    return _with_deeper(near, deeper), history
+
+
+def _with_deeper(near: dict, deeper: dict) -> dict:
+    if isinstance(deeper, _CappedSnapshot):
+        deeper.update(near)
+        return deeper
+    return {**near, **deeper}
 
 
 def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
-    """In views, False is the files card and True is file history."""
+    """In views, False is the files card, _DEEPER more of it and True is file history."""
     snapshots: "list[dict[str, tuple]]" = [{} for _ in views]
     if not workdir or not os.path.isdir(workdir):
         return snapshots
@@ -26118,6 +26377,13 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
     live = set(range(len(views)))
     owners: "dict[str, list[int]]" = {workdir: sorted(live)}
     digests: "dict[str, str | None]" = {}
+
+    scanned: set[str] = set()
+
+    def cap(v: int) -> None:
+        snapshots[v] = _CappedSnapshot(snapshots[v], scanned if views[v] is _DEEPER else None)
+        live.discard(v)
+
     for base, dirs, names in os.walk(workdir):
         here = []
         for v in owners.pop(base, ()):
@@ -26125,8 +26391,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             visited[v] += 1
             if visited[v] > caps[v][1]:
-                snapshots[v] = _CappedSnapshot(snapshots[v])
-                live.discard(v)
+                cap(v)
             else:
                 here.append(v)
         if not live:
@@ -26142,14 +26407,21 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
             for d in dirs
             if (not d.startswith(".") or (base == workdir and d == _ATTACHMENTS_DIR))
             and _servable_segment(d)
-            and not _snapshot_skips_dir(base, d)
+            and d not in _SNAPSHOT_SKIP_DIRS
         ]
+        venvs = {d for d in kept if _snapshot_skips_dir(base, d)}
         children: "dict[str, list[int]]" = {}
         for v in here:
             history = views[v]
-            if not history and depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1:
+            limit = _MAX_SANDBOX_PATH_SEGMENTS if history is _DEEPER else _NEAR_PATH_SEGMENTS
+            if not history and depth >= limit - 1:
                 continue
             for d in kept:
+                if history is _DEEPER:
+                    if _deeper_walk_skips_dir(prefix, d, names):
+                        continue
+                elif d in venvs:
+                    continue
                 # history drops scratch anyway; a torch.compile cache there would spend the whole budget.
                 if history and base == workdir and not file_history.tracked(d + "/", ()):
                     continue
@@ -26157,8 +26429,10 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         dirs[:] = [d for d in kept if d in children]
         for d in dirs:
             owners[os.path.join(base, d)] = children[d]
+        if depth < _NEAR_PATH_SEGMENTS:
+            here = [v for v in here if views[v] is not _DEEPER]
         joined = os.path.join(base, "")
-        for name in names:
+        for name in names if here else ():
             if base == workdir and name in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(name):
@@ -26172,7 +26446,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             relative = prefix + name
             for v in here:
-                if v not in live:
+                if v not in live or (views[v] is _DEEPER and _is_compiled(name)):
                     continue
                 content = None
                 if hash_budget[v] and hash_budget[v] >= stat.st_size:
@@ -26183,10 +26457,11 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                         hash_budget[v] -= stat.st_size
                 snapshots[v][relative] = (stat.st_mtime_ns, stat.st_size, content)
                 if len(snapshots[v]) >= caps[v][0]:
-                    snapshots[v] = _CappedSnapshot(snapshots[v])
-                    live.discard(v)
+                    cap(v)
             if live.isdisjoint(here):
                 break
+        if any(views[v] is _DEEPER and v in live for v in here):
+            scanned.add(prefix)
         if not live:
             break
     return snapshots
@@ -26194,6 +26469,29 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
 
 class _CappedSnapshot(dict):
     """A walk cut short by a cap: a file missing from it is not known to be gone."""
+
+    def __init__(
+        self,
+        files: dict,
+        scanned: "set[str] | None" = None,
+    ):
+        super().__init__(files)
+        self.scanned = scanned or set()
+        self.taken = time.time_ns()
+
+    def was_there(self, workdir: str, name: str, written: int) -> bool:
+        if (
+            written >= self.taken
+            or not _is_deeper(name)
+            or posixpath.dirname(name) + "/" in self.scanned
+        ):
+            return False
+        # Copies and extracted files can retain the source's modification time.
+        try:
+            info = os.lstat(os.path.join(workdir, name))
+        except OSError:
+            return True
+        return max(info.st_ctime_ns, getattr(info, "st_birthtime_ns", 0)) < self.taken
 
 
 # Chats in one project share a workdir, so another call's scratch script must not become a file card.
@@ -26293,15 +26591,16 @@ def _snapshot_and_history_begin(
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
         return before
-    before, walked = _snapshot_workdir_views(workdir, (False, True))
+    before, walked = _snapshot_card_and_history(workdir)
     _history_begin(call_token, session_id, walked)
     return before
 
 
 def _history_begin_file(session_id: "str | None", target: str) -> dict:
-    if file_history.current_turn() is None or not session_id:
+    if not session_id:
         return {}
-    workdir = os.path.realpath(_get_workdir(session_id))
+    shared = _get_workdir(session_id)
+    workdir = os.path.realpath(shared)
     try:
         rel = os.path.relpath(os.path.realpath(target), workdir)
     except ValueError:  # Windows: another drive, so outside the folder
@@ -26309,6 +26608,10 @@ def _history_begin_file(session_id: "str | None", target: str) -> dict:
     if rel.startswith(os.pardir) or os.path.isabs(rel):
         return {}
     rel = rel.replace(os.sep, "/")
+    if rel.startswith(_ATTACHMENTS_DIR + "/"):
+        return {"attachment": rel, "call": _call_started(shared)}
+    if file_history.current_turn() is None:
+        return {}
     if (
         not all(map(_servable_segment, rel.split("/")))
         or rel in _INTERNAL_SANDBOX_FILES
@@ -26340,13 +26643,30 @@ def _history_file_snapshot(workdir: str, rel: str) -> dict:
 
 
 def _history_end_file(history: dict) -> None:
+    wrote = hashlib.sha256(history["written"]).hexdigest() if "written" in history else None
+    if "attachment" in history:
+        if wrote:
+            _note_attachment_edit(history["call"]["workdir"], history["attachment"], wrote)
+        _call_finished(history["call"])
+        return
     if history.get("token") is None:
         return
     file_history.end_call(
         history["token"],
         _history_file_snapshot(history["workdir"], history["rel"]),
         paths = {history["rel"]},
+        wrote = wrote,
     )
+
+
+def _note_attachment_edit(workdir: str, name: str, digest: "str | None") -> None:
+    turn = file_history.current_turn()
+    if turn is None:
+        return
+    try:
+        file_history.store().note_edit(turn[0], workdir, name, digest)
+    except Exception:
+        logger.warning("file history: could not record an attachment", exc_info = True)
 
 
 def _snapshot_differs(before: tuple, after: tuple) -> bool:
@@ -26376,10 +26696,19 @@ def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> s
     if workdir and ".py" in sentinels and "SyntaxError" not in result:
         files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
         names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
-        for name in names[:_MAX_SYNTAX_CHECKS]:
+        for name in sorted(names, key = _is_deeper)[:_MAX_SYNTAX_CHECKS]:
             with contextlib.suppress(OSError):
                 result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
     return result + sentinels
+
+
+def _card_rows(names: "list[str]", after: "dict[str, tuple]") -> "list[str]":
+    if len(names) > _MAX_REPORTED_FILES:
+        # Deeper ones as they were written: what a build makes comes after what it is made from.
+        names = sorted(
+            names, key = lambda name: (True, after[name][0]) if _is_deeper(name) else (False,)
+        )
+    return names[:_MAX_REPORTED_FILES]
 
 
 def _created_file_sentinels(
@@ -26394,7 +26723,7 @@ def _created_file_sentinels(
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
         return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
-        after, walked = _snapshot_workdir_views(workdir, (False, True))
+        after, walked = _snapshot_card_and_history(workdir)
         _history_end(token, walked)
     else:
         after = _snapshot_workdir_files(workdir)
@@ -26405,22 +26734,32 @@ def _created_file_sentinels(
     with _scratch_lock:
         scratch = set(_active_scratch)
     scratch.discard(exclude)
+    capped = isinstance(before, _CappedSnapshot)
     changed = sorted(
         name
         for name, key in after.items()
         if name != exclude
         and name not in scratch
-        and (name not in before or _snapshot_differs(before[name], key))
+        and (
+            _snapshot_differs(before[name], key)
+            if name in before
+            else not (capped and before.was_there(workdir, name, key[0]))
+        )
     )
     if not changed:
         return folder
+    for name in changed:
+        if name.startswith(_ATTACHMENTS_DIR + "/"):
+            digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
+            if token is not None and not token.get("shared"):
+                _note_attachment_edit(workdir, name, digest)
 
     import json as _json
 
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
-    images = images[:_MAX_REPORTED_FILES]
+    images = _card_rows(images, after)
     entries = []
-    for name in changed[:_MAX_REPORTED_FILES]:
+    for name in _card_rows(changed, after):
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:
@@ -26951,6 +27290,8 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
+            if confinement is None:
+                shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.
@@ -27065,6 +27406,10 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
@@ -27077,6 +27422,7 @@ def _bash_exec(
                 omitted = omitted,
                 task = task,
                 failed_command = proc.returncode != 0,
+                file_read = file_read,
             )
             if result.strip()
             else "(no output)" + hint

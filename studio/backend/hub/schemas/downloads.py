@@ -99,7 +99,7 @@ class DownloadStartResponse(BaseModel):
     job_key: str
     state: str
     accepted: bool
-    # True when attached to a job already running.
+    # Attached to a job already running.
     attached: bool = False
     generation: int
     # The job's real transport, which can differ from the requested one.
@@ -174,7 +174,7 @@ class TransportStatusResponse(BaseModel):
 class DownloadProgressResponse(BaseModel):
     progress_scope: Optional[Literal["active_files"]] = None
     downloaded_bytes: int
-    # Finalized-blob bytes only, so a partial is not mistaken for finished.
+    # Finalized blobs only, so a partial is not mistaken for finished.
     completed_bytes: int = 0
     complete_on_disk: bool = Field(
         False,

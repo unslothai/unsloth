@@ -25,7 +25,9 @@ checked like its upstream.)
 from __future__ import annotations
 
 import hashlib
+import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -50,7 +52,6 @@ _GGUF_HEADER_BYTES = 256 * 1024
 _HEADER_TIMEOUT_SECONDS = 15
 _ABANDON_GRACE_SECONDS = 0.5
 
-# Memoises misses too; token fingerprint and file identity keep a stale None from sticking.
 _INNER_DIM_CACHE: dict[tuple[str, str, str, Optional[tuple]], Optional[int]] = {}
 _INNER_DIM_CACHE_MAX = 256
 _CACHE_LOCK = threading.Lock()
@@ -89,7 +90,7 @@ def _local_gguf_path(repo_id: str, gguf_filename: str) -> Optional[str]:
         from huggingface_hub import try_to_load_from_cache
         from utils.hf_cache_settings import active_hf_hub_cache
 
-        # Not via diffusion.hub_cache_dir: that module imports this one.
+        # Not diffusion.hub_cache_dir: that module imports this one.
         for root in (active_hf_hub_cache(), None):
             hit = try_to_load_from_cache(repo_id, gguf_filename, cache_dir = root)
             if isinstance(hit, str) and Path(hit).is_file():
@@ -117,7 +118,6 @@ def _cached_hub_snapshot_file(
     *,
     allow_older_snapshots: bool = False,
 ) -> Optional[str]:
-    """Older snapshots only if opted in and ``refs/main`` has neither file nor tombstone."""
     if not repo_id or not filename:
         return None
     from huggingface_hub import constants, try_to_load_from_cache
@@ -149,7 +149,7 @@ def _cached_hub_snapshot_file(
     candidates: list[tuple[int, str, bool]] = []
     no_exist_dir = repo_dir / ".no_exist"
     try:
-        # EntryNotFound writes only .no_exist/<rev>, with no snapshots/<rev>: scan both.
+        # EntryNotFound writes only .no_exist/<rev>, not snapshots/<rev>: scan both.
         revs = {p.name for p in snapshots_dir.iterdir() if p.is_dir()}
         if no_exist_dir.is_dir():
             revs.update(p.name for p in no_exist_dir.iterdir() if p.is_dir())
@@ -211,7 +211,6 @@ def _read_local_header(path: str) -> bytes:
 
 def _ranged_stream(session: Any, url: str, headers: dict) -> Any:
     if callable(getattr(session, "stream", None)):
-        # The Hub redirects resolve URLs to the CDN; httpx does not follow by default.
         return session.stream(
             "GET",
             url,
@@ -253,7 +252,6 @@ def _read_gguf_header(
     max_bytes: Optional[int] = None,
     timeout_seconds: Optional[float] = None,
 ) -> bytes:
-    """Wall-clock bound over the whole read, since a per-byte timeout would let a trickle outlast it."""
     try:
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers, get_session
@@ -272,7 +270,7 @@ def _read_gguf_header(
                 get_session(), hf_hub_url(repo_id, gguf_filename, revision = revision), headers
             ) as response:
                 holder[0] = response
-                # A server ignoring Range answers 200 with the whole multi-GB checkpoint.
+                # A server ignoring Range sends 200 and the whole multi-GB checkpoint.
                 if response.status_code != 206:
                     return
                 deadline = time.monotonic() + timeout_seconds
@@ -283,7 +281,7 @@ def _read_gguf_header(
         except Exception:  # noqa: BLE001 — offline, deadline fired, or the peer went away
             pass
 
-    # iter_content blocks until a full chunk arrives, so the worker cannot see its deadline.
+    # iter_content blocks until a chunk is full, so the worker cannot see its deadline.
     watchdog = threading.Timer(timeout_seconds, lambda: _interrupt_read(holder[0]))
     watchdog.daemon = True
     watchdog.start()
@@ -297,6 +295,61 @@ def _read_gguf_header(
     return bytes(buffer[:max_bytes])
 
 
+_FLUX2_WIDTHS = (3072, 4096, 6144)
+
+
+def _safetensors_flux2_inner_dim(
+    repo_id: str, filename: str, token: Optional[str], local: Optional[str]
+) -> Optional[int]:
+    """A sixth of the ROWS of ``..double_stream_modulation_img.lin.weight``: packed 4-bit files halve its columns."""
+    try:
+        if local is not None:
+            from .diffusion_content import _read_safetensors_header
+            shapes = (_read_safetensors_header(local) or ({}, {}))[0]
+        else:
+            from huggingface_hub import HfApi
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            shapes = {name: info.shape for name, info in meta.tensors.items()}
+    except Exception:  # noqa: BLE001 -- offline, gated or odd: the loader's own check still runs
+        return None
+    for name, shape in shapes.items():
+        if name.endswith(
+            (
+                "double_stream_modulation_img.lin.weight",
+                "double_stream_modulation_img.linear.weight",
+            )
+        ):
+            rows = int(shape[0]) if len(shape) == 2 else 0
+            return rows // 6 if rows // 6 in _FLUX2_WIDTHS and rows % 6 == 0 else None
+    return None
+
+
+def klein_base_for_pick(
+    fam: Any,
+    base: str,
+    repo_id: str,
+    gguf_filename: Optional[str],
+    hf_token: Optional[str] = None,
+    *,
+    allow_network: bool = True,
+) -> str:
+    """``base``, or the klein base of the file's own width: fine-tunes of the 9B rarely say 9B in their name."""
+    if getattr(fam, "name", None) != "flux.2-klein" or not gguf_filename:
+        return base
+    want = flux2_base_inner_dim(base or fam.base_repo)
+    if want is None:
+        return base
+    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token, allow_network = allow_network)
+    if got not in (None, want) and allow_network:
+        got = _revalidated_inner_dim(repo_id, gguf_filename, hf_token, got)
+    if got in (None, want):
+        return base
+    fits = [b for b in (fam.base_repo, *fam.named_variant_bases) if flux2_base_inner_dim(b) == got]
+    leaf = Path(str(gguf_filename)).name.lower()
+    undistilled = "klein-base" in (base or "").lower() or "base" in re.split(r"[^a-z0-9]+", leaf)
+    return next((b for b in fits if ("klein-base" in b.lower()) == undistilled), base)
+
+
 def flux2_inner_dim_for_pick(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -304,19 +357,19 @@ def flux2_inner_dim_for_pick(
     *,
     allow_network: bool = True,
 ) -> Optional[int]:
-    if not repo_id or not gguf_filename or not gguf_filename.lower().endswith(".gguf"):
+    if not repo_id or not str(gguf_filename or "").lower().endswith((".gguf", ".safetensors")):
         return None
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, gguf_filename)
     key = (repo_id, gguf_filename, _token_fingerprint(token), _file_identity(local))
-    # Memo before the offline bail, so begin_load reuses a plan-time answer.
     with _CACHE_LOCK:
         if key in _INNER_DIM_CACHE:
             return _INNER_DIM_CACHE[key]
     if local is None and not allow_network:
         return None
-    if local is not None:
-        # The full loader memory-maps the checkpoint, so it runs only when the prefix says nothing.
+    if gguf_filename.lower().endswith(".safetensors"):
+        inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
+    elif local is not None:
         inner_dim = gguf_flux2_inner_dim_from_header(_read_local_header(local))
         if inner_dim is None:
             inner_dim = gguf_flux2_inner_dim(local)
@@ -341,6 +394,8 @@ def _revalidated_inner_dim(
     live = _hub_revision(repo_id, gguf_filename, token)
     if live is None or live == cached:
         return got
+    if gguf_filename.lower().endswith(".safetensors"):
+        return _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, None)
     return gguf_flux2_inner_dim_from_header(_read_gguf_header(repo_id, gguf_filename, token))
 
 
@@ -351,7 +406,6 @@ def flux2_pick_mismatch(
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
 ) -> Optional[str]:
-    """Why this GGUF cannot load on this base, or None; pass the resolved upstream base_repo."""
     if not gguf_filename or not str(getattr(fam, "name", "")).startswith("flux.2"):
         return None
     want = flux2_base_inner_dim(base_repo)
@@ -413,7 +467,7 @@ def _arch_from_prefix(prefix: bytes, gguf_filename: str) -> Optional[str]:
 
         from utils.models.gguf_metadata import read_gguf_architecture
         with tempfile.TemporaryDirectory(prefix = "unsloth-speech-probe-") as probe_dir:
-            # Named after the real file: a GGUF without architecture is judged by name.
+            # Keep the real file name: a GGUF without architecture is judged by it.
             probe_path = os.path.join(probe_dir, os.path.basename(gguf_filename))
             with open(probe_path, "wb") as handle:
                 handle.write(prefix)
@@ -468,13 +522,13 @@ def _speech_probe_architecture(
     )
     arch = _arch_from_prefix(prefix, gguf_filename)
     arch = _revalidated_speech_arch(repo_id, gguf_filename, token, local, arch, allow_network)
-    # Skipped revision check is half an answer: do not memoise.
+    # Skipped revision check is half an answer: don't memoise.
     if not allow_network and _snapshot_revision(local) is not None:
         return arch
     with _CACHE_LOCK:
         if len(_SPEECH_ARCH_CACHE) >= _SPEECH_ARCH_CACHE_MAX:
             _SPEECH_ARCH_CACHE.clear()
-        # A cached Hub snapshot must age out; only a file with no revision is permanent.
+        # A Hub snapshot must age out.
         permanent = local is not None and _snapshot_revision(local) is None
         _SPEECH_ARCH_CACHE[key] = (
             arch,
@@ -493,13 +547,13 @@ def speech_pick_refusal(
         return None
     arch = _speech_probe_architecture(repo_id, gguf_filename, hf_token, allow_network)
     if is_speech_gguf_architecture(arch):
-        # The Mimi vocoder puts a whole sentence in general.architecture.
+        # The Mimi vocoder's general.architecture is a whole sentence.
         named = f"{arch} " if arch in _SPEECH_GGUF_ARCHS else ""
         return (
             f"'{os.path.basename(gguf_filename)}' is a {named}speech checkpoint, which no image "
             "or video backend can decode. Pick one of this folder's media GGUFs instead."
         )
-    # A text-encoder GGUF can match a family by name, then die in .to() on meta tensors (#9875).
+    # A text-encoder GGUF can match a family name, then die in .to() on meta tensors (#9875).
     from core.inference.diffusion_content import _TE_GGUF_ARCHS
 
     if arch in _TE_GGUF_ARCHS:
@@ -517,7 +571,6 @@ def assert_pick_is_not_speech(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Raises ValueError, not RuntimeError, so the route returns 400."""
     reason = speech_pick_refusal(repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
@@ -535,6 +588,96 @@ def assert_flux2_pick_compatible(
         raise ValueError(reason)
 
 
+_SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
+
+
+def _safetensors_header_for_pick(
+    repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
+) -> tuple[dict[str, tuple[str, tuple]], dict]:
+    token = normalize_token(hf_token)
+    local = _local_gguf_path(repo_id, filename)
+    key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        memo = _SAFETENSORS_HEADER_CACHE.get(key)
+        if memo is not None and now < memo[1]:
+            return memo[0]
+    try:
+        if local is not None:
+            from .diffusion_comfy_quant import _read_header
+
+            header = _read_header(str(local))[0]
+            metadata = header.pop("__metadata__", None) or {}
+            tensors = {
+                name: (str(v.get("dtype")), tuple(v.get("shape") or ()))
+                for name, v in header.items()
+            }
+        elif allow_network:
+            from huggingface_hub import HfApi
+
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            metadata = getattr(meta, "metadata", None) or {}
+            tensors = {name: (str(v.dtype), tuple(v.shape)) for name, v in meta.tensors.items()}
+        else:
+            return {}, {}
+    except Exception:  # noqa: BLE001 -- fails open; cached so later checks do not wait again
+        tensors, metadata = {}, {}
+    found = (tensors, metadata)
+    with _CACHE_LOCK:
+        if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
+            _SAFETENSORS_HEADER_CACHE.clear()
+        _SAFETENSORS_HEADER_CACHE[key] = (found, now + _SPEECH_REMOTE_TTL_SECONDS)
+    return found
+
+
+_FP8_DTYPES = ("F8_E4M3", "F8_E5M2", "F8_E4M3FNUZ", "F8_E5M2FNUZ")
+
+
+def _plain_fp8_ram_refusal(name: str, header: dict[str, tuple[str, tuple]]) -> Optional[str]:
+    from .diffusion_small_host import HOST_RAM_CHECK_ENV, host_ram_check_disabled, host_ram_mib
+
+    if any(k.endswith((".weight_scale", ".scale_weight", ".comfy_quant")) for k in header):
+        return None
+    prefix = "model.diffusion_model."
+    if not any(k.startswith(prefix) for k in header):
+        prefix = ""
+    widened = sum(
+        2 * math.prod(shape)
+        for k, (dtype, shape) in header.items()
+        if dtype in _FP8_DTYPES and k.startswith(prefix)
+    )
+    if not widened or host_ram_check_disabled():
+        return None
+    total_mib = host_ram_mib()[0]
+    if total_mib is None or widened <= total_mib * 1024 * 1024:
+        return None
+    return (
+        f"{name} needs {widened / 1024**3:.0f} GB of system RAM, because its FP8 weights are widened to 16 bits "
+        f"while it loads, and this computer has {total_mib / 1024:.0f} GB. Pick a GGUF, a scaled FP8 or an INT8 "
+        f"file of this model instead, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
+    )
+
+
+def single_file_pick_refusal(
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Optional[str] = None,
+    allow_network: bool = True,
+    *,
+    widens_plain_fp8: bool = False,
+) -> Optional[str]:
+    if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
+        return None
+    from .diffusion_comfy_quant import foreign_quant_error
+
+    header, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network)
+    name = Path(str(filename)).name
+    reason = foreign_quant_error(header, name, metadata)
+    if reason is None and widens_plain_fp8:
+        reason = _plain_fp8_ram_refusal(name, header)
+    return reason
+
+
 def _flux3_pipeline_index(
     repo_id: str, token: Optional[str], allow_network: bool
 ) -> Optional[dict]:
@@ -549,7 +692,6 @@ def _flux3_pipeline_index(
     except (OSError, RuntimeError, ValueError):
         return None
     try:
-        # The gated manifest comes from its byte-identical unsloth mirror, avoiding a 401.
         from core.inference.diffusion_families import prefer_ungated_mirror
 
         source = prefer_ungated_mirror(repo_id, token, files = (FLUX3_INDEX,))
@@ -632,7 +774,7 @@ def assert_flux3_pick_compatible(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Call before unloading: the loader's own checks run after the resident pipeline is gone."""
+    """Call before unloading the resident pipeline."""
     reason = flux3_pick_mismatch(fam, repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
@@ -640,6 +782,7 @@ def assert_flux3_pick_compatible(
 
 def _reset_inner_dim_cache() -> None:
     with _CACHE_LOCK:
+        _SAFETENSORS_HEADER_CACHE.clear()
         _INNER_DIM_CACHE.clear()
         _SPEECH_ARCH_CACHE.clear()
         _HEADER_PREFIX_CACHE.clear()
