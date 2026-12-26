@@ -227,8 +227,31 @@ def test_plain_save_pretrained_works(loaded, merged, tmp_path, monkeypatch):
         with open(tmp_path / "out" / "config.json", encoding = "utf-8") as file:
             assert json.load(file)["quantization_config"]["quant_method"] == "torchao"
         return
-    _check(str(tmp_path / "out"), want, limit = 0.05 if merged else 0)
+    _check(str(tmp_path / "out"), want)
     assert isinstance(model.model.layers[0].self_attn.q_proj.weight, utils.Float8Tensor)
+
+
+@pytest.mark.skipif(
+    transformers.__version__.startswith("4."),
+    reason = "transformers 4 writes the FP8 weights itself",
+)
+@pytest.mark.parametrize("pass_state_dict", [True, False])
+def test_plain_save_pretrained_writes_the_model_in_memory(
+    loaded, pass_state_dict, tmp_path, monkeypatch
+):
+    model, want = loaded
+    _plain_save_patched(monkeypatch)
+    model = _merge(model, want)
+    del model._unsloth_peft_unloaded  # merged by PEFT itself
+    with torch.no_grad():
+        model.model.norm.weight.fill_(3)
+    want["model.norm.weight"].fill_(3)
+    model.config.note = "edited"
+    kwargs = {"state_dict": model.state_dict()} if pass_state_dict else {}
+    model.save_pretrained(str(tmp_path / "out"), **kwargs)
+    _check(str(tmp_path / "out"), want)
+    with open(tmp_path / "out" / "config.json", encoding = "utf-8") as file:
+        assert json.load(file)["note"] == "edited"
 
 
 def test_a_model_quantized_while_loading_keeps_its_format(loaded, tmp_path, monkeypatch):
@@ -249,7 +272,7 @@ def test_a_model_quantized_while_loading_keeps_its_format(loaded, tmp_path, monk
 @pytest.mark.parametrize("how", ["merged_16bit", "gguf", "torchao", "plain"])
 def test_fp8_layers_and_packed_experts_in_one_model(how, merged, tmp_path, monkeypatch):
     if transformers.__version__.startswith("4."):
-        pytest.skip("transformers 4 has no expert stacks to pack")
+        pytest.skip(reason = "transformers 4 has no expert stacks to pack")
     from unsloth.models.packed_expert_loader import quantize_moe_experts_if_requested
     from unsloth_zoo.packed_experts import is_packed_expert_param
 
@@ -306,7 +329,7 @@ def test_fp8_layers_and_packed_experts_in_one_model(how, merged, tmp_path, monke
                 ),
             )
     if how in ("merged_16bit", "plain"):
-        _check(out, want, limit = 0.05 if merged else 0)
+        _check(out, want, limit = 0.05 if merged or how == "plain" else 0)
     else:
         assert seen
     experts = model.model.layers[0].mlp.experts

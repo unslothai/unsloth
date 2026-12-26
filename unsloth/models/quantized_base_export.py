@@ -105,11 +105,15 @@ def _dense_bnb_state_dict(model, dtype):
     return out
 
 
+def _is_torchao(value):
+    return type(value).__module__.startswith("torchao.") and hasattr(value, "dequantize")
+
+
 def _torchao_weights(model):
     """(name, weight) of every torchao quantized weight under every name, also after merge_and_unload()."""
     for prefix, module in model.named_modules(remove_duplicate = False):
         for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
-            if type(param).__module__.startswith("torchao.") and hasattr(param, "dequantize"):
+            if _is_torchao(param):
                 yield f"{prefix}.{name}" if prefix else name, param
 
 
@@ -345,7 +349,14 @@ def dense_state_dict(
         return _dense_bnb_state_dict(model, dtype)
     if state_dict is None and has_torchao_weights(model):
         return _dense_torchao_state_dict(model, dtype)
-    state_dict = model.state_dict() if state_dict is None else state_dict
+    if state_dict is None:
+        state_dict = model.state_dict()
+    elif any(map(_is_torchao, state_dict.values())):
+        with torch.inference_mode(False), torch.no_grad():
+            state_dict = {
+                k: v.dequantize().to(device = "cpu", dtype = dtype) if _is_torchao(v) else v
+                for k, v in state_dict.items()
+            }
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
@@ -459,13 +470,6 @@ def patch_packed_experts_save():
             and quantized_base_format(self) is not None  # else the caller is in saved_as_dense
         ):
             return original(self, save_directory, *args, **kwargs)
-        if (
-            torchao
-            and not args
-            and not kwargs
-            and write_base_checkpoint_16bit(self, None, save_directory)
-        ):
-            return  # not changed since loading: its 16-bit source
         bound = inspect.signature(original).bind(self, save_directory, *args, **kwargs)
         try:
             dense = dense_state_dict(self, bound.arguments.get("state_dict"))
