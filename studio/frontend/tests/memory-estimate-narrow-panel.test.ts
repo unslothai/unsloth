@@ -91,6 +91,8 @@ function render(overrides: Partial<Props> = {}): string {
 const NBSP = " ";
 
 
+const formatCount = new Intl.NumberFormat().format;
+
 test("per-GPU subtotals follow load order and warn when one card overflows", () => {
   const devices = [0, 1].map((index) => ({
     index, name: index === 0 ? "Small" : "Large", indexKind: "physical" as const,
@@ -252,7 +254,7 @@ test("memory figures are keyboard targets with the full value as their name", ()
 test("breakdown captions preserve word groups", () => {
   assert.ok(
     render({ expanded: true }).includes(
-      glueNoteItems("f16 · 262,144 tokens · 4 slots"),
+      `f16 ·${NBSP}${formatCount(262144)}${NBSP}tokens ·${NBSP}4${NBSP}slots`,
     ),
   );
 });
@@ -291,14 +293,19 @@ test("the notes the row actually builds are left breakable", () => {
   }
 });
 
-test("gluing round-trips the note the row actually builds", () => {
+test("gluing preserves localized numbers and breaks only before a bullet", () => {
   const note = resolveKvNote({
     cacheTypeKv: "q8_0",
     nCtx: 262144,
     nParallel: 4,
     kvOnGpu: false,
   }, enText);
-  assert.equal(glueNoteItems(note).replace(new RegExp(NBSP, "g"), " "), note);
+  assert.deepEqual(glueNoteItems(note).split(" "), [
+    "q8_0",
+    `·${NBSP}${formatCount(262144)}${NBSP}tokens`,
+    `·${NBSP}4${NBSP}slots`,
+    `·${NBSP}host${NBSP}RAM`,
+  ]);
 });
 
 test("the first fetch keeps the row's frame instead of rendering nothing", () => {
