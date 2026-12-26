@@ -78,11 +78,13 @@ function typedLeft(message: MessageLike, usual: string): string {
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
-/** Errs high: short words cost a token per four letters and at least one, long ones, those with no vowel but a (codes, sequences) and Cyrillic one per two, a gap one, anything else one a character. */
+/** Errs high: short words cost a token per four letters and at least one, long ones, those with no vowel but a (codes, sequences) and Cyrillic one per two, a gap one, rarer scripts, maths and emoji two a character, anything else one. */
 export function tokensAtMost(text: string): number {
   let tokens = text.length;
-  for (const [run, latin = "", cyrillic = ""] of text.matchAll(/ ?([a-z]+)| ?([\u0400-\u04ff]+)|\s+/g))
-    tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2) - run.length;
+  for (const [run, latin = "", cyrillic = "", rare = ""] of text.matchAll(
+    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|\s+/g,
+  ))
+    tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2) - run.length;
   return tokens;
 }
 

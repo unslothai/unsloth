@@ -73,7 +73,7 @@ test("only a file that was cut gets longer, nothing else changes, and the room i
 });
 
 test("tables, sequences and codes never cost over half more than the room they are given", () => {
-  // The most tokens any of Qwen3, Gemma 4, gpt-oss and cl100k needs for each.
+  // The most tokens a common tokenizer (Qwen, Gemma, gpt-oss, Mistral, GLM and others) needs for each.
   const counted: [string, number][] = [
     ["p,x,s,n,t,p,f,c,n,k\n", 20],
     ["y\tn\ty\tn\tn\ty\n", 12],
@@ -83,6 +83,9 @@ test("tables, sequences and codes never cost over half more than the room they a
     ["qzjxkvbwyp ", 7.1],
     ["gct ", 2],
     ["gctgctgct ", 6],
+    ["ይህ የኪራይ ውል ነው። ", 33],
+    ["ຜູ້ເຊົ່າຈ່າຍຄ່າເຊົ່າ ", 53],
+    ["🏠💶📅✅🔑🧾 ", 22],
     ["user_k3v9qz7tm2xw,ok\n", 15],
   ];
   for (const [text, tokens] of counted) assert.ok(tokensAtMost(text.repeat(50)) * 1.5 >= tokens * 50, text);
