@@ -455,3 +455,25 @@ def test_npu_status_without_a_resident_model_is_unsized(monkeypatch):
     monkeypatch.setattr(nb, "peek_npu_backend", lambda: None)
     status = asyncio.run(inference_route.get_status("tester"))
     assert (status.resident_mib, status.resident_on_gpu) == (None, None)
+
+def test_unverified_named_runtime_memory_is_not_physical_credit():
+    backend = _backend(_Alive())
+    backend._last_load_intent = SimpleNamespace(runtime=SimpleNamespace(allows_stock_recovery=False))
+    backend._child_gpu_physical_ids = (0,)
+    backend._stdout_lines = ["load_tensors: CUDA0 model buffer size = 2048.0 MiB",
+                             "load_tensors: Vulkan0 model buffer size = 2048.0 MiB"]
+    assert backend.reclaimable_gpu_memory_gb() is None
+    assert backend.gpu_footprint_gb() is None
+    assert backend.vulkan_gpu_footprint_gb() is None
+
+
+def test_named_resident_status_never_bills_default_card_or_probes_default(monkeypatch):
+    backend = SimpleNamespace(
+        is_loaded=True, resident_memory_mib=lambda: 2048,
+        last_load_intent=SimpleNamespace(runtime=SimpleNamespace(allows_stock_recovery=False)),
+        reclaimable_gpu_memory_gb=lambda: pytest.fail("unqualified physical credit"),
+        vulkan_gpu_footprint_gb=lambda: pytest.fail("foreign ordinal credited"),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: pytest.fail("Default probe")))
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    assert inference_route._llama_resident() == (2048, None, None)

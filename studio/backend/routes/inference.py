@@ -23147,7 +23147,7 @@ def _gpus_of_loaded_repo(repo: str, exclude) -> Optional[list[int]]:
         if slot is exclude or not model_slots.in_slot(slot, lambda: _loaded_satisfies(repo)):
             continue
         planned = model_slots.in_slot(
-            slot, lambda: dict(getattr(get_llama_cpp_backend(), "_planned_vram_mib", None) or {})
+            slot, lambda: dict(model_slots.physical_planned_vram_mib(get_llama_cpp_backend()))
         )
         if not planned:
             return None
@@ -23161,7 +23161,7 @@ def _pin_quant_beside_its_repo(request: LoadRequest, extra) -> Optional[LoadRequ
     then places on the freed GPUs. None: no pin (user pin, kill switch, or the repo's GPUs unknown)."""
     if os.environ.get(_QUANT_BESIDE_ANY_GPU_ENV, "").strip() == "1":
         return None
-    if request.gpu_ids or not request.gguf_variant:
+    if request.gpu_ids or not request.gguf_variant or _requests_named_runtime(request):
         return None
     if not _repo_loaded_beside(request.model_path, extra):
         return None
@@ -23257,6 +23257,8 @@ def _active_model_holds_none_of(exc) -> bool:
     llama = get_llama_cpp_backend()
     if not (exc.discrete and exc.gpu_indices and llama.is_active):
         return False
+    if model_slots.unverified_runtime_gpu_mapping(llama):
+        return False
     if getattr(_peek_inference_backend(), "active_model_name", None):
         return False
     if not getattr(llama, "_planned_vram_mib", None) and model_slots.cpu_only(llama):
@@ -23274,7 +23276,7 @@ def _kept_victims_beside_primary(exc) -> list:
     gpus = exc.gpu_indices or None
     held = sum(
         mib
-        for idx, mib in (getattr(get_llama_cpp_backend(), "_planned_vram_mib", None) or {}).items()
+        for idx, mib in model_slots.physical_planned_vram_mib(get_llama_cpp_backend()).items()
         if not gpus or idx in gpus
     )
     if not held or held >= exc.short_mib:
@@ -28297,6 +28299,10 @@ def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int
         mib = llama.resident_memory_mib()
         if mib is None:
             return None, None, None
+        if model_slots.unverified_runtime_gpu_mapping(llama):
+            # RSS is still useful, but a named runtime's ordinals and buffer
+            # totals are not proven to describe the stock Live monitor's cards.
+            return mib, None, None
         vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
         by_ordinal = vulkan() if callable(vulkan) else None
         sizes = (

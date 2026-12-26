@@ -1187,3 +1187,25 @@ def test_selected_device_inventory_discards_changed_revision_and_probe_failure(t
     with pytest.raises(HTTPException) as exc:
         get()
     assert exc.value.status_code == 409 and str(binary) not in str(exc.value.detail)
+
+def test_named_resident_gpu_plan_is_unknown_to_shared_eviction_and_repo_pin(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import model_slots
+    from routes import inference as ri
+    from models.inference import LoadRequest
+    runtime = SimpleNamespace(allows_stock_recovery=False)
+    llama = SimpleNamespace(is_active=True, is_loaded=True, _planned_vram_mib={0: 6000},
+                           _gpu_ids=[0], _requested_gpu_ids=[0],
+                           last_load_intent=SimpleNamespace(runtime=runtime))
+    slot = model_slots.ExtraSlot(llama, SimpleNamespace(active_model_name=None), "owner")
+    monkeypatch.setattr(model_slots, "visible", lambda: [slot])
+    # Unknown footprint is an idle one-at-a-time candidate, never a proof of disjoint cards.
+    assert model_slots.eviction_victims(None, 2000, [2], discrete=True) == [slot]
+    monkeypatch.setattr(ri, "_loaded_satisfies", lambda _: True)
+    monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: llama)
+    assert ri._gpus_of_loaded_repo("org/model", None) is None
+    assert not ri._active_model_holds_none_of(SimpleNamespace(discrete=True, gpu_indices=[2]))
+    request = LoadRequest(model_path="org/model", gguf_variant="Q4_K_M", llama_runtime_id="00000000-0000-4000-8000-000000000001")
+    monkeypatch.setattr(ri, "_repo_loaded_beside", lambda *a: True)
+    monkeypatch.setattr(ri, "_gpus_of_loaded_repo", lambda *a: [0])
+    assert ri._pin_quant_beside_its_repo(request, slot) is None

@@ -20628,6 +20628,9 @@ class LlamaCppBackend:
 
     def _gpu_buffers_gb(self, which: int) -> Optional[dict[int, float]]:
         """``which`` 0: model buffers only, 1: every device buffer."""
+        from core.inference.model_slots import unverified_runtime_gpu_mapping
+        if unverified_runtime_gpu_mapping(self):
+            return None
         process = self._process
         if process is None or process.poll() is not None:
             return None
@@ -20653,6 +20656,9 @@ class LlamaCppBackend:
         """Every device buffer a Vulkan llama-server logged, by Vulkan ordinal (the index of
         /api/system's inference_gpu devices); None without a live child or Vulkan buffers. Which
         of those cards the Live monitor displays is /api/system's call (is_displayed_gpu)."""
+        from core.inference.model_slots import unverified_runtime_gpu_mapping
+        if unverified_runtime_gpu_mapping(self):
+            return None
         process = self._process
         if process is None or process.poll() is not None:
             return None

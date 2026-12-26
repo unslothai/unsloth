@@ -80,6 +80,22 @@ def _worker_alive(orchestrator) -> bool:
     return bool(callable(worker_alive) and worker_alive())
 
 
+def unverified_runtime_gpu_mapping(llama) -> bool:
+    """A named launch has not established correspondence to the shared host GPU pool."""
+    intent = getattr(llama, "last_load_intent", None)
+    if intent is None:
+        intent = getattr(llama, "_restart_guard_intent", None)
+    runtime = getattr(intent, "runtime", None)
+    return runtime is not None and not runtime.allows_stock_recovery
+
+
+def physical_planned_vram_mib(llama) -> dict[int, int]:
+    """Never credit an unqualified child ordinal as a host physical allocation."""
+    if unverified_runtime_gpu_mapping(llama):
+        return {}
+    return getattr(llama, "_planned_vram_mib", None) or {}
+
+
 def cpu_only(llama) -> bool:
     """A running llama-server started with no GPU layers: unloading it frees no VRAM."""
     return bool(llama.is_active) and getattr(llama, "_gpu_offload_active", None) is False
@@ -176,7 +192,7 @@ def eviction_victims(
     candidates = [s for s in visible() if s is not exclude and in_use(s)]
     victims, freed = [], 0
     for slot in sorted(candidates, key = lambda s: s.last_used):
-        planned = getattr(slot.llama, "_planned_vram_mib", {})
+        planned = physical_planned_vram_mib(slot.llama)
         held = sum(mib for idx, mib in planned.items() if gpu_indices is None or idx in gpu_indices)
         if slot.generations or slot.refs or (planned and not held):
             continue
