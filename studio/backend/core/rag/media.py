@@ -46,6 +46,7 @@ class MediaItem:
     kind: str
     text: str
     jpeg: bytes
+    sample_stamp: str | None = None
 
 
 def is_media(path: str) -> bool:
@@ -138,9 +139,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             # Not container.duration: it counts a longer audio track and a nonzero start time.
             duration = 0.0
         start = (
-            float(stream.start_time * stream.time_base)
-            if stream.start_time and stream.time_base
-            else 0.0
+            stream.start_time * stream.time_base if stream.start_time and stream.time_base else 0
         )
         if not duration and stream.time_base:
             last = max(
@@ -165,7 +164,18 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 Image,
             )
             image = sdr_image(image, stream)
-            items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
+            timestamp = t
+            if frame.pts is not None and frame.time_base:
+                timestamp = max(0.0, float(frame.pts * frame.time_base - start))
+            seconds, milliseconds = divmod(round(timestamp * 1000), 1000)
+            items.append(
+                MediaItem(
+                    "video",
+                    f"[Video] {label} at {_stamp(seconds)}.{milliseconds:03d}",
+                    _jpeg(image),
+                    sample_stamp = _stamp(t),
+                )
+            )
     if not items:
         raise ValueError("No frames could be decoded from the video.")
     return items

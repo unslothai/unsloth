@@ -98,9 +98,9 @@ def test_video_items_one_per_sampled_frame(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
     items = media.items(_mp4(tmp_path / "clip.mp4", seconds = 3), "clip.mp4")
     assert [i.text for i in items] == [
-        "[Video] clip.mp4 at 0:00",
-        "[Video] clip.mp4 at 0:01",
-        "[Video] clip.mp4 at 0:02",
+        "[Video] clip.mp4 at 0:00.000",
+        "[Video] clip.mp4 at 0:01.000",
+        "[Video] clip.mp4 at 0:02.000",
     ]
     assert {i.kind for i in items} == {"video"}
     again = media.items(str(tmp_path / "clip.mp4"), "clip.mp4")
@@ -139,7 +139,7 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(
     with av.open(str(path)) as container:
         assert container.duration is None
     assert [i.text for i in media.items(str(path), "live.mkv")] == [
-        f"[Video] live.mkv at 0:0{n}" for n in range(stamps)
+        f"[Video] live.mkv at 0:0{n}.000" for n in range(stamps)
     ]
 
 
@@ -164,10 +164,47 @@ def test_video_starting_late_is_sampled_over_its_own_length(tmp_path, monkeypatc
         for packet in stream.encode():
             out.mux(packet)
     assert [i.text for i in media.items(str(path), "cut.mkv")] == [
-        "[Video] cut.mkv at 0:00",
-        "[Video] cut.mkv at 0:01",
-        "[Video] cut.mkv at 0:02",
+        "[Video] cut.mkv at 0:00.000",
+        "[Video] cut.mkv at 0:01.000",
+        "[Video] cut.mkv at 0:02.000",
     ]
+
+
+def test_video_labels_use_decoded_frame_times_relative_to_stream_start(
+    tmp_path, monkeypatch, stub_media
+):
+    from fractions import Fraction
+
+    av = pytest.importorskip("av")
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.2)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 3)
+    path = tmp_path / "sparse.mkv"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate = 10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 10)
+        for i, pts in enumerate((102, 123, 132)):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), i * 80, dtype = np.uint8), format = "rgb24"
+            )
+            frame.pts, frame.time_base = pts, Fraction(1, 10)
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    labels = [item.text for item in media.items(str(path), "sparse.mkv")]
+    assert labels[1] == "[Video] sparse.mkv at 0:02.100"
+    assert labels == [
+        "[Video] sparse.mkv at 0:00.000",
+        "[Video] sparse.mkv at 0:02.100",
+        "[Video] sparse.mkv at 0:03.000",
+    ]
+    stored = {"stored_path": str(path), "filename": "sparse.mkv"}
+    for stamps in (labels, [f"[Video] sparse.mkv at 0:0{i}" for i in range(3)]):
+        rows = [{"text": stamp, "kind": "video"} for stamp in stamps]
+        vectors, _ = reembed._media_vectors(rows, stored, None, None)
+        assert len(vectors) == 3
 
 
 def test_portrait_phone_video_frames_are_upright(tmp_path):
@@ -359,7 +396,9 @@ def test_reembed_reloads_pixels_for_media_documents(rag_home, stub_media, tmp_pa
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     stub_media.clear()
@@ -383,7 +422,9 @@ def test_reembed_falls_back_to_label_text_without_a_media_embedder(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     assert reembed._media_vectors(rows, stored, None, None) == (None, None)
@@ -402,15 +443,61 @@ def test_reembed_keeps_frames_with_their_stored_timestamps(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
-    assert [r["text"] for r in rows] == ["[Video] talk.mp4 at 0:00", "[Video] talk.mp4 at 0:01"]
+    assert [r["text"] for r in rows] == [
+        "[Video] talk.mp4 at 0:00.000",
+        "[Video] talk.mp4 at 0:01.500",
+    ]
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 2.0)
     assert reembed._media_vectors(rows, stored, None, None) == (None, None)
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
     vectors, _ = reembed._media_vectors(rows, stored, None, None)
     assert len(vectors) == 2
+
+
+def test_reembed_reads_frame_times_after_a_file_name_that_contains_one(
+    rag_home, stub_media, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 2)
+    name = "Finish at 0:12.345: replay.mp4"
+    path = _mp4(tmp_path / "replay.mp4", seconds = 3)
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, name, path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
+        ).fetchall()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert rows[0]["text"] == f"[Video] {name} at 0:00.000"
+    vectors, _ = reembed._media_vectors(rows, stored, None, None)
+    assert len(vectors) == 2
+    # Rows written before millisecond labels hold the requested sample time.
+    legacy = [
+        {"text": f"[Video] {name} at {item.sample_stamp}", "kind": "video"}
+        for item in media.items(path, name)
+    ]
+    vectors, _ = reembed._media_vectors(legacy, stored, None, None)
+    assert len(vectors) == 2
+    # A linked-folder rename updates the filename but leaves rows indexed under the old one.
+    for old_name, new_name in (("replay.mp4", name), ("replay.mp4 copy", "replay.mp4")):
+        before_rename = [
+            {"text": row["text"].replace(name, old_name), "kind": "video"} for row in rows
+        ]
+        renamed = {"stored_path": stored["stored_path"], "filename": new_name}
+        vectors, _ = reembed._media_vectors(before_rename, renamed, None, None)
+        assert len(vectors) == 2
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 2.0)
+    assert reembed._media_vectors(rows, stored, None, None) == (None, None)
 
 
 def test_pick_mmproj_prefers_configured_variant(monkeypatch):
@@ -878,10 +965,12 @@ def test_described_video_frames_reembed_from_pixels(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
-    assert rows[1]["text"] == "[Video] talk.mp4 at 0:01: A man at 3:00: a desk."
+    assert rows[1]["text"] == "[Video] talk.mp4 at 0:01.500: A man at 3:00: a desk."
     monkeypatch.setattr(
         embeddings,
         "encode_media_with_identity",
