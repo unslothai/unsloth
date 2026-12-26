@@ -262,6 +262,7 @@ source unsloth_env/bin/activate
 uv pip install unsloth --torch-backend=auto
 ```
 Without an NVIDIA or AMD GPU (for example, only Intel integrated graphics), use `uv pip install -U unsloth` instead. With `--torch-backend=auto`, uv finds no recent xformers there and silently installs Unsloth 2024.8.
+On ARM64 (DGX Spark, DGX Station, WSL on RTX Spark), run `uv pip install torchao` before the last command: the PyTorch index has no torchao for ARM64, so uv would silently install Unsloth 2025.8.
 #### Windows:
 ```powershell
 winget install -e --id Python.Python.3.13
