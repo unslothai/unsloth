@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed / padding-free rows match one process under tensor parallel (test_tp_packed_rows_gloo.py), so SFT
-turns padding-free on by itself under UNSLOTH_TP_SIZE exactly as it does on one GPU, and an explicit request
-is kept."""
+"""Under TP, SFT auto-enables padding-free as on one GPU; explicit requests are kept."""
 
 from types import SimpleNamespace
 

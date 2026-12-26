@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Gemma 3n on-the-fly 4-bit keeps the AltUp coefficient Linears in 16-bit: AltUp clamps
-prediction_coefs.weight.data in place every training step, which fails on packed uint8 weights."""
-
 import ast
 from pathlib import Path
 
@@ -40,7 +37,7 @@ def test_other_models_unchanged():
 
 
 def test_altup_linears_match_the_transformers_skip_matcher():
-    """transformers 5 skips a Linear only when a key matches its full name (suffix or start-anchored regex)."""
+    """transformers 5 matches skip keys against the full name (suffix or start-anchored regex)."""
     import pytest
 
     utils = pytest.importorskip("transformers.quantizers.quantizers_utils")

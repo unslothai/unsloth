@@ -41,10 +41,12 @@ from ._optimizer_groups import (
 )
 
 from ._packed_rows import (
+    _check_failed,
     _PROCESSOR_TEXT_PACKING_MROPE_MODELS,
     _dpo_padding_free_allowed,  # noqa: F401
     _is_hybrid_linear_attention_model,
     _packed_rows_verdict,
+    _split_before_check,
     _uses_multimodal_rope,
 )
 
@@ -976,7 +978,7 @@ def _processor_text_only(
     try:
         return _packed_rows_verdict(model, model_config) in ("as_is", "text_prepended")
     except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
+        logger.warning(f"Unsloth: text rows stay padded ({_check_failed(error)}).")
         return False
 
 
@@ -2182,6 +2184,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(config_arg, "_unsloth_padding_free_auto", False)
 
         model = args[0] if len(args) >= 1 else kwargs.get("model")
+        by_position = inspect.signature(original_init).bind_partial(self, *args).arguments
+        _split_before_check(model, {**by_position, "kwargs": kwargs})
         model_config = None
         model_types = ()
         is_vlm = False
@@ -2355,7 +2359,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         )
         requested_pack = bool(getattr(config_arg, "packing", False))
         requested_padding_free = getattr(config_arg, "padding_free", None) is True
-        packed_rows = None
+        packed_rows = boundary_reason = None
         if (
             boundary_blocker is None
             and not blocked
@@ -2369,22 +2373,22 @@ def _patch_sft_trainer_auto_packing(trl_module):
             try:
                 packed_rows = _packed_rows_verdict(model, model_config)
             except Exception as error:
-                packed_rows = "mixes"
-                logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-            if packed_rows == "mixes":
+                packed_rows = "unknown"
+                boundary_reason = _check_failed(error)
+            if packed_rows in ("mixes", "unknown"):
                 boundary_blocker = (
                     f"{model_types[0] if model_types else type(model).__name__} (packed rows)"
                 )
         if boundary_blocker is not None:
+            boundary_reason = (
+                boundary_reason or f"{boundary_blocker} mixes tokens across packed documents"
+            )
             if (
                 not blocked
                 and not requested_pack
                 and (requested_padding_free or _should_auto_padding_free(config_arg))
             ):
-                print(
-                    f"Unsloth: Padding-free batching off: {boundary_blocker} mixes tokens across "
-                    "packed documents."
-                )
+                print(f"Unsloth: Padding-free batching off: {boundary_reason}.")
                 requested_padding_free = False
             blocked = True
         per_document_blocker = None
@@ -2418,8 +2422,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
             if pack_padded_ok and packed_rows is None:
                 try:
                     packed_rows = _packed_rows_verdict(model, model_config)
-                except Exception:
-                    packed_rows = "mixes"
+                except Exception as error:
+                    packed_rows = "unknown"
+                    logger.warning(f"Unsloth: padded rows are not packed ({_check_failed(error)}).")
             try:
                 setattr(
                     config_arg,
@@ -2470,7 +2475,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             elif pipeline_keeps_padding:
                 reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
-                reason = f"{boundary_blocker} mixes tokens across packed documents"
+                reason = boundary_reason
             elif forward_rejects_packing:
                 # Name the real blocker (for a string `model=`, the resolved class).
                 blocker = (
@@ -2681,9 +2686,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                         loaded_model, getattr(loaded_model, "config", None)
                     )
                 except Exception as error:
-                    logger.info(
-                        f"Unsloth: packed-row check failed ({type(error).__name__}: {error})."
-                    )
+                    logger.warning(f"Unsloth: rows stay packed, but {_check_failed(error)}.")
                 loaded_mixes = packed_rows == "mixes"
         if loaded_mixes:
             raise ValueError(
@@ -2738,9 +2741,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     if _packed_rows_verdict(self.model, model_config) == "mixes":
                         reason = "the model's attention mixes tokens across packed documents"
                 except Exception as error:
-                    logger.info(
-                        f"Unsloth: packed-row check failed ({type(error).__name__}: {error})."
-                    )
+                    logger.warning(f"Unsloth: rows stay packed, but {_check_failed(error)}.")
             if reason is not None:
                 collator._padding_free = False
                 logger.warning(

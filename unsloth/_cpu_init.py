@@ -926,13 +926,12 @@ def _cpu_from_pretrained(
         revision = kwargs.get("revision"),
     )
     if kwargs.get("fix_tokenizer", True):
-        tokenizer = _import_without_triton("tokenizer_utils")._fix_mistral_system_chat_template(
-            tokenizer
-        )
+        tokenizer = _import_without_triton("tokenizer_utils")._repair_chat_template(tokenizer)
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
     _report_cpu_memory("load", model)
+    tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
 
 

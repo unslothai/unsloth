@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate under tensor parallel with offload_layers (models/tp_streamed_replica.py) on two gloo CPU ranks: the
-offloaded layers are gathered whole into host RAM and streamed, then the training swap goes on over the shards."""
-
 import contextlib
 import os
 import sys
@@ -32,7 +29,7 @@ class _Anything:
 
 
 def _cpu_block_swap():
-    """unsloth_zoo's BlockSwap with torch.cuda's streams and events stood in for, as its own CPU tests run it."""
+    """Stands in for torch.cuda's streams and events so BlockSwap runs on CPU."""
     os.environ["UNSLOTH_DISABLE_PINNED_MEMORY"] = "1"
     for name in ("Stream", "Event", "current_stream", "synchronize"):
         setattr(torch.cuda, name, _Anything)
@@ -123,7 +120,6 @@ def _case_streamed(rank, world, tmp, arch):
         )
     finally:
         tp_replica._plan = plan
-    # A refused generate leaves nothing behind: the next one works.
     out["greedy"].append(
         [base._generate(m, prompt, do_sample = False, max_new_tokens = 8) for m in (model, plain)]
     )

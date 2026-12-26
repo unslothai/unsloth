@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Unsloth's native DeepSeek-V4.1 on CPU with tiny random configs."""
 
 import builtins
 import os
@@ -30,7 +29,6 @@ def _zoo_dsv41():
 
 
 def _zoo_resolves_native():
-    """unsloth_zoo's DeepSeek-V4.1 patches (checkpoint replay, grouped LoRA) find Unsloth's native module."""
     zoo_dsv41 = _zoo_dsv41()
     try:
         return zoo_dsv41 is not None and zoo_dsv41._modeling() is dsv41
@@ -38,8 +36,7 @@ def _zoo_resolves_native():
         return False
 
 
-# unsloth_zoo feature probes, not versions: without them tests skip and the model falls back (engram
-# tables, torch sparse attention, PEFT blocks) or refuses (checkpointing without replay).
+# These probe unsloth_zoo features, not versions: without them the model falls back or refuses.
 needs_frozen_tables = pytest.mark.skipif(
     not hasattr(_zoo_dsv41(), "make_deepseek_v41_engram_table"),
     reason = "unsloth_zoo without the parameter-free DeepSeek-V4.1 engram table (unsloth-zoo #2510)",
@@ -51,7 +48,6 @@ needs_zoo_native = pytest.mark.skipif(
 
 
 def _cpu_backend_child_env(*paths):
-    """Run a child process forced onto Unsloth's CPU backend regardless of os.environ."""
     steering = (
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FORCE_GPU_PATH",
@@ -142,7 +138,7 @@ def test_auto_classes_resolve_to_the_native_model():
     from transformers import AutoConfig, AutoModelForCausalLM
 
     assert register_deepseek_v41() is not None
-    assert register_deepseek_v41() is not None  # idempotent
+    assert register_deepseek_v41() is not None
     config = AutoConfig.for_model("deepseek_v41", text_config = _tiny_config().text_config.to_dict())
     assert type(config) is DeepseekV41Config
     model = AutoModelForCausalLM.from_config(config)
@@ -187,7 +183,6 @@ def test_candidate_blocks_pin_the_newest_block_and_drop_unreachable_ones():
 
 
 def test_engram_hash_compiles_fullgraph_with_the_host_helpers_disabled(monkeypatch):
-    """A fullgraph hash forward must not call the compiler-disabled compute_hash_multipliers."""
     model = _tiny_model()
     hasher = model.model.ngram_hash
     ids = torch.randint(0, 512, (2, 9), generator = torch.Generator().manual_seed(0))
@@ -207,7 +202,7 @@ def test_hyper_connection_mix_is_doubly_stochastic():
     hc = dsv41.DeepseekV41HyperConnection(config)
     torch.nn.init.normal_(hc.fn, std = 0.5)
     pre, post, comb = hc(torch.randn(2, 3, config.hc_mult, config.hidden_size))
-    # Sinkhorn ends on a column normalization (kernel.py:458-462): columns sum to 1, rows close to it after 20 steps
+    # Sinkhorn ends on a column normalization (kernel.py:458-462), so rows are only close to 1.
     torch.testing.assert_close(comb.sum(-2), torch.ones(2, 3, 4), atol = 1e-5, rtol = 0)
     torch.testing.assert_close(comb.sum(-1), torch.ones(2, 3, 4), atol = 0.1, rtol = 0)
     assert bool((pre > 0).all()) and bool((post >= 0).all()) and bool((post <= 2).all())
@@ -228,10 +223,10 @@ def test_engram_hashes_stop_at_the_row_start_and_at_padding():
     ids = torch.randint(0, 512, (1, 6))
     mask = torch.tensor([[True, True, True, False, True, True]])
     full, masked = hash_state(ids), hash_state(ids, mask)
-    assert torch.equal(full[:, :3], masked[:, :3])  # before the pad: same history
-    assert not torch.equal(full[:, 4], masked[:, 4])  # after it: the look-back is cut
+    assert torch.equal(full[:, :3], masked[:, :3])
+    assert not torch.equal(full[:, 4], masked[:, 4])
     first = hash_state(ids[:, :1])
-    assert torch.equal(first[0, 0], full[0, 0])  # position 0 hashes only padding history either way
+    assert torch.equal(first[0, 0], full[0, 0])
 
 
 def test_training_forward_backward_reaches_every_trainable_part():
@@ -259,7 +254,7 @@ def test_training_forward_backward_reaches_every_trainable_part():
         "lm_head",
     ):
         assert any(needle in n for n in graded), needle
-    # selection only: the indexer and the router's correction bias get no gradient from the LM loss
+    # The indexer and router correction bias only select, so the LM loss gives them no gradient.
     assert not any(".indexer." in n or "e_score_correction_bias" in n for n in graded)
 
 
@@ -273,7 +268,7 @@ def test_save_and_reload_keep_the_logits(tmp_path):
         before = model(input_ids = ids).logits
     model.save_pretrained(tmp_path)
     if dsv41.has_core_model_loading():
-        # transformers 5 writes the released key names back (the renames run in reverse)
+        # transformers 5 writes the released key names back on save.
         from safetensors import safe_open
         with safe_open(os.path.join(tmp_path, "model.safetensors"), "pt") as f:
             keys = set(f.keys())
@@ -317,7 +312,7 @@ _TO_RELEASED = [
 
 
 def _released_state_dict(model):
-    """The tiny model under DeepSeek's released names, written independently of convert.py's table."""
+    """DeepSeek's released names, written independently of convert.py's table."""
     import re
 
     out = {}
@@ -343,7 +338,7 @@ def _released_state_dict(model):
         out[name] = t
     text = model.config.text_config
     for layer_id in text.engram_layer_ids:
-        # parameter-free (frozen table store) or Parameter-backed (UNSLOTH_DSV41_FROZEN_ENGRAM=0) representation
+        # Frozen table store, or Parameter-backed under UNSLOTH_DSV41_FROZEN_ENGRAM=0.
         table = model.model.engram_tables[str(layer_id)]
         store = getattr(table, "frozen_table_store", None)
         out[f"layers.{layer_id}.engram.embed.weight"] = (
@@ -356,7 +351,6 @@ def _released_state_dict(model):
 
 
 def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_path, monkeypatch):
-    """Load the released layout through convert.py, as transformers 4.57 and non-fp4 FP8 quantizers do."""
     from safetensors.torch import save_file
     from unsloth.models.deepseek_v41 import convert
 
@@ -386,7 +380,6 @@ def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_p
 
 
 def test_the_declared_released_renames_reach_every_module_name():
-    """Every released name the merged export renames must land on the native name."""
     import re
 
     mapping = dsv41.DeepseekV41ForCausalLM._unsloth_checkpoint_conversion_mapping
@@ -410,7 +403,7 @@ def test_the_declared_released_renames_reach_every_module_name():
 
 
 def _fp4_release(tmp_path, model):
-    """The tiny model's released files with real fp4 experts (int8 e2m1 pairs + e8m0 per 32)."""
+    """Real fp4 experts are int8 e2m1 pairs with an e8m0 scale per 32."""
     from safetensors.torch import save_file
     from unsloth.models.deepseek_v41 import convert
 
@@ -449,7 +442,6 @@ def _fp4_release(tmp_path, model):
 
 
 def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
-    """Released fp4 experts load as packed MXFP4, match the bf16 conversion, and stay packed on reload."""
     pytest.importorskip("unsloth_zoo.mxfp4_dequant")
     from unsloth_zoo.mxfp4_dequant import is_mxfp4_expert_param
 
@@ -480,13 +472,13 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     assert experts.gate_up_proj.numel() * experts.gate_up_proj.element_size() * 4 == bf16_bytes
     with torch.no_grad():
         got = packed(input_ids = ids).logits
-    # The weights are exact. The product may differ in its last digits on a CPU without AVX-512.
+    # The weights are exact. The product may differ in its last digits: on AMD CPUs with 2 threads by 1.9e-6.
     for mine, theirs in zip(packed.model.layers, model.model.layers):
         for name in ("gate_up_proj", "down_proj"):
             weight = getattr(mine.mlp.experts, name).dequantize(torch.float32)
             assert torch.equal(weight, getattr(theirs.mlp.experts, name))
     torch.testing.assert_close(got, want, rtol = 0, atol = 1e-5)
-    # a config object read from the original repo (what Unsloth's loader passes) still builds packed experts
+    # A config read from the original repo, as Unsloth's loader passes, still builds packed experts.
     via_config = dsv41.DeepseekV41ForCausalLM.from_pretrained(
         src, config = type(model.config).from_pretrained(src), dtype = torch.float32
     )
@@ -500,8 +492,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     assert len(os.listdir(tmp_path / "converted")) == 2  # one cached copy per expert format
     monkeypatch.delenv("UNSLOTH_DSV41_FP4_EXPERTS")
 
-    # save / reload. Under unsloth_zoo's save patch a full save writes the experts dequantized (and a config
-    # without the packed flag); without it, the blocks + scales are written and reload packed.
+    # Under unsloth_zoo's save patch a full save writes experts dequantized; without it, packed.
     from safetensors import safe_open
     from transformers import PreTrainedModel
 
@@ -514,13 +505,12 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
                 keys |= set(h.keys())
     blocks_key = "model.layers.0.mlp.experts.gate_up_blocks"
     assert (blocks_key not in keys) if dense_save else (blocks_key in keys)
-    assert is_mxfp4_expert_param(experts.gate_up_proj)  # restored after the save
+    assert is_mxfp4_expert_param(experts.gate_up_proj)
     assert packed.config.text_config.unsloth_experts_format == "mxfp4"
     reloaded = load(tmp_path / "saved")
     assert is_mxfp4_expert_param(reloaded.model.layers[0].mlp.experts.gate_up_proj) != dense_save
     with torch.no_grad():
         assert torch.equal(reloaded(input_ids = ids).logits, want if dense_save else got)
-    # transformers' own save_pretrained (no zoo save patch): packed blocks + scales on disk, reloaded packed
     plain = PreTrainedModel.save_pretrained
     while hasattr(plain, "__wrapped__"):
         plain = plain.__wrapped__
@@ -536,7 +526,6 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     assert is_mxfp4_expert_param(again.model.layers[0].mlp.experts.gate_up_proj)
     with torch.no_grad():
         assert torch.equal(again(input_ids = ids).logits, got)
-    # load_state_dict into an already packed model
     fresh = load(src)
     assert is_mxfp4_expert_param(fresh.model.layers[0].mlp.experts.gate_up_proj)
     with torch.no_grad():
@@ -567,9 +556,7 @@ def _e8m0_pow2(amax, qmax):
 
 
 def _fp8_dequantizes_on_cpu(monkeypatch):
-    """These tests load the FP8 release onto CPU and run it in float32. transformers dequantizes a pre-quantized FP8
-    checkpoint only on a host with no CUDA / XPU device; with a GPU present it keeps FP8 linears on CPU (no .float(),
-    no CPU init of a missing fp8 weight). Pin the CPU-host behaviour so the test means the same on every host."""
+    """transformers dequantizes pre-quantized FP8 only without CUDA / XPU, so pin CPU-host behaviour."""
     try:
         from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
     except Exception:
@@ -585,7 +572,6 @@ def _fp8_dequantizes_on_cpu(monkeypatch):
 
 
 def _quantized_release(tmp_path, model):
-    """Write the tiny model in the release's fp8 / fp4 storage with its quantization_config."""
     import json
 
     from safetensors.torch import save_file
@@ -658,7 +644,6 @@ def _quantized_release(tmp_path, model):
 def test_every_call_shape_loads_the_release_without_missing_or_unexpected_keys(
     tmp_path, monkeypatch, convert
 ):
-    """Every causal LM class, with or without an explicit config, loads every released tensor."""
     if not hasattr(torch, "float8_e8m0fnu"):
         pytest.skip("torch without float8_e8m0fnu")
     from transformers import AutoConfig, AutoModelForCausalLM
@@ -711,7 +696,6 @@ def _parameter_backed_engram(monkeypatch):
 
 
 def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, monkeypatch):
-    """Parameter-backed engram tables round-trip through state_dict and save / reload."""
     _parameter_backed_engram(monkeypatch)
     model = _tiny_model().eval()
     table = model.model.engram_tables["1"]
@@ -739,7 +723,6 @@ def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, 
 @needs_frozen_tables
 @pytest.mark.parametrize("positional", [False, True])
 def test_full_save_with_a_supplied_state_dict_still_writes_the_engram_tables(tmp_path, positional):
-    """A full save writes the frozen engram tables without mutating the caller's state_dict."""
     from safetensors import safe_open
 
     model = _tiny_model().eval()
@@ -758,8 +741,7 @@ def test_full_save_with_a_supplied_state_dict_still_writes_the_engram_tables(tmp
         if f.endswith(".safetensors"):
             with safe_open(os.path.join(out, f), "pt") as h:
                 saved |= set(h.keys())
-    # native names, or the release's under the base-model prefix (transformers 5 writes the renames back); the
-    # reload below reads them back through the anchored rule
+    # Native names, or the release's under the base-model prefix (transformers 5 renames them back).
     for layer_id in (1, 4):
         names = {
             f"model.engram_tables.{layer_id}.weight",
@@ -777,7 +759,6 @@ def test_full_save_with_a_supplied_state_dict_still_writes_the_engram_tables(tmp
 
 @pytest.mark.parametrize("convert", ["auto", "1"])
 def test_parameter_backed_fp8_engram_keeps_its_block_scale_on_load(tmp_path, monkeypatch, convert):
-    """Released fp8 engram rows load into Parameter-backed tables identically to the frozen store."""
     if not hasattr(torch, "float8_e8m0fnu"):
         pytest.skip("torch without float8_e8m0fnu")
     _fp8_dequantizes_on_cpu(monkeypatch)
@@ -810,7 +791,6 @@ def test_parameter_backed_fp8_engram_keeps_its_block_scale_on_load(tmp_path, mon
 def test_a_released_checkpoint_in_a_subfolder_loads_from_that_subfolder(
     tmp_path, monkeypatch, convert
 ):
-    """from_pretrained(root, subfolder=...) discovers, converts and loads the subfolder."""
     if not hasattr(torch, "float8_e8m0fnu"):
         pytest.skip("torch without float8_e8m0fnu")
     import shutil
@@ -888,10 +868,7 @@ def test_loading_never_mutates_the_callers_config(tmp_path, monkeypatch, convert
             assert config.text_config.to_json_string() == text_before
 
 
-# One fresh CPU-backend child answers both fresh-process probes below: each child pays a full `import unsloth`
-# (the slow part), and neither probe changes what the other sees. The CPU-backend registration probe runs first
-# (an AutoConfig lookup touches no conversion mapping); the direct native load then drops every cached
-# deepseek_v41 conversion mapping before it loads, as it did in its own process.
+# One child runs both probes to import unsloth once; the CPU registration probe must run first.
 _FRESH_CPU_CHILD = """
 import json, sys, traceback
 import unsloth
@@ -956,7 +933,6 @@ def _probe(out, tag):
 
 
 def test_a_direct_native_class_load_registers_the_release_renames_itself(fresh_cpu_child):
-    """A fresh transformers 5 process maps every released tensor without prior Auto registration."""
     reason = _direct_release_load_skip_reason()
     if reason is not None:
         pytest.skip(reason)
@@ -966,7 +942,6 @@ def test_a_direct_native_class_load_registers_the_release_renames_itself(fresh_c
 
 
 def test_each_release_rename_applies_once_per_model_root():
-    """The nested text model does not add a second scoped copy of the conversion rules."""
     from unsloth.models.deepseek_v41.convert import released_needs_conversion
     from unsloth.models.deepseek_v41.modeling import has_core_model_loading
 
@@ -1004,7 +979,7 @@ def test_a_config_that_does_not_fit_the_release_raises_instead_of_random_init(
 
 
 def test_released_fp4_and_fp8_blocks_dequantize_like_the_reference_converter():
-    """inference/convert.py: fp4 e2m1 two per byte, low nibble first; fp8 e4m3 times one scale per 32x32 block."""
+    """inference/convert.py: fp4 e2m1 is low nibble first; fp8 e4m3 has one scale per 32x32 block."""
     from unsloth.models.deepseek_v41 import convert
 
     packed = torch.full((1, 16), 0x21, dtype = torch.uint8).view(
@@ -1030,7 +1005,7 @@ def test_offset_position_ids_are_refused():
 
 
 def _alone(model, ids, width):
-    """One sequence right padded to `width`, the row length the relayout gives it."""
+    """Right pad to `width`, the row length the relayout gives the sequence."""
     pad = width - len(ids)
     row = torch.cat([ids, torch.zeros(pad, dtype = torch.long)]).unsqueeze(0)
     mask = torch.cat([torch.ones(len(ids)), torch.zeros(pad)]).long().unsqueeze(0)
@@ -1062,7 +1037,6 @@ def test_engram_tables_name_the_rows_of_a_later_batch(monkeypatch):
 
 
 def test_packed_sequences_match_each_sequence_run_alone():
-    """Padding-free packed sequences give the same logits as each sequence run alone."""
     model = _tiny_model().eval()
     torch.manual_seed(1)
     a, b, c = torch.randint(0, 512, (7,)), torch.randint(0, 512, (13,)), torch.randint(0, 512, (4,))
@@ -1074,23 +1048,17 @@ def test_packed_sequences_match_each_sequence_run_alone():
         assert torch.allclose(
             packed[lo : lo + len(seq)], _alone(model, seq, 13), atol = 1e-5, rtol = 1e-5
         )
-    # the packed row trains: gradients reach the embeddings of every sequence
     model.train()
     out = model(input_ids = ids, position_ids = pos, labels = ids)
     out.loss.backward()
-    # every token but the row's last one predicts a label, so its embedding row gets a gradient
     assert torch.isfinite(out.loss)
     assert model.model.embed_tokens.weight.grad[ids[0, :-1]].abs().sum(-1).gt(0).all()
 
 
 def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak():
-    """Padding-free packing at the window / compressor / indexer boundaries matches per-document runs.
-    16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
+    """16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
     model = _tiny_model(index_n_heads = 16)
-    # The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (up to 500x at the
-    # default 1e-6 clamp), so the packed and per-document sums of the same terms differ past rtol 1e-4 for
-    # some weights (another seed, or the Parameter table drawing other init values). Clamp it as the
-    # parallel parity tests do, so the tolerance measures packing only.
+    # The engram gate amplifies fp32 rounding near dot = 0; a larger clamp keeps the tolerance valid.
     for layer in model.model.layers:
         if layer.engram is not None:
             layer.engram.clamp_value = 1e-2
@@ -1103,7 +1071,7 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
     ids = torch.cat(docs).unsqueeze(0)
     pos = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0)
     labels = ids.clone()
-    labels[0, starts] = -100  # no document predicts the next one's first token
+    labels[0, starts] = -100
     n_items = int((labels[0, 1:] != -100).sum())
 
     model.eval()
@@ -1143,7 +1111,6 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
 
 @pytest.mark.parametrize("layout", ["packed", "left_padded"])
 def test_packed_rows_and_left_padding_stay_separated_under_torch_compile(layout):
-    """torch.compile keeps the packed-row relayout."""
     torch._dynamo.reset()
     model = _tiny_model().eval()
     torch.manual_seed(3)
@@ -1198,7 +1165,6 @@ def test_embeddings_without_token_ids_are_refused_where_engram_layers_need_them(
         h, pre, state = text.pipeline_stage_forward(0, owner, input_ids = ids)
         with pytest.raises(ValueError, match = "engram layers hash the token ids"):
             text.pipeline_stage_forward(owner, owner + 1, h, pre, state)
-        # a stage that owns no engram layer does not need the ids
         free = next(i for i in range(len(text.layers)) if i not in engram and i > 0)
         text.pipeline_stage_forward(free, free + 1, h, pre, dsv41.DeepseekV41GroupState())
 
@@ -1220,7 +1186,6 @@ def test_grouped_lora_is_not_marked_ready_when_nothing_was_installed(monkeypatch
 
 
 def test_gradient_checkpointing_without_the_zoo_replay_fails_closed(monkeypatch):
-    """An unsloth_zoo that cannot install the decoder-layer replay must not give silently wrong gradients."""
     monkeypatch.setattr(dsv41, "ensure_checkpoint_replay", lambda: False)
     model = _tiny_model()
     with pytest.raises(RuntimeError, match = "replay"):
@@ -1257,13 +1222,10 @@ def test_layer_config_ints_stay_constant_under_dynamic_compile(monkeypatch):
     assert backend.graphs, "the compressor was never compiled"
     attribute_ints = [n for n in lifted if "compress_ratio" in n or "head_dim" in n]
     assert not attribute_ints, (attribute_ints, lifted)
-    assert (
-        torch._dynamo.config.allow_unspec_int_on_nn_module is before
-    )  # the forward's patch did not leak
+    assert torch._dynamo.config.allow_unspec_int_on_nn_module is before
 
 
 def test_gradient_checkpointing_enable_takes_the_trainer_keywords(monkeypatch):
-    """transformers 5.22+ passes every_n_layers= / offload= to gradient_checkpointing_enable."""
     import inspect
 
     from transformers import PreTrainedModel
@@ -1281,7 +1243,7 @@ def test_gradient_checkpointing_enable_takes_the_trainer_keywords(monkeypatch):
         gradient_checkpointing_kwargs = {"use_reentrant": False}, every_n_layers = 2
     )
     flags = [bool(layer.gradient_checkpointing) for layer in layers]
-    # 5.22 names every_n_layers, 5.23 takes it through **kwargs, 4.x has neither and the keyword is dropped.
+    # transformers 4.x has neither every_n_layers nor **kwargs, so the keyword is dropped.
     params = inspect.signature(PreTrainedModel.gradient_checkpointing_enable).parameters
     if "every_n_layers" in params or any(p.kind is p.VAR_KEYWORD for p in params.values()):
         assert flags == [i % 2 == 0 for i in range(len(layers))], flags
@@ -1291,7 +1253,6 @@ def test_gradient_checkpointing_enable_takes_the_trainer_keywords(monkeypatch):
 
 @needs_zoo_native
 def test_standard_gradient_checkpointing_gives_exact_gradients_in_a_fresh_process():
-    """Building the model and gradient_checkpointing_enable() install the zoo replay."""
     import json
     import subprocess
     import sys
@@ -1388,16 +1349,14 @@ def test_labels_with_logits_to_keep_score_the_kept_positions_against_their_own_t
         assert out.logits.shape[1] == 3
         torch.testing.assert_close(out.logits, full[:, positions], rtol = 1e-5, atol = 1e-6)
         torch.testing.assert_close(out.loss, reference(positions), rtol = 1e-5, atol = 1e-6)
-        # without labels a tensor selector keeps only those positions
         assert model(input_ids = ids, logits_to_keep = torch.tensor([1, 3])).logits.shape[1] == 2
-        # logits_to_keep = 0 (all) with labels: the usual full loss
         torch.testing.assert_close(
             model(input_ids = ids, labels = labels).loss, reference(slice(None)), rtol = 1e-5, atol = 1e-6
         )
 
 
 def _zoo_ast_rewriter():
-    """unsloth_zoo's fused-CE AST rewriter, loaded from its file (importing unsloth_zoo initialises the GPU)."""
+    """Loaded from its file because importing unsloth_zoo initialises the GPU."""
     import importlib.util
     import sys
 
@@ -1414,7 +1373,6 @@ def _zoo_ast_rewriter():
 
 
 def _free_globals(source):
-    """Names a module source's functions (nested ones included) read from module globals."""
     import symtable
 
     found, stack = set(), [symtable.symtable(source, "<rewritten>", "exec")]
@@ -1429,7 +1387,6 @@ def _free_globals(source):
 
 
 def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
-    """The fused-CE rewrite also handles labels with logits_to_keep."""
     import inspect
     import textwrap
 
@@ -1484,7 +1441,6 @@ def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
 
 
 def test_greedy_generate_equals_full_prefix_recompute_across_the_boundaries():
-    """No KV cache: greedy generate equals argmax of a fresh full-prefix forward."""
     from peft import LoraConfig, get_peft_model
 
     model = _tiny_model(index_n_heads = 16)
@@ -1534,11 +1490,10 @@ def test_greedy_generate_equals_full_prefix_recompute_across_the_boundaries():
     with_lora = check(peft_model)
     with peft_model.disable_adapter():
         assert torch.equal(check(peft_model, recompute_too = False), plain)
-    assert not torch.equal(with_lora, plain)  # the adapter changes the continuation
+    assert not torch.equal(with_lora, plain)
 
 
 def test_opt_in_fast_lora_matches_peft_on_the_plain_projections(monkeypatch):
-    """UNSLOTH_DSV41_FAST_LORA=1 matches PEFT's loss and gradients; a dropout adapter keeps PEFT's forward."""
     fast_lora = pytest.importorskip("unsloth.kernels.fast_lora")
     from peft import LoraConfig, get_peft_model
 
@@ -1651,7 +1606,7 @@ def test_plain_and_right_padded_batches_take_no_relayout(monkeypatch):
 
 
 def test_experts_fallback_matches_a_per_token_fp64_oracle(monkeypatch):
-    # The subject is Unsloth's sorted loop; zoo's MoE backend may have replaced forward earlier in this process.
+    # zoo's MoE backend may have replaced forward earlier in this process, so restore Unsloth's loop.
     monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     config = _tiny_config(swiglu_limit = 0.5).text_config  # small limit: the clamps really fire
     torch.manual_seed(0)
@@ -1681,14 +1636,13 @@ def test_sparse_attention_engages_the_torch_reference_without_unsloth_zoo_kernel
     model = _tiny_model()
     before = dsv41.DSV41_STATS["sparse_attn_torch"]
     model(input_ids = torch.randint(0, 512, (1, 12)))
-    assert dsv41.DSV41_STATS["sparse_attn_torch"] == before + 6  # one call per layer
+    assert dsv41.DSV41_STATS["sparse_attn_torch"] == before + 6
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
 def test_window_only_layers_take_the_hd512_kernel_and_compressed_layers_the_window_kernel(
     monkeypatch,
 ):
-    """head_dim 512 bf16 CUDA kernels match the concatenated path."""
     zoo = pytest.importorskip("unsloth_zoo.sparse_attention")
     if "hd512" not in getattr(zoo, "SPARSE_ATTN_STATS", {}):
         pytest.skip("this unsloth_zoo has no hd512 window dispatch")
@@ -1759,7 +1713,6 @@ def test_an_unsloth_zoo_without_the_window_entry_keeps_the_concatenated_path(mon
     ],
 )
 def test_window_attention_entry_matches_the_concatenated_index_path(monkeypatch, device):
-    """sparse_attn_window matches the concatenated sparse_attn path; the kill switch keeps the concatenation."""
     zoo = pytest.importorskip("unsloth_zoo.sparse_attention")
     if not hasattr(zoo, "sparse_attn_window"):
         pytest.skip("this unsloth_zoo has no sparse_attn_window")
@@ -1783,9 +1736,7 @@ def test_window_attention_entry_matches_the_concatenated_index_path(monkeypatch,
 
     before = dsv41.DSV41_STATS["sparse_attn_window"]
     logits, grads = run()
-    assert (
-        dsv41.DSV41_STATS["sparse_attn_window"] == before + 6
-    )  # every layer, window-only ones included
+    assert dsv41.DSV41_STATS["sparse_attn_window"] == before + 6
     monkeypatch.setattr(dsv41, "_SPARSE_ATTN_WINDOW", None)
     concat_before = dsv41.DSV41_STATS["sparse_attn_zoo"]
     want_logits, want_grads = run()
@@ -1795,12 +1746,10 @@ def test_window_attention_entry_matches_the_concatenated_index_path(monkeypatch,
     assert grads.keys() == want_grads.keys() and len(grads) > 0
     for name in grads:
         torch.testing.assert_close(grads[name], want_grads[name], rtol = 1e-4, atol = 1e-5, msg = name)
-    # window-only switch: the concatenation through zoo's sparse_attn
     monkeypatch.setattr(dsv41, "_SPARSE_ATTN", None)
     monkeypatch.setenv("UNSLOTH_DSV41_SPARSE_ATTN_WINDOW", "0")
     dsv41.ensure_sparse_attn()
     assert dsv41._SPARSE_ATTN_WINDOW is None and dsv41._SPARSE_ATTN is zoo.sparse_attn
-    # kill switch: neither zoo entry
     monkeypatch.setattr(dsv41, "_SPARSE_ATTN", None)
     monkeypatch.setenv("UNSLOTH_DSV41_SPARSE_ATTN", "0")
     dsv41.ensure_sparse_attn()
@@ -1810,7 +1759,6 @@ def test_window_attention_entry_matches_the_concatenated_index_path(monkeypatch,
 
 @pytest.mark.parametrize("hooks", ["layers_skip_shared", "layers_no_skip", "every_submodule"])
 def test_shared_group_state_survives_accelerate_device_hooks(hooks):
-    """Accelerate hooks that rebuild Mapping arguments under device_map / offload keep the shared state intact."""
     accelerate_hooks = pytest.importorskip("accelerate.hooks")
     model = _tiny_model().eval()
     ids = torch.randint(0, 512, (1, 16))
@@ -1831,7 +1779,6 @@ def test_shared_group_state_survives_accelerate_device_hooks(hooks):
 
 
 def test_shared_group_state_is_not_a_container_that_device_moves_rebuild():
-    """send_to_device and FSDP2's input cast return the state object unchanged."""
     operations = pytest.importorskip("accelerate.utils.operations")
     from torch.distributed.utils import _apply_to_tensors
 
@@ -1848,12 +1795,10 @@ def test_engram_tables_hold_no_parameters_or_buffers_and_survive_meta_init():
     for table in model.model.engram_tables.values():
         assert not list(table.parameters()) and not list(table.buffers())
     assert not any("engram_tables" in n for n, _ in model.named_parameters())
-    assert not any(
-        "engram_tables" in k for k in model.state_dict()
-    )  # DCP / FSDP2 / adapter saves skip them
+    assert not any("engram_tables" in k for k in model.state_dict())
     with torch.device("meta"):
         meta = dsv41.DeepseekV41ForCausalLM(_tiny_config())
-    meta.to_empty(device = "cpu")  # nothing of the tables to allocate or copy
+    meta.to_empty(device = "cpu")
     assert all(not list(t.parameters()) for t in meta.model.engram_tables.values())
 
 
@@ -1883,9 +1828,8 @@ def test_engram_hashes_of_a_sequence_shard_match_the_whole_sequence_with_left_co
     for cut in (1, 2, 7, 18):
         shard = hash_state(ids[:, cut:], left_context = ids[:, max(0, cut - k) : cut])
         assert torch.equal(shard, whole[:, cut:]), cut
-        # flip: without the context the shard's first n-grams differ
         assert not torch.equal(hash_state(ids[:, cut:])[:, 0], whole[:, cut])
-    # -1 in the context = no token there (the sequence starts inside the window)
+    # -1 in the context means no token there.
     assert torch.equal(
         hash_state(
             ids[:, 1:], left_context = torch.tensor([[-1, -1, 5]]).expand(2, 3).clone().fill_(-1)
@@ -1916,7 +1860,6 @@ def test_tp_plan_names_real_modules_and_keeps_the_kv_head_and_engram_replicated(
 
 
 def test_attention_runs_with_a_tensor_parallel_shard_of_heads_and_groups():
-    """tp=2 shards sum to the unsharded attention output."""
     model = _tiny_model().eval()
     attn = model.model.layers[2].self_attn
     x = torch.randn(1, 12, model.config.text_config.hidden_size)
@@ -1948,7 +1891,6 @@ def test_pipeline_cut_points_follow_the_group_sources():
 
 
 def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
-    """The router clamp keeps sqrt(softplus) gradients finite where softplus underflows."""
     config = _tiny_config().text_config
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2)
     with torch.no_grad():
@@ -1962,7 +1904,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     )
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
-    assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
+    assert not torch.isfinite(g).all()
     _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
@@ -1993,11 +1935,11 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     flushed = torch.zeros(16, dtype = torch.float16) * torch.rsqrt(
         torch.zeros(16, dtype = torch.float16) + torch.tensor(1e-20, dtype = torch.float16)
     )
-    assert torch.isnan(flushed).all()  # what an fp16 sum would do
+    assert torch.isnan(flushed).all()
     norm = dsv41.DeepseekV41RMSNorm(16, 1e-20).half()
     x = torch.zeros(2, 16, dtype = torch.float16)
     assert torch.equal(norm(x), x)
-    # the exact derivative at a zero row is rsqrt(1e-20) = 1e10 (the reference eps): finite in fp32 / bf16
+    # The exact derivative at a zero row is rsqrt(1e-20) = 1e10, finite in fp32 and bf16.
     x32 = torch.zeros(2, 16, requires_grad = True)
     dsv41.DeepseekV41RMSNorm(16, 1e-20)(x32).sum().backward()
     assert torch.isfinite(x32.grad).all()
@@ -2010,7 +1952,6 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
 
 
 def test_loss_function_receives_num_items_in_batch():
-    """Gradient accumulation passes num_items_in_batch; dropping it rescales the loss per micro-batch."""
     model = _tiny_model()
     seen = {}
 
@@ -2025,7 +1966,6 @@ def test_loss_function_receives_num_items_in_batch():
 
 
 def test_a_callers_cache_is_left_alone():
-    """No KV cache: a cache handed in is neither filled nor replaced, and none is returned."""
     cache_utils = pytest.importorskip("transformers.cache_utils")
     try:
         cache = cache_utils.DynamicCache()
@@ -2040,7 +1980,7 @@ def test_a_callers_cache_is_left_alone():
 
 
 def test_each_layer_reads_only_its_own_source_compressed_kv(monkeypatch):
-    """Each compressing layer attends to its group source's latents only (model.py:740-760)."""
+    """model.py:740-760: compressing layers attend only to their group source's latents."""
     model = _tiny_model().eval()
     calls = []
     real, real_window = dsv41.sparse_attn, dsv41.sparse_attn_window
@@ -2050,7 +1990,6 @@ def test_each_layer_reads_only_its_own_source_compressed_kv(monkeypatch):
         return real(q, kv, sink, idxs, scale)
 
     def spy_window(q, window_kv, compress_kv, compress_idxs, sink, scale, window):
-        # the same rows as the concatenation the index path builds
         calls.append(torch.cat([window_kv, compress_kv], dim = 1))
         return real_window(q, window_kv, compress_kv, compress_idxs, sink, scale, window)
 
@@ -2070,7 +2009,6 @@ def test_each_layer_reads_only_its_own_source_compressed_kv(monkeypatch):
 
 @pytest.mark.parametrize("needs_conversion", ["0", "1"])
 def test_release_fp8_config_is_dropped_only_where_it_cannot_load(monkeypatch, needs_conversion):
-    """A dequantized convert.py load drops the release's FP8 quantization_config so 4-bit requests still apply."""
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", needs_conversion)
     fp8 = {
         "quant_method": "fp8",
@@ -2095,7 +2033,6 @@ def test_release_fp8_config_is_dropped_only_where_it_cannot_load(monkeypatch, ne
     ],
 )
 def test_default_lora_targets_map_to_the_real_projections(targets):
-    """Default, "all-linear" and None LoRA targets skip the indexer and routers."""
     peft = pytest.importorskip("peft")
     mapped = dsv41.DeepseekV41ForCausalLM.unsloth_lora_target_modules(targets)
     model = peft.get_peft_model(_tiny_model(), peft.LoraConfig(r = 4, target_modules = mapped))
@@ -2116,14 +2053,12 @@ def test_default_lora_targets_map_to_the_real_projections(targets):
     ):
         assert kind in kinds, kind
     assert not any(".indexer." in n or n.endswith(".gate") for n in wrapped)
-    # the family filters and a caller's regex
     attention_only = dsv41.DeepseekV41ForCausalLM.unsloth_lora_target_modules(None, mlp = False)
     assert "down_proj" not in attention_only and "self_attn.kv_proj" in attention_only
     assert dsv41.DeepseekV41ForCausalLM.unsloth_lora_target_modules(r".*q_a_proj") == r".*q_a_proj"
 
 
 def test_a_flat_text_config_loads_into_the_composite(tmp_path):
-    """A flat text config saved by the text model reloads as the composite config's text config."""
     text = _tiny_config().text_config
     model = dsv41.DeepseekV41ForCausalLM(text).float().eval()
     model.bind_token_map([i % 97 for i in range(512)])
@@ -2141,9 +2076,7 @@ def test_a_flat_text_config_loads_into_the_composite(tmp_path):
 
 
 def _fsdp2_style_input_rebuild(model):
-    """Emulate FSDP2's per-layer _apply_to_tensors rebuild of dict inputs."""
     from torch.distributed.utils import _apply_to_tensors
-
     def hook(module, args, kwargs):
         return _apply_to_tensors(lambda t: t, (args, kwargs))
 
@@ -2159,7 +2092,6 @@ def test_group_state_survives_fsdp2_input_casting(monkeypatch):
     handles = _fsdp2_style_input_rebuild(model)
     with torch.no_grad():
         assert torch.equal(model(input_ids = ids).logits, want)
-    # Flip: a dict rebuilt per layer makes readers miss the sources' writes.
     monkeypatch.setattr(dsv41, "_SharedState", dict)
     with pytest.raises(KeyError):
         with torch.no_grad():
@@ -2170,7 +2102,7 @@ def test_group_state_survives_fsdp2_input_casting(monkeypatch):
 
 @needs_zoo_native
 def test_group_state_survives_fsdp2_input_casting_under_gradient_checkpointing():
-    """unsloth_zoo replays each checkpointed layer with a copy of the group state; the copy is a group state too."""
+    """unsloth_zoo replays each checkpointed layer with a copy of the group state."""
     from unsloth_zoo.temporary_patches.deepseek_v41 import patch_deepseek_v41_gradient_checkpointing
 
     patch_deepseek_v41_gradient_checkpointing()
@@ -2196,7 +2128,6 @@ def test_group_state_survives_fsdp2_input_casting_under_gradient_checkpointing()
 
 
 def test_o_a_proj_swapped_for_a_plain_linear_stays_grouped():
-    """A plain Linear o_a_proj takes the diagonal blocks and matches its merged LoRA weight."""
     peft = pytest.importorskip("peft")
     model = _tiny_model().eval()
     ids = torch.randint(0, 512, (1, 16))
@@ -2243,7 +2174,6 @@ def test_auto_classes_reload_a_flat_text_config_checkpoint(tmp_path):
 
 @pytest.mark.parametrize("cut", [1, 2, 3, 4, 5])
 def test_pipeline_stages_with_the_group_state_handoff_match_the_whole_model(cut):
-    """A two-stage pipeline split matches the unsplit model's logits and gradients."""
     model = _tiny_model().train()
     ids = torch.randint(0, 512, (2, 16))
     full = model.model(input_ids = ids).last_hidden_state
@@ -2273,7 +2203,6 @@ def test_pipeline_stages_with_the_group_state_handoff_match_the_whole_model(cut)
 
 @pytest.mark.parametrize("install", [pytest.param(True, marks = needs_zoo_native), False])
 def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, install):
-    """o_a_proj LoRA without the zoo grouped patch matches its merged weight."""
     peft = pytest.importorskip("peft")
     pytest.importorskip("unsloth_zoo.temporary_patches.deepseek_v41")
     from peft.tuners.lora.model import LoraModel
@@ -2284,7 +2213,7 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
     while getattr(func, "_unsloth_dsv41_grouped", False) or getattr(
         func, "_unsloth_packed_head", False
     ):
-        func = func.__wrapped__  # back to PEFT's own dispatcher
+        func = func.__wrapped__
     monkeypatch.setattr(LoraModel, "_create_new_module", staticmethod(func))
     monkeypatch.setattr(dsv41, "_GROUPED_LORA_READY", [False])
     if not install:
@@ -2298,7 +2227,7 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
     if install:
         assert type(o_a).__name__ == "DeepseekV41GroupedLoraLinear"
     else:
-        # plain PEFT LoRA (no grouped handler): grouped_projection takes the diagonal blocks of its delta too
+        # Without zoo's grouped handler, grouped_projection takes the diagonal blocks of PEFT's delta.
         assert type(o_a).__name__ == "Linear" and hasattr(o_a, "lora_A")
     with torch.no_grad():
         with lora.disable_adapter():
@@ -2310,7 +2239,6 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
 
 
 def test_cpu_backend_import_registers_deepseek_v41(fresh_cpu_child):
-    """The native registration hook is installed on the CPU backend too."""
     out = fresh_cpu_child
     probe = _probe(out, "PROBE_CPU")
     if probe is None and "CPU" in out.stderr and "fallback" in out.stderr.lower():
@@ -2320,7 +2248,7 @@ def test_cpu_backend_import_registers_deepseek_v41(fresh_cpu_child):
 
 
 def test_no_module_attribute_shares_a_def_name():
-    """The compiler swaps names matching a `def`, so an `import copy` beside a `.copy` method gets replaced."""
+    """The compiler swaps names matching a `def`, so no imported module may share a def's name."""
     import inspect
     import re
 
@@ -2334,9 +2262,7 @@ def test_no_module_attribute_shares_a_def_name():
 def test_sharded_loading_of_a_released_checkpoint_returns_the_model(
     tmp_path, monkeypatch, want_info
 ):
-    """Tensor parallel / FSDP2 / pipeline sharded loading of a released-layout checkpoint. DeepSeek-V4.1's
-    from_pretrained asks transformers for the loading info to refuse a partial load, so the meta build returns
-    (model, info): the sharded loader must fill the model, not the tuple, and hand the caller what it asked for."""
+    """DeepSeek-V4.1's from_pretrained requests loading info, so the meta build returns (model, info)."""
     import torch.distributed as dist
     from safetensors.torch import save_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -2359,7 +2285,7 @@ def test_sharded_loading_of_a_released_checkpoint_returns_the_model(
                 src, dtype = torch.float32, output_loading_info = want_info
             )
     except ValueError as e:
-        # transformers 5 merges the per-expert tensors at load (a weight conversion): refused cleanly.
+        # transformers 5 merges per-expert tensors at load, a weight conversion that is refused.
         assert "weight conversion" in str(e), e
         return
     finally:
@@ -2379,14 +2305,12 @@ def test_sharded_loading_of_a_released_checkpoint_returns_the_model(
 
 
 def test_dense_expert_stacks_are_made_with_empty_and_initialized():
-    """The memory plan builds the model with large `torch.empty` tensors on meta; a zeros stack would ask for 36 GB."""
+    """The meta memory plan needs torch.empty; a zeros stack would allocate."""
     from torch.overrides import TorchFunctionMode
 
     model = _tiny_model()
     experts = next(m for m in model.modules() if type(m) is dsv41._DeepseekV41Experts)
-    assert (
-        experts.gate_up_proj.std() > 0 and experts.down_proj.std() > 0
-    )  # _init_weights filled them
+    assert experts.gate_up_proj.std() > 0 and experts.down_proj.std() > 0
     made = []
 
     class Record(TorchFunctionMode):
