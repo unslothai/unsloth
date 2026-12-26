@@ -13,7 +13,7 @@ import core.inference.video as video_mod
 from core.inference import diffusion_memory
 from core.inference.video import VideoBackend
 
-# pytest inserts rootdir, not this package, on the path.
+# pytest puts rootdir, not this package, on the path.
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -244,7 +244,7 @@ def _threaded_load(
 
 
 def _freed(copies, seconds = 5.0):
-    # No gc.collect(): the thread's own cleanup must be enough.
+    # No gc.collect(): the thread's cleanup must suffice.
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if copies and copies[0]() is None:
@@ -289,7 +289,7 @@ def test_a_failed_worker_returns_the_cached_pinned_blocks(fake_runtime, monkeypa
     def died(_cancel):
         raise RuntimeError("the worker died")
 
-    # The release only frees blocks whose tensors are gone, so it must come after them.
+    # The release frees only blocks whose tensors are gone, so must follow them.
     monkeypatch.setattr(
         video_mod,
         "release_pinned_host_memory",

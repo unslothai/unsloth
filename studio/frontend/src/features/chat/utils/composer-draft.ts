@@ -3,7 +3,7 @@
 
 import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
-// account-transition.ts clears the chat-draft prefix on account switch.
+// account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
 const LEGACY_DRAFT_PREFIX = "chat-draft:";
@@ -95,7 +95,7 @@ export function latestPasteDraft(key = PASTE_DRAFT_KEY): string[] {
   return [...perChatPastes.get(key)!];
 }
 
-/** Whether text or pastes wait in the slot. */
+/** Whether the slot holds text or pastes. */
 export function draftTextWaits(key: string): boolean {
   return latestDraft(key) !== "" || latestPasteDraft(LEGACY_PASTE_DRAFT_PREFIX + slotId(key)).length > 0;
 }
@@ -127,7 +127,7 @@ export function stageComposerDraft(key: string, text: string): void {
   if (text) noteTyped(key.slice(LEGACY_DRAFT_PREFIX.length));
 }
 
-// A staged save must not recreate an adopted or deleted slot.
+// Staged saves must not recreate adopted or deleted slots.
 export function flushComposerDraft(key: string, text: string): void {
   if (key !== DRAFT_KEY && perChatDrafts.get(key) !== text) return;
   writeComposerDraft(key, text);
@@ -150,7 +150,7 @@ const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
 const memoryOff = new Map<string, boolean>();
 const pendingFiles = new Map<string, Promise<readonly File[]>>();
 
-/** Whether the draft in this slot was written with Memory off. */
+/** Whether this slot's draft was written with Memory off. */
 export function draftMemoryIsOff(key: string): boolean {
   if (!memoryOff.has(key)) memoryOff.set(key, readComposerDraft(MEMORY_OFF_PREFIX + slotId(key)) !== null);
   return memoryOff.get(key)! || pendingFiles.has(key);
@@ -163,7 +163,7 @@ export function keepDraftMemoryOff(key: string, off: boolean): void {
   storeMemoryOff(key);
 }
 
-// Off is stored at once. On is stored only over this tab's own draft: another tab may have stored a private one.
+// Store Off at once, On only over this tab's own draft: another tab may have stored a private one.
 function storeMemoryOff(key: string): void {
   const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
@@ -172,7 +172,7 @@ function storeMemoryOff(key: string): void {
   const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
   const pastesAreOurs = () => JSON.stringify(parsePastes(storageFor(pasteKey).getItem(pasteKey))) === JSON.stringify(latestPasteDraft(pasteKey));
   try {
-    // A new value each time, so a tab that is about to clear it sees that off was chosen again.
+    // New value each time, so a tab about to clear it sees off was chosen again.
     if (off) storageFor(stored).setItem(stored, String(Math.random()));
   } catch {
     // This tab still has it.
@@ -186,13 +186,13 @@ function storeMemoryOff(key: string): void {
   });
 }
 
-/** Until the files are saved, a tab with the older ones can clear the choice, so Off is stored again after. */
+/** Until files save, a tab with older ones can clear the choice, so store Off again after. */
 export async function saveDraftFiles(key: string, files: readonly File[], append = false): Promise<void> {
   await (append ? addDraftFiles : keepDraftFiles)(key, files);
   if (draftMemoryIsOff(key) && !pendingFiles.has(key)) keepDraftMemoryOff(key, true);
 }
 
-/** Goes with the text and pastes that replace those in the other slot. */
+/** Moves with text and pastes replacing the other slot's. */
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
   const filesOff = !off && draftMemoryIsOff(to);
@@ -235,7 +235,7 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
         if (pastes !== null) storage.setItem(PASTE_DRAFT_KEY, pastes);
         else storage.removeItem(PASTE_DRAFT_KEY);
       } catch (error) {
-        // All or nothing: a text-only copy makes the next try drop the paste.
+        // All or nothing: after a text-only copy, a retry drops the paste.
         if (prevText === null) storage.removeItem(DRAFT_KEY);
         else storage.setItem(DRAFT_KEY, prevText);
         if (prevPastes === null) storage.removeItem(PASTE_DRAFT_KEY);
@@ -247,7 +247,7 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
       seeded = null;
       latestPastes = parsePastes(pastes);
       moveDraftMemoryOff(textKey, DRAFT_KEY);
-      // Moved, so a prompt sent from the shared slot cannot return.
+      // Moved, so a prompt sent from the shared slot can't return.
       dropPerChatDraft(id);
     }
     return adopted;

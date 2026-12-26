@@ -16,7 +16,7 @@ from typing import Any, Iterable, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 
-# Shared with core/inference/diffusion.py so both backends describe a baked set the same way.
+# Shared with core/inference/diffusion.py so both backends describe a baked set alike.
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -421,7 +421,7 @@ _H3_CURVE_REPLACED = re.compile(
 
 
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
-    """Reads safetensors headers only; an unreadable file is left for the load to report."""
+    """Reads safetensors headers only; the load reports an unreadable file."""
     from .diffusion_lora import lora_file_keys
 
     for path in filter(None, files):
@@ -478,7 +478,7 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
-# huggingface_hub lists a repo without a time limit of its own.
+# huggingface_hub sets no time limit on listing a repo.
 _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
@@ -511,7 +511,7 @@ def _hub_curve_replaced_target(
     stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
     if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
         raise TimeoutError(stalled)
-    # Daemon: a stalled connection holds up neither the plan nor Studio's exit.
+    # Daemon: a stalled connection delays neither the plan nor Studio's exit.
     context = contextvars.copy_context()
     reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
     try:
@@ -528,7 +528,7 @@ def _hub_curve_replaced_target(
 
 
 def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """An unreadable header is left to the load, which checks every layer again."""
+    """An unreadable header is left to the load, which rechecks every layer."""
     from .video_gguf_lora import WAN_FAMILIES
 
     family = getattr(fam, "name", None)
@@ -778,7 +778,7 @@ def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
 
 
 def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_only: bool) -> None:
-    """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads the weights alone."""
+    """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads only weights."""
     if Path(str(path)).with_name("adapter_config.json").is_file():
         return
     where = _hub_cache_location(path)
@@ -823,7 +823,7 @@ def _file_metadata(path: str) -> dict:
 
 
 def _studio_sidecar_alpha(path: str) -> Optional[tuple[int, float]]:
-    """Studio trainer sidecar: LTX-2 adapters lack metadata, so it alone records an alpha that differs from the rank."""
+    """Studio trainer sidecar: LTX-2 adapters lack metadata, so only it records an alpha other than the rank."""
     try:
         data = json.loads(Path(str(path)).with_suffix(".json").read_text(encoding = "utf-8"))
         rank, alpha = int(data["lora_rank"]), float(data["lora_alpha"])
@@ -1006,7 +1006,7 @@ def bake_into_module_(
                 {m[cut:]: t for m, t in deltas.items() if m.startswith(LTX2_CONNECTORS)},
             ),
         ]
-    # Every target is checked before any weight changes.
+    # Check every target before any weight changes.
     if packed:
         from . import video_gguf_lora
 
@@ -1089,7 +1089,7 @@ def _side_branch_deltas(
     deltas = {}
     for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
-        # A small-M int8 layer sits inside a PadToMinM wrapper: adapt its Linear.
+        # A small-M int8 layer sits in a PadToMinM wrapper: adapt its Linear.
         while (
             layer is not None
             and not isinstance(layer, torch.nn.Linear)
@@ -1138,7 +1138,7 @@ def attach_side_branch_(
     family: Optional[str] = None,
     dtype: Any = None,
 ) -> int:
-    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; the base weights are never rewritten."""
+    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; base weights are never rewritten."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1227,7 +1227,7 @@ def record_packed_source(
     denoiser = getattr(pipe, "transformer", None)
     if (
         not getattr(denoiser, SIDE_BRANCH_ATTR, 0)
-        # Wan 2.2 A14B: the pair's other half sits on the second expert. A distill LoRA also set the sampler.
+        # Wan 2.2 A14B: the pair's other half is on the second expert. A distill LoRA also set the sampler.
         or getattr(pipe, "transformer_2", None) is not None
         or recommended_scheduler(pipe)
         or getattr(getattr(pipe, "connectors", None), LORAS_BAKED_ATTR, False)
@@ -1325,7 +1325,7 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Rewrites every B in place. Not while a render runs; raises before the first write on a mismatch."""
+    """Rewrites every B in place. Never during a render; raises before the first write on a mismatch."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
@@ -1366,7 +1366,7 @@ def rescale_side_branch_(
         for group in groups
         for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
     ]
-    # Whole-module offload goes back to these unless it sees the card's copy change, which a write below hides from it.
+    # Whole-module offload restores these unless it sees the card's copy change, which a write below hides.
     whole = kept.get("host") or {}
     held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
@@ -1390,7 +1390,7 @@ def skip_side_branch_(module: Any, *, off: bool) -> bool:
     """True if changed. Dynamo guards on the flag, so each state compiles once."""
     changed = False
     for layer in module.modules():
-        # Its own flag: PadToMinM hands out the attributes of the LoRA layer inside it.
+        # Its own flag: PadToMinM hands out the attributes of its inner LoRA layer.
         if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
             layer, "lora_B", ()
         ):

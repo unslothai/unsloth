@@ -38,7 +38,7 @@ export function useChatMemorySwitch(
       cancelled = true;
     };
   }, [threadId, pairId, projectId, incognito, refreshKey, revision, waitsOff]);
-  // An unsent chat is sent with the store's choice, which its draft can bring back at any time.
+  // An unsent chat sends with the store's choice, which its draft can restore anytime.
   const memory = loaded && !threadId && !pairId ? { ...loaded, thread_enabled: !waitsOff } : loaded;
   const projectOff = memory?.project_mode === "off";
   const on = !incognito && !projectOff && Boolean(memory?.enabled && memory.thread_enabled);

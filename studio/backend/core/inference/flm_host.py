@@ -24,7 +24,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-# FastFlowLM modes with no chat endpoint; lemond lists every other model as chat too.
+# FastFlowLM modes with no chat endpoint; lemond lists all other models as chat too.
 _NOT_CHAT = frozenset({"embeddings", "transcription", "realtime-transcription"})
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
 _HOP_HEADERS = {
@@ -72,7 +72,7 @@ def catalog_row(entry: dict[str, Any], models_dir: Optional[Path] = None) -> dic
 
 
 def json_object(output: str, key: str) -> Optional[dict[str, Any]]:
-    """Flm.run joins stdout and stderr, so text around the JSON is skipped."""
+    """Skip text around the JSON: Flm.run joins stdout and stderr."""
     decoder = json.JSONDecoder()
     first = output.find("{")
     starts = sorted({first, *(m.start() for m in re.finditer(r"^\{", output, re.M))} - {-1})
@@ -87,7 +87,7 @@ def json_object(output: str, key: str) -> Optional[dict[str, Any]]:
 
 
 def log(message: str, tag: str = "FlmHost") -> None:
-    """Studio keeps (Process) lines only while a load is open, as flm echoes prompts."""
+    """flm echoes prompts, so Studio keeps (Process) lines only during a load."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
     try:
         print(f"{stamp} [Info] ({tag}) {message}", flush = True)
@@ -102,7 +102,7 @@ def _die_with_spawner() -> None:
 
 
 class _Spawner:
-    """Linux delivers PDEATHSIG when the spawning thread exits, so a request thread would kill flm serve at once."""
+    """Linux sends PDEATHSIG when the spawning thread exits, so a request thread would kill flm serve at once."""
 
     def __init__(self) -> None:
         self._jobs: queue.Queue = queue.Queue()
@@ -134,7 +134,7 @@ class _Spawner:
 
 class Flm:
     def __init__(self, cache_dir: Path) -> None:
-        # Linux ships an `flm` wrapper that puts the bundled XRT libraries on the library path.
+        # Linux's `flm` wrapper adds the bundled XRT libraries to the library path.
         binary = (
             cache_dir / "bin" / "flm" / "npu" / ("flm.exe" if sys.platform == "win32" else "flm")
         )
@@ -165,9 +165,9 @@ class Flm:
             return 1, f"[ERROR] {exc}"
         output = (done.stdout or "") + (done.stderr or "")
         if done.returncode and not output.strip():
-            # A refused DLL (Smart App Control) exits 0xC0E90002 before printing anything.
+            # A refused DLL (Smart App Control) exits 0xC0E90002 without output.
             output = f"[ERROR] exit code {done.returncode} (0x{done.returncode & 0xFFFFFFFF:08X})"
-        # flm exits 0 after printing [ERROR], so the text decides.
+        # flm exits 0 even after [ERROR], so the text decides.
         return (done.returncode or (1 if "[ERROR]" in output else 0)), output
 
     def catalog(self) -> list[dict[str, Any]]:
@@ -180,7 +180,7 @@ class Flm:
 
 
 class Serving:
-    """The one `flm serve` child, as lemond holds one model (max_loaded_models = 1)."""
+    """The one `flm serve` child: lemond holds one model (max_loaded_models = 1)."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -213,8 +213,8 @@ def _free_port() -> int:
 
 
 def _load_owner_check():
-    """port_owner.listener_is_ours, or None when it cannot be imported."""
-    # Run as a script, only this file's own folder is importable.
+    """port_owner.listener_is_ours, or None if not importable."""
+    # As a script, only this file's folder is importable.
     backend = str(Path(__file__).resolve().parents[2])
     if backend not in sys.path:
         sys.path.insert(0, backend)
@@ -228,18 +228,19 @@ def _load_owner_check():
 
 
 def _is_ours(process: subprocess.Popen, port: int) -> bool:
-    """False only when another process demonstrably holds the port flm serve was given."""
+    """False only when another process provably holds flm serve's port."""
     check = _load_owner_check()
     return check is None or check(process, port)[0]
 
 
-# Elsewhere a second bind fails, and reading every socket there means reading every process.
+# Elsewhere a second bind fails, and reading all sockets there means reading all processes.
 _PORTS_CAN_BE_SHARED = sys.platform == "win32"
 
 
 def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
-    """PID of another process listening beside flm serve, whose Boost acceptor always sets
-    SO_REUSEADDR: on Windows that binds a port already taken, and either process gets the chats."""
+    """PID of another listener beside flm serve, whose Boost acceptor always sets SO_REUSEADDR: on
+    Windows that binds a taken port, and either process gets the chats.
+    """
     if not _PORTS_CAN_BE_SHARED:
         return None
     try:
@@ -278,7 +279,7 @@ def make_handler(
     spawner: Optional[_Spawner] = None,
 ):
     spawner = spawner or _Spawner()
-    # Pooled so first tokens skip connection setup; trust_env off keeps loopback calls off any system proxy.
+    # Pooled so first tokens skip connection setup; trust_env off keeps loopback off system proxies.
     client = httpx.Client(trust_env = False, timeout = httpx.Timeout(600.0, connect = 10.0))
 
     def find(model_name: str) -> dict[str, Any]:
@@ -372,7 +373,7 @@ def make_handler(
             routes[path](body if isinstance(body, dict) else {})
 
         def _install(self, body: dict[str, Any]) -> None:
-            # Studio installs the pinned, signed FastFlowLM itself; only report what is here.
+            # Studio installs the pinned, signed FastFlowLM; only report what is here.
             code, output = flm.run("version", "--json", timeout = 30.0)
             if code:
                 self._error(500, f"FastFlowLM does not run: {output.strip()[-300:]}")
@@ -448,7 +449,7 @@ def make_handler(
                 return
             tail: list[str] = []
             threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
-            _load_owner_check()  # Imported while flm serve starts, so the load does not wait for it.
+            _load_owner_check()  # Import while flm serve starts, so the load need not wait.
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -466,7 +467,7 @@ def make_handler(
                 try:
                     if client.get(
                         f"http://127.0.0.1:{port}/v1/models",
-                        # Windows retries a refused loopback connect every 0.5 s: ask again sooner.
+                        # Windows retries a refused loopback connect every 0.5 s: retry sooner.
                         timeout = httpx.Timeout(2.0, connect = 0.05),
                     ).status_code == 200 and _is_ours(process, port):
                         sharer = _port_sharer(process, port)
@@ -533,7 +534,7 @@ def make_handler(
                 try:
                     payload = json.loads(raw)
                     if isinstance(payload, dict) and "model" in payload:
-                        payload["model"] = tag  # flm serve names the model by its tag
+                        payload["model"] = tag  # flm serve names models by tag
                         raw = json.dumps(payload).encode()
                 except ValueError:
                     pass
@@ -579,7 +580,7 @@ def exit_with_parent(parent_pid: int, serving: Serving) -> None:
 
 class _HostServer(ThreadingHTTPServer):
     daemon_threads = True
-    # On Windows SO_REUSEADDR would share a port that another process already holds.
+    # On Windows SO_REUSEADDR would share a port another process holds.
     allow_reuse_address = sys.platform != "win32"
 
 
@@ -591,8 +592,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--host", default = "127.0.0.1")
     args, _ = parser.parse_known_args(
         argv
-    )  # lemond-only flags (--no-broadcast, --log-file) are ignored
-    # flm prints emoji; a cp1252 pipe would raise on them.
+    )  # ignores lemond-only flags (--no-broadcast, --log-file)
+    # flm prints emoji; a cp1252 pipe would raise.
     sys.stdout.reconfigure(encoding = "utf-8", errors = "replace")
     flm = Flm(args.cache_dir)
     serving = Serving()

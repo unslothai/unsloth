@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chunks or reroutes large MPS SDPA calls: below torch 2.13 they can be wrong (pytorch#179352) or slow."""
+"""Chunk or reroute large MPS SDPA calls: below torch 2.13 they can be wrong (pytorch#179352) or slow."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
     sq, sk = query.shape[-2], key.shape[-2]
     if query.shape[-1] not in MATMUL_HEAD_DIMS or value.shape[-1] not in MATMUL_HEAD_DIMS:
         return None
-    # MPS's fused vector kernel (sq <= 8) never builds the scores.
+    # MPS's fused vector kernel (sq <= 8) never builds scores.
     if query.shape[-1] != key.shape[-1] or value.shape[-2] != sk or sq <= 8 or sk < 1:
         return None
     batch = 1
@@ -220,7 +220,7 @@ def guard_sdpa(sdpa: Any) -> Any:
             return sdpa(query, key, value, *args, **kwargs)
         if _prefill_serves(query, key, value, mask):
             return sdpa(query, key, value, *args, **kwargs)
-        if not _compiling():  # a traced counter bump would recompile on every call
+        if not _compiling():  # a traced counter bump would recompile every call
             stats["chunked_calls"] += 1
         return _split(sdpa, query, key, value, rows, bound)
 

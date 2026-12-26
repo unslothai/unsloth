@@ -92,7 +92,7 @@ def begin_work(server: object) -> None:
 
 
 def end_work(server: object) -> None:
-    """Call only when the answer is complete: an abandoned request may still compute."""
+    """Call only when the answer is complete: abandoned requests may still compute."""
     with _working_lock:
         _working[server] -= 1
         if _working[server] <= 0:

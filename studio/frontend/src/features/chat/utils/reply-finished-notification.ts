@@ -84,11 +84,11 @@ function sendReplyFinished(): void {
       notification.close();
     };
   } catch {
-    // Some browsers only allow notifications from a service worker.
+    // Some browsers allow notifications only from service workers.
   }
 }
 
-// Needs a user gesture; false reverts the switch.
+// Needs a user gesture; false reverts switch.
 export async function requestReplyFinishedPermission(): Promise<boolean> {
   if (isTauri) {
     return primeNativeNotificationPermission();
