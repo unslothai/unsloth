@@ -797,6 +797,58 @@ def _token_rel_err(shared, unshared, keep):
     return float(rel.mean()), float(rel.max())
 
 
+def _other_texts_move(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """The flat row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so a
+    text that does not see the first one keeps every bit: this tells a leak from rounding."""
+    at = layout.gather.view(layout.rows, layout.L)
+    keep = keep.to(at.device)
+    first = at[0][keep[0]]
+    first = first[
+        ~torch.isin(first, at[1:][keep[1:]])
+    ]  # a shared prompt belongs to the other texts too
+    ids = layout.flat_ids.clone()
+    old = ids[0, first]
+    ids[0, first] = torch.where(old > 0, old - 1, old + 1)
+    setattr(module, _STATE, None)
+    try:
+        with torch.no_grad(), scope(), _dropout_off(state.causal_lm):
+            before, after = (
+                _gather(_hidden_of(module(**{**kwargs, "input_ids": row})), layout)
+                for row in (layout.flat_ids, ids)
+            )
+    finally:
+        setattr(module, _STATE, state)
+    keep = keep.to(before.device)
+    same = [torch.equal(before[i][keep[i]], after[i][keep[i]]) for i in range(layout.rows)]
+    return same[0] or not all(same[1:])  # a first text that did not move either proves nothing
+
+
+def _rows_agree(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    seen,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """One token far off in a row that agrees on average is rounding of another row length (RTX 3060, RTX 3090), unless
+    the texts see each other."""
+    if not seen["mean_rel"] <= _VERIFY_MEAN_TOL:
+        return False
+    if seen["max_rel"] <= _VERIFY_MAX_TOL:
+        return True
+    seen["other_texts_move"] = _other_texts_move(module, state, layout, kwargs, keep, scope)
+    return not seen["other_texts_move"]
+
+
 def _post_hook(module, args, kwargs, output):
     global ENGAGED_COUNT, LAST_VERIFY
     state = getattr(module, _STATE, None)
@@ -833,7 +885,7 @@ def _post_hook(module, args, kwargs, output):
         mean_err, max_err = _token_rel_err(full.detach(), reference, keep)
         LAST_VERIFY = {"mean_rel": mean_err, "max_rel": max_err, "tok_r": layout.tok_r}
         _log(f"verify mean_rel={mean_err:.3e} max_rel={max_err:.3e} tok_r={layout.tok_r:.3f}")
-        if not (mean_err <= _VERIFY_MEAN_TOL and max_err <= _VERIFY_MAX_TOL):
+        if not _rows_agree(module, state, layout, kwargs, keep, LAST_VERIFY):
             setattr(module, _UNSAFE, True)
             print(
                 "Unsloth: DPO prefix share is off for this model: the shared-prefix forward "
@@ -876,32 +928,6 @@ def _dropout_off(model):
             m.training = True
 
 
-def _other_texts_move(module, state, layout, kwargs, keep) -> bool:
-    """The packed row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so
-    a text that does not see the first one keeps every bit: this tells a leak from rounding."""
-    first = layout.gather.view(layout.rows, layout.L)[0][keep[0].to(layout.gather.device)]
-    ids = layout.flat_ids.clone()
-    old = ids[0, first]
-    ids[0, first] = torch.where(old > 0, old - 1, old + 1)
-    setattr(module, _STATE, None)
-    try:
-        with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm):
-            before, after = (
-                _varlen_pack.gather_back(
-                    _hidden_of(
-                        module(**{**_varlen_pack.packed_kwargs(kwargs, layout), "input_ids": row})
-                    ),
-                    layout,
-                )
-                for row in (layout.flat_ids, ids)
-            )
-    finally:
-        setattr(module, _STATE, state)
-    keep = keep.to(before.device)
-    same = [torch.equal(before[i][keep[i]], after[i][keep[i]]) for i in range(layout.rows)]
-    return same[0] or not all(same[1:])  # a first text that did not move either proves nothing
-
-
 def _varlen_post(module, state, output, layout, original_kwargs):
     hidden = _hidden_of(output)
     if not (isinstance(hidden, torch.Tensor) and hidden.dim() == 3 and hidden.shape[0] == 1):
@@ -930,12 +956,9 @@ def _varlen_post(module, state, output, layout, original_kwargs):
             "pad_fraction": layout.pad_fraction,
         }
         _log(f"varlen verify mean_rel={mean_err:.3e} max_rel={max_err:.3e}")
-        apart = mean_err <= _VERIFY_MEAN_TOL
-        if apart and not max_err <= _VERIFY_MAX_TOL:
-            # One token far off in a row that agrees on average: rounding of the other row length (RTX 3060, RTX 3090).
-            apart = not _other_texts_move(module, state, layout, original_kwargs, keep)
-            _varlen_pack.LAST_VERIFY["other_texts_move"] = not apart
-        if not apart:
+        packed_kwargs = _varlen_pack.packed_kwargs(original_kwargs, layout)
+        seen = _varlen_pack.LAST_VERIFY
+        if not _rows_agree(module, state, layout, packed_kwargs, keep, seen, _uncompiled):
             setattr(module, _varlen_pack._UNSAFE, True)
             print(
                 "Unsloth: padding-free packing is off for this model: the packed forward disagrees "

@@ -327,8 +327,8 @@ def test_one_rounded_token_does_not_turn_packing_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
     backbone, seen = _checked(rounding = 0.6)
     assert seen["max_rel"] > dps._VERIFY_MAX_TOL and seen["mean_rel"] < dps._VERIFY_MEAN_TOL
-    assert seen["other_texts_move"] is False
     assert getattr(backbone, vp._VERIFIED, False) and not getattr(backbone, vp._UNSAFE, False)
+    assert seen["other_texts_move"] is False
     # The check, then the same row again with another first text.
     assert backbone.calls == ["packed", "padded", "packed", "packed"]
 
