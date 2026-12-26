@@ -2515,9 +2515,17 @@ def _unsloth_seq_packing_rounding(
             bins or [(0, len(lengths))], key = lambda b: sum(1 for n in lengths[b[0] : b[1]] if n > 0)
         )
         flat = input_ids[lo:hi][keep[lo:hi]].unsqueeze(0)
-        if not packed_texts_stay_apart(model, flat, [n for n in lengths[lo:hi] if n > 0], autocast):
+        apart = packed_texts_stay_apart(model, flat, [n for n in lengths[lo:hi] if n > 0], autocast)
+        if UNSLOTH_ENABLE_LOGGING:
+            print(f"[Unsloth] GRPO seq-packing: only rounding = {apart}", flush = True)
+        if not apart:
             return False
-    except Exception:
+    except Exception as error:
+        if UNSLOTH_ENABLE_LOGGING:
+            print(
+                f"[Unsloth] GRPO seq-packing: the check for rounding could not run ({error!r})",
+                flush = True,
+            )
         return False
     model._unsloth_seq_packing_rounding_passes = (
         int(getattr(model, "_unsloth_seq_packing_rounding_passes", 0) or 0) + 1
