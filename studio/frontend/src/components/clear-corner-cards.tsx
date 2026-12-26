@@ -13,7 +13,7 @@ export function ClearCornerCards({ of }: { of: string }) {
   useEffect(() => {
     const surface = ref.current?.closest<HTMLElement>(of);
     return surface
-      ? watchComposerClearance(surface, uiSpaceScale, "or-hide")
+      ? watchComposerClearance(surface, uiSpaceScale, true)
       : undefined;
   }, [of, uiSpaceScale]);
   return <span ref={ref} hidden={true} />;

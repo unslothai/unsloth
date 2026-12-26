@@ -78,7 +78,6 @@ type InsetStyle = Pick<
 const insetScopes = new Set<HTMLElement>();
 const insetValues = new Map<string, string>();
 const insetListeners = new Set<() => void>();
-const scopeListeners = new Set<() => void>();
 
 function notifyInsetChange(): void {
   for (const listener of insetListeners) listener();
@@ -127,16 +126,15 @@ export function cornerInsetScope(
   for (const [name, value] of insetValues) {
     element.style.setProperty(name, value);
   }
-  for (const listener of scopeListeners) listener();
+  notifyInsetChange();
   return () => {
     insetScopes.delete(element);
   };
 }
 
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
-// 16px inset + 44px button + 16px gap
-const CORNER_RAIL_COLUMN = 76;
-const CORNER_CARD_AIR = 32;
+const CORNER_RAIL_INSET = 16;
+const CORNER_RAIL_GAP = 16;
 const composerClearances = new Map<object, number>();
 const crowded = new Set<object>();
 
@@ -148,77 +146,89 @@ function applyComposerClearance(): void {
 const cornerRails = () =>
   [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
 
-function widestRailCard(): number {
-  const widths = cornerRails().flatMap((rail) =>
-    [...rail.children].map((card) => (card as HTMLElement).offsetWidth),
-  );
-  return Math.max(0, ...widths) + CORNER_CARD_AIR;
-}
-
-function cardStackHeight(): number {
-  const heights = cornerRails().map((rail) =>
-    [...rail.children].reduce(
-      (sum, card) => sum + (card as HTMLElement).offsetHeight,
-      0,
-    ),
-  );
-  return Math.max(0, ...heights);
-}
-
 function hideCrowdedCards(): void {
   for (const rail of cornerRails())
     rail.style.visibility = crowded.size > 0 ? "hidden" : "";
 }
 
-/** Lifts the rail while `composer` reaches its column (#14146); `clearCards` measures that by the widest card up,
- *  and with "or-hide" cards that find no room above it wait until it is gone. */
+/** Where the cards of a rail would sit without a lift; offsets, as rects move with entry animations. */
+function cardStack(rail: HTMLElement): { left: number; right: number; height: number } | null {
+  const cards = ([...rail.children] as HTMLElement[]).filter(
+    (card) =>
+      card.offsetWidth > 0 &&
+      card.offsetHeight > 0 &&
+      // A card the user dragged away has left the stack.
+      getComputedStyle(card).position !== "fixed",
+  );
+  if (cards.length === 0) return null;
+  const origin = rail.getBoundingClientRect().left;
+  const top = Math.min(...cards.map((card) => card.offsetTop));
+  const bottom = Math.max(...cards.map((card) => card.offsetTop + card.offsetHeight));
+  return {
+    left: origin + Math.min(...cards.map((card) => card.offsetLeft)),
+    right: origin + Math.max(...cards.map((card) => card.offsetLeft + card.offsetWidth)),
+    height: bottom - top,
+  };
+}
+
+/** Lifts the corner cards above the composer whenever they would lie over it. An open `menu` counts at any height,
+ *  as the cards may already stand above the composer, and cards that find no room above it wait until it is gone. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
-  clearCards: boolean | "or-hide" = false,
+  menu = false,
 ): () => void {
   const key = {};
+  let watching = true;
+  const observer = new ResizeObserver(() => {
+    apply();
+    if (menu) requestAnimationFrame(() => watching && apply());
+  });
+  const observed = new Set<Element>();
+  const observe = (element: Element) => {
+    if (observed.has(element)) return;
+    observed.add(element);
+    observer.observe(element);
+  };
   const apply = () => {
+    const rails = cornerRails();
+    // Cards come and go, and the desktop app mounts its rail again after an update.
+    rails.forEach(observe);
+    const stacks = rails.map(cardStack).filter((stack) => stack !== null);
     const rect = composer.getBoundingClientRect();
+    const gap = CORNER_RAIL_GAP * uiSpaceScale;
     const intrudes =
       rect.height > 0 &&
-      window.innerWidth - rect.right <
-        Math.max(
-          CORNER_RAIL_COLUMN * uiSpaceScale,
-          clearCards ? widestRailCard() : 0,
-        );
+      stacks.some(
+        (stack) =>
+          stack.left - gap < rect.right &&
+          stack.right + gap > rect.left &&
+          (menu ||
+            window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom),
+      );
+    // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
-    if (clearCards === "or-hide") {
-      if (lift > 0 && rect.top - 8 < cardStackHeight()) crowded.add(key);
+    if (menu) {
+      if (lift > 0 && stacks.some((stack) => rect.top - 8 < stack.height)) crowded.add(key);
       else crowded.delete(key);
       hideCrowdedCards();
     }
     applyComposerClearance();
   };
+  // Its column moves it without resizing it when the sidebar or a side panel opens.
+  for (let box: Element | null = composer; box; box = box.parentElement) observe(box);
   apply();
-  const observer = new ResizeObserver(() => {
-    apply();
-    if (clearCards) requestAnimationFrame(() => observed && apply());
-  });
-  let observed = true;
-  observer.observe(composer);
-  const observeRails = () => {
-    for (const rail of cornerRails()) observer.observe(rail);
-  };
-  if (clearCards) {
-    observeRails();
-    scopeListeners.add(observeRails);
-  }
+  const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
   // A popover that is still growing in reads lower than it will be.
-  composer.addEventListener("animationend", apply);
+  if (menu) composer.addEventListener("animationend", apply);
   return () => {
-    observed = false;
-    composer.removeEventListener("animationend", apply);
+    watching = false;
+    if (menu) composer.removeEventListener("animationend", apply);
     observer.disconnect();
-    scopeListeners.delete(observeRails);
+    unsubscribe();
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
     crowded.delete(key);

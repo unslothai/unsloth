@@ -645,7 +645,7 @@ export function CreateDock({
   useEffect(
     () =>
       ref.current
-        ? watchComposerClearance(ref.current, uiSpaceScale, true)
+        ? watchComposerClearance(ref.current, uiSpaceScale)
         : undefined,
     [uiSpaceScale],
   );

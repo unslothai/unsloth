@@ -308,16 +308,20 @@ test("panel insets are written to their consumers, never to <html>", () => {
 
 test("update cards rise above an open menu, or wait when there is no room for them", () => {
   const globals = globalThis as Record<string, unknown>;
-  const kept = ["window", "ResizeObserver"].map((name) => [name, globals[name]] as const);
+  const kept = ["window", "ResizeObserver", "getComputedStyle"].map(
+    (name) => [name, globals[name]] as const,
+  );
   globals.window = { innerWidth: 1280, innerHeight: 720, addEventListener() {}, removeEventListener() {} };
   globals.ResizeObserver = class {
     observe() {}
     disconnect() {}
   };
+  globals.getComputedStyle = () => ({ position: "static" });
   const vars = new Map<string, string>();
   const rail = {
     dataset: { overlayRail: "" },
-    children: [{ offsetWidth: 448, offsetHeight: 147 }],
+    children: [{ offsetWidth: 448, offsetHeight: 147, offsetLeft: 816, offsetTop: 0 }],
+    getBoundingClientRect: () => ({ left: 0 }),
     style: {
       visibility: "",
       setProperty: (name: string, value: string) => void vars.set(name, value),
@@ -327,16 +331,17 @@ test("update cards rise above an open menu, or wait when there is no room for th
   const leave = cornerInsetScope(rail as unknown as HTMLElement);
   const menu = (top: number) =>
     ({
-      getBoundingClientRect: () => ({ top, right: 1100, height: 400 }),
+      parentElement: null,
+      getBoundingClientRect: () => ({ top, left: 700, right: 1100, height: 250, bottom: top + 250 }),
       addEventListener() {},
       removeEventListener() {},
     }) as unknown as HTMLElement;
   try {
-    let close = watchComposerClearance(menu(300), 1, "or-hide");
+    let close = watchComposerClearance(menu(300), 1, true);
     assert.equal(vars.get("--studio-composer-clearance"), "412px");
     assert.equal(rail.style.visibility, "");
     close();
-    close = watchComposerClearance(menu(130), 1, "or-hide");
+    close = watchComposerClearance(menu(130), 1, true);
     assert.equal(rail.style.visibility, "hidden");
     close();
     assert.equal(rail.style.visibility, "");
