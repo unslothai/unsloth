@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Words are whitespace-separated tokens: punctuation stays on its word.
-
-/** The diff is quadratic: past this many words on either side it is not computed. */
+/** The diff is quadratic, hence the cap. */
 export const EDIT_DIFF_MAX_WORDS = 400;
 
 type DiffOpKind = "equal" | "delete" | "insert";
@@ -17,7 +15,6 @@ export interface EditChange {
   kind: "replace" | "delete" | "insert";
   old: string[];
   new: string[];
-  /** The transcript word right after the change; null at the end. */
   before: string | null;
   index: number;
 }
@@ -25,7 +22,7 @@ export interface EditChange {
 interface DiffSegment {
   kind: DiffOpKind;
   text: string;
-  /** Screen-reader prefix, so colour and decoration never carry the meaning alone. */
+  /** Screen-reader prefix, so colour never carries the meaning alone. */
   srLabel: "inserted " | "deleted " | null;
 }
 
@@ -34,7 +31,7 @@ export function tokenizeWords(text: string): string[] {
   return trimmed ? trimmed.split(/\s+/) : [];
 }
 
-/** LCS word diff; null past the word cap. In a changed run removed words precede added ones. */
+/** Null past the word cap; removed words precede added ones in a changed run. */
 export function diffWords(a: string, b: string): DiffOp[] | null {
   const left = tokenizeWords(a);
   const right = tokenizeWords(b);

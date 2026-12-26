@@ -3,7 +3,7 @@
 
 import { isTauri } from "@/lib/api-base";
 
-// One combined flag for Rust's quit warning: two writers would overwrite each other.
+// Two writers would clobber the flag.
 type DownloadSource = "hub" | "npu";
 
 const activeSources = new Set<DownloadSource>();

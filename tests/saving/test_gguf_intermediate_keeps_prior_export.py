@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A throwaway GGUF intermediate never replaces a file already in the output directory. A Q4-only
-(or F16 + Q4) export converts to BF16 first on bf16 hardware, and F16 on fp16 hardware; placing it
-replaced a prior `.BF16.gguf` / `.F16.gguf` export, and the cleanup then deleted it."""
+"""A throwaway GGUF intermediate must never replace a file already in the output directory."""
 
 from __future__ import annotations
 
@@ -46,6 +44,7 @@ def _wire(monkeypatch, converter, quantized, bf16):
     monkeypatch.setattr(save_mod, "use_local_gguf", contextlib.nullcontext)
     monkeypatch.setattr(save_mod, "convert_to_gguf", converter)
     monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
+    monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0" if bf16 else "1")
     if hasattr(save_mod, "is_bfloat16_supported"):
         monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16)
 
@@ -101,7 +100,6 @@ def test_a_prior_export_at_the_intermediate_name_survives(
     assert sorted(os.path.basename(o).removesuffix(".tmp") for _, o in quantized) == sorted(
         f"MyModel.{m.upper()}.gguf" for m in methods
     )
-    # The intermediate itself is still cleaned up, and nothing but the outputs and the prior file is left.
     assert sorted(os.listdir(gguf_directory)) == sorted(
         [prior] + [f"MyModel.{m.upper()}.gguf" for m in methods]
     )
@@ -127,7 +125,6 @@ def test_a_sharded_intermediate_keeps_prior_shards_and_its_split_suffix(monkeypa
 
 
 def test_a_requested_intermediate_still_replaces_its_own_name(monkeypatch, tmp_path):
-    """Asking for bf16 again is a re-export of that file, as before."""
     gguf_directory, files, _ = _export(
         tmp_path, monkeypatch, ["bf16", "q4_k_m"], True, ["MyModel.BF16.gguf"]
     )

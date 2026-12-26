@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ModelType } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  ModelType,
+  QatScheme,
+} from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -50,7 +56,6 @@ export function getCptUiTargetModules(): readonly string[] {
   return CPT_UI_TARGET_MODULES;
 }
 
-/** all-linear is a chip outside CPT too: model defaults (Qwen3-VL, Qwen3.5, LFM2, ...) ship it. */
 const UI_TARGET_MODULES = ["all-linear", ...TARGET_MODULES] as const;
 
 export function getUiTargetModules(isCpt: boolean): readonly string[] {
@@ -103,10 +108,18 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  { value: "adamw_bnb_8bit", label: "AdamW BNB 8-bit" },
+  { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_torch_8bit", label: "AdamW 8-bit (torchao)" },
+  { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "lion_8bit", label: "Lion 8-bit" },
+  { value: "paged_lion_8bit", label: "Paged Lion 8-bit" },
+  { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
+  { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
+  { value: "muon", label: "Muon" },
+  { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 
 // Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.
@@ -128,15 +141,123 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
-/** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
+/** LR defaults are mirrored in backend/assets/configs/. */
 export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
 export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
+export const LR_DEFAULT_GRPO = 5e-6;
+export const LR_DEFAULT_PREFERENCE = 5e-6;
 
-// Also the advanced-settings summary's "unchanged" reference while CPT is selected.
+export const PREFERENCE_METHODS = ["dpo", "orpo", "kto"] as const;
+export type PreferenceMethod = (typeof PREFERENCE_METHODS)[number];
+export type DpoLossType = "sigmoid" | "ipo" | "hinge";
+export type KtoLossType = "kto" | "apo_zero_unpaired";
+export type PreferenceLossType = DpoLossType | KtoLossType;
+
+/** Blank columns auto-detect; null numbers keep TRL's defaults. */
+export interface PreferenceConfig {
+  method: PreferenceMethod;
+  promptColumn: string;
+  chosenColumn: string;
+  rejectedColumn: string;
+  /** KTO only. */
+  completionColumn: string;
+  /** KTO only. */
+  labelColumn: string;
+  systemPrompt: string;
+  beta: number | null;
+  lossType: PreferenceLossType | null;
+  desirableWeight: number | null;
+  undesirableWeight: number | null;
+  maxPromptLength?: number;
+}
+
+export const DEFAULT_PREFERENCE_CONFIG: PreferenceConfig = {
+  method: "dpo",
+  promptColumn: "",
+  chosenColumn: "",
+  rejectedColumn: "",
+  completionColumn: "",
+  labelColumn: "",
+  systemPrompt: "",
+  beta: null,
+  lossType: null,
+  desirableWeight: null,
+  undesirableWeight: null,
+};
+
+export const GRPO_REWARD_TYPES = [
+  "numeric_match",
+  "exact_match",
+  "xml_format",
+  "regex_match",
+  "length_penalty",
+] as const;
+export type GrpoRewardType = (typeof GRPO_REWARD_TYPES)[number];
+
+export interface GrpoReward {
+  type: GrpoRewardType;
+  weight: number;
+  /** regex_match only. */
+  pattern?: string;
+  /** numeric_match only: absolute tolerance. */
+  tolerance?: number;
+  /** length_penalty only. */
+  targetChars?: number;
+  /** API/YAML fields with no UI control, sent back unchanged. */
+  options?: GrpoRewardOptions;
+}
+
+export interface GrpoRewardOptions {
+  extract?: "auto" | "full" | "xml_answer" | "boxed" | "hash" | "last_line" | "last_number";
+  case_sensitive?: boolean;
+  full_match?: boolean;
+  think_tag?: string;
+  answer_tag?: string | null;
+}
+
+export type GrpoLossType = "grpo" | "bnpo" | "dr_grpo" | "dapo";
+
+/** Null optional fields keep Unsloth's GRPO defaults. */
+export interface GrpoConfig {
+  promptColumn: string;
+  answerColumn: string;
+  systemPrompt: string;
+  numGenerations: number;
+  maxCompletionLength: number;
+  maxPromptLength?: number | null;
+  temperature: number;
+  beta: number | null;
+  lossType: GrpoLossType | null;
+  useVllm: boolean;
+  vllmGpuMemoryUtilization: number | null;
+  importanceSamplingCorrection: boolean | null;
+  rewards: GrpoReward[];
+}
+
+export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
+  promptColumn: "",
+  answerColumn: "",
+  systemPrompt: "",
+  numGenerations: 4,
+  maxCompletionLength: 256,
+  temperature: 1,
+  beta: null,
+  lossType: null,
+  useVllm: false,
+  vllmGpuMemoryUtilization: null,
+  importanceSamplingCorrection: null,
+  rewards: [
+    { type: "numeric_match", weight: 2 },
+    { type: "xml_format", weight: 0.5 },
+  ],
+};
+
 export const CPT_LORA_HYPERPARAMS = {
   loraRank: 128,
   loraAlpha: 32,
@@ -148,20 +269,22 @@ export const DEFAULT_HYPERPARAMS = {
   contextLength: 2048,
   visionImageSize: null as number | null,
   learningRate: LR_DEFAULT_LORA,
-  // null = let backend auto-compute (lr/10 per Unsloth CPT recipe). Only used by CPT.
+  // null lets the backend compute lr/10; only used by CPT.
   embeddingLearningRate: null as number | null,
   optimizerType: "adamw_8bit",
   lrSchedulerType: "linear",
   loraRank: 16,
   loraAlpha: 32,
-  loraDropout: 0.05,
+  loraDropout: 0,
   loraVariant: "lora" as const,
+  loraPlusRatio: null as number | null,
   batchSize: 4,
   gradientAccumulation: 8,
   weightDecay: 0.001,
   warmupSteps: 5,
   maxSteps: 60,
   saveSteps: 0,
+  saveTotalLimit: 2,
   evalSteps: 0.0,
   earlyStoppingPatience: 0,
   drafterEnabled: false,
@@ -174,9 +297,18 @@ export const DEFAULT_HYPERPARAMS = {
   packing: true,
   trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
-  offloadLayers: 0 as number | "auto",
+  ggufInt8Base: "auto" as GgufInt8Base,
+  loraBasePrecision: "default" as LoraBasePrecision,
+  qatScheme: "none" as QatScheme,
+  qatDistill: 0,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
+  // Off lets Windows silently spill oversized runs into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
+  offloadExpertLoraLowerRank: false,
   prefetchDepth: 2 as number | "auto",
   randomSeed: 3407,
   enableWandb: false,
@@ -237,7 +369,6 @@ export const PRIORITY_TRAINING_MODELS: readonly string[] = [
 const LAYA_TRAINING_MODEL = "convaiinnovations/laya";
 const CLEF_OMNI_MLX_TRAINING_MODEL = "mlx-community/clef-omni-8bit";
 
-/** The pinned models for a device: Clef Omni trains only through MLX, so only a Mac lists it. */
 export function priorityTrainingModels(
   deviceType?: string | null,
 ): readonly string[] {
@@ -248,7 +379,6 @@ export function priorityTrainingModels(
     : PRIORITY_TRAINING_MODELS;
 }
 
-/** Pin priority models to the top of a list of model IDs, preserving their defined order. */
 export function applyPriorityOrdering(
   ids: string[],
   deviceType?: string | null,

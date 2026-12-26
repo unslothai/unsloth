@@ -26,7 +26,7 @@ test("an old torch names both torch versions and no xFormers upgrade", () => {
   );
   assert.ok(text != null && text.startsWith("Repair recommended:"), text ?? "null");
   assert.match(text, /PyTorch 2\.10\.0\+cu130, older than the managed 2\.13/);
-  // On sm_120 the managed xFormers 0.0.35 is not an upgrade over 0.0.34, so no wording offers it.
+  // On sm_120 the managed xFormers 0.0.35 is not an upgrade over 0.0.34.
   assert.doesNotMatch(text, /xFormers|0\.0\.35/);
   assert.doesNotMatch(text, /\{/);
 });
@@ -49,6 +49,19 @@ test("a driver too old for the managed route asks for a driver update first", ()
   );
   assert.match(text ?? "", /Update the GPU driver first, then repair/);
   assert.doesNotMatch(text ?? "", /\{/);
+});
+
+test("an Apple Silicon torch without the fused MPS kernel names both versions and the speedup", () => {
+  const text = repairRecommendationText(
+    { reason: "mps_torch_older_than_managed", torch: "2.10.0", managed_torch: "2.14.1" },
+    t,
+  );
+  assert.ok(text != null && text.startsWith("Repair recommended:"), text ?? "null");
+  assert.match(text, /PyTorch 2\.10\.0/);
+  assert.match(text, /upgrades it to 2\.14\.1/);
+  assert.match(text, /attention much faster/);
+  assert.doesNotMatch(text, /RTX|CUDA|driver/);
+  assert.doesNotMatch(text, /\{/);
 });
 
 test("nothing recommended, or an unknown reason, shows nothing", () => {

@@ -29,10 +29,14 @@ const TERMINAL = new Set<StoredGenerationStatus>([
 
 export function generationChunkHasSubstantiveDelta(payload: unknown): boolean {
   const delta = (
-    payload as { choices?: Array<{ delta?: { content?: unknown } }> }
+    payload as {
+      choices?: Array<{ delta?: { content?: unknown; refusal?: unknown } }>;
+    }
   )?.choices?.[0]?.delta;
   return Boolean(
-    deltaReasoningText(delta) || extractDeltaText(delta?.content).text,
+    deltaReasoningText(delta) ||
+      extractDeltaText(delta?.content).text ||
+      (typeof delta?.refusal === "string" && delta.refusal),
   );
 }
 
@@ -43,14 +47,16 @@ export type RecoveredReply = {
   splitReasoningSeen: boolean;
 };
 
-// Marked as the live stream marks them, so a recovered reply parses the same way.
 export function appendRecoveredDelta(
   reply: RecoveredReply,
   deltaRecord: unknown,
 ): RecoveredReply {
   let { raw, reasoningOpen, parseThink, splitReasoningSeen } = reply;
-  const content = (deltaRecord as { content?: unknown } | null | undefined)
-    ?.content;
+  const record = deltaRecord as
+    | { content?: unknown; refusal?: unknown }
+    | null
+    | undefined;
+  const content = record?.content || record?.refusal;
   const reasoning = deltaReasoningText(deltaRecord);
   const { text: delta, hasStructuredReasoning } = extractDeltaText(content);
   if (reasoning || hasStructuredReasoning) parseThink = true;
@@ -74,11 +80,13 @@ export function appendRecoveredDelta(
 export function generationChunkCountsTowardTiming(payload: unknown): boolean {
   const chunk = payload as
     | {
+        _admissionStatus?: unknown;
         _reasoningDurationMs?: unknown;
         _contextUsage?: unknown;
         _generationProgress?: unknown;
         context_truncated?: unknown;
         quote_cut?: unknown;
+        repeating?: unknown;
         usage?: unknown;
         choices?: unknown[];
       }
@@ -86,11 +94,13 @@ export function generationChunkCountsTowardTiming(payload: unknown): boolean {
     | undefined;
   if (!chunk || typeof chunk !== "object") return false;
   if (
+    "_admissionStatus" in chunk ||
     "_reasoningDurationMs" in chunk ||
     "_contextUsage" in chunk ||
     "_generationProgress" in chunk ||
     chunk.context_truncated ||
-    chunk.quote_cut
+    chunk.quote_cut ||
+    chunk.repeating
   ) {
     return false;
   }
@@ -130,6 +140,11 @@ export function generationIsSettled(
   return status !== null && TERMINAL.has(status) && cursor >= lastEventSeq;
 }
 
+/** Seqs have no gaps, so a jump means chunks were dropped, once another client saved the reply. */
+export function generationChunksWereDropped(cursor: number, seq: number): boolean {
+  return seq > cursor + 1;
+}
+
 export function createRecoveryPublishSchedule(
   intervalMs: number,
   now: () => number = Date.now,
@@ -163,10 +178,10 @@ export async function loadGenerationOverlaySnapshot<TMessage, TRun>(
 ): Promise<{
   messages: TMessage[];
   activeRuns: TRun[];
-  /** False when the read failed, so an empty list means unknown, not none. */
+  /** False means the read failed, so an empty list is unknown. */
   activeRunsLoaded: boolean;
 }> {
-  // Reading runs first closes the create-between-snapshots gap.
+  // Read runs first to close the create-between-snapshots gap.
   let activeRunsLoaded = true;
   const activeRuns = await listActiveRuns(threadId).catch(() => {
     activeRunsLoaded = false;
@@ -246,7 +261,7 @@ export function recoveredGenerationFinalMetadata(options: {
   if (next.serverTimings === undefined && timings !== undefined) {
     next.serverTimings = timings;
   }
-  // Only the stream's own vocabulary: "cancelled" / "interrupted" are run states the reply already shows.
+  next.generationInterrupted = run.finishReason === "interrupted";
   if (next.stopReason === undefined && RECOVERED_STOP_REASONS.has(run.finishReason ?? "")) {
     next.stopReason = run.finishReason;
   }
@@ -276,8 +291,7 @@ export function recoveredGenerationFinalMetadata(options: {
       ...(!isExternalModelId(modelId)
         ? { reasoningKey: contextUsageReasoningKey(run.requestPayload) }
         : {}),
-      // Revisions only grow: above zero, an edit may have landed after this run started, so the
-      // count calibrates an estimate instead of being certified for the revised branch.
+      // Revision > 0 means an edit may postdate this run, so the count only calibrates an estimate.
       ...(markers.revision > 0
         ? { messageCount: markers.messageCount, estimatedTokens: markers.estimatedTokens }
         : markers),
@@ -309,7 +323,6 @@ export function recoveredGenerationFinalMetadata(options: {
   return next;
 }
 
-/** A connection run names its connection as the live stream does, not "Local model". */
 function recoveredProviderDetails(
   modelId: string,
   payload: { provider_id?: unknown; provider_type?: unknown; external_model?: unknown },
@@ -364,7 +377,7 @@ export function generationRawContent(content: unknown): {
   for (const [index, part] of content.entries()) {
     if (!part || typeof part !== "object") continue;
     const record = part as { type?: string; text?: unknown };
-    // Saved parts are parsed, so their tags are literal; only the reply's end may be open.
+    // Saved parts' tags are literal; only the reply's end may be open.
     const text =
       typeof record.text === "string"
         ? markLiteralThinkTags(record.text, {
@@ -438,7 +451,6 @@ export function restoreCarriedParts<TPart>(
   return out;
 }
 
-/** Think tags can split across chunks; treat a tag as atomic and put the card past it. */
 function pastThinkTag(raw: string, at: number): number {
   for (const tag of [THINK_OPEN, THINK_CLOSE]) {
     const start = raw.lastIndexOf(tag, at);
@@ -480,7 +492,7 @@ export function restoreCarriedPartsFromRaw(
   return out;
 }
 
-// Read from the stored request: the placeholder lacks parseThinkTags until the first save.
+// Read the stored request: the placeholder lacks parseThinkTags until first save.
 export function requestParsesThinkTags(payload: {
   enable_thinking?: boolean | null;
   reasoning_effort?: string | null;
@@ -530,7 +542,7 @@ function followingCarriedMatches(matches: (number | undefined)[]) {
 }
 
 function carriedPartMatches(view: CarriedPart[], recovered: CarriedPart[]) {
-  // Every occurrence: sources are not deduplicated, so a repeated url needs a slot each.
+  // Sources are not deduplicated, so a repeated url needs a slot each.
   const byId = new Map<string, number[]>();
   recovered.forEach((entry, i) => {
     const key = carriedPartKey(entry);
@@ -629,7 +641,7 @@ function mergeCarriedParts(
   ]);
 }
 
-/** A checkpoint cut mid-tag left its trailing fragment unmarked; a fuller split reply marked it. */
+/** A checkpoint cut mid-tag left its fragment unmarked; a fuller reply marked it. */
 function startsWithCheckpoint(text: string, checkpoint: string): boolean {
   return (
     text.startsWith(checkpoint) ||
@@ -658,7 +670,7 @@ export function recoveredContentToImport<TContent>(
     if (matches.every((index) => index !== undefined)) {
       return recoveredContent;
     }
-    // Only a recovered reply with text disagrees; an empty projection prefixes every reply.
+    // An empty projection prefixes every reply, so require recovered text.
     if (!view.raw && recovered.raw) {
       return recoveredContent;
     }
@@ -679,8 +691,7 @@ export function generationNeedsRecovery(
   metadata: Record<string, unknown>,
 ): boolean {
   const status = String(metadata.generationStatus) as StoredGenerationStatus;
-  // Set by a follower that hit its no-progress deadline. Non-terminal only: completed runs are
-  // absent from /chat-runs/active, so honouring it would leave them running forever.
+  // Ignore a follower's give-up flag on terminal runs: they aren't listed active and would stay running forever.
   if (metadata.generationLocallyInterrupted === true && !TERMINAL.has(status)) {
     return false;
   }
@@ -690,7 +701,7 @@ export function generationNeedsRecovery(
   );
 }
 
-/** Usage arrives before the terminal event, so a saved cursor must carry it or lose it. */
+/** Usage precedes the terminal event, so a saved cursor must carry it. */
 export function generationReplayMetadata(state: {
   cursor: number;
   firstChunkAt?: number;
@@ -722,6 +733,7 @@ export function generationRecoveryMetadata(options: {
   lastEventSeq: number;
   lengthLimited: boolean;
   quoteCut?: boolean;
+  repeating?: boolean;
   firstChunkAt?: number;
   totalChunks?: number;
   usage?: unknown;
@@ -735,6 +747,7 @@ export function generationRecoveryMetadata(options: {
     lastEventSeq,
     lengthLimited,
     quoteCut = false,
+    repeating = false,
     firstChunkAt,
     totalChunks,
     usage,
@@ -756,7 +769,9 @@ export function generationRecoveryMetadata(options: {
     serverManaged: true,
   };
   if (status === "completed") {
-    if (lengthLimited) {
+    if (repeating) {
+      next.incomplete = { reason: "repeating" };
+    } else if (lengthLimited) {
       next.incomplete = { reason: "length" };
     } else if (quoteCut) {
       // Must match the producer's stamp, or the server refuses the settle.
@@ -808,7 +823,6 @@ export function subscribeGenerationRecoveryTriggers(
   recover: () => void,
   options: { wakeKey?: () => string | undefined; now?: () => number } = {},
 ): () => void {
-  // Online and pageshow always run; focus and visible of one tab return read once per thread.
   const isFreshWake = createWakeDedupe(undefined, options.now);
   const wake = () => {
     if (isFreshWake(options.wakeKey?.() ?? "")) recover();
@@ -835,12 +849,9 @@ export function subscribeGenerationRecoveryTriggers(
   };
 }
 
-/** Runs this tab streams itself, so recovery never adds a second (quadratic) reader.
- *  Module state: a reload is exactly when this tab stops being the producer. */
 const liveGenerationRuns = new Set<string>();
 const liveGenerationThreads = new Map<string, string>();
 
-/** Claimed before server admission so a recovery trigger cannot start a second follower. */
 const provisionalGenerationRuns = new Set<string>();
 
 const recoveredRunStops = new Map<string, () => void>();
@@ -895,8 +906,6 @@ export function threadHasLiveGenerationRun(threadId: string): boolean {
   return false;
 }
 
-/** Whether `threadId` has a durable run, streaming here or named by the server. A
- *  subscriber-owned stream has none, and its periodic checkpoint is its ONLY persistence. */
 export function threadHasDurableGenerationRun(threadId: string): boolean {
   if (threadHasLiveGenerationRun(threadId)) return true;
   for (const owner of serverActiveGenerationRuns.values()) {
@@ -905,10 +914,10 @@ export function threadHasDurableGenerationRun(threadId: string): boolean {
   return false;
 }
 
-/** Only /chat-runs/active proves a run is live; stored "running" metadata can be stale forever. */
+/** Only /chat-runs/active proves a run live; stored "running" can be stale. */
 const serverActiveGenerationRuns = new Map<string, string>();
 
-/** Call only after a successful read; a failed read is not "nothing running". */
+/** Call only after a successful read; a failed read is not an empty list. */
 export function syncServerActiveGenerationRuns(
   threadId: string,
   runIds: Iterable<string>,
@@ -920,7 +929,7 @@ export function syncServerActiveGenerationRuns(
   serverAnsweredThreads.add(threadId);
 }
 
-/** Per thread: a global flag let one thread's answer mask another's failed read. */
+/** Per thread: a global flag let one thread's answer hide another's failure. */
 const serverAnsweredThreads = new Set<string>();
 
 export function serverHasAnsweredActiveRuns(threadId: string): boolean {
@@ -929,13 +938,12 @@ export function serverHasAnsweredActiveRuns(threadId: string): boolean {
 
 export function markServerActiveGenerationRunsUnknown(threadId: string): void {
   serverAnsweredThreads.delete(threadId);
-  // Drop run mappings too: a leftover entry restores "running" with no follower or Stop handle.
+  // A leftover mapping restores "running" with no follower or Stop handle.
   for (const [runId, owner] of [...serverActiveGenerationRuns]) {
     if (owner === threadId) serverActiveGenerationRuns.delete(runId);
   }
 }
 
-/** Drop a terminal run, or the thread reads durable and a later subscriber-owned stream is capped. */
 export function forgetServerActiveGenerationRun(runId: string): void {
   serverActiveGenerationRuns.delete(runId);
 }
@@ -959,13 +967,13 @@ export function generationIsCorroboratedLive(
   const runId = metadata.generationRunId;
   if (typeof runId !== "string") return false;
   if (isLiveGenerationRun(runId) || isServerActiveGenerationRun(runId)) return true;
-  // A follower already gave up locally; only the server naming the run live may revive it.
+  // Only the server naming it live may revive a locally abandoned run.
   if (
     metadata.generationLocallyInterrupted === true &&
     !TERMINAL.has(String(metadata.generationStatus) as StoredGenerationStatus)
   ) {
     return false;
   }
-  // No answer for this thread is not a "no"; keep the persisted status until its read lands.
+  // No answer for this thread is not a "no".
   return threadId === undefined || !serverHasAnsweredActiveRuns(threadId);
 }

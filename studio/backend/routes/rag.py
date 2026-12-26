@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No sqlite-vec: KB list gives empty 200 with availability marker; other routes 503 except
-/extract-text (parse only); single-tenant, subject gates access, not data"""
+"""Without sqlite-vec, KB list is an empty 200, others 503 except /extract-text; subject isn't a data tenant."""
 
 from __future__ import annotations
 
@@ -50,14 +49,12 @@ _UNAVAILABLE_DETAIL = "RAG is unavailable: the sqlite-vec extension could not be
 
 
 def _require_rag() -> None:
-    """Returns 503 with a stated reason, not the 500 and traceback a raising connection would produce."""
     if not rag_db.rag_available():
         raise HTTPException(status_code = 503, detail = _UNAVAILABLE_DETAIL)
 
 
 @contextmanager
 def _rag_unavailable_as_503(cleanup_path: str | None = None) -> Iterator[None]:
-    """Maps RagExtensionUnavailable to 503 anywhere, removing the upload that cleanup_path names."""
     try:
         yield
     except rag_db.RagExtensionUnavailable as exc:
@@ -66,13 +63,11 @@ def _rag_unavailable_as_503(cleanup_path: str | None = None) -> Iterator[None]:
 
 
 def _rag_connection() -> sqlite3.Connection:
-    """rag_db.get_connection() with the unavailable case reported as 503."""
     with _rag_unavailable_as_503():
         return rag_db.get_connection()
 
 
 def _availability(available: bool) -> dict:
-    """Marks the KB list as degraded rather than erroring, so the UI can say RAG cannot run here."""
     return {
         "ragAvailable": available,
         "ragUnavailableReason": None if available else _UNAVAILABLE_DETAIL,
@@ -98,15 +93,12 @@ def _document_label(name: str) -> str:
     return stem[: 200 - len(ext)] + ext
 
 
-# Kept narrow: splitting a real name loses part of it.
-# One leading backslash counts as UNC because multipart parsing unescapes "\\" to "\".
+# Kept narrow (splitting a real name loses part of it); multipart parsing unescapes "\\" to "\".
 _LOOKS_LIKE_WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\?|\.{1,2}\\)")
 
 
 def _sanitize_filename(name: str) -> str:
-    """Label a browser upload, whose client-supplied name may carry a path."""
-    # Not ntpath.basename: macOS names like "P:L x.pdf" would read as drive "P:".
-    # Classify first: splitting on "/" would strip the drive from "C:/a\b".
+    # Not ntpath.basename ("P:L x.pdf" reads as a drive); classify before splitting on "/".
     raw = name or ""
     parts = re.split(r"[\\/]", raw) if _LOOKS_LIKE_WINDOWS_PATH.match(raw) else raw.split("/")
     return _document_label(parts[-1])
@@ -119,7 +111,6 @@ def _persist_upload_stream(
     empty_detail: str,
     extra_exts: frozenset[str] = frozenset(),
 ) -> tuple[str, str, str]:
-    """Returns the content hash so ingestion does not need a second full read of the file."""
     ext = os.path.splitext(filename)[1].lower()
     if ext not in config.UPLOAD_EXTS and ext not in extra_exts:
         raise HTTPException(
@@ -160,7 +151,6 @@ def _persist_upload_stream(
 def _save_upload(
     file: UploadFile, extra_exts: frozenset[str] = frozenset()
 ) -> tuple[str, str, str]:
-    """Persist a browser upload; returns (stored_path, filename, content_hash)."""
     filename = _sanitize_filename(file.filename or "document")
     return _persist_upload_stream(
         file.file,
@@ -170,8 +160,10 @@ def _save_upload(
     )
 
 
-def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
-    """The webview names no path; the Rust-signed lease is re-verified before a single byte is read."""
+def _save_native_path_upload(
+    lease: str, extra_exts: frozenset[str] = frozenset()
+) -> tuple[str, str, str]:
+    """The Rust-signed lease is re-verified before a single byte is read."""
     from utils.native_path_leases import NativePathLeaseError, verify_native_path_lease
 
     try:
@@ -180,7 +172,7 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
             operation = "attach",
             expected_kind = "attachment",
             expected_path_type = "file",
-            allowed_suffixes = sorted(config.UPLOAD_EXTS),
+            allowed_suffixes = sorted(config.UPLOAD_EXTS | extra_exts),
         )
     except NativePathLeaseError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -194,23 +186,25 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
                 source,
                 filename,
                 empty_detail = "Dropped file is empty.",
+                extra_exts = extra_exts,
             )
     except OSError as exc:
         raise HTTPException(status_code = 400, detail = "Dropped file could not be read.") from exc
 
 
 def _resolve_document_upload(
-    file: UploadFile | None, native_path_lease: str | None
+    file: UploadFile | None,
+    native_path_lease: str | None,
+    extra_exts: frozenset[str] = frozenset(),
 ) -> tuple[str, str, str]:
     if native_path_lease:
-        return _save_native_path_upload(native_path_lease)
+        return _save_native_path_upload(native_path_lease, extra_exts)
     if file is None:
         raise HTTPException(status_code = 400, detail = "No file was provided.")
-    return _save_upload(file)
+    return _save_upload(file, extra_exts)
 
 
 def _remove_stored_upload(stored_path: str | None) -> None:
-    """Best-effort cleanup for files saved by _save_upload."""
     if not stored_path:
         return
     try:
@@ -294,9 +288,7 @@ def _require_server_folder_session(via_api_key: bool) -> None:
 def _resolve_linked_folder_path(
     native_path_lease: str, *, verifier = None
 ) -> tuple[str, tuple[int, int]]:
-    """Resolve a desktop grant; the injectable verifier keeps resolution unit-testable."""
     from utils.native_path_leases import NativePathLeaseError, verify_native_path_lease
-
     verify = verifier or verify_native_path_lease
     try:
         grant = verify(
@@ -365,7 +357,7 @@ def _require_scope_owner(
     scope_id: str,
     conn: sqlite3.Connection | None = None,
 ) -> None:
-    """404 unless the scope owner exists; pass conn to reuse one since sqlite-vec loads per connection."""
+    """Pass conn to reuse it, since sqlite-vec loads per connection."""
     if scope_type == "knowledge_base":
         if conn is not None:
             exists = store.get_kb(conn, scope_id) is not None
@@ -424,8 +416,7 @@ def _create_linked_folder_at_path(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     except Exception as exc:
-        # Not left to escape: an unhandled 500 has no CORS headers, so the desktop resent the POST and
-        # its spent grant answered "already used" instead of this error (#13093).
+        # An unhandled 500 lacks CORS headers, so desktop resent the POST with a spent grant (#13093).
         logger.exception("linked folder creation failed")
         raise HTTPException(
             status_code = 500,
@@ -438,7 +429,7 @@ def list_knowledge_bases(subject: str = Depends(get_current_subject)) -> dict:
     try:
         conn = rag_db.get_connection()
     except rag_db.RagExtensionUnavailable:
-        # Degrade only when the vec0 native lib is unavailable; locked or corrupt DBs must still raise.
+        # Degrade only when vec0 is unavailable; locked or corrupt DBs must still raise.
         return {"knowledgeBases": [], **_availability(False)}
     try:
         kbs = store.list_kbs(conn)
@@ -551,7 +542,9 @@ def upload_kb_document(
         conn.close()
     scope = store.kb_scope(kb_id)
     _raise_if_scope_retired(scope)
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("knowledge_base", kb_id)
@@ -606,7 +599,13 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    from storage.studio_db import chat_thread_deleted
+
+    if chat_thread_deleted(thread_id):
+        raise HTTPException(status_code = 404, detail = "Chat not found")
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     with _rag_unavailable_as_503(stored_path):
         document_id, job_id = ingestion.start_ingestion(
             store.thread_scope(thread_id),
@@ -618,6 +617,10 @@ def upload_thread_document(
             caption = caption,
             content_hash = content_hash,
         )
+    # The delete can commit after the check above.
+    if chat_thread_deleted(thread_id):
+        _discard_document(document_id)
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     return {"documentId": document_id, "jobId": job_id, "filename": filename}
 
 
@@ -633,7 +636,6 @@ def list_thread_documents(thread_id: str, subject: str = Depends(get_current_sub
 
 
 def _discard_document(document_id: str) -> None:
-    """Drop a document and its upload after the scope it was ingested for disappeared."""
     conn = _rag_connection()
     try:
         document = store.get_document(conn, document_id) or {}
@@ -661,7 +663,9 @@ def upload_project_document(
         raise HTTPException(status_code = 404, detail = "Project not found")
     scope = store.project_scope(project_id)
     _raise_if_scope_retired(scope, "Project is being deleted")
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("project", project_id)
@@ -1050,6 +1054,8 @@ def folder_job_events(
                 if event["status"] == "completed"
                 else "error"
                 if event["status"] == "failed"
+                else "cancelled"
+                if event["status"] == "cancelled"
                 else "progress"
             )
             yield f"data: {json.dumps(view)}\n\n"
@@ -1069,11 +1075,11 @@ _EXTRACT_TEXT_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TEXT_EXTS = frozenset(".png .jpg .jpeg .webp .gif .bmp .tif .tiff".split())
 # A letter page at OCR_DPI, as PDF OCR sends.
 _IMAGE_MAX_PIXELS = int(8.5 * 11 * config.OCR_DPI**2)
-_IMAGE_DECODE_MAX_PIXELS = 50_000_000
+_IMAGE_DECODE_MAX_PIXELS = config.IMAGE_MAX_PIXELS
 
 
 def _image_png(opened) -> bytes:
-    """Native pixels, never rescaled by the file's DPI tag (PyMuPDF does, and cannot open WebP)."""
+    """Never rescale by the file's DPI tag (PyMuPDF does, and cannot open WebP)."""
     import io
 
     from PIL import Image, ImageOps
@@ -1110,14 +1116,14 @@ def _image_text(
     pngs: dict[int, bytes] = {}
     failed: dict[int, Exception] = {}
     more = False
-    # A handle, not the path: Pillow memory-maps a path's raw strips and scrambles a rotated uncompressed TIFF.
+    # A handle: Pillow memory-maps a path's raw strips and scrambles rotated uncompressed TIFFs.
     with open(path, "rb") as upload, Image.open(upload) as opened:
         # TIFF frames are pages; GIF and WebP frames are animation.
         multipage = opened.format == "TIFF" and opened.is_animated
         if not multipage:
             pngs[1] = _image_png(opened)
         else:
-            # Not n_frames: Pillow's walk over every page is quadratic, and a small TIFF can hold millions.
+            # Not n_frames: Pillow's page walk is quadratic, and a small TIFF can hold millions.
             for number in range(1, config.OCR_MAX_PAGES + 1):
                 try:
                     opened.seek(number - 1)
@@ -1188,7 +1194,6 @@ def _page_text(
 
 
 def _length_before(pages: list, texts: dict[int, str], page_number: int) -> int:
-    """Characters of the joined text ahead of *page_number*; OCR only ever adds to it."""
     length = 0
     for page in pages:
         if page.page_number == page_number:
@@ -1204,11 +1209,10 @@ def _scanned_page_text(
     pages: list,
     max_chars: int | None = None,
 ) -> tuple[dict[int, str], list[int], int]:
-    """OCR text by page, unread scanned pages, and pages kept; pages past *max_chars* are never OCR'd."""
+    """Pages past max_chars are never OCR'd."""
     from core.rag import captioner, parsers, pdf_ocr
 
     scanned = [page.page_number for page in pages if page.needs_ocr]
-    # pdf_ocr.ocr_pages takes MUPDF_LOCK even for no pages, stalling text-only reads behind ingestion OCR.
     if not scanned:
         return {}, [], len(pages)
     wanted = scanned[: config.OCR_MAX_PAGES]
@@ -1221,7 +1225,7 @@ def _scanned_page_text(
             texts.update(pdf_ocr.ocr_pages(path, rest))
         return texts, [number for number in scanned if number not in texts], len(pages)
 
-    # Counted in code points, never more than the UTF-16 units the page measures, so its cut still lands.
+    # Counted in code points, never more than the page's UTF-16 units, so its cut still lands.
     def past_cap(number: int, extra: dict[int, str] | None = None) -> bool:
         return _length_before(pages, {**texts, **extra} if extra else texts, number) > max_chars
 
@@ -1258,14 +1262,17 @@ def _unread_pages_warning(filename: str, unread: list[int]) -> str:
     )
 
 
-# Not gated on sqlite-vec: the composer inlines the text of files its browser readers cannot open.
+# Not gated on sqlite-vec: the composer inlines text of files it does not read in the browser.
 @router.post("/extract-text")
 def extract_text(
     file: UploadFile = File(...),
-    # Translate keeps only its first max_chars characters; scanned pages past them are not OCR'd.
+    # Translate keeps only the first max_chars; scanned pages past them are not OCR'd.
     max_chars: Annotated[int | None, Form(ge = 1)] = None,
-    # Translate draws the translation over an image Tesseract read; a vision model gives no boxes.
+    # Translate draws over an image Tesseract read; a vision model gives no boxes.
     boxes: Annotated[bool, Form()] = False,
+    # Chat asks about pages by number; Translate must not get headings the document never had.
+    page_numbers: Annotated[bool, Form()] = False,
+    comments: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
@@ -1295,7 +1302,7 @@ def extract_text(
             result["blocks"] = blocks
         return result
     try:
-        pages = parsers.parse(stored_path)
+        pages = (parsers.parse_for_chat if comments else parsers.parse)(stored_path)
         scanned_text, unread, kept = _scanned_page_text(stored_path, pages, max_chars)
     except ImportError as exc:
         raise HTTPException(status_code = 503, detail = f"{filename} could not be read: {exc}") from exc
@@ -1305,7 +1312,7 @@ def extract_text(
     finally:
         _remove_stored_upload(stored_path)
     warning = _unread_pages_warning(filename, unread) if unread else None
-    # Capped page by page: joining everything first would hold a huge extraction several times over.
+    # Capped page by page: joining first would hold a huge extraction several times over.
     parts: list[bytes] = []
     room = _EXTRACT_TEXT_MAX_BYTES
     truncated = kept < len(pages)
@@ -1315,6 +1322,8 @@ def extract_text(
         chunk = _page_text(page, scanned_text, raw = raw).encode("utf-8")
         if not chunk:
             continue
+        if page_numbers and ext == ".pdf":
+            chunk = f"## Page {page.page_number}\n\n".encode() + chunk
         if parts:
             chunk = b"\n\n" + chunk
         if len(chunk) > room:
@@ -1324,19 +1333,19 @@ def extract_text(
         parts.append(chunk)
         room -= len(chunk)
     text = b"".join(parts).decode("utf-8", errors = "ignore")
-    # Refused only when the unread scans were all there was; otherwise the text loads with the warning.
+    # Refused only when unread scans were all there was; else the text loads with the warning.
     if warning and not text.strip():
         raise HTTPException(status_code = 422, detail = warning)
     result = {"filename": filename, "text": text, "truncated": truncated}
     if warning:
         result["warning"] = warning
+        result["unread_pages"] = unread
     return result
 
 
 @router.post("/search")
 def search(payload: SearchRequest, subject: str = Depends(get_current_subject)) -> dict:
     _require_rag()
-    # One connection for the whole request; the ownership check reads a single row.
     conn = _rag_connection()
     try:
         if payload.kb_id:
@@ -1418,7 +1427,6 @@ def _sign_document(document_id: str) -> str:
 
 
 def _verify_document_token(document_id: str, token: str) -> AccountContext | None:
-    """The account whose uploads ``token`` opens for ``document_id``, or None once deactivated."""
     try:
         exp_s, account_id, sig = token.split(".", 2)
     except ValueError:
@@ -1495,6 +1503,6 @@ def document_file_signed(document_id: str, token: str = Query(...)) -> FileRespo
     return FileResponse(
         stored_path,
         media_type = _CONTENT_TYPES.get(ext, "application/octet-stream"),
-        # linked documents are named by a posix relative path, invalid in this header
+        # linked documents have posix relative path names, invalid in this header
         filename = doc["filename"].rsplit("/", 1)[-1],
     )

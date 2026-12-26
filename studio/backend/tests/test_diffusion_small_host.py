@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-host load route checks, sized to a Kaggle T4 (15 GB GPU, 31 GB host RAM); CPU only."""
-
 from __future__ import annotations
 
 import json
@@ -105,8 +103,7 @@ def test_refuses_before_loading_when_even_the_route_cannot_fit(monkeypatch):
     assert _decide(QWEN, dtype = torch.float32, total = 16 * 1024, available = 14000).refuse is None
 
 
-# #14513: Qwen-Image GGUF on a 48 GB Windows host with a 16 GB fixed pagefile. The GGUF DiT is already built (and
-# already out of both readings), so only the 16.7 GB bf16 encoder converts; its fp16 load committed ~2x dense.
+# #14513: Qwen-Image GGUF, 48 GB Windows, 16 GB fixed pagefile; fp16 encoder load committed ~2x dense.
 QWEN_GGUF_COMPANIONS = {
     "text_encoder": sh.StoredComponent("text_encoder", 16717, "bfloat16"),
     "vae": sh.StoredComponent("vae", 242, "bfloat16"),
@@ -124,7 +121,6 @@ def test_windows_commit_headroom_routes_a_dense_load_that_fits_physical_ram():
     assert d.engaged and d.refuse is None and d.commit_mib == 30 * 1024
     assert d.storage_dtypes == {"text_encoder": "bfloat16"}
     assert "commit headroom" in d.reason
-    # enough commit for the source views plus the converted copy: dense, as before
     d = _decide(
         QWEN_GGUF_COMPANIONS, total = WIN_TOTAL, available = 30 * 1024, host_commit_mib = 50 * 1024
     )
@@ -132,8 +128,7 @@ def test_windows_commit_headroom_routes_a_dense_load_that_fits_physical_ram():
 
 
 def test_pread_read_components_need_no_source_view_commit():
-    # with the encoder read through pread (Windows, safetensors >= 0.8), the #14513 load commits ~one fp16 copy and
-    # stays dense on the reporter's headroom; a diffusers-loaded or mmap-read component still counts its view
+    # pread (Windows, safetensors >= 0.8) needs no source view; diffusers-loaded or mmap components do.
     te = sh.StoredComponent("text_encoder", 16717, "bfloat16", 0, "transformers")
     comps = {"text_encoder": te, "vae": QWEN_GGUF_COMPANIONS["vae"]}
     mapped = _decide(comps, total = WIN_TOTAL, available = 30 * 1024, host_commit_mib = 30 * 1024)
@@ -175,7 +170,7 @@ def test_stored_components_record_the_loading_library(tmp_path):
 
 
 def test_commit_headroom_only_routes_and_never_refuses():
-    # the route's refusal stays on physical RAM: commit can grow with a system-managed pagefile
+    # The route refuses on physical RAM only: commit can grow with a system-managed pagefile.
     d = _decide(QWEN_GGUF_COMPANIONS, total = WIN_TOTAL, available = 30 * 1024, host_commit_mib = 0)
     assert d.engaged and d.refuse is None
     d = _decide(QWEN_GGUF_COMPANIONS, total = WIN_TOTAL, available = 4000, host_commit_mib = 60 * 1024)
@@ -183,7 +178,7 @@ def test_commit_headroom_only_routes_and_never_refuses():
 
 
 def test_unreadable_commit_keeps_every_decision():
-    # Linux / macOS (and an unreadable Windows counter) pass None: byte-identical decisions to the physical check
+    # Linux, macOS and an unreadable Windows counter pass None for commit headroom.
     for comps, dtype, total, available, lora in [
         (FLUX1, torch.float16, KAGGLE_TOTAL, KAGGLE_AVAILABLE, False),
         (FLUX1, torch.float16, 64 * 1024, 58 * 1024, False),
@@ -199,7 +194,6 @@ def test_unreadable_commit_keeps_every_decision():
             b.reason,
             b.storage_dtypes,
         )
-    # FLUX.1 fp16 with 58 GB free on a 64 GB host stays dense (no transient margin on the physical side)
     assert not _decide(FLUX1, total = 64 * 1024, available = 58 * 1024).engaged
 
 
@@ -224,15 +218,13 @@ def test_host_ram_limit_env_caps_the_guard_view(monkeypatch):
     assert sh.host_commit_mib() == 25000
     monkeypatch.setenv(sh.HOST_RAM_LIMIT_ENV, "not-a-number")
     assert sh.host_ram_mib() == (32000, 20000)
-    # no commit reading (Linux / macOS) stays None under the hook
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
     monkeypatch.setenv(sh.HOST_RAM_LIMIT_ENV, "6144")
     assert sh.host_commit_mib() is None
 
 
 def test_windows_commit_headroom_reader_reports_a_value_on_windows():
-    # the reader once called an unexported kernel32 name and silently returned None, leaving the guard on the
-    # physical reading; on Windows it must reach the real API, elsewhere None is by design
+    # The reader once called an unexported kernel32 name and silently returned None.
     if sys.platform != "win32":
         assert dm._windows_commit_headroom_mib() is None
         return
@@ -488,7 +480,6 @@ def _decide_with_fetch(
     weights_cached,
     fetch_result = "dl",
 ):
-    """The pipeline decision on ``tmp_path`` (a config-only or a full snapshot) with a counting ``fetch``."""
     from core.inference import diffusion as dif
 
     full = tmp_path / "dl"
@@ -703,7 +694,7 @@ def test_a_complete_snapshot_with_a_supplied_component_skips_the_download(tmp_pa
 
 
 def test_complete_fp16_twins_with_an_orphan_default_index_skip_the_download(tmp_path, monkeypatch):
-    # A cached fp16 load reads the twins: the absent default shards an orphan index lists are not owed.
+    # A cached fp16 load reads the twins, so default shards listed by an orphan index are not owed.
     from core.inference import diffusion as dif
 
     monkeypatch.delenv(sh.DOWNLOAD_FIRST_ENV, raising = False)
@@ -733,7 +724,6 @@ def test_complete_fp16_twins_with_an_orphan_default_index_skip_the_download(tmp_
 
 
 def test_twins_completed_by_a_supplied_component_skip_the_early_download(tmp_path, monkeypatch):
-    """A since-supplied component completes the twins: the early download must not fetch the default weights."""
     import ast
     import inspect
 
@@ -742,7 +732,7 @@ def test_twins_completed_by_a_supplied_component_skip_the_early_download(tmp_pat
     from core.inference.diffusion_fp16_variant import local_fp16_variant
 
     monkeypatch.delenv(sh.DOWNLOAD_FIRST_ENV, raising = False)
-    # The fp32 pin needs diffusers importable to resolve the class; it is not what is under test.
+    # The fp32 pin needs diffusers importable to resolve the class; it is not under test.
     monkeypatch.setattr(fp16, "_class_pins_fp32", lambda library, class_name: False)
     index = {
         "transformer": ["diffusers", "SD3Transformer2DModel"],

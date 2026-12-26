@@ -15,7 +15,7 @@ test("an empty connection list stays on the list, where the provider gallery is"
     dialog,
     /const selectableRegistry = registryRows\.filter\(\(entry\) => !entry\.hidden\);\s*setRegistry\(selectableRegistry\);/,
   );
-  assert.match(dialog, /No connections yet/);
+  assert.match(dialog, /No providers yet/);
   assert.match(
     dialog,
     /<ConnectionGallery\s*registry=\{menuRegistry\}[\s\S]{0,200}?onPick=\{\(type\) => openAddProvider\(type\)\}/,
@@ -34,10 +34,11 @@ test("only the user's own navigation moves between the list and the form", () =>
     "addProvider:list",
     "saveProviderEdits:list",
     "editProvider:form",
+    "saveClaudeAgent:list",
   ]);
 });
 
 test("the form's back arrow still returns to the list", () => {
   assert.match(dialog, /function closeForm\(\) \{\s*resetForm\(\);\s*setPage\("list"\);/);
-  assert.match(dialog, /onClick=\{closeForm\}\s*aria-label="Back to connections"/);
+  assert.match(dialog, /onClick=\{closeForm\}\s*aria-label="Back to providers"/);
 });

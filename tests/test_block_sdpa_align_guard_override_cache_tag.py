@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_BLOCK_SDPA_ALIGN_GUARD=1 keeps the stock SDPA lowering, so its compile cache key equals that of
-a run without the efficient-backward guard from before the cache tag existed (the lowering patch is not
-in the key). On CUDA torch < 2.14 the override must add the tag too, or a warm cache keeps serving that
-run's faulting efficient backward (`attn_bias is not correctly aligned`). CPU only, no compile."""
-
 import importlib.util
 import os
 import pathlib
@@ -53,7 +48,7 @@ def test_override_tags_the_cache_key(monkeypatch, lowering_untouched, keeps):
     monkeypatch.setenv("UNSLOTH_BLOCK_SDPA_ALIGN_GUARD", "1")
     monkeypatch.setattr(M, "_efficient_backward_keeps_guard", lambda: keeps)
     monkeypatch.setattr(torch.compiler.config, "cache_key_tag", "user-tag")
-    assert M._sdpa_alignment_without_guard() is False  # every guard kept, nothing patched
+    assert M._sdpa_alignment_without_guard() is False
     tagged = "user-tag," + M._EFFICIENT_BACKWARD_CACHE_TAG
     assert torch.compiler.config.cache_key_tag == (tagged if keeps else "user-tag")
     M._sdpa_alignment_without_guard()

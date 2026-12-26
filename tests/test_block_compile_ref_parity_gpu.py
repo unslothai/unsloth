@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GPU: a fresh LoRA adapter is its own reference, so with learning_rate 0 every DPO step scores log 2 and
-every GRPO step a KL of exactly 0.
-
-The reference forward (and the first pass of a checkpointed layer) runs the compiled decoder block without
-grad. Inductor's inference graph fused the first residual add into the second one and kept it in fp32,
-while the grad graph rounds it to bf16 like eager, so the reference scored different logps from the
-policy: Qwen3-0.6B DPO 0.6954 instead of 0.6931 at step 1 without checkpointing and from step 2 with it
-(layers whose activations fit stop checkpointing), GRPO KL 1e-3 at step 1."""
-
 from __future__ import annotations
 
 import json
@@ -20,6 +11,8 @@ import sys
 import textwrap
 
 import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 torch = pytest.importorskip("torch")
 if not torch.cuda.is_available() or getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
@@ -80,7 +73,17 @@ SCRIPT = textwrap.dedent(
                               train_dataset = Dataset.from_list(rows), processing_class = tok)
     trainer.train()
     logs = [h for h in trainer.state.log_history if "loss" in h]
-    print("RESULT " + json.dumps({"loss": [h["loss"] for h in logs], "kl": [h.get("kl") for h in logs]}))
+    # Compiled-block engagement: _unsloth_block_checked gets bit 1 after a successful compiled no-grad
+    # call and bit 2 / 4 after a grad one; a demoted layer is mode 0 (stock forward).
+    layers = [m for m in model.modules() if "_unsloth_block_mode" in m.__dict__]
+    blocks = {
+        "installed": any(m.__dict__.get("_unsloth_block_compile_installed", False) for m in model.modules()),
+        "layers": len(layers),
+        "modes": [m.__dict__["_unsloth_block_mode"] for m in layers],
+        "checked": [m.__dict__.get("_unsloth_block_checked", 0) for m in layers],
+    }
+    print("RESULT " + json.dumps({"loss": [h["loss"] for h in logs], "kl": [h.get("kl") for h in logs],
+                                  "unsloth_file": unsloth.__file__, "blocks": blocks}))
     """
 )
 
@@ -94,6 +97,8 @@ def _run(tmp_path, kind, gc):
     ):
         env.pop(key, None)
     env.setdefault("UNSLOTH_COMPILE_LOCATION", str(tmp_path / "cc"))
+    # Pin the child to this checkout, not whatever unsloth is installed.
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (REPO, env.get("PYTHONPATH")) if p)
     script = tmp_path / "run.py"
     script.write_text(SCRIPT, encoding = "utf-8")
     proc = subprocess.run(
@@ -105,15 +110,24 @@ def _run(tmp_path, kind, gc):
     )
     lines = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
     assert proc.returncode == 0 and lines, proc.stdout[-4000:] + proc.stderr[-4000:]
-    return json.loads(lines[-1][len("RESULT ") :])
+    out = json.loads(lines[-1][len("RESULT ") :])
+    origin = os.path.realpath(out["unsloth_file"])
+    assert origin == os.path.realpath(os.path.join(REPO, "unsloth", "__init__.py")), (origin, REPO)
+    # A stock eager forward would pass below, so every block must have run compiled with and without grad.
+    blocks = out["blocks"]
+    assert blocks["installed"] and blocks["layers"] > 0, blocks
+    assert all(mode != 0 for mode in blocks["modes"]), blocks
+    assert all(c & 1 and c & 6 for c in blocks["checked"]), blocks
+    return out
 
 
 @pytest.mark.parametrize("gc", ["unsloth", "off"])
 def test_dpo_fresh_adapter_scores_log2_every_step(tmp_path, gc):
     out = _run(tmp_path, "dpo", gc)
     assert len(out["loss"]) == 3, out
+    # Trainer rounds loss to 4 decimals: log 2 shows as 0.6931.
     for step, loss in enumerate(out["loss"], 1):
-        assert abs(loss - math.log(2)) < 1e-6, (step, loss, out)
+        assert abs(loss - math.log(2)) < 5e-5, (step, loss, out)
 
 
 @pytest.mark.parametrize("gc", ["unsloth", "off"])

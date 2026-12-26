@@ -4,7 +4,7 @@
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 import torch.nn.functional as F
 
@@ -50,7 +50,7 @@ def test_cross_entropy_softcap_padding(dtype, vocab_size, softcap, offset):
 @pytest.mark.parametrize("vocab_size", [32000, 65537, 256000])
 @pytest.mark.parametrize("logit_scaling", [0.0625, 0.5, 2.0])
 def test_cross_entropy_softcap_padding_with_logit_scaling(vocab_size, logit_scaling):
-    """Cohere-style logit scaling runs before the softcap, so the mask has to survive both."""
+    """The padding mask must survive logit scaling and then the softcap."""
     from unsloth.kernels.cross_entropy_loss import fast_cross_entropy_loss
 
     softcap = 30.0
@@ -80,7 +80,7 @@ def test_cross_entropy_softcap_padding_with_logit_scaling(vocab_size, logit_scal
 @pytest.mark.parametrize("vocab_size", [32000, 65537])
 @pytest.mark.parametrize("softcap", [0.0, 30.0])
 def test_negative_logit_scaling_does_not_nan(vocab_size, softcap):
-    """A negative scale maps the -inf padding to +inf, which used to poison the row maximum."""
+    """A negative scale turns -inf padding into +inf, poisoning the row maximum."""
     from unsloth.kernels.cross_entropy_loss import fast_cross_entropy_loss
 
     torch.manual_seed(42)
@@ -107,7 +107,6 @@ def test_negative_logit_scaling_does_not_nan(vocab_size, softcap):
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
 @pytest.mark.parametrize("vocab_size", [32000, 65537, 256000, 262208])
 def test_softcapped_probabilities_sum_to_one(vocab_size):
-    """Guards the denominator without leaning on a loss tolerance."""
     from unsloth.kernels.cross_entropy_loss import fast_cross_entropy_loss
 
     softcap = 30.0

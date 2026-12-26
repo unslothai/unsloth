@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -11,15 +14,17 @@ const QUEUED_SETTING_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -27,6 +32,7 @@ const QUEUED_SETTING_KEYS = [
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
+  "pillsUnderResearch",
   "researchWebsitePolicy",
   "researchMcpSources",
   "researchModelTimeoutSeconds",
@@ -37,7 +43,6 @@ const QUEUED_SETTING_KEYS = [
   "ragAutoInject",
   "ragAutoInjectMinScore",
   "loadedContextLength",
-  // A queued local turn is served by the model it was queued against; keeps GGUF compaction policy.
   "loadedIsGguf",
   "loadedIsMlx",
   "loadedEngine",
@@ -47,8 +52,13 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
-  // A queued send keeps the tab-close choice it was sent with, like every setting above.
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   "keepRunningWhenTabClosed",
+  "activePresetSource",
+  "presetEditedKeys",
 ] as const;
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -58,6 +68,13 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
+  // Sampling keys the chat itself held at queue time; the load's recommendation cannot replace them.
+  chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
+  chatThinking?: boolean;
+  // A model pick made after this time outranks the turn's model.
+  modelIntent?: number;
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -71,13 +88,28 @@ const pendingSettings: PendingSettings[] = [];
 
 export function snapshotQueuedChatRunSettings(
   state: ChatRuntimeState,
-  options?: { deferModelResolution?: boolean },
+  options?: {
+    deferModelResolution?: boolean;
+    chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatThinking?: boolean;
+    modelIntent?: number;
+  },
 ): QueuedChatRunSettings {
   const snapshot = {
     params: { ...state.params },
   } as QueuedChatRunSettings;
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
+  }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
+  if (options?.chatOwnedSamplingKeys) {
+    snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.chatThinking !== undefined) {
+    snapshot.chatThinking = options.chatThinking;
+  }
+  if (options?.modelIntent !== undefined) {
+    snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
     snapshot.params.checkpoint = "";
@@ -100,22 +132,20 @@ export function resolveDeferredQueuedModelSettings(
   };
 }
 
-/** A chat remembers the model it last sent to, so reopening it offers that one back. Compare panes
- *  keep the model they were opened with: their labels and pairing read it. An unknown variant
- *  never clears a saved one for the same model. */
 export function shouldPersistRunModel(
   storedThread:
-    | {
-        modelId?: string | null;
-        modelGgufVariant?: string | null;
-        pairId?: string | null;
-      }
+    | Partial<Pick<ThreadRecord, "modelId" | "modelGgufVariant" | "pairId" | "modelType">>
     | null
     | undefined,
   modelId: string,
   modelGgufVariant: string | null,
 ): boolean {
-  if (!storedThread || !modelId || storedThread.pairId) return false;
+  if (!storedThread || !modelId) return false;
+  if (
+    storedThread.pairId &&
+    storedThread.modelType !== "model1" &&
+    storedThread.modelType !== "model2"
+  ) return false;
   if (storedThread.modelId !== modelId) return true;
   return (
     modelGgufVariant != null &&
@@ -171,12 +201,6 @@ export function discardQueuedChatRunSettingsForThread(
   }
 }
 
-export function hasQueuedChatRunSettings(threadId?: string | null): boolean {
-  return Boolean(
-    threadId && pendingSettings.some((entry) => entry.threadIds.has(threadId)),
-  );
-}
-
 export function consumeQueuedChatRunSettings(
   threadId?: string | null,
 ): QueuedChatRunSettings | null {
@@ -187,6 +211,6 @@ export function consumeQueuedChatRunSettings(
   if (index < 0) {
     return null;
   }
-  // Tool calls invoke the adapter repeatedly per run; the owning queue discards it when idle.
+  // Tool calls re-invoke the adapter; the queue discards this when idle.
   return pendingSettings[index].settings;
 }

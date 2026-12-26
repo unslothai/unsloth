@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pack_multimodal_documents row layout (CPU only)."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -93,7 +91,7 @@ def test_unsupported_models_are_refused():
 
 
 class _FakeQwenVL(torch.nn.Module):
-    """get_rope_index stand-in: image tokens (id 9) get position 100 + their index on the mRoPE planes."""
+    """get_rope_index stand-in: image id 9 gets position 100 + token index."""
 
     def __init__(self, model_type = "qwen2_5_vl"):
         super().__init__()
@@ -284,3 +282,13 @@ def test_evaluation_dataloaders_are_built_from_an_unpacked_collator(getter):
     used = getattr(trainer, getter)([])
     assert used is not collator and used.padding_free is False
     assert trainer.data_collator is collator and collator.padding_free is True
+
+
+@pytest.mark.parametrize("ranks", [(3, 2), (2, 3)])
+def test_media_rank_mismatch_raises_the_rank_error_in_any_order(ranks):
+    docs = [_image([9, 1], 1, 6), _image([9, 2], 1, 6)]
+    for d, rank in zip(docs, ranks):
+        if rank == 2:
+            d["pixel_values"] = d["pixel_values"][:, :, 0]
+    with pytest.raises(ValueError, match = "pixel_values rank differs"):
+        pack_multimodal_documents(docs)

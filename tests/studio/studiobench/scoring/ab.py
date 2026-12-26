@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Paired A/B within one session; a failed null control voids the run; a win needs a CI clearing 1.0."""
-
 from __future__ import annotations
 
 import math
@@ -20,8 +18,6 @@ class IncomparableRuns(AssertionError):
 
 @dataclass(frozen = True)
 class RunIdentity:
-    """Everything that has to match before two sets of numbers may be compared."""
-
     bench_version: str
     corpus_hash: str
     rung_ladder_id: str
@@ -38,7 +34,7 @@ class RunIdentity:
         }
 
 
-#: `session_id` is checked separately: a mismatch there is drift, not a different meaning.
+# `session_id` is checked separately: its mismatch is drift.
 COMPARABILITY_FIELDS = ("bench_version", "corpus_hash", "rung_ladder_id", "weights_id")
 
 
@@ -64,8 +60,6 @@ def assert_comparable(base: RunIdentity, treatment: RunIdentity) -> None:
 
 @dataclass
 class Pair:
-    """One matched base/treatment reading at one rung for one metric."""
-
     rung_tokens: int
     metric_key: str
     base: Measure
@@ -73,7 +67,7 @@ class Pair:
 
     @staticmethod
     def _divisible(measure: Measure) -> float | None:
-        """A zero is a reading; a sub-floor value uses the floor, a bound rather than infinity."""
+        """A sub-floor value uses the floor, a bound rather than infinity."""
         if not measure.has_reading:
             return None
         value = float(measure.value)
@@ -89,12 +83,11 @@ class Pair:
 
     @property
     def bounded(self) -> bool:
-        """True when either arm was sub-floor, so the ratio is a bound and not a point estimate."""
         return self.usable and (self.base.sub_floor or self.treatment.sub_floor)
 
     @property
     def ratio(self) -> float:
-        """treatment / base. Below 1 is faster for a lower-is-better metric."""
+        """Below 1 is faster for a lower-is-better metric."""
 
         return float(self._divisible(self.treatment)) / float(self._divisible(self.base))
 
@@ -112,8 +105,6 @@ class Pair:
 
 @dataclass
 class MetricComparison:
-    """One metric's paired result, with the range across rungs and a bootstrap CI."""
-
     metric_key: str
     n_pairs: int
     ratio_geomean: float | None
@@ -123,31 +114,27 @@ class MetricComparison:
     ci_high: float | None
     verdict: str = "no_reading"
     beyond_noise: bool = False
-    #: The paired geomean 95% CI contains 1.0, so the effect size is unresolved.
     ci_spans_no_effect: bool = False
-    #: A contributing pair had a sub-floor arm, so the ratio is only a bound.
     bounded: bool = False
 
     @property
     def ci_rules_out_no_effect(self) -> bool:
-        """An interval exists AND it lies entirely on one side of 1.0."""
         if self.ci_low is None or self.ci_high is None:
             return False
         return not (self.ci_low <= 1.0 <= self.ci_high)
 
     @property
     def withheld(self) -> bool:
-        """Only the better side is withheld; an unresolved regression still counts toward the headline."""
+        """Only wins are withheld; unresolved regressions still count."""
         return self.verdict == "inconclusive"
 
     @property
     def unresolved(self) -> bool:
-        """Past the floor but no CI clears 1.0; a missing CI counts as unresolved, never as permission."""
+        """A missing CI counts as unresolved."""
         return self.beyond_noise and not self.ci_rules_out_no_effect
 
     @property
     def resolves_direction(self) -> bool:
-        """Cleared the floor AND its own CI, so this metric can speak for a headline."""
         return self.verdict in ("improved", "regressed")
 
     def to_json(self) -> dict[str, Any]:
@@ -171,7 +158,7 @@ def bootstrap_geomean_ci(
     confidence: float = 0.95,
     bootstrap_seed: int = 0,
 ) -> tuple[float | None, float | None]:
-    """Resamples over pairs, the unit that was randomised; resampling readings would discard the pairing."""
+    """Resample pairs, the randomised unit, to keep the pairing."""
 
     usable = [float(r) for r in ratios if r is not None and r > 0 and math.isfinite(r)]
     if len(usable) < 3:
@@ -199,8 +186,6 @@ def _geomean(values: Sequence[float]) -> float | None:
 
 @dataclass
 class AbResult:
-    """The whole comparison, including the reason it may not be quoted."""
-
     label: str
     identity_base: RunIdentity
     identity_treatment: RunIdentity
@@ -221,11 +206,11 @@ class AbResult:
         if self.regressions:
             return "FAIL"
         if self.headline_ratio is None:
-            # Unresolved metrics are excluded from the headline, so this is INCONCLUSIVE, not NO READING.
+            # Unresolved metrics leave the headline, so this may not be NO READING.
             if any(m.unresolved for m in self.metrics):
                 return "INCONCLUSIVE"
             return "NO READING"
-        # Dropping an unresolved mover can leave only flat metrics; do not claim no difference then.
+        # A dropped unresolved mover must not leave flat metrics reading as no difference.
         if any(m.unresolved for m in self.metrics) and not any(
             m.resolves_direction for m in self.metrics
         ):
@@ -263,8 +248,6 @@ def compare(
     is_null_control: bool = False,
     bootstrap_seed: int = 0,
 ) -> AbResult:
-    """Identity mismatch raises; unsupported data yields a VOID result, not an error."""
-
     assert_comparable(identity_base, identity_treatment)
 
     result = AbResult(
@@ -309,7 +292,7 @@ def compare(
             if not comparison.beyond_noise:
                 comparison.verdict = "within noise"
             elif worse:
-                # Deliberately asymmetric: an unresolved win is withheld, an unresolved loss keeps counting.
+                # Asymmetric on purpose: unresolved wins are withheld, losses still count.
                 comparison.verdict = (
                     "regressed (unresolved)" if comparison.ci_spans_no_effect else "regressed"
                 )
@@ -324,7 +307,6 @@ def compare(
                 )
             else:
                 comparison.verdict = "inconclusive" if comparison.unresolved else "improved"
-            # Unresolved metrics are excluded from the headline geomean so a wide-CI mover cannot dominate it.
             if not comparison.withheld:
                 weight = anchor.weight if anchor else 1.0
                 weighted_logs.append((weight, math.log(geo)))
@@ -335,7 +317,6 @@ def compare(
         result.headline_ratio = math.exp(sum(w * lg for w, lg in weighted_logs) / total_weight)
 
     if is_null_control:
-        # A null control showing a difference means the harness moved; nothing measured alongside counts.
         offenders = [
             f"{m.metric_key}: {abs((m.ratio_geomean - 1.0) * 100):.1f}%"
             for m in result.metrics
@@ -355,7 +336,7 @@ def compare(
 def noise_floor_from_null_control(
     null_control: AbResult, *, minimum_pct: float = 1.0
 ) -> tuple[float, str]:
-    """Measures spread only: bounded ratios are excluded, since they state a bound, not a deviation."""
+    """Measure spread only: bounded ratios are excluded, since they state a bound, not a deviation."""
 
     bounded = sum(1 for m in null_control.metrics if m.ratio_geomean is not None and m.bounded)
     deviations = [
@@ -384,8 +365,6 @@ def pairs_from_cells(
     treatment_cells: Mapping[int, Mapping[str, Measure]],
     metric_keys: Iterable[str] | None = None,
 ) -> list[Pair]:
-    """Dropping unmatched readings is right only because they have no partner to form a ratio."""
-
     keys = list(metric_keys) if metric_keys is not None else list(METRIC_BY_KEY)
     out: list[Pair] = []
     for rung in sorted(set(base_cells) & set(treatment_cells)):

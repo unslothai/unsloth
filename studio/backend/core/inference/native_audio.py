@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """No ML imports at load; torch/transformers load only after version and remote-code security gates."""
 
@@ -462,11 +449,26 @@ def native_audio_security_targets(
         targets.append(_higgs_tts3_codec_target(model_name, hf_token))
     else:
         targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
+    from utils.datasets.remote_images import is_network_share
+
+    # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.
+    hub_named = not Path(str(model_name).strip()).expanduser().exists()
+
+    def _refuse_share(target: str) -> str:
+        if hub_named and is_network_share(target):
+            raise ValueError(
+                f"{model_name} names a companion model on a network share ({target!r}). "
+                "Download it and load the model from a local folder instead."
+            )
+        return target
+
+    for companion in targets[1:]:
+        _refuse_share(companion)
     # A companion that is only an adapter loads its base instead, so the gates must see that base.
     for companion in targets[1:]:
         base = _companion_adapter_base(companion, hf_token)
         if base and base not in targets:
-            targets.append(base)
+            targets.append(_refuse_share(base))
     return targets
 
 
@@ -784,8 +786,7 @@ def native_audio_download_plan(model_name: str, hf_token: Optional[str] = None) 
         )
         if not siblings:
             raise ValueError(f"{repo_id} does not publish files required by its audio loader.")
-        # No audio loader names this repo, so its plan is every file: for a multi-quant GGUF repo, every quant.
-        # Refused even beside a checkpoint: ModelConfig.from_identifier loads a GGUF from such a repo, not the checkpoint.
+        # No audio loader means every file, so every quant; refused even beside a checkpoint, as a GGUF would load.
         if audio_type is None and any(
             len(quants) > 1 for quants in _gguf_quants(siblings).values()
         ):

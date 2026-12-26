@@ -93,8 +93,7 @@ pub(crate) enum OwnedBackendProbe {
     Verified(VerifiedOwnedBackend),
 }
 
-/// A port answered in full but named another owner. Unlike `owned_backend_not_found` (which
-/// includes silence), this proves the adopted backend is gone, so the watchdog skips the busy budget.
+/// Unlike silence, a full answer naming another owner proves the adopted backend is gone.
 pub(crate) const OWNED_BACKEND_OWNER_MISMATCH: &str = "owned_backend_owner_mismatch";
 
 pub(crate) fn probe_saw_a_different_owner(probe: &OwnedBackendProbe) -> bool {
@@ -176,7 +175,7 @@ fn probe_credential(body: &[u8], secret: &str) -> Result<ProbeCredential, String
 }
 
 pub(crate) fn desktop_candidate_ports() -> std::vec::IntoIter<u16> {
-    let configured = crate::desktop_port::configured_port(
+    let configured = crate::desktop_port::configured_or_saved(
         std::env::var_os(crate::desktop_port::PORT_ENV).as_deref(),
     )
     .ok()
@@ -277,8 +276,7 @@ fn ensure_studio_root_id_at_with_blank_observer(
         return Ok(None);
     }
 
-    // No lock for an existing id: it is published atomically, and locking would let a read-only
-    // share/ block startup.
+    // No lock for an existing id: locking would let a read-only share/ block startup.
     if let Some(existing) = read_studio_root_id_file(path)? {
         set_private_dir_permissions(parent);
         return Ok(Some(existing));
@@ -345,8 +343,7 @@ fn is_blank_studio_root_id(raw: &str) -> bool {
     raw.trim().is_empty()
 }
 
-// During publish's hard-link + unlink, Windows denies opening either name (ERROR_ACCESS_DENIED)
-// though the file is intact, so retry.
+// Windows may deny opening the file while publish hard-links and unlinks it, so retry.
 const STUDIO_ROOT_ID_READ_ATTEMPTS: usize = 5;
 const STUDIO_ROOT_ID_READ_BACKOFF: Duration = Duration::from_millis(20);
 
@@ -1020,8 +1017,6 @@ pub(crate) async fn probe_owned_backend_state(
         .await
 }
 
-/// With an explicit per-request budget: the watchdog's probes must survive multi-second GIL
-/// stalls during ML imports, which the default 2s does not.
 pub(crate) async fn probe_owned_backend_state_with_timeout(
     owner: BackendOwnerState,
     port: Option<u16>,
@@ -1095,8 +1090,7 @@ async fn probe_owned_backend_state_on_ports(
                 Err(reason) => return OwnedBackendProbe::Unmanageable { port, reason },
             }
         } else {
-            // Spawned backends come from the probed install; later watchdog checks need only
-            // ownership and liveness.
+            // Spawned backends come from the probed install, so ownership and liveness suffice.
             OwnedBackendReadiness::Ready
         };
         verified.push((port, readiness));
@@ -1223,8 +1217,7 @@ fn verified_owned_backend_metadata_at_path_with_expected(
     Ok(VerifiedOwnedBackendMetadata::NeedsProbe { owner, port })
 }
 
-/// False only when the pid is provably gone. An unresolvable pid counts as running (on Windows
-/// OpenProcess failing usually means another owner); callers treat running as the safe answer.
+/// An unresolvable pid counts as running, which callers treat as the safe answer.
 pub(crate) fn pid_is_not_dead(pid: u32) -> bool {
     process_liveness(pid) != PreviousAppPidStatus::Dead
 }
@@ -1288,10 +1281,52 @@ fn process_liveness(_pid: u32) -> PreviousAppPidStatus {
 pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let secret =
         read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
+    desktop_shutdown_via(&secret, |method, path, headers, body| {
+        http_request_blocking(port, method, path, headers, body)
+    })
+}
+
+/// Send the secret only over the connection whose liveness was verified; the port can change hands.
+pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
+    let expected = read_expected_studio_root_id()
+        .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
+    let secret =
+        read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
+    verified_port_http_shutdown_with(port, &expected, &secret)
+}
+
+fn verified_port_http_shutdown_with(
+    port: u16,
+    expected_studio_root_id: &str,
+    secret: &str,
+) -> Result<(), String> {
+    let mut stream = local_http_stream(port)?;
+    let liveness = http_exchange_on(&mut stream, port, "GET", "/api/liveness", &[], &[])?;
+    let liveness: Option<DesktopLiveness> = ((200..300).contains(&liveness.status))
+        .then(|| serde_json::from_slice(&liveness.body).ok())
+        .flatten();
+    let same_install = liveness.as_ref().is_some_and(|liveness| {
+        liveness.service.as_deref() == Some("Unsloth UI Backend")
+            && liveness.studio_root_id.as_deref() == Some(expected_studio_root_id)
+    });
+    if !same_install {
+        return Err(format!("port {port} does not serve this install's backend"));
+    }
+    if liveness.is_some_and(|liveness| liveness.desktop_owner.is_some()) {
+        return Err(format!("port {port} serves a desktop-owned backend"));
+    }
+    desktop_shutdown_via(secret, |method, path, headers, body| {
+        http_exchange_on(&mut stream, port, method, path, headers, body)
+    })
+}
+
+fn desktop_shutdown_via(
+    secret: &str,
+    mut send: impl FnMut(&str, &str, &[String], &[u8]) -> Result<SimpleHttpResponse, String>,
+) -> Result<(), String> {
     let login_body =
-        serde_json::to_vec(&DesktopLoginPayload { secret: &secret }).map_err(|e| e.to_string())?;
-    let login = http_request_blocking(
-        port,
+        serde_json::to_vec(&DesktopLoginPayload { secret }).map_err(|e| e.to_string())?;
+    let login = send(
         "POST",
         "/api/auth/desktop-login",
         &["Content-Type: application/json".to_string()],
@@ -1303,7 +1338,7 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
     if !(200..300).contains(&login.status) {
         return Err(format!("desktop login returned HTTP {}", login.status));
     }
-    let (path, header) = match probe_credential(&login.body, &secret)
+    let (path, header) = match probe_credential(&login.body, secret)
         .map_err(|e| format!("desktop login response invalid: {e}"))?
     {
         ProbeCredential::Bearer(token) => {
@@ -1315,12 +1350,24 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
             format!("X-Desktop-Secret: {secret}"),
         ),
     };
-    let shutdown = http_request_blocking(port, "POST", path, &[header], &[])?;
+    let shutdown = send("POST", path, &[header], &[])?;
     if (200..300).contains(&shutdown.status) {
         Ok(())
     } else {
         Err(format!("shutdown returned HTTP {}", shutdown.status))
     }
+}
+
+/// Long enough for a Windows refusal (~2s); a timeout or any other error is not proof of a free port.
+pub(crate) const PORT_REFUSAL_BUDGET: Duration = Duration::from_secs(3);
+
+pub(crate) fn port_refuses_connections_blocking(port: u16, budget: Duration) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    connect_was_refused(&TcpStream::connect_timeout(&addr, budget))
+}
+
+fn connect_was_refused<T>(attempt: &std::io::Result<T>) -> bool {
+    matches!(attempt, Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 pub(crate) fn port_is_listening_blocking(port: u16, timeout: Duration) -> bool {
@@ -1339,15 +1386,9 @@ fn read_desktop_secret() -> Result<Option<String>, String> {
     }
 }
 
-fn http_request_blocking(
-    port: u16,
-    method: &str,
-    path: &str,
-    extra_headers: &[String],
-    body: &[u8],
-) -> Result<SimpleHttpResponse, String> {
+fn local_http_stream(port: u16) -> Result<TcpStream, String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, LOCAL_HTTP_TIMEOUT)
+    let stream = TcpStream::connect_timeout(&addr, LOCAL_HTTP_TIMEOUT)
         .map_err(|e| format!("connect to 127.0.0.1:{port}: {e}"))?;
     stream
         .set_read_timeout(Some(LOCAL_HTTP_TIMEOUT))
@@ -1355,9 +1396,20 @@ fn http_request_blocking(
     stream
         .set_write_timeout(Some(LOCAL_HTTP_TIMEOUT))
         .map_err(|e| e.to_string())?;
+    Ok(stream)
+}
 
+fn write_http_request(
+    stream: &mut TcpStream,
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+    connection: &str,
+) -> Result<(), String> {
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: {connection}\r\n",
         body.len()
     )
     .into_bytes();
@@ -1368,10 +1420,90 @@ fn http_request_blocking(
     request.extend_from_slice(b"\r\n");
     request.extend_from_slice(body);
     stream.write_all(&request).map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())
+}
 
+fn http_request_blocking(
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+) -> Result<SimpleHttpResponse, String> {
+    let mut stream = local_http_stream(port)?;
+    write_http_request(
+        &mut stream,
+        port,
+        method,
+        path,
+        extra_headers,
+        body,
+        "close",
+    )?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    parse_http_response(&raw)
+}
+
+const MAX_LOCAL_HTTP_RESPONSE: usize = 1 << 20;
+
+/// One request on a kept-alive connection; anything but Content-Length framing fails closed.
+fn http_exchange_on(
+    stream: &mut TcpStream,
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[String],
+    body: &[u8],
+) -> Result<SimpleHttpResponse, String> {
+    write_http_request(
+        stream,
+        port,
+        method,
+        path,
+        extra_headers,
+        body,
+        "keep-alive",
+    )?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+        if raw.len() > MAX_LOCAL_HTTP_RESPONSE {
+            return Err("HTTP response headers too large".to_string());
+        }
+        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("connection closed before the HTTP response headers".to_string());
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    };
+    let headers = std::str::from_utf8(&raw[..header_end]).map_err(|e| e.to_string())?;
+    let content_length = headers
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .ok_or_else(|| "HTTP response without Content-Length".to_string())?;
+    if content_length > MAX_LOCAL_HTTP_RESPONSE {
+        return Err("HTTP response body too large".to_string());
+    }
+    let total = header_end + 4 + content_length;
+    while raw.len() < total {
+        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("connection closed before the HTTP response body".to_string());
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    }
+    raw.truncate(total);
     parse_http_response(&raw)
 }
 
@@ -1717,8 +1849,6 @@ mod tests {
         }
     }
 
-    /// Answers the first request then goes quiet. Later connections are parked, not closed (a reset
-    /// would be a different failure).
     async fn owned_backend_that_stalls_after_the_first_request() -> u16 {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -1756,9 +1886,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_stall_after_the_first_request_is_indistinguishable_from_a_foreign_port() {
-        // The probe cannot tell a stall from other failures, so the watchdog classifies its own
-        // read (`commands::adopted_failure_is_a_stall`). Only a full answer from another owner is
-        // decidable here.
         let port = owned_backend_that_stalls_after_the_first_request().await;
         let owner = BackendOwnerState::from_metadata(
             std::env::temp_dir().join("unsloth-stall-after-first-request.json"),
@@ -1860,9 +1987,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_taken_over_by_another_backend_is_reported_as_an_owner_mismatch() {
-        // A rebound port answers the pre-probe in full, so the probe must report the mismatch (the
-        // watchdog then keeps the normal strike budget). No `desktop_owner` key or a different token
-        // hash are both takeovers.
         for body in [
             r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","supports_desktop_auth":true,"supports_desktop_backend_ownership":true}"#,
             r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"desktop_owner":{"kind":"tauri","token_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}"#,
@@ -2488,5 +2612,129 @@ mod tests {
             previous_app_pid_status(std::process::id()),
             PreviousAppPidStatus::AliveOrCurrent
         );
+    }
+
+    /// Serves `bodies` on ONE connection; returns the request lines seen and connections accepted.
+    fn keep_alive_server(
+        bodies: Vec<&'static str>,
+    ) -> (u16, std::thread::JoinHandle<(Vec<String>, usize)>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(false).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut seen = Vec::new();
+            for body in bodies {
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    if socket.read(&mut byte).unwrap_or(0) == 0 {
+                        return (seen, 1);
+                    }
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&raw).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut request_body = vec![0u8; length];
+                socket.read_exact(&mut request_body).unwrap();
+                seen.push(head.lines().next().unwrap_or_default().to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+            listener.set_nonblocking(true).unwrap();
+            let extra = usize::from(listener.accept().is_ok());
+            (seen, 1 + extra)
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn verified_shutdown_sends_the_secret_only_on_the_connection_that_proved_the_install() {
+        let liveness = Box::leak(
+            format!(r#"{{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"{ROOT_ID}"}}"#)
+                .into_boxed_str(),
+        );
+        let (port, server) = keep_alive_server(vec![
+            liveness,
+            r#"{"access_token":"session-token"}"#,
+            r#"{"status":"shutting_down"}"#,
+        ]);
+
+        assert_eq!(
+            verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret"),
+            Ok(())
+        );
+        let (seen, connections) = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/liveness HTTP/1.1",
+                "POST /api/auth/desktop-login HTTP/1.1",
+                "POST /api/shutdown HTTP/1.1",
+            ]
+        );
+        assert_eq!(connections, 1);
+    }
+
+    #[test]
+    fn verified_shutdown_sends_no_login_to_another_install() {
+        let (port, server) = keep_alive_server(vec![
+            r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+            r#"{"access_token":"session-token"}"#,
+        ]);
+
+        assert!(verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret").is_err());
+        let (seen, _) = server.join().unwrap();
+        assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
+    }
+
+    #[test]
+    fn verified_shutdown_sends_no_login_to_a_desktop_owned_backend() {
+        let liveness = Box::leak(
+            format!(
+                r#"{{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"{ROOT_ID}","desktop_owner":{{"kind":"tauri","token_sha256":"abc"}}}}"#
+            )
+            .into_boxed_str(),
+        );
+        let (port, server) =
+            keep_alive_server(vec![liveness, r#"{"access_token":"session-token"}"#]);
+
+        assert!(verified_port_http_shutdown_with(port, ROOT_ID, "desktop-secret").is_err());
+        let (seen, _) = server.join().unwrap();
+        assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
+    }
+
+    #[test]
+    fn only_a_refusal_proves_a_port_free() {
+        let closed = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let budget = PORT_REFUSAL_BUDGET;
+        assert!(port_refuses_connections_blocking(closed, budget));
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let open = listener.local_addr().unwrap().port();
+        assert!(!port_refuses_connections_blocking(open, budget));
+    }
+
+    #[test]
+    fn a_connect_that_times_out_is_not_a_free_port() {
+        use std::io::{Error, ErrorKind};
+        let failed = |kind: ErrorKind| connect_was_refused::<()>(&Err(Error::from(kind)));
+        assert!(failed(ErrorKind::ConnectionRefused));
+        assert!(!failed(ErrorKind::TimedOut));
+        assert!(!failed(ErrorKind::WouldBlock));
+        assert!(!failed(ErrorKind::ConnectionReset));
     }
 }

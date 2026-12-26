@@ -11,7 +11,7 @@ import {
   DEFAULT_PER_MODEL_CONFIG,
   MAX_SEQ_LENGTH_MAX,
   DEFAULT_MAX_SEQ_LENGTH,
-  KV_CACHE_DTYPES,
+  STORABLE_KV_CACHE_DTYPES,
   mlxKvQuantLabel,
   normalizeMlxKvQuant,
   N_BATCH_MAX,
@@ -66,7 +66,6 @@ export type PresetLoadConfig = Pick<
   | "nCpuMoe"
 >;
 
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
 const VALID_SPECULATIVE_TYPES = new Set<string>(SPECULATIVE_TYPES);
 
 export const EMPTY_PRESET_LOAD_CONFIG: PresetLoadConfig = {
@@ -148,7 +147,7 @@ export function normalizePresetLoadConfig(
     mlxKvQuant: normalizeMlxKvQuant(partial.mlxKvQuant, partial.mlxKvBits),
     kvCacheDtype:
       typeof partial.kvCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
         ? partial.kvCacheDtype
         : null,
     speculativeType:
@@ -189,7 +188,7 @@ export function normalizePresetLoadConfig(
     loadMode: canonicalizeLoadMode(partial.loadMode),
     specDraftCacheDtype:
       typeof partial.specDraftCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
         ? partial.specDraftCacheDtype
         : null,
     ctxCheckpoints: normalizeCtxCheckpoints(partial.ctxCheckpoints),

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CUTLASS int8 race of shapes with no stored verdict runs after the first image (CPU, fakes only).
-
-Before, a fresh install raced every int8 weight shape inside the load (22-26 s on an L4) and again inside the first
-render (7-8 s), all before the first image. Those shapes now run the probed Triton kernel (same output, bit for bit)
-until the race has run between renders; its verdicts persist as before."""
-
 from __future__ import annotations
 
 import contextlib
@@ -24,7 +18,6 @@ torch = pytest.importorskip("torch")
 
 
 def _cut_dicts():
-    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps, including ones added after this file was written."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
 
 
@@ -44,9 +37,12 @@ def _clean(monkeypatch):
         cut.CUTLASS_ENV,
         defer.DEFER_ENV,
         defer.MAX_RENDERS_ENV,
+        defer.PER_RENDER_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
+    # These tests pin the quota schedule, so the quick race is off.
+    monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
     for d in _DICTS:
         d.clear()
     defer._reset_for_tests()
@@ -119,7 +115,6 @@ def _call(
     n = 64,
     k = 32,
 ):
-    """The operands one int8 GEMM call of ``m`` rows hands the op body (key = ``_key(n, k)``)."""
     a = torch.zeros(m, k, dtype = torch.int8)
     w = torch.zeros(n, k, dtype = torch.int8)
     xs = torch.ones(m, dtype = torch.float32)
@@ -137,6 +132,15 @@ def _wait_state(*states, timeout = 10.0):
     raise AssertionError(f"deferred race stuck: {defer.status()}")
 
 
+def _idle_spell(monkeypatch):
+    before = defer.idle_seconds()
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    with defer._COND:
+        defer._COND.notify_all()
+    _wait_state("done", "none")
+    monkeypatch.setenv(defer.IDLE_ENV, str(before))
+
+
 def _image_load(
     index,
     recs,
@@ -151,21 +155,17 @@ def test_first_render_does_not_wait_on_the_race(monkeypatch):
     table: dict = {}
     raced = _env(monkeypatch, table)
     plan = _image_load(0, [_rec()])
-    # nothing raced in the load: the shape runs the Triton kernel (no plan entry) until the race has run
     assert raced == [] and plan == {} and _key() not in g8._CUT_PLAN[0]
     assert defer.status()["state"] == "pending"
     t0 = time.perf_counter()
     assert defer.render_begin() is False
     assert time.perf_counter() - t0 < 0.5
-    # the render's large calls record their row bucket for the race (a 1024^2 FLUX.3 joint call: 4176 rows)
     g8._defer_note_rows(0, *_call(4176))
     g8._defer_note_rows(0, *_call(300))
     assert table["ck|rows"] == {repr(_key()): [4224]}
-    assert g8._cutlass_tile(0, *_call(4176)) is None  # the call stays on the Triton path
+    assert g8._cutlass_tile(0, *_call(4176)) is None
     time.sleep(0.2)
-    assert (
-        raced == [] and defer.status()["state"] == "pending"
-    )  # nothing races while the render runs
+    assert raced == [] and defer.status()["state"] == "pending"
     defer.render_end()
     _wait_state("done")
 
@@ -178,15 +178,14 @@ def test_race_runs_after_the_first_image_and_persists_its_verdict(monkeypatch):
     g8._defer_note_rows(0, *_call(4176))
     defer.render_end()
     st = _wait_state("done")
-    # the race the load used to run, at the first image's real row bucket, against the Triton kernel
-    assert raced == [(64, 512, False), (64, 4224, False), (64, 16384, False)]
+    # The 16384-row point waits for a call of 8192+ rows.
+    assert raced == [(64, 512, False), (64, 4224, False)]
     assert st["shapes"] == 1 and st["raced"] == 1 and st["won"] == 1
-    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: None}
     assert g8._cutlass_tile(0, *_call(4176)) == 8
-    # persisted like a load-time race: the next load reads it back
-    assert table["ck"][repr(_key())] == {"512": None, "4224": 8, "16384": 2}
+    assert g8._cutlass_tile(0, *_call(16400)) is None
+    assert table["ck"][repr(_key())] == {"512": None, "4224": 8, "16384": "unseen"}
     assert table["ck|rows"] == {repr(_key()): [4224]}
-    # the next render re-records its CUDA graphs on the winner, once; a nested pass never does
     assert defer.render_begin() is True
     defer.render_end()
     assert defer.render_begin() is False
@@ -194,11 +193,115 @@ def test_race_runs_after_the_first_image_and_persists_its_verdict(monkeypatch):
     defer._STATE["refresh"] = True
     assert defer.render_begin() is True
     defer._STATE["refresh"] = True
-    assert defer.render_begin() is False  # hires / Detailer pass inside the render
+    assert defer.render_begin() is False
     defer.render_end()
     defer.render_end()
     assert defer.render_begin() is True
     defer.render_end()
+
+
+def test_the_first_image_s_8192_row_calls_race_the_16384_row_point(monkeypatch):
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    g8._defer_note_rows(0, *_call(16400))
+    defer.render_end()
+    _wait_state("done")
+    assert raced == [(64, 512, False), (64, 4224, False), (64, 16384, False)]
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
+    assert table["ck"][repr(_key())] == {"512": None, "4224": 8, "16384": 2}
+    assert table["ck|rows"] == {repr(_key()): [4224, 16384]}
+
+
+def test_a_later_8192_row_call_races_the_16384_row_point_after_its_render(monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    assert defer.render_begin() is True
+    assert raced == [(64, 512, False), (64, 4224, False)]
+    a, w, xs, ws, bias = _call(16400)
+    g8._huge_later(0, w, xs, ws, bias)
+    g8._huge_later(0, w, xs, ws, bias)
+    assert g8._cutlass_tile(0, a, w, xs, ws, bias) is None
+    assert table["ck|rows"] == {repr(_key()): [4224, 16384]}
+    defer.render_end()
+    defer.render_begin()
+    assert raced[2:] == []
+    defer.render_end()
+    _idle_spell(monkeypatch)
+    defer.render_begin()
+    assert raced[2:] == [(64, 16384, False)]
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
+    assert g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
+    assert table["ck"][repr(_key())] == {"512": None, "4224": 8, "16384": 2}
+    defer.render_end()
+
+
+def test_the_16384_row_race_keeps_a_step_veto_made_while_it_waited(monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    defer.render_begin()
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: None}
+    g8._step_back(0, [(_key(), 4224)])
+    assert _key() not in g8._CUT_PLAN[0]
+    a, w, xs, ws, bias = _call(16400)
+    g8._huge_later(0, w, xs, ws, bias)
+    defer.render_end()
+    _idle_spell(monkeypatch)
+    defer.render_begin()
+    assert raced[-1] == (64, 16384, False)
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: None, 16384: 2}
+    assert g8._cutlass_tile(0, *_call(4176)) is None
+    assert g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
+    defer.render_end()
+
+
+def test_an_unseen_16384_row_point_defers_nothing_on_the_next_load(monkeypatch):
+    skey = repr(_key())
+    table = {"ck": {skey: {"512": None, "4224": 8, "16384": "unseen"}}, "ck|rows": {skey: [4224]}}
+    raced = _env(monkeypatch, table, stored = (1, 2, 8))
+    plan = _image_load(0, [_rec()])
+    assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: None}
+    assert defer.status()["state"] == "none" and not g8._CUT_DEFER_KEYS
+
+
+def test_a_stored_8192_row_call_defers_only_the_16384_row_point(monkeypatch):
+    skey = repr(_key())
+    table = {
+        "ck": {skey: {"512": None, "4224": 8, "16384": "unseen"}},
+        "ck|rows": {skey: [4224, 16384]},
+    }
+    raced = _env(monkeypatch, table, stored = (1, 2, 8))
+    _image_load(0, [_rec()])
+    assert raced == [] and defer.status()["state"] == "pending"
+    defer.render_begin()
+    defer.render_end()
+    _wait_state("done")
+    assert raced == [(64, 16384, False)]
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
+
+
+def test_a_video_load_races_the_16384_row_point_an_image_load_left(monkeypatch):
+    skey = repr(_key())
+    table = {"ck": {skey: {"512": None, "4224": 8, "16384": "unseen"}}, "ck|rows": {skey: [4224]}}
+    raced = _env(monkeypatch, table, stored = (1, 2, 8))
+    _image_load(0, [_rec()])
+    assert raced == [] and g8._CUT_PLAN[0][_key()][16384] is None
+    g8._plan_or_defer(0, [_rec()], True, False)
+    assert raced == [(64, 16384, False)]
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
+    assert not g8._CUT_HUGE_UNSEEN.get(0)
 
 
 def test_a_stored_verdict_races_and_defers_nothing(monkeypatch):
@@ -208,9 +311,7 @@ def test_a_stored_verdict_races_and_defers_nothing(monkeypatch):
     plan = _image_load(0, [_rec()])
     assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: 2}
     assert defer.status()["state"] == "none" and not g8._CUT_DEFER_KEYS
-    assert (
-        g8._cutlass_tile(0, *_call(4176)) == 8
-    )  # the first render already runs the winner, as before
+    assert g8._cutlass_tile(0, *_call(4176)) == 8
 
 
 def test_only_the_unstored_shapes_wait(monkeypatch):
@@ -219,11 +320,11 @@ def test_only_the_unstored_shapes_wait(monkeypatch):
     raced = _env(monkeypatch, table, stored = (1, 2, 8))
     plan = _image_load(0, [_rec(), _rec(96, 32), _rec(96, 32)])
     assert raced == [] and plan == {_key(): {512: None, 4096: 1, 16384: 2}}
-    assert defer.status()["shapes"] == 1  # one unit per shape, not per Linear
+    assert defer.status()["shapes"] == 1
     defer.render_begin()
     defer.render_end()
     _wait_state("done")
-    assert raced == [(96, 512, False), (96, 4096, False), (96, 16384, False)]
+    assert raced == [(96, 512, False), (96, 4096, False)]
 
 
 def test_opt_out_races_at_load(monkeypatch):
@@ -267,16 +368,16 @@ def test_a_render_waits_only_for_the_shape_in_flight(monkeypatch):
     t = threading.Thread(target = lambda: (defer.render_begin(), began.set()))
     t.start()
     time.sleep(0.2)
-    assert not began.is_set()  # the shape in flight finishes first (its timings stay clean)
+    assert not began.is_set()
     release.set()
     assert began.wait(10)
     t.join()
     time.sleep(0.3)
-    assert [r[0] for r in raced] == [64, 64, 64]  # the next shape waits for the render to end
+    assert [r[0] for r in raced] == [64, 64]
     assert defer.status()["waits"] == 1
     defer.render_end()
     _wait_state("done")
-    assert [r[0] for r in raced] == [64, 64, 64, 96, 96, 96]
+    assert [r[0] for r in raced] == [64, 64, 96, 96]
 
 
 def test_unload_drops_the_queued_race(monkeypatch):
@@ -299,9 +400,9 @@ def test_image_backend_render_hook(monkeypatch):
     backend._lock = threading.RLock()
     backend._state = types.SimpleNamespace(cuda_graphs = (handle,), bg_compile = None)
     with backend._int8_defer_render():
-        assert defer.allowed()  # a deferred speed install inside the render defers too
+        assert defer.allowed()
     assert resets == [] and not defer.allowed()
-    defer._STATE["refresh"] = True  # winners landed between renders
+    defer._STATE["refresh"] = True
     with backend._int8_defer_render():
         pass
     assert resets == [1]
@@ -314,8 +415,6 @@ def test_image_backend_render_hook(monkeypatch):
 
 
 def test_a_waiting_render_re_records_on_the_shape_that_just_won(monkeypatch):
-    """Each shape's winner is published with the refresh before a render waiting on it is let in, not only once the
-    whole card's job ends: else a graph recorded on that shape keeps replaying the Triton launches."""
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, "0")  # the idle-spell path alone
     release = threading.Event()
     racing = threading.Event()
@@ -338,12 +437,10 @@ def test_a_waiting_render_re_records_on_the_shape_that_just_won(monkeypatch):
     t.join(10)
     assert _key() in g8._CUT_PLAN[0]
     assert got == [True]
-    assert (
-        defer.status()["pending_units"] == 1
-    )  # the 96-row shape still waits for the next idle spell
+    assert defer.status()["pending_units"] == 1
     defer.render_end()
     _wait_state("done")
-    assert defer.render_begin() is True  # the 96-row shape won too
+    assert defer.render_begin() is True
     defer.render_end()
 
 
@@ -361,9 +458,6 @@ def test_a_shape_that_lost_asks_no_re_record(monkeypatch):
 
 
 def test_a_capture_on_another_card_never_waits_on_the_race(monkeypatch):
-    """The deferred unit holds only its own card off captures across its sustained timings: a video capture on another
-    card records meanwhile, one on the race's card waits (then runs eager), and a recording on the race's card makes
-    the unit retry later."""
     from core.inference import diffusion_cuda_graph as cg
 
     racing = threading.Event()
@@ -395,7 +489,7 @@ def test_a_capture_on_another_card_never_waits_on_the_race(monkeypatch):
 
         t = threading.Thread(target = capture_other_card)
         t.start()
-        assert entered.wait(2)  # no wait on the race of card 0
+        assert entered.wait(2)
         t.join(5)
         with pytest.raises(cg.CaptureRefused):
             with cg._capturing(0):
@@ -413,17 +507,16 @@ def test_a_capture_on_another_card_never_waits_on_the_race(monkeypatch):
     assert out == [0]
     assert not cg._DEVICE_HOLDS and not cg._DEVICE_DEPTH
     with cg._capturing(0):
-        pass  # the hold is gone
+        pass
     with cg._capturing(1):
-        assert g8._defer_unit(0, None, (), _key(), None) == 0  # another card records: the race runs
+        assert g8._defer_unit(0, None, (), _key(), None) == 0
     with cg._capturing(0):
-        assert g8._defer_unit(0, None, (), _key(), None) is False  # its own card records: retried
+        assert g8._defer_unit(0, None, (), _key(), None) is False
     assert not cg._DEVICE_HOLDS and not cg._DEVICE_DEPTH
 
 
 def test_the_race_frees_memory_only_while_no_card_records(monkeypatch):
-    """``torch.cuda.empty_cache`` frees cached blocks on every card: inside the deferred unit it never runs beside
-    another card's recording, and other threads keep the real one."""
+    """`torch.cuda.empty_cache` frees cached blocks on every card, so it must not run beside a recording."""
     from core.inference import diffusion_cuda_graph as cg
 
     freed = []
@@ -458,24 +551,23 @@ def test_the_race_frees_memory_only_while_no_card_records(monkeypatch):
     finally:
         done.set()
         t.join(5)
-    assert freed == []  # skipped beside card 1's recording
+    assert freed == []
     assert g8._defer_unit(0, None, (), _key(), None) == 0
     assert freed == [threading.get_ident()]
     assert torch.cuda.empty_cache is real and seen["inside"] is not real
 
 
 def test_a_failed_load_drops_only_its_own_shapes(monkeypatch):
-    """The pre-publication rollback cancels the shapes its own arm deferred (they hold its modules), not another's."""
     from core.inference import diffusion as diff
 
     raced = _env(monkeypatch, {})
-    with defer.allow():  # an earlier owner (a render) with a shape still queued
+    with defer.allow():
         g8._plan_or_defer(0, [_rec(96, 32)], True, False)
-    token = defer.arm()  # the failing load
+    token = defer.arm()
     try:
         g8._CUT_TRITON_ON[0] = True
         g8._plan_or_defer(0, [_rec()], True, False)
-        assert defer.status()["pending_units"] == 4  # (before + one shape) per owner
+        assert defer.status()["pending_units"] == 4
         diff._cancel_int8_defer_of_this_load()
     finally:
         defer.disarm(token)
@@ -483,16 +575,15 @@ def test_a_failed_load_drops_only_its_own_shapes(monkeypatch):
     assert list(g8._CUT_DEFER_KEYS[0]) == [
         g8._cut_key(96, 32, torch.float32, torch.bfloat16, False)
     ]
-    diff._cancel_int8_defer_of_this_load()  # not armed here: cancels nothing
+    diff._cancel_int8_defer_of_this_load()
     assert defer.status()["pending_units"] == 2
     defer.render_begin()
     defer.render_end()
     _wait_state("done")
-    assert [r[0] for r in raced] == [96, 96, 96]
+    assert [r[0] for r in raced] == [96, 96]
 
 
 def test_cancel_waits_for_a_finalizer_already_past_job_removal(monkeypatch):
-    """cancel() waits for a finalizer already past job removal; it must not touch a new load."""
     table: dict = {}
     _env(monkeypatch, table)
     finishing = threading.Event()
@@ -509,15 +600,14 @@ def test_cancel_waits_for_a_finalizer_already_past_job_removal(monkeypatch):
     defer.render_begin()
     defer.render_end()
     assert finishing.wait(10)
-    assert defer._STATE["refresh"] is True  # the shape's win was published with its unit
+    assert defer._STATE["refresh"] is True
     cancelled = threading.Event()
     t = threading.Thread(target = lambda: (g8.cancel_deferred_race(), cancelled.set()))
     t.start()
-    assert not cancelled.wait(0.3)  # the finalizer in flight belongs to the load being dropped
+    assert not cancelled.wait(0.3)
     release.set()
     assert cancelled.wait(10)
     t.join(5)
-    # the replacement load on the same card (a fresh one: nothing stored): nothing of the old one touches it
     monkeypatch.setattr(g8, "_defer_after", after)
     g8._CUT_PLAN.clear()
     g8._CUT_DONE.clear()
@@ -548,7 +638,7 @@ def test_a_finalizer_outliving_the_cancel_wait_touches_only_its_own_load(monkeyp
     defer.render_end()
     assert finishing.wait(10)
     monkeypatch.setattr(defer.cancel, "__defaults__", (0.2, None))
-    g8.cancel_deferred_race()  # gives up waiting
+    g8.cancel_deferred_race()
     monkeypatch.setattr(g8, "_defer_after", after)
     g8._CUT_PLAN.clear()
     g8._CUT_DONE.clear()
@@ -566,7 +656,7 @@ def test_a_finalizer_outliving_the_cancel_wait_touches_only_its_own_load(monkeyp
     deadline = time.perf_counter() + 5
     while defer.status()["running"] and time.perf_counter() < deadline:
         time.sleep(0.01)
-    assert _key() in g8._CUT_DEFER_KEYS[0]  # the replacement's key survives the old finalizer
+    assert _key() in g8._CUT_DEFER_KEYS[0]
     assert defer.status()["state"] == "pending"
     assert defer.render_begin() is False
     blocked.set()
@@ -575,8 +665,6 @@ def test_a_finalizer_outliving_the_cancel_wait_touches_only_its_own_load(monkeyp
 
 
 def test_a_complete_stored_race_is_served_without_a_stored_tile_verdict(monkeypatch):
-    """An upgrade that moves the tile-probe key (no stored tile verdict) keeps a card's complete stored races: the
-    load probes the tiles, as before the deferral, and the first image already runs the stored winner."""
     skey = repr(_key())
     table = {"ck": {skey: {"512": None, "4224": 8, "16384": 2}}, "ck|rows": {skey: [4224]}}
     raced = _env(monkeypatch, table, stored = None)
@@ -595,8 +683,6 @@ def test_an_incomplete_race_without_a_tile_verdict_still_waits(monkeypatch):
 
 
 def test_an_unrelated_gemm_edit_keeps_the_stored_tile_verdicts(monkeypatch):
-    """The tile-probe key covers the probe's own code, not every byte of diffusion_int8_gemm.py: an edit elsewhere
-    there (this deferral itself) must not drop every card's tile verdict on upgrade."""
     import pathlib
 
     from core.inference import diffusion_probe_cache as pc
@@ -617,17 +703,205 @@ def test_an_unrelated_gemm_edit_keeps_the_stored_tile_verdicts(monkeypatch):
 
     monkeypatch.setattr(pathlib.Path, "read_bytes", edited)
     assert digest() == before
-    # the probe's diffusion_int8_gemm input still keys it, through the race code digest in _probe_extra
+    # The probe's diffusion_int8_gemm input is still keyed, via the race code digest in _probe_extra.
     assert "tie_operands" in g8._RACE_SOURCES["diffusion_int8_gemm"]
 
 
-def _back_to_back(monkeypatch):
-    """A client that sends the next render as soon as one ends: no idle spell ever reaches the race."""
+def _back_to_back(
+    monkeypatch,
+    bound = "1",
+    per_render = "0",
+):
     monkeypatch.setenv(defer.IDLE_ENV, "600")
+    if bound is not None:
+        monkeypatch.setenv(defer.MAX_RENDERS_ENV, bound)
+    if per_render is not None:
+        monkeypatch.setenv(defer.PER_RENDER_ENV, per_render)
+
+
+def test_per_render_0_runs_no_race_inside_a_back_to_back_request(monkeypatch):
+    _back_to_back(monkeypatch, bound = None)
+    raced = _env(monkeypatch, {})
+    _image_load(0, [_rec(), _rec(96, 32)])
+    for _ in range(4):
+        t0 = time.perf_counter()
+        assert defer.render_begin() is False
+        assert time.perf_counter() - t0 < 0.5
+        g8._defer_note_rows(0, *_call(4176))
+        defer.render_end()
+    time.sleep(0.2)
+    st = defer.status()
+    assert defer.max_renders() == 0 and defer.per_render() == 0
+    assert raced == [] and st["drains"] == 0 and st["waits"] == 0 and st["state"] == "pending"
+    assert g8._cutlass_tile(0, *_call(4176)) is None
+    monkeypatch.setenv(defer.IDLE_ENV, "0.05")
+    with defer._COND:
+        defer._COND.notify_all()
+    _wait_state("done")
+    assert [r[0] for r in raced] == [64, 64, 96, 96]
+    t0 = time.perf_counter()
+    assert defer.render_begin() is True
+    assert time.perf_counter() - t0 < 0.5
+    defer.render_end()
+    assert defer.status()["waits"] == 0 and g8._cutlass_tile(0, *_call(4176)) == 8
+
+
+def _shapes(*ns):
+    return [_rec(n, 32) for n in ns]
+
+
+def _raced_shapes(raced):
+    return [n for i, (n, _m, _t) in enumerate(raced) if i == 0 or raced[i - 1][0] != n]
+
+
+def test_a_never_idle_client_races_one_shape_per_render(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    raced = _env(monkeypatch, {})
+    _image_load(0, _shapes(64, 96, 128))
+    refreshes, tiles = [], []
+    for r in range(1, 6):
+        refreshes.append(defer.render_begin())
+        assert _raced_shapes(raced) == [64, 96, 128][: r - 1], (r, raced)
+        tiles.append(g8._cutlass_tile(0, *_call(4176)))
+        g8._defer_note_rows(0, *_call(4176))
+        defer.render_end()
+    assert tiles == [None, 8, 8, 8, 8]
+    assert refreshes == [False, False, False, True, False]
+    st = _wait_state("done")
+    assert defer.per_render() == 1 and defer.max_renders() == 0
+    assert st["drains"] == 0 and st["trickled"] == 3 and st["won"] == 3 and st["gave_up"] == 0
+
+
+def test_the_next_request_waits_for_one_shape_never_the_rest(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    release = threading.Event()
+    racing = threading.Event()
+
+    def gate(n, m):
+        if n == 64:
+            racing.set()
+            assert release.wait(10)
+
+    raced = _env(monkeypatch, {}, gate = gate)
+    _image_load(0, _shapes(64, 96, 128))
+    defer.render_begin()
+    defer.render_end()
+    assert racing.wait(10)
+    out = []
+    t = threading.Thread(target = lambda: out.append(defer.render_begin()))
+    t.start()
+    time.sleep(0.2)
+    assert not out
+    release.set()
+    t.join(10)
+    assert out == [False]
+    time.sleep(0.3)
+    assert _raced_shapes(raced) == [64]
+    st = defer.status()
+    assert st["waits"] == 1 and st["pending_units"] == 2 and st["state"] == "running"
+    defer.render_end()
+    assert defer.render_begin() is False and _raced_shapes(raced) == [64, 96]
+    defer.render_end()
+
+
+def test_a_quota_unit_held_off_past_the_deadline_gives_up_for_the_load(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    _env(monkeypatch, {})
+    monkeypatch.setattr(g8, "_defer_unit", lambda *a_, **k_: False)
+    monkeypatch.setattr(defer, "_RETRY_S", 0.05)
+    monkeypatch.setattr(defer, "_WAIT_MAX_S", 0.3)
+    _image_load(0, _shapes(64, 96))
+    defer.render_begin()
+    defer.render_end()
+    t0 = time.perf_counter()
+    defer.render_begin()
+    assert 0.25 < time.perf_counter() - t0 < 2.0
+    assert defer.status()["gave_up"] == 1
+    defer.render_end()
+    monkeypatch.setattr(defer, "_WAIT_MAX_S", 5.0)
+    for _ in range(2):
+        t0 = time.perf_counter()
+        defer.render_begin()
+        assert time.perf_counter() - t0 < 0.5
+        defer.render_end()
+    assert defer.status()["gave_up"] == 1
+
+
+def test_the_finalizer_runs_before_the_render_after_the_last_quota_shape(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    done = []
+
+    def after():
+        done.append(len(done))
+        defer.request_refresh()
+
+    defer.schedule(0, [lambda: 1, lambda: 1], None, before = lambda: 0, after = after)
+    assert defer.render_begin() is False
+    defer.render_end()
+    assert defer.render_begin() is False and done == []
+    defer.render_end()
+    assert defer.render_begin() is True and done == [0]
+    defer.render_end()
+    assert defer.render_begin() is False
+    defer.render_end()
+    assert _wait_state("done")["trickled"] == 2
+
+
+def test_a_scoped_cancel_releases_another_owner_s_staged_refresh(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    defer.schedule(0, [lambda: 1], None, before = lambda: 0, after = lambda: None, owner = "a")
+    defer.schedule(0, [lambda: 1, lambda: 1], None, before = lambda: 0, after = lambda: None, owner = "b")
+    for _ in range(2):
+        assert defer.render_begin() is False
+        defer.render_end()
+    with defer._COND:
+        while defer._STATE["running"] or defer._STATE["quota"]:
+            defer._COND.wait(0.05)
+        assert defer._STATE["staged"] and defer._quota_units()
+    defer.cancel(owner = "b")
+    assert defer.render_begin() is True
+    defer.render_end()
+
+
+def test_an_idle_spell_runs_the_rest_and_re_records_at_once(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    raced = _env(monkeypatch, {})
+    _image_load(0, _shapes(64, 96, 128))
+    defer.render_begin()
+    defer.render_end()
+    assert defer.render_begin() is False and _raced_shapes(raced) == [64]
+    monkeypatch.setenv(defer.IDLE_ENV, "0.05")
+    defer.render_end()
+    _wait_state("done")
+    assert _raced_shapes(raced) == [64, 96, 128]
+    assert defer.render_begin() is True
+    defer.render_end()
+    assert defer.status()["drains"] == 0
+
+
+def test_the_per_render_quota_never_runs_during_a_background_compile(monkeypatch):
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    raced = _env(monkeypatch, {})
+    _image_load(0, _shapes(64, 96))
+    compiling = [True]
+    defer.render_begin()
+    defer.render_end(busy = lambda: compiling[0])
+    t0 = time.perf_counter()
+    assert defer.render_begin() is False and time.perf_counter() - t0 < 0.5
+    assert raced == []
+    compiling[0] = False
+    defer.render_end()
+    assert defer.render_begin() is False and _raced_shapes(raced) == [64]
+    defer.render_end()
+
+
+def test_per_render_parses(monkeypatch):
+    for raw, want in (("x", 1), ("-3", 0), ("", 1), (" 2 ", 2), ("0", 0)):
+        monkeypatch.setenv(defer.PER_RENDER_ENV, raw)
+        assert defer.per_render() == want
 
 
 def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
-    """Benchmark-style back-to-back renders: without the bound the race never ran (Triton, 3-6% slower on L4)."""
     _back_to_back(monkeypatch)
     release = threading.Event()
 
@@ -643,7 +917,6 @@ def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
     time.sleep(0.2)
     assert raced == [] and defer.status()["state"] == "pending"
     defer.render_end()
-    # image 1's end starts the race; render 2 waits for all of it, then re-records
     out = []
     t = threading.Thread(target = lambda: out.append(defer.render_begin()))
     t.start()
@@ -652,7 +925,7 @@ def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
     release.set()
     t.join(10)
     assert out == [True]
-    assert [r[0] for r in raced] == [64, 64, 64, 96, 96, 96]
+    assert [r[0] for r in raced] == [64, 64, 96, 96]
     st = defer.status()
     assert (
         st["state"] == "done" and st["won"] == 2 and st["pending_units"] == 0 and st["gave_up"] == 0
@@ -665,7 +938,6 @@ def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
 
 
 def test_the_drain_starts_when_image_1_ends_so_a_short_pause_absorbs_it(monkeypatch):
-    """A brief pause after image 1 absorbs the race: image 2 neither waits nor runs Triton."""
     _back_to_back(monkeypatch)
     raced = _env(monkeypatch, {})
     _image_load(0, [_rec(), _rec(96, 32)])
@@ -673,15 +945,69 @@ def test_the_drain_starts_when_image_1_ends_so_a_short_pause_absorbs_it(monkeypa
         defer.render_begin()
         defer.render_end()
     _wait_state("done")
-    assert len(raced) == 6
+    assert len(raced) == 4
     t0 = time.perf_counter()
     assert defer.render_begin() is True
     assert time.perf_counter() - t0 < 0.5 and defer.status()["waits"] == 0
     defer.render_end()
 
 
+def test_a_back_to_back_render_waits_for_the_race_not_for_idle_work(monkeypatch):
+    _back_to_back(monkeypatch)
+    ran = []
+
+    def unit(name, s = 0.25):
+        def run():
+            time.sleep(s)
+            ran.append(name)
+            return 0
+
+        return run
+
+    defer.schedule(0, [unit("race")], None, before = lambda: 0, after = lambda: None, owner = 1)
+    defer.schedule(
+        0,
+        [unit("check1"), unit("check2"), unit("check3")],
+        None,
+        before = lambda: 0,
+        after = lambda: None,
+        owner = 1,
+        drain = False,
+    )
+    assert defer.render_begin() is False
+    defer.render_end()
+    t0 = time.perf_counter()
+    defer.render_begin()
+    waited = time.perf_counter() - t0
+    assert ran == ["race"], ran
+    assert waited < 0.6, waited
+    assert defer.status()["pending_units"] == 4
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    defer.render_end()
+    deadline = time.perf_counter() + 10
+    while len(ran) < 4 and time.perf_counter() < deadline:
+        time.sleep(0.02)
+    assert ran == ["race", "check1", "check2", "check3"], ran
+    ran.clear()
+    defer.schedule(
+        0,
+        [unit("c1", 0.3), unit("c2", 0.3)],
+        None,
+        before = lambda: 0,
+        after = lambda: None,
+        owner = 1,
+        drain = False,
+    )
+    defer.render_begin()
+    defer.render_end()
+    time.sleep(0.1)
+    t0 = time.perf_counter()
+    defer.render_begin()
+    assert time.perf_counter() - t0 < 0.45 and ran == ["c1"], ran
+    defer.render_end()
+
+
 def _held_race(monkeypatch):
-    """Back to back, with the race's first unit held open until the returned event is set."""
     _back_to_back(monkeypatch)
     release, racing = threading.Event(), threading.Event()
 
@@ -705,7 +1031,6 @@ def _begin_in_thread(**kw):
 
 
 def test_a_stuck_unit_never_holds_a_render_past_the_deadline(monkeypatch):
-    """Drain and in-flight waits share one deadline; after it no render of this load waits again."""
     release, racing, raced = _held_race(monkeypatch)
     monkeypatch.setattr(defer, "_WAIT_MAX_S", 0.2)
     for _ in range(1):
@@ -722,7 +1047,7 @@ def test_a_stuck_unit_never_holds_a_render_past_the_deadline(monkeypatch):
         assert st["gave_up"] == 1 and st["running"]
         defer.render_end()
         monkeypatch.setattr(defer, "_WAIT_MAX_S", 5.0)
-        for _ in range(2):  # the unit is still stuck: later renders neither drain nor wait on it
+        for _ in range(2):
             t0 = time.perf_counter()
             defer.render_begin()
             assert time.perf_counter() - t0 < 1.0
@@ -734,7 +1059,6 @@ def test_a_stuck_unit_never_holds_a_render_past_the_deadline(monkeypatch):
 
 
 def test_a_cancel_releases_a_render_waiting_on_the_race(monkeypatch):
-    """The generation's cancel event ends a drain / in-flight wait at once."""
     release, racing, raced = _held_race(monkeypatch)
     for _ in range(1):
         defer.render_begin()
@@ -756,7 +1080,6 @@ def test_a_cancel_releases_a_render_waiting_on_the_race(monkeypatch):
 
 
 def test_a_cancel_releases_a_render_waiting_on_an_idle_spell_unit(monkeypatch):
-    """The same for #19308's own wait: a render arriving while an idle-spell unit runs."""
     release, racing = threading.Event(), threading.Event()
 
     def gate(n, m):
@@ -791,10 +1114,8 @@ def test_the_bound_is_configurable_and_0_waits_for_an_idle_spell(monkeypatch):
         defer.render_begin()
         defer.render_end()
     time.sleep(0.2)
-    assert (
-        raced == [] and defer.status()["drains"] == 0
-    )  # #19308's behaviour: only an idle spell runs it
-    for bad, want in (("x", 1), ("-3", 0), ("", 1), (" 4 ", 4)):
+    assert raced == [] and defer.status()["drains"] == 0
+    for bad, want in (("x", 0), ("-3", 0), ("", 0), (" 4 ", 4), ("1", 1)):
         monkeypatch.setenv(defer.MAX_RENDERS_ENV, bad)
         assert defer.max_renders() == want
 
@@ -810,9 +1131,7 @@ def test_a_bound_of_2_runs_the_race_before_image_3(monkeypatch):
     time.sleep(0.2)
     assert raced == []
     defer.render_end()
-    assert (
-        defer.render_begin() is True and len(raced) == 3
-    )  # image 2's end ran it, image 3 re-records
+    assert defer.render_begin() is True and len(raced) == 2
     defer.render_end()
 
 
@@ -820,19 +1139,19 @@ def test_a_nested_pass_never_runs_the_race(monkeypatch):
     _back_to_back(monkeypatch)
     raced = _env(monkeypatch, {})
     _image_load(0, [_rec()])
-    compiling = [True]  # keeps render 2's end from starting the drain
+    compiling = [True]
     for _ in range(2):
         defer.render_begin()
         defer.render_end(busy = lambda: compiling[0])
     compiling[0] = False
     defer._STATE["active"] = 1
-    assert defer.render_begin() is False  # nested pass
+    assert defer.render_begin() is False
     time.sleep(0.2)
     assert raced == [] and defer.status()["drains"] == 0
     defer.render_end()
     defer.render_end()
     _wait_state("done")
-    assert len(raced) == 3 and defer.status()["drains"] == 1
+    assert len(raced) == 2 and defer.status()["drains"] == 1
     assert defer.render_begin() is True
     defer.render_end()
 
@@ -845,18 +1164,15 @@ def test_the_bound_waits_for_a_background_compile(monkeypatch):
     for _ in range(2):
         defer.render_begin()
         defer.render_end(busy = lambda: compiling[0])
-    assert (
-        defer.render_begin() is False
-    )  # a compile is running: this render goes on, the next one asks again
+    assert defer.render_begin() is False
     defer.render_end(busy = lambda: compiling[0])
     assert raced == [] and defer.status()["drains"] == 0
     compiling[0] = False
-    assert defer.render_begin() is True and len(raced) == 3
+    assert defer.render_begin() is True and len(raced) == 2
     defer.render_end()
 
 
 def test_an_idle_spell_restarts_the_back_to_back_count(monkeypatch):
-    """A unit raced in an idle spell means the client is not back to back: the remaining shapes get the full bound."""
     release = threading.Event()
 
     def gate(n, m):
@@ -869,7 +1185,7 @@ def test_an_idle_spell_restarts_the_back_to_back_count(monkeypatch):
     defer.render_begin()
     defer.render_end()
     deadline = time.perf_counter() + 10
-    while [r[0] for r in raced] != [64, 64, 64] and time.perf_counter() < deadline:
+    while [r[0] for r in raced] != [64, 64] and time.perf_counter() < deadline:
         time.sleep(0.01)
     assert defer._STATE["ended"] == 0
     release.set()
@@ -877,9 +1193,8 @@ def test_an_idle_spell_restarts_the_back_to_back_count(monkeypatch):
     assert defer.status()["drains"] == 0
 
 
-@pytest.mark.parametrize("bound", ["", "0"])
+@pytest.mark.parametrize("bound", ["", "0", "1"])
 def test_an_idle_gap_still_runs_the_race_without_a_wait(monkeypatch, bound):
-    """A pausing client (Studio UI) gets the race after image 1 with no render waiting, bound on or off."""
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, bound)
     monkeypatch.setenv(defer.IDLE_ENV, "0.05")
     raced = _env(monkeypatch, {})
@@ -887,21 +1202,23 @@ def test_an_idle_gap_still_runs_the_race_without_a_wait(monkeypatch, bound):
     defer.render_begin()
     defer.render_end()
     _wait_state("done")
-    assert [r[0] for r in raced] == [64, 64, 64, 96, 96, 96]
+    assert [r[0] for r in raced] == [64, 64, 96, 96]
     t0 = time.perf_counter()
     assert defer.render_begin() is True
     assert time.perf_counter() - t0 < 0.5
     defer.render_end()
     st = defer.status()
     assert st["waits"] == 0 and st["won"] == 2
-    assert st.get("drains", 0) == (1 if bound == "" else 0)
+    assert st.get("drains", 0) == (1 if bound == "1" else 0)
 
 
 def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
     from core.inference.diffusion import DiffusionBackend
 
     seen = []
-    monkeypatch.setattr(defer, "render_begin", lambda cancel = None: seen.append(cancel) or False)
+    monkeypatch.setattr(
+        defer, "render_begin", lambda cancel = None, key = None: seen.append(cancel) or False
+    )
     backend = object.__new__(DiffusionBackend)
     backend._lock = threading.RLock()
     backend._state = types.SimpleNamespace(cuda_graphs = (), bg_compile = None)
@@ -910,4 +1227,28 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
         pass
     assert seen == [ev]
     src = __import__("inspect").getsource(DiffusionBackend.generate)
-    assert "self._int8_defer_render(cancel)" in src
+    assert "self._int8_defer_render(\n                cancel," in src
+
+
+def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    defer.render_begin()
+    a, w, xs, ws, bias = _call(16400)
+    g8._huge_later(0, w, xs, ws, bias)
+    g8.cancel_deferred_race()
+    defer.render_end()
+    assert raced == [(64, 512, False), (64, 4224, False)]
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._huge_later(0, w, xs, ws, bias)
+    defer.render_end()
+    _idle_spell(monkeypatch)
+    defer.render_begin()
+    assert raced[2:] == [(64, 16384, False)] and g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
+    defer.render_end()

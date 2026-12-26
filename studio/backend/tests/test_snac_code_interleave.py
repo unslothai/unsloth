@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_preprocess_snac_dataset`` copies each SNAC level to the host once instead of seven ``.item()``
-reads per frame: rows, skips, progress and stop boundaries must match the old per-scalar loop."""
+"""Rows, skips, progress and stop boundaries must match a per-scalar .item() loop."""
 
 import ast
 import re
 import sys
+import tempfile
 import textwrap
 import types
 from pathlib import Path
@@ -15,6 +15,8 @@ import numpy as np
 import pytest
 import torch
 from datasets import Dataset
+
+from utils.datasets.audio_rows import ArrowRows
 
 _TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 
@@ -60,7 +62,7 @@ def _codes_for(row, dtype):
         levels[1][0, 2:4] = levels[1][0, 0:2]
         levels[2][0, 4:8] = levels[2][0, 0:4]
     if row % 13 == 6:
-        levels[1] = levels[1][:, :1]  # short middle level: the existing catch-and-skip
+        levels[1] = levels[1][:, :1]  # short middle level: catch-and-skip
     if row % 17 == 7:
         levels[2] = levels[2][:, : 4 * frames - 1]
     if row % 19 == 8:
@@ -113,6 +115,10 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
 
         def __init__(self):
             self.checks = 0
+            self.rows_dir = tempfile.TemporaryDirectory()
+
+        def _audio_rows(self, writer_batch_size = 8):
+            return ArrowRows(self.rows_dir.name, writer_batch_size)
 
         @property
         def should_stop(self):
@@ -174,7 +180,7 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         dataset = namespace["_preprocess_snac_dataset"](owner, Rows(rows))
     except ValueError as error:
         return ("raised", str(error)), events
-    return (dataset.to_dict(), dataset._fingerprint), events
+    return dataset.to_dict(), events
 
 
 @pytest.mark.parametrize("dtype", [torch.int64, torch.int32, torch.int16, torch.uint8])

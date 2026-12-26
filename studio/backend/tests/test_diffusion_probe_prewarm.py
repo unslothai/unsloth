@@ -162,6 +162,16 @@ def test_prewarm_spreads_over_threads_and_survives_failing_launches(monkeypatch)
     assert len(names) == 2
 
 
+def test_a_single_job_still_runs(monkeypatch):
+    # An sm_89 card loading a non-ConvRot family warms just the arch tile: that lone job must compile ahead too.
+    _fake_card(monkeypatch)
+    calls = []
+    monkeypatch.setattr(cq, "probe_warm_jobs", lambda index, rotq = True, producer = False: [])
+    assert cq.prewarm_probe_kernels(0, extra = (lambda: calls.append(1),)) == 1
+    assert calls == [1]
+    assert cq.prewarm_probe_kernels(0, extra = ()) == 0
+
+
 def test_kill_switch_and_capture_run_nothing(monkeypatch):
     _fake_card(monkeypatch)
     calls = []
@@ -210,8 +220,9 @@ def test_gemm_probe_jobs_cover_device_config_candidates(monkeypatch):
     monkeypatch.setattr(gemm, "_probe", lambda index, cfg, tma = False: probed.append(cfg) or True)
     for job in gemm._gemm_probe_jobs(0):
         job()
+    # The fallback tile is probed only when the arch tile fails: it compiles then, not on every passing card.
     expected = []
-    for cfg in (want, gemm._FALLBACK_CONFIG, *(rule[4] for rule in gemm.shape_tiles((8, 9)))):
+    for cfg in (want, *(rule[4] for rule in gemm.shape_tiles((8, 9)))):
         if cfg not in expected:
             expected.append(cfg)
     assert probed == expected

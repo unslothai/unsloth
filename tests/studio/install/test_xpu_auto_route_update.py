@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""install.sh's Intel GPU route survives `unsloth studio update`: _ensure_xpu_torch acts on the
-resolved xpu backend, or the xpu flavor the install recorded, and on nothing else unpinned."""
 
 import importlib.util
 import re
@@ -21,7 +19,6 @@ _SPEC.loader.exec_module(stack)
 
 
 def _pci(monkeypatch, tmp_path, *devices):
-    """A fake PCI tree of (vendor, device, class) functions."""
     root = tmp_path / "pci"
     root.mkdir(exist_ok = True)
     for old in root.iterdir():
@@ -200,7 +197,7 @@ def test_the_unpinned_route_is_revalidated(monkeypatch, tmp_path, backend, recor
 
 
 def test_a_stated_xpu_backend_is_not_revalidated(monkeypatch, tmp_path):
-    # Not install.sh's resolved answer: the user asked for XPU, so a hidden Arc does not undo it.
+    # The user asked for XPU, so a hidden Arc does not undo it.
     _pci(monkeypatch, tmp_path)
     monkeypatch.delenv("UNSLOTH_TORCH_BACKEND_SOURCE")
     assert _run("xpu", None).called

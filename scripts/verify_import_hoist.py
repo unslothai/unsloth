@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Scope-aware check for dangling aliases and silent rename clashes in import hoists (_b -> b)."""
+"""Scope-aware check for dangling aliases and silent rename clashes in import hoists."""
 
 from __future__ import annotations
 
@@ -66,7 +66,6 @@ class Scope:
 
 
 def _import_target(node: ast.AST, alias: ast.alias) -> tuple[str, str]:
-    """Return (bound_name, canonical_target_id) for one import alias."""
     if isinstance(node, ast.Import):
         bound = alias.asname or alias.name.split(".")[0]
         return bound, f"import:{alias.name}"
@@ -76,15 +75,12 @@ def _import_target(node: ast.AST, alias: ast.alias) -> tuple[str, str]:
 
 
 def _is_literal_ref(node: ast.AST) -> bool:
-    """Whether `node` names `Literal`, however it was imported (`Literal`, `t.Literal`)."""
     if isinstance(node, ast.Name):
         return node.id == "Literal"
     return isinstance(node, ast.Attribute) and node.attr == "Literal"
 
 
 class _Builder(ast.NodeVisitor):
-    """Builds the scope tree + bindings, and records every (scope, Name-load)."""
-
     def __init__(self):
         self.module = Scope("module", "<module>", None)
         self.uses: list[tuple[Scope, str, int]] = []
@@ -101,13 +97,7 @@ class _Builder(ast.NodeVisitor):
         _depth: int = 0,
         _lineno: int = 0,
     ) -> None:
-        """Record annotation names as SOFT uses: an import used only in an annotation
-        counts as used, but a forward-ref name is never 'unresolved'.
-
-        A QUOTED annotation is one too: `Optional["T"]` keeps the name in an ast.Constant,
-        invisible to a Name walk, so a TYPE_CHECKING import reached only that way read as
-        unused and blocked correct code. Parse the string and walk what it denotes.
-        """
+        """Record annotation names, quoted ones included, as soft uses: used, but never unresolved."""
         if node is None:
             return
         # Literal[...] holds values, not type names; crediting them would hide a real finding.
@@ -354,6 +344,14 @@ class _Builder(ast.NodeVisitor):
             else:
                 self._visit_expr(node.elt, child)
             return
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "usefixtures"
+        ):
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.soft_uses.append((scope, arg.value, arg.lineno))
         if isinstance(node, ast.NamedExpr):  # walrus binds in enclosing scope
             self._visit_expr(node.value, scope)
             if isinstance(node.target, ast.Name):
@@ -369,9 +367,6 @@ class _Builder(ast.NodeVisitor):
         self._visit_body(tree.body, self.module)
 
 
-# ---------------------------------------------------------------- resolution
-
-
 def _any_star(scope: Scope) -> bool:
     c = scope
     while c is not None:
@@ -382,8 +377,7 @@ def _any_star(scope: Scope) -> bool:
 
 
 def _resolve(scope: Scope, name: str):
-    """LEGB resolution. Returns (status, bindings); status in
-    {'local','import','other','builtin','star','unresolved'}."""
+    """LEGB lookup; status is local, import, other, builtin, star or unresolved."""
     start = scope
     if name in scope.globals:
         chain = [_module_of(scope)]
@@ -424,7 +418,7 @@ def _enclosing_functions(scope: Scope) -> list[Scope]:
 
 
 def _legb_chain(scope: Scope) -> list[Scope]:
-    """Immediate scope, then enclosing scopes skipping class scopes, then module."""
+    """Enclosing class scopes are skipped, as in Python's own name lookup."""
     chain = [scope]
     p = scope.parent
     while p is not None:
@@ -433,9 +427,6 @@ def _legb_chain(scope: Scope) -> list[Scope]:
                 chain.append(p)
         p = p.parent
     return chain
-
-
-# ---------------------------------------------------------------- analysis
 
 
 def _analyze(src: str):
@@ -502,12 +493,10 @@ def _git_show(ref: str, path: str) -> str | None:
 
 
 def _is_package_init(path: str) -> bool:
-    """True for a package __init__.py, where __all__ means "public re-export"."""
     return PurePosixPath(str(path).replace("\\", "/")).name == "__init__.py"
 
 
 def _from_parts(target: str) -> tuple[str, str] | None:
-    """("module", "name") for a `from:module:name` target id, else None."""
     if not target.startswith("from:"):
         return None
     mod, _, name = target[len("from:") :].rpartition(":")
@@ -515,12 +504,7 @@ def _from_parts(target: str) -> tuple[str, str] | None:
 
 
 def _is_definition_move(lost: set[str], gained: set[str], moved) -> bool:
-    """Every lost `from:old:N` pairs with one gained `from:new:N` that `moved` confirms.
-
-    A function-local `from old import N` re-pointed to `from new import N` after N itself moved to
-    `new` binds the same object; the module-level relocation check above cannot see that because
-    neither import is at module level.
-    """
+    """Every lost `from:old:N` must pair with one gained `from:new:N` that `moved` confirms."""
     if moved is None or not lost or len(lost) != len(gained):
         return False
     gained_by_name: dict[str, list[str]] = {}
@@ -546,15 +530,7 @@ def compare(
     path: str,
     moved = None,
 ) -> list[tuple[str, str]]:
-    """Return list of (severity, message). severity in BLOCKER/WARN/INFO.
-
-    Blocker signals (precise, no relocation false-positives):
-      UNRESOLVED-NEW    - a load became undefined (dangling alias / removed import).
-      NEW-UNUSED-HOIST  - a module-level import added by this change is resolved by
-                          NO load (un-normalized alias or wrong rename target).
-      TARGET-CHANGED    - same (scope, name) load resolves to a different import
-                          target before vs after (a same-name re-point).
-    """
+    """Returns (severity, message) pairs; severity is BLOCKER, WARN or INFO."""
     a = _analyze(before_src)
     b = _analyze(after_src)
     findings: list[tuple[str, str]] = []
@@ -587,7 +563,6 @@ def compare(
                 )
             )
 
-    # Module-level import no load resolves to, that is new or was used before.
     for n, tids in b["module_import_targets"].items():
         if tids & after_used:
             continue
@@ -654,7 +629,6 @@ def compare(
         for n in sorted(new):
             findings.append(("WARN", f"{path}: AMBIGUOUS-BIND '{n}' import+non-import in {scope}"))
 
-    # Informational: remaining cases are relocated code.
     for scope, tbefore in a["targets_by_scope"].items():
         tafter = b["targets_by_scope"].get(scope, set())
         for t in sorted(tbefore - tafter):
@@ -667,8 +641,17 @@ def compare(
     return findings
 
 
-# ---------------------------------------------------------------- self-test
 _SELF_TESTS = {
+    "usefixtures_string_use": (
+        "import pytest\n@pytest.mark.parametrize('x', [1])\ndef test_a(x):\n    pass\n",
+        "import pytest\nfrom iso import fx\n@pytest.mark.usefixtures('fx')\ndef test_a():\n    pass\n",
+        None,
+    ),
+    "usefixtures_other_name_unused": (
+        "import pytest\ndef test_a():\n    pass\n",
+        "import pytest\nfrom iso import fx\n@pytest.mark.usefixtures('other')\ndef test_a():\n    pass\n",
+        "BLOCKER",
+    ),
     "dangling_alias": (
         "import os\ndef f():\n    import glob as _b\n    return _b.glob('*')\n",
         "import os\nimport glob\ndef f():\n    return _b.glob('*')\n",
@@ -782,7 +765,6 @@ _SELF_TESTS = {
         "    return x\n",
         None,
     ),
-    # A function-local import re-pointed after the definition itself moved binds the same object.
     "local_import_follows_a_moved_definition": (
         "def f():\n    from pkg.old import helper\n    return helper()\n",
         "def f():\n    from pkg.new import helper\n    return helper()\n",
@@ -790,7 +772,6 @@ _SELF_TESTS = {
         "<local_import_follows_a_moved_definition>",
         lambda old, new: (old, new) == ("from:pkg.old:helper", "from:pkg.new:helper"),
     ),
-    # The same re-point when the definition did not move is still a clash.
     "local_import_re_pointed_without_a_move_is_blocked": (
         "def f():\n    from pkg.old import helper\n    return helper()\n",
         "def f():\n    from pkg.new import helper\n    return helper()\n",
@@ -798,7 +779,6 @@ _SELF_TESTS = {
         "<local_import_re_pointed_without_a_move_is_blocked>",
         lambda old, new: False,
     ),
-    # A rename (helper -> other_helper's module binding under a new name) is never a move.
     "local_import_renamed_across_modules_is_blocked": (
         "def f():\n    from pkg.old import helper\n    return helper()\n",
         "def f():\n    from pkg.new import other as helper\n    return helper()\n",
@@ -835,8 +815,7 @@ def _self_test() -> int:
 
 
 def _pyflakes_undefined(path: str) -> set[str] | None:
-    """Return the set of names pyflakes reports as 'undefined name' for `path`,
-    or None if pyflakes failed to run/parse the file."""
+    """None means pyflakes failed to run or could not parse the file."""
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pyflakes", path], capture_output = True, text = True
@@ -854,9 +833,7 @@ def _pyflakes_undefined(path: str) -> set[str] | None:
 
 
 def audit_files(paths: list[str]) -> int:
-    """Single-version robustness audit: confirm the analyzer doesn't crash, then
-    cross-check its 'unresolved' names against pyflakes. A name the resolver flags
-    that pyflakes accepts is a tool false positive."""
+    """A name the resolver flags but pyflakes accepts is a tool false positive."""
     n_files = n_err = n_fp = n_syntax = 0
     fp_detail: dict[str, set[str]] = {}
     err_detail: dict[str, str] = {}
@@ -906,7 +883,6 @@ def audit_files(paths: list[str]) -> int:
 
 
 def _dunder_all_names(src: str) -> set[str]:
-    """Names a module publishes via __all__, i.e. deliberate re-exports."""
     out: set[str] = set()
     try:
         tree = ast.parse(src)
@@ -931,8 +907,7 @@ def _dunder_all_names(src: str) -> set[str]:
 
 
 def _top_level_binding(src: str | None, name: str):
-    """How a module binds `name` at top level: "def", ("import", module, original_name), None, or "ambiguous"
-    when it is bound more than once (a later binding can shadow the definition) or by a plain `import`."""
+    """Returns "ambiguous" when `name` is bound more than once or by a plain `import`."""
     if src is None:
         return None
     try:
@@ -1009,15 +984,14 @@ def _top_level_binding(src: str | None, name: str):
     visit(tree.body)
     if not found:
         return None
-    # The scan above classifies the common shapes; any second binding site, in whatever form, makes it ambiguous.
+    # Any second binding site, in whatever form, makes the name ambiguous.
     if len(found) > 1 or _module_binding_sites(tree, name) > 1:
         return "ambiguous"
     return found[0]
 
 
 def _module_binding_sites(tree: ast.Module, name: str) -> int:
-    """Every place that binds or unbinds `name` in module scope: assignment / del / for / with / walrus targets,
-    `except ... as`, match captures, imports (and `import *`), def / class, plus `global name` anywhere."""
+    """Counts every place that binds or unbinds `name` in module scope, plus `global name` anywhere."""
     count = 0
 
     def visit(node) -> None:
@@ -1066,14 +1040,13 @@ def _module_binding_sites(tree: ast.Module, name: str) -> int:
 
 
 def _module_paths(module: str, importer: str) -> list[str]:
-    """Candidate repo paths for `module` as imported from the file `importer`."""
     importer_dir = PurePosixPath(str(importer).replace("\\", "/")).parent
     if module.startswith("."):
         level = len(module) - len(module.lstrip("."))
         base = importer_dir
         for _ in range(level - 1):
             base = base.parent
-        # The repo root is not a package: a relative import that reaches it (or climbs past it) cannot resolve.
+        # The repo root is not a package, so a relative import that reaches it cannot resolve.
         if str(base) in ("", "."):
             return []
         rest = module.lstrip(".")
@@ -1109,7 +1082,7 @@ def _git_moved(before_ref: str, after_ref: str, importer: str):
         near: str,
         hops: int = 0,
     ):
-        """(path, name) of the definition `from module import name` reaches at `ref`, following re-exports."""
+        """Follows re-exports to the (path, name) of the definition."""
         path = locate(module, ref, near)
         binding = _top_level_binding(show(ref, path), name) if path else None
         if binding == "def":
@@ -1131,7 +1104,6 @@ def _git_moved(before_ref: str, after_ref: str, importer: str):
         new_path = locate(new[0], after_ref, importer)
         if not old_path or not new_path or old_path == new_path:
             return False
-        # Defined in the new module now, and was defined in the old one before.
         if _top_level_binding(show(after_ref, new_path), name) != "def":
             return False
         if _top_level_binding(show(before_ref, old_path), name) != "def":

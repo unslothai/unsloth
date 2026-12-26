@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 fit layout + gradient checkpointing, on a gloo CPU world of 2: the backward recompute must
-not fire the explicit forward prefetch (it re-gathered block i+1 right after its backward resharded it).
-Same gradients bitwise; fewer all-gathers under reentrant checkpointing (Unsloth's), unchanged counts under
-non-reentrant (FSDP already skips its pre-forward there); the
-UNSLOTH_FSDP2_RECOMPUTE_PREFETCH=1 kill switch restores torch's behaviour (the counter can fail)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib  # noqa: E402
 import sys  # noqa: E402
@@ -37,11 +31,11 @@ def _run(native, counts, reentrant, kill_switch):
         os.environ.pop("UNSLOTH_FSDP2_RECOMPUTE_PREFETCH", None)
     rank = int(os.environ["RANK"])
     torch.manual_seed(0)
-    model = _build(REPO_ID, "AutoModelForCausalLM")  # full fine-tuning, 2 blocks
+    model = _build(REPO_ID, "AutoModelForCausalLM")
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
     model.train()
-    if reentrant:  # reentrant checkpointing only recomputes when its input requires grad
+    if reentrant:
         model.enable_input_require_grads()
     native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = True))
     layout = model._unsloth_fsdp2_layout
@@ -94,7 +88,7 @@ def _worker(rank, world, port, out, path):
             for reentrant in (False, True)
             for kill in (True, False)
         }
-        if rank == 0:  # a file: a large queued payload blocks the child's exit (join deadlock)
+        if rank == 0:  # Use a file: a large queued payload deadlocks the join.
             torch.save(res, path)
             out.put("ok")
     except Exception as exc:
@@ -102,6 +96,12 @@ def _worker(rank, world, port, out, path):
         out.put({"error": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"})
     finally:
         dist.destroy_process_group()
+
+
+def _recompute_runs_module_hooks():
+    """Don't inspect __call__: unsloth_zoo replaces it in this process but not in the ranks."""
+    from transformers.modeling_layers import GradientCheckpointingLayer
+    return "__init_subclass__" not in GradientCheckpointingLayer.__dict__
 
 
 def test_recompute_does_not_refire_forward_prefetch(tmp_path):
@@ -121,15 +121,12 @@ def test_recompute_does_not_refire_forward_prefetch(tmp_path):
             head["per_step"],
         )
         assert base["fits"] and base["prefetch"], base
-        if reentrant:
-            # Reentrant checkpointing runs forward under no_grad (no FSDP pre-backward hook), so
-            # recompute prefetches the next block; kill switch reproduces it, default removes it.
+        if reentrant and _recompute_runs_module_hooks():
             assert all(h < b for h, b in zip(head["per_step"], base["per_step"])), (
                 base["per_step"],
                 head["per_step"],
             )
         else:
-            # Non-reentrant: FSDP's pre-forward already returns early in PRE_BACKWARD; nothing to remove.
             assert head["per_step"] == base["per_step"], (base["per_step"], head["per_step"])
         assert base["grads"].keys() == head["grads"].keys() and base["grads"]
         for n in base["grads"]:

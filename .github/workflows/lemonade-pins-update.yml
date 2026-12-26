@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Opens one PR on ci/lemonade-pins when Lemonade or FastFlowLM has a newer stable release.
-# The pins stay a reviewed choice. PRs opened with GITHUB_TOKEN start no CI: close and reopen.
+# PRs opened with GITHUB_TOKEN start no CI: close and reopen.
 
 name: Lemonade and FastFlowLM pin update
 
 on:
   schedule:
-    - cron: '41 7 * * *'   # 07:41 UTC daily, off the cron rush
+    - cron: '41 7 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -32,7 +30,7 @@ jobs:
       PINS: studio/lemonade_prebuilt_pins.json
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true

@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Round a frozen LoRA base weight onto its weight-only QAT grid once, in place, and disable its quantizer.
-
-Bitwise equal to per-call fake quant for the trainer, and vLLM (which shares the storage) now samples
-the same weights. Disk-based exports are unchanged; in-memory merges now hold the rounded base.
-Skipped: non-LoRA Linears, activation / nvfp4 / mxfp8 schemes, trainable, residual-init, DoRA,
-subclass, offloaded CPU and memory-shared (tied) weights. UNSLOTH_QAT_ROUND_INPLACE=0 disables.
-A rounded weight that is later rewritten (load_state_dict, or any in place write that bumps its version,
-or a new tensor) gets its quantizer back on load_state_dict and on the next call here, and is rounded
-again when still eligible. Writes through .data (PEFT merge / unmerge, vLLM's fold / restore) are kept.
-state_dict() marks a rounded weight in the module's state dict metadata with a checksum of its values (no new
-keys, so exports read the same tensors; torch.save keeps it, safetensors drops it), and a load whose weight still
-matches that checksum (another prepared model's state_dict) keeps it as is instead of rounding it again."""
+"""Rounds eligible frozen LoRA bases to their weight-only QAT grid once; UNSLOTH_QAT_ROUND_INPLACE=0 disables."""
 
 import heapq
 import os
@@ -49,7 +38,7 @@ def qat_round_stats():
 
 
 def _weight_only_quantizer(quantizer):
-    """True for a torchao weight fake quantizer whose output depends only on the weight it is given."""
+    """True when the torchao quantizer's output depends only on the weight it is given."""
     try:
         from torchao.quantization.qat.fake_quantizer import (
             Int4WeightFakeQuantizer,
@@ -80,7 +69,6 @@ def _span(tensor):
 
 
 def _shared_memory_keys(model):
-    """Keys (id(module), name) of every parameter / buffer whose bytes overlap a different one's."""
     spans = []
     for module in model.modules():
         for store in (module._parameters, module._buffers):
@@ -115,14 +103,14 @@ def _skip(reason):
 
 
 def _weight_state(weight):
-    """(data_ptr, version) of the weight as rounded; inference tensors carry no version counter."""
+    """Inference tensors carry no version counter."""
     if not isinstance(weight, torch.Tensor):
         return None
     return (weight.data_ptr(), None if weight.is_inference() else weight._version)
 
 
 def _checksum(weight):
-    """Exact, device independent checksum of a tensor's bits: position weighted sum mod 2**31 - 1."""
+    """Exact, device independent: position weighted sum of the bits mod 2**31 - 1."""
     with torch.no_grad():
         flat = weight.detach().contiguous().reshape(-1)
         size = flat.element_size()
@@ -146,10 +134,7 @@ def _checksum(weight):
 
 
 class _RoundRecord:
-    """The rounded weight's state. A copy or unpickled model holds a new tensor that is already rounded,
-    so the record is reset there and adopts that tensor at its next check instead of flagging a change.
-    checksum: (state, _checksum) of the rounded weight, computed when it is rounded; a weight whose state
-    changed (a device move: new storage, same values) is still rounded when its values match it."""
+    """A copy or unpickled model holds an already rounded new tensor, so its record resets and adopts it."""
 
     __slots__ = ("state", "checksum")
 
@@ -177,7 +162,7 @@ def _rewritten(quantizer, weight):
 
 
 def _unversioned_write(record, weight, state):
-    """Inference tensors have no version counter: compare values to the checksum; else False."""
+    """Inference tensors have no version counter, so compare values to the checksum."""
     if (
         state is None
         or state[1] is not None
@@ -192,7 +177,6 @@ def _unversioned_write(record, weight, state):
 
 
 def _adopted_record(weight, state):
-    """Rounded weight adopted on load, copy or unpickle; checksum survives device moves."""
     record = _RoundRecord(state)
     try:
         record.checksum = (state, _checksum(weight))
@@ -202,7 +186,7 @@ def _adopted_record(weight, state):
 
 
 def _same_rounded_values(record, weight, state):
-    """Still holds rounded values after a move: adopts new state. False without a checksum."""
+    """A device move changes the state but not the values."""
     if record.checksum is None:
         return False
     try:
@@ -217,14 +201,12 @@ def _same_rounded_values(record, weight, state):
 
 
 def _unround(quantizer):
-    """Back to per call fake quantization of whatever the weight now holds (the behaviour before rounding)."""
     quantizer.enabled = True
     quantizer.__dict__[_FLAG] = False
     quantizer.__dict__.pop(_RECORD, None)
 
 
 def _round_into(module, quantizer, weight):
-    """Write quantizer(weight) into weight in place and switch the quantizer off; False if shapes differ."""
     with torch.no_grad():
         rounded = quantizer(weight)
         if rounded.dtype != weight.dtype or rounded.shape != weight.shape:
@@ -264,12 +246,11 @@ def _round_into(module, quantizer, weight):
 
 
 def _recipe(quantizer):
-    """The fake quantizer's type and config (dtype, granularity, mapping, ...): which grid its weight was rounded to."""
+    """Identifies the grid the weight was rounded to."""
     return f"{type(quantizer).__name__}:{getattr(quantizer, 'config', None)!r}"
 
 
 def _mark_rounded(module, state_dict, prefix, local_metadata):
-    """state_dict hook on a rounded module: mark its weight as rounded while it still holds the rounded values."""
     quantizer = module._modules.get("weight_fake_quantizer")
     if quantizer is None or not quantizer.__dict__.get(_FLAG, False):
         return
@@ -278,13 +259,13 @@ def _mark_rounded(module, state_dict, prefix, local_metadata):
     state = _weight_state(weight)
     if state is None or not isinstance(record, _RoundRecord):
         return
-    # A reset record (a copy or unpickled model) adopts the tensor it holds, which is already rounded.
+    # A reset record (copied or unpickled model) adopts its tensor, which is already rounded.
     if (
         record.state is not None
         and record.state != state
         and not _same_rounded_values(record, weight, state)
     ):
-        return  # rewritten since it was rounded (a device move keeps the rounded values, an edit does not)
+        return
     try:
         if record.checksum is None or record.checksum[0] != state:
             record.checksum = (state, _checksum(weight))
@@ -300,7 +281,6 @@ def _before_load(
     local_metadata = None,
     *args,
 ):
-    """Notes whether the incoming weight is already rounded (marked, or held rounded)."""
     module.__dict__.pop(_SAME, None)
     quantizer = module._modules.get("weight_fake_quantizer")
     if quantizer is None or not quantizer.__dict__.get(_FLAG, False):
@@ -313,9 +293,7 @@ def _before_load(
     try:
         same = incoming.shape == weight.shape
         if same:
-            # The marker is a checksum taken before any dtype cast plus the quant recipe; a marked
-            # weight counts only if still exact in this dtype or held, not if rounded on another
-            # grid.
+            # An incoming weight counts if checksum and recipe match and the cast is exact, or it equals the held weight.
             marked = isinstance(marker, (tuple, list)) and list(marker) == [
                 *_checksum(incoming),
                 _recipe(quantizer),
@@ -330,7 +308,6 @@ def _before_load(
 
 
 def _after_load(module, incompatible_keys):
-    """load_state_dict post hook on a rounded module: a loaded new weight is fake quantized again."""
     info = module.__dict__.pop(_SAME, None)
     quantizer = module._modules.get("weight_fake_quantizer")
     if info is None or quantizer is None or not quantizer.__dict__.get(_FLAG, False):
@@ -345,8 +322,7 @@ def _after_load(module, incompatible_keys):
         quantizer.__dict__[_RECORD] = _adopted_record(weight, state)
         return
     _unround(quantizer)
-    # The same storage written in place keeps every eligibility check that passed before (shape, device,
-    # not shared); a new tensor is left to per call fake quant until round_frozen_qat_weights runs again.
+    # Same storage keeps the eligibility checks passed before; a new tensor waits for round_frozen_qat_weights.
     if (
         _enabled()
         and before is not None
@@ -358,7 +334,6 @@ def _after_load(module, incompatible_keys):
 
 
 def round_frozen_qat_weights(model):
-    """Write fake_quant(W) into every eligible frozen base weight and switch its quantizer off. Idempotent."""
     if not _enabled():
         return 0
     try:
@@ -367,7 +342,7 @@ def round_frozen_qat_weights(model):
         _is_lora_adapter_name = lambda fqn: any(p.startswith("lora_") for p in fqn.split("."))
 
     on_accelerator = any(p.device.type not in ("cpu", "meta") for p in model.parameters())
-    # Residual-init resume rebases the base in place (would give fake_quant(W) + delta); DoRA reads W unquantized.
+    # Residual-init resume rebases the base in place; DoRA reads W unquantized.
     residual = {
         f"{name}.base_layer" if name else "base_layer"
         for name, module in model.named_modules()
@@ -382,7 +357,7 @@ def round_frozen_qat_weights(model):
         if quantizer.__dict__.get(_FLAG, False):
             if not _rewritten(quantizer, module._parameters.get("weight")):
                 continue
-            _unround(quantizer)  # rewritten since it was rounded: check and round it again
+            _unround(quantizer)
         if not getattr(quantizer, "enabled", True):
             continue
         # Plain Linears convert from memory, where a rounded int8 / cactus weight would requantize differently.

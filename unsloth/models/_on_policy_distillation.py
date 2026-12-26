@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""On-policy distillation helpers (Thinking Machines, "On-Policy Distillation"; tinker-cookbook
-``distillation/train_on_policy.py``).
-
-- ``teacher_model = "base"`` for GKDTrainer / DistillationTrainer: a LoRA student's own base weights, scored with the
-  adapter disabled, are the teacher. No second copy of the weights is loaded.
-- GRPO ``unsloth_distillation_coef``: adds ``A_t = -coef * (log q(x_t) - log p_teacher(x_t))`` (no discount) to the
-  environment advantages, where ``q`` is the sampler that drew the tokens. The teacher is the adapter-off base
-  (``unsloth_distillation_teacher = "base"``) or a model passed as ``GRPOTrainer(..., teacher_model = ...)``.
-  Opt-in ``unsloth_distillation_terminal_tokens`` (e.g. ``"<|im_end|>,<|endoftext|>"``): a sampled token in that set is
-  scored as the set's summed probability under both student and teacher, so a teacher that ends turns with another
-  stop token (an adapter-off Base under a chat template) does not penalise the student's stop.
-- AsyncGRPO ``unsloth_sampler_kl_coef``: Tinker's StableReinforce KL to the sampler, ``coef * sum_t k(q, p)``."""
+"""On-policy distillation helpers, after tinker-cookbook distillation/train_on_policy.py."""
 
 import contextlib
 import functools
@@ -41,7 +30,7 @@ ADAPTER_OFF_TEACHER = "base"
 
 
 def is_adapter_off_teacher(teacher_model):
-    """True for the ``teacher_model = "base"`` request (a local folder named base is ``"./base"``)."""
+    """True for teacher_model = "base"; a local folder named base must be passed as "./base"."""
     return isinstance(teacher_model, str) and teacher_model.strip().lower() == ADAPTER_OFF_TEACHER
 
 
@@ -87,17 +76,26 @@ def _adapter_off(student):
         student._unsloth_adapter_off_depth = 0
 
 
+@contextlib.contextmanager
+def _dropout_off(dropouts):
+    # Dropout only: the model's training flag also picks Unsloth's padding-free and checkpointing paths.
+    live = [m for m in dropouts if m.training]
+    for m in live:
+        m.training = False
+    try:
+        yield
+    finally:
+        for m in live:
+            m.training = True
+
+
 def _base_module(module):
     original = getattr(module, "original_module", None)
     return original if isinstance(original, torch.nn.Module) else module
 
 
 class AdapterOffTeacher(torch.nn.Module):
-    """A LoRA student with its adapter disabled, standing in for a frozen teacher.
-
-    It owns no parameters or submodules, so accelerate's ``prepare_model``, ``.eval()`` and ``.to()`` leave the student
-    alone; attribute reads (``config``, ``base_model``, ``get_output_embeddings``, ...) go to the student's causal LM,
-    the object TRL reaches through a PEFT model. Every call runs under ``torch.no_grad()`` with the adapter off."""
+    """Adapter-off view of a LoRA student; owns no submodules, so .eval(), .to() and accelerate leave it alone."""
 
     _unsloth_adapter_off_teacher = True
 
@@ -107,6 +105,19 @@ class AdapterOffTeacher(torch.nn.Module):
         inner = getattr(getattr(peft, "base_model", None), "model", None) or peft
         object.__setattr__(self, "_unsloth_student", peft)
         object.__setattr__(self, "_unsloth_adapter_off_student_model", inner)
+
+    def _dropouts(self):
+        cached = self.__dict__.get("_unsloth_dropouts")
+        if cached is None:
+            cached = tuple(
+                m
+                for name, m in self._unsloth_student.named_modules()
+                if isinstance(m, torch.nn.modules.dropout._DropoutNd)
+                and m.p > 0
+                and ".lora_dropout." not in f".{name}."
+            )
+            object.__setattr__(self, "_unsloth_dropouts", cached)
+        return cached
 
     def __getattr__(self, name):
         try:
@@ -118,23 +129,29 @@ class AdapterOffTeacher(torch.nn.Module):
             return getattr(inner, name)
 
     def __call__(self, *args, **kwargs):
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
+        ):
             return super().__call__(*args, **kwargs)
 
     def forward(self, *args, **kwargs):
         return self._unsloth_student(*args, **kwargs)
 
     def get_output_embeddings(self):
-        # A head trained through modules_to_save is a ModulesToSaveWrapper whose weight is the adapter's copy outside
-        # this context; callers that project hidden states themselves (DistillationTrainer) need the base head.
+        # A modules_to_save head exposes the adapter's copy outside the adapter-off context; callers need the base head.
         return _base_module(self._unsloth_adapter_off_student_model.get_output_embeddings())
 
     def get_input_embeddings(self):
         return _base_module(self._unsloth_adapter_off_student_model.get_input_embeddings())
 
     def generate(self, *args, **kwargs):
-        # GKD seq_kd samples targets from the teacher: the base model's, so with the adapter off as well.
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
+        ):
             return self._unsloth_student.generate(*args, **kwargs)
 
     def __repr__(self):
@@ -142,7 +159,7 @@ class AdapterOffTeacher(torch.nn.Module):
 
 
 def _native_parallel_modes(model):
-    """Unsloth's environment-driven native sharding of ``model`` (never reflected in ``args.fsdp``)."""
+    """Unsloth's environment-driven native sharding of model, which args.fsdp never reflects."""
     checks = (
         ("pipeline parallel", "pp_native", "is_pipeline_parallel"),
         ("FSDP2", "fsdp2_native", "is_native_fsdp2"),
@@ -168,13 +185,7 @@ def resolve_teacher_model(
     who = "GKDTrainer",
     sharded_forward_ok = False,
 ):
-    """``"base"`` becomes the adapter-off view of ``model`` (also inside a DistillationTrainer teacher mapping);
-    anything else is returned unchanged.
-
-    ``sharded_forward_ok``: the caller only runs whole forwards of the teacher, the same number on every rank (GRPO's
-    scoring), so Unsloth's native FSDP2 / tensor / expert parallel student can serve as the teacher. TRL's GKD and
-    DistillationTrainer also call it on their own (generation, projecting hidden states through the head), which
-    sharded weights do not support."""
+    """sharded_forward_ok: the caller only runs whole teacher forwards, the same number on every rank."""
     if isinstance(teacher_model, dict):
         if not any(is_adapter_off_teacher(t) for t in teacher_model.values()):
             return teacher_model
@@ -208,7 +219,6 @@ _SKIP_TOKENIZER_CHECK = "UNSLOTH_DISTILLATION_SKIP_TOKENIZER_CHECK"
 
 
 def _text_tokenizer(processing_class):
-    """A processor's text tokenizer, or the tokenizer itself."""
     inner = getattr(processing_class, "tokenizer", None)
     if inner is not None and callable(getattr(inner, "get_vocab", None)):
         return inner
@@ -216,7 +226,6 @@ def _text_tokenizer(processing_class):
 
 
 def _teacher_tokenizer_source(teacher):
-    """The hub id / folder a teacher was loaded from (``config._name_or_path``), or None."""
     if isinstance(teacher, str):
         return teacher or None
     teacher = _unwrap(teacher)
@@ -243,7 +252,6 @@ def _token_diffs(
     teacher,
     ignore = (),
 ):
-    """Sorted ``(id, student token, teacher token)`` for every id the two mappings disagree on."""
     s_by_id = {i: t for t, i in student.items() if t not in ignore}
     t_by_id = {i: t for t, i in teacher.items()}
     return [
@@ -254,12 +262,7 @@ def _token_diffs(
 
 
 def tokenizer_mismatches(student_tokenizer, teacher_tokenizer):
-    """``(errors, warnings)`` comparing token -> id maps, added tokens and the bos / eos / pad ids.
-
-    Errors: any token mapped to a different id (``get_vocab()`` includes added tokens), so the teacher's log-prob of
-    an id is about another string. A token only the student has that is its own pad token is ignored (Unsloth may add
-    one). Warnings: added-token registrations or bos / eos / pad ids that differ over the same vocabulary (a Base student of an Instruct teacher ends
-    turns with another token); the scored ids still mean the same strings."""
+    """Errors: ids that map to different tokens. Warnings: registrations or bos / eos / pad ids that differ."""
     student = _text_tokenizer(student_tokenizer)
     teacher = _text_tokenizer(teacher_tokenizer)
     errors, notes = [], []
@@ -277,7 +280,6 @@ def tokenizer_mismatches(student_tokenizer, teacher_tokenizer):
         if s_added.get(i) != t_added.get(i) and s_added.get(i) not in ignore
     )
     if added and not diffs:
-        # Same token -> id map, only the added / special registration differs: the scored ids mean the same strings.
         shown = ", ".join(
             f"id {i}: student {s_added.get(i)!r} vs teacher {t_added.get(i)!r}" for i in added[:5]
         )
@@ -295,11 +297,7 @@ def check_teacher_tokenizer(
     student_tokenizer,
     who = "GRPOTrainer",
 ):
-    """Refuse a separate teacher whose tokenizer maps ids to other tokens than the student's.
-
-    A vocab_size check alone passes Qwen2.5 vs Qwen3 (both 151936 rows; Qwen3 adds <think> / </think> and tool
-    tokens). Loads only the teacher's tokenizer files, from the folder / hub id its config was loaded from; when that
-    cannot be read the check is skipped with a warning. ``UNSLOTH_DISTILLATION_SKIP_TOKENIZER_CHECK=1`` skips it."""
+    """Refuse a teacher whose token ids differ: a vocab_size check alone passes Qwen2.5 vs Qwen3."""
     if isinstance(teacher, dict):
         for value in teacher.values():
             check_teacher_tokenizer(value, student_tokenizer, who)
@@ -348,9 +346,7 @@ def on_policy_distillation_advantages(
     mask,
     coef = 1.0,
 ):
-    """Tinker incorporate_kl_penalty with kl_discount_factor = 0: ``-coef * mask * (log q - log p_teacher)``.
-
-    float32, zero off the mask, and zero where either log-prob is not finite (an unscored vLLM token)."""
+    """-coef * mask * (log q - log p_teacher), and zero where either log-prob is not finite (unscored vLLM token)."""
     student = student_logps.detach().to(torch.float32)
     teacher = teacher_logps.detach().to(device = student.device, dtype = torch.float32)
     diff = student - teacher
@@ -366,13 +362,32 @@ def _rows_per_chunk(
     return max(1, int(budget // max(1, seq_len * vocab_size)))
 
 
+def _terminal_gap(route, hidden, targets, terminal_ids, temperature):
+    """logsumexp_t z_t - z_target over terminal ids (target must be one): the softmax normaliser cancels."""
+    from ._server_distillation import _transformed_logits
+
+    head, (multiply, divide, softcap), _ = route
+    hidden = hidden.to(head.weight.device)
+    ids = terminal_ids.to(head.weight.device)
+    z = _transformed_logits(
+        hidden,
+        head,
+        ids.unsqueeze(0).expand(hidden.shape[0], -1),
+        temperature,
+        multiply,
+        divide,
+        softcap,
+    ).to(torch.float32)
+    where = (targets.to(ids.device).unsqueeze(1) == ids.unsqueeze(0)).to(torch.int8).argmax(dim = 1)
+    return torch.logsumexp(z, dim = -1) - z.gather(1, where.unsqueeze(1)).squeeze(1)
+
+
 def _columns_per_chunk(
     rows,
     vocab_size,
     budget = 1 << 25,
 ):
-    # Completion columns scored at once: the float32 [rows, columns, V] gather and log_softmax stay near
-    # budget * 4 bytes each instead of growing with the completion length.
+    # Bounds the float32 [rows, columns, V] gather and log_softmax to about budget * 4 bytes each.
     return max(1, int(budget // max(1, rows * vocab_size)))
 
 
@@ -387,7 +402,7 @@ def _distributed_world():
 
 
 def _max_over_ranks(value, device):
-    """The largest ``value`` over all ranks (one tiny all_reduce), or ``value`` when not distributed."""
+    """Collective when distributed: every rank must call it."""
     dist = _distributed_world()
     if dist is None:
         return value
@@ -402,8 +417,7 @@ def _max_over_ranks(value, device):
 
 
 def forwards_are_collective(*models):
-    """True when a forward of any of ``models`` runs collectives (FSDP / ZeRO-3 gathers, tensor / expert parallel
-    all-reduces and all-to-alls), so every rank must run the same number of forwards."""
+    """True when a forward of any model runs collectives, so every rank must run the same number of forwards."""
     if _distributed_world() is None:
         return False
     try:
@@ -427,29 +441,96 @@ def forwards_are_collective(*models):
     return False
 
 
-# Chunks scored from hidden states through the zoo head kernel vs from materialised logits (an engagement count).
+# Counts of chunks scored through each route.
 SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
 
 def _hidden_state_route(model):
-    """``(head, (multiply, divide, softcap), kernel)`` when ``model`` can be scored from its final hidden states, else
-    None. The kernel computes the head chunk by chunk in float32, so no ``[rows, columns, vocab]`` tensor is formed.
-    ``UNSLOTH_OPD_FUSED_SCORING=0`` turns it off."""
+    """(head, (multiply, divide, softcap), kernel) to score from final hidden states, or None if unsupported."""
     if os.environ.get("UNSLOTH_OPD_FUSED_SCORING", "1") == "0":
         return None
     try:
         from ._fused_rl_logprobs import _kernel, fused_head
 
-        # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
-        if _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model))):
+        # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
+        modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
+        # FSDP2 reshards the head after the forward, so it is scored from the forward's logits.
+        vocab_route = (
+            _vocab_parallel_route(model)
+            if "tensor parallel" in modes and "FSDP2" not in modes
+            else None
+        )
+        if vocab_route is not None:
+            return vocab_route
+        if modes and modes != ["expert parallel"]:
             return None
         head, transforms, _ = fused_head(model)
         kernel = _kernel()
+        if modes and head is not None and _sharded_head(head):
+            return None
     except Exception:
         return None
     if head is None or transforms is None or kernel is None:
         return None
     return head, transforms, kernel
+
+
+def _vocab_parallel_route(model):
+    from .dpo import _global_module_hooks
+    from .rl_replacements import _unsloth_pref_logit_transforms
+    from .tp_native import (
+        _vocab_logprobs_enabled,
+        vocab_parallel_active,
+        vocab_parallel_masked_logprobs,
+    )
+
+    if not _vocab_logprobs_enabled():
+        return None
+    # teacher_model="base" holds no modules: its head is the student's.
+    unwrapped = _unwrap(model.__dict__.get("_unsloth_student", model))
+    get_head = getattr(unwrapped, "get_output_embeddings", None)
+    head = get_head() if get_head is not None else None
+    if not isinstance(head, torch.nn.Module) or not vocab_parallel_active(head):
+        return None
+    if (
+        _global_module_hooks()
+        or head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    # The sharded scorer normalizes over every row, padding included, so a padded head cannot use it.
+    rows = head.__dict__["_unsloth_vocab_rows"][2]
+    if _logical_head_vocab(model, rows) < rows:
+        return None
+    transforms = _unsloth_pref_logit_transforms(unwrapped)
+    if transforms is None:
+        return None
+
+    student = model.__dict__.get("_unsloth_student")
+    adapter_off = student is not None and getattr(model, "_unsloth_adapter_off_teacher", False)
+
+    def kernel(hidden, weight, targets, **kwargs):
+        # the base teacher runs with the adapter off, and so must its head projection.
+        with _adapter_off(student) if adapter_off else contextlib.nullcontext():
+            return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
+
+    kernel._unsloth_vocab_parallel = True
+    return head, transforms, kernel
+
+
+def _sharded_head(head):
+    weight = getattr(head, "weight", None)
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = ()
+    if isinstance(weight, DTensor) or head.__dict__.get("_unsloth_tp_style") is not None:
+        return True
+    return any(
+        getattr(weight, name, None) is not None for name in ("_unsloth_tp_layout", "_unsloth_ep")
+    )
 
 
 def _returns_hidden_states(model, tensor, head):
@@ -468,7 +549,7 @@ def _hidden_state_logps(route, hidden, targets, mask, temperature):
         targets.to(head.weight.device),
         bias = head.bias,
         mask = mask.to(head.weight.device),
-        temperature = float(temperature),
+        temperature = 1.0 if temperature is None else float(temperature),
         logit_scale_multiply = multiply,
         logit_scale_divide = divide,
         logit_softcapping = softcap,
@@ -482,7 +563,7 @@ def _autocast(device, dtype):
 
 
 def _no_op_forward(model, device, autocast):
-    # A padding chunk on a rank with fewer rows than another: one token, so its collectives match the other ranks'.
+    # Padding chunk for a rank with fewer rows: its collectives must match the other ranks'.
     ids = torch.zeros((1, 1), dtype = torch.long, device = device)
     with autocast:
         model(input_ids = ids, attention_mask = torch.ones_like(ids), use_cache = False)
@@ -502,17 +583,11 @@ def score_completion_logps(
     columns_per_chunk = None,
     terminal_ids = None,
     terminal_gap = False,
+    score_mask = None,
 ):
-    """Per-token log-probs of ``completion_ids`` under ``model`` in the completion layout ``[B, C]``.
-
-    Each left-padded row is rolled to start at column 0 first: Unsloth's training forward drops the 2D attention mask
-    (#11885), and with right padding the causal mask alone already keeps pads out of every real token's context.
-
-    ``sync_chunks``: every rank runs the largest chunk count of any rank, padding with one-token forwards, for models
-    whose forwards are collectives (``forwards_are_collective``). The chunk count follows the rank's own length.
-
-    ``terminal_ids``: where the target is one of these ids, the log of their summed probability replaces the token's.
-    With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else."""
+    """Log-probs [B, C]; rows are rolled to right padding as Unsloth's forward drops the 2D attention mask (#11885)."""
+    if score_mask is None or score_mask.shape != completion_mask.shape:
+        score_mask = completion_mask
     input_ids = torch.cat([prompt_ids, completion_ids], dim = 1)
     attention_mask = torch.cat([prompt_mask, completion_mask], dim = 1).to(torch.long)
     B, L = input_ids.shape
@@ -521,11 +596,12 @@ def score_completion_logps(
     empty = B == 0 or C == 0
     if empty and not sync_chunks:
         return out
-    # A teacher on another device than the rollout: run it where its embeddings live.
+    # A teacher on another device than the rollout: run it on its own GPU.
     device = input_ids.device
     get_embed = getattr(model, "get_input_embeddings", None)
     try:
-        device = get_embed().weight.device if callable(get_embed) else device
+        from ._compute_device import compute_device
+        device = compute_device(get_embed(), model) if callable(get_embed) else device
     except Exception:
         pass
     if empty:
@@ -536,29 +612,32 @@ def score_completion_logps(
     roll = (torch.arange(L, device = input_ids.device).unsqueeze(0) + left_pad.unsqueeze(1)) % L
     ids = input_ids.gather(1, roll)
     att = attention_mask.gather(1, roll)
-    # Completion token j sits at P + j - left_pad after the roll, so the logit predicting it is one column earlier.
+    # After the roll, completion token j sits at P + j - left_pad; its logit is one column earlier.
     pos = (P - 1 - left_pad).unsqueeze(1) + torch.arange(C, device = input_ids.device).unsqueeze(0)
     pos = pos.clamp(min = 0)
+    # Rows are right padded after the roll, so a causal forward can stop at the chunk's longest row.
+    spans = (att * torch.arange(1, L + 1, device = att.device)).amax(dim = 1).clamp(min = 1).tolist()
     ids, att, pos = ids.to(device), att.to(device), pos.to(device)
     head = None
     get_head = getattr(model, "get_output_embeddings", None)
     if callable(get_head):
         head = get_head()
     vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
-    # Only the columns from each chunk's earliest predicting position on reach the head (logits_to_keep), so the
-    # teacher's logits memory and head FLOPs scale with the completion, not the prompt. The chunk size stays sized by
-    # the full length: the decoder still runs over every position, and more rows per chunk would raise its peak.
+    # Head rows past unpadded_vocab_size are not tokens: normalize over the logical vocab.
+    logical = _logical_head_vocab(model, vocab)
+    # Sized by the full length, so a chunk's peak stays bounded even when all its rows are long.
     if rows_per_chunk is None:
         rows_per_chunk = _rows_per_chunk(L, vocab or 1 << 17)
     pass_keep = True
     autocast = _autocast(ids.device, autocast_dtype)
     n_chunks = -(-B // rows_per_chunk)
     total_chunks = _max_over_ranks(n_chunks, device) if sync_chunks else n_chunks
-    # Hidden states through the zoo head kernel, with the model's own logit scale and softcap, when the head is a plain
-    # dense projection: the [rows, keep, V] logits (2.3 GiB per 8K-token row at a 152K vocab) are never formed. A forward
-    # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
-    # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
+    # With no route, force real logits: UNSLOTH_RETURN_HIDDEN_STATES would skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
+    # a vocab-sharded head cannot gather terminal columns: per-terminal-id log-probs instead.
+    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0" and not (
+        route is not None and getattr(route[2], "_unsloth_vocab_parallel", False)
+    )
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:
@@ -568,41 +647,73 @@ def score_completion_logps(
                 continue
             start = chunk * rows_per_chunk
             rows = slice(start, start + rows_per_chunk)
-            keep = L - int(pos[rows].min())
-            kwargs = {"logits_to_keep": keep} if pass_keep and keep < L else {}
+            span = int(max(spans[rows]))
+            chunk_pos = pos[rows].clamp(max = span - 1)
+            keep = span - int(chunk_pos.min())
+            kwargs = {"logits_to_keep": keep} if pass_keep and keep < span else {}
             with autocast:
                 try:
                     outputs = model(
-                        input_ids = ids[rows], attention_mask = att[rows], use_cache = False, **kwargs
+                        input_ids = ids[rows, :span],
+                        attention_mask = att[rows, :span],
+                        use_cache = False,
+                        **kwargs,
                     )
                 except TypeError as error:
                     # A forward without logits_to_keep (custom or pre-4.50 model): score the full width.
                     if not kwargs or "logits_to_keep" not in str(error):
                         raise
                     pass_keep = False
-                    outputs = model(input_ids = ids[rows], attention_mask = att[rows], use_cache = False)
+                    outputs = model(
+                        input_ids = ids[rows, :span], attention_mask = att[rows, :span], use_cache = False
+                    )
             logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
             if route is not None and _returns_hidden_states(model, logits, route[0]):
                 del outputs
                 width = logits.shape[1]
-                if width != L and width != keep:
+                if width != span and width != keep:
                     raise RuntimeError(
-                        f"Unsloth: distillation scoring asked for the last {keep} of {L} hidden-state columns, but "
+                        f"Unsloth: distillation scoring asked for the last {keep} of {span} hidden-state columns, but "
                         f"the forward returned {width}."
                     )
-                index = (pos[rows] - (L - width)).to(logits.device)
+                index = (chunk_pos - (span - width)).to(logits.device)
                 hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
-                keep_mask = completion_mask[rows].to(hidden.device).bool()
-                token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                keep_mask = score_mask[rows].to(hidden.device).bool()
+                if terminal_ids is not None and gather_gap:
+                    is_terminal = torch.isin(targets, terminal_ids.to(targets.device)) & keep_mask
+                    gap = torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                    if bool(is_terminal.any()):
+                        gap[is_terminal] = _terminal_gap(
+                            route,
+                            hidden[is_terminal],
+                            targets[is_terminal],
+                            terminal_ids,
+                            temperature,
+                        ).to(gap.device)
+                    if terminal_gap:
+                        token = gap
+                    else:
+                        # Stop rows: log sum_{t in terminal ids} p_t = log p_target + gap.
+                        token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                        token = token + gap.to(token.device)
+                    out[rows] = token.to(out.device)
+                    SCORING_ROUTES["hidden_states"] += 1
+                    del hidden, token
+                    continue
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
                     is_terminal = torch.isin(targets, ids_t) & keep_mask
-                    merged = torch.zeros_like(token)
+                    # TP-replicated inputs keep every rank on the same branch below, so the collectives match.
+                    token = (
+                        torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                        if terminal_gap
+                        else _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                    )
                     if bool(is_terminal.any()):
-                        # Only the stop positions need the set's log-probs: one small kernel call per terminal id.
                         h_t = hidden[is_terminal]
+                        ones = torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device)
                         per_id = [
                             _hidden_state_logps(
                                 route,
@@ -613,42 +724,46 @@ def score_completion_logps(
                                     dtype = targets.dtype,
                                     device = targets.device,
                                 ),
-                                torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device),
+                                ones,
                                 temperature,
                             )
                             for t in ids_t.tolist()
                         ]
-                        merged[is_terminal] = torch.logsumexp(
-                            torch.stack(per_id, dim = -1), dim = -1
-                        ).to(merged.device)
-                    if terminal_gap:
-                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
-                    else:
-                        token = torch.where(is_terminal, merged, token)
+                        merged = torch.logsumexp(torch.stack(per_id, dim = -1), dim = -1)
+                        if terminal_gap:
+                            own = _hidden_state_logps(
+                                route, h_t, targets[is_terminal], ones, temperature
+                            )
+                            merged = merged - own
+                        token[is_terminal] = merged.to(token.device, token.dtype)
+                else:
+                    token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 out[rows] = token.to(out.device)
                 SCORING_ROUTES["hidden_states"] += 1
                 del hidden, token
                 continue
             SCORING_ROUTES["logits"] += 1
-            if vocab is not None and logits.shape[-1] != vocab:
+            if logical != vocab and logits.shape[-1] == vocab:
+                # The forward kept the padding columns: drop them before log_softmax.
+                logits = logits[..., :logical]
+            if vocab is not None and logits.shape[-1] != logical:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
+                    f"Unsloth: distillation scoring expected logits over {logical} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
-            # A forward that accepts but ignores logits_to_keep returns all L columns: index from the real width.
+            # A forward ignoring logits_to_keep returns all span columns: index from the real width.
             width = logits.shape[1]
-            if width != L and width != keep:
+            if width != span and width != keep:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring asked for the last {keep} of {L} logit columns, but the forward "
+                    f"Unsloth: distillation scoring asked for the last {keep} of {span} logit columns, but the forward "
                     f"returned {width}."
                 )
             del outputs
-            index = (pos[rows] - (L - width)).to(logits.device)
+            index = (chunk_pos - (span - width)).to(logits.device)
             targets = completion_ids[rows].to(logits.device)
             n_rows, V = index.shape[0], logits.shape[-1]
             step = columns_per_chunk or _columns_per_chunk(n_rows, V)
-            # Completion columns a slice at a time: log_softmax is per position, so each slice's values are the
-            # full-width ones, while the float32 copies stay [rows, step, V] instead of [rows, C, V].
+            # Slicing columns keeps the float32 copies at [rows, step, V]; log_softmax is per position, so values match.
             for c0 in range(0, C, step):
                 cols = slice(c0, c0 + step)
                 picked = logits.gather(1, index[:, cols].unsqueeze(-1).expand(-1, -1, V)).to(
@@ -675,7 +790,7 @@ def score_completion_logps(
             os.environ.pop("UNSLOTH_RETURN_HIDDEN_STATES", None)
         else:
             os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = prior_hidden_states
-    return out.masked_fill(~completion_mask.to(out.device).bool(), 0.0)
+    return out.masked_fill(~score_mask.to(out.device).bool(), 0.0)
 
 
 def _autocast_dtype(trainer):
@@ -689,19 +804,38 @@ def _autocast_dtype(trainer):
     return None
 
 
-def _vocab_size(model):
+def _logical_head_vocab(model, rows):
+    """The head's rows, or unpadded_vocab_size when the head is padded past it."""
+    if rows is None:
+        return None
+    # teacher_model = "base" holds no modules: its config is the student's.
+    config, text_config = _configs(
+        _unwrap(getattr(model, "__dict__", {}).get("_unsloth_student", model))
+    )
+    for holder in (config, text_config):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < rows:
+            return unpadded
+    return rows
+
+
+def _configs(model):
     config = getattr(model, "config", None)
     if config is None:
-        # A PEFT model forwards its config; read the causal LM it wraps when the wrapper does not.
         config = getattr(getattr(getattr(model, "base_model", None), "model", None), "config", None)
     try:
-        return config.get_text_config().vocab_size
+        return config, config.get_text_config()
     except Exception:
-        return getattr(config, "vocab_size", None)
+        return config, config
+
+
+def _vocab_size(model):
+    vocab = getattr(_configs(model)[1], "vocab_size", None)
+    return _logical_head_vocab(model, vocab) if type(vocab) is int else vocab
 
 
 def grpo_check_sampler_kl(trainer):
-    """The sync GRPO sampler KL lives in unsloth_zoo's grpo_compute_loss: refuse an older zoo, which would drop it."""
+    """The sampler KL lives in unsloth_zoo's grpo_compute_loss: refuse an older zoo, which would drop it."""
     args = getattr(trainer, "args", None)
     coef = float(getattr(args, "unsloth_sampler_kl_coef", 0.0) or 0.0)
     estimator = getattr(args, "unsloth_sampler_kl_estimator", None) or "k1"
@@ -720,7 +854,7 @@ def grpo_check_sampler_kl(trainer):
 
 
 def _refuse_subclass_objective(trainer, option):
-    # A GRPO subclass with its own _compute_loss (TRL's GMPOTrainer) never reaches the fused loss these join.
+    # A GRPO subclass with its own _compute_loss (TRL's GMPOTrainer) never reaches Unsloth's fused loss.
     try:
         from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
     except Exception:
@@ -733,9 +867,7 @@ def _refuse_subclass_objective(trainer, option):
 
 
 def _refuse_unreconstructable_sampler(trainer, rescoring = False):
-    # Rescoring the sampled tokens over the full vocabulary at args.temperature is not the sampler under generation
-    # filters, penalties or a temperature override. vLLM's sampling logprobs avoid the rescoring, so setup skips vLLM;
-    # the first rollout that comes without them (an older TRL with the IS correction off) checks with rescoring = True.
+    # Rescoring at args.temperature cannot reproduce a sampler with filters, penalties or a temperature override.
     args = getattr(trainer, "args", None)
     if not rescoring and getattr(trainer, "use_vllm", getattr(args, "use_vllm", False)):
         return
@@ -772,8 +904,7 @@ def _refuse_unreconstructable_sampler(trainer, rescoring = False):
 
 
 def _refuse_untruncated_filtered_logps(trainer):
-    # Colocated vLLM with the IS correction returns pre-truncation logprobs (zoo #2794); under top_k / top_p / min_p
-    # those are not the sampler's, so they cannot stand in for q.
+    # Colocated vLLM with the IS correction returns pre-truncation logprobs: not q under top_k / top_p / min_p.
     try:
         from unsloth_zoo.rl_replacements import (
             grpo_rollout_logprobs_untruncated,
@@ -810,7 +941,7 @@ _VISION_KEYS = (
 
 
 def grpo_setup_distillation(trainer, teacher_model = None):
-    """Validate the GRPO distillation config once, after TRL's __init__; returns the coefficient (0 = off)."""
+    """Call once, after TRL's __init__; returns the coefficient (0 = off)."""
     args = getattr(trainer, "args", None)
     coef = float(getattr(args, "unsloth_distillation_coef", 0.0) or 0.0)
     if not (0.0 <= coef < float("inf")):
@@ -843,8 +974,7 @@ def grpo_setup_distillation(trainer, teacher_model = None):
                 "Unsloth: unsloth_distillation_teacher takes 'base' (the adapter-off base model). Pass any other "
                 "teacher as a loaded model: GRPOTrainer(..., teacher_model = teacher)."
             )
-        # Through resolve_teacher_model, which refuses DeepSpeed / FSDP sharding as for GKD. Native FSDP2 / tensor /
-        # expert parallel are fine here: scoring runs whole forwards, the same number on every rank.
+        # Native FSDP2 / tensor / expert parallel work: scoring runs whole forwards, the same number on every rank.
         teacher = resolve_teacher_model(
             ADAPTER_OFF_TEACHER, trainer.model, args, "GRPOTrainer", sharded_forward_ok = True
         )
@@ -874,8 +1004,7 @@ def grpo_setup_distillation(trainer, teacher_model = None):
 
 
 def _refuse_terminal_sampler_edits(trainer):
-    # vLLM edits that change the relative odds of the terminal tokens (by output history or by id) are not in the
-    # student rescoring, so log q(token) + log p(set) - log p(token) would not be the sampler's log q(set).
+    # The student rescoring omits vLLM edits that shift the terminal tokens' relative odds, so log q would be wrong.
     args = getattr(trainer, "args", None)
     used = set()
     for source in (
@@ -904,7 +1033,6 @@ def _refuse_terminal_sampler_edits(trainer):
 
 
 def _resolve_terminal_ids(trainer, terminal):
-    """``unsloth_distillation_terminal_tokens`` (comma separated string, or a list of tokens / ids) -> LongTensor."""
     items = terminal.split(",") if isinstance(terminal, str) else list(terminal)
     tokenizer = getattr(trainer, "processing_class", None)
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -953,7 +1081,6 @@ def _resolve_terminal_ids(trainer, terminal):
 
 
 def grpo_add_distillation_advantages(trainer, output):
-    """Score the rollout under the teacher and store the per-token distillation advantages in ``output``."""
     coef = getattr(trainer, "_unsloth_distillation_coef", 0.0)
     teacher = getattr(trainer, "_unsloth_distillation_teacher", None)
     if not coef or teacher is None or not isinstance(output, dict):
@@ -964,23 +1091,27 @@ def grpo_add_distillation_advantages(trainer, output):
     completion_ids, completion_mask = output["completion_ids"], output["completion_mask"]
     dtype = _autocast_dtype(trainer)
     student = _unwrap(trainer.accelerator.unwrap_model(trainer.model))
-    # Each rank's chunk count follows its own rollout length: under collective forwards all ranks run the largest.
+    # Under collective forwards all ranks must run the largest chunk count of any rank.
     sync = forwards_are_collective(student, teacher)
     student_logps = output.get("sampling_per_token_logps", None)
     if student_logps is not None:
         _refuse_untruncated_filtered_logps(trainer)
     rescore = student_logps is None or student_logps.shape != completion_ids.shape
     if rescore:
-        # No sampling logprobs: the policy sampled the tokens itself, at the trainer's temperature.
         _refuse_unreconstructable_sampler(trainer, rescoring = True)
     terminal = getattr(trainer, "_unsloth_distillation_terminal_ids", None)
-    # Sampling logprobs under a terminal set: one student pass adds its mass on the set's other tokens at the stops.
+    # Tool output is context only: neither head scores it.
+    mask = completion_mask
+    tool_mask = output.get("tool_mask", None)
+    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
+        mask = completion_mask * tool_mask
+    # Sampling logprobs omit the terminal set's other tokens: a student pass adds their mass at the stops.
     gap = terminal is not None and not rescore
     student_pass = rescore or gap
     # Every rank joins this all_reduce, rescoring or not.
     any_pass = _max_over_ranks(int(student_pass), completion_ids.device) if sync else student_pass
     if any_pass:
-        # A rank that has its sampling logprobs while another rescores runs padding forwards only (zero rows).
+        # A rank that needs no student pass while another does runs padding forwards only (zero rows).
         rows = slice(None) if student_pass else slice(0, 0)
         scored = score_completion_logps(
             student,
@@ -993,12 +1124,13 @@ def grpo_add_distillation_advantages(trainer, output):
             sync_chunks = sync,
             terminal_ids = terminal,
             terminal_gap = gap,
+            score_mask = mask[rows],
         )
         if rescore:
             student_logps = scored
         elif gap:
             student_logps = student_logps.to(torch.float32) + scored.to(student_logps.device)
-    # The teacher is scored untempered: the advantage is then the reverse KL of the sampler against the teacher.
+    # The teacher stays untempered: the advantage is the reverse KL of the sampler against the teacher.
     teacher_logps = score_completion_logps(
         teacher,
         prompt_ids,
@@ -1009,11 +1141,8 @@ def grpo_add_distillation_advantages(trainer, output):
         autocast_dtype = dtype,
         sync_chunks = sync,
         terminal_ids = terminal,
+        score_mask = mask,
     )
-    mask = completion_mask
-    tool_mask = output.get("tool_mask", None)
-    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
-        mask = completion_mask * tool_mask
     advantages = on_policy_distillation_advantages(student_logps, teacher_logps, mask, coef)
     output["unsloth_distillation_advantages"] = advantages
     try:
@@ -1024,7 +1153,6 @@ def grpo_add_distillation_advantages(trainer, output):
 
 
 def _log_teacher_kl(trainer, advantages, mask, coef):
-    # Tinker's teacher_kl: the mean per-token log q - log p_teacher over the sampled tokens.
     mask = mask.to(torch.float32)
     stats = torch.stack([(-advantages / coef * mask).sum(), mask.sum()])
     stats = (
@@ -1059,7 +1187,7 @@ def sampler_kl_per_token(
     sampler_log_probs,
     estimator = "k1",
 ):
-    """Tinker stable_reinforce KL(q || p) per sampled token: k1 = log q - log p, k3 = r - 1 - log r, r = p / q."""
+    """Tinker stable_reinforce KL(q || p): k1 = log q - log p, k3 = r - 1 - log r, r = p / q."""
     log_ratio = torch.clamp(log_probs - sampler_log_probs, min = -20.0, max = 20.0)
     if estimator == "k3":
         return torch.expm1(log_ratio) - log_ratio

@@ -147,6 +147,27 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
   );
 });
 
+test("a VibeVoice Hub row lists on Speak and Clone, VibeVoice-ASR on Transcribe", () => {
+  const hub = { isMac: false };
+  assert.deepEqual(
+    allowedPages(
+      { id: "audio-cpp/VibeVoice-7B-GGUF", task: "text-to-speech" },
+      hub,
+    ),
+    ["speak", "clone"],
+  );
+  assert.deepEqual(
+    allowedPages(
+      {
+        id: "audio-cpp/VibeVoice-ASR-GGUF",
+        task: "automatic-speech-recognition",
+      },
+      hub,
+    ),
+    ["transcribe"],
+  );
+});
+
 test("an unsupported catalog model lands on no page", () => {
   const prefs = {
     isMac: false,

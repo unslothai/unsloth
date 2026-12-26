@@ -16,9 +16,10 @@ const MAX_CHAT_IMPORT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 const NATIVE_FILE_NAME_HEADER: &str = "x-unsloth-default-name";
 const NATIVE_FILE_SAVE_TOKEN_HEADER: &str = "x-unsloth-save-token";
 const MAX_NATIVE_FILE_SAVE_CHUNK_BYTES: usize = 8 * 1024 * 1024;
-const CHAT_IMPORT_EXTENSIONS: &[&str] = &["json", "jsonl", "ndjson", "csv", "md", "markdown"];
+const CHAT_IMPORT_EXTENSIONS: &[&str] =
+    &["json", "jsonl", "ndjson", "csv", "md", "markdown", "zip"];
 const CHAT_IMPORT_TYPE_ERROR: &str =
-    "Chat import must be a .json, .jsonl, .ndjson, .csv, or .md file.";
+    "Chat import must be a .json, .jsonl, .ndjson, .csv, .md, or .zip file.";
 const TRAINING_CONFIG_EXTENSIONS: &[&str] = &["yaml", "yml"];
 const LAST_SAVE_DIR_FILE: &str = "last-save-dir.txt";
 
@@ -66,6 +67,124 @@ impl ChatImportRegistry {
             .find(|(candidate, _, _)| candidate == token)
             .map(|(_, path, file)| (path.clone(), Arc::clone(file)))
     }
+}
+
+const CHAT_IMPORT_BATCH_LIMIT: usize = 4;
+const CHAT_IMPORT_FOLDER_MAX_DEPTH: usize = 8;
+const CHAT_IMPORT_FOLDER_MAX_FILES: usize = 5000;
+const CHAT_IMPORT_BATCH_GONE: &str = "That import is no longer available -- pick the files again.";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeChatImportBatchFile {
+    name: String,
+    size: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeChatImportBatch {
+    token: String,
+    files: Vec<NativeChatImportBatchFile>,
+}
+
+/// Picked paths behind a token, so the webview can only open files the user chose.
+#[derive(Default)]
+pub struct ChatImportBatchRegistry {
+    batches: Mutex<Vec<(String, Vec<PathBuf>)>>,
+}
+
+impl ChatImportBatchRegistry {
+    fn register(&self, paths: Vec<PathBuf>) -> String {
+        let token: String = (0..4)
+            .map(|_| format!("{:016x}", rand::random::<u64>()))
+            .collect();
+        let mut batches = self.batches.lock().expect("chat import batches poisoned");
+        batches.push((token.clone(), paths));
+        while batches.len() > CHAT_IMPORT_BATCH_LIMIT {
+            batches.remove(0);
+        }
+        token
+    }
+
+    fn resolve(&self, token: &str, index: usize) -> Option<PathBuf> {
+        let batches = self.batches.lock().expect("chat import batches poisoned");
+        batches
+            .iter()
+            .find(|(candidate, _)| candidate == token)
+            .and_then(|(_, paths)| paths.get(index).cloned())
+    }
+
+    fn release(&self, token: &str) {
+        let mut batches = self.batches.lock().expect("chat import batches poisoned");
+        batches.retain(|(candidate, _)| candidate != token);
+    }
+}
+
+fn is_chat_import_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            CHAT_IMPORT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        })
+}
+
+fn walk_chat_import_folder(root: &Path, max_files: usize) -> Vec<(String, PathBuf, u64)> {
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        depth: usize,
+        max_files: usize,
+        found: &mut Vec<(String, PathBuf, u64)>,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        // Sorted per directory so the file cap keeps a stable subset.
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if found.len() >= max_files {
+                return;
+            }
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let name = format!("{prefix}{file_name}");
+            if metadata.is_dir() {
+                if depth < CHAT_IMPORT_FOLDER_MAX_DEPTH {
+                    walk(&path, &format!("{name}/"), depth + 1, max_files, found);
+                }
+            } else if metadata.is_file() && is_chat_import_path(&path) {
+                found.push((name, path, metadata.len()));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    walk(root, "", 0, max_files, &mut found);
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+fn picked_chat_import_files(paths: Vec<PathBuf>) -> Vec<(String, PathBuf, u64)> {
+    paths
+        .into_iter()
+        .filter(|path| is_chat_import_path(path))
+        .filter_map(|path| {
+            let metadata = fs::metadata(&path)
+                .ok()
+                .filter(|metadata| metadata.is_file())?;
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((name, path, metadata.len()))
+        })
+        .take(CHAT_IMPORT_FOLDER_MAX_FILES)
+        .collect()
 }
 
 struct NativeSave {
@@ -346,8 +465,7 @@ fn finish_native_save(save: Arc<Mutex<NativeSave>>) -> Result<String, String> {
     Ok(name)
 }
 
-/// Only the local backend. Parsed, not sliced: in `http://127.0.0.1:8888@evil.test/clip` the
-/// loopback-looking part is userinfo.
+/// Parsed, not sliced: in http://127.0.0.1:8888@evil.test the loopback part is userinfo.
 fn require_loopback_url(url: &str) -> Result<(), String> {
     const REJECT: &str = "Only local http URLs can be saved.";
     let parsed = reqwest::Url::parse(url).map_err(|_| REJECT.to_string())?;
@@ -701,11 +819,7 @@ pub(crate) fn save_request_in(
         .ok_or_else(|| "Failed to save the file.".to_string())
 }
 
-/// Save a backend URL by streaming it to the chosen path.
-///
-/// `save_native_file` carries the bytes through IPC, so the caller buffers the whole body
-/// and the chooser waits on it. A clip is capped at 2048x2048 by 1024 frames, so this opens
-/// the chooser first and writes the response chunk by chunk, leaving nothing resident.
+/// Streams to disk, since large clips should not be buffered through IPC.
 #[tauri::command]
 pub async fn save_native_file_from_url(
     webview: tauri::Webview,
@@ -842,8 +956,7 @@ async fn stream_file_to_directory(
 /// Resets per chunk, so a large save is not cut short.
 const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `bearer` is always minted by the command, never passed over IPC, so the webview cannot choose
-/// what this client authenticates as; see `download_logs_to_downloads`.
+/// `bearer` is minted by the command, never passed over IPC from the webview.
 async fn stream_url_to_path(
     url: &str,
     path: &Path,
@@ -919,8 +1032,7 @@ async fn stream_download_to_path(
     Ok(())
 }
 
-/// The only route `download_logs_to_downloads` may fetch: its bearer is a full UI session.
-/// Suffix match so a base path still resolves.
+/// The only route fetched with a bearer, which is a full UI session.
 const LOG_EXPORT_ROUTE: &str = "/api/settings/debug/logs/export";
 const LOG_ARCHIVE_FALLBACK_NAME: &str = "unsloth-logs.zip";
 const LOG_ARCHIVE_MAX_COPIES: u32 = 999;
@@ -938,8 +1050,7 @@ fn log_archive_file_name(suggested: &str) -> String {
     if base.is_empty() || base == "." || base == ".." || base.contains('\0') {
         return LOG_ARCHIVE_FALLBACK_NAME.to_string();
     }
-    // The destination may fall back to $HOME and the name comes from the webview: refuse dotfiles
-    // and non-.zip names (the real caller sends `unsloth-logs-<stamp>.zip`).
+    // The name comes from the webview and may land in $HOME: refuse dotfiles and non-.zip.
     if base.starts_with('.') || !base.ends_with(".zip") {
         return LOG_ARCHIVE_FALLBACK_NAME.to_string();
     }
@@ -956,12 +1067,6 @@ fn log_archive_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-/// `name.zip`, then `name (2).zip`, the way a browser download uniquifies.
-///
-/// Exporting twice must not silently replace the archive the user is still attaching to
-/// an issue. Best effort by nature -- another process can take the name between the check
-/// and the rename -- but it removes the case that actually happens, which is the same
-/// user pressing the button again.
 pub(crate) fn unique_destination(directory: &Path, file_name: &str) -> Result<PathBuf, String> {
     let candidate = directory.join(file_name);
     if !candidate.exists() {
@@ -993,9 +1098,7 @@ const NOT_THE_LOG_EXPORT: &str = "Only the local log export endpoint can be down
 /// Matched by `DESKTOP_LOGIN_REQUIRED` in features/settings/api/debug-logs.ts; keep the two in step.
 const LOGIN_REQUIRED: &str = "Log export requires a signed-in Unsloth session.";
 
-/// A minted desktop session where one exists, otherwise the tab's own token: desktop-login
-/// refuses on multi-account installs and can fail under a custom home. A minting error wins
-/// when there is no fallback.
+/// Falls back to the tab token: desktop-login refuses on multi-account installs.
 fn select_export_session(
     minted: Result<crate::desktop_auth::DesktopAuthResponse, String>,
     ui_token: Option<String>,
@@ -1022,8 +1125,7 @@ fn require_log_export_route(url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
-/// Rebase onto the live port so the token cannot be aimed at another loopback listener; this also
-/// fixes a `127.0.0.1:0` placeholder base.
+/// Pin to the live port so the token cannot reach another loopback listener.
 fn pin_to_backend(mut url: reqwest::Url, port: u16) -> Result<String, String> {
     url.set_host(Some("127.0.0.1"))
         .map_err(|_| NOT_THE_LOG_EXPORT.to_string())?;
@@ -1052,8 +1154,6 @@ fn live_backend_port(state: &State<'_, crate::process::BackendState>) -> Result<
         .ok_or_else(|| "Backend is not ready".to_string())
 }
 
-/// Compiled on every platform so the UNC branch is tested in ordinary CI. The prefix compare is
-/// case-insensitive so a lowercase `unc` does not come out as a relative-looking path.
 // Off Windows only the test uses it; kept compiled so the UNC case is tested.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn strip_verbatim_prefix_inner(text: String) -> String {
@@ -1088,10 +1188,7 @@ pub(crate) fn display_path(path: &Path) -> String {
     strip_verbatim_prefix(resolved.display().to_string())
 }
 
-/// Save the backend's log archive straight into Downloads, returning the real path. The bearer is
-/// minted here and the port and route are pinned, so the webview cannot aim auth elsewhere.
-/// `filename` is one word on purpose: Tauri camelCases params over IPC (`ui_token` arrives as
-/// `uiToken`) and the Logs tab sends `filename`.
+/// `filename` is one word because Tauri camelCases IPC params and the Logs tab sends `filename`.
 #[tauri::command]
 pub async fn download_logs_to_downloads(
     webview: tauri::Webview,
@@ -1106,9 +1203,8 @@ pub async fn download_logs_to_downloads(
     require_loopback_url(&url)?;
     let target = require_log_export_route(&url)?;
 
-    // Mint either way: it also resolves and caches the live port. The tab-token fallback grants
-    // nothing new, since host, port and path are pinned.
-    let minted = crate::desktop_auth::desktop_auth(state.clone(), diagnostics).await;
+    // Mint even with a tab token: minting also resolves and caches the live port.
+    let minted = crate::desktop_auth::desktop_auth(state.clone(), diagnostics, None).await;
     let session = select_export_session(minted, ui_token)?;
     let pinned_url = pin_to_backend(target, live_backend_port(&state)?)?;
 
@@ -1188,6 +1284,97 @@ pub async fn pick_native_chat_import(
         .map(local_dialog_path)
         .transpose()?;
     open_selected_import(&registry, selected_path)
+}
+
+#[tauri::command]
+pub async fn pick_native_chat_import_batch(
+    webview: tauri::Webview,
+    app: AppHandle,
+    registry: State<'_, ChatImportBatchRegistry>,
+    folder: bool,
+) -> Result<Option<NativeChatImportBatch>, String> {
+    crate::native_intents::ensure_main_window(&webview)?;
+    let found = if folder {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Import a folder of chats")
+            .pick_folder(move |path| {
+                let _ = tx.send(path);
+            });
+        let Some(root) = rx
+            .await
+            .map_err(|_| "Import dialog closed unexpectedly.".to_string())?
+            .map(local_dialog_path)
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            walk_chat_import_folder(&root, CHAT_IMPORT_FOLDER_MAX_FILES)
+        })
+        .await
+        .map_err(|error| format!("Failed to read the folder: {error}"))?
+    } else {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Import chats")
+            .add_filter("Chat exports", CHAT_IMPORT_EXTENSIONS)
+            .pick_files(move |paths| {
+                let _ = tx.send(paths);
+            });
+        let Some(paths) = rx
+            .await
+            .map_err(|_| "Import dialog closed unexpectedly.".to_string())?
+        else {
+            return Ok(None);
+        };
+        let paths = paths
+            .into_iter()
+            .map(local_dialog_path)
+            .collect::<Result<Vec<_>, _>>()?;
+        tokio::task::spawn_blocking(move || picked_chat_import_files(paths))
+            .await
+            .map_err(|error| format!("Failed to read the selection: {error}"))?
+    };
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut files = Vec::with_capacity(found.len());
+    let mut paths = Vec::with_capacity(found.len());
+    for (name, path, size) in found {
+        files.push(NativeChatImportBatchFile { name, size });
+        paths.push(path);
+    }
+    let token = registry.register(paths);
+    Ok(Some(NativeChatImportBatch { token, files }))
+}
+
+#[tauri::command]
+pub async fn open_native_chat_import_batch_file(
+    webview: tauri::Webview,
+    batches: State<'_, ChatImportBatchRegistry>,
+    registry: State<'_, ChatImportRegistry>,
+    token: String,
+    index: usize,
+) -> Result<NativeChatImport, String> {
+    crate::native_intents::ensure_main_window(&webview)?;
+    let path = batches
+        .resolve(&token, index)
+        .ok_or_else(|| CHAT_IMPORT_BATCH_GONE.to_string())?;
+    open_selected_import(&registry, Some(path))?.ok_or_else(|| CHAT_IMPORT_BATCH_GONE.to_string())
+}
+
+#[tauri::command]
+pub async fn release_native_chat_import_batch(
+    webview: tauri::Webview,
+    batches: State<'_, ChatImportBatchRegistry>,
+    token: String,
+) -> Result<(), String> {
+    crate::native_intents::ensure_main_window(&webview)?;
+    batches.release(&token);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1363,8 +1550,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -1818,6 +2003,78 @@ mod tests {
         let _ = fs::remove_dir(directory);
     }
 
+    #[test]
+    fn folder_walk_filters_hidden_and_foreign_files_in_sorted_order() {
+        let root = temp_path("walk");
+        fs::create_dir_all(root.join("b/nested")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join("z.JSON"), "{}").unwrap();
+        fs::write(root.join("a.jsonl"), "{}\n").unwrap();
+        fs::write(root.join("notes.txt"), "x").unwrap();
+        fs::write(root.join(".secret.json"), "{}").unwrap();
+        fs::write(root.join(".hidden/inside.json"), "{}").unwrap();
+        fs::write(root.join("b/nested/chat.md"), "# hi").unwrap();
+        fs::write(root.join("b/data.csv"), "a,b").unwrap();
+        let found = walk_chat_import_folder(&root, CHAT_IMPORT_FOLDER_MAX_FILES);
+        let names: Vec<_> = found.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["a.jsonl", "b/data.csv", "b/nested/chat.md", "z.JSON"]
+        );
+        assert_eq!(found[0].1, root.join("a.jsonl"));
+        assert_eq!(found[0].2, 3);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn folder_walk_stops_at_depth_and_file_limits() {
+        let root = temp_path("walk-limits");
+        let mut dir = root.clone();
+        for level in 0..=CHAT_IMPORT_FOLDER_MAX_DEPTH + 1 {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("level{level}.json")), "{}").unwrap();
+            dir = dir.join("d");
+        }
+        let found = walk_chat_import_folder(&root, CHAT_IMPORT_FOLDER_MAX_FILES);
+        assert_eq!(found.len(), CHAT_IMPORT_FOLDER_MAX_DEPTH + 1);
+        assert!(found.iter().any(
+            |(name, _, _)| name.ends_with(&format!("level{CHAT_IMPORT_FOLDER_MAX_DEPTH}.json"))
+        ));
+        assert_eq!(walk_chat_import_folder(&root, 3).len(), 3);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_walk_does_not_follow_symlinks() {
+        let root = temp_path("walk-links");
+        let outside = temp_path("walk-outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("leak.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("leak.json"), root.join("leak.json")).unwrap();
+        assert!(walk_chat_import_folder(&root, CHAT_IMPORT_FOLDER_MAX_FILES).is_empty());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn batch_tokens_only_open_picked_paths_and_evict_oldest() {
+        let batches = ChatImportBatchRegistry::default();
+        let first = batches.register(vec![PathBuf::from("a.json")]);
+        assert_eq!(batches.resolve(&first, 0), Some(PathBuf::from("a.json")));
+        assert_eq!(batches.resolve(&first, 1), None);
+        assert_eq!(batches.resolve("unissued", 0), None);
+        for _ in 0..CHAT_IMPORT_BATCH_LIMIT {
+            batches.register(vec![PathBuf::from("b.json")]);
+        }
+        assert_eq!(batches.resolve(&first, 0), None);
+        let last = batches.register(vec![PathBuf::from("c.json")]);
+        batches.release(&last);
+        assert_eq!(batches.resolve(&last, 0), None);
+    }
+
     fn register_for_test(registry: &ChatImportRegistry, path: &Path) -> String {
         registry.register(path.to_path_buf(), File::open(path).unwrap())
     }
@@ -2104,8 +2361,6 @@ mod tests {
     #[test]
     fn the_tab_sends_a_ui_token_for_the_multi_account_fallback() {
         let frontend = include_str!("../../frontend/src/features/settings/api/debug-logs.ts");
-        // Pin only that this command's payload names `uiToken`; how the frontend spells the
-        // value is its own business.
         let payload = frontend
             .split_once("\"download_logs_to_downloads\"")
             .map(|(_, rest)| rest.chars().take(200).collect::<String>());

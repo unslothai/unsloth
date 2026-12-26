@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-// See helpers/auth-stub.mjs.
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 
 const { followDesktopUpdateScreen } = await import(
@@ -51,7 +50,7 @@ function json(body: unknown): Response {
   });
 }
 
-/** A 200 whose headers arrived but whose body the shutdown cut off. */
+/** A 200 whose body the shutdown cut off. */
 function interrupted(): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -62,7 +61,7 @@ function interrupted(): Response {
   return new Response(body, { status: 200 });
 }
 
-/** A 200 whose body never finishes; like fetch, the request's signal aborts the read. */
+/** Like fetch, the request's signal aborts the never-ending body read. */
 function stalled(init?: RequestInit): Response {
   const signal = init?.signal;
   const body = new ReadableStream<Uint8Array>({
@@ -79,7 +78,6 @@ let handle: Handler = async () => json({});
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
   handle(String(input), init)) as typeof fetch;
 
-/** The pins routes over an in-memory list; `down` makes every request fail like authFetch would. */
 function pinsServer() {
   const server = {
     down: false,
@@ -110,7 +108,6 @@ function pinsServer() {
   return server;
 }
 
-/** The runtime as sync-pinned-chats wires it, toasting only actionable failures. */
 function pinRuntime() {
   const api = createChatPinsApi(new AbortController().signal);
   const raised: unknown[] = [];
@@ -217,7 +214,6 @@ test("a pin write whose body the shutdown cut off is an update failure", async (
   assert.equal(isPinFailureUnderDesktopUpdate(failure), true);
 });
 
-/** Runs `call` against a backend that sends 200 headers and stalls, until the 10s timeout fires. */
 async function timedOutAfterHeaders(
   t: import("node:test").TestContext,
   call: (api: ReturnType<typeof createChatPinsApi>) => Promise<unknown>,
@@ -226,7 +222,7 @@ async function timedOutAfterHeaders(
   const { api } = pinRuntime();
   let stalledRequests = 0;
   handle = async (url, init) => {
-    // The pins routes predate this backend: fall back to /api/chat/settings.
+    // A 404 makes the api fall back to /api/chat/settings.
     if (url.includes("/api/chat/pins")) return new Response(null, { status: 404 });
     stalledRequests += 1;
     return stalled(init);
@@ -294,10 +290,8 @@ test("pin edits queued behind a failed write stay silent under the update screen
   } finally {
     leave();
   }
-  // The second edit waited behind the first, which could not reach the backend.
   assert.ok(runtime.raised.some((error) => error instanceof PinnedChatsBlockedError));
   assert.deepEqual(runtime.toasted, []);
-  // Both edits stayed queued and save once the backend is back.
   server.down = false;
   await runtime.sync.refresh();
   assert.deepEqual([...server.pins].sort(), ["a", "b"]);
@@ -310,7 +304,6 @@ test("a write that fails under the update stays silent when it reports after the
   server.holdReads = release.promise;
   const leave = followDesktopUpdateScreen(true, false, noResync);
   const settled = queueTwoEditsWhileDown(runtime, server);
-  // The failed write's recovery read is in flight when the update screen drops.
   while (server.readsWhileDown === 0) await new Promise((r) => setImmediate(r));
   leave();
   release.resolve();
@@ -331,7 +324,6 @@ test("a queued write that times out after 200 headers stays silent with the edit
       stalledWrites += 1;
       return stalled(init);
     }
-    // The recovery read finds the backend gone.
     throw transport();
   };
   const leave = followDesktopUpdateScreen(true, false, noResync);
@@ -373,7 +365,7 @@ test("a pins read slower than the 10s timeout stays silent and the edit saves on
   };
   const settled = Promise.allSettled([runtime.sync.refresh(), runtime.sync.setPinned(["a"], true)]);
   while (stalledReads === 0) await new Promise((r) => setImmediate(r));
-  // The refresh's read, the edit's hydration read and its recovery read each stall.
+  // The refresh read, hydration read and recovery read each stall.
   for (let tick = 0; tick < 5; tick += 1) {
     t.mock.timers.tick(10_000);
     await new Promise((r) => setImmediate(r));
@@ -392,7 +384,7 @@ test("a refresh that hits a 401 the token refresh could not clear stays silent",
   const server = pinsServer();
   const runtime = pinRuntime();
   const serve = handle;
-  // authFetch hands back the 401 when the refresh endpoint is unreachable or busy.
+  // authFetch returns the 401 when the refresh endpoint is unreachable or busy.
   handle = async () =>
     new Response(JSON.stringify({ detail: "Invalid or expired token" }), { status: 401 });
   await assert.rejects(runtime.sync.refresh());
@@ -425,7 +417,6 @@ test("unpinning part of a queued bulk pin saves every edit without a toast", asy
   await Promise.allSettled(edits);
   assert.ok(runtime.raised.some((error) => error instanceof PinnedChatsBlockedError));
   assert.deepEqual(runtime.toasted, []);
-  // The edits that waited behind the trimmed pin save on the next refresh.
   await runtime.sync.refresh();
   assert.deepEqual([...server.pins].sort(), ["b", "c"]);
 });

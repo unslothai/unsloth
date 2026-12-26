@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
@@ -11,6 +12,8 @@ import type {
   RagDocument,
 } from "../src/features/rag/types/rag.ts";
 import type { RagDocumentScope } from "../src/features/rag/components/use-rag-documents.ts";
+
+globalThis.window ??= new EventTarget() as unknown as Window & typeof globalThis;
 
 type ScopeOverride =
   | RagDocumentScope
@@ -43,7 +46,11 @@ function harness(
     list?: () => Promise<RagDocument[]>;
     /** This many uploads are refused before one goes through. */
     failUploads?: number;
+    session?: () => number;
     failDeletes?: boolean;
+    scope?: RagDocumentScope;
+    vision?: () => Promise<object>;
+    api?: Record<string, unknown>;
   } = {},
 ) {
   let refusals = options.failUploads ?? 0;
@@ -59,7 +66,10 @@ function harness(
     filename: options.filename ?? "report.pdf",
   };
   const lister = options.list ?? (async () => []);
-  let scope: RagDocumentScope | null = { type: "thread", threadId: "thread" };
+  let scope: RagDocumentScope | null = options.scope ?? {
+    type: "thread",
+    threadId: "thread",
+  };
   const react = {
     useRef(value: unknown) {
       const index = cursor++;
@@ -103,6 +113,7 @@ function harness(
     ),
     {
       react,
+      "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.
       "@/lib/desktop-update-activity": {
@@ -121,7 +132,7 @@ function harness(
           getState: () => ({ isUnavailable: () => false }),
         },
       },
-      "./vision-overrides": { resolveVisionOverrides: async () => ({}) },
+      "./vision-overrides": { resolveVisionOverrides: options.vision ?? (async () => ({})) },
       "../api/rag-api": {
         uploadThreadDocument: async (threadId: string) => {
           if (refusals > 0) {
@@ -135,6 +146,9 @@ function harness(
           if (options.failDeletes) throw new Error("Server busy");
         },
         noteProjectWork: () => undefined,
+        KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT: "kb-uploads",
+        knowledgeBaseUploadCount: () => 0,
+        noteKnowledgeBaseUpload: () => undefined,
         streamJobEvents:
           options.events ??
           async function* () {
@@ -143,6 +157,7 @@ function harness(
         getJob:
           options.getJob ??
           (async () => ({ status: "completed", numChunks: 10 })),
+        ...options.api,
       },
     },
   );
@@ -558,5 +573,355 @@ test("a scope passed to an unscoped hook keeps its job when that scope commits l
     assert.deepEqual(app.errors, []);
   } finally {
     app.dispose();
+  }
+});
+
+type Sent = { documentId: string; jobId: string; filename: string };
+
+const five = () =>
+  Array.from({ length: 5 }, (_, i) => new File([`note ${i}`], `note-${i}.txt`, { lastModified: i }));
+
+async function leaveDuringUpload(
+  scope: RagDocumentScope,
+  options: {
+    leave?: "unmount" | "switch";
+    answer?: (file: string, index: number) => Sent | Promise<Sent>;
+    afterFirst?: () => void;
+    session?: () => number;
+    getJob?: (jobId: string) => Promise<IndexJob>;
+  } = {},
+) {
+  const sent: string[] = [];
+  const gates: Array<() => void> = [];
+  const send = async (id: string, file: File) => {
+    const index = sent.push(`${id}/${file.name}`) - 1;
+    await new Promise<void>((resolve) => gates.push(resolve));
+    const { name } = file;
+    return options.answer?.(name, index) ?? { documentId: name, jobId: name, filename: name };
+  };
+  const app = harness({
+    scope,
+    session: options.session,
+    events: async function* () {
+      yield { type: "progress", progress: 0.1 } as JobEvent;
+      await new Promise(() => {});
+    },
+    api: {
+      ...(options.getJob ? { getJob: options.getJob } : {}),
+      uploadProjectDocument: send,
+      uploadKnowledgeBaseDocument: send,
+      uploadThreadDocument: send,
+      projectWorkCount: () => 0,
+      reconcileProjectFolderJobs: async () => {},
+      subscribeProjectSourcesBroadcast: () => {},
+      PROJECT_SOURCES_CHANGED_EVENT: "sources",
+      PROJECT_WORK_CHANGED_EVENT: "work",
+    },
+  });
+  const hook = app.render();
+  await flush();
+  const uploaded = hook.upload(five());
+  await flush();
+  assert.equal(app.render().documents.length, 5, "all five are listed at once");
+  if (options.leave === "switch") {
+    app.setScope(
+      scope.type === "project"
+        ? { type: "project", projectId: "other" }
+        : scope.type === "kb"
+          ? { type: "kb", kbId: "other" }
+          : { type: "thread", threadId: "other" },
+    );
+    app.render();
+  } else {
+    app.dispose();
+  }
+  for (let i = 0; i < 12; i += 1) {
+    gates.shift()?.();
+    await flush();
+    if (i === 0) options.afterFirst?.();
+  }
+  await uploaded;
+  for (let i = 0; i < 6; i += 1) await flush();
+  const { documents, uploading } = app.render();
+  app.dispose();
+  return { sent, errors: app.errors, documents, uploading };
+}
+
+for (const [scope, id] of [
+  [{ type: "project", projectId: "p" }, "p"],
+  [{ type: "kb", kbId: "k" }, "k"],
+  [{ type: "thread", threadId: "t" }, "t"],
+] as Array<[RagDocumentScope, string]>) {
+  for (const leave of ["unmount", "switch"] as const) {
+    test(`files added to a ${scope.type} are all uploaded after its page is left by ${leave}`, async () => {
+      const { sent, errors, documents, uploading } = await leaveDuringUpload(scope, { leave });
+      assert.deepEqual(sent, five().map((file) => `${id}/${file.name}`));
+      assert.deepEqual(errors, []);
+      if (leave === "switch") {
+        assert.deepEqual(documents, [], "listed where they were not added");
+        assert.equal(uploading, false);
+      }
+    });
+  }
+}
+
+test("a file that is refused after its page was left is named, and the rest still go", async () => {
+  const { sent, errors } = await leaveDuringUpload(
+    { type: "project", projectId: "p" },
+    {
+      answer(name, index) {
+        if (index === 2) throw new Error("File too large");
+        return { documentId: name, jobId: name, filename: name };
+      },
+    },
+  );
+  assert.equal(sent.length, 5);
+  assert.deepEqual(errors, ["Couldn't upload note-2.txt"]);
+});
+
+test("files that can't be read are named after their page was left", async () => {
+  const unreadable = ["note-0.txt", "note-3.txt"];
+  const { errors } = await leaveDuringUpload(
+    { type: "project", projectId: "p" },
+    {
+      getJob: async (jobId) =>
+        ({ status: unreadable.includes(jobId) ? "failed" : "completed" }) as IndexJob,
+    },
+  );
+  assert.deepEqual(errors, unreadable.map((name) => `Couldn't index ${name}`));
+});
+
+test("an upload stops when the chat, project or knowledge base it was for is deleted", async () => {
+  for (const status of [404, 409]) {
+    const { sent, errors } = await leaveDuringUpload(
+      { type: "thread", threadId: "t" },
+      {
+        answer(name, index) {
+          if (index === 1) throw Object.assign(new Error("Chat not found"), { status });
+          return { documentId: name, jobId: name, filename: name };
+        },
+      },
+    );
+    assert.deepEqual(sent, ["t/note-0.txt", "t/note-1.txt"]);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test("an upload stops at sign-out and says nothing to the next account", async () => {
+  let session = 1;
+  const asked: string[] = [];
+  const { sent, errors } = await leaveDuringUpload(
+    { type: "thread", threadId: "t" },
+    {
+      session: () => session,
+      afterFirst: () => (session += 1),
+      getJob: async (jobId) => {
+        if (session > 1) asked.push(jobId);
+        return { status: "completed" } as IndexJob;
+      },
+    },
+  );
+  assert.deepEqual(sent, ["t/note-0.txt", "t/note-1.txt"].slice(0, sent.length));
+  assert.ok(sent.length <= 2, "a file already on its way may finish");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(errors, []);
+});
+
+test("an upload to a temporary chat stops when the chat is left", async () => {
+  const { sent } = await leaveDuringUpload({ type: "thread", threadId: "t", temporary: true });
+  assert.deepEqual(sent, ["t/note-0.txt"]);
+});
+
+test("a temporary chat left while its file is prepared uploads nothing", async () => {
+  for (const temporary of [true, false]) {
+    for (const fails of [true, false]) {
+      const vision = deferred<object>();
+      const scope = { type: "thread", threadId: "t", temporary } as const;
+      const app = harness({
+        scope,
+        vision: async () => {
+          await vision.promise;
+          if (fails) throw new Error("Server busy");
+          return {};
+        },
+      });
+      const uploaded = app.render().upload([report()]);
+      await flush();
+      app.dispose();
+      vision.resolve({});
+      await uploaded;
+      assert.deepEqual(app.uploads, temporary || fails ? [] : ["t"]);
+      assert.deepEqual(app.errors, !temporary && fails ? ["Couldn't upload report.pdf"] : []);
+    }
+  }
+});
+
+test("a retried file of a temporary chat is cancelled like its first upload", async () => {
+  const vision = deferred<object>();
+  let prepared = 0;
+  const app = harness({
+    scope: { type: "thread", threadId: "t", temporary: true },
+    vision: async () => (prepared++ ? vision.promise : {}),
+    failUploads: 1,
+  });
+  await app.render().upload([report()]);
+  const sent = app.uploads.length;
+  const hook = app.render();
+  const retried = hook.retry(hook.documents[0]!.id);
+  await flush();
+  assert.equal(prepared, 2);
+  app.dispose();
+  vision.resolve({});
+  await retried;
+  assert.equal(app.uploads.length, sent);
+  assert.match(
+    readSrc("features/rag/components/thread-documents-bar.tsx"),
+    /temporary: isThreadIncognito\(effectiveThreadId\)/,
+  );
+});
+
+test("a job that answers after sign-out says nothing to the next account", async () => {
+  let session = 1;
+  const job = deferred<IndexJob>();
+  let asked = 0;
+  const { errors } = await leaveDuringUpload(
+    { type: "project", projectId: "p" },
+    {
+      session: () => session,
+      getJob: () => {
+        asked += 1;
+        return job.promise;
+      },
+    },
+  );
+  assert.equal(asked, 1);
+  session += 1;
+  job.resolve({ id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" });
+  await flush();
+  assert.deepEqual(errors, []);
+});
+
+test("a chat reopened during its upload waits for the files still to come", async () => {
+  const counts = new Map<string, number>();
+  const upload = deferred<Sent>();
+  const api = {
+    knowledgeBaseUploadCount: (id: string) => counts.get(id) ?? 0,
+    noteKnowledgeBaseUpload(id: string, delta: number) {
+      counts.set(id, (counts.get(id) ?? 0) + delta);
+      window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId: id } }));
+    },
+    uploadThreadDocument: () => upload.promise,
+  };
+  const scope = { type: "thread", threadId: "t" } as const;
+  let listed: RagDocument[] = [];
+  const left = harness({ scope, api });
+  const reopened = harness({ scope, api, list: async () => listed });
+  left.render();
+  await flush();
+  const uploaded = left.render().upload([report()], async () => scope);
+  await flush();
+  left.dispose();
+  try {
+    reopened.render();
+    await flush();
+    assert.equal(reopened.render().hasIndexing, true);
+    listed = [{ id: "doc", filename: "report.pdf", status: "completed" }] as RagDocument[];
+    upload.resolve({ documentId: "doc", jobId: "job", filename: "report.pdf" });
+    await uploaded;
+    await flush();
+    const hook = reopened.render();
+    assert.deepEqual(hook.documents.map((doc) => doc.id), ["doc"]);
+    assert.equal(hook.hasIndexing, false);
+  } finally {
+    reopened.dispose();
+  }
+});
+
+function knowledgeBase(list: () => Promise<RagDocument[]>) {
+  const counts = new Map<string, number>();
+  const upload = deferred<{ documentId: string; jobId: string; filename: string }>();
+  const api = {
+    KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT: "kb-uploads",
+    knowledgeBaseUploadCount: (kbId: string) => counts.get(kbId) ?? 0,
+    noteKnowledgeBaseUpload(kbId: string, delta: number) {
+      counts.set(kbId, (counts.get(kbId) ?? 0) + delta);
+      window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+    },
+    uploadKnowledgeBaseDocument: () => upload.promise,
+  };
+  const watch = (kbId: string) =>
+    harness({ scope: { type: "kb", kbId }, list, api });
+  return {
+    watch,
+    finishUpload: () =>
+      upload.resolve({ documentId: "doc", jobId: "job", filename: "report.pdf" }),
+  };
+}
+
+const kbRow = (status: RagDocument["status"]) =>
+  [{ id: "doc", filename: "report.pdf", status }] as RagDocument[];
+
+test("a knowledge base upload holds every composer on that KB until its row is listed", async () => {
+  let list = deferred<RagDocument[]>();
+  const kb = knowledgeBase(() => list.promise);
+  const manager = kb.watch("kb-x");
+  const chat = kb.watch("kb-x");
+  const other = kb.watch("kb-y");
+  try {
+    for (const app of [manager, chat, other]) app.render();
+    list.resolve([]);
+    await flush();
+    assert.equal(chat.render().hasIndexing, false);
+
+    list = deferred();
+    const upload = manager.render().upload([report()]);
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "no row yet");
+    kb.finishUpload();
+    await upload;
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "the list has not caught up");
+    assert.equal(other.render().hasIndexing, false);
+
+    list.resolve(kbRow("running"));
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "still indexing");
+    list = deferred();
+    list.resolve(kbRow("completed"));
+    await chat.render().refresh({ quiet: true });
+    assert.equal(chat.render().hasIndexing, false);
+  } finally {
+    for (const app of [manager, chat, other]) app.dispose();
+  }
+});
+
+test("a knowledge base list that keeps failing after an upload stops holding the send", async (t) => {
+  let fail = false;
+  const kb = knowledgeBase(async () => {
+    if (fail) throw new Error("backend unreachable");
+    return [];
+  });
+  const manager = kb.watch("kb-x");
+  const chat = kb.watch("kb-x");
+  try {
+    manager.render();
+    chat.render();
+    await flush();
+    const upload = manager.render().upload([report()]);
+    await flush();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    fail = true;
+    kb.finishUpload();
+    await upload;
+    await flush();
+    assert.equal(chat.render().hasIndexing, true);
+    for (let round = 0; round < 10; round += 1) {
+      for (let i = 0; i < 5; i += 1) await flush();
+      t.mock.timers.runAll();
+    }
+    assert.equal(chat.render().hasIndexing, false);
+  } finally {
+    manager.dispose();
+    chat.dispose();
   }
 });

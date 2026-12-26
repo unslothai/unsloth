@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp GGUFs: recognising them by header, resolving ids and variants, their files in the HF
-cache, and the worker backend's request shaping."""
-
 import asyncio
 import base64
 import io
@@ -11,6 +8,7 @@ import json
 import os
 import struct
 import sys
+import types
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +202,18 @@ def test_header_reads_family_and_spec_past_embedded_data():
     assert acm.parse_header(io.BytesIO(b"not a gguf at all, just bytes...")) is None
 
 
+def test_a_header_whose_architecture_is_its_own_audio_cpp_family_is_audio_cpp():
+    # kokoro-82m-multilingual-q8_0.gguf writes its family as general.architecture (#21375).
+    own = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts", family = "kokoro_tts")))
+    assert own.is_audio_cpp and own.family == "kokoro_tts"
+    spec_only = _gguf_bytes(arch = "Kokoro_TTS", spec = {"family": "kokoro_tts"})
+    assert acm.parse_header(io.BytesIO(spec_only)).is_audio_cpp
+    # A family name alone, or a family key beside another model's architecture, is no audio.cpp GGUF.
+    assert not acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts"))).is_audio_cpp
+    other = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "llama", family = "kokoro_tts")))
+    assert not other.is_audio_cpp
+
+
 def test_quant_labels():
     assert acm.quant_label("kokoro-82m-q8_0.gguf") == "Q8_0"
     assert acm.quant_label("kitten-tts-mini-0.8-orig.gguf") == "orig"
@@ -224,6 +234,32 @@ def test_umbrella_folder_resolves_from_its_cached_header(hub):
     missing = acm.resolve(model.id, "Q2_K", network = False)
     assert "not found" in missing.unsupported and "Q8_0" in missing.unsupported
     assert acm.looks_like_audio_cpp(model.id)
+
+
+def test_kokoros_multilingual_file_alone_stays_downloaded(hub, monkeypatch):
+    # #21375: the only cached Kokoro file names kokoro_tts as its architecture; the row vanished.
+    name = "Kokoro-82M-GGUF/kokoro-82m-multilingual-q8_0.gguf"
+    header = _gguf_bytes(arch = "kokoro_tts", family = "kokoro_tts", spec = KOKORO_SPEC)
+    _put(_snapshot(hub), name, header)
+    row = f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF"
+    model = acm.resolve(row, network = False)
+    assert model is not None and model.unsupported is None
+    assert (model.family, model.task, model.files) == ("kokoro_tts", "tts", (name,))
+    assert [m.id for m in acm.downloaded_models("tts")] == [row]
+    # Online, the cached file is still read before the Hub's listing of all three.
+    listing = [
+        RepoFile("Kokoro-82M-GGUF/kokoro-82m-bf16.gguf", 211956384),
+        RepoFile(name, 932617696),
+        RepoFile("Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", 189550976),
+    ]
+    monkeypatch.delenv("HF_HUB_OFFLINE")
+    monkeypatch.setattr(acm, "_hub_listing", lambda repo, folder, token: list(listing))
+    hub_header = acm.parse_header(io.BytesIO(_gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC)))
+    monkeypatch.setattr(acm, "read_remote_header", lambda *a, **k: hub_header)
+    acm.forget()
+    online = acm.resolve(row, network = True)
+    assert online is not None and online.family == "kokoro_tts"
+    assert name in {f.path for v in online.variants for f in v.files}
 
 
 def test_options_come_from_the_spec_minus_what_studio_drives(hub):
@@ -290,6 +326,21 @@ def test_a_dedicated_repo_resolves_by_header_with_its_quants(hub):
     acm.require_runnable(model, "asr")
 
 
+def test_a_speech_to_text_model_refused_from_the_main_slot_names_where_it_runs(hub):
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    _put(_snapshot(hub, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime"))
+    message = acm.asr_refusal(repo)
+    assert message.startswith("AudioCPP-Voxtral-GGUF is a speech-to-text model.")
+    for place in ("Transcribe page", "/v1/audio/transcriptions", "Settings > Voice"):
+        assert place in message
+    tts = "someone/Kokoro-GGUF"
+    _put(
+        _snapshot(hub, tts), "kokoro-q8_0.gguf", _gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC)
+    )
+    assert acm.asr_refusal(tts) is None
+    assert acm.asr_refusal("unsloth/Qwen3-0.6B-GGUF") is None
+
+
 def test_an_unknown_family_follows_its_spec_tasks_or_is_refused(hub):
     for family, tasks, task, server in (
         ("new_tts", ["tts", "clone"], "tts", "tts"),
@@ -340,8 +391,6 @@ def _fake_runtime(
     tag = None,
     specs = None,
 ):
-    """An installed audiocpp_server with a prebuilt install record for ``tag``, and a
-    ``model_specs/`` folder beside it when ``specs`` is given."""
     from core.inference import audio_cpp_server
 
     root = tmp_path / "audio.cpp"
@@ -631,6 +680,54 @@ def test_qwen3_tts_package_kind_comes_from_its_name(hub):
     assert list(custom.workflows) == ["speak"] and list(design.workflows) == ["speak"]
 
 
+def test_qwen3_tts_sends_text_conditioning_only_for_timbre_only_cloning(hub, monkeypatch):
+    spec = {
+        "family": "qwen3_tts",
+        "tasks": ["tts", "clone", "design"],
+        "options": {
+            "request": [
+                {"name": "temperature", "type": "float", "default": 0.9},
+                {"name": "x_vector_only_mode", "type": "bool", "default": False},
+                {
+                    "name": "text_conditioning_mode",
+                    "type": "enum",
+                    "values": ["prefill", "incremental"],
+                    "default": "prefill",
+                },
+            ]
+        },
+    }
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: spec)
+    snap = _snapshot(hub)
+    folders = (
+        "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF",
+        "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
+    )
+    for folder in folders:
+        _put(snap, f"{folder}/{folder.lower()}-q8_0.gguf", _gguf_bytes(family = "qwen3_tts"))
+    cloning = {"text_conditioning_mode", "x_vector_only_mode"}
+    for folder in folders[:2]:
+        model = acm.resolve(f"{AUDIO_CPP_REPO}/{folder}", network = False)
+        assert not cloning & {o["name"] for o in acm.workflow_options(model, "speak")}, folder
+        sent = acm.filled_options(model, "speak", {"text_conditioning_mode": "incremental"})
+        assert sent["temperature"] == 0.9 and not cloning & set(sent), folder
+
+    base = acm.resolve(f"{AUDIO_CPP_REPO}/{folders[2]}", network = False)
+    assert cloning <= {o["name"] for o in acm.workflow_options(base, "clone")}
+    icl = acm.filled_options(base, "clone", {})
+    assert icl["x_vector_only_mode"] is False and "text_conditioning_mode" not in icl
+    chosen = {"text_conditioning_mode": "incremental"}
+    assert "text_conditioning_mode" not in acm.filled_options(base, "clone", chosen)
+    assert acm.ignored_options(base, "clone", chosen) == ["text_conditioning_mode"]
+    timbre = {"x_vector_only_mode": True}
+    assert acm.filled_options(base, "clone", timbre)["text_conditioning_mode"] == "prefill"
+    assert acm.filled_options(base, "clone", {**timbre, **chosen})["text_conditioning_mode"] == (
+        "incremental"
+    )
+    assert acm.ignored_options(base, "clone", {**timbre, **chosen}) == []
+
+
 _CLONE_TABLE = {
     "chatterbox": ("clon", False, "unused"),
     "f5_tts": ("tts", False, "required"),
@@ -658,6 +755,7 @@ _CLONE_TABLE = {
     "moss_tts_nano": ("tts", True, "unused"),
     "irodori_tts": ("tts", True, "unused"),
     "pocket_tts": ("tts", True, "unused"),
+    "vibevoice": ("tts", True, "unused"),
 }
 
 
@@ -1032,8 +1130,6 @@ def test_a_hub_variant_key_loads_its_file_from_a_partial_cache(
 
 
 def test_the_folder_name_never_names_a_variant(hub):
-    # Irodori-TTS-v4-Small-GGUF carries the words of v4-small: with only the anime model cached,
-    # v4-small/Q8_0 is missing, not the anime file under that name.
     folder = "Irodori-TTS-v4-Small-GGUF"
     spec = {"family": "irodori_tts", "tasks": ["tts"]}
     _put(
@@ -2058,6 +2154,8 @@ def test_one_failed_transcription_does_not_hide_the_engine(monkeypatch):
     from core.inference import stt_audiocpp_sidecar as s
 
     monkeypatch.setattr(s.audio_cpp_server, "is_available", lambda: True)
+    # is_available() also needs PyAV; stub it unless already imported.
+    monkeypatch.setitem(sys.modules, "av", sys.modules.get("av") or types.ModuleType("av"))
     s.note_runtime_inference_failure("HTTP 500 on a bad clip")
     try:
         assert s.is_available() is True
@@ -3068,8 +3166,7 @@ def test_a_remote_header_miss_without_a_token_is_not_served_to_one_with_it(monke
 
 
 def test_a_finished_download_is_listed_on_the_next_status_poll(hub):
-    """Status polls during the download cache a listing without the model; the download's own
-    forget() must drop it, or the first poll after completion reads as a failed download."""
+    """Status polls cache a listing mid-download; forget() after completion must drop it."""
     assert acm.downloaded_models("asr") == []
     _put(
         _snapshot(hub),

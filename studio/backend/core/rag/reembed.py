@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-embeds docs indexed under a different embedder (dense search skips them) from stored chunk
-text, keeping ids; one job per account; follows current model, so a mid-job switch is absorbed."""
-
 from __future__ import annotations
 
 from core.training.account_jobs import account_is_retired, account_key
 from utils.account_context import account_thread
 import collections
 import logging
+import os
+import re
 import threading
 import time
 import uuid
@@ -36,7 +35,7 @@ class _Stopped(Exception):
 class _Job:
     def __init__(self, identity: str | None = None) -> None:
         self.id = str(uuid.uuid4())
-        # Set on automatic jobs: they write this vector space only and stop on a model switch or fallback.
+        # Set on automatic jobs: they stop on a model switch or fallback.
         self.identity = identity
         self.status = "running"
         self.done = 0
@@ -71,12 +70,11 @@ _STALE_SQL = (
     "AND (d.linked_folder_id IS NULL OR EXISTS "
     "(SELECT 1 FROM linked_folder_files ff WHERE ff.document_id=d.id))"
 )
-# Full scans cost a row per document: at most one this often, else only the next document is re-read.
+# Full scans are costly: at most one this often, else only the next document is re-read.
 _RESCAN_SECONDS = 1.0
 
 
 def _stale_documents(conn, identity: str) -> list[dict]:
-    """Completed documents with chunks whose vectors another embedder wrote, newest first."""
     rows = conn.execute(
         _STALE_SQL + " ORDER BY d.scope LIKE 'convarchive#_%' ESCAPE '#', d.created_at DESC, "
         "d.rowid DESC"
@@ -89,7 +87,6 @@ def _stale_documents(conn, identity: str) -> list[dict]:
 
 
 def _stale_document(conn, document_id: str, identity: str) -> dict | None:
-    """The one document as _stale_documents would list it, or None once it is not stale."""
     row = conn.execute(_STALE_SQL + " AND d.id=?", (document_id,)).fetchone()
     if row is None or config.embedding_identity_matches(row["embedding_model"], identity):
         return None
@@ -97,7 +94,6 @@ def _stale_document(conn, document_id: str, identity: str) -> dict | None:
 
 
 def stale_counts() -> dict:
-    """How many uploaded documents and archived conversation turns need re-embedding."""
     identity = embeddings.embedding_identity(config.effective_embedding_model())
     conn = rag_db.get_connection()
     try:
@@ -108,18 +104,49 @@ def stale_counts() -> dict:
     return {"documents": len(rows) - archived, "archived": archived}
 
 
+_STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?)(?=: |$)")
+
+
+def _frame_stamp(text: str) -> str | None:
+    match = _STAMP.search(text)
+    return match.group(1) if match else None
+
+
+def _media_vectors(rows, stored, model: str, on_progress):
+    if not rows or any(row["kind"] not in ("image", "video") for row in rows):
+        return None, None
+    from . import media
+
+    path = stored["stored_path"] if stored else None
+    try:
+        items = media.items(path, "") if path and os.path.isfile(path) else []
+        stamps = [_frame_stamp(i.text) for i in items]
+        # Changed frame settings move the samples; keep each vector with its stored timestamp.
+        if len(items) != len(rows) or (
+            rows[0]["kind"] == "video" and stamps != [_frame_stamp(r["text"]) for r in rows]
+        ):
+            return None, None
+        return ingestion.embed_media([item.jpeg for item in items], model, on_progress)
+    except media.MediaEmbeddingUnsupported:
+        return None, None
+
+
 def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> bool:
     conn = rag_db.get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, text FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc["id"],)
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index",
+            (doc["id"],),
         ).fetchall()
-        # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
+        stored = conn.execute(
+            "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
+        ).fetchone()
+        # One partition scan per scope and job: vec0 does not index chunk_id.
         if doc["scope"] not in vec_rowids:
             vec_rowids[doc["scope"]] = store.vec_rowids_by_document(conn, doc["scope"])
     finally:
         conn.close()
-    # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
+    # Per document: an ST failure can hand the model to llama-server, whose limits differ.
     count, limit = embeddings.token_counter(model), embeddings.max_tokens(model)
     clips = embeddings.clip_many_to_limit([row["text"] for row in rows], count, limit)
     texts = [text for text, _ in clips]
@@ -130,7 +157,9 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
             raise _Stopped
         job.current = done / total
 
-    vectors, identity = ingestion._embed_all(texts, model, on_progress)
+    vectors, identity = _media_vectors(rows, stored, model, on_progress)
+    if vectors is None:
+        vectors, identity = ingestion._embed_all(texts, model, on_progress)
     if job.identity is not None and identity != job.identity:
         raise _Stopped
     conn = rag_db.get_connection()
@@ -193,7 +222,6 @@ def _run(job: _Job) -> None:
                             doc = None
                             queue.popleft()
                 if doc is None:
-                    # Also once the snapshot runs out: documents that went stale meanwhile follow.
                     stale = [d for d in _stale_documents(conn, identity) if pending(d, identity)]
                     queue = collections.deque(d["id"] for d in stale)
                     scanned_for, scanned_at = identity, time.monotonic()
@@ -216,7 +244,6 @@ def _run(job: _Job) -> None:
             except _Stopped:
                 raise
             except embeddings.EmbeddingModelDownloadRequiredError as exc:
-                # The model, not the document: every other document would fail the same way.
                 job.error = str(exc)
                 job.status = "failed"
                 return
@@ -241,7 +268,6 @@ def _run(job: _Job) -> None:
 
 
 def start(identity: str | None = None) -> dict:
-    """Start re-embedding this account's stale documents, or return the job already running."""
     if account_is_retired():
         raise RuntimeError("Account is retired")
     key = account_key("reembed")
@@ -256,7 +282,7 @@ def start(identity: str | None = None) -> dict:
         job.remaining = sum(stale_counts().values())
         job.thread = account_thread(target = _run, args = (job,), daemon = True)
         _jobs[key] = job
-        # Before the worker runs: a job that ends at once must still read as started to the client.
+        # Snapshot before the worker runs: a job ending at once must still read as started.
         started = job.snapshot()
         # Under the lock, so retirement never finds a registered job it cannot join yet.
         job.thread.start()
@@ -264,7 +290,6 @@ def start(identity: str | None = None) -> dict:
 
 
 def _upgraded_from_llama(stale: list[dict], identity: str) -> bool:
-    """Every stale document is this identity's model written by llama-server."""
     model = config.embedding_identity_model(identity)
     return all(
         d["embedding_model"].startswith("llama-server:")
@@ -274,8 +299,7 @@ def _upgraded_from_llama(stale: list[dict], identity: str) -> bool:
 
 
 def start_after_backend_change(identity: str) -> None:
-    """Re-embed on its own only after an upgrade moved the same model from llama-server to
-    sentence-transformers; a runtime fallback the other way must not overwrite the ST vectors."""
+    """Re-embed unasked only on a same-model llama-server to ST upgrade; a fallback must not overwrite ST vectors."""
     if not identity.startswith("sentence-transformers:"):
         return
     key = account_key("reembed")
@@ -311,7 +335,6 @@ def cancel() -> dict | None:
 
 
 def retire_account_reembed() -> None:
-    """Stop this account's job before its storage moves."""
     key = account_key("reembed")
     with _lock:
         job = _jobs.get(key)
