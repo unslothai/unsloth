@@ -70,6 +70,7 @@ CPU_FALLBACK_LINE = "audio.cpp: audio runs on the CPU"
 _NO_VULKAN_LOADER = "libvulkan.so.1 missing"
 
 FULL_DIR = "full"
+# Studio touches it when a model runs on full/; the next release drops an unused full/.
 FULL_USED_MARKER = ".used"
 
 
@@ -1406,6 +1407,8 @@ def _tree_in_use(target: Path) -> bool:
 
 
 def _swap_in(tree: Path, target: Path) -> Optional[Path]:
+    """Returns where the replaced tree is now, if there was one."""
+    # A running server would keep serving the old build; the caller stops it.
     if target.exists() and _tree_in_use(target):
         raise PermissionError(f"audiocpp_server in {target} is running")
     retired = None
@@ -1421,7 +1424,8 @@ def _swap_in(tree: Path, target: Path) -> Optional[Path]:
     return retired
 
 
-# Slim pairs with llama.cpp's installed ggml by tree id: a prerelease <full>-slim-<tree>, hidden from older Studios.
+# The slim package has no ggml: it runs on the installed llama.cpp's, paired by ggml tree id like whisper.cpp.
+# Each pair is a prerelease <full release>-slim-<ggml tree>: no search, and invisible to older Studios.
 class SlimSelfTestFailed(RuntimeError):
     """The slim server does not start here, or finds no backend for the accelerator."""
 
@@ -1435,6 +1439,9 @@ def _whisper():
 
 
 def slim_fits(accel: Optional[str]) -> bool:
+    """Pairing needs the accelerator's backend in llama.cpp's package: AMD beside a ROCm llama.cpp, which has no
+    Vulkan, keeps the full one while Vulkan works."""
+    # macOS waits for llama.cpp's Metal patches. On the CPU slim is 5 to 20 % slower (v0.9.9 on b13656).
     if platform.system().lower() not in ("linux", "windows"):
         return False
     if accel == "hip":
@@ -1459,10 +1466,12 @@ def _full_package_requested() -> bool:
 
 
 _NO_SLIM_RELEASE: set[tuple[str, str]] = set()
+# Install dir -> slim release that failed its self test in this process, for the record of a first install.
 _REFUSED_SLIM: dict[Path, str] = {}
 
 
 def _slim_release(repo: str, tag: str) -> Optional[dict]:
+    """Without a slim release a run makes a single request: no API call, no retry."""
     if (repo, tag) in _NO_SLIM_RELEASE:
         return None
     try:
@@ -1470,12 +1479,13 @@ def _slim_release(repo: str, tag: str) -> Optional[dict]:
             url = core.release_asset_download_url(repo, tag, MANIFEST_ASSET_NAME)
             core.download_bytes(_OPS, url, timeout = 10, attempts = 1)
         return _release_index(repo, tag)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - never built for this pair, or no answer: the full package it is
         _NO_SLIM_RELEASE.add((repo, tag))
         return None
 
 
 def _slim_cuda_dlls(llama_bin: Path, major: Optional[int]) -> Optional[list[Path]]:
+    """Windows DLLs that llama.cpp's CUDA backend needs beside it; None without a CUDA runtime."""
     if major is None:
         return None
     if sys.platform == "win32":
@@ -1520,6 +1530,7 @@ def _try_slim(
     detected: Optional[str],
     force: bool,
 ) -> Optional[Path]:
+    """None: use the full package. A failed self test is remembered per slim release."""
     if not slim_fits(accel) or _full_package_requested():
         return None
     if _user_picked_release() or not full_tag:
@@ -1586,7 +1597,7 @@ def _try_slim(
         _REFUSED_SLIM[target] = _refusal_key(tag, accel)
         if existing:
             _write_record(target, {**existing, "slim_refused": _REFUSED_SLIM[target]})
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - offline, in use, disk full: the full package decides what to report
         log(f"the slim package was not installed ({exc}); using the full package")
     return None
 
@@ -1706,6 +1717,7 @@ def _install_slim(
 
 
 def _keep_full_beside(target: Path, retired: Path, existing: dict, full_tag: str) -> None:
+    """So a model only the full package runs works offline too."""
     if existing.get("install_kind") == "slim":
         source = retired / FULL_DIR
         keep = existing.get("release_tag") == full_tag or (source / FULL_USED_MARKER).is_file()
@@ -1731,7 +1743,7 @@ def _update_used_full(target: Path, requested: str, full_tag: str) -> None:
     try:
         _install_locked(full, requested, None, False, release_tag = full_tag, package = "full")
         (full / FULL_USED_MARKER).touch()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - the slim install is done
         log(f"the full package in {full} was not updated ({exc})")
 
 

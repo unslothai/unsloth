@@ -301,7 +301,7 @@ def test_the_full_package_is_downloaded_when_it_is_missing(slim, monkeypatch):
 @pytest.mark.parametrize(
     "full_tag, online, asked",
     [
-        ("v0.9.9-unsloth.1", True, 0),
+        ("v0.9.9-unsloth.1", True, 0),  # the same audio.cpp, packed again
         ("v0.9.8-unsloth.1", True, 1),
         ("v0.9.8-unsloth.1", False, 1),
     ],

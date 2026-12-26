@@ -134,6 +134,7 @@ class Host:
         accelerator = "vulkan",
         **kw,
     ):
+        # Every run is its own process.
         self.monkeypatch.setattr(M, "_NO_SLIM_RELEASE", set())
         self.monkeypatch.setattr(M, "_REFUSED_SLIM", {})
         self.asked.clear()
@@ -239,6 +240,7 @@ def test_every_system_picks_its_own_slim_package(host, monkeypatch, system, mach
 
 @pytest.mark.parametrize("module", ["libggml-hip.so", None])
 def test_a_llama_without_vulkan_keeps_the_full_package_on_amd(host, module):
+    """ROCm packages of llama.cpp have no Vulkan, and a CPU one has no card at all."""
     (host.llama / "libggml-vulkan.so").unlink()
     if module:
         (host.llama / module).write_bytes(b"hip")
@@ -514,6 +516,7 @@ def test_a_new_llama_without_its_slim_release_keeps_the_working_slim_package(hos
 
 
 def test_a_llama_update_leaves_the_slim_package_whole(host):
+    """llama.cpp's folder is swapped for another ggml: the slim package holds its own links to the old files."""
     host.publish_slim()
     server = host.install()
     before = {name: (server.parent / name).read_bytes() for name in LIBS}
@@ -632,7 +635,7 @@ def test_full_beside_downloads_the_full_package_of_the_same_release_once(host):
     host.publish_slim()
     host.install()
     slim = _sha(host.root / M.SERVER_NAME)
-    host.latest = "v9.9.9-unsloth.1"
+    host.latest = "v9.9.9-unsloth.1"  # newer than the installed one: the pair stays one release
     host.downloads.clear()
     assert M.main(["--install-dir", str(host.root), "--full-beside"]) == M.EXIT_OK
     assert host.record(M.FULL_DIR)["asset"] == CPU_ZIP

@@ -580,6 +580,7 @@ class AudioCppServer:
             try:
                 full = audio_cpp_full_runtime.full_binary(binary, cancel_event)
             except AudioCppUnavailableError:
+                # Not refused, only failed: its own error says more than a failed download.
                 if slim.refused:
                     raise
                 raise slim.failure from None
@@ -782,6 +783,7 @@ class AudioCppServer:
             **self._restart,
         )
         if self._stopped:
+            # Unloaded meanwhile: nobody would ever stop the new process.
             server.stop()
             raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
         self.process, self.port, self.backend = server.process, server.port, server.backend
@@ -850,7 +852,7 @@ class AudioCppServer:
         sink: Optional[BinaryIO] = None,
         **kwargs,
     ) -> tuple[int, str, bytes]:
-        """2xx bodies go to the sink, and the returned body is b''."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         kwargs.update(cancel_event = cancel_event, sink = sink)
         try:
             answer = self._request_once(method, path, **kwargs)
