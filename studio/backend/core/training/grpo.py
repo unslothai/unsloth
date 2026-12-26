@@ -226,8 +226,8 @@ _POWER_OF_TEN = _re.compile(
 
 
 def _expression_pattern(*, mixed = False):
-    opening = r"(?:[({\[|]|\\\{|\\lbrack|\\lvert)" if mixed else r"[({]"
-    closing = r"|(?<!(?<!\w)\[[A-Za-z])\]" if mixed else ""
+    opening = r"(?:[({\[|]|\\(?:\{|lbrack|lbrace|l?[vV]ert))" if mixed else r"[({]"
+    closing = r"|(?<!(?<!\w)\[[A-Za-z])\]|(?<=\S)\||\\(?:rbrack|rbrace|r?[vV]ert)" if mixed else ""
     radicals = "√∛∜" if mixed else ""
     # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
     return _re.compile(
