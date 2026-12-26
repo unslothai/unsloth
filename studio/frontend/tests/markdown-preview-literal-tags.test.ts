@@ -196,6 +196,8 @@ test("research reports draw every formula that chat replies draw", () => {
     assert.equal(formulas(cited), 1, source);
     assert.ok(cited.includes(`The fee is $5 ${source} and the rate is`), source);
   }
+  const script = report("The fee is $5, use `price_usd=$AMOUNT` in the script.");
+  assert.match(script, /The fee is \$5, use <code[^>]*>price_usd=\$AMOUNT<\/code> in the script\./);
   for (const words of ["calls to https://example.com", "tries to run `GET`"]) {
     assert.equal(formulas(report(`$2 \\text{ ${words}}$`)), 1, words);
   }
