@@ -22,6 +22,7 @@ from typing import NamedTuple, Optional
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of, remember_cut, same_cut
 from core.inference.context_window import (
+    SentAgain,
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
@@ -1103,9 +1104,16 @@ _SENT_LOCK = threading.Lock()
 
 
 class TurnRecord:
-    def __init__(self, branch: Callable[[], list[dict]], chat: Optional[tuple] = None):
+    def __init__(
+        self,
+        branch: Callable[[], list[dict]],
+        chat: Optional[tuple] = None,
+        extends: Callable[[bool], bool] = lambda _thought: True,
+    ):
+        """``extends``: whether the template leaves a run, with thoughts or without, as it was in the next prompt."""
         self._branch = branch
         self._chat = chat
+        self._extends = extends
         # The last call the newest cut inside this turn took, and what stands in its place.
         self.cut: Optional[str] = None
         self._between: list[dict] = []
@@ -1128,11 +1136,12 @@ class TurnRecord:
 
     def remember(self, call_id: Optional[str], between: list[dict]) -> None:
         self.cut, self._between = call_id, between
-        if self._chat is None or not call_id:
+        if self._chat is None:
             return
         with _SENT_LOCK:
             _SENT.pop(self._chat, None)
-            _SENT[self._chat] = call_id, between
+            if call_id and between:
+                _SENT[self._chat] = call_id, between
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)
 
@@ -1140,21 +1149,23 @@ class TurnRecord:
         """What the running turn was sent with after that place."""
         between = {id(message) for message in self._between}
         place = max((i for i, message in enumerate(prompt) if id(message) in between), default = None)
-        return prompt[place + 1 :] if self.cut and place is not None else []
+        after = prompt[place + 1 :] if self.cut and place is not None else []
+        return after if self.stays(after) else []
 
     def cut_before(self) -> Optional[str]:
-        """The cut of this chat, for one whose messages Studio does not save."""
+        """The last call the newest cut inside a run of this chat took."""
         with _SENT_LOCK:
             return _SENT.get(self._chat, (None,))[0]
 
-    def earlier(self, call_id: Optional[str]) -> list[dict]:
-        """What a cut inside an earlier turn was sent with in place of the calls up to that one."""
+    def stays(self, run: list[dict]) -> bool:
+        """A template that drops earlier thoughts would have the server read the whole run again."""
+        return self._extends(any(message.get("reasoning_content") for message in run))
+
+    def earlier(self) -> list[dict]:
         with _SENT_LOCK:
-            sent, made = _SENT.get(self._chat, (None, []))
-        if sent != call_id:
-            return []
+            made = [SentAgain(message) for message in _SENT.get(self._chat, (None, []))[1]]
         self._made.update((id(message), message) for message in made)
-        return list(made)
+        return made
 
     def originals(self, messages: list[dict]) -> list[dict]:
         return [message for message in messages if id(message) not in self._made]
@@ -1411,7 +1422,6 @@ def fit_without_reset(
     cut = (
         same_cut(
             messages,
-            turn_record.cut_before(),
             turn_record,
             protected_message_ids = protected_message_ids,
             estimate_message = estimate_message,

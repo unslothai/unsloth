@@ -261,6 +261,10 @@ class Shortened(dict):
         return dict, (dict(self),)
 
 
+class SentAgain(dict):
+    """What stood in place of the first calls of a run, in the prompt that goes on from it."""
+
+
 class WithoutThought(Shortened):
     def __init__(self, message: dict):
         super().__init__(message)

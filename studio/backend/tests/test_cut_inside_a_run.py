@@ -18,6 +18,14 @@ TOOLS = [
     {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
     for name in ("terminal", "search_conversation")
 ]
+# Each shows a thought; the second only those after the last user message.
+KEEPS = "{% for m in messages %}[{{ m.role }}]{{ m.reasoning_content or '' }}{{ m.content }}{% endfor %}"
+STRIPS = (
+    "{% set last = messages | map(attribute='role') | list %}"
+    "{% set ns = namespace(at=0) %}{% for r in last %}{% if r == 'user' %}{% set ns.at = loop.index0 %}"
+    "{% endif %}{% endfor %}{% for m in messages %}[{{ m.role }}]{% if loop.index0 > ns.at %}"
+    "{{ m.reasoning_content or '' }}{% endif %}{{ m.content }}{% endfor %}"
+)
 
 
 def _text(text):
@@ -41,7 +49,7 @@ def _plain(message):
 
 
 class Chat:
-    def __init__(self, monkeypatch, saved = True):
+    def __init__(self, monkeypatch, saved = True, template = KEEPS, thought = ""):
         monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
         monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
         monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
@@ -53,6 +61,8 @@ class Chat:
         self.streams, self.payloads = [], []
         self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
         self.backend._effective_context_length = WINDOW
+        self.backend._chat_template = template
+        self.thought = thought
         monkeypatch.setattr(self.backend, "count_chat_tokens", _tokens)
         self.saved, self.history, self.rows = saved, [], 0
         if saved:
@@ -104,6 +114,7 @@ class Chat:
         commands = [f"step {first}-{index}" for index in range(calls)]
         self.streams[:] = [
             [
+                loop._sse({"reasoning_content": self.thought}) if self.thought else "",
                 loop._tool_call_sse("terminal", {"command": command}, f"call-{command}"),
                 loop._finish("tool_calls"),
                 loop._done(),
@@ -145,6 +156,7 @@ class Chat:
                 {
                     "role": "assistant",
                     "content": None,
+                    **({"reasoning_content": self.thought} if self.thought else {}),
                     "tool_calls": [{"id": call_id, "type": "function", "function": function}],
                 },
                 {"role": "tool", "tool_call_id": call_id, "name": "terminal", "content": results[call_id]},
@@ -207,16 +219,25 @@ def test_a_stopped_run_keeps_its_results_too(chat):
     assert not report["checkpoint_started"]
 
 
-def test_the_cut_outlives_a_restart(chat):
+@pytest.mark.parametrize("template, thought, goes_on", [(STRIPS, "", True), (STRIPS, "Hm.", False), (KEEPS, "Hm.", True)])
+def test_only_where_the_server_finds_the_run_in_its_cache(chat, template, thought, goes_on):
+    chat = chat(template = template, thought = thought)
+    chat.say("Read all files.", calls = CALLS)
+    _, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"] is not goes_on
+
+
+def test_after_a_restart_the_chat_compacts_as_before(chat):
     chat = chat()
-    sent, _ = chat.say("Read all files.", calls = CALLS)
-    kept = _results(sent[-1])
+    _, report = chat.say("Read all files.", calls = CALLS)
+    assert report["boundary_messages"] == 0
+    _, report = chat.say("Make a commit.")
+    # Nothing new was removed: no notice on the page, and nothing that only this process understands is saved.
+    assert report["boundary_messages"] == 0 and not report["checkpoint_started"]
     turn_record._SENT.clear()
     llama_cpp._LIVE_TOOL_TURNS.clear()
-    sent, report = chat.say("Make a commit.")
-    assert not report["checkpoint_started"]
-    # Not the record of the run: two notes that stand for the removed results.
-    assert _results(sent[0]) == kept[-len(_results(sent[0])) :] and len(kept) - len(_results(sent[0])) <= 2
+    _, report = chat.say("Thanks.")
+    assert report["checkpoint_started"]
 
 
 @pytest.mark.parametrize("change", ["smaller window", "edited"])
@@ -240,6 +261,7 @@ def test_another_chat_never_gets_the_record(monkeypatch):
     monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
     turn_record.TurnRecord(list, ("me", "a")).remember("call-1", [{"role": "tool", "content": "mine"}])
     for other in (("me", "b"), ("you", "a"), None):
-        assert turn_record.TurnRecord(list, other).earlier("call-1") == []
-    assert turn_record.TurnRecord(list, ("me", "a")).earlier("call-2") == []
-    assert turn_record.TurnRecord(list, ("me", "a")).earlier("call-1")[0]["content"] == "mine"
+        assert turn_record.TurnRecord(list, other).cut_before() is None
+        assert turn_record.TurnRecord(list, other).earlier() == []
+    assert turn_record.TurnRecord(list, ("me", "a")).cut_before() == "call-1"
+    assert turn_record.TurnRecord(list, ("me", "a")).earlier()[0]["content"] == "mine"

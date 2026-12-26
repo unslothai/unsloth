@@ -81,6 +81,7 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    SentAgain,
     WithoutThought,
     counted_without_thoughts,
     source_of,
@@ -370,7 +371,6 @@ def _fit_context(messages, **kwargs):
     recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
-    sticky_call = kwargs.pop("sticky_call", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
@@ -380,7 +380,8 @@ def _fit_context(messages, **kwargs):
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
     )
-    if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
+    replays = int(kwargs.get("sticky_dropped") or 0) > 0 or (turn_record and turn_record.cut_before())
+    if replay_only and not replays:
         return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
@@ -405,7 +406,6 @@ def _fit_context(messages, **kwargs):
                 else False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
-                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 turn_record = turn_record,
                 retain_tool_receipts = retain_tool_receipts,
@@ -431,7 +431,6 @@ def _fit_context(messages, **kwargs):
                 searchable = False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
-                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 **kwargs,
@@ -460,7 +459,6 @@ def _fit_context(messages, **kwargs):
                 recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
-                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -2104,6 +2102,11 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
         default = max(0, len(messages) - 1),
     )
+    again = next((at for at, m in enumerate(conversation) if isinstance(m, SentAgain)), 0)
+    if again:
+        # Saved as after the run itself: only what left before it.
+        request = source_of(conversation[again - 1])
+        cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
     count = 0
@@ -2685,14 +2688,6 @@ def _sticky_compaction_details(
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
-            from core.inference.checkpoint import cut_inside_turn
-
-            call = states[0].truncation.get("boundary_call") if len(states) == 1 else None
-            inside = cut_inside_turn(_branch_non_system(branch_messages), call)
-            if inside:
-                recap["sticky_call"] = call
-                # Every message before it but the request.
-                boundaries = [inside[1] - 1]
             if min(thoughts):
                 recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
@@ -3125,10 +3120,50 @@ def _record_key(thread_id: Optional[str], messages: list[dict]) -> tuple:
     return *_sticky_key(""), _message_digest({"content": opening})
 
 
-def _earlier_record(thread_id: Optional[str], messages: list[dict]):
+def _earlier_record(backend, thread_id, messages, enable_thinking, preserve_thinking):
     """For a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
-    return TurnRecord(list, _record_key(thread_id, messages))
+    template = _rendered_chat_template(backend)
+    return TurnRecord(
+        list,
+        _record_key(thread_id, messages),
+        lambda thought: _next_message_extends(template, thought, enable_thinking, preserve_thinking),
+    )
+
+
+@functools.lru_cache(maxsize = 32)
+def _next_message_extends(
+    template: Optional[str],
+    thought: bool,
+    enable_thinking: Optional[bool],
+    preserve_thinking: Optional[bool],
+) -> bool:
+    """Whether the prompt of a run is the start of the next message's prompt; if not, the server reads all of it."""
+    from core.inference.chat_template_helpers import render_template_probe
+
+    call = {"name": "probe", "arguments": {"arg": "value"}}
+    said = {"reasoning_content": "t", "thinking": "t"} if thought else {}
+    run = [
+        {"role": "user", "content": "q1"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "probe0001", "type": "function", "function": call}],
+            **said,
+        },
+        {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
+    ]
+    after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+    asked = {"bos_token": "", "eos_token": "", "add_generation_prompt": False}
+    if enable_thinking is not None:
+        asked["enable_thinking"] = enable_thinking
+    if preserve_thinking is not None:
+        asked["preserve_thinking"] = preserve_thinking
+    try:
+        first = render_template_probe(template, messages = run, **asked)
+        return render_template_probe(template, messages = [*run, *after], **asked).startswith(first)
+    except Exception:  # noqa: BLE001 -- unknown: the run is compacted as it would be without this
+        return False
 
 
 def _stored_recall_prefixes(thread_id: str) -> list[str]:
@@ -3513,10 +3548,8 @@ def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     if not sent or len(sent) <= len(start):
         return None
     tail = sent[len(start) :]
-    if turn.get("call"):
+    if turn.get("cut"):
         tail = turn["after_cut"]
-        if not tail:
-            return None
     elif tuple(_message_digest(message) for message in sent[: len(start)]) != start:
         return None  # compacted or fitted: the sent prompt no longer extends the request
     last = tail[-1]
@@ -3580,8 +3613,8 @@ def _splice_live_tool_turns(
         tail = _live_tool_turn_tail(turn)
         if tail is None:
             continue
-        if turn.get("call"):
-            inside = cut_inside_turn(messages[:user_at], turn["call"])
+        if turn.get("cut"):
+            inside = cut_inside_turn(messages[:user_at], turn["cut"])
             if inside is None:
                 continue
             start = inside[1]
@@ -67161,7 +67194,9 @@ class LlamaCppBackend:
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
                     **_recap,
-                    turn_record = _earlier_record(thread_id, openai_messages),
+                    turn_record = _earlier_record(
+                        self, thread_id, openai_messages, enable_thinking, preserve_thinking
+                    ),
                     force_reset = compact_context,
                     recovering_thought = recovering_thought,
                     thread_id = thread_id,
@@ -68170,6 +68205,9 @@ class LlamaCppBackend:
         _turn_record = TurnRecord(
             lambda: [*_live_branch, *_new_to_branch(conversation)],
             _record_key(thread_id, conversation),
+            lambda thought: _next_message_extends(
+                _rendered_chat_template(self), thought, enable_thinking, preserve_thinking
+            ),
         )
 
         def _keep_recalled(anchored: list[dict]) -> None:
@@ -68712,11 +68750,9 @@ class LlamaCppBackend:
 
         def _sendable(messages, markup_cache):
             if _live_turn is not None:
-                _live_turn.update(
-                    sent = list(messages),
-                    call = _turn_record.cut,
-                    after_cut = _turn_record.after_cut(messages),
-                )
+                after = _turn_record.after_cut(messages)
+                cut = _turn_record.cut if after else None
+                _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
             sent = neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
