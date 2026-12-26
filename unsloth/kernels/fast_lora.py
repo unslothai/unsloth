@@ -135,6 +135,16 @@ def _lora_dropout_p(
     return p if p < 1 else None
 
 
+def has_silu_activation(mlp):
+    """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
+    from transformers.activations import ACT2FN
+
+    activation = getattr(mlp, "act_fn", None)
+    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
+        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
+    )
+
+
 def lora_bias_blocks_fused(proj):
     return not FUSED_LORA_BIAS and _has_active_lora_bias(proj)
 

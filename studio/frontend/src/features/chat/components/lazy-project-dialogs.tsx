@@ -35,7 +35,7 @@ function useLoadedDialog<C>(
     toast.error(t("settings.dialog.panelFailed"));
     close();
   });
-  // Preload at idle: an async first open loses the Edit dialog's name selection.
+  // Preload at idle: an async first open loses Edit dialog's name selection.
   useEffect(() => {
     if (loaded) {
       return;

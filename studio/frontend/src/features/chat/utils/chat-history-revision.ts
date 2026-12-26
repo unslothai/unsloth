@@ -12,7 +12,6 @@ export function isCoalescedHistoryEvent(event: Event): boolean {
   return (event as CustomEvent<{ coalesce?: boolean }>).detail?.coalesce === true;
 }
 
-/** Chunk saves must not push back a pending structural run. */
 export function createHistoryRefreshDebounce(
   run: () => void,
   structuralMs: number,

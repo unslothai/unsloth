@@ -136,6 +136,7 @@ def pipeline_parallel_env_apply(model, layout):
                     keep_replica = keep,
                     text_only = text_only,
                     stages_per_rank = getattr(layout, "stages_per_rank", None),
+                    replicas = layout.tp == 1 and not layout.fsdp2,
                 ),
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
@@ -149,6 +150,15 @@ def pipeline_parallel_env_apply(model, layout):
         dp_mesh = layout.dp_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
+        from .ep_native import ep_env_apply, ep_env_size
+
+        if ep_env_size() > 1:
+            import torch.distributed as dist
+
+            ep_env_apply(model)
+            split = [None] * dist.get_world_size()
+            dist.all_gather_object(split, stage.expert_parallel > 1)
+            stage.shared_experts = any(split)
     return stage
 
 
@@ -357,10 +367,12 @@ def replica_refusal(stage, what):
             "UNSLOTH_PP_KEEP_REPLICA=0). Save the adapter (model.save_pretrained / PipelineParallel.save_adapter) "
             f"and run `{what}` on one GPU.{hint}"
         )
-    if stage.tp_mesh is not None or stage.dp_mesh is not None:
+    if stage.tp_mesh is not None or stage.dp_mesh is not None or stage.shared_experts:
         dim = (
             "tensor parallel (UNSLOTH_TP_SIZE)"
             if stage.tp_mesh is not None
+            else "expert parallel (UNSLOTH_EP_SIZE)"
+            if stage.dp_mesh is None
             else "native FSDP2 data parallel"
         )
         return (
@@ -2359,7 +2371,9 @@ def _unwrap_optimizer(opt):
 
 
 def _pp_clip(accelerator, stage):
+    from .ep_native import ep_sync_expert_grads
     from .tp_native import _DP_SYNC, _dp_average
+
     def clip_grad_norm_(
         parameters,
         max_norm,
@@ -2373,6 +2387,7 @@ def _pp_clip(accelerator, stage):
         sync = accelerator.__dict__.get(_DP_SYNC)
         if sync is not None:
             _dp_average(params, sync["mesh"])
+            ep_sync_expert_grads(stage.model)
             sync["synced"] = True
         scaler = getattr(accelerator, "scaler", None)
         if scaler is not None and scaler.is_enabled():
@@ -2464,6 +2479,13 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
     if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
         accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+        if stage.expert_parallel > 1:
+            from .ep_native import _reset_keep_state
+
+            # Its experts' gradients are summed over the stages' replicas.
+            accelerator.__dict__[_DP_SYNC].update(
+                model = stage.model, keep_state = _reset_keep_state(stage.model)
+            )
     sync = accelerator.__dict__.get(_DP_SYNC)
     # The generated TRL trainers skip their post-init for_inference() (it would gather the whole model).
     trainer.__dict__["_unsloth_tensor_parallel"] = True

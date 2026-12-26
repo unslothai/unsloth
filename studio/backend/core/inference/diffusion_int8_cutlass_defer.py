@@ -148,7 +148,7 @@ def huge_pace_after() -> int:
 
 
 def first_wait_seconds() -> float:
-    """How long the render after the first image may wait for an eager race, from that image's end; 0 = never."""
+    """Longest wait of the render after the first image for an eager race, from that image's end; 0 = never."""
     raw = (os.environ.get(FIRST_WAIT_ENV) or "").strip()
     try:
         value = float(raw) if raw else _FIRST_WAIT_S
@@ -219,9 +219,8 @@ class _Job:
         promote_after: int = 0,
     ) -> None:
         self.index = index
-        # its units keep their finished steps when stopped (``schedule``)
         self.resumable = False
-        # its units start right after a render ends and give way to the next one (``eager``)
+        # units start right after a render ends and give way to the next one
         self.eager = False
         self.waited = False
         # units that gave way to a render in a row; past ``_PACE_YIELDS`` the job is ``paced``
@@ -256,7 +255,7 @@ _JOBS: dict = {}
 _STATE: dict = {
     "active": 0,
     "last_end": None,
-    "rendered": False,  # a render ended since the jobs were scheduled
+    "rendered": False,
     "running": False,
     "job": None,
     "refresh": False,  # winners landed since the last render began: it re-records its graphs
@@ -383,7 +382,6 @@ def hold(
     owner: Any = None,
     give_way: bool = False,
 ) -> None:
-    """give_way: the units yield to the first render."""
     if owner is None:
         owner = current_owner() or 0
     with _COND:
@@ -931,7 +929,7 @@ def render_end(
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
-            # Never pace while the check times its CUTLASS side: pacing skews it.
+            # Pacing skews the check's CUTLASS timings.
             check_on = _check_timing()
             eager_left, busy_now, gave_up = _eager_jobs(), _busy(), _STATE["gave_up"]
             for job in _JOBS.values():
@@ -1225,7 +1223,6 @@ def _worker() -> None:
                             (i for i, u in enumerate(job.units) if not _priced_out(job, u)), 0
                         )
                     unit = job.units.pop(at)
-                    # the last unit's quota passes to the finalizer
                     owed = (
                         job.drain
                         and unit is not job.before
@@ -1362,7 +1359,7 @@ def _finish(job: _Job) -> None:
                 and not _CHECK["won"]
                 and not any(j.eager for j in _JOBS.values())
             ):
-                # Clear the check, or a later refresh times renders against these stale Triton samples and judges the plan.
+                # Clear the check, or a later refresh times renders against stale Triton samples and judges the plan.
                 _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _release_staged()

@@ -9,7 +9,7 @@ on:
   pull_request:
     # Every job skips draft pull requests, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
-    # tests/studio/test_tauri_native_paths_cover_inputs.py keeps these paths in step with what the Rust code reads.
+    # test_tauri_native_paths_cover_inputs.py keeps these paths in step with what Rust reads.
     paths:
       - 'studio/src-tauri/**'
       - 'tests/studio/test_windows_reinstall_page.py'
@@ -111,7 +111,7 @@ jobs:
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
-          # Save only on main: PR-scoped caches only serve that PR and evict main's shared copy.
+          # Save only on main: PR caches evict main's shared copy.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: studio/src-tauri -> target
 

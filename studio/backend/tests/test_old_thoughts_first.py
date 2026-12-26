@@ -164,8 +164,7 @@ def test_a_running_tool_turn_and_a_cut_thought_keep_theirs():
 
 
 def _render_kind(messages, kind, keeps):
-    """``switch``: keeps earlier thoughts unless told not to. ``calls``: those of answers with calls only.
-    ``always``: whatever it is told. ``never``: only the running turn's."""
+    """Fake template: which earlier thoughts each kind keeps."""
     keeps = kind == "always" or (kind != "never" and keeps and not counted_without_thoughts.get())
     asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
     prompt = ""

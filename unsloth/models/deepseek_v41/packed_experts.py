@@ -59,9 +59,11 @@ def packed_experts_load_pre_hook(module, state_dict, prefix, *args):
             continue
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
-        state_dict[prefix + f"{name}_proj"] = Mxfp4ExpertParam(
+        loaded = Mxfp4ExpertParam(
             state_dict.pop(blocks),
             mxfp4_scales = state_dict.pop(scales),
             mxfp4_transposed = False,
             mxfp4_dtype = param.mxfp4_dtype,
         )
+        loaded.ds_shape = loaded._original_shape
+        state_dict[prefix + f"{name}_proj"] = loaded

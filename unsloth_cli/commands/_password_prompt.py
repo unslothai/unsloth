@@ -108,7 +108,7 @@ def _read_masked_posix(
             termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
             if first_key_timeout is not None and not _wait_for_first_key(first_key_timeout):
                 raise PromptUnattended
-            # Decode with errors=replace: text-mode read(1) can raise or yield a lone surrogate that crashes pbkdf2.
+            # errors=replace: text-mode read(1) can raise or yield a lone surrogate that crashes pbkdf2.
             decoder = codecs.getincrementaldecoder(sys.stdin.encoding or "utf-8")("replace")
             submitted = False
             while not submitted:
