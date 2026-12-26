@@ -19076,6 +19076,10 @@ _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
 # (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
+# Where Windows lends the GPU more, the limit is two thirds of the RAM (gfx1151, 130198 MiB: 86227 ran, 86800 did not,
+# also with 24 GiB of it in use). Measured on 128 GB alone: the RAM that Windows reports with up to about 8 GB set aside.
+_WINDOWS_AMD_SHARED_OF_RAM = 0.66
+_WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -30475,7 +30479,11 @@ class LlamaCppBackend:
         self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
     ) -> tuple[list[tuple[int, int, int]], int]:
         """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
-        if sys.platform != "win32" or len(gpu_mem) != 1:
+        if (
+            sys.platform != "win32"
+            or len(gpu_mem) != 1
+            or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
+        ):
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
         reserve_mib = 0
@@ -30496,15 +30504,42 @@ class LlamaCppBackend:
             if total_mib > 0
             else None
         )
-        if held is None:
-            return gpu_mem, 0
-        held_mib = held // (1024 * 1024)
-        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
-            return gpu_mem, 0
+        held_mib = (held or 0) // (1024 * 1024)
+        beside = held is not None and (
+            held_mib >= _WINDOWS_AMD_OTHERS_MIN_MIB or self._other_servers_running()
+        )
         own_mib, pool_mib = 0, total_mib
+        own, ram_binds = None, False
         if reserve_mib:
-            own_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
-            pool_mib = own_mib + int(max(0, total_mib - own_mib) * _WINDOWS_AMD_SHARED_SHARE)
+            own = self._igpu_dedicated_memory_bytes(rocm_fallback = False)
+            own_mib = (own or 0) // (1024 * 1024)
+            ram_mib = self._total_system_memory_mib()
+            shared_mib = max(0, total_mib - own_mib)
+            ram_binds = (
+                ram_mib is not None
+                and int(ram_mib) in _WINDOWS_AMD_MEASURED_RAM_MIB
+                and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
+            )
+            pool_mib = own_mib + int(
+                ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
+                if ram_binds
+                else shared_mib * _WINDOWS_AMD_SHARED_SHARE
+            )
+        if not beside:
+            # The driver's free figure holds for a model alone, except where the share of the RAM is measured.
+            left_mib = max(0, pool_mib - reserve_mib - held_mib)
+            if not own or not ram_binds or left_mib >= free_mib:
+                return gpu_mem, 0
+            logger.info(
+                "Windows keeps at most %d MiB of this GPU's %d MiB resident; planning with %d MiB "
+                "(%d MiB free reported, %s=0 restores the old reading).",
+                pool_mib,
+                total_mib,
+                left_mib,
+                free_mib,
+                _WINDOWS_AMD_COUNTS_OTHERS_ENV,
+            )
+            return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
         left_mib = max(0, pool_mib - reserve_mib - held_mib)
         if own_mib * 2 > total_mib:
             # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
