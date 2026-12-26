@@ -59,7 +59,7 @@ def test_warns_once_for_nccl2_on_a_small_gpu(gpus, capsys):
 
 
 def test_env_redirect_is_detected_from_the_backend_object(gpus, capsys):
-    # TORCH_DIST_USE_NCCL2=1 leaves get_backend() reporting "nccl".
+    # TORCH_DIST_USE_NCCL2=1: get_backend() still reports "nccl".
     native._warn_nccl2_memory(_dist(ProcessGroupNCCL2, name = "nccl"), DEV)
     assert "nccl2 backend" in capsys.readouterr().out
 

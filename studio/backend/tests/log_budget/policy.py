@@ -30,7 +30,7 @@ def _normalize(handlers, path: str) -> str:
 
 
 def classify(handlers, path: str) -> str:
-    """Most specific first: liveness paths are a subset of quiet."""
+    """Narrowest first: liveness is within quiet."""
     if path in handlers._EXCLUDED_PATHS or path.endswith(handlers._EXCLUDED_SUFFIXES):
         return EXCLUDED
     if path.startswith("/assets/"):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""sync_gpu is counted, not executed, so this runs on the CPU."""
+"""sync_gpu is counted, not run, so this works on CPU."""
 
 import os
 import sys
@@ -86,8 +86,7 @@ def test_paged_local_shard_step_keeps_bitsandbytes_fences(sync_calls):
         expected = len(calls)
         calls.clear()
         opt.step()
-        # The package waits for its prefetches of unified memory. Unsloth's stand-in keeps paged state in GPU memory, so
-        # there is nothing to wait for.
+        # Only the package waits for unified memory prefetches: Unsloth's stand-in keeps paged state in GPU memory.
         stand_in = getattr(bnb, "__unsloth_shim__", False)
         assert expected == (0 if stand_in else len(_SHAPES) + 1)
         assert len(calls) == expected, (step, calls)
@@ -121,7 +120,7 @@ def test_local_shard_step_on_a_side_stream_keeps_every_fence(monkeypatch):
 
 
 def test_local_shard_step_runs_when_the_scheduler_was_built_first(sync_calls):
-    """Trainer(optimizers = (opt, scheduler)): the scheduler wraps opt.step before localization."""
+    """Trainer(optimizers = (opt, scheduler)): scheduler wraps opt.step before localization."""
     bnb, calls = sync_calls
     from unsloth.models.fsdp2_bnb_optim import localize_bnb_optimizer
 
