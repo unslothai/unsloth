@@ -998,7 +998,52 @@ def _provenance_awaiting_attestation(marker: dict[str, Any], config: dict[str, A
     return True
 
 
+# What a GGUF run recorded before GGUF attestation reports for its model (#27113).
+_LEGACY_GGUF_MODEL_REASONS = frozenset({"model_snapshot_unattested", "model_event_invalid"})
+
+
+def with_gguf_run_attestation(config: dict[str, Any]) -> dict[str, Any]:
+    """A GGUF run recorded before GGUF attestation, attested by the GGUF it stored and loaded."""
+    marker = config.get(RESOURCE_PROVENANCE_KEY)
+    gguf_file = config.get("gguf_file")
+    if (
+        not gguf_file
+        or not isinstance(marker, dict)
+        or marker.get("version") != RESOURCE_PROVENANCE_VERSION
+        or marker.get("status") != "incomplete"
+        or marker.get("model_status") == _ATTESTED
+    ):
+        return config
+    reasons = _normalized_reasons(marker.get("reasons"))
+    model_reasons = {reason for reason in reasons if reason.startswith("model_")}
+    if not model_reasons or not model_reasons <= _LEGACY_GGUF_MODEL_REASONS:
+        return config
+
+    from utils.paths import is_local_path
+    from utils.utils import canonical_model_repo_id
+
+    model_name = str(config.get("model_name") or "")
+    if is_local_path(model_name):
+        return config
+    repo_id = _normalized_repo_id(canonical_model_repo_id(model_name))
+    snapshot = exact_gguf_snapshot_path(gguf_file, repo_id)
+    if snapshot is None:
+        return config
+    return {
+        **config,
+        "actual_model_repo_id": repo_id,
+        "model_snapshot_path": snapshot,
+        RESOURCE_PROVENANCE_KEY: {
+            **marker,
+            "model_status": _ATTESTED,
+            "model_load_mode": _MODEL_LOAD_GGUF_PACKED,
+            "reasons": [reason for reason in reasons if reason not in model_reasons],
+        },
+    }
+
+
 def exact_resume_resource_requirements(config: dict[str, Any]) -> tuple[bool, bool]:
+    config = with_gguf_run_attestation(config)
     marker = config.get(RESOURCE_PROVENANCE_KEY)
     if marker is None:
         return False, False

@@ -1839,7 +1839,6 @@ def _normalized_optional_string(value: Any) -> Optional[str]:
 def _prepare_resume_resource_provenance(
     request: TrainingStartRequest, resume_run: dict
 ) -> tuple[Optional[str], bool, bool, bool, Optional[str], dict[str, Any]]:
-    stored = training_run_config(resume_run)
     from core.training.provenance import (
         ExactResumeResourcesUnavailable,
         RESOURCE_PROVENANCE_KEY,
@@ -1847,7 +1846,10 @@ def _prepare_resume_resource_provenance(
         local_model_resume_expectation,
         resource_provenance_is_complete,
         streamed_dataset_revision,
+        with_gguf_run_attestation,
     )
+
+    stored = with_gguf_run_attestation(training_run_config(resume_run))
 
     try:
         requires_exact_model, requires_exact_dataset = exact_resume_resource_requirements(stored)

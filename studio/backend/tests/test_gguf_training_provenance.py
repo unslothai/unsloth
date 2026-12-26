@@ -157,6 +157,50 @@ def test_the_worker_cannot_name_another_snapshot_for_the_gguf(tmp_path):
     assert "model_event_invalid" in updates[RESOURCE_PROVENANCE_KEY]["reasons"]
 
 
+def _legacy_gguf_run(tmp_path: Path, reasons = None) -> dict:
+    """How a GGUF run was stored before GGUF attestation, as the issue reports it."""
+    config, _model = _gguf_run(tmp_path)
+    return {
+        **config,
+        RESOURCE_PROVENANCE_KEY: {
+            "version": 1,
+            "status": "incomplete",
+            "model_status": "incomplete",
+            "model_load_mode": None,
+            "dataset_status": "attested",
+            "reasons": reasons or ["model_snapshot_unattested", "model_event_invalid"],
+        },
+    }
+
+
+def test_a_gguf_run_stored_before_attestation_can_resume(tmp_path):
+    stored = _legacy_gguf_run(tmp_path)
+
+    assert resource_provenance_resume_blocker(stored) is None
+    assert exact_resume_resource_requirements(stored) == (True, True)
+
+
+def test_a_stored_gguf_run_stays_blocked_once_its_gguf_is_gone(tmp_path):
+    stored = _legacy_gguf_run(tmp_path)
+    Path(stored["gguf_file"]).unlink()
+
+    assert resource_provenance_resume_blocker(stored) == (
+        "The model revision used by this run was not attested."
+    )
+
+
+@pytest.mark.parametrize(
+    "reasons",
+    [["model_metadata_ambiguous"], ["model_snapshot_unattested", "model_gguf_unattested"]],
+)
+def test_other_model_failures_of_a_stored_gguf_run_stay_blocked(tmp_path, reasons):
+    stored = _legacy_gguf_run(tmp_path, reasons)
+
+    assert resource_provenance_resume_blocker(stored) == (
+        "The model revision used by this run was not attested."
+    )
+
+
 def test_the_worker_config_keeps_the_gguf_snapshot_pin_on_resume(tmp_path):
     from core.training.training import _apply_cache_pins
 
