@@ -120,7 +120,7 @@ interface ModelSelectorProps {
   triggerDataTour?: string;
   task?: HfTaskFilter;
   catalog?: CatalogGroup[];
-  /** Also list community (non-unsloth) models for `task`; only for runtimes that load any publisher. */
+  /** Also lists non-unsloth models for `task`; only for runtimes that load any publisher. */
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;

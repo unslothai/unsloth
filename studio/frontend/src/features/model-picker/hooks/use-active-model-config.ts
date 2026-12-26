@@ -62,7 +62,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const speculativeType = useChatRuntimeStore((s) => s.speculativeType);
   const specDraftNMax = useChatRuntimeStore((s) => s.specDraftNMax);
   const nParallel = useChatRuntimeStore((s) => s.nParallel);
-  // preserve inherited launch intent until the corresponding control changes.
+  // Preserve inherited launch intent until its control changes.
   const reasoningBudget = useChatRuntimeStore((s) =>
     s.reasoningBudget === s.loadedReasoningBudget
       ? (s.loadedReasoningBudgetRequested ?? s.reasoningBudget)

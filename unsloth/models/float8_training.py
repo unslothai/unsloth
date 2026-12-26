@@ -1099,8 +1099,7 @@ def _card_min_tokens(device):
 
 
 def _whole_batch(inputs):
-    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
-    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    """Shape of the trainer's one batch: ORPO/CPO join chosen + rejected; KTO/BCO use completion_input_ids."""
     from collections.abc import Mapping
 
     if not isinstance(inputs, Mapping):
@@ -3106,8 +3105,7 @@ def _leaves_answer_room(module) -> bool:
 
 
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """`keep_if_short` (not in a rollout): layers that do not all fit stay int8 / fp8 for a later call, instead of
-    raising, and the last free memory is left for generate."""
+    """keep_if_short (not in rollouts): if not all fit, stay int8/fp8 instead of raising; spare memory for generate."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes

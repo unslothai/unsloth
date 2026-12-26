@@ -99,10 +99,9 @@ async function* nativeBytes(handle: {
     const bytes = await readNativeChatImportChunk(
       handle.token,
       offset,
-      // Never past the recorded size: appended bytes are not part of the export.
+      // Never past the recorded size: appended bytes aren't in the export.
       Math.min(NATIVE_CHUNK_BYTES, handle.size - offset),
     );
-    // A short read means the file shrank, so the export is partial.
     if (bytes.byteLength === 0) {
       throw new Error(
         `${handle.name} ended after ${offset} of ${handle.size} bytes; it changed after it was picked.`,
@@ -234,7 +233,7 @@ function oaiMessagesToRecords(
       const idKey =
         typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined;
       const nameKey = typeof msg.name === "string" ? msg.name : undefined;
-      // An id wins over a name; unnamed results bind in call order in the newest turn.
+      // An id wins over a name; unnamed results bind in newest-turn call order.
       const bound =
         idKey !== undefined
           ? bindResult((entry) => entry.part.toolCallId === idKey, result)
@@ -397,7 +396,7 @@ function sharegptToRecords(
   for (const c of conversations) {
     if (typeof c !== "object" || c === null) continue;
     const conv = c as Record<string, unknown>;
-    // role/content beats from/value (backend order); unmapped role keys are skipped.
+    // role/content beats from/value, as in backend; unmapped role keys are skipped.
     const roleKey =
       typeof conv.role === "string" && conv.role.trim() ? conv.role : "";
     const from =
@@ -554,7 +553,7 @@ function pairToTurns(obj: Record<string, unknown>): unknown[] {
   const isPair =
     typeof obj.prompt === "string" && typeof obj.completion === "string";
   if (!isAlpaca && !isPair) return [];
-  // Trim only to test emptiness: completion prompts can end in meaningful whitespace.
+  // Trim only to test emptiness: prompts can end in meaningful whitespace.
   const input = typeof obj.input === "string" && obj.input.trim() ? obj.input : "";
   const userText = isAlpaca
     ? input ? `${obj.instruction}\n\n${input}` : (obj.instruction as string)
@@ -568,7 +567,7 @@ function pairToTurns(obj: Record<string, unknown>): unknown[] {
   ];
 }
 
-// The live parser's {text, images} tool result; symbol-keyed so imported JSON cannot set it.
+// {text, images} tool result; symbol-keyed so imported JSON cannot set it.
 const STRUCTURED_RESULT = Symbol("structuredResult");
 const ITEM_ORDER = Symbol("itemOrder");
 
@@ -626,7 +625,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
     turn.content.push(...parts);
     turn[ITEM_ORDER].push(...parts);
   };
-  // Hosted results wait for the run's end, or replay prunes the split-off tool half.
+  // Hosted results wait for run end, or replay prunes the split-off tool half.
   const hosted = new Set<string>();
   const deferred: Record<string | symbol, unknown>[] = [];
   const push = (turn: Record<string | symbol, unknown>) => turns.push(...deferred.splice(0), turn);
@@ -760,7 +759,7 @@ function parsedRecord(
   if (typeof record !== "object" || record === null) return null;
   const obj = record as Record<string, unknown>;
 
-  // Fresh ID: reusing the exported thread_id would clobber an existing thread.
+  // Reusing the exported thread_id would clobber a thread.
   const threadId = crypto.randomUUID();
   const title = typeof obj.title === "string" ? obj.title : fallbackTitle;
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;

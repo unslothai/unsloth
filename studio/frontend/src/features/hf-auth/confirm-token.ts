@@ -26,7 +26,7 @@ let cacheGeneration = 0;
 const recentlyValid = new Map<string, number>();
 const inFlight = new Map<string, Promise<HfTokenValidationResult>>();
 
-// Entries hold raw bearer tokens, so drop them once they stop being useful.
+// Raw bearer tokens: expire them.
 function dropExpiredValidations(now: number): void {
   for (const [cached, validAt] of recentlyValid) {
     if (now - validAt >= VALIDATION_REUSE_MS) {

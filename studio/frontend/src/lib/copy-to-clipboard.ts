@@ -41,7 +41,7 @@ function copyWithExecCommand(text: string): boolean {
 
   document.addEventListener("copy", onCopy, true);
   try {
-    // WebKit may return false after writing.
+    // WebKit may write yet return false.
     document.execCommand("copy");
     return written;
   } catch {

@@ -24,7 +24,7 @@ function openingFence(content: string): OpeningFence | null {
   while (content[i + run] === char) run += 1;
   if (run < 3) return null;
   const lineEnd = content.indexOf("\n", i + run);
-  // CommonMark: an unclosed fence is still a fence.
+  // CommonMark: an unclosed fence is a fence.
   const rest = lineEnd === -1 ? content.length : lineEnd;
   const info = content.slice(i + run, rest).replace(/\r$/, "");
   if (char === "`" && info.includes("`")) return null;

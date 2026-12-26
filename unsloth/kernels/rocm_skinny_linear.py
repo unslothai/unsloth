@@ -124,7 +124,7 @@ if triton is not None:
                 )
                 xa = tl.dot(x, a, xa)
         if LORA_IN_REDUCE:
-            # Every N tile computes the same X @ A^T slice, so only the first stores it, after the base partials.
+            # Every N tile computes the same X @ A^T slice, so only the first stores it.
             tl.store(
                 P
                 + SPLIT_K * (BLOCK_M * N)
@@ -430,7 +430,6 @@ def _launch(
         enable_fp_fusion = True,
     )
     if sk > 1:
-        # The LoRA dot in the reduce needs more programs, so each takes fewer columns.
         reduce_n = 32 if lora_in_reduce else 128
         # A sum-only reduce gets fixed LoRA arguments, so ranks and B layouts share one compiled variant.
         _splitk_reduce_kernel[(triton.cdiv(N, reduce_n),)](
@@ -462,7 +461,6 @@ _BROKEN = set()
 _DEVICE_ERRORS = tuple(
     e for e in (torch.OutOfMemoryError, getattr(torch, "AcceleratorError", None)) if e is not None
 )
-# Runtime errors from the driver rather than from compiling the kernel.
 _DEVICE_ERROR_TEXT = ("Triton Error [", "HIP error", "hipError", "CUDA error", "cudaError")
 _TritonError = None
 if triton is not None:
@@ -473,7 +471,7 @@ if triton is not None:
 
 
 def _compile_failure(error):
-    """Whether the kernel failed to build (safe to fall back: nothing ran), rather than the device."""
+    """True if the kernel failed to build: nothing ran, so falling back is safe."""
     if isinstance(error, _DEVICE_ERRORS):
         return False
     if _TritonError is not None and isinstance(error, _TritonError):

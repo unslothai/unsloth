@@ -81,7 +81,7 @@ export function useLinkedFolders(
   const folderSnapshot = useRef<LinkedFolder[] | null>(null);
   const notifiedJobs = useRef(new Set<string>());
 
-  // The backend starts the job before it answers, so cover the gap until trackJob registers it.
+  // The job starts before the backend answers, so cover the gap until trackJob.
   const projectWorkScopeId = scopeType === "project" ? scopeId : null;
   const withProjectWork = useCallback(
     async <T>(run: () => Promise<T>): Promise<T> => {
@@ -118,7 +118,7 @@ export function useLinkedFolders(
   const trackJob = useCallback(
     (initial: FolderSyncJob) => {
       if (controllers.current.has(initial.id)) return;
-      // The count follows the job, not this component: leaving the tab does not stop the sync.
+      // The sync outlives this component, so its count follows the job.
       if (scopeType === "project" && scopeId) {
         watchProjectFolderJob(scopeId, initial.id);
       }

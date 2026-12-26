@@ -25,7 +25,7 @@ export interface SegmentRecorder {
 }
 
 const OPUS_MIME_TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
-// Apple WebKit also lists only audio/mp4 but does encode; the platform tells it from WebKitGTK.
+// Apple WebKit encodes despite listing only audio/mp4; the platform tells it from WebKitGTK.
 const APPLE_WEBKIT = /iPad|iPhone|iPod|Macintosh|Mac OS X/;
 
 export function mediaRecorderCanEncodeAudio(
@@ -130,7 +130,7 @@ export class PcmRecorder implements SegmentRecorder {
     this.processor.addEventListener("audioprocess", (event) => {
       if (this.recordingState !== "recording") return;
       const input = event.inputBuffer.getChannelData(0);
-      // getChannelData's buffer is reused, so copy it.
+      // Reused buffer: copy it.
       this.chunks.push(new Float32Array(input));
       this.frames += input.length;
     });

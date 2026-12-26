@@ -52,7 +52,6 @@ export function watchCacheMissDownload(
   return { started: false, watch: { bytes }, percent: null };
 }
 
-/** Read by variant if the size is known or an Engram table is fetched; repo-wide readings miss engram/. */
 export function loadProgressReadsVariant(load: {
   ggufVariant?: string | null;
   expectedBytes?: number | null;

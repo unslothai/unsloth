@@ -36,7 +36,7 @@ from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_mem
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
-from utils.rocm_pal_env import strip_copy_serialize_default
+from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
 import shutil
@@ -16206,6 +16206,8 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+_FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
@@ -16792,6 +16794,17 @@ _PROMPT_FREE_FLOORS = (
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_12_DESKTOP,
+        384,
+        384,
+        launch = (131072, 1024, "q8_0", "draft-mtp"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
         _KV_LEND_FREE_MIB_16,
         296,
@@ -16811,6 +16824,18 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_16_DESKTOP,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -16892,19 +16917,23 @@ def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# On 12 and 16 GB: UD-Q4_K_XL at micro-batch 1024 was no faster; 2048 was not timed.
+# Pool (MiB) per micro-batch. UD-Q4_K_XL at 1024 gains only on 12 GB, not on 16 GB.
 _QWEN4_STEP_SMALL_CARDS = {
-    "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
-    "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
+    "qwen4-35b-a3b-ud-q4_k_xl": {"1024": 384, "1536": 0},
+    "qwen4-35b-a3b-ud-iq3_xxs": {"1024": 0, "1536": 0},
 }
 
 
 def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    pool = next(
+        (u.get(ubatch) for m, u in _QWEN4_STEP_SMALL_CARDS.items() if model.startswith(m)), None
+    )
     return (
-        any(model.startswith(m) and ubatch in u for m, u in _QWEN4_STEP_SMALL_CARDS.items())
+        pool is not None
         and _prompts_from_ram_with_room(cmd, env)
+        and int(env[_PROMPT_ROOM_ENVS[0]]) >= pool
         and _qwen4_step_kernels(cmd, env)
     )
 
@@ -16914,7 +16943,7 @@ _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
         frozenset({89}),
-        (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         _qwen4_step_kernels_with_room,
     ),
 )
@@ -17338,7 +17367,7 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         when = _prompts_from_ram_with_room,
         host = _x86_64_linux,
-        free_mib = (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        free_mib = (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         cuda_sms = frozenset({89}),
     ),
     _PinOptIn(
@@ -33140,6 +33169,7 @@ class LlamaCppBackend:
         strip_torch_blas_env(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
+        limit_llama_resource_cache(env, binary_dir)
 
         if sys.platform == "win32":
             path_dirs = LlamaCppBackend._build_windows_path_dirs(
@@ -36689,6 +36719,8 @@ class LlamaCppBackend:
                         del lines[head : len(lines) - _STDOUT_TAIL_KEEP]
                     if not weights_seen and startup_len is None:
                         weights_seen = self._note_load_stage(stage_pid, line)
+                    if line.startswith("context: MAXTOK=") and proc is self._process:
+                        self._note_diffusion_context(line)
                     # Only readiness lines wake the probe; waking per tensor-load line spins startup.
                     line_lower = line.lower()
                     ready = "server is listening" in line_lower or "model loaded" in line_lower
@@ -37682,16 +37714,23 @@ class LlamaCppBackend:
             return None
         return sorted(picked)
 
+    def _note_diffusion_context(self, line: str) -> None:
+        """The runner respawns its visual server at a smaller context after a failed decode."""
+        match = re.match(r"context: MAXTOK=(\d+)", line)
+        if self._is_diffusion and self._healthy and match:
+            self._effective_context_length = self._max_context_length = int(match.group(1))
+
     def _diffusion_fit_ngl(
         self, model_path: str, gpu: str, maxtok: int, *, pinned: bool
     ) -> Optional[int]:
         """Auto-mode --ngl for the runner's device, or None to keep its default."""
         # An NGL in the environment is the zoo runner's own override: leave it in charge.
-        if not gpu.isdigit() or "NGL" in os.environ:
+        if "NGL" in os.environ:
             return None
         try:
             binary = self._find_llama_server_binary()
-            if binary and self._is_vulkan_backend(binary):
+            vulkan = bool(binary) and self._is_vulkan_backend(binary)
+            if not vulkan and not gpu.isdigit():
                 return None
             rows = self._get_gpu_memory(binary)
             file_bytes = self._get_gguf_size_bytes(model_path)
@@ -37699,9 +37738,19 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"DiffusionGemma layer fit skipped: {e}")
             return None
-        row = next((r for r in rows if r[0] == int(gpu)), None)
+        if vulkan:
+            # Vulkan ignores the CUDA mask in gpu: the runner uses every discrete card, else the iGPU (total 0).
+            rows = [r for r in rows if r[2] > 0] or rows
+            row = rows[0] if len(rows) == 1 else None
+        else:
+            row = next((r for r in rows if r[0] == int(gpu)), None)
         # Unpinned without PCI order, the child's 0 may not be nvidia-smi's 0: size against the roomiest card.
-        if not pinned and len(rows) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        if (
+            not vulkan
+            and not pinned
+            and len(rows) > 1
+            and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"
+        ):
             row = max(
                 rows,
                 key = lambda r: _vram_usable_mib(
@@ -37792,7 +37841,7 @@ class LlamaCppBackend:
                 logger.warning(
                     "DiffusionGemma does not fit GPU %s and the installed unsloth_zoo shim "
                     "has no --ngl to split it. Run 'unsloth studio update'.",
-                    gpu,
+                    gpu or "memory",
                 )
                 fit_ngl = None
             # Pin the context the split was sized for: auto-size would probe again and size against host RAM.
@@ -37830,7 +37879,7 @@ class LlamaCppBackend:
                 "DiffusionGemma does not fit GPU %s: keeping %d of %s layers on it and the "
                 "rest on CPU, which is much slower for block diffusion. A smaller quant "
                 "that fits the GPU is faster.",
-                gpu,
+                gpu or "memory",
                 fit_ngl,
                 self._n_layers,
             )
@@ -37844,6 +37893,9 @@ class LlamaCppBackend:
             env.setdefault("UNSLOTH_ALLOW_CPU", "1")
         env["DG_VISUAL_BIN"] = visual_bin
         env["DG_GPU"] = gpu
+        if holds_no_gpu:
+            # The CUDA mask does not hide a Vulkan card; an empty list does, and "" may read as unset on Windows.
+            env["GGML_VK_VISIBLE_DEVICES"] = ","
         if gpu_ids or fit_gpus:
             # Pin PCI order so the picked physical id maps to the GPU the picker showed.
             env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"

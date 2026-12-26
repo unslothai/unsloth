@@ -22,13 +22,13 @@ class ArmStatus(enum.Enum):
     QUOTED = "QUOTED"
     BOUND = "BOUND"  # DOM-changing but potent: an upper bound
     VOIDED = "VOIDED"
-    NOT_RUN = "NOT_RUN"  # potency counter did not move: the treatment never happened
+    NOT_RUN = "NOT_RUN"  # the treatment never happened
     UNAVAILABLE = "UNAVAILABLE"
 
 
 @dataclass(frozen = True)
 class PotencyCounter:
-    """A knob that removes work must show its counter go down, not merely move."""
+    """A removed-work counter must go down, not merely move."""
 
     name: str
     min_delta: float
@@ -56,7 +56,7 @@ class PotencyCounter:
 
 @dataclass(frozen = True)
 class DeclaredDiff:
-    """Observed diff keys must equal the declared set exactly; an extra key voids the arm."""
+    """Observed diff keys must equal this set, or the arm is voided."""
 
     normaliser: str
     keys: tuple[str, ...]
@@ -131,7 +131,7 @@ class ArmOutcome:
         return self.status in (ArmStatus.QUOTED, ArmStatus.BOUND)
 
     def quote(self) -> str:
-        """DOM-changing arms print a bound, since the cost includes any side effects."""
+        """A DOM-changing arm's cost is only an upper bound."""
 
         if self.status is ArmStatus.QUOTED:
             return self.cost.display()
@@ -183,7 +183,7 @@ def judge(
     available: bool = True,
     unavailable_reason: str = "",
 ) -> ArmOutcome:
-    """Invariance is checked before potency, so a voided arm cannot hide behind NOT RUN."""
+    """Check invariance first so a voided arm cannot show as NOT RUN."""
 
     counters = dict(potency_counters or {})
 

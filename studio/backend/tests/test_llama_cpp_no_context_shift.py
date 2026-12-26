@@ -41,7 +41,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda s, *a: None,
     },
 )
-# Stub httpx only if absent: a stub without Response breaks starlette.testclient.
+# Stub httpx only if absent: a Response-less stub breaks starlette.testclient.
 try:
     import httpx  # noqa: F401
 except ImportError:

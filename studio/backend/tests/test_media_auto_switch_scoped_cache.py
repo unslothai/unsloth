@@ -51,8 +51,7 @@ def _scoped_snapshot(
 
 
 class _Planner:
-    """Missing GB per (DiT, encoder) quant, as an L4 planned with a 96 GB budget measured after an
-    Images page fp8 / fp8 load: auto wants the hosted int8 DiT and the bf16 encoder."""
+    """Missing GB per (DiT, encoder) quant, as an L4 planned after an Images page fp8 / fp8 load."""
 
     def __init__(self, dit: dict, te: dict, seen: list):
         self.dit, self.te, self.seen = dit, te, seen

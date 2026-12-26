@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""hf_hub_download alone passes with the fix reverted, so drive unsloth's resolver."""
+"""hf_hub_download alone passes with the fix reverted, so use unsloth's resolver."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _block_network(monkeypatch):
     def _guard(*args, **kwargs):
         raise OSError("network blocked for offline integration test")
 
-    # Patch the method: replacing socket.socket breaks isinstance checks.
+    # Patch connect: replacing socket.socket breaks isinstance checks.
     monkeypatch.setattr(socket.socket, "connect", _guard)
     monkeypatch.setattr(socket, "create_connection", _guard)
     monkeypatch.setattr(socket, "getaddrinfo", _guard)
