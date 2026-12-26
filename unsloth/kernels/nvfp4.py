@@ -1211,25 +1211,29 @@ _LORA_PACKED_MAX_ROWS = 64
 
 
 @_opaque_under_compile(
-    "nvfp4_linear_add",
-    lambda X, packed, scale, global_scale, delta: delta.new_empty(delta.shape),
+    "nvfp4_lora_first",
+    lambda X, packed, scale, global_scale, XA, Bt, alpha: X.new_empty(
+        (X.shape[0], packed.shape[0])
+    ),
 )
-def nvfp4_linear_add(
+def nvfp4_lora_first(
     X: torch.Tensor,
     packed: torch.Tensor,
     scale: torch.Tensor,
     global_scale: torch.Tensor,
-    delta: torch.Tensor,
+    XA: torch.Tensor,
+    Bt: torch.Tensor,
+    alpha: float,
 ) -> torch.Tensor:
-    """delta + X @ W.t(), rounded once above _LORA_PACKED_MAX_ROWS rows."""
+    """alpha * XA @ Bt + X @ W.t(), rounded once above _LORA_PACKED_MAX_ROWS rows."""
     raw = not _fake_or_dispatched(X, packed, scale, global_scale)
     if raw and X.shape[0] <= _LORA_PACKED_MAX_ROWS:
         Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
         if Y is not None:
-            return Y.to(delta.dtype).add_(delta)
+            return Y.addmm_(XA, Bt, alpha = alpha)
     decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
-    out = torch.addmm(delta, X, decode(packed, scale, global_scale, X.dtype).t())
-    return out if out.dtype == delta.dtype else out.to(delta.dtype)
+    out = X.new_empty((X.shape[0], packed.shape[0])).addmm_(XA, Bt, beta = 0, alpha = alpha)
+    return out.addmm_(X, decode(packed, scale, global_scale, X.dtype).t())
 
 
 @_opaque_under_compile(
