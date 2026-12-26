@@ -91,14 +91,14 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
   },
   {
-    id: "valley",
-    name: "Foggy valley at sunrise",
-    src: valley,
+    id: "turtle",
+    name: "Sea turtle",
+    src: turtle,
     size: [1360, 768],
     prompt:
-      "Realistic landscape photograph of a pine valley filled with fog at sunrise, seen from a high ridge, layers of blue mountains, golden light catching the treetops",
+      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
     style:
-      "realistic landscape photograph, golden sunrise light, layers of distance, wide view, fine detail",
+      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
   },
   {
     id: "cake",
@@ -125,16 +125,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "turtle",
-    name: "Sea turtle",
-    src: turtle,
-    size: [1360, 768],
-    prompt:
-      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
-    style:
-      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
-  },
-  {
     id: "leap",
     name: "Leap in the city",
     src: leap,
@@ -143,16 +133,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Street fashion photo from a very low angle, a dancer mid-jump in oversized orange trousers and a cobalt jacket, purple sneakers close to the lens, clear blue sky",
     style:
       "street fashion photo from a very low angle, wide lens, bold colors, crisp midday sun, clear blue sky",
-  },
-  {
-    id: "crispy",
-    name: "Toast lettering",
-    src: crispy,
-    size: [864, 1152],
-    prompt:
-      'The word "CRISPY" built from toasted bread letters with melting butter, on a pale stone table against a sky blue wall, crumbs around, studio food photography',
-    style:
-      "letters built from toasted bread with melting butter, pale stone table, sky blue wall, studio food photography",
   },
   {
     id: "yacht",
@@ -177,6 +157,26 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
           "Realistic photograph of a classic sailing yacht with white sails on a calm bay at golden hour, warm orange sunset sky, forested cliffs behind, shot from the water",
       },
     ],
+  },
+  {
+    id: "crispy",
+    name: "Toast lettering",
+    src: crispy,
+    size: [864, 1152],
+    prompt:
+      'The word "CRISPY" built from toasted bread letters with melting butter, on a pale stone table against a sky blue wall, crumbs around, studio food photography',
+    style:
+      "letters built from toasted bread with melting butter, pale stone table, sky blue wall, studio food photography",
+  },
+  {
+    id: "valley",
+    name: "Foggy valley at sunrise",
+    src: valley,
+    size: [1360, 768],
+    prompt:
+      "Realistic landscape photograph of a pine valley filled with fog at sunrise, seen from a high ridge, layers of blue mountains, golden light catching the treetops",
+    style:
+      "realistic landscape photograph, golden sunrise light, layers of distance, wide view, fine detail",
   },
   {
     id: "profile",

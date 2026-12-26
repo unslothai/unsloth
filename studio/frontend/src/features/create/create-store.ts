@@ -9,7 +9,7 @@ import { NO_SELECTION, type StripSelection } from "@/lib/strip-selection";
 import type { WallOrigin } from "./wall-items";
 
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
-export const TILE_HEIGHT = { min: 140, max: 440, initial: 300 } as const;
+export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
 interface CreateView {
   tileHeight: number;
@@ -87,7 +87,7 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
-      version: 2,
+      version: 3,
       // Every visit stored the size, so it says little about what was wanted: all start from the new one.
       migrate: (stored) => ({
         ...(stored as CreateView),
