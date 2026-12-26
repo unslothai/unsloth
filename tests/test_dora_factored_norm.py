@@ -112,7 +112,7 @@ def test_matches_fp64_oracle(dora_mod, bias, conv1d):
         out, grads = _run(model, x, patched, dtype)
         peft_out, peft_grads = _run(model, x, original, dtype)
         if dtype != torch.bfloat16:
-            # float32 / float64 activations keep PEFT's path, which is already exact there.
+            # float32/float64 activations keep PEFT's path, already exact.
             assert mod.STATS["factored"] == before
             torch.testing.assert_close(out, peft_out, rtol = 0, atol = 0)
             continue
@@ -145,7 +145,7 @@ def test_16bit_base_with_float32_adapters(dora_mod, base_dtype, monkeypatch):
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", both)
     model(x)
     assert mod.STATS["factored"] - before == 2 == len(pairs)
-    # Compare before rounding to 16 bit: a last-bit difference can move a value a whole step.
+    # Compare before 16-bit rounding: one last bit can move a value a step.
     for fact, dense in pairs:
         assert fact.dtype == dense.dtype == torch.float32
         assert _rel(fact.double(), dense.double()) < 1e-6
@@ -334,7 +334,6 @@ def test_installed_at_import():
 
 
 def test_compiled_forward_does_not_recompile_per_call(dora_mod):
-    # Per-call changes in the traced forward (a Python counter) would recompile every step.
     mod, _ = dora_mod
     model = _make().bfloat16()
     model.train()

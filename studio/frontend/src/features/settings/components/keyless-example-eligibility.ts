@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors backend keyless_authority_address_allowed. */
+/** Mirrors keyless_authority_address_allowed. */
 
 import type {
   KeylessApiAccessExposure,

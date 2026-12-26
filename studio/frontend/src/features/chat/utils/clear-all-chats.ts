@@ -22,7 +22,7 @@ export async function clearAllChats(
   activeId?: string,
   onSelect?: (view: { mode: "single"; newThreadNonce: string }) => void,
 ) {
-  // Advance before any await so a late initializer cannot recreate a chat.
+  // Advance before any await so a late initializer can't recreate a chat.
   chatHistoryClearBoundary.advance();
   const { runningByThreadId, cancelByThreadId, serverCancelByThreadId } =
     useChatRuntimeStore.getState();
@@ -35,7 +35,7 @@ export async function clearAllChats(
     stopChatThread(threadId);
   }
   requestPromptQueueStop();
-  // Snapshot pins first so chats pinned elsewhere mid-clear survive.
+  // Snapshot pins first: chats pinned elsewhere mid-clear survive.
   const pinnedBefore = usePinnedChatsStore.getState().pinnedIds;
   const threadsBefore = await listStoredChatThreads({
     includeArchived: true,

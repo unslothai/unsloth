@@ -143,7 +143,7 @@ def _fp8_bytes(model):
 def _case_parity(rank, world, kind):
     from torch.distributed.device_mesh import init_device_mesh
 
-    tpn._fp8_gemm = _oracle_gemm  # CPU: one dequantize oracle on both sides
+    tpn._fp8_gemm = _oracle_gemm
     ref, model = _fp8_model(kind), _fp8_model(kind)
     block = (32, 32) if kind == "block" else None
     full = {}
@@ -314,7 +314,7 @@ def test_tp2_fp8_lora_matches_one_process(kind):
         assert res["styles"] == {tpn.COLWISE, tpn.ROWWISE}
         assert res["generate"]
         before, after = res["bytes"]
-        # Codes split in two; replicated per-row / per-tensor scales of row projections are a few bytes.
+        # The replicated scales of row projections are a few bytes.
         assert after <= before / 2 * 1.1, (before, after)
         torch.testing.assert_close(logits, ref_logits, rtol = 1e-5, atol = 1e-5)
         assert set(grads) == set(ref_grads) and grads

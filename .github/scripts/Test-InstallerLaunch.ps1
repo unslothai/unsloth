@@ -60,7 +60,7 @@ function Get-EventValues([string]$Log, [int[]]$Id, [datetime]$Since, [string]$Na
         Sort-Object -Unique)
 }
 
-# A copy like a browser leaves it, under a name of its own, so an event can only be about it.
+# A browser-like copy under a unique name, so an event can only be about it.
 function New-Download([string]$Source) {
     $file = Join-Path $downloads ('{0}-{1}' -f [guid]::NewGuid().ToString('N').Substring(0, 8), (Split-Path $Source -Leaf))
     Copy-Item -LiteralPath $Source -Destination $file -Force

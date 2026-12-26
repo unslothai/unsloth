@@ -50,7 +50,7 @@ export function markDragging(box: Element | null, on: boolean) {
   }
 }
 
-/** A persistent layer: removing body children restyles the whole page. */
+/** Persistent: removing body children restyles the whole page. */
 export function dragLayer(): HTMLElement {
   let layer = document.getElementById(DRAG_LAYER_ID);
   if (!layer) {
@@ -274,7 +274,7 @@ function zoneOf(element: Element): SidebarDropZone | null {
 }
 
 function settleRow(item: SidebarDragItem, from: number) {
-  // Two frames: the drop re-renders the sidebar before the row can be measured.
+  // Two frames: the drop re-renders before the row can be measured.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       let row: HTMLElement | null = null;
@@ -427,7 +427,6 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           context,
         );
         if (!outcome) continue;
-        // One line per gap when both neighbours land the drop identically.
         if (outcome !== STAY && "line" in outcome.cue) {
           const { rowKey: key, edge } = outcome.cue.line;
           const tail = key.startsWith(`${SIDEBAR_TAIL_SCOPE}:`);
@@ -455,7 +454,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
     [],
   );
 
-  /** Edge-scroll step from the frame loop: a resting pointer sends no moves. */
+  /** Edge-scroll from the frame loop: a resting pointer sends no moves. */
   const edgeScroll = useCallback((y: number) => {
     const list = scroller.current;
     if (!list) return;
@@ -504,7 +503,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
         if ((event.target as Element | null)?.closest?.(NO_DRAG_SELECTOR)) {
           return;
         }
-        // Abandon, not refuse: a release the window never saw would block later drags.
+        // Abandon, not refuse: an unseen release would block later drags.
         press.current?.end();
 
         const startX = event.clientX;
@@ -530,7 +529,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           }
         };
         const onFrame = () => {
-          // Self-terminating, so an unmount mid-drag cannot leave the loop running.
+          // Self-terminating: an unmount mid-drag can't leave the loop running.
           if (!sidebarDragSource()) {
             frame = 0;
             return;

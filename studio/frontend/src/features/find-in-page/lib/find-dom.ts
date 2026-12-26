@@ -16,7 +16,7 @@ import {
 export const FIND_HIGHLIGHT = "unsloth-find";
 export const FIND_HIGHLIGHT_ACTIVE = "unsloth-find-active";
 
-/** The paint window travels with the active match. */
+/** Paint window follows the active match. */
 export const MAX_PAINTED_RANGES = 400;
 
 const REVEAL_INSET_PX = 24;
@@ -213,7 +213,6 @@ export function paintHighlights(
   }
   removeRegisteredHighlight(registry, FIND_HIGHLIGHT_ACTIVE);
   const active = new Highlight(activeRange);
-  // Registration order may not decide priority.
   active.priority = 1;
   registry.set(FIND_HIGHLIGHT_ACTIVE, active);
 }
@@ -428,7 +427,7 @@ export function revealRangeWhenPainted(range: Range, tries = 8): void {
 
 let revealGeneration = 0;
 
-/** The workspace stays mounted after close, so isConnected alone can't stop reveal passes. */
+/** isConnected alone can't stop reveals: the workspace stays mounted after close. */
 export function cancelRevealPasses(): void {
   revealGeneration += 1;
 }

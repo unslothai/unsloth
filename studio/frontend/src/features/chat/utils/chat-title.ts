@@ -159,7 +159,7 @@ export function threadsAwaitingImport(
   );
 }
 
-/** Repair only titles that are the exact old cut, so a user rename ending in "..." is left alone. */
+/** Repair only exact old cuts, so a user rename ending in "..." is kept. */
 export function planLegacyTitleRepairs(
   threads: ThreadRecord[],
   messagesByThreadId: Map<string, MessageRecord[]>,
@@ -319,7 +319,7 @@ export function titleCheckpoint(
   activeCheckpoint: string,
 ): string {
   if (parseExternalModelId(answeredWith) !== null) return answeredWith;
-  // A title request can evict the chat's FastFlowLM conversation cache.
+  // A title request can evict FastFlowLM's chat cache.
   if (isNpuModelId(activeCheckpoint)) return "";
   return parseExternalModelId(activeCheckpoint) === null
     ? activeCheckpoint
@@ -331,7 +331,7 @@ export interface TitleSource {
   turns: readonly MessageRecord[];
 }
 
-/** Models to ask, best first. A connection is only shown its own unedited replies and the prompts they answered. */
+/** Models to ask, best first. A connection only sees its own unedited replies and their prompts. */
 export function refreshTitleSources(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
@@ -370,7 +370,7 @@ function titleReasoningCaps(connection: ResolvedExternalConnection) {
   });
 }
 
-/** The Responses route turns either field into reasoning.effort, which gets a 400 on non-reasoning models. */
+/** Either field becomes reasoning.effort on Responses, a 400 for non-reasoning models. */
 function titleReasoningFields(
   connection: ResolvedExternalConnection,
 ): TitleReasoningFields {
@@ -389,7 +389,7 @@ function titleReasoningFields(
   };
 }
 
-/** Add headroom for forced reasoning; a Custom connection without a reasoning dialect can't disable it (#17332). */
+/** Headroom for forced reasoning; some Custom connections can't disable it (#17332). */
 function titleMaxTokens(connection: ResolvedExternalConnection): number {
   const { provider } = connection;
   const floor = getExternalMinOutputTokens(provider.providerType);
@@ -519,7 +519,7 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   return fallbackTitleFromUserText(title.charAt(0).toUpperCase() + title.slice(1));
 }
 
-/** Each request starts a Claude Code process, so these chats use the local title. */
+/** Each request starts a Claude Code process, so use the local title. */
 export function isClaudeAgentCheckpoint(checkpoint: string): boolean {
   const routing = resolveExternalRouting(checkpoint);
   return routing.kind === "external" && routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE;
@@ -551,7 +551,6 @@ export async function buildShortRequest(
   const routing = resolveExternalRouting(checkpoint);
   if (routing.kind === "unavailable") return null;
 
-  // The backend forwards sampling fields verbatim, so gate them.
   const caps =
     routing.kind === "external"
       ? getProviderCapabilities(

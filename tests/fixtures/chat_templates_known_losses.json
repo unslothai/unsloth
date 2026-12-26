@@ -1,0 +1,394 @@
+{
+ "apertus-70b-instruct-2509": {
+  "thinking as a field": "loses Tone"
+ },
+ "aya-vision-32b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "aya-vision-8b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "c4ai-command-a-03-2025": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "c4ai-command-r-08-2024": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "c4ai-command-r-plus-08-2024": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "codegemma-7b-it": {
+  "system": "stops",
+  "system, two turns": "stops",
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "csm-1b": {
+  "chat": "stops",
+  "system": "stops",
+  "system, two turns": "stops",
+  "text blocks": "stops",
+  "thinking as a field": "stops",
+  "thinking in the answer": "stops",
+  "tools": "stops",
+  "two turns": "stops"
+ },
+ "deepscaler-1.5b-preview": {
+  "tools": "loses Tdesc Cone"
+ },
+ "deepseek-r1-distill-llama-70b": {
+  "chat": "does not start with the prompt",
+  "tools": "loses Tdesc Cone"
+ },
+ "devstral-small-2505": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "devstral-small-2507": {
+  "thinking as a field": "loses Tone"
+ },
+ "functiongemma-270m-it": {
+  "thinking as a field": "loses Tone"
+ },
+ "gemma-3-12b-it": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "gemma-3-270m-it": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "gemma-3n-e2b-it": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "gemma-4-12b-it": {
+  "chat": "does not start with the prompt"
+ },
+ "get_chat_template alpaca": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template chatml": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template gemma": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template gemma-3": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template gemma-3n": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template gemma-4-thinking": {
+  "chat": "does not start with the prompt"
+ },
+ "get_chat_template gemma_chatml": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template hermes-3": {
+  "thinking as a field": "loses Tone"
+ },
+ "get_chat_template lfm-2": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template llama": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template llama-3": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template llama-3.1": {
+  "thinking as a field": "loses Tone"
+ },
+ "get_chat_template mistral": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template phi-3": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template phi-4": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "get_chat_template qwen-2.5": {
+  "thinking as a field": "loses Tone"
+ },
+ "get_chat_template qwen3-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "get_chat_template starling": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template unsloth": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template vicuna": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template vicuna_old": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "get_chat_template yi-chat": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "get_chat_template zephyr": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "granite-3.2-2b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Cone"
+ },
+ "granite-4.0-1b": {
+  "thinking as a field": "loses Tone"
+ },
+ "granite-vision-3.2-2b": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "hermes-2-pro-mistral-7b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "hermes-3-llama-3.1-70b": {
+  "thinking as a field": "loses Tone"
+ },
+ "kimi-k2-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "lfm2-1.2b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "lfm2.5-1.2b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Cone"
+ },
+ "llama-2-7b-chat": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "llama-3-70b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "llama-3.1-8b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "llama-3.1-nemotron-70b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "llama-3.1-storm-8b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "llama-3.1-tulu-3-8b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "llama-3.2-11b-vision-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "llama-3.2-1b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "llama-outetts-1.0-1b": {
+  "chat": "loses Uone Aone",
+  "system": "loses Sone Uone Aone",
+  "system, two turns": "loses Sone Uone Aone Utwo Atwo",
+  "text blocks": "loses Uone Aone",
+  "thinking as a field": "loses Uone Tone Aone",
+  "thinking in the answer": "loses Uone Tone Aone",
+  "tools": "loses Tdesc Uone Cone Rone Aone",
+  "two turns": "loses Uone Aone Utwo Atwo"
+ },
+ "llava-1.5-7b-hf": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "llava-v1.6-mistral-7b-hf": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "magistral-small-2506": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "magistral-small-2507": {
+  "thinking as a field": "loses Tone"
+ },
+ "magistral-small-2509": {
+  "thinking as a field": "loses Tone"
+ },
+ "ministral-3-14b-instruct-2512": {
+  "thinking as a field": "loses Tone"
+ },
+ "ministral-3-14b-reasoning-2512": {
+  "thinking as a field": "loses Tone"
+ },
+ "ministral-3-3b-instruct-2512": {
+  "thinking as a field": "loses Tone"
+ },
+ "ministral-3-8b-instruct-2512": {
+  "thinking as a field": "loses Tone"
+ },
+ "mistral-7b-instruct-v0.1": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "mistral-7b-instruct-v0.3": {
+  "thinking as a field": "loses Tone"
+ },
+ "mistral-nemo-instruct-2407": {
+  "thinking as a field": "loses Tone"
+ },
+ "mistral-small-24b-instruct-2501": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "mistral-small-3.1-24b-instruct-2503": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "mistral-small-3.2-24b-instruct-2506": {
+  "thinking as a field": "loses Tone"
+ },
+ "olmo-2-0325-32b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "olmo-3-32b-think": {
+  "chat": "does not start with the prompt",
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "olmo-3-7b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "olmo-3-7b-think": {
+  "chat": "does not start with the prompt",
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-3-medium-4k-instruct": {
+  "system": "loses Sone",
+  "system, two turns": "loses Sone",
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-3-mini-4k-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-3-mini-4k-instruct-v0": {
+  "system": "loses Sone",
+  "system, two turns": "loses Sone",
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-3.5-mini-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-4": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "phi-4-mini-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "phi-4-mini-reasoning": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "phi-4-reasoning": {
+  "system": "loses Sone",
+  "system, two turns": "loses Sone",
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ },
+ "pixtral-12b-2409": {
+  "thinking as a field": "loses Tone",
+  "tools": "stops"
+ },
+ "qwen2-0.5b": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "qwen2-0.5b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "qwen2-vl-2b": {
+  "chat": "loses Uone Aone, ends without an end token",
+  "system": "loses Sone Uone Aone",
+  "system, two turns": "loses Sone Uone Aone Utwo Atwo",
+  "text blocks": "loses Uone Aone",
+  "thinking as a field": "loses Uone Tone Aone",
+  "thinking in the answer": "loses Uone Tone Aone",
+  "tools": "loses Tdesc Uone Cone Rone Aone",
+  "two turns": "loses Uone Aone Utwo Atwo"
+ },
+ "qwen2-vl-2b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "qwen2.5-0.5b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "qwen2.5-math-1.5b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "qwen3-coder-30b-a3b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "qwen3-vl-2b-instruct": {
+  "thinking as a field": "loses Tone"
+ },
+ "qwq-32b": {
+  "chat": "does not start with the prompt",
+  "thinking as a field": "loses Tone"
+ },
+ "qwq-32b-preview": {
+  "thinking as a field": "loses Tone"
+ },
+ "reka-flash-3": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "smollm-1.7b-instruct": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "starling-lm-7b-beta": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone"
+ },
+ "tinyllama-chat": {
+  "thinking as a field": "loses Tone",
+  "tools": "loses Tdesc Cone Rone"
+ }
+}

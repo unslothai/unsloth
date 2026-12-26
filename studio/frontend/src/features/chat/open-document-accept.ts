@@ -50,6 +50,20 @@ export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".psd,.ico,.icns,.cur,.tga,.dds,.pcx,.ppm,.pgm,.pbm,.pnm,.qoi,.jp2,.j2k,.xbm,.xpm,.sgi,.fits",
 ].join(",");
 
+const toolOnlyFiles = new WeakSet<File>();
+
+export function markToolOnlyFile(file: File): void {
+  toolOnlyFiles.add(file);
+}
+
+export function isToolOnlyFile(file: File): boolean {
+  return toolOnlyFiles.has(file);
+}
+
+export function temporaryChatRefusal(name: string): string {
+  return `Temporary chats save no files, so the python tool cannot open ${name}.`;
+}
+
 export function isToolOnlyAttachmentName(name: string): boolean {
   const lower = name.toLowerCase();
   return TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",").some((ext) =>

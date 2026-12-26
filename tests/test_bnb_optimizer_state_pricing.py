@@ -107,7 +107,7 @@ def test_planned_state_equals_the_real_bitsandbytes_state(mods, name, dtype):
     assert sum(per_element(p) * p.numel() for p in params) == sum(real.values())
     planned = af._state_bytes(name, None, params, model)
     if "paged" in name:
-        # auto_fit charges only the GPU part: the big weight's states are paged, its absmax is not.
+        # auto_fit charges only the GPU part: big's states page, its absmax does not.
         big = model.big.weight
         states = {"lion": 1, "ademamix": 3}.get(name.split("_")[1], 2)
         paged = states * big.numel() * (1 if "8bit" in name else 4)

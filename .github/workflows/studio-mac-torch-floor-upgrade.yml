@@ -4,7 +4,7 @@
 
 name: Studio macOS existing-home torch
 
-# Opt-in: the job is skipped on unslothai/unsloth pull requests and runs on staging repos or by dispatch.
+# Opt-in: skipped on unslothai/unsloth PRs; runs on staging repos or by dispatch.
 on:
   workflow_dispatch:
     inputs:

@@ -241,6 +241,35 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+_ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+
+def _token_in_one_launch(module, x, bias):
+    """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
+    if not _ON_ROCM:
+        return None
+    if (
+        x.dim() != 3
+        or x.shape[1] != 1
+        or x.shape[0] > 128
+        or module.training
+        or x.device.type != "cuda"
+    ):
+        return None
+    if torch.is_grad_enabled() or _compiling():
+        return None
+    from ..kernels import utils as kernels
+
+    if kernels._gguf_lora_linear is None:
+        return None
+    state = module.mxfp4_quant_state()
+    if not getattr(type(state), "_unsloth_gguf_blocks", False):
+        return None
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    return kernels._gguf_lora_linear(x, state, None, None, 1.0, bias)
+
+
 def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
@@ -784,8 +813,11 @@ class UnslothGGUFLinear(nn.Linear):
             y = self._int8_forward(x, bias)
             if y is not None:
                 return y
-        packed = self.weight_packed
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        y = None if offloaded else _token_in_one_launch(self, x, bias)
+        if y is not None:
+            return y
+        packed = self.weight_packed
         if offloaded:
             # Blocks are in host RAM: use a device copy, which backward keeps.
             packed = _resident_packed(self)
@@ -4133,8 +4165,7 @@ def _gguf_tokenizer_mapping():
 
 
 def _with_raw_special_tokens(add_gguf_special_tokens):
-    """Keep whole the byte-level special tokens transformers skips when written outside the byte alphabet: each gets its
-    raw spelling back at its own id, no id is added."""
+    """Restore raw spelling, at the same id, of byte-level special tokens transformers skips; adds no ids."""
 
     @functools.wraps(add_gguf_special_tokens)
     def wrapper(tokenizer, tokenizer_dict):
@@ -4689,8 +4720,7 @@ def fuse_hf_lora_gguf_halves(
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
-    """Merge LoRA halves of fused tensors (llama.cpp refuses unknown names): A stacked, B block-diagonal times
-    (r1 + r2) / r_i for the same scaling."""
+    """Merge fused LoRA halves (llama.cpp refuses unknown names): stack A; B block-diagonal times (r1 + r2) / r_i."""
     import numpy as np
 
     out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
@@ -6435,8 +6465,7 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
-            # Record file identities before the first byte is read: the streamed export checks its source files against them.
-            # Unreadable: [], which matches no file, not None, which would skip the check.
+            # Record file identities before reading, for the export's source check; [] matches none, None would skip it.
             self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config
@@ -7857,6 +7886,8 @@ def gguf_dense_base_for_merge(
         ):
             return directory
 
+        # unsloth_zoo then asks for disk space for one shard when it merges into this folder.
+        resolver.is_temporary_copy = True
         yield resolver
     finally:
         shutil.rmtree(directory, ignore_errors = True)

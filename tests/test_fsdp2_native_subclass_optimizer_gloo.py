@@ -76,7 +76,7 @@ def _unbound_names(body, defined):
             bound.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound.add(node.name)
-    # A `global` store in a function does not define the name; only a top-level assignment does.
+    # A `global` store in a function does not define the name; top-level assignment does.
     top_level = {
         t.id
         for node in body

@@ -19,7 +19,6 @@ def _fingerprint():
         root = entry
         try:
             if not entry:
-                # "" is the current directory, which can change between two calls.
                 root = os.getcwd()
             mtime = os.stat(root).st_mtime_ns
         except (OSError, TypeError, ValueError):

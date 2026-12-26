@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Matches the backend's diffusion_memory.IMAGE_REFUSAL_HEADER. */
+/** Must match diffusion_memory.IMAGE_REFUSAL_HEADER. */
 export const MEMORY_REFUSAL_HEADER = "X-Unsloth-Refusal";
 export const MEMORY_REFUSAL_KIND = "memory-estimate";
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Mute keys must match use-notification-frequency.ts or cards block clicks."""
+"""Must match use-notification-frequency.ts or cards block clicks."""
 
 from __future__ import annotations
 

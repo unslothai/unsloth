@@ -591,8 +591,7 @@ class _FakeGenerator:
 
 
 class _FakeImage:
-    """Stand-in for a generated PIL image (the route persists it; here we only
-    count how many come back)."""
+    """Stands in for a generated PIL image."""
 
 
 class _FakePipe:

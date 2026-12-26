@@ -180,6 +180,9 @@ def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monke
     monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
         monkeypatch.delitem(sys.modules, name)
+    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
+    monkeypatch.setattr(sys, "meta_path", finders)
     _rdna(monkeypatch)
     monkeypatch.setattr(rdna, "first_start", lambda device: True)
     monkeypatch.setattr(rdna, "prepare", lambda *a: order.append("probe"))

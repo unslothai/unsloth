@@ -1077,7 +1077,7 @@ const tokenizesOffThread = (body: string, streaming: boolean): boolean =>
 const slowMainThreadRegex =
   typeof window !== "undefined"
   && typeof window.requestIdleCallback !== "function";
-// JavaScriptCore interprets lookbehind patterns, so there even a short fence goes to the worker.
+// JavaScriptCore interprets lookbehind, so there even short fences go to the worker.
 const MAIN_THREAD_TAIL_CHARS = slowMainThreadRegex ? 0 : 512;
 
 const settlesOffThread = (
@@ -1739,7 +1739,7 @@ const MarkdownTextImpl = () => {
   const placedTokens = useAuiState(({ message }) =>
     placeImages ? partsImageTokens(message.parts) : "",
   );
-  // Every streamed yield carries the incomplete stamp; only a normal finish clears it.
+  // Every streamed yield is stamped incomplete; only a normal finish clears it.
   const cut = useAuiState(
     ({ message }) =>
       message.status?.type !== "running" &&

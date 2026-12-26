@@ -182,7 +182,7 @@ def build(
                 p.normal_(0, 0.5)
             elif name.endswith("gate.weight") and p.ndim == 2:
                 p.normal_(0, 0.5)  # routers start at zero: spread the routing
-    if callable(four_bit):  # another base format (test_tp_kv_low_bits_gloo.py)
+    if callable(four_bit):
         four_bit(model)
     elif four_bit:
         _quantize_linear_attention(model)
@@ -518,7 +518,7 @@ def test_gdn_plan_shards_by_heads(arch):
         assert parts["in_proj_z"] == ("colwise", (v,))
         assert parts["in_proj_b"] == parts["in_proj_a"] == ("colwise", (4,))
     assert parts["out_proj"] == ("rowwise", (64,))
-    assert [tuple(p) for _, _, p in region.child_params] == [(k, k, v)]  # conv1d channels
+    assert [tuple(p) for _, _, p in region.child_params] == [(k, k, v)]
     assert region.head_params == ["A_log", "dt_bias"]
     assert [name for name, _ in region.norms] == ["norm"]
 

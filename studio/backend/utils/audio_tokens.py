@@ -11,6 +11,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
+from utils.scan_listing import is_unlisted, scan_stat
+
 NATIVE_OUTPUT_AUDIO_TYPES = frozenset(
     {
         "higgs_tts2",
@@ -166,7 +168,9 @@ def detect_local_tts_audio_type(directory) -> Optional[str]:
     for tok_path in AUDIO_TOKENIZER_CONFIG_PATHS:
         tok_file = root / tok_path
         try:
-            st = tok_file.stat()
+            if is_unlisted(tok_file):
+                continue
+            st = scan_stat(tok_file)
             if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_TOKENIZER_CONFIG_BYTES:
                 continue
         except Exception:
