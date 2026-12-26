@@ -106,6 +106,7 @@ export const en = {
     revealFolder: "Show in folder",
     pathCopied: "Path copied",
     contentsCopied: "Contents copied",
+    versionNotKept: "This answer's version of {name} was not kept. This is the one now in the project's folder.",
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },

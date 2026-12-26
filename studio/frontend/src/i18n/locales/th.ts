@@ -108,6 +108,7 @@ export const th = {
     revealFolder: "แสดงในโฟลเดอร์",
     pathCopied: "คัดลอกพาธแล้ว",
     contentsCopied: "คัดลอกเนื้อหาแล้ว",
+    versionNotKept: "{name} เวอร์ชันของคำตอบนี้ไม่ได้ถูกเก็บไว้ นี่คือเวอร์ชันที่อยู่ในโฟลเดอร์ของโปรเจกต์ตอนนี้",
     openFailed: "ไม่สามารถเปิด {name} ได้",
     revealFailed: "ไม่สามารถแสดง {name} ในโฟลเดอร์ได้",
   },

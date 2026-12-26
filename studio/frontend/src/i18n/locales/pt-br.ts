@@ -109,6 +109,7 @@ export const ptBR = {
     revealFolder: "Mostrar na pasta",
     pathCopied: "Caminho copiado",
     contentsCopied: "Conteúdo copiado",
+    versionNotKept: "A versão de {name} desta resposta não foi guardada. Esta é a que está agora na pasta do projeto.",
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },

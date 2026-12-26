@@ -108,6 +108,7 @@ export const fa = {
     revealFolder: "نمایش در پوشه",
     pathCopied: "مسیر کپی شد",
     contentsCopied: "محتوا کپی شد",
+    versionNotKept: "نسخهٔ {name} در این پاسخ نگه داشته نشده است. این نسخه‌ای است که اکنون در پوشهٔ پروژه است.",
     openFailed: "باز کردن {name} انجام نشد.",
     revealFailed: "نمایش {name} در پوشه‌اش انجام نشد.",
   },

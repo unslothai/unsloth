@@ -108,6 +108,7 @@ export const cs = {
     revealFolder: "Zobrazit ve složce",
     pathCopied: "Cesta byla zkopírována",
     contentsCopied: "Obsah byl zkopírován",
+    versionNotKept: "Verze souboru {name} z této odpovědi nebyla uchována. Toto je ta, která je teď ve složce projektu.",
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },

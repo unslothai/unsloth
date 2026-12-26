@@ -109,6 +109,7 @@ export const ru = {
     revealFolder: "Показать в папке",
     pathCopied: "Путь скопирован",
     contentsCopied: "Содержимое скопировано",
+    versionNotKept: "Версия {name} из этого ответа не сохранилась. Это та, что сейчас лежит в папке проекта.",
     openFailed: "Не удалось открыть {name}.",
     revealFailed: "Не удалось показать {name} в папке.",
   },

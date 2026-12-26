@@ -109,6 +109,7 @@ export const he = {
     revealFolder: "הצג בתיקייה",
     pathCopied: "הנתיב הועתק",
     contentsCopied: "התוכן הועתק",
+    versionNotKept: "הגרסה של {name} מהתשובה הזו לא נשמרה. זו הגרסה שנמצאת כעת בתיקיית הפרויקט.",
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },

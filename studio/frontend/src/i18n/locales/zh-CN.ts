@@ -109,6 +109,7 @@ export const zhCN = {
     revealFolder: "在文件夹中显示",
     pathCopied: "已复制路径",
     contentsCopied: "已复制内容",
+    versionNotKept: "此回答的 {name} 版本未保留。这是项目文件夹中现在的版本。",
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },

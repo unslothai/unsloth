@@ -108,6 +108,7 @@ export const id = {
     revealFolder: "Tampilkan di folder",
     pathCopied: "Jalur disalin",
     contentsCopied: "Isi disalin",
+    versionNotKept: "Versi {name} dari jawaban ini tidak disimpan. Ini adalah versi yang sekarang ada di folder proyek.",
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },

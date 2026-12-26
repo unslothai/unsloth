@@ -108,6 +108,7 @@ export const vi = {
     revealFolder: "Hiển thị trong thư mục",
     pathCopied: "Đã sao chép đường dẫn",
     contentsCopied: "Đã sao chép nội dung",
+    versionNotKept: "Phiên bản {name} của câu trả lời này không được giữ lại. Đây là phiên bản hiện có trong thư mục dự án.",
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },

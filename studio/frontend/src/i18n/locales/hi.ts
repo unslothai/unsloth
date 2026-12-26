@@ -109,6 +109,7 @@ export const hi = {
     revealFolder: "फ़ोल्डर में दिखाएँ",
     pathCopied: "पाथ कॉपी हो गया",
     contentsCopied: "सामग्री कॉपी हो गई",
+    versionNotKept: "इस उत्तर वाला {name} का संस्करण रखा नहीं गया। यह वह है जो अभी प्रोजेक्ट के फ़ोल्डर में है।",
     openFailed: "{name} नहीं खुल सका।",
     revealFailed: "{name} को उसके फ़ोल्डर में नहीं दिखाया जा सका।",
   },

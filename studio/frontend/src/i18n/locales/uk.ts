@@ -108,6 +108,7 @@ export const uk = {
     revealFolder: "Показати в папці",
     pathCopied: "Шлях скопійовано",
     contentsCopied: "Вміст скопійовано",
+    versionNotKept: "Версія {name} із цієї відповіді не збереглася. Це та, що зараз лежить у папці проєкту.",
     openFailed: "Не вдалося відкрити: {name}.",
     revealFailed: "Не вдалося показати в папці: {name}.",
   },

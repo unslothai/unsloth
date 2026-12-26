@@ -108,6 +108,7 @@ export const nl = {
     revealFolder: "Weergeven in map",
     pathCopied: "Pad gekopieerd",
     contentsCopied: "Inhoud gekopieerd",
+    versionNotKept: "De versie van {name} uit dit antwoord is niet bewaard. Dit is de versie die nu in de projectmap staat.",
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },

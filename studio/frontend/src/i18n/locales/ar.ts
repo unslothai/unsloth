@@ -109,6 +109,7 @@ export const ar = {
     revealFolder: "إظهار في المجلد",
     pathCopied: "تم نسخ المسار",
     contentsCopied: "تم نسخ المحتوى",
+    versionNotKept: "لم يتم الاحتفاظ بنسخة {name} الخاصة بهذه الإجابة. هذه هي النسخة الموجودة الآن في مجلد المشروع.",
     openFailed: "تعذّر فتح {name}.",
     revealFailed: "تعذّر إظهار {name} في مجلده.",
   },

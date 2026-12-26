@@ -109,6 +109,7 @@ export const ko = {
     revealFolder: "폴더에서 보기",
     pathCopied: "경로를 복사했습니다",
     contentsCopied: "내용을 복사했습니다",
+    versionNotKept: "이 답변의 {name} 버전은 보관되지 않았습니다. 지금 프로젝트 폴더에 있는 버전입니다.",
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },

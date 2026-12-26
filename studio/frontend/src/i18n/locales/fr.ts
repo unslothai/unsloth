@@ -109,6 +109,7 @@ export const fr = {
     revealFolder: "Afficher dans le dossier",
     pathCopied: "Chemin copié",
     contentsCopied: "Contenu copié",
+    versionNotKept: "La version de {name} de cette réponse n'a pas été conservée. Voici celle qui se trouve maintenant dans le dossier du projet.",
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },

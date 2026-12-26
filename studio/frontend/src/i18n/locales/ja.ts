@@ -110,6 +110,7 @@ export const ja = {
     revealFolder: "フォルダに表示",
     pathCopied: "パスをコピーしました",
     contentsCopied: "内容をコピーしました",
+    versionNotKept: "この回答の {name} は保存されていません。これは現在プロジェクトのフォルダーにあるものです。",
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },

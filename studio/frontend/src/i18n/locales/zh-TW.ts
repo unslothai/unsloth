@@ -108,6 +108,7 @@ export const zhTW = {
     revealFolder: "在資料夾中顯示",
     pathCopied: "已複製路徑",
     contentsCopied: "已複製內容",
+    versionNotKept: "此回答的 {name} 版本未保留。這是專案資料夾中目前的版本。",
     openFailed: "無法開啟 {name}。",
     revealFailed: "無法在資料夾中顯示 {name}。",
   },

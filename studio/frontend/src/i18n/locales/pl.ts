@@ -108,6 +108,7 @@ export const pl = {
     revealFolder: "Pokaż w folderze",
     pathCopied: "Skopiowano ścieżkę",
     contentsCopied: "Skopiowano zawartość",
+    versionNotKept: "Wersja pliku {name} z tej odpowiedzi nie została zachowana. To jest ta, która znajduje się teraz w folderze projektu.",
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },

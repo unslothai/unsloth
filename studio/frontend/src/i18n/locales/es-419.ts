@@ -109,6 +109,7 @@ export const es419 = {
     revealFolder: "Mostrar en la carpeta",
     pathCopied: "Ruta copiada",
     contentsCopied: "Contenido copiado",
+    versionNotKept: "La versión de {name} de esta respuesta no se conservó. Esta es la que está ahora en la carpeta del proyecto.",
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
