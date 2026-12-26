@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { authFetch } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch } from "@/features/auth";
+import {
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_STORED_EVENT,
+} from "@/features/auth/session-events";
+import {
+  loadRuntimeInfo,
+  RUNTIME_PROFILES_CHANGED,
+} from "@/features/settings/api/llama-runtime-profiles";
+import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
 
 export type LlamaFlagCatalog = {
   flags: Record<string, string>;
@@ -19,6 +28,8 @@ export type LlamaFlagCatalog = {
 };
 
 type ApiLlamaFlagCatalog = {
+  llama_runtime_id?: string | null;
+  llama_runtime_revision?: string | null;
   flags?: Record<string, string>;
   managed?: string[];
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -42,6 +53,19 @@ let cachedCatalog: LlamaFlagCatalog | null = null;
 let cachedAt = 0;
 // Bumped per invalidation so a read of the old binary is neither cached nor handed out.
 let catalogGeneration = 0;
+let sessionEpoch: number | null = null;
+const namedCache = new Map<string, { catalog: LlamaFlagCatalog; at: number }>();
+const namedInFlight = new Map<string, Promise<LlamaFlagCatalog | null>>();
+const MAX_NAMED_CACHE = 64;
+
+function observeSession(): number {
+  const epoch = getAuthSessionEpoch();
+  if (sessionEpoch !== null && sessionEpoch !== epoch) {
+    invalidateLlamaFlagCatalog();
+  }
+  sessionEpoch = epoch;
+  return epoch;
+}
 
 export type LlamaManagedFlags = {
   managed: ReadonlySet<string>;
@@ -73,6 +97,8 @@ export function invalidateLlamaFlagCatalog(): void {
   // It carries defaultParallelSlots, which depends on the binary.
   cachedManaged = null;
   inFlightManaged = null;
+  namedCache.clear();
+  namedInFlight.clear();
   for (const listener of catalogListeners) {
     listener();
   }
@@ -80,6 +106,7 @@ export function invalidateLlamaFlagCatalog(): void {
 
 /** No --help probe (up to 10s); cached for the session since the denylist is Unsloth's own. */
 export function loadManagedLlamaFlags(): Promise<LlamaManagedFlags | null> {
+  const epoch = observeSession();
   if (cachedManaged) {
     return Promise.resolve(cachedManaged);
   }
@@ -105,7 +132,7 @@ export function loadManagedLlamaFlags(): Promise<LlamaManagedFlags | null> {
         defaultParallelSlots: body.default_parallel_slots ?? 0,
         parallelSlotsClamped: Boolean(body.parallel_slots_clamped),
       };
-      if (generation !== catalogGeneration) {
+      if (generation !== catalogGeneration || epoch !== getAuthSessionEpoch()) {
         // Binary changed mid-flight: answer "cannot verify" and cache nothing.
         return null;
       }
@@ -124,7 +151,14 @@ export function loadManagedLlamaFlags(): Promise<LlamaManagedFlags | null> {
 }
 
 /** null (older backend) and `probeOk: false` (broken probe) both mean cannot verify. */
-export function loadLlamaFlagCatalog(): Promise<LlamaFlagCatalog | null> {
+export function loadLlamaFlagCatalog(
+  runtimeId?: string,
+  expectedRevision?: string,
+): Promise<LlamaFlagCatalog | null> {
+  const epoch = observeSession();
+  if (runtimeId !== undefined && runtimeId !== "default") {
+    return loadNamedCatalog(runtimeId, expectedRevision, epoch);
+  }
   if (cachedCatalog && Date.now() - cachedAt < CATALOG_TTL_MS) {
     return Promise.resolve(cachedCatalog);
   }
@@ -148,7 +182,7 @@ export function loadLlamaFlagCatalog(): Promise<LlamaFlagCatalog | null> {
         parallelSlotsClamped: Boolean(body.parallel_slots_clamped),
         probeOk: Boolean(body.probe_ok),
       };
-      if (generation !== catalogGeneration) {
+      if (generation !== catalogGeneration || epoch !== getAuthSessionEpoch()) {
         // Binary changed mid-flight: answer "cannot verify" and cache nothing.
         return null;
       }
@@ -165,4 +199,91 @@ export function loadLlamaFlagCatalog(): Promise<LlamaFlagCatalog | null> {
     }
   })();
   return inFlightCatalog;
+}
+
+/**
+ * The approved revision, not a display name or path, is the cache authority.
+ * A named failure must never fall through to the stock catalog.
+ */
+async function loadNamedCatalog(
+  id: string,
+  expectedRevision: string | undefined,
+  epoch: number,
+): Promise<LlamaFlagCatalog | null> {
+  if (!isRuntimeId(id)) return null;
+  const generation = catalogGeneration;
+  const current = () =>
+    generation === catalogGeneration && epoch === getAuthSessionEpoch();
+  try {
+    const info = await loadRuntimeInfo(id);
+    if (
+      !current() ||
+      info.id !== id ||
+      info.availability !== "registered" ||
+      !/^[a-f0-9]{64}$/.test(info.revision) ||
+      (expectedRevision !== undefined && expectedRevision !== info.revision)
+    )
+      return null;
+    const key = `${epoch}:${id}:${info.revision}`;
+    const cached = namedCache.get(key);
+    if (cached && Date.now() - cached.at < CATALOG_TTL_MS)
+      return cached.catalog;
+    const pending = namedInFlight.get(key);
+    if (pending) return pending;
+    const request = Promise.resolve().then(async () => {
+      try {
+        const response = await authFetch(
+          `/api/inference/llama-flags?${new URLSearchParams({ llama_runtime_id: id })}`,
+        );
+        if (!response.ok) return null;
+        const body = (await response.json()) as ApiLlamaFlagCatalog;
+        if (
+          !current() ||
+          body.llama_runtime_id !== id ||
+          body.llama_runtime_revision !== info.revision
+        )
+          return null;
+        const catalog: LlamaFlagCatalog = {
+          flags: body.flags ?? {},
+          managed: new Set(body.managed ?? []),
+          switches: new Set(body.switch_flags ?? []),
+          maxBytes: body.max_bytes ?? 0,
+          windowsCommandBudget: body.windows_command_budget ?? 0,
+          defaultParallelSlots: body.default_parallel_slots ?? 0,
+          parallelSlotsClamped: Boolean(body.parallel_slots_clamped),
+          probeOk: Boolean(body.probe_ok),
+        };
+        // Evict old cache entries, not installed profile choices.
+        namedCache.delete(key);
+        while (namedCache.size >= MAX_NAMED_CACHE) {
+          const first = namedCache.keys().next().value;
+          if (first === undefined) break;
+          namedCache.delete(first);
+        }
+        namedCache.set(key, { catalog, at: Date.now() });
+        return catalog;
+      } catch {
+        return null;
+      } finally {
+        if (current()) namedInFlight.delete(key);
+      }
+    });
+    namedInFlight.set(key, request);
+    return request;
+  } catch {
+    return null;
+  }
+}
+
+if (
+  typeof window !== "undefined" &&
+  typeof window.addEventListener === "function"
+) {
+  for (const event of [
+    AUTH_SESSION_CLEARED_EVENT,
+    AUTH_SESSION_STORED_EVENT,
+    RUNTIME_PROFILES_CHANGED,
+  ]) {
+    window.addEventListener(event, invalidateLlamaFlagCatalog);
+  }
 }

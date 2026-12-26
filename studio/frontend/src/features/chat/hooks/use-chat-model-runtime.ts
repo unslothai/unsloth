@@ -237,6 +237,7 @@ import {
 import { confirmManagedEngineIfNeeded } from "@/features/model-picker/hooks/managed-engine-offer";
 import {
   invalidateLlamaFlagCatalog,
+  loadLlamaFlagCatalog,
   loadManagedLlamaFlags,
 } from "@/features/model-picker/api/llama-flags";
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
@@ -1675,17 +1676,27 @@ export function useChatModelRuntime() {
             : currentRuntimePerModelConfig()),
           llamaRuntimeId: sameRuntimePick && live.loadedLlamaRuntimeId && live.loadedLlamaRuntimeId !== "default" ? live.loadedLlamaRuntimeId : storedRuntimeId,
         };
-        // Slot count an unset --parallel resolves to; 0 means unknown in the catalog and reads as a reload.
-        const managedFlags = residentStatus
-          ? await loadManagedLlamaFlags().catch(() => null)
-          : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
-        const namedChoice = comparedConfig.llamaRuntimeId;
+        const namedChoice =
+          (comparedConfig.engine ?? "auto") === "auto" &&
+          residentStatus?.is_gguf !== false && residentStatus?.is_diffusion !== true &&
+          comparedConfig.llamaRuntimeId !== "default"
+            ? comparedConfig.llamaRuntimeId
+            : undefined;
         const readRuntimeRevision = async () =>
-          namedChoice && namedChoice !== "default"
+          residentStatus && namedChoice
             ? (await loadRuntimeInfo(namedChoice).catch(() => null))?.revision
             : undefined;
+        // Slot defaults are binary-dependent. Do not use the stock slot estimate for a named build.
         let expectedRuntimeRevision = await readRuntimeRevision();
+        const readNamedSlots = () =>
+          namedChoice && expectedRuntimeRevision
+            ? loadLlamaFlagCatalog(namedChoice, expectedRuntimeRevision).catch(() => null)
+            : Promise.resolve(null);
+        let namedFlags = await readNamedSlots();
+        const managedFlags = residentStatus && !namedChoice
+          ? await loadManagedLlamaFlags().catch(() => null)
+          : null;
         // Hoisted to run twice: another tab can swap the resident model during the awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
@@ -1704,6 +1715,8 @@ export function useChatModelRuntime() {
               readPersistedSpeculativeType(),
             (loadPath ?? modelId).toLowerCase().endsWith(".gguf"),
           ) &&
+          // A missing or failed named capability probe cannot lend confidence to stock defaults.
+          (!namedChoice || namedFlags?.probeOk === true) &&
           // Identity alone is not enough: differing launch config is a real reload.
           residentRuntimeMatchesConfig(status, comparedConfig, {
             expectedRuntimeRevision,
@@ -1736,7 +1749,7 @@ export function useChatModelRuntime() {
                 defaultMaxSeqLength: live.params.maxSeqLength || DEFAULT_MAX_SEQ_LENGTH,
               });
             },
-            parallelSlots: managedFlags?.defaultParallelSlots || null,
+            parallelSlots: (namedChoice ? namedFlags : managedFlags)?.defaultParallelSlots || null,
             splitRatio:
               pendingConfig?.tensorSplit !== undefined
                 ? pendingConfig.tensorSplit
@@ -1761,6 +1774,7 @@ export function useChatModelRuntime() {
         ) {
           // Re-read status: the earlier one may describe a model swapped out during the awaits.
           expectedRuntimeRevision = await readRuntimeRevision();
+          namedFlags = await readNamedSlots();
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
             if (rivalLoadStarted()) return;

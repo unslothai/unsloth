@@ -3053,7 +3053,11 @@ function ExtraArgsRow({
   draftKey: string;
 }) {
   const t = useT();
-  const [catalog, setCatalog] = useState<LlamaFlagCatalog | null>(null);
+  const [catalogResult, setCatalogResult] = useState<{
+    runtimeId: string | undefined;
+    epoch: number;
+    catalog: LlamaFlagCatalog | null;
+  } | null>(null);
   const adviceId = useId();
   // The typed draft, not stored tokens, or the other editor re-quotes half-typed input.
   const edit = useSyncExternalStore(
@@ -3066,22 +3070,27 @@ function ExtraArgsRow({
 
   // Re-read on invalidation: a llama.cpp update replaces the binary while the panel stays open.
   const [catalogEpoch, setCatalogEpoch] = useState(0);
+  const runtimeId = config.llamaRuntimeId;
+  const catalog =
+    catalogResult?.runtimeId === runtimeId && catalogResult?.epoch === catalogEpoch
+      ? catalogResult.catalog
+      : null;
   useEffect(
     () => subscribeLlamaFlagCatalog(() => setCatalogEpoch((epoch) => epoch + 1)),
     [],
   );
   useEffect(() => {
     let cancelled = false;
-    loadLlamaFlagCatalog().then((loaded) => {
+    loadLlamaFlagCatalog(runtimeId).then((loaded) => {
       if (!cancelled) {
         // Adopt null (cannot verify) too, or the row checks against the previous binary.
-        setCatalog(loaded);
+        setCatalogResult({runtimeId, epoch: catalogEpoch, catalog: loaded});
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [catalogEpoch]);
+  }, [catalogEpoch, runtimeId]);
 
   // apply_model_memory_policy strips load-mode flags, so a typed --mlock would never be passed.
   const [modelMemory, setModelMemory] = useState<ModelMemorySettings | null>(
@@ -3109,7 +3118,8 @@ function ExtraArgsRow({
     // Only manual mode with layers >= 0 rewrites --tensor-split; at Auto the launcher drops it.
     gpuLayers: config.gpuLayers,
     // A clamping build serves one slot, so an explicit Slots value must not raise the floor.
-    batchFloor: effectiveBatchFloor(config.nParallel, catalog),
+    batchFloor: runtimeId && runtimeId !== "default" && !catalog?.probeOk
+      ? 2 : effectiveBatchFloor(config.nParallel, catalog),
     keepResident: modelMemory?.keepResident ?? false,
     noRamReserve: modelMemory?.noRamReserve ?? false,
   });
@@ -3638,7 +3648,7 @@ export function ModelConfigPage({
       return;
     }
     let cancelled = false;
-    loadLlamaFlagCatalog().then((catalog) => {
+    loadLlamaFlagCatalog(configState.llamaRuntimeId).then((catalog) => {
       if (cancelled || !catalog) {
         return;
       }
@@ -3646,7 +3656,8 @@ export function ModelConfigPage({
         diagnoseExtraArgs(formatExtraArgs(args), catalog, {
           gpuSelectionActive: configState.selectedGpuIds != null,
           manualGpuMemory: configState.gpuMemoryMode === "manual",
-          batchFloor: effectiveBatchFloor(configState.nParallel, catalog),
+          batchFloor: configState.llamaRuntimeId && configState.llamaRuntimeId !== "default" && !catalog.probeOk
+            ? 2 : effectiveBatchFloor(configState.nParallel, catalog),
         }),
       );
       // Only ever tightens: formatExtraArgs rebalances quotes, so this cannot see unfinished input.
@@ -3666,6 +3677,7 @@ export function ModelConfigPage({
     target.isGguf,
     resolvedIsDiffusion,
     hiddenCatalogEpoch,
+    configState.llamaRuntimeId,
   ]);
 
   // The server copy is shared across Desktop, LAN and tunnel origins; localStorage is only a seed.
@@ -3766,6 +3778,9 @@ export function ModelConfigPage({
           : null;
         // Judged as a whole, or an empty server list would clear a locally refused flag.
         const hydratedArgs = serverConfig?.llamaExtraArgs ?? stored;
+        const hydratedRuntimeId = (serverConfig ?? configRef.current).llamaRuntimeId;
+        // The fast shared denylist is probe-free, but its slot default is not a named runtime's.
+        const namedHydration = hydratedRuntimeId && hydratedRuntimeId !== "default";
         const hydratedIsLoadable =
           !target.isGguf || hydratedArgs.length === 0
             ? true
@@ -3784,7 +3799,7 @@ export function ModelConfigPage({
                     probeOk: false,
                   },
                   {
-                    batchFloor: effectiveBatchFloor(
+                    batchFloor: namedHydration ? 2 : effectiveBatchFloor(
                       serverConfig?.nParallel ?? configRef.current.nParallel,
                       managed,
                     ),

@@ -643,7 +643,7 @@ test("a config that never read the stored value is not sent as a clear", () => {
 
 test("the load sends the flags only once they are known", () => {
   const composer = readSrc("features/chat/shared-composer.tsx").replace(/\s+/g, " ");
-  assert.match(composer, /\.\.\.llamaServerLoadFields\(ownConfig, \{/);
+  assert.match(composer, /\.\.\.llamaServerLoadFields\(\{ \.\.\.ownConfig, expectedLlamaRuntimeRevision: paneRuntimeRevision \}, \{/);
 });
 
 test("the panel's own Load goes through the runtime, which sends them too", () => {
@@ -770,7 +770,7 @@ test("a catalogue read from the previous binary is discarded", () => {
   assert.match(flagsApi, /inFlightCatalog = null;/);
   assert.match(
     flagsApi,
-    /if \(generation !== catalogGeneration\) \{ .*return null; \}/,
+    /if \(generation !== catalogGeneration \|\| epoch !== getAuthSessionEpoch\(\)\) \{ .*return null; \}/,
   );
 });
 
@@ -1173,7 +1173,7 @@ test("a managed answer from the previous binary is never published", () => {
   );
   assert.match(
     flagsApi,
-    /if \(generation !== catalogGeneration\) \{ .*return null; \} cachedManaged = managed;/,
+    /if \(generation !== catalogGeneration \|\| epoch !== getAuthSessionEpoch\(\)\) \{ .*return null; \} cachedManaged = managed;/,
   );
   assert.match(
     flagsApi,
