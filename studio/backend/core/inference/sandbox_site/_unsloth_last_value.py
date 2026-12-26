@@ -25,8 +25,10 @@ def _notice_first_write(stream):
     def write(text):
         global quiet
         quiet = False
-        vars(stream).pop("write", None)
-        return stream.write(text)
+        # Never a function the script put there itself.
+        if vars(stream).get("write") is write:
+            del stream.write
+        return type(stream).write(stream, text)
 
     stream.write = write
 
@@ -42,12 +44,15 @@ try:
     place = {name: getattr(last, name) for name in last._attributes}
     target = _ast.Name(id = _NAME, ctx = _ast.Store(), **place)
     tree.body[-1] = _ast.Assign(targets = [target], value = last.value, type_comment = None, **place)
-    exec(compile(tree, path, "exec", 0, True), main.__dict__)
+    code = compile(tree, path, "exec", 0, True)
+    # Named like the place above a script, which a warning with stacklevel 2 shows.
+    exec(compile("exec(code, space)", "<sys>", "exec"), {"code": code, "space": main.__dict__})
 except SystemExit:
     raise
 except BaseException as error:
-    # Drop this file's frame, so the traceback reads as if the script ran alone.
-    error.__traceback__ = error.__traceback__.tb_next
+    # Drop the two frames above the script, so the traceback reads as if it ran alone.
+    trace = error.__traceback__.tb_next
+    error.__traceback__ = trace and trace.tb_next
     sys.excepthook(type(error), error, error.__traceback__)
     sys.exit(1)
 

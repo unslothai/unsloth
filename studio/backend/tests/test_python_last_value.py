@@ -146,3 +146,17 @@ def test_a_started_process_can_still_import_the_script(run):
     if "PermissionError" in result or "semaphore" in result.lower():
         pytest.skip("this sandbox allows no semaphores")
     assert result == "42", result
+
+
+def test_a_script_that_keeps_a_copy_of_its_output_keeps_all_of_it(run):
+    code = (
+        "import sys\nkept = []\nold = sys.stdout.write\ndef tee(text):\n    kept.append(text)\n"
+        "    return old(text)\nsys.stdout.write = tee\nprint('a')\nprint('b')\n"
+        "sys.stdout.write = old\nprint(''.join(kept).split())\nlen(kept)"
+    )
+    assert run(code).split("\n")[:3] == ["a", "b", "['a', 'b']"]
+
+
+def test_a_warning_above_the_script_does_not_name_the_helper(run):
+    shown = run("import warnings\nwarnings.warn('old name', stacklevel = 2)\n5")
+    assert "old name" in shown and "_unsloth_last_value" not in shown and "exec(" not in shown

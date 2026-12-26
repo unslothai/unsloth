@@ -54,9 +54,9 @@
     {
       "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
       "sink": "exec",
-      "digest": "9446e8e782718964",
+      "digest": "4a75831d59bd0eaf",
       "count": 1,
-      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+      "reason": "REVIEW ME"
     },
     {
       "file": "studio/backend/core/inference/sandbox_site/sitecustomize.py",
