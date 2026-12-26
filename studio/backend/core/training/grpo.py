@@ -167,7 +167,9 @@ _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_EXPONENT = _re.compile(
     rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
     rf"(?:\s*\}}\$?{_EXPONENT}|{_EXPONENT}\s*\}})"
-    rf"|(?:(?<![A-Za-z\\]){_UNIT}|(?:(?<=[\s/~*·])|(?<=\\[,:;!]))[ms])\$?{_EXPONENT}"
+    rf"|(?:(?<![A-Za-z\\]){_UNIT}"
+    rf"|(?:(?<=[\d}}π)$])|(?<=\\pi))(?:\s+|~|\\[,:;!])[ms]"
+    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms])\$?{_EXPONENT}"
 )
 
 
