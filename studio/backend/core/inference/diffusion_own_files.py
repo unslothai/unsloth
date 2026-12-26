@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One of Unsloth's own quantized transformer files, picked from a local folder: loads as its base pipeline
-does at that precision, with this file in place of the download. Torch-free at import."""
-
 from __future__ import annotations
 
 import os
@@ -12,13 +9,11 @@ from typing import Any, Optional
 
 
 class OwnPrequantFile(str):
-    """The resolved path of a picked file. Only ``own_prequant_file`` makes one: a request, recipe or tool can
-    send text but not this type, so a ``transformer_prequant_path`` it names still meets the operator allowlist."""
+    """A picked file's path. Only ``own_prequant_file`` makes one, so a request's path still meets the allowlist."""
 
     scheme: str
     base: str
-    # The pick as the user made it: the loaded model goes by these, so a request, a reload and an account
-    # check name the file and not the pipeline under it.
+    # The pick as the user made it: the loaded model, reloads and account checks go by these.
     folder: str
     filename: str
     # What the prequant sources call this container: the rotated INT8 layout is told by its name.
@@ -27,7 +22,6 @@ class OwnPrequantFile(str):
 
 
 def _official_base(base: Any) -> bool:
-    """The header is the file's own word: it may name a Hub repo Studio trusts as a pipeline, never a path."""
     from .diffusion import _is_trusted_diffusion_repo
     from .diffusion_families import _is_local_path
     from .diffusion_prequant import _HUB_REPO_ID
@@ -41,7 +35,7 @@ def _official_base(base: Any) -> bool:
 
 
 def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optional[OwnPrequantFile]:
-    """The caller has passed the checks of a local single-file pick. Reads the header alone; never a pickle."""
+    """Reads the header alone, never a pickle; None unless the file is one of ours."""
     if not folder or not str(filename or "").lower().endswith(".safetensors"):
         return None
     from .diffusion_families import canonical_base, resolve_local_gguf_child
@@ -88,8 +82,7 @@ def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optiona
 
 
 def own_file_on_disk(own: OwnPrequantFile) -> str:
-    """Looked up again when it is opened: the load may start minutes after the pick was checked, and a link put
-    there since must not lead anywhere else."""
+    """Re-resolved when opened: a link put there after the check must not redirect the load."""
     from .diffusion_families import resolve_local_gguf_child
 
     try:
@@ -101,7 +94,6 @@ def own_file_on_disk(own: OwnPrequantFile) -> str:
 
 
 def own_file_base(own: OwnPrequantFile, base_repo: Optional[str]) -> str:
-    """The pipeline the file is loaded into: the base it was made for, or the caller's own copy of it."""
     from .diffusion_families import companion_base
     from .diffusion_prequant import _same_base_model
 
@@ -144,7 +136,6 @@ def check_own_file_request(
         raise ValueError(
             f"LoRAs cannot be loaded onto {name}: its weights are already quantized. Pick {own.base} to use them."
         )
-    # The checks a downloaded file passes; there a refusal quantizes the full weights instead, here it is said.
     from .diffusion_prequant import (
         _planning_min_features,
         hosted_prequant_refusal,
@@ -162,7 +153,6 @@ def check_own_file_request(
 
 
 def own_file_load(own: OwnPrequantFile, fam: Any, base_repo: Optional[str]) -> dict[str, Any]:
-    """The load arguments that replace the pick: its base pipeline at the file's precision, reading this file."""
     return dict(
         repo_id = own_file_base(own, base_repo),
         display_repo_id = None,
@@ -196,14 +186,12 @@ def own_file_unreadable(own: OwnPrequantFile) -> str:
 def own_file_for(
     fam: Any, folder: Optional[str], filename: Optional[str]
 ) -> Optional[OwnPrequantFile]:
-    """The picked file, when this family's pipeline can take a ready-made transformer."""
     from .diffusion_denoiser_prequant import pipeline_seed_supported
     from .diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME, detect_family
 
     if fam is None or getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         return None
     own = own_prequant_file(folder, filename) if pipeline_seed_supported(fam) else None
-    # A folder or file named after another family: its pipeline cannot take these weights.
     if own is None or getattr(detect_family(own.base), "name", None) != fam.name:
         return None
     return own

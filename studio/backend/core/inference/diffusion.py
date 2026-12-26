@@ -7190,7 +7190,6 @@ class DiffusionBackend:
 
         own = own_file_for(fam, repo_id, gguf_filename) if model_kind == "single_file" else None
         if own is not None:
-            # It runs as its base pipeline at the file's precision, so that is what this PC must support.
             check_own_file_request(
                 own,
                 fam,
@@ -10900,7 +10899,7 @@ class DiffusionBackend:
         if source is None or getattr(source, "kind", None) != "repo":
             return None
         if getattr(source, "local_file", None):
-            return None  # picked from a folder: nothing to fetch
+            return None
         from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_repo_blocked
 
         if nvfp4_blocked(scheme) or nvfp4_repo_blocked(source.location):

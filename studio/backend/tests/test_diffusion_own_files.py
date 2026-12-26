@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth's own quantized transformer files (Z-Image-Turbo-FP8.safetensors) picked from a local folder."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,7 @@ from test_diffusion_pipeline_prequant import (  # noqa: E402,F401
     fake_runtime,
     hub,
 )
-from test_diffusion_routes import client  # noqa: E402,F401 -- the shared fake-backend client fixture
+from test_diffusion_routes import client  # noqa: E402,F401
 
 BASE = "Tongyi-MAI/Z-Image-Turbo"
 NAME = "Z-Image-Turbo-FP8.safetensors"
@@ -54,7 +52,6 @@ def _write(
     fmt = pq.PREQUANT_FORMAT,
     **stated,
 ):
-    """A true header with one small tensor: everything before the load reads the header alone."""
     stated = {
         "scheme": "fp8",
         "base_model_id": BASE,
@@ -72,7 +69,6 @@ def _write(
 
 @pytest.fixture(autouse = True)
 def _clean(request, monkeypatch):
-    """The checks here are the same on every host, so whether this one's torchao opens the file is left out."""
     if "build" not in request.fixturenames:
         monkeypatch.setattr(pq, "restricted_prequant_load_supported", lambda *a, **k: True)
     compat._reset_inner_dim_cache()
@@ -89,7 +85,6 @@ def test_a_file_of_our_own_is_told_by_its_header(tmp_path, picked):
     own = own_prequant_file(str(picked.parent), NAME)
     assert (own, own.scheme, own.base) == (str(picked.resolve()), "fp8", BASE)
     assert (own.folder, own.filename) == (str(picked.parent), NAME)
-    # The rotated layout is told to the loaders by a name, so a renamed file keeps it.
     _write(tmp_path / "models" / "mine.safetensors", pq.PREQUANT_FORMAT_ROTATED, scheme = "int8")
     assert own_prequant_file(str(picked.parent), "mine.safetensors").hosted_name == (
         "mine-ConvRot.safetensors"
@@ -158,7 +153,6 @@ def test_no_other_file_reaches_the_hosted_loader(tmp_path, picked, make):
 
 
 def test_a_header_cannot_name_a_folder_as_its_base(tmp_path, picked, monkeypatch):
-    """``models/other`` reads as a repo id, and a folder of that name would be trusted as a pipeline."""
     (tmp_path / "work" / "models" / "other").mkdir(parents = True)
     monkeypatch.chdir(tmp_path / "work")
     _write(picked.parent / "x.safetensors", base_model_id = "models/other")
@@ -196,7 +190,6 @@ def test_the_picked_file_stands_in_for_the_hosted_one(picked):
     assert (source.kind, source.local_file) == ("repo", str(own))
     assert pq.cached_checkpoint_path(source) == str(own)
     assert pq._resolve_checkpoint_path(source, None, scheme = "fp8") == str(own)
-    # The scheme it was made at is the only one it offers.
     assert pq.resolve_prequant_source(fam, "int8", path_override = own, base_repo = BASE) is None
 
 
@@ -210,7 +203,6 @@ def _sources(picked):
 
 
 def test_a_file_replaced_by_a_link_after_the_check_is_not_opened(tmp_path, picked):
-    """The base may download for minutes in between; the folder's owner can put a link there meanwhile."""
     source = _sources(picked)
     private = _write(tmp_path / "private" / NAME)
     picked.unlink()
@@ -239,7 +231,6 @@ def test_a_folder_replaced_by_a_link_after_the_check_is_not_opened(tmp_path, pic
 
 
 def test_a_name_of_another_family_keeps_the_sentence(monkeypatch, tmp_path):
-    """FLUX.3 klein weights in a file named after Qwen-Image never go into a Qwen-Image pipeline."""
     base, name = "black-forest-labs/flux-3-image-klein", "Qwen-Image-INT8.safetensors"
     folder = str(_write(tmp_path / "models" / name, scheme = "int8", base_model_id = base).parent)
     assert own_file_for(detect_family(base), folder, name) is not None
@@ -250,7 +241,6 @@ def test_a_name_of_another_family_keeps_the_sentence(monkeypatch, tmp_path):
 
 
 def test_access_is_checked_for_the_base_the_file_loads(monkeypatch, tmp_path):
-    """FLUX.1-dev is gated and FLUX.1-schnell, the family's default, is not."""
     base = "black-forest-labs/FLUX.1-dev"
     folder = str(_write(tmp_path / "models" / NAME, base_model_id = base).parent)
     asked = []
@@ -295,7 +285,6 @@ def test_a_pick_loads_as_its_base_at_the_files_precision(monkeypatch, picked, qu
     assert (seen["repo_id"], seen["model_kind"], seen["gguf_filename"]) == (BASE, "pipeline", None)
     assert seen["transformer_quant"] == seen["pinned"] == "fp8"
     assert is_own_file(seen["transformer_prequant_path"])
-    # The status names the pick while it loads, too.
     assert backend._loading.repo_id == folder
 
 
@@ -330,7 +319,6 @@ def test_what_the_file_cannot_do_is_said_before_anything_loads(monkeypatch, pick
     ],
 )
 def test_the_plan_reports_a_refusal(monkeypatch, picked, asked, said):
-    """A plan that raises sends the page on to a load, which unloads the current model and then refuses."""
     backend = _plan_backend(monkeypatch, planned = "fp8")
     plan = backend.download_plan(
         str(picked.parent), gguf_filename = NAME, model_kind = "single_file", **asked
@@ -339,7 +327,6 @@ def test_the_plan_reports_a_refusal(monkeypatch, picked, asked, said):
 
 
 def test_a_file_of_an_older_build_is_said_before_anything_loads(monkeypatch, picked):
-    """As the hosted FLUX.2-klein-4B-FP8.safetensors is: a Hub pick quantizes the full weights instead."""
     _write(picked.parent / NAME, fp8_granularity = "per_tensor")
     with pytest.raises(ValueError, match = "made for another version of Unsloth"):
         _begin(monkeypatch, str(picked.parent))
@@ -420,7 +407,6 @@ def test_the_status_and_the_recipe_name_the_file(fake_runtime, monkeypatch, pick
     want = {"repo_id": str(picked.parent), "model_kind": "single_file", "gguf_filename": NAME}
     assert {key: status[key] for key in want} == want
     assert status["base_repo"] == BASE and status["transformer_quant"] == "fp8"
-    # What a request, the queue and another account's eject compare is the pick as well.
     state = backend._state
     assert (state.repo_id, state.gguf_filename, state.kind) == (want["repo_id"], NAME, "pipeline")
     assert PREQUANT_REPO not in json.dumps(status["resolved"])
@@ -439,7 +425,6 @@ def test_a_file_that_does_not_load_is_an_error_and_not_a_swap(
 
 @pytest.fixture
 def find_the_file(monkeypatch):
-    """``build`` hands every load its own file; this gives the real lookup and header checks back."""
     real = pq._resolve_checkpoint_path, pq.hosted_prequant_refusal
 
     def undo():
@@ -455,7 +440,6 @@ def find_the_file(monkeypatch):
 def test_the_folder_and_the_hub_cache_give_the_same_picture(
     find_the_file, build, tmp_path, monkeypatch
 ):
-    """The same INT8 file from the download cache and from a folder, renamed: bit for bit."""
     import torch
 
     find_the_file()
@@ -500,7 +484,6 @@ def test_the_folder_and_the_hub_cache_give_the_same_picture(
 
 @pytest.fixture
 def second_account(monkeypatch, tmp_path):
-    """A managed account that owns ``mine`` and may read the public base; ``models`` is the owner's."""
     grants = {account_access._grant_key(BASE, "model")}
     monkeypatch.setattr(account_access, "managed_account", lambda: True)
     monkeypatch.setattr(account_access, "model_grants", lambda: set(grants))
@@ -535,7 +518,6 @@ def test_a_second_account_cannot_pick_a_file_it_may_not_read(
 
 
 def test_an_account_needs_the_base_the_file_loads(client, second_account, tmp_path, monkeypatch):
-    # The stand-in backend takes no folder; the real check is network-free.
     real = d.DiffusionBackend().validate_load_request
     monkeypatch.setattr(d.get_diffusion_backend(), "validate_load_request", real)
     mine = _write(tmp_path / "mine" / NAME)
@@ -548,7 +530,6 @@ def test_an_account_needs_the_base_the_file_loads(client, second_account, tmp_pa
 
 
 def test_the_file_is_priced_as_it_loads(monkeypatch, tmp_path, picked):
-    """At its own size beside the base pipeline: a plain FP8 file would be priced at twice its size."""
     from core.inference import gpu_residency as gr
 
     seen = {}

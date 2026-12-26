@@ -778,11 +778,10 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         return None
     own = own_file_for(fam, repo, name) if kind == "single_file" else None
     if own is not None:
-        # It loads as its base pipeline with this file as the transformer, so price that.
         try:
             load = own_file_load(own, fam, request.base_repo)
         except ValueError:
-            return None  # the load refuses it
+            return None
         request, repo, name, kind = copy.copy(request), load["repo_id"], None, "pipeline"
         request.model_path, request.gguf_filename, request.base_repo = repo, None, None
         request.transformer_quant, request.transformer_prequant_path = own.scheme, own
