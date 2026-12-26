@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/unmeasured-collapsible";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 import { awaitsConfirmation, holdsOwnOutput } from "./tool-fold-exemptions";
@@ -352,6 +353,9 @@ const ToolGroupImpl: FC<
   const roundOpen = useReasoningRoundStore((state) =>
     roundKey === null ? true : (state.open[roundKey] ?? false),
   );
+  const roundHost = useReasoningRoundStore((state) =>
+    roundKey === null ? null : (state.hosts[roundKey] ?? null),
+  );
   const underThinking = foldToolActivity && roundKey !== null;
   const exempt = containsUngroupedTool || hasPendingConfirmation;
   const closesTrace = useMessageMemo(
@@ -377,10 +381,11 @@ const ToolGroupImpl: FC<
     return group;
   }
 
-  // Hidden, not unmounted, to keep cards, scroll and live output.
-  return (
+  // Hidden rather than unmounted, so opening keeps cards, scroll positions and live output intact.
+  const foldedNode = (
     <div
       data-slot="tool-run-under-thinking"
+      style={roundHost && !exempt ? { order: startIndex } : undefined}
       className={cn(!(roundOpen || exempt) && "hidden")}
     >
       {group}
@@ -393,6 +398,9 @@ const ToolGroupImpl: FC<
       )}
     </div>
   );
+  return roundHost && roundOpen && !exempt
+    ? createPortal(foldedNode, roundHost)
+    : foldedNode;
 };
 
 const ToolGroup = memo(ToolGroupImpl) as unknown as ToolGroupComponent;

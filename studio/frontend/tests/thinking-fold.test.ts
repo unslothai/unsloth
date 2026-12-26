@@ -240,7 +240,7 @@ test("the rule that closes the trace goes on the last thing before the answer", 
   const toolGroup = readSrc("components/assistant-ui/tool-group.tsx");
   assert.equal(
     reasoning.match(/closesTrace && <ReasoningEndRule capped=\{(?:capped|false)\} \/>/g)?.length,
-    2,
+    1,
   );
   assert.match(
     toolGroup,
@@ -390,13 +390,47 @@ test("output and approvals are never folded away", () => {
   assert.match(toolGroup, /if \(!underThinking\) \{\n\s*return group;\n\s*\}/);
 });
 
-test("the preference ships off and survives a reload", () => {
+test("the preference ships on and survives a reload", () => {
   const prefs = readSrc("features/chat/stores/chat-preferences-store.ts");
-  assert.match(prefs, /foldToolActivityIntoThinking: false,/);
+  assert.match(prefs, /foldToolActivityIntoThinking: true,/);
   assert.match(
     prefs,
-    /foldToolActivityIntoThinking:\n\s*saved\?\.foldToolActivityIntoThinking \?\? false,/,
+    /foldToolActivityIntoThinking:\n\s*saved\?\.foldToolActivityIntoThinking \?\? true,/,
   );
+});
+
+test("the folded tools row uses a sticky header and lists all sources", () => {
+  const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
+  assert.match(reasoning, /createPortal\(body, host\)/);
+  assert.match(
+    reasoning,
+    /isOpen &&\s*"sticky top-\[var\(--thread-header-offset,var\(--studio-chat-header-height,48px\)\)\] z-20 bg-background/,
+  );
+  assert.match(
+    reasoning,
+    /before:bottom-full before:h-\[var\(--thread-header-offset,var\(--studio-chat-header-height,48px\)\)\] before:bg-background/,
+  );
+  assert.match(reasoning, /rootRect\.bottom <= viewportRect\.top \+ offset/);
+  assert.match(
+    reasoning,
+    /foldLead && foldedToolCount > 0 \? \(\s*<div style=\{\{ order: 999999 \}\} className="mt-1">\s*<SourcesGroup showAll \/>/,
+  );
+  const toolGroup = readSrc("components/assistant-ui/tool-group.tsx");
+  assert.match(toolGroup, /createPortal\(foldedNode, roundHost\)/);
+  const sources = readSrc("components/assistant-ui/sources.tsx");
+  assert.match(sources, /const seenUrls = new Set<string>\(\);/);
+  assert.match(sources, /showAll\?: boolean;/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /aui-assistant-action-bar-root[^\n]*flex-1/);
+  assert.match(
+    thread,
+    /MessageResponseModelBadge className="ml-auto h-8[^\n]*text-ui-13 leading-none"/,
+  );
+  const badge = readSrc("components/assistant-ui/message-response-details-sheet.tsx");
+  assert.doesNotMatch(badge, /group-focus-within\/assistant-message:opacity-100/);
+  assert.match(thread, /const FloatingResponseModelBadge: FC = \(\) => null;/);
+  assert.match(thread, /const FoldedSourcesGroup: FC =/);
+  assert.match(thread, /countFoldedToolParts\(/);
 });
 
 test("the setting is in the Chat tab and findable", () => {

@@ -78,6 +78,8 @@ import {
   MessageResponseDetailsSheet,
   MessageResponseModelBadge,
 } from "@/components/assistant-ui/message-response-details-sheet";
+import { countFoldedToolParts } from "@/components/assistant-ui/thinking-fold";
+import { toolRunIsExempt } from "@/components/assistant-ui/tool-fold-exemptions";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
@@ -9103,7 +9105,7 @@ const AssistantMessage: FC = () => {
                     unstable_showEmptyOnNonTextEnd={false}
                   />
                 </PartsWithRoundTail>
-                <SourcesGroup />
+                <FoldedSourcesGroup />
                 <MessageHtmlArtifacts />
                 <ContinueMessageBar />
               </>
@@ -9669,8 +9671,9 @@ const AssistantActionBar: FC = () => {
   // Off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
+  const inCharacterReply = useInCharacterReply();
   const projectScope = useChatProjectScope();
-  // hideWhenRunning is thread-level; keep the bar while speaking for its Stop control.
+  // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
     <TooltipIconButton
@@ -9689,7 +9692,7 @@ const AssistantActionBar: FC = () => {
         hideWhenRunning={!speaking}
         // Autohide saves tooltip subscriptions; "not-last" keeps the newest reply's bar tabbable.
         autohide={speaking ? "never" : "not-last"}
-        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-1 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
       >
         <CopyButton />
         {inSideChat && <SendToMainChatButton />}
@@ -9805,6 +9808,9 @@ const AssistantActionBar: FC = () => {
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
         <MessageTiming side="top" className="h-8 px-2" />
+        {!inCharacterReply && (
+          <MessageResponseModelBadge className="ml-auto h-8 min-w-0 max-w-[min(16rem,45%)] self-center text-ui-13 leading-none" />
+        )}
       </ActionBarPrimitive.Root>
       <MessageResponseDetailsSheet
         open={detailsOpen}
@@ -9814,12 +9820,36 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-const FloatingResponseModelBadge: FC = () =>
-  useInCharacterReply() ? null : (
-    <div className="pointer-events-none relative h-0 min-w-0">
-      <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
-    </div>
-  );
+// The model badge now lives at the far right of the tools row in AssistantActionBar.
+const FloatingResponseModelBadge: FC = () => null;
+
+// With the fold on and a tool call folded after a reasoning lead, search sources live inside the working group.
+const FoldedSourcesGroup: FC = () => {
+  const fold = useChatPreferencesStore((s) => s.foldToolActivityIntoThinking);
+  const visibility = useChatPreferencesStore((s) => s.toolVisibility);
+  const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
+  const hasFoldedTools = useAuiState(({ message }) => {
+    const parts = message.parts;
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i]?.type !== "reasoning") continue;
+      let leadEnd = i;
+      while (leadEnd + 1 < parts.length && parts[leadEnd + 1]?.type === "reasoning") {
+        leadEnd += 1;
+      }
+      if (
+        countFoldedToolParts(parts, leadEnd, (start, end) =>
+          toolRunIsExempt(parts, start, end, toolConfirmations),
+        ) > 0
+      ) {
+        return true;
+      }
+      i = leadEnd;
+    }
+    return false;
+  });
+  if (fold && visibility !== "expanded" && hasFoldedTools) return null;
+  return <SourcesGroup />;
+};
 
 const UserMessageAudio: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {
   const audioName = useAuiState(({ message }) =>
