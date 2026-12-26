@@ -328,7 +328,7 @@ def _redact(text: str) -> str:
         from utils.log_redaction import redact_log_text
         return redact_log_text(text)
     except Exception:  # noqa: BLE001
-        return re.sub(r"://[^/\s@]+@", "://***@", text)
+        return re.sub(r'://(?:[^/\s"?#]+|[^/\s@]+)@', "://***@", text)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:

@@ -5,8 +5,39 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 REDACTED = "<redacted>"
+
+# Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
+_RAW_PASSWORD = r"(?!\[)[^/\s:@?#]*:(?!\d*[?#])[^/\s@]+"
+_URL_LOGIN = re.compile(
+    rf"""((?:(?<!\\)\\*['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)([^/\s?#@,;|'"\\}}\]]*)"""
+)
+
+
+def _mask_login(
+    match: re.Match[str],
+    replacement: str = REDACTED + "@",
+    *,
+    password_only: bool = True,
+) -> str:
+    prefix, value, tail = match.groups()
+    # Inside JSON, a password's escaped quote cannot close its enclosing string.
+    opener = prefix if prefix != "://" else '"'
+    field = next((m for m in _FIELD_END.finditer(value) if opener.startswith(m[1])), None)
+    # Bare host:port,key=value@text can also be a single login. Mask both readings.
+    if field and not field[1] and not field.start() and ":" in field[0]:
+        return prefix + REDACTED
+    at = value.rfind("@", 0, field.start() if field else len(value))
+    if at < 0 or (password_only and ":" not in value[:at]):
+        return match[0]
+    return prefix + replacement + value[at + 1 :] + tail
+
+
+def redact_url_logins(text: str, replacement: str = "") -> str:
+    return _URL_LOGIN.sub(lambda m: _mask_login(m, replacement, password_only = False), text)
+
 
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
 _CSI_7BIT_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -86,8 +117,19 @@ _SECRET_KEYS = (
 
 # No leading \b, so OPENAI_API_KEY matches; the trailing one spares eos_token_id.
 _KEY_START = r"(?<![A-Za-z0-9])"
+_SECRET_NAME = rf"{_KEY_START}(?P<key>{_SECRET_KEYS})\b"
 
-_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+# An apostrophe and comma can belong to a password (RFC 3986, 3.2.1).
+# Preserve adjacent keys so the credential rule can still mask the entire value.
+_FIELD_END = re.compile(
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?"""
+    r"""(\\*"(?=[\]}]|,(?:\\*"|[\[{]|[^@",]+[,\]]))"""
+    r"""|'(?=\)*[,;|]['"][\w.-]+['"][:=]|[\]}])|(?:\\*['"])?(?="""
+    rf"""\)*[,;|][^@]*?(?:{_SECRET_NAME}|\bcookie)\\*['"]?[:=]))""",
+    re.IGNORECASE,
+)
+
+_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
     # No \b: escaped " hf_..." or "Bearer%20hf_..." still has the token.
     (re.compile(r"hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})"), "hf_" + REDACTED),
     # No \b before sk-: it fires after a hyphen and eats filenames.
@@ -108,7 +150,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), REDACTED),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), REDACTED),
-    (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://" + REDACTED + "@"),
+    (_URL_LOGIN, _mask_login),
     # Bare "key" is deliberately absent: in storage URLs it names the object.
     (
         re.compile(
@@ -122,7 +164,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # Match the whole quoted value, or "correct horse battery staple" leaks.
 _QUOTED_VALUE = r"(?:[^\"'\\\n]|\\.){6,}"
 _KV_RE = re.compile(
-    r"(?i)" + _KEY_START + r"(?P<key>" + _SECRET_KEYS + r")\b"
+    rf"(?i){_SECRET_NAME}"
     r"(?P<sep>[\"']?\s*[:=]\s*(?P<q>[\"'])?)"
     r"(?P<val>(?(q)" + _QUOTED_VALUE + r"|[^\"'\s,}\]]{6,}))"
 )

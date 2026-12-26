@@ -681,6 +681,7 @@ from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
+from utils.log_redaction import redact_url_logins
 from utils.subprocess_compat import (
     windows_disable_power_throttling as _windows_disable_power_throttling,
     windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
@@ -40385,7 +40386,6 @@ class LlamaCppBackend:
         # Our own --api-key matches no shape and is in no env var.
         re.compile(r"(?<=--api-key )\S+"),
         re.compile(r"(?<=--api-key=)\S+"),
-        re.compile(r"(?<=://)[^/@\s]+(?=@)"),
     )
 
     # The unterminated-quote arm must come after the quoted one.
@@ -40457,7 +40457,7 @@ class LlamaCppBackend:
         # By shape, for credentials not present in our environment to match on.
         for pattern in LlamaCppBackend._SECRET_VALUE_RES:
             cleaned = pattern.sub("***", cleaned)
-        return cleaned
+        return redact_url_logins(cleaned, "***@")
 
     @staticmethod
     def _has_startup_diagnostics(text: str) -> bool:

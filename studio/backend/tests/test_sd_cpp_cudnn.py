@@ -460,6 +460,11 @@ def test_installer_output_is_redacted_and_copies_files(monkeypatch):
     assert ok and "s3cret" not in out and out.endswith("copy")
 
 
+def test_the_fallback_redaction_masks_a_whole_url_login(monkeypatch):
+    monkeypatch.setitem(sys.modules, "utils.log_redaction", None)
+    assert cd._redact("https://user:s3@cret@mirror.example/x") == "https://***@mirror.example/x"
+
+
 def test_an_unusable_lock_fails_at_once(monkeypatch, tmp_path):
     class BrokenLock:
         def acquire(self, timeout):
