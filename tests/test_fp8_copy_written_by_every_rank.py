@@ -148,6 +148,7 @@ def test_a_save_that_wrote_no_model_says_so(monkeypatch, source, tmp_path):
 
 @pytest.mark.parametrize("cards, want", [(1, {"": 0}), (2, "auto")])
 def test_one_card_converts_on_that_card(monkeypatch, source, cards, want):
+    """With "auto" the last layers may go to the CPU, and torchao refuses to save such a model."""
     monkeypatch.setattr(loader_utils, "DEVICE_TYPE_TORCH", "cuda")
     monkeypatch.setattr(loader_utils, "_fp8_convert_in_host_ram", lambda *a, **k: None)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: cards)

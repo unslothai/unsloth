@@ -3272,7 +3272,7 @@ def _fp8_copy_incomplete(folder):
 
 
 def _experts_split_in_host_ram(model, free = None):
-    """Moves the stacks themselves: Transformers ignores a state dict when it saves a quantized model."""
+    """Moves the stacks to host RAM if the card lacks room for split copies. Call before save: a state dict is ignored."""
     # Renames alone (Granite MoE), or none of this (Transformers 4), split nothing.
     conversions = getattr(model, "_weight_conversions", None) or ()
     if not any(getattr(x, "operations", None) for x in conversions):
@@ -3322,6 +3322,7 @@ def _copy_tokenizer_files(
     revision = None,
     token = None,
 ):
+    """Copies tokenizer files as they are. Returns the vocabulary-file count; zero means the copy would never load."""
     import fnmatch
 
     if not os.path.isdir(source):
@@ -3329,7 +3330,8 @@ def _copy_tokenizer_files(
         source = snapshot_download(
             source, revision = revision, token = token, allow_patterns = list(_TOKENIZER_FILES)
         )
-    count = 0  # vocabulary files: a copy without one would never load
+    count = 0
+    # Qwen4 keeps a tokenizer that needs no code in tokenizer-compat/.
     for sub in ("", "tokenizer-compat", "additional_chat_templates"):
         here = os.path.join(source, sub)
         for name in sorted(os.listdir(here)) if os.path.isdir(here) else ():
