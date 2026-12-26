@@ -410,7 +410,7 @@ function WallSearch({
         className={cn(
           // The sidebar's own button keeps its corner on a phone.
           isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-2 @min-[44rem]/header:w-[clamp(13rem,24cqw,19rem)]",
+          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:mr-2 @min-[44rem]/header:w-[clamp(13rem,24cqw,19rem)]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
@@ -497,6 +497,9 @@ export function CreateHeader({
               onClick={onHome}
             />
           )}
+          <p className="mr-5 shrink-0 font-heading text-ui-21 font-medium @max-[44rem]/header:hidden">
+            Create
+          </p>
           <div
             className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
@@ -504,9 +507,9 @@ export function CreateHeader({
           </div>
         </div>
         <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-1 [&>*]:pointer-events-auto">
+          {!back && <WallSearch kind={kind} onUse={onHome} />}
           {subject}
           {children}
-          {!back && <WallSearch kind={kind} onUse={onHome} />}
         </div>
       </div>
     </div>
