@@ -12236,6 +12236,31 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
     return True
 
 
+def _install_group_offload_buffer_onload(go: Any) -> bool:
+    """diffusers uploads a group its prefetch chain missed only when it holds weights. After an edit recorded the chain, a
+    plain prompt skips the vision tower, and the text rotary (buffers only) then ran from system memory (HTTP 500)."""
+    hook_cls = getattr(go, "GroupOffloadingHook", None)
+    original = getattr(hook_cls, "pre_forward", None)
+    if original is None or getattr(original, "_unsloth_buffer_onload", False):
+        return False
+
+    @functools.wraps(original)
+    def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
+        group = self.group
+        if not group.onload_self and group.onload_leader in (None, module):
+            if not [*group.parameters, *(p for m in group.modules for p in m.parameters())]:
+                buffers = [*group.buffers, *(b for m in group.modules for b in m.buffers())]
+                if any(b.device == group.offload_device for b in buffers):
+                    group.onload_()
+                    if group.stream is not None:
+                        group.stream.synchronize()
+        return original(self, module, *args, **kwargs)
+
+    pre_forward._unsloth_buffer_onload = True
+    hook_cls.pre_forward = pre_forward
+    return True
+
+
 def _keep_quant_states_onloaded(group: Any) -> None:
     """Without a stream, offload's module.to("cpu") moves bitsandbytes 4-bit scales, but onload re-points only .data."""
     params = [p for m in getattr(group, "modules", None) or () for p in m.parameters()]
@@ -12266,6 +12291,7 @@ def install_group_offload_buffer_restore() -> bool:
     from . import diffusion_go_compat as go_compat
 
     _install_group_offload_torchao_host_copy(go)
+    _install_group_offload_buffer_onload(go)
     group_cls = getattr(go, "ModuleGroup", None)
     original = getattr(group_cls, "_offload_to_memory", None)
     if original is None or getattr(original, "_unsloth_buffer_restore", False):

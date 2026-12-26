@@ -174,8 +174,8 @@ def test_final_state_selection_kill_switch(monkeypatch):
 
 
 @pytest.mark.parametrize("text_first", [False, True])
-@pytest.mark.parametrize("host_rows", [False, True])
-def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
+@pytest.mark.parametrize("mode", ["stock", "h3_rows", "host_table", "no_route"])
+def test_streamed_text_rotary_after_edit(monkeypatch, text_first, mode):
     import contextlib
     from types import SimpleNamespace
 
@@ -183,6 +183,10 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
     from diffusers.hooks import group_offloading as go
 
     from core.inference import diffusion_memory as memory
+
+    host_rows, host_table = mode == "h3_rows", mode == "host_table"
+    # without the route the chain still leads to the picture stem, which then waits on the card for the next edit
+    routed = mode in ("stock", "h3_rows")
 
     class WithImage(_Processor):
         def __call__(self, text, **kwargs):
@@ -237,6 +241,8 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
     monkeypatch.setattr(memory, "host_pinning_allowed", lambda *a: True)
     monkeypatch.setattr(memory, "_streamed_pin_plan", lambda *a, **k: (False, False))
     monkeypatch.delenv("UNSLOTH_QWEN3VL_TEXT_PREFETCH", raising = False)
+    if mode == "no_route":
+        monkeypatch.setenv("UNSLOTH_QWEN3VL_TEXT_PREFETCH", "0")
     if host_rows:
         from core.inference import host_pinning, video_minimax_h3_te as h3
 
@@ -253,6 +259,12 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
         assert memory.stream_text_encoders_onto(pipe, "cuda:0") == ["text_encoder"]
         te.skip_text_encoder_kv_cache(pipe)
         origin = encoder.model.language_model.embed_tokens
+        if host_table:
+            from core.inference import video_minimax_h3_te as h3
+
+            monkeypatch.setattr(memory, "TOKEN_TABLE_HOST_MIN_MIB", 0)
+            assert memory._keep_token_table_on_host(encoder) is True
+            origin.__dict__[h3._HOST_ROWS_ATTR] = torch.device("cpu")
     image = [Image.new("RGB", (32, 32))]
 
     def encode(edit):
@@ -267,12 +279,15 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
             live.clear()
             encode(edit)
             assert live == [True], "text rotary buffer was still on its host storage"
-            assert (vision in uploads) == edit
+            if routed:
+                assert (vision in uploads) == edit
             for group in memory._offload_groups(encoder):
+                if not routed and group.onload_leader is vision:
+                    continue
                 for weight, home in group.cpu_param_dict.items():
                     assert weight.data_ptr() == home.data_ptr()
 
-        if not text_first:
+        if not text_first and routed:
             previous = origin._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
             before = previous.next_group
 
@@ -289,3 +304,47 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
             finally:
                 handle.remove()
             assert previous.next_group is before
+
+
+@pytest.mark.parametrize(
+    "buffer_on, params, onload_self, uploads",
+    [
+        ("cpu", 0, False, 1),  # the chain missed it
+        ("meta", 0, False, 0),  # the chain brought it
+        ("cpu", 0, True, 0),  # uploads itself in diffusers' own code
+        ("cpu", 1, False, 0),  # diffusers covers groups with weights
+    ],
+)
+def test_a_missed_group_of_buffers_is_uploaded_once(
+    monkeypatch, buffer_on, params, onload_self, uploads
+):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_memory as memory
+
+    seen, waits, ran = [], [], []
+
+    class Hook:
+        def pre_forward(self, module, *args, **kwargs):
+            ran.append(module)
+            return args, kwargs
+
+    go = SimpleNamespace(GroupOffloadingHook = Hook)
+    assert memory._install_group_offload_buffer_onload(go) is True
+    assert memory._install_group_offload_buffer_onload(go) is False
+    leader = torch.nn.Identity()
+    hook = Hook()
+    hook.group = SimpleNamespace(
+        modules = [],
+        parameters = [torch.nn.Parameter(torch.ones(2))] * params,
+        buffers = [torch.ones(2, device = buffer_on)],
+        onload_self = onload_self,
+        onload_leader = leader,
+        offload_device = torch.device("cpu"),
+        onload_ = lambda: seen.append(1),
+        stream = SimpleNamespace(synchronize = lambda: waits.append(1)),
+    )
+    assert hook.pre_forward(leader, 3, a = 4) == ((3,), {"a": 4})
+    assert (len(seen), len(waits), ran) == (uploads, uploads, [leader])
+    hook.pre_forward(torch.nn.Identity())  # not the leader: the group is not its business
+    assert len(seen) == uploads
