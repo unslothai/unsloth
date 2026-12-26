@@ -333,42 +333,33 @@ def test_a_deep_mount_behind_a_swapped_symlink_is_not_walked(entrypoint, tmp_pat
     assert [p for p in _logged(calls) if not p.startswith(str(hf_home) + "/")] == []
 
 
-@pytest.mark.skipif(
-    os.name == "posix" and os.geteuid() == 0, reason = "the recording sweep needs a non-root uid"
-)
 def test_the_sweep_does_not_keep_the_passwords(entrypoint, tmp_path):
-    hf_home = tmp_path / "hf"
-    _download_as_root(hf_home / "hub", tmp_path / "outside")
-    bindir, calls = _recording_python(tmp_path)
-    launcher = tmp_path / "launcher.env"
-    sweepers = {}
-
-    def seen():
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{pid}/environ") as f:
-                    env = f.read()
-                with open(f"/proc/{pid}/cmdline") as f:
-                    cmdline = f.read()
-            except OSError:
-                continue
-            if f"HF_HOME={hf_home}\0" in env:
-                sweepers[cmdline.split("\0")[0]] = env
-        return calls.exists() and {"bash", "sleep"} <= set(sweepers)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _stub(bindir / "id", "echo 0")
+    _stub(bindir / "stat", "echo 1000")
+    _stub(
+        bindir / "launcher",
+        "[[ $UNSLOTH_STUDIO_PASSWORD == set-studio && $JUPYTER_PASSWORD == set-jupyter ]]",
+    )
+    record = (
+        'printf "%s%s\\n" "${UNSLOTH_STUDIO_PASSWORD+studio}" "${JUPYTER_PASSWORD+jupyter}" '
+        '> "$HOME/${0##*/}.flags"\n'
+    )
+    _stub(bindir / "python3", record)
+    _stub(bindir / "sleep", record + 'exec /bin/sleep "$@"')
+    slept = tmp_path / "sleep.flags"
 
     _boot(
         entrypoint,
         tmp_path,
-        hf_home,
+        tmp_path,
         bindir,
-        seen,
-        command = ("sh", "-c", f"env > {launcher}"),
+        lambda: slept.exists() and slept.stat().st_size,
+        command = ("launcher",),
         UNSLOTH_STUDIO_PASSWORD = "set-studio",
         JUPYTER_PASSWORD = "set-jupyter",
     )
 
-    assert {"bash", "sleep"} <= set(sweepers)
-    assert [name for name, env in sweepers.items() if "set-" in env] == []
-    assert {"UNSLOTH_STUDIO_PASSWORD=set-studio", "JUPYTER_PASSWORD=set-jupyter"} <= set(
-        launcher.read_text().splitlines()
-    )
+    assert (tmp_path / "python3.flags").read_text() == "\n"
+    assert slept.read_text() == "\n"

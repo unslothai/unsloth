@@ -346,7 +346,13 @@ def test_the_refresh_child_does_not_keep_the_passwords(tmp_path: Path):
     (tpl / "seed.ipynb").write_text("T", encoding = "utf-8")
     seen = tmp_path / "git.env"
     git = bindir / "git"
-    git.write_text(f'#!/bin/sh\nenv > "{seen}.part" && mv "{seen}.part" "{seen}"\n')
+    git.write_text(
+        "#!/bin/sh\n"
+        'printf "%s:%s:%s\\n" "$UNSLOTH_NB_REFRESH_CHILD" '
+        '"${UNSLOTH_STUDIO_PASSWORD+studio}" "${JUPYTER_PASSWORD+jupyter}" '
+        '> "$HOME/git.env.part" && mv "$HOME/git.env.part" "$HOME/git.env"\n',
+        encoding = "utf-8",
+    )
     git.chmod(0o755)
     script = Path(shutil.copy(SYNC, bindir / "unsloth-sync-notebooks"))
     script.chmod(0o755)
@@ -369,6 +375,4 @@ def test_the_refresh_child_does_not_keep_the_passwords(tmp_path: Path):
     while not seen.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
 
-    env = seen.read_text().splitlines()
-    assert "UNSLOTH_NB_REFRESH_CHILD=1" in env
-    assert [line for line in env if "set-" in line] == []
+    assert seen.read_text(encoding = "utf-8") == "1::\n"

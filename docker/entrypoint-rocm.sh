@@ -14,7 +14,7 @@ fi
 hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
 hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
 if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
-    # A new process, not a subshell: /proc/<pid>/environ keeps what a process was started with.
+    # Start a fresh shell because /proc exposes the initial environment.
     env -u UNSLOTH_STUDIO_PASSWORD -u JUPYTER_PASSWORD bash -c '
         sweep="$(cat)"
         while :; do
