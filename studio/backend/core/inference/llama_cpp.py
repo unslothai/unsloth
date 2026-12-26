@@ -352,10 +352,29 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 def _fit_context(messages, **kwargs):
     thoughts_first = kwargs.pop("thoughts_first", False)
     sticky_thoughts = int(kwargs.pop("sticky_thoughts", None) or 0)
+    as_sent = kwargs.pop("as_sent", True) and not kwargs.get("force_reset")
+    if as_sent and kwargs.get("turn_record") is not None:
+        from core.inference.turn_record import fit_as_sent
+        try:
+            fitted = fit_as_sent(
+                messages,
+                checkpoint = _request_uses_checkpoint(kwargs.get("context_policy")),
+                **kwargs,
+            )
+        except Exception:  # noqa: BLE001 -- the fits below do without it
+            logger.debug("could not go on from the prompt of the last run", exc_info = True)
+            fitted = None
+        if fitted is not None:
+            return fitted
+    # Without its thoughts a run sent again as it was would be read again from its start.
+    thoughts_first = thoughts_first and not any(isinstance(m, SentAgain) for m in messages)
     if thoughts_first and not kwargs.get("recovering_thought"):
         from core.inference.checkpoint import fit_old_thoughts_first
         return fit_old_thoughts_first(
-            _fit_context, messages, sticky_thoughts = sticky_thoughts, **kwargs
+            functools.partial(_fit_context, as_sent = False),
+            messages,
+            sticky_thoughts = sticky_thoughts,
+            **kwargs,
         )
     can_reset = bool(kwargs.pop("can_reset", False))
     archive_health = kwargs.pop("archive_health", None)
@@ -380,18 +399,6 @@ def _fit_context(messages, **kwargs):
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
     )
-    if turn_record is not None and not force_reset:
-        from core.inference.turn_record import fit_as_sent
-
-        try:
-            fitted = fit_as_sent(
-                messages, turn_record, checkpoint = _request_uses_checkpoint(requested_policy), **kwargs
-            )
-        except Exception:  # noqa: BLE001 -- the fits below do without it
-            logger.debug("could not go on from the prompt of the last run", exc_info = True)
-            fitted = None
-        if fitted is not None:
-            return fitted
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
@@ -3138,11 +3145,14 @@ def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tupl
 def _earlier_record(backend, thread_id, messages, enable_thinking, preserve_thinking):
     """For a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
+
     template = _rendered_chat_template(backend)
     return TurnRecord(
         list,
         _record_key(backend, thread_id, messages),
-        lambda thought: _next_message_extends(template, thought, enable_thinking, preserve_thinking),
+        lambda thought: _next_message_extends(
+            template, thought, enable_thinking, preserve_thinking
+        ),
     )
 
 

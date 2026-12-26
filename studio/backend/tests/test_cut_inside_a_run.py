@@ -10,6 +10,7 @@ import pytest
 import test_llama_cpp_tool_loop as loop
 
 from core.inference import llama_cpp, turn_record
+from core.inference.context_window import counted_without_thoughts
 
 CHAT = "run"
 WINDOW = 8192
@@ -25,6 +26,15 @@ STRIPS = (
     "{% set ns = namespace(at=0) %}{% for r in last %}{% if r == 'user' %}{% set ns.at = loop.index0 %}"
     "{% endif %}{% endfor %}{% for m in messages %}[{{ m.role }}]{% if loop.index0 > ns.at %}"
     "{{ m.reasoning_content or '' }}{% endif %}{{ m.content }}{% endfor %}"
+)
+
+
+SWITCH = (
+    "{% if preserve_thinking is not defined or preserve_thinking %}"
+    + KEEPS
+    + "{% else %}"
+    + STRIPS
+    + "{% endif %}"
 )
 
 
@@ -49,7 +59,13 @@ def _plain(message):
 
 
 class Chat:
-    def __init__(self, monkeypatch, saved = True, template = KEEPS, thought = ""):
+    def __init__(
+        self,
+        monkeypatch,
+        saved = True,
+        template = KEEPS,
+        thought = "",
+    ):
         monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
         monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
         monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
@@ -67,7 +83,6 @@ class Chat:
         self.saved, self.history, self.rows = saved, [], 0
         if saved:
             from storage import studio_db
-
             studio_db.upsert_chat_thread(
                 {"id": CHAT, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
             )
@@ -76,7 +91,12 @@ class Chat:
     def output(command):
         return f"output of {command}\n" + f"{command} line\n" * 40
 
-    def _save(self, role, content, truncation = None):
+    def _save(
+        self,
+        role,
+        content,
+        truncation = None,
+    ):
         if not self.saved:
             return
         from storage import studio_db
@@ -106,7 +126,13 @@ class Chat:
         )
         return list(map(_plain, self.payloads[-1]["messages"]))
 
-    def say(self, text, calls = 0, notice_at = None, stop_after = None):
+    def say(
+        self,
+        text,
+        calls = 0,
+        notice_at = None,
+        stop_after = None,
+    ):
         """One message; returns the prompts sent for it and the merged report the page saves."""
         self._save("user", _text(text))
         self.history.append({"role": "user", "content": text})
@@ -126,9 +152,7 @@ class Chat:
             self.streams.insert(
                 notice_at, [loop._sse({"content": plan}), loop._finish("stop"), loop._done()]
             )
-        self.streams.append(
-            [loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]
-        )
+        self.streams.append([loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()])
         report, started, cards = {}, {}, []
         for event in self.backend.generate_chat_completion_with_tools(
             messages = [dict(message) for message in self.history],
@@ -188,9 +212,7 @@ def _results(prompt):
     return [text for role, text, _ in prompt if role == "tool"]
 
 
-@pytest.mark.parametrize(
-    "saved, notice_at", [(True, None), (True, 30), (True, 38), (False, None)]
-)
+@pytest.mark.parametrize("saved, notice_at", [(True, None), (True, 30), (True, 38), (False, None)])
 def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice_at):
     chat = chat(saved = saved)
     sent, report = chat.say("Read all files.", calls = CALLS, notice_at = notice_at)
@@ -245,12 +267,43 @@ def test_a_stopped_run_keeps_its_results_too(chat):
     assert not report["checkpoint_started"]
 
 
-@pytest.mark.parametrize("template, thought, goes_on", [(STRIPS, "", True), (STRIPS, "Hm.", False), (KEEPS, "Hm.", True)])
+@pytest.mark.parametrize(
+    "template, thought, goes_on", [(STRIPS, "", True), (STRIPS, "Hm.", False), (KEEPS, "Hm.", True)]
+)
 def test_only_where_the_server_finds_the_run_in_its_cache(chat, template, thought, goes_on):
     chat = chat(template = template, thought = thought)
     chat.say("Read all files.", calls = CALLS)
     _, report = chat.say("Make a commit.")
     assert report["checkpoint_started"] is not goes_on
+
+
+@pytest.mark.parametrize("calls", [33, 36])
+def test_the_run_never_leaves_only_its_thoughts(chat, monkeypatch, calls):
+    """That would free little, and the server would read all the rest again."""
+    chat = chat(thought = "I should read the next file now. " * 8, template = SWITCH)
+    chat.backend._supports_preserve_thinking = chat.backend._preserve_thinking_default = True
+
+    def tokens(messages, *_a, **_kw):
+        asked = max((i for i, m in enumerate(messages) if m["role"] == "user"), default = 0)
+        shown = messages[asked if counted_without_thoughts.get() else 0 :]
+        return _tokens(messages) + sum(len(m.get("reasoning_content") or "") // 3 for m in shown)
+
+    monkeypatch.setattr(chat.backend, "count_chat_tokens", tokens)
+    chat.say("Read all files.", calls = calls)
+
+    def thoughtless(payload):
+        calls = [m for m in payload["messages"] if m.get("tool_calls")]
+        return {m["tool_calls"][0]["id"] for m in calls if not m.get("reasoning_content")}
+
+    as_sent = thoughtless(chat.payloads[-1])
+    for index in range(9):
+        first = len(chat.payloads)
+        _, report = chat.say(f"Look at file {index}.", calls = 2)
+        for payload in chat.payloads[first:]:
+            assert thoughtless(payload) == as_sent or not as_sent & thoughtless(payload)
+        if report["checkpoint_started"]:
+            break
+    assert report["checkpoint_started"]
 
 
 def test_after_a_restart_the_chat_compacts_as_before(chat):
@@ -266,7 +319,9 @@ def test_after_a_restart_the_chat_compacts_as_before(chat):
     assert report["checkpoint_started"]
 
 
-@pytest.mark.parametrize("change", ["smaller window", "edited", "another server", "another request"])
+@pytest.mark.parametrize(
+    "change", ["smaller window", "edited", "another server", "another request"]
+)
 def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
     chat = chat()
     chat.say("Read all files.", calls = CALLS)
@@ -292,11 +347,17 @@ def test_another_chat_never_gets_the_prompt(monkeypatch):
     call = {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}
     asked = {"role": "user", "content": "Read all files."}
     run = [asked, {"role": "assistant", "content": "", "tool_calls": [call]}]
-    run += [{"role": "tool", "tool_call_id": "call-1", "content": "out"}, {"role": "assistant", "content": "Done."}]
+    run += [
+        {"role": "tool", "tool_call_id": "call-1", "content": "out"},
+        {"role": "assistant", "content": "Done."},
+    ]
     note = {"role": "assistant", "content": "a note"}
     turn_record.TurnRecord(list, ("me", "a")).remember(run, [asked], [asked, note], [asked])
     assert turn_record.TurnRecord(list, ("me", "a")).goes_on(run) == [asked, note, run[-1]]
     for other in (("me", "b"), ("you", "a"), None):
         assert turn_record.TurnRecord(list, other).goes_on(run) is None
     # Another request in the same place: the prompt starts differently.
-    assert turn_record.TurnRecord(list, ("me", "a")).goes_on([{**asked, "content": "x"}, *run[1:]]) is None
+    assert (
+        turn_record.TurnRecord(list, ("me", "a")).goes_on([{**asked, "content": "x"}, *run[1:]])
+        is None
+    )
