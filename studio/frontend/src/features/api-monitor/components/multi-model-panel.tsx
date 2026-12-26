@@ -19,14 +19,12 @@ import {
   SettingsRow,
 } from "@/features/settings/components/settings-row";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon } from "lucide-react";
 import { type ReactElement, useEffect, useState } from "react";
 
 const READ_FAILED = "Failed to read the multiple models setting";
 const SAVE_FAILED = "Failed to save the multiple models setting";
 const PANEL_OPEN_KEY = "unsloth_api_multi_model_panel_open";
 
-// Closed until opened: the switches sit out of the way on the API screen.
 function readPanelOpen(): boolean {
   try {
     return window.localStorage.getItem(PANEL_OPEN_KEY) === "1";
@@ -35,10 +33,7 @@ function readPanelOpen(): boolean {
   }
 }
 
-/**
- * The API screen's one-switch version of Settings > Keep multiple models loaded. Off by default.
- * Turning it on also lets requests pick the model, and lists the switching options beneath it.
- */
+/** Turning it on also lets requests pick the model. */
 export function MultiModelPanel(): ReactElement | null {
   const isOwner = useIsAccountOwner();
   const on = useChatRuntimeStore((state) => state.keepModelsLoaded);
@@ -88,7 +83,7 @@ export function MultiModelPanel(): ReactElement | null {
     setBusy(true);
     setError(null);
     try {
-      // "When they fit" is the safe on: it never evicts a model to make room for another.
+      // "fit" never evicts a model to make room for another.
       const saved = await updateMultiModelMode(
         next ? "fit" : "off",
         SAVE_FAILED,
@@ -109,31 +104,13 @@ export function MultiModelPanel(): ReactElement | null {
     }
   };
 
-  // Off is the default and has no options, so it is only the one row; on, a chevron beside the
-  // label opens the switching options.
-  const expander = on ? (
-    <button
-      type="button"
-      onClick={togglePanel}
-      aria-expanded={panelOpen}
-      aria-label="Switching options"
-      className="inline-flex align-middle rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-    >
-      <ChevronDownIcon
-        className={cn(
-          "size-4 transition-transform",
-          !panelOpen && "-rotate-90",
-        )}
-      />
-    </button>
-  ) : null;
-
   return (
     <CompactRowsContext.Provider value={true}>
       <div className="flex flex-col">
         <SettingsRow
           label="Load multiple models"
-          badge={expander}
+          // Always shown so options are readable; while off they are inert.
+          disclosure={{ open: panelOpen, onToggle: togglePanel }}
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={
             error ? (
@@ -153,7 +130,11 @@ export function MultiModelPanel(): ReactElement | null {
             aria-label="Load multiple models"
           />
         </SettingsRow>
-        {on && panelOpen ? <ModelAutoSwitchSection compact={true} /> : null}
+        {panelOpen ? (
+          <div className={cn("mb-3 pl-4", !on && "pointer-events-none opacity-50")} inert={!on} aria-disabled={!on}>
+            <ModelAutoSwitchSection compact={true} />
+          </div>
+        ) : null}
       </div>
     </CompactRowsContext.Provider>
   );

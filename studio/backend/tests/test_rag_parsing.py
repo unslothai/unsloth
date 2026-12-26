@@ -80,6 +80,96 @@ def test_pdf_markdown_keeps_text_drawn_over_a_picture(tmp_path, monkeypatch):
         assert sidebar in text
 
 
+_PASSAGE = [
+    "The review found that storage costs rose faster than",
+    "expected because the northern warehouse was closed for eleven weeks and every",
+    "pallet had to be moved by road.",
+]
+
+
+def _page_with_a_marked_passage(mark):
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), "Storage report", fontsize = 18)
+    for i in range(18):
+        page.insert_text((60, 90 + 15 * i), f"Body line {i} describes the depot network.")
+    lines = [
+        pymupdf.Rect(60, 392 + 15 * i, 60 + pymupdf.get_text_length(line), 406 + 15 * i)
+        for i, line in enumerate(_PASSAGE)
+    ]
+    if mark:
+        mark(page, lines)
+    for box, line in zip(lines, _PASSAGE):
+        page.insert_text((box.x0, box.y1 - 3), line)
+    for i in range(4):
+        page.draw_line((60, 500 + 24 * i), (360, 500 + 24 * i))
+        page.draw_line((60 + 100 * i, 500), (60 + 100 * i, 572))
+        for c in range(3 if i < 3 else 0):
+            page.insert_text((66 + 100 * c, 516 + 24 * i), f"cell {i}{c}", fontsize = 9)
+    return doc
+
+
+def _highlight(page, lines):
+    page.add_highlight_annot([box.quad for box in lines])
+
+
+def _drawn_highlight(page, lines):
+    for box in lines:
+        page.draw_rect(box, color = None, fill = (1, 1, 0))
+
+
+def _shaded_panel(page, lines):
+    page.draw_rect(lines[0] + (-10, -22, 60, 40), color = None, fill = (0.9, 0.94, 1))
+    page.draw_rect(lines[0] + (-10, -22, -60, -16), color = None, fill = (0.2, 0.4, 0.8))
+
+
+@pytest.mark.parametrize("mark", [_highlight, _drawn_highlight, _shaded_panel])
+def test_pdf_markdown_keeps_text_under_highlights_and_shaded_boxes(tmp_path, monkeypatch, mark):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
+        pytest.skip("the layout analyzer reads the page")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+
+    def text(name, mark):
+        doc = _page_with_a_marked_passage(mark)
+        doc.save(str(tmp_path / name))
+        doc.close()
+        return parsers.parse(str(tmp_path / name))[0].text
+
+    marked = text("marked.pdf", mark)
+    assert marked.split() == text("plain.pdf", None).split()
+    assert " ".join(_PASSAGE) in " ".join(marked.split())
+    assert "# Storage report" in marked
+    assert "|cell 20|cell 21|cell 22|" in marked
+
+
+@pytest.mark.parametrize("version", ["0.3.4", "0.4.0"])
+def test_reading_a_pdf_leaves_pymupdf4llm_as_it_was(tmp_path, monkeypatch, version):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    from pymupdf4llm.helpers import pymupdf_rag
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    monkeypatch.setattr(pymupdf4llm, "VERSION", version)
+    is_significant, seen = pymupdf_rag.is_significant, []
+
+    def failing(*args, **kwargs):
+        seen.append(pymupdf_rag.is_significant)
+        raise RuntimeError("damaged page")
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", failing)
+    pdf = tmp_path / "table.pdf"
+    _table_pdf(pdf)
+    assert "Quarter" in parsers.parse(str(pdf))[0].text
+    assert (seen[0] is is_significant) == (version == "0.4.0")
+    assert pymupdf_rag.is_significant is is_significant
+
+
 def test_pdf_markdown_does_not_render_scanned_pages(tmp_path, monkeypatch):
     # Scanned pages skip pymupdf4llm's background probe, which starved the event loop (issue 13094).
     pytest.importorskip("pymupdf4llm")
@@ -413,6 +503,111 @@ def test_pdf_markdown_incomplete_falls_back_to_plain(tmp_path, monkeypatch):
     assert "quick brown fox" in text
 
 
+def _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
+        pytest.skip("the layout analyzer reads the page")
+    import pymupdf
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), "Depot price list", fontsize = 18)
+    draw(page)
+    for i in range(4):
+        page.draw_line((320, 170 + 24 * i), (530, 170 + 24 * i))
+        page.draw_line((320 + 70 * i, 170), (320 + 70 * i, 242))
+        for c in range(3 if i < 3 else 0):
+            page.insert_text((326 + 70 * c, 186 + 24 * i), f"cell {i}{c}", fontsize = 9)
+    doc.save(str(tmp_path / "prices.pdf"))
+    doc.close()
+    return parsers.parse(str(tmp_path / "prices.pdf"))[0].text
+
+
+def _title_over_the_top_edge(page):
+    page.insert_text((320, 169), "Prices per box, plus VAT")
+
+
+def _heading_over_the_bottom_edge(page):
+    page.insert_text((320, 253), "Part IV")
+    page.insert_text((365, 253), "Your vehicle", fontsize = 8)
+
+
+def _note_over_the_right_edge(page):
+    page.insert_text((490, 187), "Pallets      only", fontsize = 9)
+
+
+_ROW, _RULE = "|cell 00|cell 01|cell 02|", "|---|---|---|"
+_ROWS = ["|cell 10|cell 11|cell 12|", "|cell 20|cell 21|cell 22|"]
+
+
+@pytest.mark.parametrize(
+    "draw, expected",
+    [
+        (_title_over_the_top_edge, ["Prices per box, plus VAT", _ROW, _RULE, *_ROWS]),
+        (_heading_over_the_bottom_edge, [_ROW, _RULE, *_ROWS, "Part IV Your vehicle"]),
+        (
+            _note_over_the_right_edge,
+            ["only", _ROW.replace("02", "02Pallets"), _RULE, *_ROWS],
+        ),
+    ],
+)
+def test_pdf_markdown_keeps_a_line_that_touches_a_table(tmp_path, monkeypatch, draw, expected):
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw).replace("<br>", "")
+    lines = [line.strip() for line in text.splitlines() if line]
+    assert lines == ["# Depot price list", *expected]
+
+
+@pytest.mark.parametrize("x, length", [(60, 32), (240, 12), (500, 9), (460, 12)])
+def test_pdf_markdown_splits_a_word_at_the_edge_of_a_table(tmp_path, monkeypatch, x, length):
+    word = "本合同自双方签字盖章之日起生效并在三年内保持有效除非任何一方提前"[:length]
+
+    def draw(page):
+        page.insert_text((x, 211), word, fontsize = 9, fontname = "china-s")
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert sorted(char for char in text if char in word) == sorted(word)
+    assert any(line and line in word for line in text.splitlines())
+
+
+def test_pdf_markdown_keeps_a_paragraph_beside_a_table_whole(tmp_path, monkeypatch):
+    lines = ["The first line of the paragraph runs across the whole width of the page here now"]
+    lines += [f"Paragraph line {i} beside the table" for i in range(1, 14)]
+
+    def draw(page):
+        page.insert_text((60, 120), lines)
+        page.insert_text((324, 169), "Prices, plus VAT")
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert [line for line in text.splitlines() if "aragraph" in line] == lines
+    assert text.count("Prices, plus VAT") == 1
+
+
+@pytest.mark.parametrize("version", ["0.3.4", "0.4.0"])
+def test_keeping_lines_beside_tables_leaves_pymupdf4llm_as_it_was(tmp_path, monkeypatch, version):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    from pymupdf4llm.helpers import pymupdf_rag
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    monkeypatch.setattr(pymupdf4llm, "VERSION", version)
+    before, during = (pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines), []
+
+    def failing(*args, **kwargs):
+        during.append((pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines))
+        raise RuntimeError("damaged page")
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", failing)
+    pdf = tmp_path / "table.pdf"
+    _table_pdf(pdf)
+    assert "Quarter" in parsers.parse(str(pdf))[0].text
+    assert (during == [before]) == (version == "0.4.0")
+    assert (pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines) == before
+
+
 def _docx_with_table(path):
     import docx
 
@@ -583,6 +778,20 @@ def test_docx_reads_tracked_insertions_not_deletions(tmp_path):
         + "</w:p>",
     )
     assert text == "The fee is twelve euros."
+
+
+def test_docx_skips_explicitly_hidden_runs(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f"<w:p>{_r('Launch date: ')}"
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>April 2</w:t><w:tab/></w:r>"
+        '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>June 9</w:t></w:r>'
+        f"{_r('.')}</w:p>",
+        "<w:tbl><w:tr><w:tc><w:p>"
+        '<w:r><w:rPr><w:vanish w:val="on"/></w:rPr><w:t>3000</w:t></w:r>'
+        f"{_r('5000')}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert text == "Launch date: June 9.\n5000"
 
 
 def test_docx_reads_content_controls_fields_and_smart_tags(tmp_path):
@@ -966,6 +1175,7 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
     section.addprevious(
         parse_xml(
             f"<w:p {_DOCX_XMLNS}><w:del w:id=\"9\">{ref('footnote', 4)}</w:del>"
+            f'<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="5"/></w:r>'
             f"{_r('First.')}{ref('footnote', 2)}"
             f"{_r(' Second.')}{ref('footnote', 1)}{ref('endnote', 1)}"
             f"{_r(' ' + chr(0xE000) + '7' + chr(0xE001))}</w:p>"
@@ -979,7 +1189,8 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
             note("footnote", 1, "Source: LATER")
             + note("footnote", 2, "Source: EARLIER")
             + note("footnote", 3, "Source: UNREFERENCED")
-            + note("footnote", 4, "Source: DELETED"),
+            + note("footnote", 4, "Source: DELETED")
+            + note("footnote", 5, "Source: HIDDEN"),
         ),
         ("endnote", CT.WML_ENDNOTES, RT.ENDNOTES, note("endnote", 1, "Source: ENDNOTEBODY")),
     ):
@@ -1215,6 +1426,17 @@ def _parse_html(tmp_path, body):
     path = tmp_path / "page.html"
     path.write_text(f"<html><body>{body}</body></html>", encoding = "utf-8")
     return "\n".join(p.text for p in parsers.parse(str(path)))
+
+
+def test_html_keeps_japanese_ruby_base_text(tmp_path):
+    text = _parse_html(
+        tmp_path,
+        "まるで<ruby><rb>白銀</rb><rp>（</rp><rt>しろがね</rt><rp>）</rp></ruby>"
+        "の鏡を<ruby><rb>磨</rb><rp>（</rp><rt>と</rt><rp>）</rp></ruby>ぎすましたような」<br />",
+    )
+    assert "まるで白銀の鏡を磨ぎすましたような」" in text
+    assert "しろがね" not in text
+    assert "と" not in text
 
 
 def test_html_keeps_inline_elements_in_their_line(tmp_path):
@@ -1457,6 +1679,210 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
 @pytest.mark.parametrize(
     "body, expected",
     [
+        ('<p>inter<span epub:type="pagebreak" id="p12">12</span>rupted</p>', "interrupted"),
+        ('<p>quick<a role="doc-pagebreak"> <b>Page 12</b> </a>brown</p>', "quick brown"),
+        ('<p>quick<span role="doc-pagebreak">12 </span>brown</p>', "quick brown"),
+        ('<pre>A<span role="doc-pagebreak"> 12\n </span>B</pre>', "A \n B"),
+        ('A<div epub:type="pagebreak">13</div>B', "A\nB"),
+        ('<ol><li><span epub:type="pagebreak">12</span>Start</li></ol>', "1. Start"),
+        (
+            '<p>A <span epub:type="pagebreak"><span role="doc-pagebreak">1</span>2</span> B</p>',
+            "A B",
+        ),
+        ('<p>A <span role="doc-pagebreak">Read this</span> B</p>', "A Read this B"),
+        ('<p>A <span epub:type="pagebreak">12 B</p>', "A 12 B"),
+        ('<p>A <span epub:type="pagebreak">12</p><p>B</p>', "A 12\nB"),
+        ('<p role="doc-pagebreak">12<p>B</p>', "12\nB"),
+        ('<p role="doc-pagebreak">12<p hidden>Skip</p><p>B</p>', "12\nB"),
+        ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
+        # a second <a> ends the first in a browser, so the marker's end is unknown
+        ('Amount <a role="doc-pagebreak">12<a href="#amount">34</a></a> USD', "Amount 1234 USD"),
+        ('Amount <a role="doc-pagebreak">12<a hidden>skip</a>34</a> USD', "Amount 1234 USD"),
+        (
+            '<p>Total <a href="#t"><span role="doc-pagebreak">12<a href="#x">34</a></span>'
+            "</a> due</p>",
+            "Total 1234 due",
+        ),
+        (
+            '<p>quick <span epub:type="pagebreak"><a href="#p12">12</a></span>brown</p>',
+            "quick brown",
+        ),
+        (
+            "<p>Read <math><semantics><mi>y</mi><annotation>duplicate</annotation></semantics></math> and "
+            '<math><semantics><mi>x</mi><annotation><b><span role="doc-pagebreak">12</span>'
+            "A</b></annotation></semantics></math> now.</p>",
+            "Read y and xA now.",
+        ),
+    ],
+)
+def test_html_print_page_markers_preserve_prose_and_spacing(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize("tag", ["textarea", "plaintext"])
+def test_html_print_page_markers_keep_literal_text(tmp_path, tag):
+    body = f'<{tag}>A<span epub:type="pagebreak">12</span>B</{tag}>'
+    assert "12" in _parse_html(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (
+            "<p>Let <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>2</mn></mrow>"
+            '<annotation encoding="application/x-tex">x+2</annotation></semantics></math> be.</p>',
+            "Let x+2 be.",
+        ),
+        (
+            '<p>Let <math><semantics><mi>y</mi><annotation-xml encoding="text/html">'
+            "<p>Copy</p></annotation-xml></semantics></math> be.</p><p>After</p>",
+            "Let y be.\nAfter",
+        ),
+        (
+            '<p>Listen.</p><audio src="a.mp3"><track src="a.vtt">'
+            "Your browser does not support audio.</audio><p>Next.</p>",
+            "Listen.\nNext.",
+        ),
+        ('<p>A<video src="v.mp4">No video.</video>B</p>', "AB"),
+        ("<table><tr><td>One<video>No video.</video></td><td>Two</td></tr></table>", "One | Two"),
+        # a <math> inside <mtext> is MathML again
+        (
+            "<p><math><mtext><math><semantics><mi>x</mi><annotation>y</annotation></semantics>"
+            "</math></mtext></math></p>",
+            "x",
+        ),
+    ],
+)
+def test_html_skips_content_a_browser_never_displays(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        # outside <math> these are unknown HTML elements, shown inline
+        ("<p>Read <annotation>keep this</annotation> next.</p>", "Read keep this next."),
+        (
+            "<p><semantics><b>Read</b> <annotation-xml>this</annotation-xml></semantics></p>",
+            "Read this",
+        ),
+        # the first child is the one drawn, once per <semantics>
+        (
+            "<p><math><semantics><annotation>One</annotation><annotation>Copy</annotation>"
+            "</semantics></math> <math><semantics><annotation-xml>Two</annotation-xml>"
+            "</semantics></math></p>",
+            "One Two",
+        ),
+        # a closed MathML <semantics> leaves nothing behind at its depth
+        (
+            "<div><math><semantics><mi>x</mi><annotation>x</annotation></semantics></math></div>"
+            "<div><span><semantics><b>A</b><annotation>B</annotation></semantics></span></div>",
+            "x\nAB",
+        ),
+        # an HTML tag in MathML closes the formula, so the annotation is plain HTML again
+        (
+            "<p><math><semantics><b>A</b><annotation>B</annotation></semantics></math></p>",
+            "AB",
+        ),
+        (
+            '<p><math><semantics><mi>x</mi><font color="red">A</font><annotation>B</annotation>'
+            "</semantics></math></p>",
+            "xAB",
+        ),
+        # inside <mtext> the HTML tag stays in the inner formula's integration point
+        (
+            "<p><math><semantics><mi>x</mi><mtext><b>A</b></mtext><annotation>B</annotation>"
+            "</semantics></math></p>",
+            "xA",
+        ),
+        # <mtext> holds HTML, so its <semantics> is an unknown HTML element
+        (
+            "<p><math><mtext><semantics><b>Read</b> <annotation>this</annotation></semantics>"
+            "</mtext></math></p>",
+            "Read this",
+        ),
+    ],
+)
+def test_html_keeps_visible_annotations(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (
+            "<math><b>A</b><semantics><mi>B</mi><annotation>C</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><b>A</b></semantics><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><mrow><math><b>A</b><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></math></mrow></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><mtext><math><b>A</b><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></mtext><annotation>Copy</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><mi>A</mi><annotation><b>B</b>C</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><b>A</b><math><semantics><mi>B</mi><annotation>Copy</annotation>"
+            "</semantics></math>",
+            "AB",
+        ),
+    ],
+)
+def test_html_mathml_breakouts_end_the_foreign_scope(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        ("TEXT/HTML", "Read this x"),
+        ("application/xhtml+xml", "Read this x"),
+        ("application/mathml+xml", "Read x"),
+    ],
+)
+def test_html_annotation_xml_respects_encoding(tmp_path, encoding, expected):
+    body = (
+        f'<math><semantics><annotation-xml encoding="{encoding}">'
+        "<semantics><mi>Read</mi> <annotation>this</annotation></semantics></annotation-xml>"
+        "<annotation>Copy</annotation></semantics> "
+        "<semantics><mi>x</mi><annotation>Copy</annotation></semantics></math>"
+    )
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<plaintext>Before <video>keep this</video> After",
+        "<plaintext>Before <span hidden>keep this</span> After",
+    ],
+)
+def test_html_plaintext_keeps_markup_as_text(tmp_path, body):
+    # a browser shows everything after <plaintext> as text; HTMLParser may report the tags or not
+    assert "keep this" in _parse_html(tmp_path, body)
+
+
+def test_html_keeps_canvas_fallback_text(tmp_path):
+    # a browser shows it when scripting is off
+    text = _parse_html(tmp_path, "<canvas>Monthly sales chart</canvas><p>After</p>")
+    assert text == "Monthly sales chart\nAfter"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
         ("<p>Current</p><div hidden><p>Obsolete</p></div><p>After</p>", "Current\nAfter"),
         ('<p>A<span hidden="">obsolete<b>nested</b></span>B</p>', "AB"),
         ('<p>Current</p><div hidden="false">Obsolete</div>', "Current"),
@@ -1510,7 +1936,7 @@ def test_html_hidden_until_found_remains_searchable(tmp_path, value):
         "<head hidden><title>Title</title><body>Current",
         "<table><caption hidden>Caption<tr><td>Current</td></tr></table>",
         "<select><optgroup hidden><option>Option<hr><option>Current</select>",
-        "<ruby><rt hidden>Ruby<rp>Current</ruby>",
+        "<ruby><rt hidden>Ruby<rp>Fallback</ruby>Current",
     ],
 )
 def test_html_hidden_without_tracked_end_keeps_following_text(tmp_path, body):

@@ -1,33 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton Adam / AdamW steps for Unsloth's bitsandbytes stand-in (unsloth/bnb_shim), bit-identical
-to bitsandbytes' CUDA kernels on NVIDIA: blockwise 8-bit state (kOptimizerStatic8bit2StateBlockwise)
-and 32-bit state (kOptimizer32bit2State), float32 / bfloat16 / float16 weights.
-
-bitsandbytes builds with --use_fast_math, so its kernels compute with flush-to-zero float32 ops,
-approximate lg2 / ex2 (powf), sqrt and division (rcp * x), and nvcc contracts some a * b + c into
-fma differently per kernel and weight dtype. These kernels issue the same PTX through inline asm
-in the same order (fp fusion cannot change them), so weights, codes and absmax match bit for bit.
-ROCm and TRITON_INTERPRET=1 run the same algorithm with IEEE ops.
-
-Per step the update for one weight element is (bitsandbytes' order, Adam and AdamW alike):
-    s1 = beta1 * s1 + (1 - beta1) * g
-    s2 = beta2 * s2 + (1 - beta2) * g * g
-    p  = p * (1 - lr * weight_decay)                     (only when weight_decay > 0)
-    p  = p + (-lr * sqrt(1 - beta2**t) / (1 - beta1**t)) * s1 / (sqrt(s2) + sqrt(1 - beta2**t) * eps)
-with p rounded to the weight dtype after each of the two lines: decoupled decay of the weight before the
-step, as torch.optim.AdamW and bitsandbytes >= 0.51. float32 weights with 32-bit state
-below sm_100 take both in one fma, as ptxas emits there. bitsandbytes <= 0.50 decayed after the step:
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps that order (unsloth/optimizers/own_8bit.py sets it when the installed
-bitsandbytes still does it, so routed steps stay bit-identical to it). 8-bit state dequantizes s1 / s2 as
-code[q] * absmax[block] (signed / unsigned dynamic map, 256 values per block), skips elements with
-a non-finite gradient, and requantizes against the new per-block absmax by bitsandbytes' binary
-search, keeping the first moment's sign.
-
-The step count and the learning rate are scalar arguments (as in bitsandbytes), or, for CUDA graph
-capture, read from device tensors (CAPTURABLE). Imported lazily on the first step on a GPU."""
-
 import os
 import weakref
 
@@ -51,7 +24,7 @@ __all__ = [
 BLOCKSIZE = 256  # bitsandbytes' blockwise optimizer block (Optimizer2State.init_state)
 _EXACT = not is_rocm_torch(torch) and os.environ.get("TRITON_INTERPRET", "0") != "1"
 _ROWS = 4  # 256-element blocks per program
-_ELEMS_32 = 1024  # elements per program, 32-bit state
+_ELEMS_32 = 1024
 DECAY_AFTER_STEP_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
 
 
@@ -59,9 +32,7 @@ _DECAY_FIRST = []
 
 
 def decay_first():
-    """Decoupled weight decay on the weight before the step (torch.optim.AdamW, bitsandbytes >= 0.51), unless
-    UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's CUDA kernels). Read once per process (a per-launch
-    environment read cost ~1% of a per-weight LoRA step); unsloth/optimizers/own_8bit.py resets it after the probe."""
+    """UNSLOTH_BNB_DECAY_AFTER_STEP is read once per process; own_8bit.py resets the cache after the probe."""
     if not _DECAY_FIRST:
         _DECAY_FIRST.append(os.environ.get(DECAY_AFTER_STEP_ENV, "0").strip() != "1")
     return _DECAY_FIRST[0]
@@ -75,8 +46,7 @@ _FUSED = {}
 
 
 def _fused_decay(device, dtype):
-    """ptxas fuses a float32 weight's decay into the step's fma in bitsandbytes' 32-bit kernels below sm_100
-    (fast math only); sm_100 and up keep two roundings."""
+    """With fast math, ptxas fuses float32 decay into the step's fma in bitsandbytes' 32-bit kernels below sm_100."""
     if dtype is not torch.float32 or not _EXACT:
         return False
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -93,6 +63,26 @@ def _mul(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
         )
     else:
         return a * b
+
+
+@triton.jit
+def _clip(
+    g,
+    CLIP_SCALE,
+    DTYPE: tl.constexpr,  # gradient dtype
+    EXACT: tl.constexpr,  # bnb-exact PTX rounding
+):
+    # clip_grad_norm_'s in place `grad.mul_(coef)` folded in: the coefficient in the gradient dtype (the in place
+    # multiply's result dtype), an fp32 product (torch's opmath, no flush to zero), rounded to the gradient dtype as
+    # torch stores it, then read back as the unscaled path reads the gradient
+    c = tl.load(CLIP_SCALE).to(DTYPE).to(tl.float32) + tl.zeros(g.shape, tl.float32)
+    if EXACT:
+        g = tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=r,r,r", [g, c], dtype = tl.float32, is_pure = True, pack = 1
+        )
+    else:
+        g = g * c
+    return g.to(DTYPE).to(tl.float32)
 
 
 @triton.jit
@@ -117,7 +107,18 @@ def _fma(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
             pack = 1,
         )
     else:
-        return a * b + c
+        # Explicit fma: LLVM may fuse either product of `a * b + c * d`.
+        return tl.fma(a, b, c)
+
+
+@triton.jit
+def _fma_moment(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
+    # 8-bit moment updates: an explicit fma off NVIDIA too. LLVM may contract `a * b + c * d` on either product,
+    # and bitsandbytes' ROCm kernel fuses (1 - beta) * g for both moments (measured bitwise on gfx1151).
+    if EXACT:
+        return _fma(a, b, c, EXACT)
+    else:
+        return tl.fma(a, b, c)
 
 
 @triton.jit
@@ -250,7 +251,6 @@ def _step_weight(p, DTYPE: tl.constexpr,  # the weight dtype
     return out
 
 
-# n and the step only bound masks / feed arithmetic: one compiled variant per (weight dtype, mode).
 @triton.jit(do_not_specialize = ["N", "N_BLOCKS", "STEP"])
 def _adam8bit_blockwise_kernel(
     P,
@@ -278,6 +278,7 @@ def _adam8bit_blockwise_kernel(
     BLOCK: tl.constexpr,  # 256: one absmax per block
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
     V_FLOOR: tl.constexpr = False,  # a positive second moment never encodes to zero (8-bit embedding state)
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE is a device pointer to the clipping scale, not a float
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -287,22 +288,26 @@ def _adam8bit_blockwise_kernel(
         STEP, LR, BETA1, BETA2, WEIGHT_DECAY, (ROWS, 1), CAPTURABLE, EXACT
     )
     one = tl.full((ROWS, 1), 1.0, tl.float32)
-    # Padding as bitsandbytes' block loads: gradient 0, codes 128 / 0, so the tail absmax agrees.
+    # Padding matches bitsandbytes' block loads, so the tail absmax agrees.
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
-    g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
+    if SCALE_PTR:
+        gnorm_scale = tl.load(GNORM_SCALE)
+    else:
+        gnorm_scale = GNORM_SCALE
+    g = _mul(g, gnorm_scale + tl.zeros(g.shape, tl.float32), EXACT)
     a1 = tl.load(A1 + rows, row_valid, 0.0)[:, None]
     a2 = tl.load(A2 + rows, row_valid, 0.0)[:, None]
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -330,7 +335,6 @@ def _adam8bit_blockwise_kernel(
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     flip = code_neg != s1_neg
     if V_FLOOR:
-        # As the multi-tensor kernel's OWN: a -0.0 moment keeps the zero code.
         flip = flip & (s1 != 0.0)
     q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
@@ -360,6 +364,7 @@ def _adam32bit_kernel(
     CAPTURABLE: tl.constexpr,  # STEP / LR are device pointers
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE points at device [gradient scale, step-size scale]
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
@@ -367,8 +372,15 @@ def _adam32bit_kernel(
         STEP, LR, BETA1, BETA2, WEIGHT_DECAY, (BLOCK,), CAPTURABLE, EXACT
     )
     one = tl.full((BLOCK,), 1.0, tl.float32)
-    g = tl.load(G + offs, valid, 0.0).to(tl.float32)
-    g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
+    g_in = tl.load(G + offs, valid, 0.0)
+    g = g_in.to(tl.float32)
+    if SCALE_PTR:
+        # bitsandbytes' 32-bit kernel rounds the scaled gradient to its dtype
+        g = _mul(g, tl.load(GNORM_SCALE) + tl.zeros(g.shape, tl.float32), EXACT)
+        g = g.to(g_in.dtype).to(tl.float32)
+        step_size = _mul(tl.load(GNORM_SCALE + 1) + tl.zeros(g.shape, tl.float32), step_size, EXACT)
+    else:
+        g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
     s1 = _fma(s1, beta1, _mul(_add(one, -beta1, EXACT), g, EXACT), EXACT)
@@ -387,8 +399,7 @@ def _adam32bit_kernel(
 
 @triton.jit
 def _round_bf16(x, random):
-    # Stochastic float32 -> bfloat16: up with probability low / 2**16 (E[result] = x); inf / nan kept. The same
-    # law and draws (Philox lane 0 at the element index) as unsloth/optimizers/bf16_stochastic_rounding.py.
+    # Rounds up with probability low / 2**16, as bf16_stochastic_rounding.py does.
     bits = x.to(tl.uint32, bitcast = True)
     low = bits & 65535
     upper = bits & 4294901760
@@ -428,7 +439,6 @@ def _write_weight(p, p_in, offs, step_size, ratio, decay, wd, seed, DTYPE: tl.co
 
 @triton.jit
 def _pick(g, V0, V1, V2, V3):
-    # a per-group scalar (at most 4 param groups per multi-tensor launch)
     return tl.where(g == 0, V0, tl.where(g == 1, V1, tl.where(g == 2, V2, V3)))
 
 
@@ -448,10 +458,7 @@ def _tensor_args(t, GROUPS, STEPS, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, 
     )
 
 
-# Multi-tensor launches: one program per chunk of a weight (ROWS blocks of 256 for 8-bit state, as the
-# per-tensor kernel, which keeps large weights as fast; 1024 elements for 32-bit), driven by
-# device tables of data pointers / sizes / (tensor, block) per program. Same op sequence per element
-# as the per-tensor kernels above, so the bits are bitsandbytes' too.
+# The op order matches the per-tensor kernels for identical bits.
 @triton.jit(do_not_specialize = ["T"])
 def _adam8bit_multi_kernel(
     PTRS,  # int64 [6, T]: weight, gradient, state1, state2, absmax1, absmax2 data pointers
@@ -467,6 +474,7 @@ def _adam8bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient (any float dtype, 1 element)
     DTYPE: tl.constexpr,  # weight / gradient dtype of the whole launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -477,10 +485,15 @@ def _adam8bit_multi_kernel(
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
     OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
     V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
-    t = tl.load(BLOCK_T + b)
-    j = tl.load(BLOCK_J + b).to(tl.int64)
+    if T == 1:
+        t = tl.full((), 0, tl.int32)
+        j = b.to(tl.int64)
+    else:
+        t = tl.load(BLOCK_T + b)
+        j = tl.load(BLOCK_J + b).to(tl.int64)
     n = tl.load(NUMELS + t)
     grp, step, lr, beta1, beta2, eps, wd = _tensor_args(
         t, GROUPS, STEPS, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
@@ -507,6 +520,9 @@ def _adam8bit_multi_kernel(
     )
     one = tl.full((ROWS, 1), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
@@ -516,11 +532,11 @@ def _adam8bit_multi_kernel(
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -544,7 +560,7 @@ def _adam8bit_multi_kernel(
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     flip = code_neg != s1_neg
     if OWN or V_FLOOR:
-        # A -0.0 moment keeps the zero code (a negative code is momentum with v = 0).
+        # A -0.0 moment keeps the zero code.
         flip = flip & (s1 != 0.0)
     q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
@@ -567,6 +583,7 @@ def _adam32bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient
     DTYPE: tl.constexpr,  # weight / gradient dtype of the launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -574,6 +591,7 @@ def _adam32bit_multi_kernel(
     ALIGNED: tl.constexpr,  # every pointer 16 byte aligned
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -599,6 +617,8 @@ def _adam32bit_multi_kernel(
     )
     one = tl.full((1,), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
@@ -622,20 +642,21 @@ def _adam32bit_multi_kernel(
 
 tag_compile_cache(__file__)
 
-# Compiled kernels by specialization: later launches skip JITFunction's argument binding and, where the Triton
-# build allows, CompiledKernel's per-call launcher setup.
 _LAUNCHERS = {}
 _FAST_LAUNCH = None  # None: untried, True: works, False: this Triton's CompiledKernel differs
-# Whether a CompiledKernel launcher takes the constexpr values after the runtime arguments (Triton 3.3 - 3.6 do)
+# Whether the launcher takes constexpr values after the runtime arguments.
 _TAIL = None
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
 _INT32 = 1 << 31
 
 
+_HIP = is_rocm_torch(torch)
+
+
 def _key(kernel, device, args, constexprs):
     # what Triton specializes on: tensor dtype + 16 byte alignment; int width, == 1, % 16
-    return (
+    key = (
         kernel,
         device,
         *constexprs.values(),
@@ -646,11 +667,18 @@ def _key(kernel, device, args, constexprs):
             for a in args
         ],
     )
+    if _HIP:
+        # HIP also specializes on storage < 2 GiB; the cutoff is one byte lower after Triton 3.9, so key on both.
+        key += tuple(
+            (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
+            for a in args
+            if isinstance(a, torch.Tensor)
+        )
+    return key
 
 
 def _new_entry(kernel, grid, args, constexprs):
     compiled = kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
-    # launch options (num_warps) are no kernel argument: the tail is the constexpr arguments only
     names = kernel.arg_names[len(args) :]
     tail = (
         tuple(constexprs[name] for name in names) if all(n in constexprs for n in names) else None
@@ -680,7 +708,6 @@ def _run(
     device = None,
     **constexprs,
 ):
-    """kernel[grid](*args, **constexprs) on the current device (`device`: its index, when the caller has it)."""
     global _FAST_LAUNCH, _TAIL
     if _FAST_LAUNCH is not False:
         if device is None:
@@ -696,8 +723,7 @@ def _run(
                 return entry
             kernel[grid](*args, **constexprs, enable_fp_fusion = True)
             return None
-        # First launch of the process: which calling convention this Triton's launcher takes. A launcher given
-        # the wrong argument count raises TypeError before launching.
+        # A launcher given the wrong argument count raises TypeError before launching.
         for tail in (False, True):
             if tail and entry[1] is None:
                 break
@@ -713,8 +739,6 @@ def _run(
 
 
 def _run_on(device, kernel, grid, args, **constexprs):
-    """_run on `device` (a torch.device), entering it only when it is not the current device. Returns the
-    launcher cache entry used (None: Triton's own launch)."""
     index = device.index
     current = torch.cuda.current_device()
     if index is None or index == current:
@@ -723,10 +747,9 @@ def _run_on(device, kernel, grid, args, **constexprs):
         return _run(kernel, grid, args, index, **constexprs)
 
 
-# Per weight launch plans: after a weight's first launch, later steps with the same tensors at the same addresses
-# skip the operand checks and the specialization key. Keyed by the first state tensor; dropped with it.
+# Keyed by id of the first state tensor and dropped with it.
 _PLANS = {}
-PLANNED_LAUNCHES = [0]  # engagement count
+PLANNED_LAUNCHES = [0]
 _PLANS_ON = os.environ.get("UNSLOTH_OPTIM_LAUNCH_PLANS", "1") != "0"
 
 
@@ -736,14 +759,13 @@ class _LaunchPlan:
 
 
 def _plan(owner, tensors, g, mode):
-    """The launch plan for these operands (weight first), or None."""
     if not _PLANS_ON:
         return None
     plan = _PLANS.get(id(owner))
     if plan is None or plan.mode != mode or plan.owner() is not owner:
         return None
     for ref, t, ptr in zip(plan.refs, tensors, plan.ptrs):
-        # the kernels index every operand flat: an in-place layout change (transpose_) keeps the address
+        # An in-place layout change (transpose_) keeps the address, but the kernels index flat.
         if ref() is not t or t.data_ptr() != ptr or not t.is_contiguous():
             return None
     if (
@@ -761,7 +783,6 @@ def _plan(owner, tensors, g, mode):
 
 
 def _remember(owner, tensors, g, mode, entry, grid, sizes):
-    """Keep a plan for the launch that just went through `entry` (a direct-launch cache entry)."""
     if not _PLANS_ON or entry is None or not entry[2] or _TAIL is None:
         return
     compiled = entry[0]
@@ -786,7 +807,7 @@ def _remember(owner, tensors, g, mode, entry, grid, sizes):
 
 
 def _relaunch(plan, args):
-    """Launch through a plan; args[0] is the weight."""
+    """args[0] must be the weight."""
     PLANNED_LAUNCHES[0] += 1
     plan.run(
         *plan.grid,
@@ -802,18 +823,17 @@ def _relaunch(plan, args):
     bump_versions((args[0],))
 
 
-# Where nvcc fused s2 = s2 * beta2 + (1 - beta2) * g * g in the 8-bit kernel, per weight dtype:
-# float32 folds the g * g product into the fma, half / bfloat16 the s2 * beta2 one.
-_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: False, torch.bfloat16: False}
+# Where nvcc fused s2's update: float32 the g * g product, half / bfloat16 s2 * beta2; ROCm always g * g.
+_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: not _EXACT, torch.bfloat16: not _EXACT}
 
 
 def bump_versions(tensors):
-    """Bump autograd versions of weights the kernels wrote through raw pointers, as an in-place op would."""
+    """The kernels write through raw pointers, so autograd versions need an explicit bump."""
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is None:
         return
     try:
-        increment(list(tensors))  # torch >= 2.5 takes a list
+        increment(list(tensors))
         return
     except Exception:
         pass
@@ -825,12 +845,11 @@ def bump_versions(tensors):
 
 
 class Adam8bitUsageError(ValueError):
-    """Operands on another device, or a capture the step cannot be recorded in: the caller's to fix
-    (raised as is; the stand-in does not switch to the torch path over it)."""
+    """Caller error: the bitsandbytes stand-in does not switch to the torch path."""
 
 
 class Adam8bitUnsupported(ValueError):
-    """A dtype / layout these kernels do not take: the torch path steps this weight instead."""
+    """A dtype / layout these kernels do not take: the torch path steps this weight."""
 
 
 def _check(p, g, *tensors):
@@ -881,15 +900,16 @@ def adam_8bit_blockwise_step(
     gnorm_scale = 1.0,
     s2_product_fma = None,
     v_floor = False,
+    decay_before = None,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
-    numbers, or device tensors (CUDA graph capture). v_floor: a positive second moment keeps a nonzero
-    code (MultiTensorPlan.launch's own), for embedding state bitsandbytes would keep in 32-bit."""
+    """v_floor: a positive second moment keeps a nonzero code."""
     v_floor = bool(v_floor)
-    planned = s2_product_fma is None and type(step) is int and type(lr) is float
+    scale_ptr = torch.is_tensor(gnorm_scale)
+    first = decay_first() if decay_before is None else bool(decay_before)
+    planned = s2_product_fma is None and type(step) is int and type(lr) is float and not scale_ptr
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
-        mode = (float(weight_decay) > 0.0, decay_first(), v_floor)
+        mode = (float(weight_decay) > 0.0, first, v_floor)
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step,
@@ -930,16 +950,17 @@ def adam_8bit_blockwise_step(
             float(beta2),
             float(eps),
             float(weight_decay),
-            float(gnorm_scale),
+            gnorm_scale if scale_ptr else float(gnorm_scale),
         ),
         HAS_DECAY = float(weight_decay) > 0.0,
-        DECAY_FIRST = decay_first(),
+        DECAY_FIRST = first,
         S2_PRODUCT_FMA = bool(s2_product_fma),
         CAPTURABLE = capturable,
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
         V_FLOOR = v_floor,
+        SCALE_PTR = scale_ptr,  # always passed: the launcher needs every trailing constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)
@@ -958,13 +979,16 @@ def adam_32bit_step(
     eps,
     weight_decay,
     gnorm_scale = 1.0,
+    decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no max_unorm, no skip_zeros)."""
-    planned = type(step) is int and type(lr) is float
+    """gnorm_scale: a number, or a float32 device tensor [gnorm_scale, update_scale], read with no host sync."""
+    scale_ptr = torch.is_tensor(gnorm_scale)
+    first = decay_first() if decay_before is None else bool(decay_before)
+    planned = type(step) is int and type(lr) is float and not scale_ptr
     if planned:
         tensors = (p, state1, state2)
         wd = float(weight_decay)
-        mode = (wd > 0.0, decay_first(), wd > 0.0 and _fused_decay(p.device, p.dtype))
+        mode = (wd > 0.0, first, wd > 0.0 and _fused_decay(p.device, p.dtype))
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, plan.n, step, lr, float(beta1), float(beta2),
@@ -996,34 +1020,33 @@ def adam_32bit_step(
             float(beta2),
             float(eps),
             float(weight_decay),
-            float(gnorm_scale),
+            gnorm_scale if scale_ptr else float(gnorm_scale),
         ),
         HAS_DECAY = float(weight_decay) > 0.0,
-        DECAY_FIRST = decay_first(),
+        DECAY_FIRST = first,
         FUSED_DECAY = float(weight_decay) > 0.0 and _fused_decay(p.device, p.dtype),
         CAPTURABLE = capturable,
         BLOCK = _ELEMS_32,
         EXACT = _EXACT,
+        SCALE_PTR = scale_ptr,
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, None)
     bump_versions((p,))
 
 
-_MULTI_BLOCK_32 = 1024  # elements per program, 32-bit state multi-tensor launch
-MAX_GROUPS = 4  # param groups one multi-tensor launch can serve
+_MULTI_BLOCK_32 = 1024
+MAX_GROUPS = 4
 
 
 class MultiTensorPlan:
-    """Device tables for one multi-tensor launch: weights of one dtype and one state kind (8-bit or
-    32-bit) on one device. Weight / state pointers are fixed at build; the gradient row is refreshed
-    when a gradient moved; the step counts live on the device and advance in place."""
+    """Weight and state pointers are fixed at build."""
 
     def __init__(self, params, states, groups, eight):
         device = params[0].device
         self.eight, self.dtype, self.device = eight, params[0].dtype, device
         self.T = len(params)
-        block = BLOCKSIZE * _ROWS if eight else _MULTI_BLOCK_32  # elements per program
+        block = BLOCKSIZE * _ROWS if eight else _MULTI_BLOCK_32
         self.block = block
         keys = ("state1", "state2", "absmax1", "absmax2") if eight else ("state1", "state2")
         rows = [[p.data_ptr() for p in params], [0] * self.T]
@@ -1036,7 +1059,6 @@ class MultiTensorPlan:
             numels = torch.tensor([p.numel() for p in params], dtype = torch.int64, device = "cpu")
             nblocks = -(numels // -block)
             self.blocks = int(nblocks.sum())
-            starts = torch.cumsum(nblocks, 0) - nblocks
             self.numels = numels.to(device)
             self.groups = torch.tensor(groups, dtype = torch.int32, device = "cpu").to(device)
             self.steps = torch.tensor(
@@ -1044,20 +1066,24 @@ class MultiTensorPlan:
             ).to(device)
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
-            ids = torch.arange(self.T, dtype = torch.int64, device = device)
-            nb = nblocks.to(device)
-            self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
-            self.block_j = (
-                torch.arange(self.blocks, dtype = torch.int64, device = device)
-                - torch.repeat_interleave(starts.to(device), nb)
-            ).to(torch.int32)
+            if eight and self.T == 1:
+                # The T == 1 8-bit kernel never reads these tables.
+                self.block_t = self.block_j = self.groups
+            else:
+                starts = torch.cumsum(nblocks, 0) - nblocks
+                ids = torch.arange(self.T, dtype = torch.int64, device = device)
+                nb = nblocks.to(device)
+                self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
+                self.block_j = (
+                    torch.arange(self.blocks, dtype = torch.int64, device = device)
+                    - torch.repeat_interleave(starts.to(device), nb)
+                ).to(torch.int32)
         self.qmap1 = states[0].get("qmap1") if eight else None
         self.qmap2 = states[0].get("qmap2") if eight else None
 
     def set_grads(self, grads):
         ptrs = [g.data_ptr() for g in grads]
         if ptrs != self.grad_ptrs:
-            # pageable host -> device copy, stream ordered; no device sync
             self.ptrs[1].copy_(
                 torch.tensor(ptrs, dtype = torch.int64, device = "cpu"), non_blocking = True
             )
@@ -1065,7 +1091,7 @@ class MultiTensorPlan:
             self.aligned_grads = all(p % 16 == 0 for p in ptrs)
 
     def set_seeds(self, seeds):
-        """Per weight stochastic rounding seeds for the next launch (-1: round to nearest), or None for none."""
+        """-1 rounds to nearest; None turns stochastic rounding off."""
         self.stochastic = seeds is not None and self.dtype is torch.bfloat16
         if self.stochastic:
             self.seeds.copy_(
@@ -1079,12 +1105,8 @@ class MultiTensorPlan:
         decay_before = None,
         own = False,
         v_floor = False,
+        clip_scale = None,
     ):
-        """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
-        decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
-        second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
-        dtype once. v_floor: the same second-moment floor with bitsandbytes' weight rounding (8-bit embedding
-        state, as adam_8bit_blockwise_step's v_floor)."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1095,13 +1117,15 @@ class MultiTensorPlan:
             scalars += pad(col)
         self.steps.add_(1)
         aligned = self.aligned and self.aligned_grads
+        # unread unless CLIP
+        clip = self.numels if clip_scale is None else clip_scale
         with torch.cuda.device(self.device):
             if self.eight:
                 _run(
                     _adam8bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1112,13 +1136,14 @@ class MultiTensorPlan:
                     EXACT = _EXACT,
                     OWN = bool(own),
                     V_FLOOR = bool(v_floor) and not own,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
             else:
                 _run(
                     _adam32bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1126,14 +1151,14 @@ class MultiTensorPlan:
                     ALIGNED = aligned,
                     BLOCK = _MULTI_BLOCK_32,
                     EXACT = _EXACT,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
 
 
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 
 
-# Opaque ops for steps inside torch.compile'd code (Dynamo would otherwise trace the launcher).
-# A second import of this file under another name reuses the registered ops.
+# Opaque ops: Dynamo would otherwise trace the launcher inside torch.compile'd code.
 _OPS_NS = "unsloth_bnb_shim"
 
 
@@ -1218,12 +1243,11 @@ def _register_ops():
 
 try:
     _register_ops()
-except Exception:  # an older torch without custom_op support: compiled callers graph-break instead
+except Exception:  # an older torch without custom_op support: compiled callers graph-break
     pass
 
 
 def compiled_safe_8bit_step(*args, v_floor = False):
-    """adam_8bit_blockwise_step through the opaque op when traced (scalar step / lr only)."""
     v_floor = bool(v_floor)
     if torch.compiler.is_compiling() and not (torch.is_tensor(args[8]) or torch.is_tensor(args[9])):
         ops = getattr(torch.ops, _OPS_NS, None)

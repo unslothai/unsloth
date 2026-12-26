@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ORPO / CPO concatenated_forward scores from hidden states through the chunked log-prob head and matches TRL."""
 
 from __future__ import annotations
 
@@ -21,15 +20,14 @@ import unsloth.models.rl_replacements as rl
 trl = pytest.importorskip("trl")
 
 if rl.unsloth_chunked_logprobs is None:
-    # Skip because the kernel ships in unsloth_zoo (unslothai/unsloth-zoo#1803).
+    # The kernel ships in unsloth_zoo (unslothai/unsloth-zoo#1803).
     pytest.skip(
         reason = "installed unsloth_zoo predates unsloth_chunked_logprobs", allow_module_level = True
     )
 
 
 def _trl_class(kind):
-    """TRL's own class and the source of its concatenated_forward, read from the file (importing unsloth may
-    already have rebound the class to the patched one)."""
+    """Both come from TRL's file, since unsloth may have rebound TRL's class name."""
     for name in (f"trl.experimental.{kind}.{kind}_trainer", f"trl.trainer.{kind}_trainer"):
         try:
             spec = importlib.util.find_spec(name)
@@ -48,10 +46,11 @@ def _trl_class(kind):
         )
         if node is None:
             continue
-        module = importlib.import_module(name)
+        importlib.import_module(name)  # loads the package, for the copy's relative imports
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
         cls = getattr(module, "ORPOTrainer" if kind == "orpo" else "CPOTrainer")
         return cls, ast.get_source_segment(text, node, padded = True)
-    # Skip because this TRL ships no such trainer (CPO / ORPO left trl.trainer in 0.29).
     pytest.skip(reason = f"no {kind} trainer in the installed TRL")
 
 
@@ -67,9 +66,6 @@ def _compile(source, rows_per_chunk = None):
 
 
 class _HiddenStatesLM(torch.nn.Module):
-    """Wraps a causal LM the way Unsloth's forwards behave: with UNSLOTH_RETURN_HIDDEN_STATES=1 the final-norm hidden
-    states come back as ``.logits``."""
-
     __UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = True
 
     def __init__(
@@ -116,7 +112,7 @@ class _QwenLM(torch.nn.Module):
 
 
 class _ToyLM(torch.nn.Module):
-    """Head with a bias, a logit scale and a soft cap, applied in the model's own order (scale, then cap)."""
+    """The soft cap is applied after the logit scale, the model's own order."""
 
     def __init__(
         self,
@@ -148,8 +144,7 @@ class _ToyLM(torch.nn.Module):
 
 
 def _pin_stock_peft_lora(monkeypatch):
-    """The reference is TRL on stock PEFT. An Unsloth load earlier in the worker swaps PEFT's LoRA forwards for the
-    whole process, which moves these gradients past the tolerance below."""
+    """An earlier Unsloth load swaps PEFT's LoRA forwards process-wide, moving gradients past tolerance."""
     for name, module in list(sys.modules.items()):
         if not name.startswith("peft.tuners.lora") or module is None:
             continue
@@ -168,7 +163,6 @@ def _qwen_lora():
             "trl-internal-testing/tiny-Qwen3ForCausalLM", torch_dtype = torch.float32
         )
     except Exception as error:
-        # Skip because the offline checkpoint is missing, not a code failure.
         pytest.skip(reason = f"tiny Qwen3 checkpoint unavailable: {error}")
     torch.manual_seed(0)
     model = peft.get_peft_model(
@@ -183,7 +177,6 @@ def _qwen_lora():
 
 
 def _batch(vocab, seed = 0):
-    """ORPO/CPO collator layout: right-padded rows, prompt labels -100, chosen and rejected of different widths."""
     g = torch.Generator().manual_seed(seed)
     B, prompt = 3, 4
     out = {}
@@ -313,7 +306,6 @@ def test_forward_ignoring_the_flag_runs_trl_math(monkeypatch):
 
 
 def test_labels_differing_from_input_ids_take_a_second_nll_pass(monkeypatch):
-    """ORPO's NLL reads input_ids, the log-probs read labels; a row where they disagree must score both."""
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     cls, source = _trl_class("orpo")
     stock = _compile(source)
@@ -355,11 +347,10 @@ def test_declines_without_kernel_or_on_unsupported_setups(monkeypatch):
         trainer = _trainer(cls, "orpo")
         setattr(trainer, attr, value)
         assert rl._unsloth_pref_chunked_head(trainer, model) is None, attr
-    # A subclass reading the full chosen / rejected logits, or scoring its own log-probs, keeps TRL's path.
     for hook in ("get_batch_loss_metrics", "get_batch_logps", "concatenated_forward"):
         sub = type("Sub", (cls,), {hook: lambda self, *a, **k: None})
         assert rl._unsloth_pref_chunked_head(_trainer(sub, "orpo"), model) is None, hook
-    # A global module hook (register_module_forward_hook) fires for the head only when it is called.
+    # A global forward hook fires for the head only when it is called.
     from torch.nn.modules import module as module_hooks
 
     handle = module_hooks.register_module_forward_hook(lambda m, i, o: None)
@@ -409,8 +400,7 @@ def test_generated_items_are_self_contained():
 
 
 def test_square_head_needs_an_affirmative_hidden_state_signal():
-    # vocab_size == hidden_size: the width cannot tell hidden states from logits. A forward with no marker ignored
-    # UNSLOTH_RETURN_HIDDEN_STATES, so projecting its output again would score logits through the head twice.
+    # A square head's width can't tell logits from hidden states; unmarked forwards count as logits.
     class Plain(torch.nn.Module):
         def forward(self, x):
             return x
@@ -453,8 +443,6 @@ _GLOBAL_HOOKS = {
 
 @pytest.mark.parametrize("hook", list(_GLOBAL_HOOKS))
 def test_global_module_hooks_see_the_head_through_trl_math(hook, monkeypatch):
-    """Every torch global module hook must still fire on the head: the chunked path declines while one is registered,
-    gives TRL's numbers, and engages again once it is removed."""
     from torch.nn.modules import module as module_hooks
 
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)

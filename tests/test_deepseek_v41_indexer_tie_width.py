@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 indexer top-k: equal scores resolve to the lowest key index, so a document's selections and
-log-probs do not depend on how far its row is padded (packed GRPO scores one completion at two widths)."""
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from real_accelerator import has_real_cuda  # noqa: E402  tests/_shared, on sys.path via tests/conftest.py
 from unsloth.models.deepseek_v41 import indexer_score  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 from unsloth.models.deepseek_v41.configuration import DeepseekV41Config  # noqa: E402
@@ -18,7 +17,7 @@ def _stable_reference(score, k):
 
 @pytest.fixture(params = ["unique_key", "checked"])
 def path(request, monkeypatch):
-    # Both selection paths: the unique (score, index) key for small inputs, the checked top-k for large ones.
+    # Small inputs use a unique (score, index) key, large ones a checked top-k.
     monkeypatch.setattr(
         indexer_score, "_UNIQUE_KEY_MAX", 1 << 40 if request.param == "unique_key" else 0
     )
@@ -36,7 +35,6 @@ def test_lowest_index_topk_matches_a_stable_sort(path):
     for _ in range(100):
         n = int(torch.randint(1, 200, (1,), generator = g))
         k = int(torch.randint(1, n + 1, (1,), generator = g))
-        # Few distinct values: many ties, -inf included.
         score = torch.randint(-3, 3, (2, 4, n), generator = g).float()
         score[score == -3] = float("-inf")
         assert torch.equal(indexer_score.lowest_index_topk(score, k), _stable_reference(score, k))
@@ -113,7 +111,7 @@ def test_checked_path_lens_hint_returns_in_range_indices(monkeypatch):
     score = torch.full((1, 3, 10), float("-inf"))
     lens = torch.tensor([[2], [5], [10]])
     score.masked_fill_(torch.arange(10) < lens, 1.0)
-    score[0, 2, 9] = 0.5  # one row without ties
+    score[0, 2, 9] = 0.5
     got = indexer_score.lowest_index_topk(score, 4, lens)
     assert int(got.max()) < 10
     want = _stable_reference(score, 4)
@@ -200,14 +198,200 @@ def test_document_scores_the_same_at_every_padded_width(path):
     for width in (48, 64):
         sel, lp = runs[width]
         for a, b in zip(sel23, sel):
-            # A narrower row may hold fewer slots (topk = min(index_topk, compressed length)): pad with -1.
+            # A narrower row may hold fewer slots: pad with -1.
             k = max(a.shape[-1], b.shape[-1])
             a = torch.nn.functional.pad(a, (0, k - a.shape[-1]), value = -1)
             b = torch.nn.functional.pad(b, (0, k - b.shape[-1]), value = -1)
             assert torch.equal(
                 a, b
             ), f"selection moved at width {width}; log-probs by {float((lp - lp23).abs().max())}"
-        # Selections are bitwise equal; the rest moves only by GEMM shape rounding (the MoE experts see a different
-        # token count), ~5e-7 here. A tie resolved differently moves log-probs by ~1e-2.
+        # Width changes rounding by ~5e-7; a flipped tie moves log-probs by ~1e-2.
         drift = float((lp - lp23).abs().max())
         assert drift < 1e-5, f"log-probs moved at width {width}: {drift}"
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or torch.version.hip is not None,
+    reason = "the tie kernel runs on NVIDIA CUDA only (ROCm keeps the host-checked path)",
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    g = torch.Generator().manual_seed(6)
+    for n, k in ((300, 17), (2500, 64), (5000, 1000)):
+        score = torch.randint(-3, 3, (2, 33, n), generator = g).to(dtype)
+        score[score == -3] = float("-inf")
+        score[score == 0] = -0.0
+        score[:, ::2, ::3] = 0.0
+        score = score.cuda()
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            got = indexer_score.lowest_index_topk(score, k)
+        finally:
+            torch.cuda.set_sync_debug_mode(0)
+        assert torch.equal(got.cpu(), _stable_reference(score.float().cpu(), k))
+    assert not indexer_score._TIE_KERNEL_BROKEN
+
+
+def test_make_fx_traces_the_top_k_as_one_opaque_op(monkeypatch):
+    # A make_fx trace cannot see a Triton launch: the graph must hold the opaque op.
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    if indexer_score._LOWEST_INDEX_TOPK_OP is None:
+        pytest.skip("torch.library.custom_op is unavailable")
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    score = torch.zeros(3, 1025)
+    gm = make_fx(lambda x: indexer_score.lowest_index_topk(x, 4))(score)
+    assert any("dsv41_lowest_index_topk" in str(node.target) for node in gm.graph.nodes)
+    other = torch.randint(-2, 2, (3, 1025)).float()
+    assert torch.equal(gm(other), _stable_reference(other, 4))
+
+
+def test_tie_kernel_failing_after_a_write_falls_back_to_exact_picks(monkeypatch):
+    # A launch that raises may already have written the picks and its scratch.
+    def write_then_fail(score, picks, low, need, scratch):
+        picks.fill_(0)
+        scratch.fill_(0)
+        return None
+
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    monkeypatch.setattr(indexer_score, "_tie_kernel_ok", lambda score: True)
+    monkeypatch.setattr(indexer_score, "_fill_ties_on_device", write_then_fail)
+    score = torch.zeros(2, 1025)
+    score[1, ::3] = 1.0
+    for lens in (None, torch.tensor([[1025], [700]])):
+        assert torch.equal(
+            indexer_score.lowest_index_topk(score, 4, lens), _stable_reference(score, 4)
+        )
+
+
+def test_tie_kernel_is_defined_at_module_scope():
+    # Triton before 3.4 resolves ``tl`` through the kernel's module globals only.
+    pytest.importorskip("triton")
+    from unsloth.models.deepseek_v41 import _indexer_kernels
+    for kernel in (_indexer_kernels._fill_ties_kernel, _indexer_kernels._indexer_score_kernel):
+        assert "tl" in kernel.fn.__globals__
+
+
+def test_jit_trace_and_pre_dispatch_make_fx_keep_the_tie_check(monkeypatch):
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    if indexer_score._LOWEST_INDEX_TOPK_OP is None:
+        pytest.skip("torch.library.custom_op is unavailable")
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    free = torch.arange(1025.0).expand(2, -1).contiguous()
+    tied = torch.zeros(2, 1025)
+
+    def select(x):
+        return indexer_score.lowest_index_topk(x, 4)
+
+    traces = [make_fx(select, pre_dispatch = True)(free)]
+    if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+        traces.append(torch.jit.trace(select, (free,), check_trace = False))
+    for traced in traces:
+        assert torch.equal(traced(tied), _stable_reference(tied, 4))
+
+
+def test_indexer_score_backward_under_a_dispatch_mode():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Forward(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 8, 2, 16, generator = g).requires_grad_()
+    k = torch.randn(1, 4, 16, generator = g).requires_grad_()
+    w = torch.randn(1, 8, 2, generator = g).requires_grad_()
+    want = torch.autograd.grad(
+        indexer_score.indexer_score(q, k, w, 2).nan_to_num(0, 0, 0).sum(), (q, k, w)
+    )
+    with Forward():
+        out = indexer_score.indexer_score(q, k, w, 2)
+    got = torch.autograd.grad(out.nan_to_num(0, 0, 0).sum(), (q, k, w))
+    for a, b in zip(got, want):
+        assert torch.equal(a, b)
+
+
+def test_tie_kernel_layout_never_copies_and_failures_stay_per_dtype(monkeypatch):
+    x = torch.zeros(5, 6, 7, 33)
+    assert indexer_score._row_layout(x) == [(210, 33)]
+    assert indexer_score._row_layout(x.transpose(0, 1)) == [(6, 7 * 33), (5, 6 * 7 * 33), (7, 33)]
+    assert indexer_score._row_layout(x[0, :, 0].T) == [(33, 1)]
+    assert indexer_score._row_layout(x[0, 0, 0]) == [(1, 0)]
+
+    class Failing:
+        def __getitem__(self, grid):
+            def launch(score, *args, **kwargs):
+                raise RuntimeError("no bf16 build")
+
+            return launch
+
+    monkeypatch.setattr(indexer_score, "_TIE_KERNEL", Failing())
+    monkeypatch.setattr(indexer_score, "_TIE_KERNEL_BROKEN", set())
+    monkeypatch.setattr(torch.cuda, "device", lambda device: __import__("contextlib").nullcontext())
+    score = torch.zeros(2, 9, dtype = torch.bfloat16)
+    picks = torch.full((2, 4), 9)
+    low, need = torch.zeros(2, 1, dtype = torch.bfloat16), torch.ones(2, 1, dtype = torch.int64)
+    assert indexer_score._fill_ties_on_device(score, picks, low, need, picks.clone()) is None
+    assert indexer_score._TIE_KERNEL_BROKEN == {(score.device, torch.bfloat16)}
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or torch.version.hip is not None,
+    reason = "the tie kernel runs on NVIDIA CUDA only (ROCm keeps the host-checked path)",
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_cuda_strided_checked_path_has_no_host_sync_and_captures(monkeypatch, dtype):
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    g = torch.Generator().manual_seed(7)
+    layouts = (
+        lambda t: t[: 4097 * 1025].view(1025, 4097).T,
+        lambda t: t.view(4097, 2, 1025).transpose(0, 1),
+        lambda t: t.view(1025, 2, 4097).permute(1, 2, 0),
+    )
+    base = torch.randint(-2, 2, (2 * 4097 * 1025,), generator = g).to(dtype).cuda()
+    for layout in layouts:
+        score = layout(base)
+        assert not score.is_contiguous()
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            got = indexer_score.lowest_index_topk(score, 64)
+        finally:
+            torch.cuda.set_sync_debug_mode(0)
+        assert torch.equal(got.cpu(), _stable_reference(score.float().cpu(), 64))
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            out = indexer_score.lowest_index_topk(score, 64)
+        score.copy_(torch.zeros_like(score))
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(out.cpu(), _stable_reference(score.float().cpu(), 64))
+    assert not indexer_score._TIE_KERNEL_BROKEN
+
+
+class _CudaScore(torch.Tensor):
+    is_cuda = property(lambda self: True)
+
+
+@pytest.mark.parametrize("rocm", [True, False])
+def test_rocm_never_ranks_by_the_int64_key(monkeypatch, rocm):
+    """ROCm's int64 top-k returns indices past the row's end, which then fault the GPU."""
+    calls, real = [], indexer_score._unique_key_topk
+    monkeypatch.setattr(indexer_score, "is_rocm_torch", lambda torch: rocm)
+    monkeypatch.setattr(indexer_score, "_tie_kernel_ok", lambda score: False)
+    monkeypatch.setattr(
+        indexer_score, "_unique_key_topk", lambda *args: calls.append(1) or real(*args)
+    )
+    score = torch.randn(2, 7, 5).masked_fill(torch.arange(5) > 2, float("-inf"))
+    got = indexer_score._lowest_index_topk(score.as_subclass(_CudaScore), 2, None)
+    assert torch.equal(got.as_subclass(torch.Tensor), real(score, 2))
+    assert bool(calls) is not rocm

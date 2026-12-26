@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """Pure-torch reference dequantizers for ggml / GGUF types, bit-exact against llama.cpp gguf-py."""
 
+import functools
 import math
+import os
+import sys
+import threading
+import time
 
 import torch
 
@@ -131,12 +126,7 @@ def row_bytes(ggml_type: int, cols: int) -> int:
     return (cols // block) * size
 
 
-# ---------------------------------------------------------------------------
-# Lookup tables, built once per device.
-# ---------------------------------------------------------------------------
-
-# Grids from gguf-py (MIT, llama.cpp): hex digits, each grid value packed into
-# 2 bits (3-entry maps) or 3 bits at a 4-bit stride (8-entry maps).
+# Grids from gguf-py (MIT, llama.cpp): hex digits, values packed in 2 bits or in 3 bits at a 4-bit stride.
 _IQ2XXS_HEX = (
     b"00000200050008000a00110014002000220028002a0041004400500058006100"
     b"6400800082008a00a20001010401100115014001840198010002020222028202"
@@ -466,7 +456,7 @@ def _decode_grid(hex_bytes, grid_map, width):
     for byte in bytes.fromhex(hex_bytes.decode("ascii")):
         for shift in range(0, 8, step):
             values.append(float(grid_map[(byte >> shift) & mask]))
-    return torch.tensor(values, dtype = torch.float32).reshape(-1, width)
+    return torch.tensor(values, dtype = torch.float32, device = "cpu").reshape(-1, width)
 
 
 def _e4m3_values():
@@ -497,12 +487,15 @@ def _ksigns_values():
     return [i | ((bin(i).count("1") & 1) << 7) for i in range(128)]
 
 
+# Built on the CPU: they are cached under the cpu key, whatever torch.set_default_device says.
 _TABLE_BUILDERS = {
-    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32),
-    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32),
-    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32),
-    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32),
-    "ksigns": lambda: torch.tensor(_ksigns_values(), dtype = torch.uint8),
+    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32, device = "cpu"),
+    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32, device = "cpu"),
+    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32, device = "cpu"),
+    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32, device = "cpu"),
+    "ksigns": lambda: _sign_from_bits(
+        _bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8, device = "cpu"))
+    ),
 }
 for _name, _spec in _GRID_SPECS.items():
     _TABLE_BUILDERS[_name] = lambda _spec = _spec: _decode_grid(*_spec)
@@ -510,7 +503,23 @@ for _name, _spec in _GRID_SPECS.items():
 _TABLES = {}
 
 
+def _dispatch_mode_active(*keys):
+    # Dynamo traces this as False; a fake or proxy trace outside Dynamo gives True.
+    if torch.compiler.is_compiling():
+        return False
+    try:
+        return any(
+            torch._C._get_dispatch_mode(getattr(torch._C._TorchDispatchModeKey, key)) is not None
+            for key in keys
+        )
+    except Exception:
+        return False
+
+
 def _table(name, device):
+    if _dispatch_mode_active("FAKE"):
+        # Fake trace: build fresh, never cache (a cached fake table broke real decodes; cached real ones are refused).
+        return _TABLE_BUILDERS[name]().to(device)
     key = (name, device)
     table = _TABLES.get(key)
     if table is None:
@@ -523,14 +532,11 @@ def _table(name, device):
     return table
 
 
-# ---------------------------------------------------------------------------
-# Byte helpers. Blocks are (n_blocks, bytes_per_block) uint8; GGUF is little endian.
-# ---------------------------------------------------------------------------
+# Blocks are (n_blocks, bytes_per_block) uint8; GGUF is little endian.
 
 
 def _aligned(b, size):
-    # A one-row slice is already contiguous, so .contiguous() keeps its odd byte offset / stride; view(wider) refuses it.
-    # storage_offset() is a Dynamo graph break, so compiled graphs keep the plain .contiguous() path.
+    # A one-row slice counts as contiguous, so .contiguous() keeps an odd byte offset that view(wider) refuses.
     b = b.contiguous()
     if torch.compiler.is_compiling() or (
         b.storage_offset() % size == 0 and all(stride % size == 0 for stride in b.stride()[:-1])
@@ -568,9 +574,7 @@ def _sign_from_bits(bits):
     return torch.where(bits == 0, 1.0, -1.0).to(torch.float32)
 
 
-# ---------------------------------------------------------------------------
 # Per-type dequantizers: (n_blocks, bytes) uint8 -> (n_blocks, block) float32.
-# ---------------------------------------------------------------------------
 
 
 def _deq_f32(b):
@@ -769,8 +773,8 @@ def _deq_f8_e4m3(b):
 
 
 def _iq_signs(idx7, device):
-    # 7-bit index -> 8 signs (+1 / -1) through ksigns_iq2xs.
-    return _sign_from_bits(_bits8(_table("ksigns", device)[idx7]))
+    # 7-bit index -> 8 signs (+1 / -1): a row of the pre-expanded ksigns_iq2xs table.
+    return _table("ksigns", device)[idx7]
 
 
 def _deq_iq2_xxs(b):
@@ -783,7 +787,7 @@ def _deq_iq2_xxs(b):
     sidx = _shifts(aux, (0, 7, 14, 21), 0x7F, -1)
     signs = _iq_signs(sidx, b.device)
     grid = _table("iq2xxs", b.device)[qs[..., :4].long()]
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _iq2_scales(scales, d):
@@ -799,7 +803,7 @@ def _deq_iq2_xs(b):
     db = _iq2_scales(b[:, 66:74], d)
     signs = _iq_signs((qs >> 9).long(), b.device).reshape(n, 16, 2, 8)
     grid = _table("iq2xs", b.device)[(qs & 511).long()].reshape(n, 16, 2, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq2_s(b):
@@ -822,7 +826,7 @@ def _deq_iq3_xxs(b):
     db = (d * (0.5 + (aux >> 28).to(torch.float32)) * 0.5).reshape(n, 8, 1, 1)
     signs = _iq_signs(_shifts(aux, (0, 7, 14, 21), 0x7F, -1), b.device)
     grid = _table("iq3xxs", b.device)[qs.long()].reshape(n, 8, 4, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq3_s(b):
@@ -935,7 +939,9 @@ def dequantize_gguf(
     ggml_type: int,
     shape,
     dtype = torch.float32,
+    fast_cpu = False,
 ) -> torch.Tensor:
+    """fast_cpu: decode CPU blocks with an Inductor-compiled decoder once that repays the compile (bitwise equal)."""
     ggml_type = int(ggml_type)
     fn = _DEQUANT.get(ggml_type)
     if fn is None:
@@ -957,8 +963,238 @@ def dequantize_gguf(
     n_blocks = blocks.shape[0]
     chunk = max(1, _CHUNK_ELEMS // block)
     if n_blocks <= chunk:
-        return fn(blocks).reshape(shape).to(dtype)
+        return _call(fn, ggml_type, blocks, fast_cpu, dtype).reshape(shape)
     out = torch.empty((n_blocks, block), dtype = dtype, device = packed.device)
     for start in range(0, n_blocks, chunk):
-        out[start : start + chunk] = fn(blocks[start : start + chunk]).to(dtype)
+        _call(
+            fn,
+            ggml_type,
+            blocks[start : start + chunk],
+            fast_cpu,
+            dtype,
+            out[start : start + chunk],
+        )
     return out.reshape(shape)
+
+
+# A type is compiled only once its eager decodes cost more than a cold compile; by default not on Windows.
+_CPU_DECODERS = {}  # ggml type -> [eager seconds, {_compile_key: decoder} | None | False (eager for good)]
+_CPU_DECODER_LOCK = threading.Lock()
+_CPU_COMPILE_ELEMS = 1 << 20
+_CPU_RACES = {}  # (ggml type, _compile_key) -> [decodes timed, decodes the eager decoder won]
+_CPU_RACE_DECODES = 4
+
+
+def _cpu_compile_after():
+    value = os.environ.get("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None if sys.platform == "win32" else 10.0  # about one cold compile
+
+
+def _cpu_compile_possible():
+    if os.environ.get("TORCHDYNAMO_DISABLE", "").strip().lower() in ("1", "true"):
+        return False
+    if os.environ.get("UNSLOTH_CPU_COMPILE", "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        import torch._dynamo
+        if getattr(torch._dynamo.config, "disable", False):
+            return False
+    except Exception:
+        return False
+    return sys.platform != "win32" or _msvc_available()
+
+
+@functools.cache
+def _msvc_available():
+    # Inductor needs MSVC's cl; the zoo loads the Visual Studio environment (vswhere + vcvars, slow) once per process.
+    try:
+        from unsloth_zoo.cpu.loader import _load_msvc_environment
+        return bool(_load_msvc_environment())
+    except Exception:
+        return False
+
+
+# Inductor halves the vector width of the IQ4 table gather when it stores into the output directly.
+_DECODE_THEN_STORE = frozenset((GGML_TYPE_IDS["IQ4_NL"], GGML_TYPE_IDS["IQ4_XS"]))
+
+
+def _race(fn, ggml_type, key, blocks, dtype, seconds):
+    """Drop a compiled decoder that loses most of its first decodes (one loss may be its second slice's compile)."""
+    race = _CPU_RACES.setdefault((ggml_type, key), [0, 0])
+    start = time.perf_counter()
+    try:
+        _eager(fn, blocks, dtype, None)
+        race[1] += time.perf_counter() - start < seconds
+    except Exception:
+        pass  # out of memory: the compiled output is complete and stays
+    race[0] += 1
+    if race[0] == _CPU_RACE_DECODES and race[1] > _CPU_RACE_DECODES // 2:
+        _CPU_DECODERS[ggml_type][1][key] = False
+
+
+def _races(ggml_type, key):
+    if _CPU_RACES.get((ggml_type, key), (0,))[0] >= _CPU_RACE_DECODES:
+        return False
+    try:
+        float(os.environ.get("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", ""))
+        return False
+    except ValueError:
+        return True
+
+
+def _writer(
+    fn,
+    ggml_type,
+    key = "",
+):
+    """One code object per type and key: a shared one hits torch.compile's recompile limit (8)."""
+    if ggml_type in _DECODE_THEN_STORE:
+
+        def write(blocks):
+            return fn(blocks)
+
+    else:
+
+        def write(blocks, out):
+            out.copy_(fn(blocks))
+
+    write.__code__ = write.__code__.replace(co_name = f"write_gguf_{ggml_type}{key}")
+    return write
+
+
+def _compile_key(ggml_type, out):
+    mode = torch.is_inference_mode_enabled()
+    if ggml_type in _DECODE_THEN_STORE:
+        return "_inference" if mode else ""
+    dtype = str(out.dtype).rsplit(".", 1)[-1]
+    if mode or out.is_inference():
+        return f"_{dtype}_inference"
+    return f"_{dtype}"
+
+
+def _store(compiled, ggml_type, blocks, out):
+    if ggml_type in _DECODE_THEN_STORE:
+        out.copy_(compiled(blocks))
+    else:
+        compiled(blocks, out)
+
+
+def _eager(fn, blocks, dtype, out):
+    if out is None:
+        return fn(blocks).to(dtype)
+    out.copy_(fn(blocks))
+    return out
+
+
+_TRANSIENT_ERRORS = (MemoryError,) + (
+    (torch.OutOfMemoryError,) if hasattr(torch, "OutOfMemoryError") else ()
+)
+
+
+def _is_out_of_memory(error):
+    # The CPU allocator raises a plain RuntimeError, so its message is checked too.
+    if isinstance(error, _TRANSIENT_ERRORS):
+        return True
+    message = str(error)
+    return "can't allocate memory" in message or "not enough memory" in message
+
+
+def _call(
+    fn,
+    ggml_type,
+    blocks,
+    fast_cpu,
+    dtype,
+    out = None,
+):
+    """(n_blocks, block) decoded values in dtype, written into out when given."""
+    if (
+        not fast_cpu
+        or blocks.device.type != "cpu"
+        or torch.compiler.is_compiling()
+        or _dispatch_mode_active("FAKE", "PROXY")
+    ):
+        # Inside a trace: Dynamo inlines the eager decode, and make_fx / fake tracing cannot run a compiled one.
+        return _eager(fn, blocks, dtype, out)
+    n, block = blocks.shape[0], GGML_BLOCK[ggml_type][0]
+    big, small = (
+        max(16, elems // block // 16 * 16)
+        for elems in (_CPU_COMPILE_ELEMS, _CPU_COMPILE_ELEMS // 4)
+    )
+    if 4 * n < small:
+        # A one-block slice keeps odd byte offsets that a compiled graph cannot view as wider ints.
+        return _eager(fn, blocks, dtype, out)
+    state = _CPU_DECODERS.get(ggml_type)
+    if state is None:
+        state = _CPU_DECODERS.setdefault(ggml_type, [0.0, None])
+    if state[1] is None:
+        after = _cpu_compile_after()
+        if after is None or state[0] < after:
+            start = time.perf_counter()
+            result = _eager(fn, blocks, dtype, out)
+            state[0] += time.perf_counter() - start
+            return result
+        with _CPU_DECODER_LOCK:
+            if state[1] is None:
+                if _cpu_compile_possible():
+                    # A table built while tracing breaks the graph, and torch 2.6 then recompiles the store on every call.
+                    with torch.device("cpu"):
+                        for name in _TABLE_BUILDERS:
+                            _table(name, torch.device("cpu"))
+                    state[1] = {}
+                else:
+                    state[1] = False
+    decoders = state[1]
+    if decoders is False:
+        return _eager(fn, blocks, dtype, out)
+    if out is None:
+        out = torch.empty((n, block), dtype = dtype, device = blocks.device)
+    key = _compile_key(ggml_type, out)
+    compiled = decoders.get(key)
+    if compiled is False:
+        return _eager(fn, blocks, dtype, out)
+    full = n - n % big
+    # Weights under one full slice are padded and nearly tie: they must not decide for the large ones.
+    race = full > 0 and compiled is not None and _races(ggml_type, key)
+    start_time = time.perf_counter() if race else 0.0
+    try:
+        if compiled is None:
+            with _CPU_DECODER_LOCK:
+                compiled = decoders.get(key)
+                if compiled is None:
+                    # Inside the try: a backend can refuse at construction as well as on the first call.
+                    compiled = torch.compile(_writer(fn, ggml_type, key), dynamic = False)
+                    decoders[key] = compiled
+            if compiled is False:
+                return _eager(fn, blocks, dtype, out)
+        # no_grad: one grad mode for every caller (forward, dX); inference mode is part of the key above.
+        with torch.no_grad():
+            for start in range(0, full, big):
+                _store(compiled, ggml_type, blocks[start : start + big], out[start : start + big])
+            # The rest in quarter slices, the last zero padded: two static graphs per type, little padded work.
+            for start in range(full, n, small):
+                piece = blocks[start : start + small]
+                if piece.shape[0] < small:
+                    piece = torch.cat(
+                        [piece, piece.new_zeros((small - piece.shape[0], piece.shape[1]))]
+                    )
+                if start + small <= n:
+                    _store(compiled, ggml_type, piece, out[start : start + small])
+                else:
+                    tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
+                    _store(compiled, ggml_type, piece, tail)
+                    out[start:n] = tail[: n - start]
+            if race:
+                _race(fn, ggml_type, key, blocks, dtype, time.perf_counter() - start_time)
+    except Exception as error:
+        if _is_out_of_memory(error):
+            # OOM is transient: this call runs eager; the next one retries the compiled decoder.
+            return _eager(fn, blocks, dtype, out)
+        decoders[key] = False
+        return _eager(fn, blocks, dtype, out)
+    return out

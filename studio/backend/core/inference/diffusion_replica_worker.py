@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child process of diffusion_card_replicas: a one-card image backend rendering the parent's requests, one at a time."""
-
 from __future__ import annotations
 
 import os
@@ -59,8 +57,16 @@ def main() -> int:
     message = conn.recv()
     if not message or message[0] != "load":
         return 2
+    load_account = message[2] if len(message) > 2 else None
     try:
-        backend.begin_load(**message[1])
+        from utils.account_context import AccountContext, bind_account, reset_account
+
+        load_token = bind_account(AccountContext(**load_account)) if load_account else None
+        try:
+            backend.begin_load(**message[1])
+        finally:
+            if load_token is not None:
+                reset_account(load_token)
         conn.send(("loaded", _wait_loaded(backend)))
     except BaseException as exc:  # noqa: BLE001 -- reported to the parent, which keeps serving on its own card
         conn.send(("load_failed", f"{type(exc).__name__}: {exc}"))
@@ -112,7 +118,9 @@ def main() -> int:
                 stop = True
         if "error" in box:
             exc = box["error"]
-            conn.send(("err", type(exc).__name__, str(exc)[:4000]))
+            # The base class names too: the parent re-raises a request error (any ValueError) as one.
+            kinds = tuple(c.__name__ for c in type(exc).__mro__)
+            conn.send(("err", type(exc).__name__, str(exc)[:4000], kinds))
         else:
             try:
                 conn.send(("ok", box.get("result")))

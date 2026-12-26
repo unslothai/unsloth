@@ -77,7 +77,6 @@ export const useMaterialStore = create<{
   strength: GlassStrengths;
   lens: LensMode;
   scope: BackgroundScope;
-  /** Not persisted: whether the current route is inside scope, set by WindowMaterialMount. */
   here: boolean;
   setMaterial: (material: WindowMaterial) => void;
   setEnabled: (enabled: boolean) => void;
@@ -149,7 +148,6 @@ export const useMaterialStore = create<{
           menus: typeof stored?.menus === "boolean" ? stored.menus : true,
           strength: sanitizeStrengths(stored?.strength),
           lens: sanitizeLens(stored?.lens),
-          // Glass applied everywhere before the setting existed.
           scope: sanitizeScope(stored?.scope, "all"),
         };
       },
@@ -162,9 +160,13 @@ async function setNativeVibrancy(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_native_vibrancy", { enabled });
 }
 
-/** The material drawn on this route: solid outside the glass scope. */
 export function useAppliedMaterial(): WindowMaterial {
   return useMaterialStore((s) => (s.here ? s.material : "solid"));
+}
+
+export function useThreadGlassCover(): boolean {
+  const material = useAppliedMaterial();
+  return material !== "solid" && material !== "transparent" && material !== "macos" && softwareCompositing();
 }
 
 export function useGlassStrength(): number {
@@ -174,16 +176,12 @@ export function useGlassStrength(): number {
 
 let nativeApplied = false;
 
-// WebKit repaints a glass surface's blurred shadows and backdrop whenever anything inside it
-// changes, and on CPU painting that dominates scrolling and typing. Its children get their own
-// layers there (index.css, data-glass-layers); Chromium composites these already.
+// WebKit repaints blurred glass when anything inside changes, so index.css gives its children their own layers.
 const WEBKIT_LAYERS =
   typeof navigator !== "undefined" &&
   /AppleWebKit/.test(navigator.userAgent) &&
   !/Chrom|Edg|Android/i.test(navigator.userAgent);
-// WebKitGTK (the Linux app) paints on the CPU, so two paint costs are swapped out there (index.css,
-// data-glass-cpu): Frosted's grain tile and Liquid 3D's wide blurred glows. Its blur, fills and
-// strength are Glass's own, as on every other platform.
+// WebKitGTK paints on CPU, so index.css swaps out Frosted grain and Liquid 3D glows.
 const WEBKIT_GTK =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
@@ -194,7 +192,6 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
   const scope = useMaterialStore((s) => s.scope);
   const welcome = useChatWelcomeShown();
   const strength = useGlassStrength();
-  // What the native shell settled on; the attribute also needs this route to be in scope.
   const [shown, setShown] = useState<WindowMaterial>("solid");
   const here =
     !route || inScope(scope, route === "chat" && welcome ? "newChat" : route);
@@ -204,7 +201,6 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
   useEffect(() => {
     const root = document.documentElement;
     const applied = shown === "solid" || !here ? null : shown;
-    // Transparent is the plain theme with see-through fills, so it takes none of the frosted glass rules.
     if (applied && applied !== "transparent") root.setAttribute("data-glass", applied);
     else root.removeAttribute("data-glass");
     root.toggleAttribute("data-glass-clear", applied === "transparent");
@@ -246,9 +242,7 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
     );
   }, [material, here]);
   useEffect(() => {
-    // Only where compositing is in software, which recomputes every blur on every frame; with a GPU glass
-    // keeps its blur while things move. The Linux app (WebKitGTK) included, when it renders without a GPU.
-    // Transparent has no blur, except on Windows Desktop, where its menus and dialogs carry one.
+    // Pause only under software compositing; transparent blurs only on Windows Desktop.
     const root = document.documentElement;
     const clearBlur =
       material === "transparent" &&
@@ -274,11 +268,11 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
       }
       return;
     }
-    // A transparent page over an opaque window would show the webview's blank fill.
+    // A transparent page over an opaque window shows a blank fill.
     void setNativeVibrancy(true)
       .then((applied) => {
         if (cancelled) {
-          // Switched away while the shell was applying it: undo a late success unless macOS is back.
+          // Undo a late native success unless macOS is selected again.
           if (!applied) return;
           if (useMaterialStore.getState().material === "macos") nativeApplied = true;
           else void setNativeVibrancy(false).catch(() => undefined);

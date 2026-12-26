@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-detection flips CHAT_ONLY after an MLX repair, so the warm default snapshot must be rechecked."""
-
 from __future__ import annotations
 
 import sys
@@ -38,7 +36,6 @@ def test_defaults_refresh_when_hardware_is_redetected(monkeypatch):
 
 
 def test_defaults_are_not_recomputed_without_a_redetect(monkeypatch):
-    """The refresh is keyed on the generation, not on every read."""
     monkeypatch.setattr(hw, "DETECTION_GENERATION", 5)
     calls = []
 
@@ -57,7 +54,6 @@ def test_defaults_are_not_recomputed_without_a_redetect(monkeypatch):
 
 
 def test_detection_generation_advances_on_every_settled_detection():
-    """The counter is what makes the staleness check possible."""
     before = hw.DETECTION_GENERATION
     hw.ensure_hardware_detected()
     hw.detect_hardware()
@@ -65,7 +61,7 @@ def test_detection_generation_advances_on_every_settled_detection():
 
 
 def test_a_forced_redetect_unpublishes_while_it_runs(monkeypatch):
-    """Unpublish detection during a forced pass, or health reads the reset CHAT_ONLY state as settled."""
+    """Health would read the reset CHAT_ONLY state as settled during a forced pass."""
     seen = []
 
     def _mid_pass():
@@ -82,8 +78,6 @@ def test_a_forced_redetect_unpublishes_while_it_runs(monkeypatch):
 
 
 def test_a_failed_forced_redetect_does_not_leave_detection_unpublished(monkeypatch):
-    """A failed forced pass must restore the detected state, or health answers provisionally forever."""
-
     def _boom():
         raise RuntimeError("probe exploded mid-pass")
 

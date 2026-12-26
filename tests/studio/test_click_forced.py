@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A forced click must scroll first: force=True also skips the scroll, and off-screen clicks fail."""
+"""force=True also skips the scroll, and off-screen clicks fail, so scroll first."""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ def test_it_scrolls_before_clicking() -> None:
 
 
 def test_the_click_is_still_forced() -> None:
-    """Dropping force would reintroduce the overlay interception it was added for."""
     loc = _FakeLocator()
     click_forced(loc)
     assert loc.click_kwargs == {"force": True}, (
@@ -50,15 +49,12 @@ def test_the_click_is_still_forced() -> None:
 
 
 def test_a_scroll_that_fails_does_not_stop_the_click() -> None:
-    """A failed scroll must not stop the click, so the element fails with Playwright's own error."""
     loc = _FakeLocator(scroll_raises = RuntimeError("no scrollable ancestor"))
     click_forced(loc)
     assert loc.calls == ["scroll", "click"]
 
 
 def test_a_failing_click_still_propagates() -> None:
-    """The helper must not swallow the thing it exists to report."""
-
     class _Boom(_FakeLocator):
         def click(self, **kwargs):
             self.calls.append("click")
@@ -70,7 +66,6 @@ def test_a_failing_click_still_propagates() -> None:
 
 
 def test_every_forced_click_in_the_suite_goes_through_the_helper() -> None:
-    """A bare click(force = True) outside the helper fails here, not twenty minutes into a Mac CI job."""
     here = Path(__file__).resolve().parent
     offenders = []
     for path in sorted(here.glob("playwright_*.py")):

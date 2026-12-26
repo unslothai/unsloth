@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A /chat?new=<uuid> view has no other recount trigger; a reload is retried by the dependency array."""
-
 from __future__ import annotations
 
 import json
@@ -18,6 +16,7 @@ from _node_harness import (
     run_harness,
     slice_between,
     source_path,
+    store_defaults,
 )
 
 REFRESH = source_path("studio/frontend/src/features/chat/utils/refresh-context-usage.ts")
@@ -25,10 +24,11 @@ PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
 STORE = source_path("studio/frontend/src/features/chat/stores/chat-runtime-store.ts")
 RUNTIME = source_path("studio/frontend/src/features/chat/hooks/use-chat-model-runtime.ts")
 MESSAGE_ORDER = source_path("studio/frontend/src/features/chat/utils/message-order.ts")
+DRAFT_PICK = source_path("studio/frontend/src/features/chat/utils/draft-project-pick.ts")
 
 TEMP = WORKDIR / "temp" / "new_chat_context_recount"
 
-SOURCES = (REFRESH, PROVIDER, STORE, RUNTIME, MESSAGE_ORDER)
+SOURCES = (REFRESH, PROVIDER, STORE, RUNTIME, MESSAGE_ORDER, DRAFT_PICK)
 
 BOUND_NAMES = {
     "activeThreadId",
@@ -44,6 +44,7 @@ BOUND_NAMES = {
     "modelLoading",
     "newThreadSwitchStateRef",
     "nonce",
+    "projectId",
     "paused",
     "tipId",
     "tipRunning",
@@ -58,7 +59,7 @@ BOUND_NAMES = {
 
 
 def _refresh_module_body() -> str:
-    """Body after the chat-history-storage import, minus later imports, which harness.ts cannot resolve."""
+    """Later imports are dropped because harness.ts cannot resolve them."""
     text = read(REFRESH)
     marker = 'from "./chat-history-storage";'
     rest = text[text.index(marker) + len(marker) :]
@@ -69,12 +70,10 @@ def _refresh_module_body() -> str:
 
 
 def _message_order_body() -> str:
-    """The replayed body must define orderBySelectedBranch, or the recount prices the wrong branch."""
     return read(MESSAGE_ORDER)
 
 
 def _component_effects(start: str, end: str) -> list[tuple[list[str], str]]:
-    """Every ``useEffect`` in one component as (dependency names, verbatim body)."""
     component = slice_between(read(PROVIDER), start, end)
     matches = re.findall(r"useEffect\(\(\) => \{\n(.*?)\n  \}, \[([^\]]*)\]\);", component, re.S)
     assert matches, f"{start} effects not found"
@@ -99,18 +98,15 @@ def _thread_recount_effects() -> list[tuple[list[str], str]]:
 
 
 def _store_reducers() -> str:
-    """The four reducers the recount goes through, verbatim."""
     text = read(STORE)
     checkpoint = slice_between(
         text,
         "setCheckpoint: (modelId, ggufVariant, options) =>",
-        "  setActiveThreadId: (activeThreadId) =>",
+        "  setActiveThreadId: (activeThreadId",
     )
-    active = slice_between(
-        text, "setActiveThreadId: (activeThreadId) =>", "applyThreadScopedSettings:"
-    )
+    active = slice_between(text, "setActiveThreadId: (activeThreadId", "applyThreadScopedSettings:")
     usage = slice_between(text, "setContextUsage: (contextUsage) =>", "setThreadContextUsage:")
-    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "}));")
+    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "})));")
     return (
         "  "
         + checkpoint.strip()
@@ -124,7 +120,6 @@ def _store_reducers() -> str:
 
 
 def _status_poll_adoption_tail() -> str:
-    """The status sync's setCheckpoint-plus-recount tail, verbatim (API / CLI loads hydrate here)."""
     return slice_between(
         read(RUNTIME),
         "        setCheckpoint(checkpointId, statusRes.gguf_variant);",
@@ -133,7 +128,7 @@ def _status_poll_adoption_tail() -> str:
 
 
 def _resident_fast_path() -> str:
-    """Slices only the adoption tail: the residency decision imports 17 collaborators, so it is stubbed."""
+    """Slices only the adoption tail; the residency decision imports too much, so it is stubbed."""
     return slice_between(
         read(RUNTIME),
         "          const confirmedStatus = await readPickStatus();",
@@ -143,7 +138,6 @@ def _resident_fast_path() -> str:
 
 
 def _history_usage_restore() -> str:
-    """The history loader's saved-usage restore and its recount call, verbatim."""
     return slice_between(
         read(PROVIDER),
         "        const checkpoint = store.params.checkpoint;",
@@ -174,12 +168,23 @@ export const world: any = {
   promptQueueByThreadId: {} as Record<string, { paused: boolean }>,
 };
 
+const NO_NEW_CHAT_MODEL = {
+  modelId: "",
+  ggufVariant: null,
+  loadId: null,
+  nativePathToken: null,
+  nativePathExpiresAtMs: null,
+};
 const state: any = {
+__STORE_DEFAULTS__
   activeThreadId: null,
   contextUsage: null,
   contextUsageByThreadId: {},
   params: { checkpoint: "", systemPrompt: "", systemVariables: "", maxTokens: 4096 },
   activeGgufVariant: null,
+  activeLoadId: null,
+  newChatModel: { ...NO_NEW_CHAT_MODEL },
+  chatOwnsModel: false,
   loadedContextLength: null,
   modelLoading: false,
   runningByThreadId: {},
@@ -271,6 +276,15 @@ __STORE_REDUCERS__
   // the tail depends on, so the merge is what this does.
   setParams: (params: any) =>
     set((current: any) => ({ params: { ...current.params, ...params } })),
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
 };
 
 export const useChatRuntimeStore: any = {
@@ -503,7 +517,7 @@ const renderedDeps: any[] = [];
 const newThreadSwitchStateRef: any = {
   // attempt mirrors the real ref: the effect reads `attempt + 1`, so omitting it makes
   // every attempt NaN and NaN !== NaN skips the deferred clear the switch armed.
-  current: { activeNonce: null, hasSwitched: false, attempt: 0, pendingSavedThreadIds: [] },
+  current: { activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, pendingSavedThreadIds: [] },
 };
 
 export function leaveNewChatForSavedThread(): void {
@@ -519,6 +533,7 @@ export function renderNewChatSwitch(props: any): void {
   const aui = auiFixture;
   const isLoading = props.isLoading;
   const nonce = props.nonce;
+  const projectId = props.projectId;
   // Compare keeps the shared provider mounted but stood down; the recount tests are
   // all about the view the user is looking at, so it defaults to on screen.
   const paused = props.paused ?? false;
@@ -539,6 +554,7 @@ export function renderNewChatSwitch(props: any): void {
     mainThreadId,
     newThreadSwitchStateRef,
     nonce,
+    projectId,
     paused,
     checkpoint,
     loadedContextLength,
@@ -560,9 +576,12 @@ HARNESS_RESIDENT = """
 // is either derived as the source derives it, or a collaborator this file does not
 // measure.
 export async function adoptResidentModel(props: any): Promise<void> {
+  const pickedInChat = false;
   const selection = "pick";
   const modelId: string = props.modelId;
   const loadPath: string = props.modelId;
+  // loadPathForEngine keeps loadPath off Strata.
+  const adoptPath: string = loadPath;
   const selectedCheckpoint: string | null = state.params?.checkpoint ?? null;
   const previousGgufVariant: string | null = state.activeGgufVariant ?? null;
   const pendingConfig: any = undefined;
@@ -618,6 +637,7 @@ __FAST_PATH__
 HARNESS_STATUS_POLL = """
 
 export async function adoptServerStatus(statusRes: any): Promise<void> {
+  const options: any = undefined;
   const selectedCheckpoint: string = state.params?.checkpoint ?? "";
   const checkpointId: string | null =
     statusRes.model_identifier ?? statusRes.active_model ?? null;
@@ -695,7 +715,10 @@ __RESTORE__
 
 
 def _harness_source() -> str:
-    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", _store_reducers())
+    reducers = _store_reducers()
+    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", reducers).replace(
+        "__STORE_DEFAULTS__", store_defaults(read(STORE), reducers)
+    )
     render = (
         HARNESS_RENDER.replace("__EFFECTS__", _rendered_effects(_new_chat_effects()))
         .replace("__RECOUNT_EFFECTS__", _rendered_effects(_thread_recount_effects()))
@@ -715,6 +738,7 @@ def _harness_source() -> str:
         prelude
         + slice_between(read(STORE), "type LocalMediaToolState =", "type MediaStatusSnapshot =")
         + _message_order_body()
+        + read(DRAFT_PICK)
         + _refresh_module_body()
         + render
         + resident
@@ -739,7 +763,7 @@ LOADED_MODEL = """
 
 
 def test_the_harness_stubs_every_name_refresh_context_usage_imports() -> None:
-    """Every chat-adapter name refresh-context-usage imports must be stubbed, or the recount stays 0."""
+    """An unstubbed chat-adapter import leaves the recount at 0."""
     text = read(REFRESH)
     block = re.search(r"import \{(.*?)\} from \"\.\./api/chat-adapter\";", text, re.S)
     assert block, "could not find the chat-adapter import block in refresh-context-usage.ts"
@@ -802,8 +826,7 @@ def test_the_harness_stubs_every_name_refresh_context_usage_imports() -> None:
 def test_a_new_chat_prices_its_empty_prompt_against_a_resident_gguf(
     before_status, expected_early_counts
 ):
-    """#7450: the empty New Chat request already carries a template, but this view reaches no other
-    recount trigger. It has to land on a count in either order, and open exactly one thread."""
+    """#7450: the New Chat view reaches no other recount trigger."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -856,7 +879,6 @@ def test_a_new_chat_prices_its_empty_prompt_against_a_resident_gguf(
 
 
 def test_a_backgrounded_new_chat_view_neither_opens_a_thread_nor_prices_one():
-    """While paused (compare keeps the provider mounted), no thread is opened or priced until it lifts."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -996,9 +1018,7 @@ def test_back_to_the_same_new_chat_nonce_switches_after_a_saved_thread():
     ids = ["missing", "null", "string", "nan", "infinity", "object"],
 )
 def test_a_count_that_is_not_a_finite_number_never_reaches_the_bar(reply):
-    """The response type is a compile-time assertion, so a 200 from anything but a matched backend
-    can put a non-number on the bar. ContextUsageBar's "nothing to show" guard is `used <= 0`,
-    which undefined does not satisfy, and its tooltip calls toLocaleString on it."""
+    """A 200 from a mismatched backend can put a non-number on the bar, past its `used <= 0` guard."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1020,6 +1040,32 @@ def test_a_count_that_is_not_a_finite_number_never_reaches_the_bar(reply):
         f"a reply of {reply} was published to the bar; it renders as "
         '"undefined / 8.2k" and throws from toLocaleString on hover'
     )
+
+
+def test_a_staged_attachment_follows_the_project_picked_for_the_draft():
+    out = _run(
+        textwrap.dedent(
+            f"""
+            // @ts-nocheck
+            import {{ carryDraftToProject, renderNewChatSwitch, seed, world }} from "./harness.ts";
+            {LOADED_MODEL}
+            const visit = async (nonce, projectId) => {{
+              renderNewChatSwitch({{ isLoading: false, nonce, projectId }});
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              return {{ switched: world.switchedToNewThread, cleared: world.clearedAttachments }};
+            }};
+            await visit("n1");
+            carryDraftToProject("p1", "n2");
+            const picked = await visit("n2", "p1");
+            const next = await visit("n3", "p1");
+            console.log(JSON.stringify({{ picked, next }}));
+            """
+        )
+    )
+    assert out == {
+        "picked": {"switched": 2, "cleared": 0},
+        "next": {"switched": 3, "cleared": 1},
+    }
 
 
 NO_LOCAL_MODEL = """
@@ -1064,8 +1110,7 @@ def test_the_bar_stays_hidden_when_there_is_nothing_to_price(
 
 
 def test_the_hydration_retry_stays_off_a_started_chat():
-    """The user sent a message before the status response landed, so a real completion owns the
-    bar. The retry effect re-runs on any model field change, so it needs its own guard."""
+    """The retry effect re-runs on any model field change, so it needs its own started-chat guard."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1141,7 +1186,6 @@ LIVE_INCOGNITO_BRANCH = """
     ],
 )
 def test_a_loaded_model_reprices_the_open_thread(world_setup, expected_sent, counted_model):
-    """Refills the per-thread cache after a model load by pricing the branch the next request would send."""
     expected_total = 12 + 25 * expected_sent if counted_model is None else None
     counted_model_setup = (
         "" if counted_model is None else f"world.countedModel = {json.dumps(counted_model)};"
@@ -1193,9 +1237,7 @@ def test_a_loaded_model_reprices_the_open_thread(world_setup, expected_sent, cou
     ],
 )
 def test_a_turn_sent_while_counting_drops_the_count(send_a_turn, expected_total):
-    """The recount publishes for the branch it priced. A run that starts after the branch is fixed
-    and is stopped before writing usage leaves contextUsage reference-equal to the snapshot, so the
-    total lands anyway -- short by the turn just sent, until the next completion."""
+    """A run stopped before writing usage leaves contextUsage unchanged, so a stale total would land."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1261,7 +1303,7 @@ def test_a_turn_sent_while_counting_drops_the_count(send_a_turn, expected_total)
     ids = ["run_starts_mid_count", "stopped_before_publish", "idle_and_unchanged"],
 )
 def test_a_count_taken_while_the_thread_is_running_is_dropped(running, grew, expected_total):
-    """Streaming grows a turn without moving its branch length or last id, so a mid-run count is dropped."""
+    """Streaming grows a turn without changing branch length or last id."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1332,8 +1374,7 @@ def test_a_count_taken_while_the_thread_is_running_is_dropped(running, grew, exp
     ],
 )
 def test_a_count_for_a_branch_mutated_without_growing_is_dropped(mutation, expected_total):
-    """The branch a count priced has to be identified by content, not size: a tool loop mutates
-    parts in place, so a size-based signature would publish a total for a stale prompt."""
+    """A tool loop mutates parts in place, so the branch is identified by content, not size."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1403,8 +1444,7 @@ def test_a_count_for_a_branch_mutated_without_growing_is_dropped(mutation, expec
     ids = ["sole_exchange_deleted", "branch_kept"],
 )
 def test_a_count_for_a_branch_that_was_emptied_is_dropped(empties, expected_total):
-    """Deleting the only exchange while a count is in flight does not touch contextUsage, so
-    the old conversation's total would land on the now-empty thread."""
+    """Deleting the only exchange mid-count does not touch contextUsage."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1468,9 +1508,7 @@ def test_a_count_for_a_branch_that_was_emptied_is_dropped(empties, expected_tota
 def test_history_hydration_keeps_saved_usage_it_restored(
     saved, expect_counts, expect_total, expect_completion
 ):
-    """The loader restores the last completion's own usage, exact and split into prompt and
-    completion. refreshContextUsage does not stand down for a value that was already there,
-    so recounting on top would publish an estimate with completionTokens 0 over it."""
+    """Recounting over restored exact usage would publish an estimate with completionTokens 0."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1527,7 +1565,6 @@ STORED_TURN = (
     ids = ["nothing_saved", "saved_is_another_model", "saved_matches_the_model"],
 )
 def test_history_hydration_shows_an_estimate_until_the_recount_lands(saved, expect_shown):
-    """The estimate uses the loader's own msgs, which the harness must bind or every history case throws."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1577,7 +1614,6 @@ _PATTERN_START = re.compile(r"\b(?:const|let)\s*([{\[])")
 
 
 def _declared_names(code: str) -> set[str]:
-    """Names bound by const or let, destructured ones included; nested patterns only over-collect."""
     names = set(_SIMPLE_BINDING.findall(code))
     for start in _PATTERN_START.finditer(code):
         depth, end = 0, start.start(1)
@@ -1603,7 +1639,6 @@ def test_declared_names_reads_destructuring():
 
 
 def test_the_harness_binds_every_loader_local_the_history_restore_reads() -> None:
-    """Locals the sliced restore block reads from above its slice must be declared by hydrateThreadUsage."""
     provider = read(PROVIDER)
     restore = _history_usage_restore()
     start = provider.index(restore)
@@ -1613,7 +1648,7 @@ def test_the_harness_binds_every_loader_local_the_history_restore_reads() -> Non
     assert (
         {"msgs", "branch", "store"} <= declared_above
     ), "could not read the loader's locals above the restore; this guard would check nothing"
-    # Code only: the block's comments name words that are locals elsewhere.
+    # Strip comments, since they name words that are locals elsewhere.
     code = re.sub(r"//[^\n]*", "", restore)
     declared_in_slice = _declared_names(code)
     read_from_above = sorted(
@@ -1621,9 +1656,7 @@ def test_the_harness_binds_every_loader_local_the_history_restore_reads() -> Non
         for name in declared_above - declared_in_slice
         if re.search(rf"(?<![\w$.]){re.escape(name)}\b", code)
     )
-    # The block's own inputs change (#13109 moved the estimate from `msgs` to the selected
-    # `branch`), so pin only what proves the scan works: the destructured `remoteId`, and at least
-    # one plain `const` from above the slice.
+    # The block's inputs change (#13109), so pin only what proves the scan works.
     assert "remoteId" in read_from_above and set(read_from_above) - {
         "remoteId"
     }, f"the guard no longer sees the restore read loader locals, only {read_from_above}"
@@ -1636,7 +1669,7 @@ def test_the_harness_binds_every_loader_local_the_history_restore_reads() -> Non
 
 
 def test_deep_research_recounts_before_the_model_decides():
-    """Deep Research does not guarantee a research run, so its request is priced like any other send."""
+    """Deep Research does not guarantee a research run, so it is priced like any send."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1657,9 +1690,7 @@ def test_deep_research_recounts_before_the_model_decides():
 
 
 def test_an_image_branch_is_declined_before_it_is_sent():
-    """The endpoint always 503s on images: /apply-template swaps each one for a short marker.
-    Declining client-side keeps the base64 out of the branch hash and out of a request body that
-    can run to megabytes, both of which are synchronous work on the UI thread."""
+    """The endpoint 503s on images; declining client-side also keeps base64 work off the UI thread."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1689,7 +1720,6 @@ def test_an_image_branch_is_declined_before_it_is_sent():
 
 
 def test_a_second_trigger_does_not_duplicate_an_in_flight_count():
-    """Dedupe must skip the second request itself; discarding only its result still does the work."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1731,9 +1761,7 @@ def test_a_second_trigger_does_not_duplicate_an_in_flight_count():
     ids = ["primary_pane", "compare_pane", "compare_finetuned_pane"],
 )
 def test_only_the_primary_pane_recounts_on_history_load(pane, expect_counts):
-    """refreshContextUsage drops a total whose thread is not activeThreadId, and a compare pane
-    deliberately never writes that. Counting there rebuilds the branch from storage and pays for
-    /apply-template and /tokenize to produce a number that cannot be shown."""
+    """A compare pane never writes activeThreadId, so its count could not be shown."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1755,7 +1783,6 @@ def test_only_the_primary_pane_recounts_on_history_load(pane, expect_counts):
 
 
 def test_a_trigger_skipped_behind_an_in_flight_count_is_replayed():
-    """A trigger skipped behind an in-flight count must be deferred and replayed, or the bar stays blank."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1805,7 +1832,7 @@ def test_a_trigger_skipped_behind_an_in_flight_count_is_replayed():
 
 
 def test_a_new_chat_recount_is_retried_after_a_background_run_ends():
-    """Unpersisted New Chat has no activeThreadId, so the effect must watch the run to retry the count."""
+    """Unpersisted New Chat has no activeThreadId, so the effect must watch the run to retry."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1850,8 +1877,7 @@ def test_a_new_chat_recount_is_retried_after_a_background_run_ends():
     ids = ["first_turn_sent_mid_count", "still_empty"],
 )
 def test_a_new_chat_count_is_dropped_once_its_first_run_starts(first_run_starts, expected_total):
-    """A New Chat count captures a null thread id, so it has no branch to compare. A first turn
-    files its run under "__default", the only witness that the bare-template total is now stale."""
+    """A New Chat count has a null thread id; only the "__default" run shows its total is stale."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -1884,9 +1910,7 @@ def test_a_new_chat_count_is_dropped_once_its_first_run_starts(first_run_starts,
 
 
 def test_adopting_the_resident_gguf_reprices_the_open_thread():
-    """Switching back to a local model that never left memory takes loadModel's already-resident
-    branch, which returns before the post-load recount. setCheckpoint blanks the bar and a mounted
-    thread does not rerun its history loader, so this branch must recount or the bar stays empty."""
+    """The already-resident branch returns before the post-load recount, so it must recount itself."""
     out = _run(
         textwrap.dedent(
             """
@@ -1933,7 +1957,7 @@ def test_adopting_the_resident_gguf_reprices_the_open_thread():
 
 
 def test_status_poll_adoption_reprices_when_a_local_checkpoint_is_already_selected():
-    """#10337: an API-loaded GGUF already selected in Studio left the bar blank until the next reply."""
+    """#10337: an API-loaded GGUF already selected in Studio left the bar blank."""
     out = _run(
         textwrap.dedent(
             """
@@ -2023,9 +2047,7 @@ DEEP_LINK_HYDRATING_AFTER_THE_LOADER = """
     ],
 )
 def test_a_thread_becoming_active_with_a_blank_bar_is_repriced(seed_script, scenario):
-    """#7450 again, from the two orderings the load-time and history-load recounts miss. Both end
-    with a thread the bar points at, a known model and window, and no usage, so the recount has to
-    run off the thread becoming active rather than off either independently timed callback."""
+    """#7450: the recount must run off the thread becoming active, not off either timed callback."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2091,8 +2113,7 @@ def test_a_thread_becoming_active_with_a_blank_bar_is_repriced(seed_script, scen
 def test_a_mounted_thread_revisited_without_a_countable_model_is_refilled(
     picked, saved_model, expected
 ):
-    """#10337: picking a cloud model (or none) wipes every thread's usage, and a chat already opened
-    this session never reruns the history loader, so switching back to it showed no bar at all."""
+    """#10337: a cloud pick wipes every thread's usage, and an opened chat never reruns its loader."""
     saved = (
         f'{{ promptTokens: 280, completionTokens: 20, totalTokens: 300, cachedTokens: 0, modelId: "{saved_model}" }}'
         if saved_model
@@ -2157,8 +2178,6 @@ def test_a_mounted_thread_revisited_without_a_countable_model_is_refilled(
     ids = ["run_ends_without_usage", "run_reports_usage"],
 )
 def test_a_cloud_estimate_is_repriced_after_a_run_but_exact_usage_stays(run_usage, expected):
-    """A cancelled or failed cloud run, or a provider that omits usage, leaves the pre-run estimate
-    on the bar; the run ending must re-estimate the new turn, while a reported count is kept."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2197,9 +2216,7 @@ def test_a_cloud_estimate_is_repriced_after_a_run_but_exact_usage_stays(run_usag
 
 @pytest.mark.parametrize("thread_id", ["thread-a", "__LOCALID_saved"])
 def test_the_cloud_refill_prices_the_mounted_branch_without_reading_storage(thread_id):
-    """The refill runs only for a mounted chat, whose runtime already holds the visible branch. A
-    storage read would 404 for a just-sent chat (Studio UI CI, IME smoke), and saved chats can carry
-    a runtime-minted __LOCALID_ id, so the id shape must not decide anything."""
+    """A storage read can 404 for a just-sent chat; saved chats may carry __LOCALID_ ids."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2229,28 +2246,24 @@ IMAGE_ONLY = '[{ type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }]'
 @pytest.mark.parametrize(
     ("parts", "saved", "gguf", "expected"),
     [
-        # The recount prices a text-only branch exactly; the estimate must stay out of its way.
         (
             '[{ type: "text", text: "describe this please" }]',
             "undefined",
             True,
             {"total": 62, "estimated": None, "counts": 1},
         ),
-        # It declines an image branch, which left the bar blank after a local model switch.
         (
             '[{ type: "text", text: "describe this please" }, { type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }]',
             "undefined",
             True,
             {"total": 9, "estimated": True, "counts": 0},
         ),
-        # That model's own saved count is restored, as the history loader would ...
         (
             IMAGE_ONLY,
             '{ promptTokens: 700, completionTokens: 9, totalTokens: 709, cachedTokens: 0, modelId: "unsloth/other-gguf" }',
             True,
             {"total": 709, "estimated": None, "counts": 0},
         ),
-        # ... unless it no longer fits a llama.cpp window ...
         (
             IMAGE_ONLY,
             '{ promptTokens: 9000, completionTokens: 9, totalTokens: 9009, cachedTokens: 0, modelId: "unsloth/other-gguf" }',
@@ -2264,7 +2277,7 @@ IMAGE_ONLY = '[{ type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }]'
             False,
             {"total": 9009, "estimated": None, "counts": 0},
         ),
-        # ... and legacy usage with no modelId is trusted under a known local window.
+        # Legacy usage with no modelId is trusted under a known local window.
         (
             IMAGE_ONLY,
             "{ promptTokens: 300, completionTokens: 9, totalTokens: 309, cachedTokens: 0 }",
@@ -2282,8 +2295,6 @@ IMAGE_ONLY = '[{ type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }]'
     ],
 )
 def test_a_media_chat_keeps_a_value_after_a_local_model_switch(parts, saved, gguf, expected):
-    """The recount refuses images, audio and video, so a chat carrying one showed a blank bar once
-    another local model loaded under it; the mounted branch fills it by the history loader's rules."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2317,14 +2328,14 @@ def test_a_media_chat_keeps_a_value_after_a_local_model_switch(parts, saved, ggu
 @pytest.mark.parametrize(
     ("picked", "tail", "saved", "expected"),
     [
-        # A resident GGUF stays loaded under a cloud pick; its window must not cap the cloud's count.
+        # A resident GGUF's window must not cap the cloud's count.
         (
             "external::openai::gpt-x",
             "",
             '{ promptTokens: 19000, completionTokens: 9, totalTokens: 20009, cachedTokens: 0, modelId: "external::openai::gpt-x" }',
             {"total": 20009, "estimated": None},
         ),
-        # A media turn whose run never answered follows the counted reply: that count is stale.
+        # An unanswered media turn follows the counted reply, so that count is stale.
         (
             "unsloth/other-gguf",
             ', { id: "m3", role: "user", createdAt: 3, content: [{ type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }], metadata: {} }',
@@ -2335,8 +2346,7 @@ def test_a_media_chat_keeps_a_value_after_a_local_model_switch(parts, saved, ggu
     ids = ["cloud_count_past_a_resident_gguf_window", "unanswered_media_turn_after_the_count"],
 )
 def test_the_refill_restores_only_a_count_that_describes_the_branch(picked, tail, saved, expected):
-    """A saved count is restored only when it is the branch tip's and the SELECTED model's window
-    (not a resident GGUF's under a cloud pick) admits it; otherwise the branch is estimated."""
+    """The SELECTED model's window applies, not a resident GGUF's under a cloud pick."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2364,8 +2374,7 @@ def test_the_refill_restores_only_a_count_that_describes_the_branch(picked, tail
 
 
 def test_the_cloud_refill_never_prices_another_mounted_thread():
-    """New Chat leaves the outgoing conversation mounted until the switch settles, so the runtime's
-    main thread can lag the store; pricing it then would put another chat's count on the bar."""
+    """New Chat leaves the outgoing thread mounted, so the runtime's main thread can lag the store."""
     out = _run(
         textwrap.dedent(
             """
@@ -2387,8 +2396,7 @@ def test_the_cloud_refill_never_prices_another_mounted_thread():
 
 @pytest.mark.parametrize("interruption", ["run_active", "load_still_cancelling"])
 def test_a_cloud_refill_waits_for_a_run_or_load_to_settle(interruption):
-    """Nothing is published while a run or a model load is in flight (a cancelled local load clears
-    usage again after the external pick); both settling must re-fire the refill on the new branch."""
+    """A cancelled local load clears usage again after the external pick."""
     if interruption == "run_active":
         interrupt = 'seed({ runningByThreadId: { "thread-a": true } });'
         settle = """
@@ -2443,8 +2451,7 @@ def test_a_cloud_refill_waits_for_a_run_or_load_to_settle(interruption):
     ids = ["mounted_with_a_new_turn", "mounted_unchanged", "still_unmounted"],
 )
 def test_a_stored_history_count_is_dropped_once_the_runtime_contradicts_it(mount, expected_total):
-    """A recount that falls back to storage runs before the thread is mounted, so it has no live
-    branch to sign. Ids survive both shapes: a different mounted tail means the total is stale."""
+    """A storage recount has no live branch to sign; a different mounted tail means it is stale."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2501,8 +2508,7 @@ def test_a_stored_history_count_is_dropped_once_the_runtime_contradicts_it(mount
     ids = ["output_only_audio", "audio_input_model", "plain_gguf"],
 )
 def test_an_output_only_audio_gguf_is_never_recounted(model_flags, expected_counts):
-    """A TTS GGUF sends through /audio/generate, which answers with no usage. A chat-template total
-    over the thread would park a number on the bar that describes nothing and nothing corrects."""
+    """A TTS GGUF's /audio/generate returns no usage, so nothing would correct a total."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2543,7 +2549,7 @@ def test_an_output_only_audio_gguf_is_never_recounted(model_flags, expected_coun
     ids = ["this_thread_running", "another_thread_running", "nothing_running"],
 )
 def test_no_count_is_issued_while_anything_is_generating(local_runs, expected_counts):
-    """No count while any run is live, local or external, since chat_count_tokens refuses them with 503."""
+    """chat_count_tokens refuses with 503 while any run is live, local or external."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -2572,9 +2578,7 @@ def test_no_count_is_issued_while_anything_is_generating(local_runs, expected_co
 
 
 def test_the_count_is_retried_once_the_run_finishes():
-    """Skipping is only safe because the run finishing re-fires the effect. The recount
-    component lists runActive in its dependency array for exactly this reason, so a count
-    skipped for being busy is not a count lost."""
+    """Skipping is safe only because runActive is an effect dependency, so a finished run re-fires it."""
     src = read(PROVIDER)
     recount = slice_between(
         src,

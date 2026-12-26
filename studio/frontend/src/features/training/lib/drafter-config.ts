@@ -30,7 +30,7 @@ export const DRAFTER_DEFAULTS: DrafterState = {
   drafterDraftSteps: DEFAULT_HYPERPARAMS.drafterDraftSteps,
 };
 
-// Backend bounds (models/training.py DrafterTrainingConfig): a half-typed field must not 422 the Start.
+// Backend bounds (DrafterTrainingConfig): half-typed fields must not 422.
 const MAX_EXAMPLES = [16, 100000] as const;
 const EPOCHS = [0.1, 20] as const;
 const DRAFT_STEPS = [1, 8] as const;
@@ -40,7 +40,12 @@ function clamp(value: number, [lo, hi]: readonly [number, number]): number {
 }
 
 export function isDrafterStrategy(value: unknown): value is DrafterStrategy {
-  return value === "auto" || value === "mtp" || value === "eagle3";
+  return (
+    value === "auto" ||
+    value === "mtp" ||
+    value === "eagle3" ||
+    value === "dspark"
+  );
 }
 
 export function isDrafterDataSource(
@@ -77,7 +82,6 @@ export function normalizeDrafterLearningRate(value: unknown): number | null {
     : null;
 }
 
-/** State from a saved run's / YAML file's `drafter` block; absent or malformed = feature off. */
 export function drafterStateFrom(value: unknown): DrafterState {
   if (typeof value !== "object" || value === null)
     return { ...DRAFTER_DEFAULTS };
@@ -97,7 +101,7 @@ export function drafterStateFrom(value: unknown): DrafterState {
   };
 }
 
-/** The request block for these settings, enabled or not (YAML keeps the user's settings either way). */
+/** Built even when disabled, so YAML keeps the user's settings. */
 export function drafterRequestFrom(
   state: DrafterState,
 ): DrafterTrainingRequest {
@@ -112,7 +116,6 @@ export function drafterRequestFrom(
   };
 }
 
-/** Runs the backend's drafter phase cannot take: embeddings, decision models, CPT, and image / audio fine-tunes. */
 export function drafterEligible(
   config: Pick<
     TrainingConfigState,
@@ -130,7 +133,9 @@ export function drafterEligible(
     config.modelType !== "embeddings" &&
     !config.isEmbeddingModel &&
     config.trainingMethod !== "cpt" &&
-    // A vision / audio model on a text dataset trains the text path, which the drafter supports.
+    config.trainingMethod !== "grpo" &&
+    config.trainingMethod !== "preference" &&
+    // Vision/audio models on a text dataset train the text path, which drafts fine.
     !(config.isVisionModel && config.isDatasetImage === true) &&
     !(config.isAudioModel && config.isDatasetAudio)
   );

@@ -13,12 +13,14 @@ export type LibrarySource = "uploaded" | "generated";
 
 export interface LibraryItem {
   id: string;
+  versions?: string[];
   name: string;
   fileName?: string;
   source: LibrarySource;
   contentType: string;
   sizeBytes: number | null;
   storageBytes?: number;
+  sandboxBytes?: number;
   fingerprint?: string;
   createdAt: number;
   updatedAt: number;
@@ -195,10 +197,12 @@ export async function moveLibraryLocation(
   return { locations: body.locations, leftBehind: body.leftBehind ?? null };
 }
 
-export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<void> {
-  await ensureOk(
+export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<string[]> {
+  const response = await ensureOk(
     await sendWrite("/api/library/items/delete", jsonInit("POST", { id, fingerprint })),
   );
+  // A desktop app can be newer than the backend it opens.
+  return ((await response.json()) as { versions?: string[] }).versions ?? [id];
 }
 
 export interface LibraryUploadBatch {

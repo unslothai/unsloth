@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backend-authored @skill loads before generation; contract in studio/SKILL_MENTIONS.md."""
+"""Contract in studio/SKILL_MENTIONS.md."""
 
 from __future__ import annotations
 
@@ -14,10 +14,14 @@ from collections import OrderedDict
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.backticks import backtick
 
-from core.inference.skills import SkillError, list_skills, read_skill_instructions
+from core.inference.context_window import _without_named_lines
+from core.inference.skills import SkillError, list_skills, read_skill_instructions, skill_in_scope
 from state.tool_approvals import (
+    DECISION_UNATTENDED,
+    TOOL_UNATTENDED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
+    decision_reason,
     new_approval_id,
     wait_tool_decision,
 )
@@ -46,7 +50,7 @@ _MENTION_MARKDOWN = MarkdownIt("commonmark").disable("inline")
 _MENTION_MARKDOWN.inline.ruler.at("backticks", _record_inline_code)
 
 
-# Each kind runs to the end of the text when unclosed, naming itself through its group.
+# An unclosed quote runs to the end of the text and sets its named group.
 _QUOTE_KINDS = {
     "double": r'"(?:\\.|[^"])*(?:"|(?P<double>\Z))',
     "curly_double": r"“(?:\\.|[^”])*(?:”|(?P<curly_double>\Z))",
@@ -73,7 +77,7 @@ def _mask_quoted(text: str) -> str:
 
 
 def mentioned_skill_names(text: str) -> list[str]:
-    """Only prose outside code, Markdown blockquotes, and balanced quotation spans."""
+    """Only prose outside code, blockquotes and balanced quotation spans counts."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     tokens = _MENTION_MARKDOWN.parse(text)
     lines = text.split("\n")
@@ -84,8 +88,7 @@ def mentioned_skill_names(text: str) -> list[str]:
         if token.type in ("blockquote_open", "fence", "code_block"):
             masked_lines.update(range(*token.map))
         elif token.type == "paragraph_open":
-            # User text is shown unrendered, so a reply typed right under a quote reads as its
-            # own line even though CommonMark folds it into the quote as a lazy continuation.
+            # User text is unrendered: a line typed under a quote is not quoted, though CommonMark folds it in.
             masked_lines.difference_update(
                 number
                 for number in range(token.map[0] + 1, token.map[1])
@@ -168,18 +171,15 @@ def load_mentioned_skills(
     protected_message_ids = None,
     permission_upgrade = None,
 ):
-    """Inject complete manifests before generation; never a partial one. Caller gates on read_skill.
-
-    Every user @mention is rebuilt into the system message on each request, oldest first, so later
-    turns resend the same system prompt until a skill is newly mentioned, edited or disabled.
-    """
+    """Rebuilds all user @mentions oldest first; the system prompt holds until a skill is newly mentioned/edited/disabled."""
     if not messages or not any(
         tool.get("function", {}).get("name") == "read_skill" for tool in (tools or [])
     ):
         return
     mention_turns = []
     for index, message in enumerate(messages):
-        text = _text(message) if message.get("role") == "user" else ""
+        # A line of an attached file is not a mention the user typed.
+        text = _without_named_lines(_text(message)) if message.get("role") == "user" else ""
         names = _cached_mentioned_skill_names(text) if "@" in text else []
         if names:
             mention_turns.append((index, names))
@@ -199,7 +199,7 @@ def load_mentioned_skills(
             " never claim to have run one, and tell the user a script needs Unsloth Studio's"
             " local Tools."
         )
-    # @john is a person, not a skill: no card or approval. Known-but-unusable skills report unavailable.
+    # @john is a person, not a skill: no card or approval.
     try:
         known = list_skills()
     except (SkillError, OSError):
@@ -210,7 +210,11 @@ def load_mentioned_skills(
         if s["valid"] and not s["shadowed"] and s.get("user_invocable") is False
     }
     known_names = {s["name"] for s in known} - agent_only
-    loadable = {s["name"] for s in known if s["valid"] and not s["shadowed"] and s["enabled"]}
+    loadable = {
+        s["name"]
+        for s in known
+        if s["valid"] and not s["shadowed"] and s["enabled"] and skill_in_scope(s["name"])
+    }
     request_permissions = normalize_tool_permissions(permission_mode, bypass_permissions)
     budget = (
         min(_MAX_LOAD_BYTES, max(0, int(context_length) * 2)) if context_length else _MAX_LOAD_BYTES
@@ -219,7 +223,7 @@ def load_mentioned_skills(
     reads: dict[str, str | SkillError] = {}
     for index, names in mention_turns:
         is_latest = index == latest_index
-        # Only a result the caller keeps through fitting; otherwise the manifest goes in the system prompt.
+        # Reuse only a result the caller keeps through fitting.
         reuse_tool_result = is_latest and protected_message_ids is not None
         for name in names:
             if name not in known_names:
@@ -254,7 +258,9 @@ def load_mentioned_skills(
                     abort_tool_decision(slot, approval_id)
                 if verdict != "allow":
                     detail = (
-                        f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
+                        f"Skill @{name} not loaded: {TOOL_UNATTENDED_MESSAGE}"
+                        if decision_reason(slot) == DECISION_UNATTENDED
+                        else f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
                     )
                     _append_system(messages, detail)
                     yield {**event, "status": "unavailable", "detail": detail}

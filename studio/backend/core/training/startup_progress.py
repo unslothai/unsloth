@@ -1,11 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Truthful first-step milestones shared by SFT, vision, audio, decision and embedding callbacks."""
-
 STARTING = "Starting training loop..."
 ACTIVE = "Training in progress..."
 WAITING_FOR_LOSS = "First training step finished. Waiting for the first loss measurement..."
+
+
+def retire_substep_hook(callback) -> None:
+    """After the first optimizer step, use the base no-op: an on_substep_end override stops offload_layers windows."""
+    import types
+
+    from transformers import TrainerCallback
+
+    callback.on_substep_end = types.MethodType(TrainerCallback.on_substep_end, callback)
+
+
+def restore_substep_hook(callback) -> None:
+    callback.__dict__.pop("on_substep_end", None)
 
 
 class TrainingStartupProgress:

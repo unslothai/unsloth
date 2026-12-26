@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AdvancedGpuSlider } from "./advanced-gpu-slider";
+import "@/i18n/en/surfaces";
+import { AdvancedGpuSlider, GpuSliderStackedContext } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { ArrowTurnBackwardIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowTurnBackwardIcon,
+  Cancel01Icon,
+  DragDropVerticalIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -110,6 +115,7 @@ import {
   resolveSpeculativeType,
   SPECULATIVE_TYPE_LABELS,
 } from "@/lib/speculative-modes";
+import { translate, type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -177,6 +183,7 @@ import {
 } from "../model-config/llama-extra-args";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
@@ -262,7 +269,17 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
+import { withSavedSizing } from "../model-config/loaded-config-sizing";
+import {
+  DeleteConfirmDialog,
+  type EngramTableDetail,
+  deleteEngramTable,
+  formatBytes,
+  listGgufVariants,
+  useCachedLoraAdapters,
+  useGgufVariantsCacheVersion,
+} from "@/features/hub";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -297,37 +314,52 @@ const LABEL_CLASS_WRAP =
   "min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground";
 const CONTROL_SURFACE =
   "rounded-full border-transparent bg-[var(--panel-input-surface)] hover:bg-[var(--panel-input-surface-hover)] dark:bg-[var(--panel-input-surface)] dark:hover:bg-[var(--panel-input-surface-hover)]";
-// Fixed width so the box does not jump under the caret; narrow for a ~240px panel.
 const INPUT_WIDTH_CLASS = "w-[calc(84px*var(--ui-space-scale,1))] shrink-0";
 const SELECT_WIDTH_CLASS = "w-auto max-w-full shrink-0";
 const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 ${SELECT_WIDTH_CLASS} [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate [&>svg]:shrink-0`;
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
 
-// Bare number: "auto (2048)" overflows the 84px field.
 function autoFieldProps(served: number | null | undefined) {
   return served != null
-    ? { placeholder: String(served), title: `Auto: ${served} in use` }
-    : { placeholder: "auto" };
+    ? { placeholder: String(served), title: translate("modelConfigPage.common.autoInUse", { value: served }) }
+    : { placeholder: translate("modelConfigPage.common.autoPlaceholder") };
 }
 
-const KV_CACHE_DTYPE_DEFAULT = "f16";
+const KV_CACHE_DTYPE_AUTO = "auto";
+
+function optionLabel(
+  t: (key: TranslationKey) => string,
+  label: string | { key: TranslationKey },
+): string {
+  return typeof label === "string" ? label : t(label.key);
+}
+
+function kvCacheAutoLabel(inUse: string | null | undefined): string {
+  return inUse
+    ? translate("modelConfigPage.common.autoWithValue", { value: inUse })
+    : translate("modelConfigPage.common.auto");
+}
+
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
-  string
+  string | { key: TranslationKey }
 > = {
-  auto: "Auto",
+  auto: { key: "modelConfigPage.common.auto" },
   mtp: "MTP",
   dflash: "DFlash",
   dspark: "DSpark",
   eagle3: "EAGLE-3",
   ngram: "Ngram",
-  off: "Off",
+  off: { key: "modelConfigPage.common.off" },
 };
 
-const LOAD_MODE_LABELS: Record<(typeof LOAD_MODES)[number], string> = {
-  auto: "Auto",
-  none: "None",
+const LOAD_MODE_LABELS: Record<
+  (typeof LOAD_MODES)[number],
+  string | { key: TranslationKey }
+> = {
+  auto: { key: "modelConfigPage.common.auto" },
+  none: { key: "modelConfigPage.loadMode.none" },
   mmap: "mmap",
   mlock: "mlock",
   "mmap+mlock": "mmap+mlock",
@@ -337,7 +369,6 @@ const LOAD_MODE_LABELS: Record<(typeof LOAD_MODES)[number], string> = {
 // Mirrors _LOAD_MODE_MLOCK_VALUES | _LOAD_MODE_RESERVING_VALUES in llama_server_args.py.
 const RAM_RESERVING_LOAD_MODES = new Set(["none", "mlock", "mmap+mlock"]);
 
-/** null when the pick reaches the command line untouched; Keep resident wins outright. */
 function loadModeOverrideNotice(
   mode: string | null,
   settings: ModelMemorySettings | null,
@@ -348,15 +379,14 @@ function loadModeOverrideNotice(
   if (settings.keepResident && !settings.noRamReserve) {
     return mode === "mmap+mlock"
       ? null
-      : "This will be replaced by mmap+mlock: Keep model in GPU memory, in Settings, owns how the weights are held.";
+      : translate("modelConfigPage.loadMode.replacedByKeepResident");
   }
   if (settings.noRamReserve && RAM_RESERVING_LOAD_MODES.has(mode)) {
-    return "This will be removed: Don't reserve system RAM, in Settings, chooses the loading policy. Supported Windows builds skip the mapping for a full GPU offload; other placements use the default mmap path.";
+    return translate("modelConfigPage.loadMode.removedByNoRamReserve");
   }
   return null;
 }
 
-/** Hard floor 2, else served slots; a build without --kv-unified serves one slot. */
 function effectiveBatchFloor(
   requestedSlots: number | null | undefined,
   limits:
@@ -389,7 +419,6 @@ function hasNonDefaultAdvanced(config: PerModelConfig): boolean {
     config.disableVision ||
     config.engramPrecision != null ||
     config.chatTemplateOverride != null ||
-    // Hidden flags change behaviour, so do not open collapsed claiming defaults.
     (config.llamaExtraArgs != null && config.llamaExtraArgs.length > 0) ||
     (config.gpuMemoryMode ?? "auto") !== "auto" ||
     (config.gpuLayers != null && config.gpuLayers >= 0) ||
@@ -484,20 +513,23 @@ function ChatTemplateSetting({
   onEditTemplate: () => void;
   readOnly?: boolean;
 }) {
+  const t = useT();
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={LABEL_CLASS}>Chat Template</span>
+        <span className={LABEL_CLASS}>{t("modelConfigPage.chatTemplate.label")}</span>
         <InfoHint>
           {readOnly
-            ? "Preview the model's chat template. This backend cannot take a custom one."
-            : "Replace the model's chat template with custom Jinja. Applies on load."}
+            ? t("modelConfigPage.chatTemplate.readOnlyHint")
+            : t("modelConfigPage.chatTemplate.hint")}
         </InfoHint>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {readOnly ? null : (
           <span className="text-ui-12 text-muted-foreground">
-            {config.chatTemplateOverride ? "Custom" : "Default"}
+            {config.chatTemplateOverride
+              ? t("modelConfigPage.chatTemplate.custom")
+              : t("modelConfigPage.common.default")}
           </span>
         )}
         <Button
@@ -507,12 +539,14 @@ function ChatTemplateSetting({
           className={`h-8 px-3.5 text-ui-13 ${CONTROL_SURFACE}`}
           onClick={onEditTemplate}
         >
-          {readOnly ? "View" : "Edit"}
+          {readOnly ? t("modelConfigPage.chatTemplate.view") : t("modelConfigPage.chatTemplate.edit")}
         </Button>
       </div>
     </div>
   );
 }
+
+const formatCount = (v: number) => v.toLocaleString();
 
 function MaxSeqLengthSetting({
   value,
@@ -539,9 +573,9 @@ function MaxSeqLengthSetting({
   unknownLabel?: string;
   hint?: string;
 }) {
-  const label = isMlx ? "Context" : "Max Seq Length";
+  const t = useT();
+  const label = isMlx ? t("modelConfigPage.context.label") : t("modelConfigPage.context.maxSeqLength");
   const { draft, sliderProps } = useSliderDraft(
-    // Clamped, or the first nudge would jump from the shown number to the bound.
     Math.min(Math.max(value, MAX_SEQ_LENGTH_MIN), max),
     onChange,
   );
@@ -553,12 +587,11 @@ function MaxSeqLengthSetting({
           <span className={LABEL_CLASS}>{label}</span>
           <InfoHint>
             {hint ?? (isMlx
-              ? "Tokens of context the model is sized for." +
+              ? t("modelConfigPage.context.mlxHint") +
                 (fittedToMemory
-                  ? " Fitted to this machine's memory, which is less than the model's own " +
-                    "window. Set a length to ask for a different one."
+                  ? ` ${t("modelConfigPage.context.mlxFittedHint")}`
                   : "")
-              : "Maximum context window in tokens. Applies on load.")}
+              : t("modelConfigPage.context.maxSeqLengthHint"))}
           </InfoHint>
         </div>
         <NumericValueInput
@@ -569,6 +602,7 @@ function MaxSeqLengthSetting({
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
           displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          formatValue={formatCount}
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -612,13 +646,12 @@ function GgufContextLengthSetting({
   inputRef?: Ref<NumericValueInputHandle>;
   onChange: (value: number) => void;
   renderWarning: (value: number) => ReactNode;
-  // The narrow Run settings sidebar has no room for the slider beside the label and value.
   stacked?: boolean;
 }) {
-  // Auto (0) shows as a full bar; once a number is set, the far right is the real max.
-  // Within a step of max counts: Radix rounds from min and may never land on max.
+  const t = useT();
+  // Auto (0) shows a full bar. Within a step of max counts, as Radix may never land on max.
   const isMaxPosition = (v: number) => v > max - CONTEXT_SLIDER_STEP;
-  // A keyed move down stays a decrement, or an off-grid max would snap the keyboard back.
+  // A keyed move down stays a decrement, or an off-grid max snaps the keyboard back.
   const keyed = useRef(false);
   const toSlider = (v: number) => (v === 0 ? max : v);
   const fromSlider = (v: number) =>
@@ -637,30 +670,27 @@ function GgufContextLengthSetting({
       type="button"
       onClick={() => onChange(0)}
       className="inline-flex size-[calc(18px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      aria-label="Reset context to Auto"
-      title="Reset to Auto"
+      aria-label={t("modelConfigPage.context.resetAria")}
+      title={t("modelConfigPage.context.resetTitle")}
     >
       <HugeiconsIcon icon={ArrowTurnBackwardIcon} className="size-4" strokeWidth={2} />
     </button>
   );
   const label = (
-    // The hint and reset float after the label, so the slider's left gap counts from its text.
+    // The hint and reset float after the label, so the left gap counts from its text.
     <div className="relative flex shrink-0 items-center">
-      <span className={LABEL_CLASS}>Context</span>
+      <span className={LABEL_CLASS}>{t("modelConfigPage.context.label")}</span>
       <span className="absolute left-full ml-1.5 flex items-center gap-1">
         <InfoHint>
-          The model&apos;s context window. Auto (a full bar) picks one that
-          fits while keeping GPU speed; the reset button returns to it. A
-          number requests an exact context window, up to{" "}
-          {max.toLocaleString()} tokens; larger ones use more memory.
+          {t("modelConfigPage.context.ggufHint", { max: max.toLocaleString() })}
           {isAuto && activeLoadedContext != null
-            ? ` Auto currently selected ${activeLoadedContext.toLocaleString()} tokens.`
+            ? ` ${t("modelConfigPage.context.autoSelected", { tokens: activeLoadedContext.toLocaleString() })}`
             : ""}
           {isAuto && refitsLoadedContext != null
-            ? ` The loaded ${refitsLoadedContext.toLocaleString()} tokens were fitted to other settings; Auto fits again on load.`
+            ? ` ${t("modelConfigPage.context.refitted", { tokens: refitsLoadedContext.toLocaleString() })}`
             : ""}
           {nativeContextLength != null
-            ? ` This model's native context is ${nativeContextLength.toLocaleString()} tokens.`
+            ? ` ${t("modelConfigPage.context.native", { tokens: nativeContextLength.toLocaleString() })}`
             : ""}
         </InfoHint>
         {stacked ? null : reset}
@@ -681,13 +711,13 @@ function GgufContextLengthSetting({
           keyed.current = false;
         }}
         className={stacked ? undefined : "ml-12 mr-7 min-w-0 flex-1"}
-        aria-label="Context"
+        aria-label={t("modelConfigPage.context.label")}
         thumbValueText={(v) =>
           !(isMaxPosition(v) && value === 0)
-            ? `${(isMaxPosition(v) ? max : v).toLocaleString()} tokens`
+            ? t("modelConfigPage.context.tokens", { tokens: (isMaxPosition(v) ? max : v).toLocaleString() })
             : activeLoadedContext != null && autoValue != null
-              ? `Auto, currently ${autoValue.toLocaleString()} tokens`
-              : "Auto"
+              ? t("modelConfigPage.context.autoCurrently", { tokens: autoValue.toLocaleString() })
+              : t("modelConfigPage.common.auto")
         }
       />
     ) : null;
@@ -701,10 +731,11 @@ function GgufContextLengthSetting({
         max={max}
         step={1}
         onChange={onChange}
-        displayValue={isAuto ? "Auto" : undefined}
+        displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        formatValue={formatCount}
         emptyOnFocus={isAuto && autoValue == null}
-        placeholder={isAuto ? "Auto" : undefined}
-        ariaLabel="Context"
+        placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        ariaLabel={t("modelConfigPage.context.label")}
         className={NUMBER_INPUT_CLASS}
         fixedWidth={true}
         size={8}
@@ -742,13 +773,13 @@ function DiffusionContextNote({
   requested: number | null;
   loadedContext: number | null;
 }) {
+  const t = useT();
   if (loadedContext == null || value !== requested || value === loadedContext) {
     return null;
   }
   return (
     <p className="text-ui-11 text-amber-500">
-      DiffusionGemma did not apply this value. It sized the context to fit
-      memory and is running with {loadedContext.toLocaleString()} tokens.
+      {t("modelConfigPage.context.diffusionNotApplied", { tokens: loadedContext.toLocaleString() })}
     </p>
   );
 }
@@ -758,9 +789,9 @@ function clampMaxSeqLength(value: number, max: number): number {
   return Math.max(MAX_SEQ_LENGTH_MIN, Math.min(max, normalized));
 }
 
-function VramBudgetRow() {
+function VramBudgetRow({ showMoeReserve }: { showMoeReserve: boolean }) {
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
-  return <VramBudgetControl modelLoading={modelLoading} />;
+  return <VramBudgetControl modelLoading={modelLoading} showMoeReserve={showMoeReserve} />;
 }
 
 function GpuMemorySettings({
@@ -782,6 +813,7 @@ function GpuMemorySettings({
   gpuLayersInputRef?: Ref<NumericValueInputHandle>;
   moeLayersInputRef?: Ref<NumericValueInputHandle>;
 }) {
+  const t = useT();
   const mode = config.gpuMemoryMode ?? "auto";
   const isManual = mode === "manual";
   const gpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
@@ -794,14 +826,18 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion);
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
   const showGpuPicker = (gpuContext.ids?.length ?? 0) > 1;
   const isGpuChecked = (index: number) =>
     selectedGpuIds === null || selectedGpuIds.includes(index);
-  // List order is the device order the backend pins, so a re-checked GPU goes to the end.
+  // List order is the device order the backend pins.
   const orderedGpuIds = selectedGpuIds ?? gpuContext.ids ?? [];
   // Mirrors the backend's --tensor-split gate.
   const splitTotal = Math.max(0, Math.min(gpuLayers, gpuLayersMax));
@@ -854,12 +890,84 @@ function GpuMemorySettings({
         : [...orderedGpuIds, index],
     );
   };
-  const orderedPinnableDevices = [
-    ...orderedGpuIds
-      .map((id) => pinnableDevices.find((d) => d.index === id))
-      .filter((d): d is SystemGpuDevice => d !== undefined),
-    ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
-  ];
+  const [dragOrder, setDragOrder] = useState<number[] | null>(null);
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const gpuListRef = useRef<HTMLDivElement>(null);
+  const shownGpuOrder = dragOrder ?? orderedGpuIds;
+  const gpuDrag = useRef<{ row: HTMLElement; grab: number; clientY: number } | null>(null);
+  const placeDraggedGpu = () => {
+    const list = gpuListRef.current;
+    const drag = gpuDrag.current;
+    if (!list || !drag) return;
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-gpu-row]")].filter((el) =>
+      shownGpuOrderRef.current.includes(Number(el.dataset.gpuRow)),
+    );
+    const min = Math.min(...rows.map((el) => el.offsetTop));
+    const max = Math.max(...rows.map((el) => el.offsetTop + el.offsetHeight)) - drag.row.offsetHeight;
+    const pointerTop = drag.clientY - list.getBoundingClientRect().top - drag.grab;
+    const top = Math.min(max, Math.max(min, pointerTop));
+    drag.row.style.transform = `translateY(${top - drag.row.offsetTop}px)`;
+    // Slot from the unclamped pointer: clamped centres tie at the ends.
+    return { rows, center: pointerTop + drag.row.offsetHeight / 2 };
+  };
+  const shownGpuOrderRef = useRef(shownGpuOrder);
+  shownGpuOrderRef.current = shownGpuOrder;
+  useLayoutEffect(() => {
+    placeDraggedGpu();
+  });
+  // Not motion's Reorder: its layout projection misplaced cards inside the scrolling panel.
+  const startGpuDrag = (id: number, event: React.PointerEvent<HTMLButtonElement>) => {
+    const list = gpuListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-gpu-row="${id}"]`);
+    if (!list || !row) return;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    gpuDrag.current = {
+      row,
+      grab: event.clientY - row.getBoundingClientRect().top,
+      clientY: event.clientY,
+    };
+    let order = [...orderedGpuIds];
+    setDraggingId(id);
+    const move = (e: PointerEvent) => {
+      if (!gpuDrag.current) return;
+      gpuDrag.current.clientY = e.clientY;
+      const placed = placeDraggedGpu();
+      if (!placed) return;
+      const others = order.filter((gpu) => gpu !== id);
+      const at = placed.rows.filter(
+        (el) => Number(el.dataset.gpuRow) !== id && el.offsetTop + el.offsetHeight / 2 < placed.center,
+      ).length;
+      const next = [...others.slice(0, at), id, ...others.slice(at)];
+      if (next.some((gpu, i) => gpu !== order[i])) {
+        order = next;
+        setDragOrder(next);
+      }
+    };
+    const end = () => {
+      if (!gpuDrag.current) return;
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      handle.removeEventListener("lostpointercapture", end);
+      gpuDrag.current = null;
+      row.style.transform = "";
+      setDraggingId(null);
+      commitDragOrder(order);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+    handle.addEventListener("lostpointercapture", end);
+  };
+  const commitDragOrder = (next: number[]) => {
+    setDragOrder(null);
+    if (next.every((id, i) => id === orderedGpuIds[i])) return;
+    commitGpuIds(
+      next,
+      splitIsCustom ? next.map((id) => tensorSplit[orderedGpuIds.indexOf(id)]) : null,
+    );
+  };
   const moveGpu = (index: number, delta: -1 | 1) => {
     const from = orderedGpuIds.indexOf(index);
     const to = from + delta;
@@ -877,16 +985,16 @@ function GpuMemorySettings({
     <>
       <div className={isDiffusion ? "hidden" : ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>GPU Memory</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.gpuMemory.label")}</span>
           <InfoHint>
             <div className="flex flex-col gap-1.5">
               <div>
-                <span className="font-medium">Default:</span> Unsloth fits the
-                model and context to your GPUs.
+                <span className="font-medium">{t("modelConfigPage.common.defaultColon")}</span>{" "}
+                {t("modelConfigPage.gpuMemory.defaultHint")}
               </div>
               <div>
-                <span className="font-medium">Manual:</span> set GPU Layers
-                yourself.
+                <span className="font-medium">{t("modelConfigPage.common.manualColon")}</span>{" "}
+                {t("modelConfigPage.gpuMemory.manualHint")}
               </div>
             </div>
           </InfoHint>
@@ -917,45 +1025,35 @@ function GpuMemorySettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value="auto">Default</SelectItem>
-            <SelectItem value="manual">Manual</SelectItem>
+            <SelectItem value="auto">{t("modelConfigPage.common.default")}</SelectItem>
+            <SelectItem value="manual">{t("modelConfigPage.common.manual")}</SelectItem>
           </SelectContent>
         </Select>
       </div>
       {!isDiffusion && (!isManual || autoLayers) && gpuDevices.length > 0 && (
-        <VramBudgetRow />
+        <VramBudgetRow showMoeReserve={!isManual} />
       )}
       {!isDiffusion && isManual && (
         <>
           <AdvancedGpuSlider
-            label="GPU Layers"
+            label={t("modelConfigPage.gpuMemory.gpuLayers")}
             inputRef={gpuLayersInputRef}
             value={Math.max(GPU_LAYERS_AUTO, Math.min(gpuLayers, gpuLayersMax))}
             min={GPU_LAYERS_AUTO}
             max={gpuLayersMax}
             onChange={(v) => update(gpuLayersPatch(v))}
-            format={(v) => (v < 0 ? "Auto" : undefined)}
-            info={
-              <>
-                Layers to keep on the GPU (--gpu-layers); the rest run on CPU.
-                Auto sizes the split to fit VRAM.
-              </>
-            }
+            format={(v) => (v < 0 ? t("modelConfigPage.common.auto") : undefined)}
+            info={<>{t("modelConfigPage.gpuMemory.gpuLayersHint")}</>}
           />
           {showMoeSlider && (
             <AdvancedGpuSlider
-              label="MoE Layers on CPU"
+              label={t("modelConfigPage.gpuMemory.moeLayers")}
               inputRef={moeLayersInputRef}
               value={Math.min(nCpuMoe, moeLayersMax)}
               min={0}
               max={moeLayersMax}
               onChange={(v) => update({ nCpuMoe: v })}
-              info={
-                <>
-                  Keep the experts of this many MoE layers on the CPU
-                  (--n-cpu-moe) to save VRAM. 0 keeps every expert on the GPU.
-                </>
-              }
+              info={<>{t("modelConfigPage.gpuMemory.moeLayersHint")}</>}
             />
           )}
         </>
@@ -963,17 +1061,16 @@ function GpuMemorySettings({
       {showGpuPicker && (
         <div className="space-y-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>GPUs</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.gpus.label")}</span>
             <InfoHint>
-              Unsloth picks GPUs automatically. Checking them here limits it to
-              those.
+              {t("modelConfigPage.gpus.hint")}
               {!isDiffusion &&
-                " Their order here is the order the model gets them."}{" "}
-              Keep at least one selected.
+                ` ${t("modelConfigPage.gpus.orderHint")}`}{" "}
+              {t("modelConfigPage.gpus.keepOne")}
               {showSplit &&
                 (splitIsPercent
-                  ? " The number beside each is its share of every layer, in percent (--tensor-split)."
-                  : " The numbers set the relative layer split (--tensor-split). Max Memory Usage shows the resulting placement when available.")}
+                  ? ` ${t("modelConfigPage.gpus.splitPercentHint")}`
+                  : ` ${t("modelConfigPage.gpus.splitWeightHint")}`)}
             </InfoHint>
             {showSplit && splitIsCustom && (
               <button
@@ -981,89 +1078,145 @@ function GpuMemorySettings({
                 className="ml-auto shrink-0 rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground"
                 onClick={() => update({ tensorSplit: null })}
               >
-                Reset split
+                {t("modelConfigPage.gpus.resetSplit")}
               </button>
             )}
           </div>
-          <div className="flex flex-col gap-2">
-            {orderedPinnableDevices.map((d, position) => (
-              <div
-                key={d.index}
-                className="flex items-center justify-between gap-3"
-              >
-                <span className="min-w-0 break-words text-ui-12 text-muted-foreground">
-                  GPU {d.index}: {d.name}
-                  {d.memoryTotalGb
-                    ? ` · ${Math.round(d.memoryTotalGb)} GiB`
-                    : ""}
-                  {(d.pcieLinkWidth || d.pcieLinkGen) ? (
-                    <span className="whitespace-nowrap">
-                      {" · PCIe"}{d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}
-                      {d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}
-                    </span>
-                  ) : null}
-                </span>
-                {showSplit && isGpuChecked(d.index) && (
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <NumericValueInput
-                      value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
-                      min={0}
-                      max={splitScale}
-                      step={1}
-                      onChange={(v) => setSplitShare(d.index, v)}
-                      derived={!splitIsCustom}
-                      ariaLabel={
-                        splitIsPercent
-                          ? `Share of each layer on GPU ${d.index}, percent`
-                          : `Layer split weight for GPU ${d.index}`
-                      }
-                      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0"
-                      fixedWidth={true}
-                      size={4}
-                    />
-                    <span className="w-[3.25em] text-ui-12 text-muted-foreground">
-                      {splitIsPercent ? "%" : "share"}
-                    </span>
+          <div ref={gpuListRef} className="relative flex flex-col gap-1.5">
+            {[
+              ...shownGpuOrder
+                .map((id) => pinnableDevices.find((d) => d.index === id))
+                .filter((d): d is SystemGpuDevice => d !== undefined),
+              ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
+            ].map((d) => {
+              const checked = isGpuChecked(d.index);
+              const details = [
+                d.memoryTotalGb ? `${Math.round(d.memoryTotalGb)} GiB` : "",
+                d.pcieLinkWidth || d.pcieLinkGen
+                  ? `PCIe${d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}${d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}`
+                  : "",
+              ].filter(Boolean).join(" · ");
+              // The diffusion runner orders GPUs by id, so a drag would move only the row.
+              const reorderable = checked && !singleGpuInUse && !isDiffusion;
+              return (
+                <GpuRow
+                  key={d.index}
+                  value={d.index}
+                  draggable={reorderable}
+                  dimmed={!checked}
+                  dragging={draggingId === d.index}
+                  onDragStart={(e) => startGpuDrag(d.index, e)}
+                  handleLabel={t("modelConfigPage.gpus.orderAria", { index: d.index })}
+                  onHandleKey={(delta) => moveGpu(d.index, delta)}
+                >
+                  <div
+                    className="min-w-0 flex-1"
+                    title={t("modelConfigPage.gpus.device", { index: d.index, name: d.name })}
+                  >
+                    <div className="truncate text-ui-13 text-foreground">
+                      {gpuShortName(d.name)}
+                    </div>
+                    <div className="truncate text-ui-11 text-muted-foreground">
+                      {`GPU ${d.index}${details ? ` · ${details}` : ""}`}
+                    </div>
                   </div>
-                )}
-                {/* Not for diffusion: that runner uses the lowest id, or splits in id
-                    order, so the arrows would move a row without moving the model, under
-                    help text promising the opposite. */}
-                {isGpuChecked(d.index) && !singleGpuInUse && !isDiffusion && (
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={`Move GPU ${d.index} earlier`}
-                      disabled={position === 0}
-                      onClick={() => moveGpu(d.index, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={`Move GPU ${d.index} later`}
-                      disabled={position >= orderedGpuIds.length - 1}
-                      onClick={() => moveGpu(d.index, 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                )}
-                <Switch
-                  className="shrink-0"
-                  checked={isGpuChecked(d.index)}
-                  onCheckedChange={() => toggleGpu(d.index)}
-                  disabled={isGpuChecked(d.index) && singleGpuInUse}
-                />
-              </div>
-            ))}
+                  {showSplit && checked && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <NumericValueInput
+                        value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
+                        min={0}
+                        max={splitScale}
+                        step={1}
+                        onChange={(v) => setSplitShare(d.index, v)}
+                        derived={!splitIsCustom}
+                        ariaLabel={
+                          splitIsPercent
+                            ? t("modelConfigPage.gpus.sharePercentAria", { index: d.index })
+                            : t("modelConfigPage.gpus.splitWeightAria", { index: d.index })
+                        }
+                        className="panel-field h-7 w-[calc(48px*var(--ui-space-scale,1))] shrink-0"
+                        fixedWidth={true}
+                        size={4}
+                      />
+                      {splitIsPercent && (
+                        <span className="text-ui-12 text-muted-foreground">%</span>
+                      )}
+                    </div>
+                  )}
+                  <Switch
+                    className="shrink-0"
+                    checked={checked}
+                    onCheckedChange={() => toggleGpu(d.index)}
+                    disabled={checked && singleGpuInUse}
+                  />
+                </GpuRow>
+              );
+            })}
           </div>
         </div>
       )}
     </>
   );
+}
+
+function GpuRow({
+  value,
+  draggable,
+  dimmed,
+  dragging,
+  onDragStart,
+  handleLabel,
+  onHandleKey,
+  children,
+}: {
+  value: number;
+  draggable: boolean;
+  dimmed: boolean;
+  dragging: boolean;
+  onDragStart: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  handleLabel: string;
+  onHandleKey: (delta: -1 | 1) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-gpu-row={value}
+      className={cn(
+        "group/gpu relative flex items-center gap-3 rounded-lg border border-border/60 bg-background py-2 pr-2 pl-3",
+        dimmed && "opacity-60",
+        dragging && "z-10 shadow-[0_6px_20px_rgb(0_0_0/0.16)]",
+      )}
+    >
+      {children}
+      {draggable ? (
+        <button
+          type="button"
+          aria-label={handleLabel}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onDragStart(e);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onHandleKey(e.key === "ArrowUp" ? -1 : 1);
+          }}
+          className={cn(
+            "flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/gpu:opacity-100 pointer-coarse:opacity-100 group-focus-within/gpu:opacity-100",
+            dragging && "opacity-100",
+          )}
+        >
+          <HugeiconsIcon icon={DragDropVerticalIcon} strokeWidth={1.75} className="size-4" />
+        </button>
+      ) : (
+        <span aria-hidden="true" className="w-5 shrink-0" />
+      )}
+    </div>
+  );
+}
+
+function gpuShortName(name: string): string {
+  return name.replace(/^(NVIDIA|AMD|Intel\(R\)|Intel)\s+/i, "");
 }
 
 const MLX_KV_QUANT_AUTO = "auto";
@@ -1072,20 +1225,20 @@ const MLX_OFFLOAD_SLIDERS = [
   {
     part: "experts",
     key: "mlxExpertOffload",
-    label: "Experts on Disk",
-    hint: "Share of the MoE experts read from disk as they are needed instead of held in memory. Saves memory but slows generation a lot. 0% keeps every expert in memory; Auto leaves it to Unsloth.",
+    label: "modelConfigPage.diskOffload.experts",
+    hint: "modelConfigPage.diskOffload.expertsHint",
   },
   {
     part: "ple",
     key: "mlxPleOffload",
-    label: "PLE on Disk",
-    hint: "Share of the per-layer embedding tables read from disk instead of held in memory. Saves memory at a small cost to generation speed. 0% keeps them all in memory; Auto leaves it to Unsloth.",
+    label: "modelConfigPage.diskOffload.ple",
+    hint: "modelConfigPage.diskOffload.pleHint",
   },
 ] as const satisfies readonly {
   part: MlxOffloadablePart;
   key: "mlxPleOffload" | "mlxExpertOffload";
-  label: string;
-  hint: string;
+  label: TranslationKey;
+  hint: TranslationKey;
 }[];
 
 function MlxOffloadSettings({
@@ -1101,6 +1254,7 @@ function MlxOffloadSettings({
   decided: Record<MlxOffloadablePart, number | null> | null;
   notes: Record<MlxOffloadablePart, string | null>;
 }) {
+  const t = useT();
   const sliders = MLX_OFFLOAD_SLIDERS.filter(
     ({ part, key }) => offloadable.includes(part) || config[key] != null,
   );
@@ -1111,17 +1265,16 @@ function MlxOffloadSettings({
     <>
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Disk Offload</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.diskOffload.label")}</span>
           <InfoHint>
             <div className="flex flex-col gap-1.5">
               <div>
-                <span className="font-medium">Default:</span> Unsloth reads
-                parts of the model from disk only when it would not otherwise
-                fit in memory.
+                <span className="font-medium">{t("modelConfigPage.common.defaultColon")}</span>{" "}
+                {t("modelConfigPage.diskOffload.defaultHint")}
               </div>
               <div>
-                <span className="font-medium">Manual:</span> set how much of
-                each part stays on disk.
+                <span className="font-medium">{t("modelConfigPage.common.manualColon")}</span>{" "}
+                {t("modelConfigPage.diskOffload.manualHint")}
               </div>
             </div>
           </InfoHint>
@@ -1147,9 +1300,9 @@ function MlxOffloadSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value="auto">Default</SelectItem>
+            <SelectItem value="auto">{t("modelConfigPage.common.default")}</SelectItem>
             <SelectItem value="manual" disabled={!isManual && !decided}>
-              Manual
+              {t("modelConfigPage.common.manual")}
             </SelectItem>
           </SelectContent>
         </Select>
@@ -1158,14 +1311,14 @@ function MlxOffloadSettings({
         sliders.map(({ part, key, label, hint }) => (
           <AdvancedGpuSlider
             key={part}
-            label={label}
+            label={t(label)}
             value={mlxOffloadSliderValue(config[key])}
             min={MLX_OFFLOAD_SLIDER_AUTO}
             max={100}
             step={5}
             onChange={(v) => update({ [key]: mlxOffloadFromSlider(v) })}
-            format={(v) => (v < 0 ? "Auto" : `${v}%`)}
-            info={hint}
+            format={(v) => (v < 0 ? t("modelConfigPage.common.auto") : `${v}%`)}
+            info={t(hint)}
           />
         ))}
       {shownNotes.map((note) => (
@@ -1184,22 +1337,23 @@ function AdvancedSettingsToggle({
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
 }) {
+  const t = useT();
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground">
-          Advanced settings
+          {t("modelConfigPage.advanced.label")}
         </span>
         <InfoHint>
-          Extra options for how the model loads. Unsloth already picks the best
-          settings for your device, so most setups don't need these.
+          {t("modelConfigPage.advanced.hint")}
         </InfoHint>
       </div>
       <Switch
         className="shrink-0"
         checked={checked}
         onCheckedChange={onCheckedChange}
-        aria-label="Show advanced settings"
+        aria-label={t("modelConfigPage.advanced.showAria")}
+        data-advanced-settings-switch=""
       />
     </div>
   );
@@ -1243,15 +1397,9 @@ function AdvancedGroup({
   );
 }
 
-const GGUF_VISION_HINT =
-  "Loads the vision projector so the model can read images. Turning it off " +
-  "frees that VRAM for more layers on the GPU. Text generation is unaffected " +
-  "either way.";
+const GGUF_VISION_HINT: TranslationKey = "modelConfigPage.vision.ggufHint";
 
-const MLX_VISION_HINT =
-  "Lets the model read images. Turning it off stops image input and frees the " +
-  "memory the vision weights hold. Text generation works either way. Adapters " +
-  "and models that take audio keep it on.";
+const MLX_VISION_HINT: TranslationKey = "modelConfigPage.vision.mlxHint";
 
 function VisionRow({
   config,
@@ -1260,17 +1408,18 @@ function VisionRow({
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
-  hint: string;
+  hint: TranslationKey;
 }) {
+  const t = useT();
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={LABEL_CLASS}>Vision</span>
-        <InfoHint>{hint}</InfoHint>
+        <span className={LABEL_CLASS}>{t("modelConfigPage.vision.label")}</span>
+        <InfoHint>{t(hint)}</InfoHint>
       </div>
       <Switch
         className="shrink-0"
-        aria-label="Vision"
+        aria-label={t("modelConfigPage.vision.label")}
         checked={!config.disableVision}
         onCheckedChange={(checked) => update({ disableVision: !checked })}
       />
@@ -1278,13 +1427,11 @@ function VisionRow({
   );
 }
 
-const GGUF_REASONING_BUDGET_HINT =
-  "Maximum thinking tokens. Leave blank for unlimited; 0 turns reasoning off.";
+const GGUF_REASONING_BUDGET_HINT: TranslationKey =
+  "modelConfigPage.reasoning.ggufHint";
 
-const MLX_REASONING_BUDGET_HINT =
-  "Maximum thinking tokens per reply. Leave blank for unlimited; 0 closes the " +
-  "thinking block as soon as it opens. While a budget is set, replies decode " +
-  "without a speculative drafter.";
+const MLX_REASONING_BUDGET_HINT: TranslationKey =
+  "modelConfigPage.reasoning.mlxHint";
 
 function ReasoningBudgetRows({
   config,
@@ -1293,23 +1440,24 @@ function ReasoningBudgetRows({
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
-  hint: string;
+  hint: TranslationKey;
 }) {
+  const t = useT();
   return (
     <>
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Reasoning Budget</span>
-          <InfoHint>{hint}</InfoHint>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.reasoning.label")}</span>
+          <InfoHint>{t(hint)}</InfoHint>
         </div>
-        {/* Blank, not -1: a literal -1 made the next digit typed read -15 and clamp back. */}
+        {/* Blank, not -1: with a literal -1 the next digit read -15 and clamped back. */}
         <input
           type="number"
           min={-1}
           max={2_147_483_647}
           step={1}
           value={config.reasoningBudget === -1 ? "" : config.reasoningBudget}
-          placeholder="unlimited"
+          placeholder={t("modelConfigPage.reasoning.unlimited")}
           onChange={(event) => {
             const raw = event.target.value;
             if (raw === "") {
@@ -1323,29 +1471,28 @@ function ReasoningBudgetRows({
               });
             }
           }}
-          aria-label="Reasoning Budget"
+          aria-label={t("modelConfigPage.reasoning.label")}
           className={NUMBER_INPUT_CLASS}
         />
       </div>
 
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>Reasoning Budget Message</span>
+          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.reasoning.message")}</span>
           <InfoHint>
-            Optional text added before the end-of-thinking tag when the budget
-            runs out.
+            {t("modelConfigPage.reasoning.messageHint")}
           </InfoHint>
         </div>
         <input
           type="text"
           value={config.reasoningBudgetMessage}
-          placeholder="None"
+          placeholder={t("modelConfigPage.reasoning.none")}
           onChange={(event) => {
             if (isReasoningBudgetMessageValid(event.target.value)) {
               update({ reasoningBudgetMessage: event.target.value });
             }
           }}
-          aria-label="Reasoning Budget Message"
+          aria-label={t("modelConfigPage.reasoning.message")}
           className={TEXT_INPUT_CLASS}
         />
       </div>
@@ -1353,22 +1500,13 @@ function ReasoningBudgetRows({
   );
 }
 
-const MLX_BATCH_HINT =
-  "Most prompt tokens one prefill step reads across replies started together. " +
-  "Leave blank to read every waiting reply at once. Lower values hold less " +
-  "memory at once; below the micro-batch size, replies are read one at a time.";
+const MLX_BATCH_HINT: TranslationKey = "modelConfigPage.batch.mlxBatchHint";
 
-const MLX_CACHE_RAM_HINT =
-  "Memory in MiB kept for reusing earlier prompts, so a returning conversation " +
-  "is not read again. Leave blank for the default (15% of the memory the GPU may " +
-  "use); 0 turns it off. It comes out of the memory the model and its context can use.";
+const MLX_CACHE_RAM_HINT: TranslationKey = "modelConfigPage.batch.mlxCacheRamHint";
 
-const MLX_MICRO_BATCH_HINT =
-  "Prompt tokens each prefill step reads. Leave blank for the default (2048). " +
-  "Larger values read long prompts faster but use more memory; when experts " +
-  "are read from disk, Unsloth's own step is the most it uses.";
+const MLX_MICRO_BATCH_HINT: TranslationKey =
+  "modelConfigPage.batch.mlxMicroBatchHint";
 
-/** A blank-means-default count, clamped to the batch bounds llama.cpp and MLX share. */
 function BatchCountRow({
   label,
   hint,
@@ -1378,19 +1516,20 @@ function BatchCountRow({
   min = N_BATCH_MIN,
   max = N_BATCH_MAX,
 }: {
-  label: string;
-  hint: string;
-  ariaLabel: string;
+  label: TranslationKey;
+  hint: TranslationKey;
+  ariaLabel: TranslationKey;
   value: number | null | undefined;
   onChange: (value: number | null) => void;
   min?: number;
   max?: number;
 }) {
+  const t = useT();
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={LABEL_CLASS}>{label}</span>
-        <InfoHint>{hint}</InfoHint>
+        <span className={LABEL_CLASS}>{t(label)}</span>
+        <InfoHint>{t(hint)}</InfoHint>
       </div>
       <input
         type="number"
@@ -1398,7 +1537,7 @@ function BatchCountRow({
         max={max}
         step={1}
         value={value ?? ""}
-        placeholder="auto"
+        placeholder={t("modelConfigPage.common.autoPlaceholder")}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -1410,22 +1549,16 @@ function BatchCountRow({
             onChange(Math.max(min, Math.min(max, parsed)));
           }
         }}
-        aria-label={ariaLabel}
+        aria-label={t(ariaLabel)}
         className={NUMBER_INPUT_CLASS}
       />
     </div>
   );
 }
 
-const GGUF_PARALLEL_HINT =
-  "Decode slots (--parallel) for concurrent requests. Leave blank for the server " +
-  "default. More slots share the context pool and use more VRAM.";
+const GGUF_PARALLEL_HINT: TranslationKey = "modelConfigPage.parallel.ggufHint";
 
-const MLX_PARALLEL_HINT =
-  "Chat replies this model decodes at once (--parallel). Leave blank for the " +
-  "default. Replies sharing a decode finish sooner together, but each one holds " +
-  "its own context in memory for as long as it runs, and nothing reduces the " +
-  "number to fit — raise it only if the memory is there.";
+const MLX_PARALLEL_HINT: TranslationKey = "modelConfigPage.parallel.mlxHint";
 
 function ParallelSlotsRow({
   config,
@@ -1436,16 +1569,17 @@ function ParallelSlotsRow({
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
-  hint: string;
+  hint: TranslationKey;
   focusOnMount?: boolean;
   served?: number | null;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!focusOnMount) {
       return;
     }
-    // Next frame: the popover moves focus to itself after its children mount.
+    // Next frame: the popover focuses itself after its children mount.
     const frame = window.requestAnimationFrame(() => {
       inputRef.current?.scrollIntoView({ block: "center" });
       inputRef.current?.focus({ preventScroll: true });
@@ -1455,8 +1589,8 @@ function ParallelSlotsRow({
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={LABEL_CLASS}>Parallel Slots</span>
-        <InfoHint>{hint}</InfoHint>
+        <span className={LABEL_CLASS}>{t("modelConfigPage.parallel.label")}</span>
+        <InfoHint>{t(hint)}</InfoHint>
       </div>
       <input
         ref={inputRef}
@@ -1482,14 +1616,13 @@ function ParallelSlotsRow({
             });
           }
         }}
-        aria-label="Parallel decode slots"
+        aria-label={t("modelConfigPage.parallel.aria")}
         className={NUMBER_INPUT_CLASS}
       />
     </div>
   );
 }
 
-/** Unset shows the mode the load would send. */
 function MlxSpeculativeRows({
   config,
   update,
@@ -1505,6 +1638,7 @@ function MlxSpeculativeRows({
   fastVerifyAvailable: boolean;
   onFastVerifyChange: (checked: boolean) => void;
 }) {
+  const t = useT();
   const [drafters, setDrafters] = useState<MlxDrafter[]>([]);
   useEffect(() => {
     const controller = new AbortController();
@@ -1522,14 +1656,9 @@ function MlxSpeculativeRows({
     <>
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>Speculative Decoding</span>
+          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.speculative.label")}</span>
           <InfoHint>
-            Faster generation. Auto uses the first cached drafter (an MTP head
-            or assistant, then DFlash2, DFlash, DSpark, EAGLE-3), tunes the
-            draft length to this machine and drafts only while that is faster.
-            Choose a kind to force it. Every drafter also copies repeated text;
-            Ngram copies without one. Drafters are read from the local Hugging
-            Face cache, never downloaded.
+            {t("modelConfigPage.speculative.mlxHint")}
           </InfoHint>
         </div>
         <Select
@@ -1557,7 +1686,7 @@ function MlxSpeculativeRows({
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
             {MLX_SPECULATIVE_TYPES.map((type) => (
               <SelectItem key={type} value={type}>
-                {MLX_SPECULATIVE_TYPE_LABELS[type]}
+                {optionLabel(t, MLX_SPECULATIVE_TYPE_LABELS[type])}
               </SelectItem>
             ))}
           </SelectContent>
@@ -1566,14 +1695,9 @@ function MlxSpeculativeRows({
       {DRAFT_N_MAX_SPEC_TYPES.has(mode) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Draft Tokens</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.speculative.draftTokens")}</span>
             <InfoHint>
-              Tokens per draft: up to the drafter's depth (3 for MTP heads),
-              every step drafts exactly this many, even when plain decoding would
-              be faster (a copy of repeated text replaces a draft when it should
-              yield more). Above that depth, or for Ngram, it is a
-              ceiling and Unsloth decodes plainly when drafting would be slower.
-              Leave blank to let Unsloth tune it for this machine.
+              {t("modelConfigPage.speculative.mlxDraftTokensHint")}
             </InfoHint>
           </div>
           <input
@@ -1582,7 +1706,7 @@ function MlxSpeculativeRows({
             max={16}
             step={1}
             value={config.specDraftNMax ?? ""}
-            placeholder="auto"
+            placeholder={t("modelConfigPage.common.autoPlaceholder")}
             onChange={(event) => {
               const parsed = Number.parseInt(event.target.value, 10);
               update(
@@ -1593,7 +1717,7 @@ function MlxSpeculativeRows({
                 }),
               );
             }}
-            aria-label="Speculative decoding draft tokens"
+            aria-label={t("modelConfigPage.speculative.draftTokensAria")}
             className={NUMBER_INPUT_CLASS}
           />
         </div>
@@ -1601,11 +1725,9 @@ function MlxSpeculativeRows({
       {DRAFTER_MODEL_SPEC_TYPES.has(mode) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Drafter</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.speculative.drafter")}</span>
             <InfoHint>
-              A drafter from the local Hugging Face cache that fits this
-              model. Auto uses the model's own head or the first cached drafter
-              named for it.
+              {t("modelConfigPage.speculative.drafterHint")}
             </InfoHint>
           </div>
           <Select
@@ -1622,17 +1744,19 @@ function MlxSpeculativeRows({
               animateRadius={false}
               icon={ChevronDownStandardIcon}
               iconClassName="size-3.5"
-              aria-label="Speculative decoding drafter"
+              aria-label={t("modelConfigPage.speculative.drafterAria")}
               className={SELECT_TRIGGER_CLASS}
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value="auto">Auto</SelectItem>
+              <SelectItem value="auto">{t("modelConfigPage.common.auto")}</SelectItem>
               {mlxDrafterChoices(drafters, mode, config.specDraftModel ?? null).map(
                 ([repo, label]) => (
                   <SelectItem key={repo} value={repo}>
-                    {label}
+                    {label === repo
+                      ? label
+                      : t("modelConfigPage.speculative.sameArchitecture", { repo })}
                   </SelectItem>
                 ),
               )}
@@ -1640,18 +1764,15 @@ function MlxSpeculativeRows({
           </Select>
         </div>
       )}
-      {/* Only a drafter runs it; stays visible while on so it can be turned off. */}
       {((fastVerifyAvailable && DRAFTER_MODEL_SPEC_TYPES.has(mode)) || config.mlxFastVerify) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Fast Verify</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.speculative.fastVerify")}</span>
             <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
-              Exp
+              {t("modelConfigPage.common.experimentalBadge")}
             </span>
             <InfoHint>
-              Speeds up speculative decoding with faster checks of the drafter's
-              tokens. Answers can change slightly from plain decoding, the same way
-              on every run. Applies only when a drafter loads; changing it reloads.
+              {t("modelConfigPage.speculative.fastVerifyHint")}
             </InfoHint>
           </div>
           <Switch
@@ -1666,15 +1787,20 @@ function MlxSpeculativeRows({
 }
 
 const NPU_DEFAULT_CHOICE = "default";
-const NPU_DEFAULT_LABEL = "Default";
-const NPU_POWER_MODE_LABELS: Record<NpuPowerMode, string> = {
-  powersaver: "Power saver",
-  balanced: "Balanced",
-  performance: "Performance",
-  turbo: "Turbo",
+const NPU_POWER_MODE_LABELS: Record<NpuPowerMode, TranslationKey> = {
+  powersaver: "modelConfigPage.npu.powerSaver",
+  balanced: "modelConfigPage.npu.balanced",
+  performance: "modelConfigPage.npu.performance",
+  turbo: "modelConfigPage.npu.turbo",
 };
-// FastFlowLM's pre-resize levels 0 to NPU_IMG_PRE_RESIZE_MAX, by the height an image is scaled to.
-const NPU_IMG_PRE_RESIZE_LABELS = ["Original size", "480p", "720p", "1080p", "1440p"];
+// FastFlowLM pre-resize levels, indexed from 0, by scaled image height.
+const NPU_IMG_PRE_RESIZE_LABELS: (string | { key: TranslationKey })[] = [
+  { key: "modelConfigPage.npu.originalSize" },
+  "480p",
+  "720p",
+  "1080p",
+  "1440p",
+];
 
 function NpuAdvancedSettings({
   config,
@@ -1687,15 +1813,14 @@ function NpuAdvancedSettings({
   contextLength: number;
   showImagePreResize: boolean;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-5">
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Power Mode</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.npu.powerMode")}</span>
           <InfoHint>
-            How hard FastFlowLM drives the NPU. Turbo answers fastest and draws
-            the most power, Power saver the least. Default keeps FastFlowLM&apos;s
-            own. Changing it reloads the model.
+            {t("modelConfigPage.npu.powerModeHint")}
           </InfoHint>
         </div>
         <Select
@@ -1708,16 +1833,16 @@ function NpuAdvancedSettings({
             animateRadius={false}
             icon={ChevronDownStandardIcon}
             iconClassName="size-3.5"
-            aria-label="NPU power mode"
+            aria-label={t("modelConfigPage.npu.powerModeAria")}
             className={SELECT_TRIGGER_CLASS}
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={NPU_DEFAULT_CHOICE}>{NPU_DEFAULT_LABEL}</SelectItem>
+            <SelectItem value={NPU_DEFAULT_CHOICE}>{t("modelConfigPage.common.default")}</SelectItem>
             {NPU_POWER_MODES.map((mode) => (
               <SelectItem key={mode} value={mode}>
-                {NPU_POWER_MODE_LABELS[mode]}
+                {t(NPU_POWER_MODE_LABELS[mode])}
               </SelectItem>
             ))}
           </SelectContent>
@@ -1725,10 +1850,9 @@ function NpuAdvancedSettings({
       </div>
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Prefill Chunk Length</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.npu.prefillChunk")}</span>
           <InfoHint>
-            Prompt tokens FastFlowLM reads per step. Leave blank for its
-            default. Never more than the context window.
+            {t("modelConfigPage.npu.prefillChunkHint")}
           </InfoHint>
         </div>
         <input
@@ -1737,7 +1861,7 @@ function NpuAdvancedSettings({
           max={contextLength}
           step={1}
           value={config.npuPrefillChunkLen ?? ""}
-          placeholder={NPU_DEFAULT_LABEL}
+          placeholder={t("modelConfigPage.common.default")}
           onChange={(event) => {
             const raw = event.target.value;
             if (raw === "") {
@@ -1749,19 +1873,16 @@ function NpuAdvancedSettings({
               update({ npuPrefillChunkLen: Math.max(1, Math.min(contextLength, parsed)) });
             }
           }}
-          aria-label="NPU prefill chunk length"
+          aria-label={t("modelConfigPage.npu.prefillChunkAria")}
           className={NUMBER_INPUT_CLASS}
         />
       </div>
-      {/* Stays visible while set so it can be cleared. */}
       {(showImagePreResize || config.npuImgPreResize != null) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Image Pre-resize</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.npu.imagePreResize")}</span>
             <InfoHint>
-              The height FastFlowLM scales an image to before reading it.
-              Smaller answers sooner; Original size keeps every detail. Default
-              keeps FastFlowLM&apos;s own.
+              {t("modelConfigPage.npu.imagePreResizeHint")}
             </InfoHint>
           </div>
           <Select
@@ -1778,16 +1899,16 @@ function NpuAdvancedSettings({
               animateRadius={false}
               icon={ChevronDownStandardIcon}
               iconClassName="size-3.5"
-              aria-label="NPU image pre-resize"
+              aria-label={t("modelConfigPage.npu.imagePreResizeAria")}
               className={SELECT_TRIGGER_CLASS}
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={NPU_DEFAULT_CHOICE}>{NPU_DEFAULT_LABEL}</SelectItem>
+              <SelectItem value={NPU_DEFAULT_CHOICE}>{t("modelConfigPage.common.default")}</SelectItem>
               {NPU_IMG_PRE_RESIZE_LABELS.map((label, level) => (
-                <SelectItem key={label} value={String(level)}>
-                  {label}
+                <SelectItem key={level} value={String(level)}>
+                  {optionLabel(t, label)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1835,19 +1956,16 @@ function MlxAdvancedSettings({
   onEditTemplate: () => void;
   templateOutcome: string | null;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-5">
       {servedByMlx && (
         <div className="space-y-1">
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>KV Cache Dtype</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.kvCache.label")}</span>
           <InfoHint>
-            Lower KV cache precision to save memory, at some cost to quality.
-            Auto keeps full precision; 8-bit is the safest step down.
-            TurboQuant holds quality better at the low widths and adds 3.5-bit,
-            which uses 3-bit keys beside 4-bit values; sliding-window and
-            recurrent layers keep their native cache under it.
+            {t("modelConfigPage.kvCache.mlxHint")}
           </InfoHint>
         </div>
         <Select
@@ -1865,7 +1983,7 @@ function MlxAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={MLX_KV_QUANT_AUTO}>Auto</SelectItem>
+            <SelectItem value={MLX_KV_QUANT_AUTO}>{t("modelConfigPage.common.auto")}</SelectItem>
             {MLX_KV_QUANTS.map((quant) => (
               <SelectItem key={quant} value={quant}>
                 {mlxKvQuantLabel(quant)}
@@ -1885,13 +2003,12 @@ function MlxAdvancedSettings({
       {servedByMlx && (int8PrefillAvailable || config.mlxInt8Prefill) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Int8 Prefill</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.mlx.int8Prefill")}</span>
             <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
-              Exp
+              {t("modelConfigPage.common.experimentalBadge")}
             </span>
             <InfoHint>
-              Reads long prompts faster by doing part of the math at lower
-              precision. Answers can change and may be less accurate.
+              {t("modelConfigPage.mlx.int8PrefillHint")}
             </InfoHint>
           </div>
           <Switch
@@ -1904,14 +2021,12 @@ function MlxAdvancedSettings({
       {servedByMlx && (anePrefillAvailable || config.mlxAnePrefill) && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Neural Engine Prefill</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.mlx.anePrefill")}</span>
             <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
-              Exp
+              {t("modelConfigPage.common.experimentalBadge")}
             </span>
             <InfoHint>
-              Reads long prompts faster by running part of each layer on the
-              Neural Engine beside the GPU. Answers can change slightly. Loading
-              takes longer the first time while it measures this Mac.
+              {t("modelConfigPage.mlx.anePrefillHint")}
             </InfoHint>
           </div>
           <Switch
@@ -1936,27 +2051,27 @@ function MlxAdvancedSettings({
       )}
       {servedByMlx && (
         <BatchCountRow
-          label="Batch Size"
+          label="modelConfigPage.batch.batchSize"
           hint={MLX_BATCH_HINT}
-          ariaLabel="Prompt batch size"
+          ariaLabel="modelConfigPage.batch.batchSizeAria"
           value={config.nBatch}
           onChange={(nBatch) => update({ nBatch })}
         />
       )}
       {servedByMlx && (
         <BatchCountRow
-          label="Micro-batch Size"
+          label="modelConfigPage.batch.microBatchSize"
           hint={MLX_MICRO_BATCH_HINT}
-          ariaLabel="Prompt micro-batch size"
+          ariaLabel="modelConfigPage.batch.microBatchSizeAria"
           value={config.nUbatch}
           onChange={(nUbatch) => update({ nUbatch })}
         />
       )}
       {servedByMlx && (
         <BatchCountRow
-          label="Cache RAM"
+          label="modelConfigPage.batch.cacheRam"
           hint={MLX_CACHE_RAM_HINT}
-          ariaLabel="Prompt cache size in MiB"
+          ariaLabel="modelConfigPage.batch.cacheRamAria"
           value={config.cacheRam}
           onChange={(cacheRam) => update({ cacheRam })}
           min={0}
@@ -1993,7 +2108,6 @@ function MlxAdvancedSettings({
   );
 }
 
-/** Its own component because it must keep following the Model Memory settings. */
 function LoadModeRow({
   config,
   update,
@@ -2001,6 +2115,7 @@ function LoadModeRow({
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
 }) {
+  const t = useT();
   const adviceId = useId();
   const [modelMemory, setModelMemory] = useState<ModelMemorySettings | null>(
     null,
@@ -2025,13 +2140,9 @@ function LoadModeRow({
     <div className="space-y-1">
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Mmap/Mlock</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.loadMode.label")}</span>
           <InfoHint>
-            How the weights are read off disk (--load-mode). Auto is the
-            default and lets Unsloth pick. mmap maps the file, mlock keeps the
-            model in RAM, DirectIO streams it, and None asks for no special
-            mode.
-            Model Memory, in Settings, overrides this when it is on.
+            {t("modelConfigPage.loadMode.hint")}
           </InfoHint>
         </div>
         <Select
@@ -2052,7 +2163,7 @@ function LoadModeRow({
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
             {LOAD_MODES.map((mode) => (
               <SelectItem key={mode} value={mode}>
-                {LOAD_MODE_LABELS[mode]}
+                {optionLabel(t, LOAD_MODE_LABELS[mode])}
               </SelectItem>
             ))}
           </SelectContent>
@@ -2067,7 +2178,6 @@ function LoadModeRow({
   );
 }
 
-/** The repo, quant and token the Engram row lists tables for. */
 type EngramTableSource = {
   repoId: string;
   ggufVariant: string;
@@ -2082,17 +2192,19 @@ type EngramTableListing = {
   supported: boolean | null;
 };
 
-/** Tables the repo publishes for this quant, or null when it publishes none (the row then hides). */
 function useEngramTables(source: EngramTableSource | null): EngramTableListing | null {
   const [listing, setListing] = useState<EngramTableListing | null>(null);
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);
+  }, [repoId, ggufVariant, hfToken]);
+  useEffect(() => {
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
-    // Not preferLocalCache: a cache-only answer has no Hub listing, so it cannot name the tables.
+    // Not preferLocalCache: a cache-only answer cannot name the Hub's tables.
     listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal })
       .then((response) => {
         if (controller.signal.aborted) return;
@@ -2101,7 +2213,10 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
           (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
         );
         const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) return;
+        if (tables.length === 0 || !variant || !own) {
+          setListing(null);
+          return;
+        }
         setListing({
           tables,
           own,
@@ -2112,7 +2227,7 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [repoId, ggufVariant, hfToken]);
+  }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
 }
 
@@ -2125,50 +2240,51 @@ function EngramTableRow({
   update: (patch: Partial<PerModelConfig>) => void;
   source: EngramTableSource | null;
 }) {
+  const t = useT();
   const noteId = useId();
   const listing = useEngramTables(source);
+  const isAccountOwner = useIsAccountOwner();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   if (!listing) return null;
   const { tables, own, ready, quantDownloaded, supported } = listing;
   const chosen = config.engramPrecision ?? null;
   // The quant's own precision is the default, stored as null.
   const selected =
     chosen && !sameEngramPrecision(chosen, own)
-      ? (tables.find((t) => sameEngramPrecision(t.precision, chosen))?.precision ?? chosen)
+      ? (tables.find((e) => sameEngramPrecision(e.precision, chosen))?.precision ?? chosen)
       : own;
   const swapped = !sameEngramPrecision(selected, own);
-  const table = tables.find((t) => sameEngramPrecision(t.precision, selected));
-  const ownTable = tables.find((t) => sameEngramPrecision(t.precision, own));
+  const table = tables.find((e) => sameEngramPrecision(e.precision, selected));
+  const ownTable = tables.find((e) => sameEngramPrecision(e.precision, own));
   const ownReady = ready.some((p) => sameEngramPrecision(p, own));
   let note: string | null = null;
   if (supported === false) {
     note = swapped
-      ? "This llama.cpp build cannot load a separate table, so the next load fails. Update llama.cpp, or pick the built-in table."
-      : "Swapping the table needs a newer llama.cpp. Update it to choose another precision.";
+      ? t("modelConfigPage.engram.unsupportedSwapped")
+      : t("modelConfigPage.engram.unsupported");
   } else if (swapped && table && !table.downloaded) {
-    note = `The next load downloads the ${table.precision} table (${formatBytes(table.size_bytes)}).`;
+    note = t("modelConfigPage.engram.downloadsTable", { precision: table.precision, size: formatBytes(table.size_bytes) });
     if (!ownReady && ownTable) {
-      note += ` The built-in ${own} table (${formatBytes(ownTable.size_bytes)}) is not needed.`;
+      note += ` ${t("modelConfigPage.engram.builtInNotNeeded", { precision: own, size: formatBytes(ownTable.size_bytes) })}`;
     }
   } else if (!swapped && quantDownloaded && !ownReady && ownTable) {
-    // On disk with another table in place of its own.
-    note = `The next load downloads the built-in ${own} table (${formatBytes(ownTable.size_bytes)}).`;
+    note = t("modelConfigPage.engram.downloadsBuiltIn", { precision: own, size: formatBytes(ownTable.size_bytes) });
   }
   return (
     <div className="space-y-1">
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>Engram Table</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.engram.label")}</span>
           <InfoHint>
-            Precision of the model's n-gram lookup table. A higher precision
-            stays closer to the original model and takes more disk; a lower
-            one saves disk. The table is read from disk as needed, so it uses
-            little RAM or VRAM. Built-in is the table this quant ships with.
-            Another choice is downloaded once, and the built-in table is then
-            not needed.
+            {t("modelConfigPage.engram.hint")}
           </InfoHint>
         </div>
         <Select
           value={selected}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           disabled={supported === false && !swapped}
           onValueChange={(v) =>
             update({ engramPrecision: sameEngramPrecision(v, own) ? null : v })
@@ -2184,18 +2300,59 @@ function EngramTableRow({
             <SelectValue>{selected}</SelectValue>
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            {tables.map((t) => {
-              const builtIn = sameEngramPrecision(t.precision, own);
-              const downloaded = !builtIn && t.downloaded;
+            {tables.map((e) => {
+              const builtIn = sameEngramPrecision(e.precision, own);
+              const downloaded = !builtIn && e.downloaded;
+              const deletable =
+                isAccountOwner &&
+                downloaded &&
+                e.deletable === true &&
+                !sameEngramPrecision(e.precision, selected);
               return (
-                <SelectItem key={t.precision} value={t.precision}>
+                <SelectItem
+                  key={e.precision}
+                  value={e.precision}
+                  aria-keyshortcuts={deletable ? "Delete" : undefined}
+                  onKeyDown={
+                    deletable
+                      ? (ev) => {
+                          if (ev.key !== "Delete") return;
+                          ev.preventDefault();
+                          setMenuOpen(false);
+                          setPendingDelete(e);
+                        }
+                      : undefined
+                  }
+                >
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span>{t.precision}</span>
+                    <span>{e.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
-                      {formatBytes(t.size_bytes)}
-                      {builtIn ? " · built-in" : downloaded ? " · downloaded" : ""}
+                      {formatBytes(e.size_bytes)}
+                      {builtIn
+                        ? ` · ${t("modelConfigPage.engram.builtIn")}`
+                        : downloaded
+                          ? ` · ${t("modelConfigPage.engram.downloaded")}`
+                          : ""}
                     </span>
                   </span>
+                  {deletable && (
+                    // Radix selects on pointer up; keyboard users press Delete on the row.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t("modelConfigPage.engram.deleteAria", { precision: e.precision })}
+                      className="ml-auto flex size-5 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onPointerUp={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setMenuOpen(false);
+                        setPendingDelete(e);
+                      }}
+                    >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+                    </button>
+                  )}
                 </SelectItem>
               );
             })}
@@ -2207,6 +2364,41 @@ function EngramTableRow({
           {note}
         </p>
       )}
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+        title={t("modelConfigPage.engram.deleteTitle", {
+          precision: pendingDelete?.precision ?? "",
+        })}
+        description={
+          pendingDelete
+            ? t("modelConfigPage.engram.deleteDescription", {
+                precision: pendingDelete.precision,
+                size: formatBytes(pendingDelete.size_bytes),
+              })
+            : ""
+        }
+        deleting={deleting}
+        onConfirm={() => {
+          if (!pendingDelete || !source) return;
+          setDeleting(true);
+          deleteEngramTable(source.repoId, pendingDelete.precision)
+            .then(() => {
+              toast.success(
+                t("modelConfigPage.engram.deleted", { precision: pendingDelete.precision }),
+              );
+              setPendingDelete(null);
+            })
+            .catch((err: unknown) =>
+              toast.error(
+                err instanceof Error ? err.message : t("modelConfigPage.engram.deleteFailed"),
+              ),
+            )
+            .finally(() => setDeleting(false));
+        }}
+      />
     </div>
   );
 }
@@ -2246,20 +2438,21 @@ function GgufAdvancedSettings({
   onExtraArgsLoadableChange: (loadable: boolean) => void;
   draftKey: string;
   focusParallelSlots: boolean;
-  /** Null unless this page is the loaded model. */
   served: {
+    kvCacheDtype: string | null;
     parallelSlots: number | null;
     nBatch: number | null;
     nUbatch: number | null;
   } | null;
 }) {
+  const t = useT();
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
   const llamaBackend = useLlamaCppBackend();
-  // llama-server asserts batch >= 2 and >= slot count, so the loader raises it to max(slots, 2).
+  // llama-server asserts batch >= 2 and >= slot count, so the loader raises batch to max(slots, 2).
   const batchFloor = Math.max(2, config.nParallel ?? 2);
   const batchBelowFloor = config.nBatch != null && config.nBatch < batchFloor;
-  // llama.cpp runs at min(batch, ubatch) while /status echoes the request; judged on the emitted batch.
+  // llama.cpp runs min(batch, ubatch) while /status echoes the request.
   const effectiveBatch =
     config.nBatch != null
       ? Math.max(config.nBatch, batchFloor)
@@ -2267,24 +2460,27 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (
-      <AdvancedGroup title="Memory">
+      <AdvancedGroup title={t("modelConfigPage.groups.memory")}>
       {!isDiffusion && (
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>KV Cache Dtype</span>
+          <span className={LABEL_CLASS}>{t("modelConfigPage.kvCache.label")}</span>
           <InfoHint>
-            Lower KV cache precision to save VRAM, at some cost to quality. f16
-            is the default; q8_0 through iq4_nl are quantized.
+            {t("modelConfigPage.kvCache.ggufHint")}
           </InfoHint>
         </div>
         <Select
-          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_AUTO}
           onValueChange={(v) =>
-            update({ kvCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v })
+            update({ kvCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v })
           }
         >
           <SelectTrigger
@@ -2296,9 +2492,10 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-              {KV_CACHE_DTYPE_DEFAULT}
+            <SelectItem value={KV_CACHE_DTYPE_AUTO}>
+              {kvCacheAutoLabel(served?.kvCacheDtype)}
             </SelectItem>
+            <SelectItem value="f16">f16</SelectItem>
             {kvCacheDtypeOptions(llamaBackend, config.kvCacheDtype).map((dtype) => (
               <SelectItem key={dtype} value={dtype}>
                 {dtype}
@@ -2321,24 +2518,21 @@ function GgufAdvancedSettings({
       />
 
       {!isDiffusion && (
-        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
+        <EngramTableRow config={config} update={update} source={engramSource} />
       )}
       {!isDiffusion && (
-        <EngramTableRow config={config} update={update} source={engramSource} />
+        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
       )}
       </AdvancedGroup>
       )}
 
       {!isDiffusion && (
-      <AdvancedGroup title="Speed">
+      <AdvancedGroup title={t("modelConfigPage.groups.speed")}>
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>Speculative Decoding</span>
+          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.speculative.label")}</span>
           <InfoHint>
-            Faster generation. Auto picks the best strategy for the model and
-            platform, or choose one to force it. DSpark and DFlash download a
-            drafter sidecar (about 11 GB and 1.5 GB) and trade VRAM for speed;
-            MTP and ngram do not change output.
+            {t("modelConfigPage.speculative.ggufHint")}
           </InfoHint>
         </div>
         <Select
@@ -2349,7 +2543,6 @@ function GgufAdvancedSettings({
               specDraftNMax: DRAFT_N_MAX_SPEC_TYPES.has(v)
                 ? config.specDraftNMax
                 : null,
-              // The draft context exists only while a separate model is loaded.
               specDraftCacheDtype: SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(v)
                 ? config.specDraftCacheDtype
                 : null,
@@ -2367,7 +2560,11 @@ function GgufAdvancedSettings({
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
             {SPECULATIVE_TYPES.map((type) => (
               <SelectItem key={type} value={type}>
-                {SPECULATIVE_TYPE_LABELS[type]}
+                {type === "auto"
+                  ? t("modelConfigPage.common.auto")
+                  : type === "off"
+                    ? t("modelConfigPage.common.off")
+                    : SPECULATIVE_TYPE_LABELS[type]}
               </SelectItem>
             ))}
           </SelectContent>
@@ -2377,10 +2574,9 @@ function GgufAdvancedSettings({
       {showDraftTokens && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Draft Tokens</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.speculative.draftTokens")}</span>
             <InfoHint>
-              Max draft tokens per step. Leave blank for the default (2 or 3,
-              depending on the strategy and device).
+              {t("modelConfigPage.speculative.ggufDraftTokensHint")}
             </InfoHint>
           </div>
           <input
@@ -2389,7 +2585,7 @@ function GgufAdvancedSettings({
             max={16}
             step={1}
             value={config.specDraftNMax ?? ""}
-            placeholder="auto"
+            placeholder={t("modelConfigPage.common.autoPlaceholder")}
             onChange={(event) => {
               const raw = event.target.value;
               if (raw === "") {
@@ -2401,7 +2597,7 @@ function GgufAdvancedSettings({
                 update({ specDraftNMax: Math.max(1, Math.min(16, parsed)) });
               }
             }}
-            aria-label="Speculative decoding draft tokens"
+            aria-label={t("modelConfigPage.speculative.draftTokensAria")}
             className={NUMBER_INPUT_CLASS}
           />
         </div>
@@ -2410,18 +2606,16 @@ function GgufAdvancedSettings({
       {showSpecDraftCacheDtype && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS_WRAP}>Spec Decoding KV Cache Dtype</span>
+            <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.kvCache.draftLabel")}</span>
             <InfoHint>
-              KV cache precision for the draft model's own context, separate
-              from the KV Cache Dtype above. f16 is the default; quantizing it
-              saves VRAM on a drafter the target verifies anyway.
+              {t("modelConfigPage.kvCache.draftHint")}
             </InfoHint>
           </div>
           <Select
-            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_AUTO}
             onValueChange={(v) =>
               update({
-                specDraftCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v,
+                specDraftCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v,
               })
             }
           >
@@ -2434,9 +2628,8 @@ function GgufAdvancedSettings({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-                {KV_CACHE_DTYPE_DEFAULT}
-              </SelectItem>
+              <SelectItem value={KV_CACHE_DTYPE_AUTO}>{t("modelConfigPage.common.auto")}</SelectItem>
+              <SelectItem value="f16">f16</SelectItem>
               {kvCacheDtypeOptions(
                 llamaBackend,
                 config.specDraftCacheDtype,
@@ -2462,10 +2655,9 @@ function GgufAdvancedSettings({
         <div className="space-y-1">
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Batch Size</span>
+              <span className={LABEL_CLASS}>{t("modelConfigPage.batch.batchSize")}</span>
               <InfoHint>
-                Logical prompt batch size (--batch-size). Leave blank for the
-                default (2048). The micro-batch below usually matters more.
+                {t("modelConfigPage.batch.ggufBatchHint")}
               </InfoHint>
             </div>
             <input
@@ -2488,17 +2680,17 @@ function GgufAdvancedSettings({
                   });
                 }
               }}
-              aria-label="Prompt batch size"
+              aria-label={t("modelConfigPage.batch.batchSizeAria")}
               aria-describedby={batchBelowFloor ? batchAdviceId : undefined}
               className={NUMBER_INPUT_CLASS}
             />
           </div>
           {batchBelowFloor && (
             <p id={batchAdviceId} className="text-ui-11 text-muted-foreground">
-              Too small for llama-server, so the load will raise it to {batchFloor}.
+              {t("modelConfigPage.batch.tooSmall", { floor: batchFloor })}
               {config.nParallel != null && config.nParallel > 2
-                ? " It needs one output slot per parallel slot."
-                : " It cannot run a batch below 2."}
+                ? ` ${t("modelConfigPage.batch.needsSlotPerParallel")}`
+                : ` ${t("modelConfigPage.batch.cannotRunBelowTwo")}`}
             </p>
           )}
         </div>
@@ -2508,12 +2700,9 @@ function GgufAdvancedSettings({
         <div className="space-y-1">
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Micro-batch Size</span>
+              <span className={LABEL_CLASS}>{t("modelConfigPage.batch.microBatchSize")}</span>
               <InfoHint>
-                Physical prompt micro-batch size (--ubatch-size). Leave blank
-                for the default (512, or 1120 on Gemma 4 vision models). Larger
-                values speed up prompt processing but use more VRAM; capped at
-                the batch size.
+                {t("modelConfigPage.batch.ggufMicroBatchHint")}
               </InfoHint>
             </div>
             <input
@@ -2536,15 +2725,14 @@ function GgufAdvancedSettings({
                   });
                 }
               }}
-              aria-label="Prompt micro-batch size"
+              aria-label={t("modelConfigPage.batch.microBatchSizeAria")}
               aria-describedby={ubatchExceedsBatch ? ubatchAdviceId : undefined}
               className={NUMBER_INPUT_CLASS}
             />
           </div>
           {ubatchExceedsBatch && (
             <p id={ubatchAdviceId} className="text-ui-11 text-muted-foreground">
-              Micro-batch is larger than the batch size, so llama.cpp will run at{" "}
-              {effectiveBatch}. Raise the batch size to use {config.nUbatch}.
+              {t("modelConfigPage.batch.microBatchExceeds", { effective: effectiveBatch, requested: config.nUbatch ?? "" })}
             </p>
           )}
         </div>
@@ -2553,15 +2741,14 @@ function GgufAdvancedSettings({
       {!isDiffusion && (
         <div className={ROW_CLASS}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={LABEL_CLASS}>Tensor Parallelism</span>
+            <span className={LABEL_CLASS}>{t("modelConfigPage.tensorParallel.label")}</span>
             <InfoHint>
-              Speeds up dense models across multiple GPUs. No effect on a single
-              GPU, and MoE models don't benefit.
+              {t("modelConfigPage.tensorParallel.hint")}
             </InfoHint>
           </div>
           <Switch
             className="shrink-0"
-            aria-label="Tensor Parallelism"
+            aria-label={t("modelConfigPage.tensorParallel.label")}
             checked={config.tensorParallel}
             onCheckedChange={(checked) => update({ tensorParallel: checked })}
           />
@@ -2570,7 +2757,7 @@ function GgufAdvancedSettings({
       </AdvancedGroup>
       )}
 
-      <AdvancedGroup title="Output">
+      <AdvancedGroup title={t("modelConfigPage.groups.output")}>
       {!isDiffusion && (
         <ReasoningBudgetRows
           config={config}
@@ -2582,19 +2769,15 @@ function GgufAdvancedSettings({
       <ChatTemplateSetting config={config} onEditTemplate={onEditTemplate} />
       </AdvancedGroup>
 
-      {/* llama-server-only knobs; the diffusion runner launches no llama-server. */}
       {!isDiffusion && (
-        <AdvancedGroup title="Server">
+        <AdvancedGroup title={t("modelConfigPage.groups.server")}>
           <LoadModeRow config={config} update={update} />
 
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Checkpoints</span>
+              <span className={LABEL_CLASS}>{t("modelConfigPage.checkpoints.label")}</span>
               <InfoHint>
-                Checkpoints kept per slot (--ctx-checkpoints), which let a
-                sliding-window model rewind instead of re-processing the prompt.
-                Leave blank for the default ({CTX_CHECKPOINTS_LLAMA_DEFAULT}); 0
-                disables them. Each one costs host memory.
+                {t("modelConfigPage.checkpoints.hint", { default: CTX_CHECKPOINTS_LLAMA_DEFAULT })}
               </InfoHint>
             </div>
             <input
@@ -2603,7 +2786,7 @@ function GgufAdvancedSettings({
               max={CTX_CHECKPOINTS_MAX}
               step={1}
               value={config.ctxCheckpoints ?? ""}
-              placeholder="auto"
+              placeholder={t("modelConfigPage.common.autoPlaceholder")}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2620,19 +2803,16 @@ function GgufAdvancedSettings({
                   });
                 }
               }}
-              aria-label="Context checkpoints per slot"
+              aria-label={t("modelConfigPage.checkpoints.aria")}
               className={NUMBER_INPUT_CLASS}
             />
           </div>
 
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Cache RAM</span>
+              <span className={LABEL_CLASS}>{t("modelConfigPage.batch.cacheRam")}</span>
               <InfoHint>
-                Host memory in MiB for caching prompt state evicted from a slot
-                (--cache-ram), so a returning conversation is not re-processed.
-                Leave blank for the default ({CACHE_RAM_LLAMA_DEFAULT}); 0
-                disables it and -1 lifts the limit.
+                {t("modelConfigPage.batch.ggufCacheRamHint", { default: CACHE_RAM_LLAMA_DEFAULT })}
               </InfoHint>
             </div>
             <input
@@ -2641,7 +2821,7 @@ function GgufAdvancedSettings({
               max={CACHE_RAM_MAX}
               step={1}
               value={config.cacheRam ?? ""}
-              placeholder="auto"
+              placeholder={t("modelConfigPage.common.autoPlaceholder")}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2658,12 +2838,12 @@ function GgufAdvancedSettings({
                   });
                 }
               }}
-              aria-label="Host prompt cache size in MiB"
+              aria-label={t("modelConfigPage.batch.ggufCacheRamAria")}
               className={NUMBER_INPUT_CLASS}
             />
           </div>
 
-          {/* Last: llama.cpp parsing is last-wins, and these are appended after the rows above. */}
+          {/* Keep last: llama.cpp is last-wins, and these are appended after the rows above. */}
           <ExtraArgsRow
             config={config}
             update={update}
@@ -2676,12 +2856,9 @@ function GgufAdvancedSettings({
   );
 }
 
-// A Select value no adapter path can equal.
 const OTHER_LORA_PATH = "__other_lora_path__";
 
-const LORA_ADAPTER_HINT = "A LoRA adapter GGUF from this base model, applied with --lora.";
 
-/** Edits the same extra args the load sends, so reload and saved settings follow. */
 function LoraAdapterRow({
   config,
   update,
@@ -2689,9 +2866,14 @@ function LoraAdapterRow({
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
 }) {
+  const t = useT();
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
-  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
+  const downloaded = useCachedLoraAdapters();
+  const choices = useMemo(
+    () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
+    [loras, downloaded],
+  );
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const attachedPaths = new Set(attached.map((a) => a.path));
   const available = choices.filter((c) => !attachedPaths.has(c.path));
@@ -2700,9 +2882,10 @@ function LoraAdapterRow({
   // The dropdown's "Other path to LoRA" swaps it for the path field.
   const [otherOpen, setOtherOpen] = useState(false);
   const hasChoices = choices.length > 0;
-  // Nothing left to pick from: the field stands in for the dropdown, whose only entry would be this one.
   const pathMode = available.length === 0 || otherOpen;
-  const pathPlaceholder = hasChoices ? "Other path to LoRA" : "Path to LoRA";
+  const pathPlaceholder = hasChoices
+    ? t("modelConfigPage.lora.otherPath")
+    : t("modelConfigPage.lora.path");
   const attach = (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) {
@@ -2718,23 +2901,24 @@ function LoraAdapterRow({
   return (
     <div className="space-y-2" data-lora-adapter-row="">
       <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>LoRA Adapter</span>
-          <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.lora.label")}</span>
+          <InfoHint>{t("modelConfigPage.lora.hint")}</InfoHint>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className={`flex items-center justify-end gap-2 ${pathMode ? "min-w-0 flex-1" : "shrink-0"}`}>
           {pathMode ? (
             <>
               <input
                 type="text"
                 value={pathDraft}
                 spellCheck={false}
-                // The dropdown's last entry opens this field, so a focus here is always a request to type.
                 autoFocus={otherOpen}
                 placeholder={pathPlaceholder}
                 title={loraAdapterPathPlaceholder(deviceType)}
-                aria-label="LoRA adapter GGUF path"
+                aria-label={t("modelConfigPage.lora.pathAria")}
                 onChange={(event) => setPathDraft(event.target.value)}
+                // A download listed while this field is in use must not swap it for the dropdown.
+                onFocus={() => setOtherOpen(true)}
                 onBlur={() => {
                   if (!pathDraft.trim()) {
                     setOtherOpen(false);
@@ -2750,7 +2934,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button
@@ -2759,7 +2943,7 @@ function LoraAdapterRow({
                   size="sm"
                   onClick={attachDraft}
                 >
-                  Attach
+                  {t("modelConfigPage.lora.attach")}
                 </Button>
               ) : null}
             </>
@@ -2780,9 +2964,9 @@ function LoraAdapterRow({
                 icon={ChevronDownStandardIcon}
                 iconClassName="size-3.5"
                 className={SELECT_TRIGGER_CLASS}
-                aria-label="Add a LoRA adapter GGUF"
+                aria-label={t("modelConfigPage.lora.addAria")}
               >
-                <SelectValue placeholder="Add adapter" />
+                <SelectValue placeholder={t("modelConfigPage.lora.addAdapter")} />
               </SelectTrigger>
               <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
                 {available.map((choice) => (
@@ -2790,14 +2974,14 @@ function LoraAdapterRow({
                     {choice.label}
                   </SelectItem>
                 ))}
-                <SelectItem value={OTHER_LORA_PATH}>Other path to LoRA</SelectItem>
+                <SelectItem value={OTHER_LORA_PATH}>{t("modelConfigPage.lora.otherPath")}</SelectItem>
               </SelectContent>
             </Select>
           )}
         </div>
       </div>
       {attached.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Attached LoRA adapters">
+        <ul className="flex flex-wrap gap-1.5" aria-label={t("modelConfigPage.lora.attachedAria")}>
           {attached.map((adapter) => (
             <li
               key={`${adapter.start}:${adapter.path}`}
@@ -2811,7 +2995,7 @@ function LoraAdapterRow({
               </span>
               <button
                 type="button"
-                aria-label={`Detach ${loraAdapterLabel(adapter.path)}`}
+                aria-label={t("modelConfigPage.lora.detachAria", { name: loraAdapterLabel(adapter.path) })}
                 className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-primary/15"
                 onClick={() =>
                   update({
@@ -2829,7 +3013,6 @@ function LoraAdapterRow({
   );
 }
 
-/** The long tail of llama-server flags; validate_extra_args is the real boundary. */
 function ExtraArgsRow({
   config,
   update,
@@ -2841,9 +3024,10 @@ function ExtraArgsRow({
   onLoadableChange: (loadable: boolean) => void;
   draftKey: string;
 }) {
+  const t = useT();
   const [catalog, setCatalog] = useState<LlamaFlagCatalog | null>(null);
   const adviceId = useId();
-  // The typed draft, not stored tokens, or the other editor re-quotes half-typed input.
+  // Share the typed draft, or the other editor re-quotes half-typed input.
   const edit = useSyncExternalStore(
     subscribeModelConfigDraft,
     () => readExtraArgsEditForDraft(draftKey),
@@ -2852,7 +3036,6 @@ function ExtraArgsRow({
   // Comparing against the edit's own source stops a re-quote per keystroke.
   const text = edit && edit.source === external ? edit.text : external;
 
-  // Re-read on invalidation: a llama.cpp update replaces the binary while the panel stays open.
   const [catalogEpoch, setCatalogEpoch] = useState(0);
   useEffect(
     () => subscribeLlamaFlagCatalog(() => setCatalogEpoch((epoch) => epoch + 1)),
@@ -2871,7 +3054,7 @@ function ExtraArgsRow({
     };
   }, [catalogEpoch]);
 
-  // apply_model_memory_policy strips load-mode flags, so a typed --mlock would never be passed.
+  // apply_model_memory_policy strips load-mode flags, so a typed --mlock is never passed.
   const [modelMemory, setModelMemory] = useState<ModelMemorySettings | null>(
     null,
   );
@@ -2894,16 +3077,14 @@ function ExtraArgsRow({
   const diagnostics = diagnoseExtraArgs(text, catalog, {
     gpuSelectionActive: config.selectedGpuIds != null,
     manualGpuMemory: config.gpuMemoryMode === "manual",
-    // Only manual mode with layers >= 0 rewrites --tensor-split; at Auto the launcher drops it.
     gpuLayers: config.gpuLayers,
-    // A clamping build serves one slot, so an explicit Slots value must not raise the floor.
+    // A clamping build serves one slot, so Slots must not raise the floor.
     batchFloor: effectiveBatchFloor(config.nParallel, catalog),
     keepResident: modelMemory?.keepResident ?? false,
     noRamReserve: modelMemory?.noRamReserve ?? false,
   });
   const tokenCount = parseExtraArgs(text).tokens.length;
 
-  // Reported up so the load is not started just to fail.
   const loadable = extraArgsAreLoadable(diagnostics);
   useEffect(() => {
     onLoadableChange(loadable);
@@ -2911,7 +3092,7 @@ function ExtraArgsRow({
     if (catalog !== null || !loadable) {
       setExtraArgsEditLoadableForDraft(draftKey, loadable);
     }
-    // No cleanup: the row unmounts on collapse but its tokens still load; cleared on model change.
+    // No cleanup: a collapsed row's tokens still load.
   }, [loadable, onLoadableChange, draftKey, catalog]);
 
   const commit = (next: string) => {
@@ -2921,24 +3102,21 @@ function ExtraArgsRow({
       text: next,
       source: formatExtraArgs(tokens.length > 0 ? tokens : null),
     });
-    // null, not []; toApiOverride turns it into the explicit [] that clears the server copy.
+    // null, not []: toApiOverride turns it into the [] that clears the server copy.
     update({ llamaExtraArgs: tokens.length > 0 ? tokens : null });
   };
 
   return (
     <div className="space-y-2">
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={LABEL_CLASS}>Extra Arguments</span>
+        <span className={LABEL_CLASS}>{t("modelConfigPage.extraArgs.label")}</span>
         <InfoHint>
           <div className="flex flex-col gap-1.5">
             <div>
-              Passed straight to llama-server after the settings above, so
-              anything set in both is taken from here.
+              {t("modelConfigPage.extraArgs.hint")}
             </div>
             <div>
-              Quote values with spaces or backslashes. Nothing runs a shell, so
-              $HOME, ; and | are ordinary characters. Flags Unsloth owns, like
-              the model and the port, are refused.
+              {t("modelConfigPage.extraArgs.quotingHint")}
             </div>
           </div>
         </InfoHint>
@@ -2950,7 +3128,7 @@ function ExtraArgsRow({
             onChange={(event) => commit(event.target.value)}
             spellCheck={false}
             placeholder="--rope-scaling yarn --yarn-orig-ctx 32768"
-            aria-label="Extra llama-server arguments"
+            aria-label={t("modelConfigPage.extraArgs.aria")}
             aria-describedby={diagnostics.length > 0 ? adviceId : undefined}
             className="block size-full resize-none bg-transparent px-3.5 py-2.5 text-left font-mono text-ui-12 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
           />
@@ -2959,7 +3137,9 @@ function ExtraArgsRow({
           <div id={adviceId} className="space-y-1">
             {tokenCount > 0 && (
               <p className="text-ui-11 text-muted-foreground">
-                {tokenCount === 1 ? "1 argument" : `${tokenCount} arguments`}
+                {tokenCount === 1
+                  ? t("modelConfigPage.extraArgs.countOne")
+                  : t("modelConfigPage.extraArgs.countOther", { count: tokenCount })}
               </p>
             )}
             {diagnostics.map((diagnostic) => (
@@ -2973,7 +3153,7 @@ function ExtraArgsRow({
                       : "text-ui-11 text-muted-foreground"
                 }
               >
-                {diagnostic.message}
+                {diagnostic.format(t)}
               </p>
             ))}
           </div>
@@ -2994,6 +3174,7 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
+  saveOnly?: boolean;
 }
 
 export function ModelConfigPage({
@@ -3007,11 +3188,13 @@ export function ModelConfigPage({
   variant = "page",
   showHeader = true,
   focusField,
+  saveOnly = false,
 }: ModelConfigPageProps) {
+  const t = useT();
   const saveStatusId = useId();
   const alwaysLoadId = useId();
   const platformDeviceType = usePlatformStore((s) => s.deviceType);
-  // Wording only ("Unified" vs "Shared"); not the capacity signal, see hasUnifiedMemory.
+  // Wording only, not the capacity signal; see hasUnifiedMemory.
   const isAppleUnifiedMemory = usePlatformStore((s) => s.appleSilicon);
   const platformChatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
   const platformMlxInference = usePlatformStore((s) => s.mlxInference);
@@ -3055,6 +3238,7 @@ export function ModelConfigPage({
     (s) => s.loadedMlxKvQuantRequested,
   );
   const isActiveModel = loadedConfig != null;
+  const pleTable = target.meta.isStrataPle;
   const sharedVariantUnresolved = isRunConfigVariantUnresolved(target);
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
   const activeNativePathToken = useChatRuntimeStore(
@@ -3064,8 +3248,9 @@ export function ModelConfigPage({
     (s) => s.defaultChatTemplate,
   );
   const npuContextFit = useChatRuntimeStore((s) => s.loadedNpuContextFit);
-  const loadedMaxContextLength = useChatRuntimeStore(
-    (s) => s.maxContextLength,
+  // Strata reports its loaded window here, not a memory estimate.
+  const loadedMaxContextLength = useChatRuntimeStore((s) =>
+    isGgufEngine(s.loadedEngine) ? null : s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
   const targetIsNpu = isNpuModelId(target.id);
@@ -3073,11 +3258,9 @@ export function ModelConfigPage({
   const npuCatalogVision = useNpuCatalogStore(
     (s) => s.models?.some((m) => m.model_path === target.id && m.supports_vision) ?? false,
   );
-  // ONNX Runtime GenAI serves it, so FastFlowLM's settings would do nothing.
   const npuCatalogOnnx = useNpuCatalogStore(
     (s) => s.models?.some((m) => m.model_path === target.id && isNpuOnnxModel(m)) ?? false,
   );
-  // List the catalog here too: a chat opened straight onto an NPU model needs its vision flag.
   const npuCatalogListed = useNpuCatalogStore((s) => s.models != null);
   const [npuStatus] = useNpuStatus(targetIsNpu && !npuCatalogListed);
   useEffect(() => {
@@ -3090,7 +3273,14 @@ export function ModelConfigPage({
   const resolveInitial = () => {
     const resolved = resolveInitialConfig(configId, target.ggufVariant);
     if (loadedConfig) {
-      return { config: loadedConfig, remembered: resolved.remembered };
+      return {
+        config: withSavedSizing(
+          loadedConfig,
+          resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
+        ),
+        remembered: resolved.remembered,
+      };
     }
     if (initialConfig) {
       return {
@@ -3136,7 +3326,6 @@ export function ModelConfigPage({
   const remember = draftSnapshot?.remember ?? initialFallback.remembered;
   const savedRemember =
     draftSnapshot?.savedRemember ?? initialFallback.remembered;
-  // The peer's row may refuse text this editor has none of while Advanced is collapsed.
   const sharedExtraArgsEdit = useSyncExternalStore(
     subscribeModelConfigDraft,
     () => readExtraArgsEditForDraft(draftKey),
@@ -3148,14 +3337,13 @@ export function ModelConfigPage({
     sharedExtraArgsCurrent && sharedExtraArgsEdit.loadable === false;
   const sharedExtraArgsCleared =
     sharedExtraArgsCurrent && sharedExtraArgsEdit.loadable === true;
-  // Live config for async reads; a closure would hold the value from request start.
   const configRef = useRef(configState);
   configRef.current = configState;
   const rememberRef = useRef(remember);
   rememberRef.current = remember;
   const setConfig = useCallback(
     (action: SetStateAction<PerModelConfig>) => {
-      // A plain value replaces, like useState; merging could not clear a GPU pick on Reset.
+      // A plain value replaces: merging could not clear a GPU pick on Reset.
       patchModelConfigDraft(draftKey, (current) =>
         typeof action === "function" ? action(current) : action,
       );
@@ -3178,20 +3366,17 @@ export function ModelConfigPage({
   // Only "manual" is persisted, so absent means the standing preference, not Auto.
   const [gpuMemoryModeFallback] = useState(readPersistedGpuMemoryMode);
   const [templateOpen, setTemplateOpen] = useState(false);
-  // Held by the panel because the row unmounts when Advanced collapses.
   const [extraArgsLoadable, setExtraArgsLoadable] = useState(true);
   // A load before the server-row read lands would send none of its settings.
   const [extraArgsHydrating, setExtraArgsHydrating] = useState(
     () => !isDiffusion,
   );
-  // Only a different model retires the row's objection, not its unmount.
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the model, not on the setter
   useEffect(() => {
     setExtraArgsLoadable(true);
     setExtraArgsHydrating(!isDiffusion);
   }, [configId, target.ggufVariant, target.isGguf, isDiffusion]);
 
-  // Compare to what was requested, so a staged value retires a verdict for a different request.
   const chatTemplateOutcome =
     isActiveModel &&
     (configState.chatTemplateOverride ?? null) ===
@@ -3201,7 +3386,7 @@ export function ModelConfigPage({
   const mlxKvQuantOutcome =
     isActiveModel &&
     (configState.mlxKvQuant ?? null) === (loadedMlxKvQuantRequested ?? null)
-      ? // Both: dropping the note promises savings before quantization starts.
+      ?
         [mlxKvQuantReason, mlxKvQuantNote].filter(Boolean).join(". ") || null
       : null;
   const servedByMlx = isServedByMlx(
@@ -3233,7 +3418,6 @@ export function ModelConfigPage({
     hfToken || null,
   );
   const [fastVerifyConfirmOpen, setFastVerifyConfirmOpen] = useState(false);
-  // Read live: the sidebar copy stays mounted while collapsed.
   const advancedPreference = useSyncExternalStore(
     subscribeAdvancedSettingsOpen,
     readAdvancedSettingsOpen,
@@ -3269,15 +3453,12 @@ export function ModelConfigPage({
       configState.npuPrefillChunkLen != null ||
       configState.npuImgPreResize != null,
   );
-  // Applicability stays live, unlike the snapshot above: MLX can become available after mount,
-  // and a width that starts applying then has to surface.
   const autoOpenForMlxKvQuant = servedByMlx && initialMlxKvQuant != null;
   const autoOpenForMlxInt8Prefill = servedByMlx && initialMlxInt8Prefill;
   const autoOpenForMlxAnePrefill = servedByMlx && initialMlxAnePrefill;
   const autoOpenForMlxFastVerify = servedByMlx && initialMlxFastVerify;
   const autoOpenForMlxOffload = servedByMlx && initialMlxOffload;
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
-  // Opened to change one field: show its section for this visit, leaving the saved switch alone.
   const [revealForFocus, setRevealForFocus] = useState(focusField != null);
   const onManagedEngine = ggufOnManagedEngine(
     target.isGguf,
@@ -3384,17 +3565,15 @@ export function ModelConfigPage({
     fetchedStagedDims?.key === contextFetchKey
       ? fetchedStagedDims
       : cachedStagedDims(contextFetchKey);
-  // Tri-state on purpose: collapsing unknown to false lets a compare pane inherit another split.
+  // Keep tri-state: unknown as false lets a compare pane inherit another split.
   const classifiedIsDiffusion = resolveStagedDiffusionClassification(
     isDiffusion,
     stagedDims,
   );
   const resolvedIsDiffusion = classifiedIsDiffusion === true;
-  // Audio-runtime GGUFs launch no llama-server, so none of its knobs apply.
   const audioRuntimeGguf =
     target.isGguf && isAudioRuntimeGguf(target.id, target.meta.audioType);
 
-  // llama_extra_args can be set via the API with no UI, so fetch rather than assume none.
   const [hiddenCatalogEpoch, setHiddenCatalogEpoch] = useState(0);
   useEffect(
     () =>
@@ -3410,7 +3589,6 @@ export function ModelConfigPage({
     }
     const args = configState.llamaExtraArgs;
     if (args == null || args.length === 0) {
-      // Reset with Advanced collapsed must re-enable Load.
       setExtraArgsLoadable(true);
       return;
     }
@@ -3426,7 +3604,7 @@ export function ModelConfigPage({
           batchFloor: effectiveBatchFloor(configState.nParallel, catalog),
         }),
       );
-      // Only ever tightens: formatExtraArgs rebalances quotes, so this cannot see unfinished input.
+      // Only tighten: formatExtraArgs rebalances quotes, hiding unfinished input.
       if (!loadable) {
         setExtraArgsLoadable(false);
       }
@@ -3445,14 +3623,14 @@ export function ModelConfigPage({
     hiddenCatalogEpoch,
   ]);
 
-  // The server copy is shared across Desktop, LAN and tunnel origins; localStorage is only a seed.
+  // The server copy is shared across origins; localStorage is only a seed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the model is the identity
   useEffect(() => {
     if (resolvedIsDiffusion) {
       setExtraArgsHydrating(false);
       return;
     }
-    // Same order as the auto-switch loader: load path first, then the derived configId alias.
+    // Same key order as the auto-switch loader: load path, then configId alias.
     const loadId = target.id;
     const fileVariant =
       !target.ggufVariant && loadId.toLowerCase().endsWith(".gguf")
@@ -3471,12 +3649,11 @@ export function ModelConfigPage({
       return;
     }
     let cancelled = false;
-    // Anything changed after this was typed in flight; sanitizing it would rewrite live input.
+    // Snapshot: anything changed in flight must not be sanitized or overwritten.
     const configAtStart = configRef.current;
     const storedAtStart = resolveInitialConfig(configId, target.ggufVariant);
     const rememberAtStart = rememberRef.current;
     const localAtStart = configAtStart.llamaExtraArgs;
-    // Last-resort release so a request that never settles cannot disable Load forever.
     const release = setTimeout(() => setExtraArgsHydrating(false), 15000);
     Promise.all([
       fetchLoadModelOverride(loadId, configId, target.ggufVariant, keys).then(
@@ -3485,7 +3662,7 @@ export function ModelConfigPage({
       target.isGguf ? loadManagedLlamaFlags() : null,
     ])
       .then(([resolvedOverride, managed]) => {
-        // Marked here, not before the request: StrictMode replays the effect.
+        // Mark here, not before the request: StrictMode replays the effect.
         if (cancelled) {
           return;
         }
@@ -3494,17 +3671,15 @@ export function ModelConfigPage({
           tokens: resolvedOverride?.llama_extra_args ?? [],
           explicit: Array.isArray(resolvedOverride?.llama_extra_args),
         };
-        // Sanitised because hydration makes the list explicit, which /load validates strictly.
+        // Sanitize: hydration makes the list explicit, which /load validates strictly.
         const stored = sanitizeStoredExtraArgs(
           resolvedArgs.tokens,
           managed?.managed ?? new Set<string>(),
-          // The host's bounds: Windows takes 24 KiB plus a quoted-command budget.
           {
             maxBytes: managed?.maxBytes,
             windowsCommandBudget: managed?.windowsCommandBudget,
           },
         );
-        // A list saved by an older, more permissive build can come from local storage too.
         const local = target.isGguf
           ? configRef.current.llamaExtraArgs
           : undefined;
@@ -3540,7 +3715,7 @@ export function ModelConfigPage({
               llamaExtraArgs: sanitizedLocal,
             })
           : null;
-        // Judged as a whole, or an empty server list would clear a locally refused flag.
+        // Judge the whole list, or an empty server list clears a locally refused flag.
         const hydratedArgs = serverConfig?.llamaExtraArgs ?? stored;
         const hydratedIsLoadable =
           !target.isGguf || hydratedArgs.length === 0
@@ -3568,13 +3743,7 @@ export function ModelConfigPage({
                 ),
               );
 
-        // The shared row outranks the local seed for every field it carries, so LAN and Desktop cannot
-        // show different remembered values; fromApiOverride keeps the rest of this browser's config,
-        // since an absent field is as much a gap in the mirror as a chosen default. Never over an
-        // edit made while the request was in flight.
-        // The edited check is load-bearing: an edit the OTHER editor made before this read
-        // started is already in configAtStart, so the comparison below reads as untouched.
-        // By value: the primed draft is a new object, so identity refused every row on a fresh editor.
+        // Server row wins unless edited in flight; the draft-edited check catches the other editor's pre-read edits.
         if (
           resolvedRow &&
           serverConfig &&
@@ -3589,7 +3758,7 @@ export function ModelConfigPage({
           if (perModelConfigStorageChanged(storedAtStart, storedConfig)) {
             return;
           }
-          // Pinned, the row is the pinned set; a model loaded once with another must keep showing it.
+          // Keep showing the set a loaded model used, not the pinned row.
           if (!(loadedConfig && getPinnedRunSettings(configId, target.ggufVariant) !== null)) {
             setExtraArgsLoadable(hydratedIsLoadable);
             replaceModelConfigDraft(draftKey, serverConfig, {
@@ -3600,17 +3769,15 @@ export function ModelConfigPage({
               setAutoOpenAdvanced(true);
             }
           }
-          // Unconditionally: savePerModelConfig clears by deleting, so a default merge must still travel.
+          // Save even a default merge: savePerModelConfig clears by deleting.
           const rememberedConfig = fromApiOverride(
             resolvedRow,
             storedConfig.config,
           );
-          // Eviction is silent, so drop evicted models' mirrored server fields (not a Forget).
           const hydrationEvicted: {
             modelId: string;
             ggufVariant: string | null;
           }[] = [];
-          // The write can fail via its return value; do not claim settings are remembered then.
           const hydrationSaved = savePerModelConfig(
             configId,
             target.ggufVariant,
@@ -3626,7 +3793,7 @@ export function ModelConfigPage({
           return;
         }
         if (stored.length === 0) {
-          // An explicit empty row is a decision; left undefined /load carries the resident args over.
+          // An explicit empty row must send [], else /load carries resident args over.
           const local = configRef.current.llamaExtraArgs;
           if (resolvedArgs.explicit && local === undefined) {
             setExtraArgsLoadable(true);
@@ -3638,26 +3805,21 @@ export function ModelConfigPage({
           }
           return;
         }
-        // Decided outside the updater, which must be side-effect free (StrictMode calls it twice).
+        // Decide outside the updater: StrictMode calls it twice, so it must be pure.
         if (configRef.current.llamaExtraArgs !== undefined) {
           return;
         }
         setExtraArgsLoadable(hydratedIsLoadable);
         setConfig((current) =>
-          // Guarded again, because the ref is only as fresh as the last render.
           current.llamaExtraArgs === undefined
             ? { ...current, llamaExtraArgs: stored }
             : current,
         );
-        // Server-only arguments arrive after the auto-open snapshot, so open Advanced now.
         setAutoOpenAdvanced(true);
       })
       .catch(() => {
-        // Nothing to say: the panel is still usable, and the load would report a real problem with the
-        // overrides service far more clearly.
       })
       .finally(() => {
-        // Including failure: a down overrides service must not leave Load disabled.
         if (!cancelled) {
           setExtraArgsHydrating(false);
         }
@@ -3680,7 +3842,6 @@ export function ModelConfigPage({
     gpuDevices,
   );
   const [budgetSettling, setBudgetSettling] = useState(false);
-  // The budget is not a per-model field, so track its reload requirement separately.
   const [budgetReloadRequired, setBudgetReloadRequired] = useState(false);
   useEffect(
     () =>
@@ -3704,7 +3865,7 @@ export function ModelConfigPage({
   };
   const update = (patch: Partial<PerModelConfig>) => {
     handleSharedConfigEdit();
-    // Hydration writes go through setConfig; marking those would make the read refuse its result.
+    // Not in setConfig: marking hydration writes would make the read refuse its result.
     markModelConfigDraftEdited(draftKey);
     setConfig((current) => ({
       ...reconcileConfigGpuSelection(current, resolvedIsDiffusion, gpuDevices),
@@ -3715,7 +3876,7 @@ export function ModelConfigPage({
   const showDraftTokens =
     config.speculativeType != null &&
     DRAFT_N_MAX_SPEC_TYPES.has(config.speculativeType);
-  // Only sidecar modes always load a second context; MTP may use heads in the target GGUF.
+  // Only sidecar modes always load a second context; MTP may use target GGUF heads.
   const showSpecDraftCacheDtype =
     config.speculativeType != null &&
     SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(config.speculativeType);
@@ -3750,17 +3911,17 @@ export function ModelConfigPage({
   const targetIsMlx = servedByMlx;
   const localMlxCheckpoint =
     targetIsMlx && !target.meta.isLora && looksLikeLocalPath(target.meta.loadId || target.id);
-  const weightPrecisionLabel = localMlxCheckpoint ? "Use saved precision" : "Load in 4-bit";
+  const weightPrecisionLabel = localMlxCheckpoint
+    ? t("modelConfigPage.precision.useSaved")
+    : t("modelConfigPage.precision.loadIn4bit");
   const pinsContextLength = targetIsMlx || targetIsNpu;
   const atBaseline = perModelConfigsEqual(config, baseline, {
     followGlobal: true,
   });
-  // The fitted value is an outcome, not an override.
   const contextAtDefault = !target.isGguf
     ? savedContextPin(config) == null
     : config.customContextLength == null;
-  // Normalized as the set store compares: a loaded config spells its defaults out
-  // (`speculativeType: "auto"`, `gpuLayers: -1`), which read raw made Default look edited.
+  // Normalize: a loaded config spells out defaults, which made Default look edited.
   const atDefault =
     contextAtDefault &&
     perModelConfigsEqual(
@@ -3777,7 +3938,6 @@ export function ModelConfigPage({
         ? target.meta.contextLength
         : modelMaxPosition.maxPositionEmbeddings,
     ) ?? MAX_SEQ_LENGTH_MAX;
-  // Reported as is, not snapped to the request step.
   const servedWindow = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value > 0
       ? Math.floor(value)
@@ -3790,11 +3950,10 @@ export function ModelConfigPage({
     mlxNativeWindow == null
       ? null
       : Math.min(mlxNativeWindow, MAX_SEQ_LENGTH_MAX);
-  // Pin the shown fitted context when layers are fixed, or a fresh load recreates the OOM.
+  // Pin the fitted context when layers are fixed, or a fresh load recreates the OOM.
   const loadableConfig = resolvedIsDiffusion
     ? withoutUnsupportedDiffusionSettings(config, gpuIndexKind)
     : config;
-  // Reclassification as diffusion strips the args, so retire the row's objection here.
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the classification, not on the setter
   useEffect(() => {
     if (resolvedIsDiffusion) {
@@ -3802,7 +3961,7 @@ export function ModelConfigPage({
     }
   }, [resolvedIsDiffusion]);
   const fixedLayerPin = fixedLayerContextPin({
-    isGguf: target.isGguf === true,
+    isGguf: target.isGguf === true && !onManagedEngine,
     gpuMemoryMode: loadableConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
     gpuLayers: loadableConfig.gpuLayers,
     customContextLength: loadableConfig.customContextLength,
@@ -3815,7 +3974,7 @@ export function ModelConfigPage({
       : loadableConfig;
   const runtimeGpuMemoryMode =
     runtimeConfig.gpuMemoryMode ?? gpuMemoryModeFallback;
-  // Read the classification as a tri-state: an unclassified GGUF may be DiffusionGemma.
+  // Classification is tri-state: an unclassified GGUF may be DiffusionGemma.
   const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
     shouldRequestMemoryEstimate({
@@ -3832,7 +3991,7 @@ export function ModelConfigPage({
           ggufVariant: target.ggufVariant ?? null,
           hfToken: hfToken || null,
           nativePathToken,
-          // The context Load sends, not the displayed one (which shows 32,768 before the header).
+          // Price the context Load sends, not the displayed one.
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           engramPrecision: runtimeConfig.engramPrecision ?? null,
           cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
@@ -3848,9 +4007,7 @@ export function ModelConfigPage({
           nUbatch: runtimeConfig.nUbatch,
           ctxCheckpoints: runtimeConfig.ctxCheckpoints ?? null,
           cacheRam: targetIsMlx ? (runtimeConfig.cacheRam ?? null) : null,
-          // Same substitution as applyPerModelConfigToRuntime: no per-model override sends null
-          // (read as Auto) while the selector shows the global fallback, so a global Off row
-          // charged an 11 GB DSpark sidecar.
+          // Match applyPerModelConfigToRuntime, where a null override falls back to the global choice.
           speculativeType:
             pricingResident && specFallbackReason
               ? "off"
@@ -3870,6 +4027,7 @@ export function ModelConfigPage({
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
           tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
+          loadMode: target.isGguf ? (runtimeConfig.loadMode ?? null) : null,
         }
       : null;
   const estimateGpuDevices = gpuSelectionContext.indexKind
@@ -3878,14 +4036,12 @@ export function ModelConfigPage({
   const memoryEstimate = useMemoryEstimate(memoryEstimateRequest, {
     gpuDevices: target.isGguf ? estimateGpuDevices : undefined,
   });
-  // The header probe gates the request; hold the row's place while it runs.
   const estimateAwaitingProbe =
     memoryEstimateRequest == null &&
     contextFetchKey != null &&
     stagedDims == null &&
     !isDiffusion &&
     !stagedDimsLastInconclusive(contextFetchKey);
-  // The loaded model's reason answers only the request it was given.
   const mlxOffloadNote = (
     value: MlxOffload | undefined,
     loadedRequested: MlxOffload,
@@ -3911,7 +4067,7 @@ export function ModelConfigPage({
     mlxFittedWindow,
     mlxProspectiveWindow,
   );
-  // Auto is sized to free RAM at load time, so only a resident model knows its window.
+  // Auto is sized to free RAM at load, so only a resident model knows its window.
   const npuServedWindow =
     targetIsNpu && isActiveModel ? servedWindow(loadedContextLength) : null;
   const maxSeqLengthValue =
@@ -3972,10 +4128,8 @@ export function ModelConfigPage({
   );
   const [memoryBreakdownOpen, setMemoryBreakdownOpen] = useState(false);
   const inferenceGpu = useInferenceGpuInfo();
-  // A pin can only use the cards it names, so judge the fit against those.
   const pinnedGpuIds = runtimeConfig.selectedGpuIds;
-  // Per-device unified_memory, `.every()`: one discrete device means real VRAM beside RAM.
-  // `[].every()` is true, so the empty set is excluded; use-gpu-info.ts uses `.some()` on purpose.
+  // `.every()`: one discrete device means real VRAM; use-gpu-info.ts uses `.some()` on purpose.
   const hasUnifiedMemory = useMemo(() => {
     if (isAppleUnifiedMemory) return true;
     const governing =
@@ -3985,8 +4139,6 @@ export function ModelConfigPage({
     if (governing.length === 0) return false;
     return governing.every((device) => device.unifiedMemory === true);
   }, [gpuDevices, pinnedGpuIds, isAppleUnifiedMemory]);
-  // The budget slider caps per-GPU use; seeded with VRAM_FRACTION_DEFAULT, which loads apply
-  // until the async read lands (or on an older backend).
   const [memoryVramBudgetFraction, setMemoryVramBudgetFraction] =
     useState(DEFAULT_VRAM_FRACTION);
   useEffect(() => {
@@ -4004,14 +4156,14 @@ export function ModelConfigPage({
       unsubscribe();
     };
   }, []);
-  // Fixed Manual placement launches verbatim (--fit off), so the VRAM budget does not apply.
+  // Fixed Manual placement launches with --fit off, so the VRAM budget does not apply.
   const memoryBudgetGovernsLaunch =
     runtimeGpuMemoryMode !== "manual" ||
     (runtimeConfig.gpuLayers ?? GPU_LAYERS_AUTO) < 0;
   const memoryEffectiveBudgetFraction = memoryBudgetGovernsLaunch
     ? memoryVramBudgetFraction
     : 1;
-  // _HOST_RAM_HEADROOM_MIB: the 2 GiB the loader keeps for the rest of the system.
+  // _HOST_RAM_HEADROOM_MIB: the 2 GiB the loader keeps free.
   const memoryUsableSystemRamGb = Math.max(
     0,
     (inferenceGpu.systemRamAvailableHostGb || 0) - 2,
@@ -4020,7 +4172,6 @@ export function ModelConfigPage({
     0,
     2 - (inferenceGpu.systemRamAvailableHostGb || 0),
   );
-  // The rule lives in gpu-vram.ts so tests exercise it directly.
   const {
     gb: memoryFreeGpuCapacityGb,
     known: memoryFreeGpuCapacityKnown,
@@ -4067,7 +4218,7 @@ export function ModelConfigPage({
       hostDedicatedGpuTotalGb: inferenceGpu.dedicatedMemoryTotalGb,
       hostSharesSystemRam: inferenceGpu.sharedMemory,
       systemRamTotalGb: inferenceGpu.systemRamTotalGb,
-      // General signal: ROCm APUs share one pool like Apple, so appleSilicon would double count.
+      // ROCm APUs share one pool like Apple, so appleSilicon would double count.
       unifiedMemory: hasUnifiedMemory,
       // A ROCm APU's memory_total_gb is a BIOS window onto RAM, not the pool size.
       unifiedPoolReportedAsGpuMemory: isAppleUnifiedMemory,
@@ -4080,12 +4231,11 @@ export function ModelConfigPage({
       normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
       storedRecord.config,
     );
-  // Name NPU sets after the picker's name; before the NPU list arrives, the bare id it falls back to.
   const modelName =
     npuName ?? (targetIsNpu ? configId.replace(/^lemonade:/, "") : modelDisplayName(configId));
   const savedSets = useSavedRunSettings(configId);
   const persistedSet = useSelectedRunSettings(configId, target.ggufVariant);
-  // undefined: follow what is stored. Shared, or the other editor saves this set's values elsewhere.
+  // undefined follows storage. State is shared, else the other editor saves this set's values elsewhere.
   const pickedSet = draftSnapshot?.pickedSet;
   const setPickedSet = useCallback(
     (next: string | null | undefined) => setModelConfigDraftPickedSet(draftKey, next),
@@ -4093,7 +4243,7 @@ export function ModelConfigPage({
   );
   const [naming, setNaming] = useState<RunSettingsNaming | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  // Until the NPU list arrives an NPU model has no name but its id, and an adopted set keeps its first name.
+  // An adopted set keeps its first name, so wait for the NPU list to name it.
   const npuNamePending = targetIsNpu && !npuCatalogListed;
   useEffect(() => {
     if (storedRecord.remembered && persistedSet === undefined && !npuNamePending) {
@@ -4104,7 +4254,7 @@ export function ModelConfigPage({
     normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
   const persistedEntry =
     typeof persistedSet === "string" ? findSavedRunSettings(savedSets, persistedSet) : null;
-  // Its record is gone, so the set no longer loads and Save would write defaults over it.
+  // This model's record is gone, so the set no longer loads and Save would write defaults over it.
   const selectionStale =
     persistedEntry !== null &&
     !extraArgsHydrating &&
@@ -4121,7 +4271,6 @@ export function ModelConfigPage({
   const pinnedEntry =
     pinnedName === null ? null : findSavedRunSettings(savedSets, pinnedName);
   const pinnedSet = pinnedEntry?.name ?? null;
-  // The runtime resolves auto fields, so match what the one-time load sent, not only saved sets.
   const loadedOnceNamed = (loaded: PerModelConfig): string | null | undefined => {
     const noted = getRunSettingsLoadedOnce(configId, target.ggufVariant);
     if (!noted || !perModelConfigsEqual(forSetStore(loaded), forSetStore(noted.sent))) {
@@ -4133,7 +4282,7 @@ export function ModelConfigPage({
   };
   const inferOnce =
     pinnedEntry !== null && pickedSet === undefined && loadedConfig != null && atBaseline;
-  // Record first, null (Default) included: a set holding the pin's values still names itself.
+  // Check the noted record first, null (Default) included: a set holding the pin's values still names itself.
   const notedOnce = inferOnce ? loadedOnceNamed(loadedConfig) : undefined;
   const loadedOnce =
     notedOnce !== undefined
@@ -4144,7 +4293,7 @@ export function ModelConfigPage({
             perModelConfigsEqual(forSetStore(loadedConfig), forSetStore(entry.config)),
           )?.name ?? (isDefaultConfig(forSetStore(loadedConfig)) ? null : undefined))
         : undefined;
-  // Held past the first edit, else Save writes into the pinned set. A new load drops it.
+  // Held past the first edit, else Save writes into the pinned set.
   useEffect(() => {
     if (loadedOnce !== undefined) setPickedSet(loadedOnce);
   }, [loadedOnce, setPickedSet]);
@@ -4165,12 +4314,10 @@ export function ModelConfigPage({
     (!perModelConfigsEqual(forSetStore(runtimeConfig), forSetStore(selectedEntry.config)) ||
       (!loadsOnce &&
         ((persistedSet ?? null) !== selectedSet || (!matchesStored && !atDefault))));
-  // Arguments a load would refuse, or not read yet: saving them would store what cannot load.
   const extraArgsBlocked =
     (!extraArgsLoadable && !sharedExtraArgsCleared) ||
     sharedExtraArgsRefused ||
     extraArgsHydrating;
-  // Editing Default turns it into a new set, saved under this name on Save or Load.
   const customName =
     selectedSet === null && !atDefault ? newRunSettingsName(savedSets, modelName) : null;
   const canSave = naming
@@ -4180,22 +4327,25 @@ export function ModelConfigPage({
       : setUnsaved;
   const pickEdited = selectedSet === null ? !atDefault : setUnsaved;
   // Always mounted: a status appearing on save would move Load.
-  const saveStatus = naming
-    ? ""
+  const saveStatusKey: TranslationKey | null = naming
+    ? null
     : loadsOnce && !pickEdited
-      ? `Loads once. Next loads use ${pinnedSet}.`
+      ? "modelConfigPage.saveStatus.loadsOnce"
       : selectedSet === null
         ? !atDefault
-          ? "Unsaved changes"
+          ? "modelConfigPage.saveStatus.unsaved"
           : savedRemember
-            ? "Saved settings will be forgotten"
-            : "Using the default settings"
+            ? "modelConfigPage.saveStatus.willForget"
+            : "modelConfigPage.saveStatus.usingDefault"
         : setUnsaved
-          ? "Unsaved changes"
+          ? "modelConfigPage.saveStatus.unsaved"
           : pinnedSet !== null
-            ? "Loads every time"
-            : "Saved for this model";
-  const primaryActionLabel = isActiveModel ? "Reload model" : "Load model";
+            ? "modelConfigPage.saveStatus.loadsEveryTime"
+            : "modelConfigPage.saveStatus.savedForModel";
+  const saveStatus = saveStatusKey ? t(saveStatusKey, { name: pinnedSet ?? "" }) : "";
+  const primaryActionLabel = isActiveModel
+    ? t("modelConfigPage.actions.reloadModel")
+    : t("modelConfigPage.actions.loadModel");
 
   const [engineReady, setEngineReady] = useState(true);
   const commitDraft = () => {
@@ -4216,6 +4366,7 @@ export function ModelConfigPage({
     const pendingPatch: Partial<PerModelConfig> = {};
     if (committedContext != null) {
       pendingPatch.customContextLength = committedContext;
+      pendingPatch.maxSeqLength = null;
     }
     if (committedMaxSeqLength != null) {
       Object.assign(
@@ -4230,7 +4381,6 @@ export function ModelConfigPage({
       pendingPatch.nCpuMoe = committedMoeLayers;
     }
     if (committedGpuLayers === 0) {
-      // Typed after the MoE input in the same click: 0 layers still zeroes the hidden count.
       pendingPatch.nCpuMoe = 0;
     }
     const hasPending =
@@ -4258,7 +4408,8 @@ export function ModelConfigPage({
           };
     // Recompute from effectiveConfig: the same-click GPU Layers draft was not yet committed.
     const effectiveFixedLayerPin = fixedLayerContextPin({
-      isGguf: target.isGguf === true,
+      isGguf:
+        target.isGguf === true && !ggufOnManagedEngine(true, effectiveConfig.engine),
       gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
       gpuLayers: effectiveConfig.gpuLayers,
       customContextLength: effectiveConfig.customContextLength,
@@ -4278,20 +4429,16 @@ export function ModelConfigPage({
   };
 
   const persistConfig = (next: PerModelConfig, keep = selectedSet !== null) => {
-    // Judge what storage keeps: savePerModelConfig normalizes first, so the raw object over-reports.
     const normalized = normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
     const evicted: { modelId: string; ggufVariant: string | null }[] = [];
-    // Only remembered settings can be forgotten: a seeded or failed read must not delete unseen rows.
+    // Forget only remembered settings: a seeded or failed read must not delete unseen rows.
     const forgets = !keep && savedRemember;
     const saved = keep
       ? savePerModelConfig(configId, target.ggufVariant, normalized, evicted)
       : forgets
         ? deletePerModelConfig(configId, target.ggufVariant)
         : true;
-    // Best-effort mirror for API loads, skipped if the localStorage write failed (they would
-    // disagree); gated on auto-switch reach, not GGUF-ness, since the resolver skips materialized
-    // Ollama links and native-path leases; a forget also clears local records for every other
-    // spelling the server reports.
+    // Skip the API mirror if the local write failed; gate on auto-switch reach, not GGUF-ness.
     if (
       saved &&
       (keep || forgets) &&
@@ -4314,11 +4461,10 @@ export function ModelConfigPage({
           : undefined,
       );
     }
-    // Only once the write landed, or the next read replaces on-screen values with the old row.
+    // Only after the write landed, or the next read restores the old row.
     if (saved) {
       clearModelConfigDraftEdited(draftKey);
     }
-    // Evicted models' server entries would keep applying; clear their mirrored fields.
     for (const dropped of evicted) {
       syncModelOverride(dropped.modelId, dropped.ggufVariant, null, {
         keepLaunchFlags: true,
@@ -4338,10 +4484,10 @@ export function ModelConfigPage({
     toast.success(
       message ??
         (nextRemember
-          ? "Settings saved."
+          ? t("modelConfigPage.toasts.settingsSaved")
           : keep
-            ? "Default settings kept."
-            : "Settings forgotten."),
+            ? t("modelConfigPage.toasts.defaultKept")
+            : t("modelConfigPage.toasts.settingsForgotten")),
     );
   };
 
@@ -4350,8 +4496,7 @@ export function ModelConfigPage({
     setPickedSet(undefined);
   };
 
-  // Each quant loads from its own record and override, so the others sharing a set follow its saves
-  // and deletes, or a Load there writes their stale values back over it.
+  // Quants sharing a set must follow saves and deletes, or a Load writes stale values back.
   const syncOtherQuants = (quants: readonly string[], stored: PerModelConfig | null) => {
     const own = (target.ggufVariant ?? "").trim().toLowerCase();
     const mirrors = (target.apiLoadable ?? target.isGguf) && !nativePathToken;
@@ -4368,7 +4513,6 @@ export function ModelConfigPage({
         syncModelOverride(configId, variant, stored);
       }
     }
-    // As persistConfig: a model dropped to fit the budget must not keep applying from the server.
     for (const dropped of evicted) {
       syncModelOverride(dropped.modelId, dropped.ggufVariant, null, {
         keepLaunchFlags: true,
@@ -4385,14 +4529,12 @@ export function ModelConfigPage({
   };
   const saveSetError = (name: string) =>
     isRunSettingsLimitReached(configId, name)
-      ? `This model already has ${SAVED_RUN_SETTINGS_PER_MODEL_MAX} saved settings. Delete one to save these.`
-      : "Couldn't save these settings.";
+      ? t("modelConfigPage.toasts.limitReached", { max: SAVED_RUN_SETTINGS_PER_MODEL_MAX })
+      : t("modelConfigPage.toasts.couldNotSaveSet");
 
-  // From the committed config: a number blurred by this very click is not in customName yet.
   const committedCustomName = (committed: PerModelConfig) =>
     isDefaultConfig(forSetStore(committed)) ? null : newRunSettingsName(savedSets, modelName);
 
-  /** Saves without loading; ``into`` null saves an edited Default as its custom set, else forgets. */
   const handleSave = (
     into: string | null = selectedSet,
     message?: string,
@@ -4401,19 +4543,19 @@ export function ModelConfigPage({
     if (sharedVariantUnresolved) {
       return false;
     }
-    // As the Save button: the name box's Save and Enter must not persist before these settle.
+    // Same gates as the Save button, for the name box's Save and Enter.
     if (stagedMetadataPending || budgetSettling) {
       return false;
     }
     const { effectiveRuntimeConfig } = commitDraft();
     const target = into ?? committedCustomName(effectiveRuntimeConfig);
     const keep = target !== null;
-    // Never a forget while pinned: the pinned set is what loads.
+    // Never forget while pinned: the pinned set is what loads.
     if (!keep && pinned !== null) {
       return false;
     }
     if (keep && extraArgsBlocked) {
-      toast.error("Fix the extra arguments before saving.");
+      toast.error(t("modelConfigPage.toasts.fixExtraArgsBeforeSaving"));
       return false;
     }
     if (keep && !saveSharedSet(target, effectiveRuntimeConfig)) {
@@ -4422,18 +4564,16 @@ export function ModelConfigPage({
     }
     if (pinned !== null && target !== pinned) {
       setPickedSet(target);
-      toast.success(message ?? `Saved "${target}".`);
+      toast.success(message ?? t("modelConfigPage.toasts.savedNamed", { name: target }));
       return true;
     }
     const { saved, defaultConfig } = persistConfig(effectiveRuntimeConfig, keep);
     if (!saved) {
-      toast.error("Couldn't save settings for this model.");
+      toast.error(t("modelConfigPage.toasts.couldNotSaveModel"));
       return false;
     }
     keepSelection(target);
-    // The page stays mounted, so show the fixed-layer pin just saved (else it reads "Auto").
-    // Not on a forget: that stored nothing, and pinning here would change the next load.
-    // setConfig, not update: this mirrors what was just saved, so the draft must stay unedited.
+    // Show the just-saved pin; setConfig keeps the draft unedited. Not on forget: it would change the next load.
     if (
       keep &&
       effectiveRuntimeConfig.customContextLength !== config.customContextLength
@@ -4443,7 +4583,11 @@ export function ModelConfigPage({
         customContextLength: effectiveRuntimeConfig.customContextLength,
       }));
     }
-    finishPersist(defaultConfig, keep, message ?? (keep ? `Saved "${target}".` : undefined));
+    finishPersist(
+      defaultConfig,
+      keep,
+      message ?? (keep ? t("modelConfigPage.toasts.savedNamed", { name: target }) : undefined),
+    );
     return true;
   };
 
@@ -4459,14 +4603,12 @@ export function ModelConfigPage({
       llamaExtraArgs: next.llamaExtraArgs ?? null,
     };
     setConfig(applied);
-    // Stored tokens replace the text an objection was about; the collapsed check only ever tightens.
     setExtraArgsLoadable(true);
     return applied;
   };
 
-  // The model loads with whatever was picked last: picking takes effect without a Save.
   const pickSet = (name: string | null, pinned = pinnedSet) => {
-    // A load settling its budget already captured its config; a pick now would disagree with it.
+    // A load settling its budget already captured its config.
     if (budgetSettling) {
       return;
     }
@@ -4478,11 +4620,11 @@ export function ModelConfigPage({
       setPickedSet(entry?.name ?? null);
       return;
     }
-    // What the panel shows, explicit argument clear included: an omitted field keeps the server's old flags.
+    // Include the explicit argument clear: an omitted field keeps the server's old flags.
     const { saved, defaultConfig } = persistConfig(applyToPanel(next), entry !== null);
     if (!saved) {
       setPickedSet(entry?.name ?? null);
-      toast.error("Couldn't save settings for this model.");
+      toast.error(t("modelConfigPage.toasts.couldNotSaveModel"));
       return;
     }
     keepSelection(entry?.name ?? null);
@@ -4494,7 +4636,7 @@ export function ModelConfigPage({
     const wasSelected = name === selectedSet;
     const otherQuants = quantsSelectingRunSettings(configId, name);
     if (!deleteSavedRunSettings(configId, name)) {
-      toast.error("Couldn't delete these settings.");
+      toast.error(t("modelConfigPage.toasts.couldNotDelete"));
       return;
     }
     syncOtherQuants(otherQuants, null);
@@ -4503,7 +4645,7 @@ export function ModelConfigPage({
     } else if (wasSelected) {
       pickSet(pinnedSet);
     }
-    toast.success(`Deleted "${name}".`);
+    toast.success(t("modelConfigPage.toasts.deletedNamed", { name }));
   };
 
   const setAlwaysLoad = (on: boolean) => {
@@ -4515,7 +4657,7 @@ export function ModelConfigPage({
     if (name === null || !setPinnedRunSettings(configId, target.ggufVariant, name)) {
       return;
     }
-    const message = `"${name}" now loads every time.`;
+    const message = t("modelConfigPage.toasts.nowLoadsEveryTime", { name });
     if (selectedSet === null || setUnsaved) {
       if (!handleSave(name, message, name)) {
         setPinnedRunSettings(configId, target.ggufVariant, pinnedSet);
@@ -4526,7 +4668,6 @@ export function ModelConfigPage({
     toast.success(message);
   };
 
-  // Renames the selected set; an edited Default not saved yet gets named before it is created.
   const editName =
     selectedSet !== null
       ? () => setNaming({ mode: "rename", name: selectedSet, target: selectedSet })
@@ -4544,7 +4685,7 @@ export function ModelConfigPage({
     }
     if (naming.mode === "rename") {
       if (name !== naming.target && !renameSavedRunSettings(configId, naming.target, name)) {
-        toast.error("Another saved setting already has that name.");
+        toast.error(t("modelConfigPage.toasts.nameTaken"));
         return;
       }
       if (pickedSet === naming.target) {
@@ -4554,7 +4695,7 @@ export function ModelConfigPage({
       return;
     }
     if (findSavedRunSettings(savedSets, name)) {
-      toast.error("Another saved setting already has that name.");
+      toast.error(t("modelConfigPage.toasts.nameTaken"));
       return;
     }
     if (handleSave(name)) {
@@ -4576,15 +4717,16 @@ export function ModelConfigPage({
     if (sharedVariantUnresolved) {
       return;
     }
+    if (pleTable) {
+      return;
+    }
     if (budgetSettling) {
       return;
     }
     const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
-    // Load saves into the set too (an edited Default becomes one), so the two never drift apart.
     let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
     if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
-      toast.error(`${saveSetError(loadSet)} Loading with them anyway.`);
-      // Never select a set that was not created.
+      toast.error(`${saveSetError(loadSet)} ${t("modelConfigPage.toasts.loadingAnyway")}`);
       if (loadSet !== selectedSet) {
         loadSet = null;
       }
@@ -4599,15 +4741,13 @@ export function ModelConfigPage({
       keepSelection(loadSet);
     }
     if (!saved) {
-      toast.error("Couldn't save these settings, loading with them anyway.");
+      toast.error(t("modelConfigPage.toasts.couldNotSaveLoadingAnyway"));
     }
     const effectiveLoadConfig =
       target.isGguf || pinsContextLength
         ? effectiveRuntimeConfig
         : { ...effectiveRuntimeConfig, maxSeqLength: effectiveMaxSeqLengthValue };
-    // The budget row flushes on unmount, after onRun staged the load, so save it first. Locked
-    // before the settle so no drag lands in between.
-    // Recorded as the runtime resolves it: inherited speculative decoding takes the standing mode.
+    // Save the budget before onRun stages the load (lock first); record inherited speculative mode as resolved.
     const onceSent = {
       ...effectiveLoadConfig,
       speculativeType:
@@ -4619,7 +4759,7 @@ export function ModelConfigPage({
       target.ggufVariant,
       onceOnly ? { name: loadSet, sent: onceSent } : null,
     );
-    // The load strips arguments managed since they were saved, so record what it submits.
+    // The load strips arguments that became managed after they were saved, so record what it submits.
     const onceArgs = onceSent.llamaExtraArgs;
     if (onceOnly && target.isGguf && classifiedIsDiffusion !== true && onceArgs?.length) {
       void loadManagedLlamaFlags()
@@ -4643,7 +4783,7 @@ export function ModelConfigPage({
     setVramBudgetLocked(true);
     const stagedBudget = settleVramBudgetSave();
     if (stagedBudget) {
-      // Stays busy during the round trip, or a second click runs onRun twice.
+      // Stay busy during the round trip, or a second click runs onRun twice.
       setBudgetSettling(true);
       // Caught, not voided: finally alone re-rejects as an unhandled rejection.
       void stagedBudget
@@ -4651,7 +4791,7 @@ export function ModelConfigPage({
             // Drop the retry, or the teardown flush would race this load's request.
           dropVramBudgetRetry();
           toast.error(
-            error instanceof Error ? error.message : "Failed to save VRAM budget",
+            error instanceof Error ? error.message : t("modelConfigPage.vramBudget.saveFailed"),
           );
         })
         .finally(() => {
@@ -4666,6 +4806,7 @@ export function ModelConfigPage({
   };
 
   return (
+    <GpuSliderStackedContext.Provider value={variant === "sidebar"}>
     <div
       className="hint-on-hover flex flex-col"
       onChange={(event) => {
@@ -4675,18 +4816,16 @@ export function ModelConfigPage({
       }}
     >
       {variant === "page" && showHeader && (
-        // -ml-2.75: the button's 6px inset plus the glyph's ~5px, so the stroke aligns with the rows.
         // Siblings, not wrapped: a sticky row only sticks within its parent.
         <>
           <div
             data-config-eyebrow=""
             className={cn(
               "text-ui-10 font-semibold uppercase leading-none tracking-wider text-muted-foreground",
-              // Over the title: the 28px button, less its -ml-2.75, plus the gap.
               onBack && "pl-6.75",
             )}
           >
-            Run settings
+            {t("runSettings.title")}
           </div>
           <div
             data-config-header=""
@@ -4698,7 +4837,7 @@ export function ModelConfigPage({
                 type="button"
                 onClick={onBack}
                 className="nav-icon-btn -my-1.5 -ml-2.75 shrink-0 text-nav-icon-idle hover:bg-panel-surface-hover hover:text-black dark:hover:text-white"
-                aria-label="Back to model list"
+                aria-label={t("modelConfigPage.header.backToList")}
               >
                 <HugeiconsIcon
                   icon={ChevronLeftStandardIcon}
@@ -4707,9 +4846,18 @@ export function ModelConfigPage({
                 />
               </button>
             )}
-            <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
-              {npuName ?? target.displayName}
-            </div>
+            {!npuName && target.nameTag ? (
+              <div data-config-title="" className="flex min-w-0 flex-1 items-baseline gap-1.5 text-ui-14 font-semibold leading-tight text-foreground">
+                <span className="truncate">{target.nameTag.name}</span>
+                <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">
+                  {target.nameTag.tag}
+                </span>
+              </div>
+            ) : (
+              <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
+                {npuName ?? target.displayName}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -4723,7 +4871,6 @@ export function ModelConfigPage({
         hasSavedSettings={savedRemember}
       />
       <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
-        {/* LoRA adapters keep the precision they were trained in, so they get no switch. */}
         {!target.isGguf &&
           (!targetIsMlx || localMlxCheckpoint) &&
           !targetIsNpu &&
@@ -4736,8 +4883,8 @@ export function ModelConfigPage({
               <span className={LABEL_CLASS}>{weightPrecisionLabel}</span>
               <InfoHint>
                 {localMlxCheckpoint
-                  ? "Load dense FP16 or BF16 weights at their saved precision. This can use more memory than the default 4-bit load."
-                  : "Quantizes the model to 4 bits as it loads, using about a quarter of the memory. Turn it off to run the model in 16-bit, the same precision as a 16-bit LoRA or full fine-tune."}
+                  ? t("modelConfigPage.precision.useSavedHint")
+                  : t("modelConfigPage.precision.loadIn4bitHint")}
               </InfoHint>
             </div>
             <Switch
@@ -4752,9 +4899,7 @@ export function ModelConfigPage({
         )}
         {audioRuntimeGguf ? (
           <p className="text-ui-12 leading-snug text-muted-foreground">
-            This model runs on the audio runtime, so llama.cpp settings do not
-            apply. Its generation options are under Advanced on the Audio page
-            once it is loaded.
+            {t("modelConfigPage.audioRuntimeNote")}
           </p>
         ) : null}
         {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
@@ -4799,8 +4944,6 @@ export function ModelConfigPage({
           <>
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
-              // Only a loaded model's fitted context is known; before a load Auto has no number yet
-              // (the backend fits it at load time), so the editor stays "Auto" instead of a guess.
               autoValue={
                 activeLoadedContext != null
                   ? Math.min(Math.max(activeLoadedContext, minContext), maxContext)
@@ -4812,7 +4955,10 @@ export function ModelConfigPage({
               activeLoadedContext={autoQuote.loaded}
               refitsLoadedContext={autoQuote.refits}
               inputRef={contextInputRef}
-              onChange={(v) => update({ customContextLength: v === 0 ? null : v })}
+              // API auto-switch reads maxSeqLength first, so a leftover one would win.
+              onChange={(v) =>
+                update({ customContextLength: v === 0 ? null : v, maxSeqLength: null })
+              }
               stacked={variant === "sidebar"}
               renderWarning={(v) =>
                 resolvedIsDiffusion ? (
@@ -4826,28 +4972,14 @@ export function ModelConfigPage({
                 v > loadedMaxContextLength && (
                   <p className="text-ui-11 text-amber-500">
                     {isAppleUnifiedMemory ? (
-                      <>
-                        Above Unsloth&apos;s free-memory estimate (
-                        {loadedMaxContextLength.toLocaleString()} tokens). It
-                        may still load, but macOS may have to compress or swap
-                        other apps and generation may slow down.
-                      </>
+                      t("modelConfigPage.context.aboveUnifiedEstimate", { tokens: loadedMaxContextLength.toLocaleString() })
                     ) : (
-                      <>
-                        Exceeds estimated VRAM capacity (
-                        {loadedMaxContextLength.toLocaleString()} tokens). The
-                        model may use system RAM.
-                      </>
+                      t("modelConfigPage.context.exceedsVram", { tokens: loadedMaxContextLength.toLocaleString() })
                     )}
                   </p>
                 )
               }
             />
-
-            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
-            {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraAdapterRow config={config} update={update} />
-            )}
 
             <AdvancedSettingsToggle
               checked={advancedExpanded}
@@ -4874,6 +5006,8 @@ export function ModelConfigPage({
                 served={
                   isActiveModel
                     ? {
+                        kvCacheDtype:
+                          loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
@@ -4888,6 +5022,11 @@ export function ModelConfigPage({
                     : null
                 }
               />
+            )}
+
+            {/* A LoRA run already gets its adapter from Studio; --lora would apply it twice. */}
+            {showAdvanced && isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
+              <LoraAdapterRow config={config} update={update} />
             )}
           </>
         )}
@@ -4908,10 +5047,10 @@ export function ModelConfigPage({
                 mlxServedWindow == null &&
                 npuServedWindow == null
               }
-              unknownLabel={targetIsNpu ? "Auto" : undefined}
+              unknownLabel={targetIsNpu ? t("modelConfigPage.common.auto") : undefined}
               hint={
                 targetIsNpu
-                  ? "Context the NPU loads the model with. Auto fits it to the RAM free at load time, up to 65,536 tokens or the model's limit."
+                  ? t("modelConfigPage.context.npuHint")
                   : undefined
               }
               onChange={(value) =>
@@ -4923,8 +5062,7 @@ export function ModelConfigPage({
               npuContextFit != null &&
               maxSeqLengthValue > npuContextFit && (
                 <p className="text-ui-11 text-amber-500">
-                  This window exceeds the free-memory estimate at load time
-                  ({npuContextFit.toLocaleString()} tokens).
+                  {t("modelConfigPage.context.npuExceedsEstimate", { tokens: npuContextFit.toLocaleString() })}
                 </p>
               )}
             <AdvancedSettingsToggle
@@ -4934,8 +5072,7 @@ export function ModelConfigPage({
             {showAdvanced &&
               (targetIsNpu && npuCatalogOnnx ? (
                 <p className="text-ui-12 text-muted-foreground">
-                  AMD&apos;s ONNX Runtime GenAI runs this model. It has no
-                  advanced settings here.
+                  {t("modelConfigPage.npu.onnxNoAdvanced")}
                 </p>
               ) : targetIsNpu ? (
                 <NpuAdvancedSettings
@@ -4980,23 +5117,20 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 
-      {/* Stacked in both variants: a row that wraps on demand reflows when the same click that
-          commits a draft mounts Save settings, moving Load out from under the cursor. */}
+      {/* Always stacked: a row reflowing on the commit click would move Load from under the cursor. */}
       <div
         data-pinned-footer={variant === "page" || undefined}
         className={cn(
           "mt-5",
-          // Sticky offsets start inside the scroller's 18px padding: -bottom-4.5 reaches the panel edge,
-          // and the negative margins cover that padding with the panel's fill.
+          // -bottom-4.5 and negative margins cover the scroller's 18px padding.
           variant === "page" &&
             "sticky -bottom-4.5 z-10 -mb-4.5 -ml-[var(--run-settings-pad-l,calc(var(--spacing)*7))] -mr-[var(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2)))] bg-popover pb-4.5 pl-[var(--run-settings-pad-l,calc(var(--spacing)*7))] pr-[var(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2)))] dark:bg-sidebar",
         )}
       >
-      {/* pt-4.25 plus the 1px rule: 18px above the picker, as below the buttons. */}
       <div className="flex flex-col gap-3.5 border-t border-border pt-4.25">
         <RunSettingsPicker
           modelName={modelName}
@@ -5007,25 +5141,24 @@ export function ModelConfigPage({
           onEditName={editName}
           compact={variant === "sidebar"}
           naming={naming}
-          // Until the server copy is read: a pick before then could not forget a row it has not seen.
+          // A pick before the server copy is read could not forget an unseen row.
           disabled={sharedVariantUnresolved || extraArgsHydrating || budgetSettling}
           onPick={(name) => pickSet(name)}
           onNamingChange={setNaming}
           onNamingSubmit={submitNaming}
           onDelete={setPendingDelete}
         />
-        {/* Always rendered so a status change never moves the buttons; the sidebar's name box already does. */}
+        {/* Always rendered so a status change never moves the buttons. */}
         <div
           className={cn(
             "-mt-1.5 -mb-0.5 flex min-h-[calc(1.375em+0.25rem)] min-w-0 items-center gap-2",
-            // The sidebar's name box takes this row; the page keeps it, its checkbox disabled meanwhile.
             naming && variant === "sidebar" && "hidden",
           )}
         >
           <Checkbox
             id={alwaysLoadId}
             className="size-[calc(13px*var(--ui-space-scale,1))] rounded-full border-[color-mix(in_oklab,var(--foreground)_calc(30%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-70"
-            aria-label="Always load with these settings"
+            aria-label={t("modelConfigPage.alwaysLoad.full")}
             aria-describedby={saveStatusId}
             checked={selectedSet !== null && selectedSet === pinnedSet}
             disabled={
@@ -5041,17 +5174,19 @@ export function ModelConfigPage({
             htmlFor={alwaysLoadId}
             title={
               selectedSet === null && customName === null
-                ? "Change a setting or pick a saved one to always load it"
-                : "Every load of this model uses these settings, even after you load it once with others"
+                ? t("modelConfigPage.alwaysLoad.disabledTitle")
+                : t("modelConfigPage.alwaysLoad.title")
             }
             className="shrink-0 cursor-pointer select-none text-ui-12 text-foreground/80 peer-disabled:cursor-default peer-disabled:opacity-70"
           >
-            {variant === "sidebar" ? "Always load" : "Always load with these settings"}
+            {variant === "sidebar"
+              ? t("modelConfigPage.alwaysLoad.short")
+              : t("modelConfigPage.alwaysLoad.full")}
           </label>
           <p
             id={saveStatusId}
             aria-live="polite"
-            data-state={saveStatus === "Unsaved changes" ? "dirty" : undefined}
+            data-state={saveStatusKey === "modelConfigPage.saveStatus.unsaved" ? "dirty" : undefined}
             className="ml-auto min-w-0 truncate text-ui-11 leading-snug text-muted-foreground data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
             title={saveStatus || undefined}
           >
@@ -5059,32 +5194,37 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!(pleTable || saveOnly) && (
+            <Button
+              variant="dark"
+              type="button"
+              size="sm"
+              className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+              disabled={
+                sharedVariantUnresolved ||
+                ((config.engine ?? "auto") !== "auto" && !engineReady) ||
+                stagedMetadataPending ||
+                budgetSettling ||
+                (!extraArgsLoadable && !sharedExtraArgsCleared) ||
+                sharedExtraArgsRefused ||
+                extraArgsHydrating ||
+                (isActiveModel && atBaseline && !budgetReloadRequired)
+              }
+              onClick={handleRun}
+            >
+              {primaryActionLabel}
+            </Button>
+          )}
           <Button
-            variant="dark"
             type="button"
+            variant={saveOnly ? "dark" : "outline"}
             size="sm"
-            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-            disabled={
-              sharedVariantUnresolved ||
-              ((config.engine ?? "auto") !== "auto" && !engineReady) ||
-              stagedMetadataPending ||
-              budgetSettling ||
-              (!extraArgsLoadable && !sharedExtraArgsCleared) ||
-              sharedExtraArgsRefused ||
-              extraArgsHydrating ||
-              (isActiveModel && atBaseline && !budgetReloadRequired)
+            className={
+              saveOnly
+                ? "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+                : undefined
             }
-            onClick={handleRun}
-          >
-            {primaryActionLabel}
-          </Button>
-          {/* Saves without loading; an edited Default becomes its custom setting. */}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            // Same gates as Load: an unclassified model or an in-flight budget PUT would persist
-            // settings the load path strips or has already captured.
+            // Same gates as Load, else Save persists settings the load strips or already captured.
             disabled={
               sharedVariantUnresolved ||
               !canSave ||
@@ -5094,7 +5234,7 @@ export function ModelConfigPage({
             }
             onClick={onSaveClick}
           >
-            Save
+            {t("common.save")}
           </Button>
           <Button
             type="button"
@@ -5109,9 +5249,9 @@ export function ModelConfigPage({
             }
             onClick={() => pickSet(pinnedSet)}
           >
-            Reset all
+            {t("modelConfigPage.actions.resetAll")}
           </Button>
-          {target.isGguf && (
+          {(target.isGguf || (servedByMlx && !resolvedIsDiffusion)) && (
             <SharedRunConfigControls
               className="text-muted-foreground"
               target={target}
@@ -5133,6 +5273,7 @@ export function ModelConfigPage({
       <ChatTemplateEditorDialog
         open={templateOpen}
         onOpenChange={setTemplateOpen}
+        modelKey={`${configId}::${target.ggufVariant ?? ""}`}
         value={config.chatTemplateOverride}
         defaultTemplate={resolvedDefaultTemplate}
         defaultLoading={resolvedDefaultLoading}
@@ -5145,15 +5286,13 @@ export function ModelConfigPage({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Turn on Int8 Prefill?</AlertDialogTitle>
+            <AlertDialogTitle>{t("modelConfigPage.confirm.int8Title")}</AlertDialogTitle>
             <AlertDialogDescription>
-              Long prompts are read faster, but the model&apos;s answers will
-              change and may be less accurate. Some models are affected more
-              than others. You can turn it off at any time.
+              {t("modelConfigPage.confirm.int8Description")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
@@ -5161,7 +5300,7 @@ export function ModelConfigPage({
                 setInt8PrefillConfirmOpen(false);
               }}
             >
-              Turn on
+              {t("modelConfigPage.confirm.turnOn")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -5172,16 +5311,13 @@ export function ModelConfigPage({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Turn on Neural Engine Prefill?</AlertDialogTitle>
+            <AlertDialogTitle>{t("modelConfigPage.confirm.aneTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              Long prompts are read faster, but the model&apos;s answers will
-              change slightly. The first load on this Mac takes longer while it
-              measures whether this helps; when it does not, the model runs as
-              before. You can turn it off at any time.
+              {t("modelConfigPage.confirm.aneDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
@@ -5189,7 +5325,7 @@ export function ModelConfigPage({
                 setAnePrefillConfirmOpen(false);
               }}
             >
-              Turn on
+              {t("modelConfigPage.confirm.turnOn")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -5200,16 +5336,13 @@ export function ModelConfigPage({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Turn on Fast Verify?</AlertDialogTitle>
+            <AlertDialogTitle>{t("modelConfigPage.confirm.fastVerifyTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              Speculative decoding runs faster, but the model&apos;s answers will
-              change slightly from plain decoding, the same way on every run. It
-              applies only when a drafter loads, and changing it reloads the
-              model. You can turn it off at any time.
+              {t("modelConfigPage.confirm.fastVerifyDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
@@ -5217,7 +5350,7 @@ export function ModelConfigPage({
                 setFastVerifyConfirmOpen(false);
               }}
             >
-              Turn on
+              {t("modelConfigPage.confirm.turnOn")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -5232,16 +5365,16 @@ export function ModelConfigPage({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete &ldquo;{pendingDelete}&rdquo;?</AlertDialogTitle>
+            <AlertDialogTitle>{t("modelConfigPage.confirm.deleteTitle", { name: pendingDelete ?? "" })}</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingDelete !== null &&
               quantsSelectingRunSettings(configId, pendingDelete).length > 0
-                ? "Anything that loads with these settings goes back to the default settings."
-                : "These saved settings will be removed for this model."}
+                ? t("modelConfigPage.confirm.deleteSharedDescription")
+                : t("modelConfigPage.confirm.deleteDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
@@ -5251,11 +5384,12 @@ export function ModelConfigPage({
                 setPendingDelete(null);
               }}
             >
-              Delete
+              {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    </GpuSliderStackedContext.Provider>
   );
 }

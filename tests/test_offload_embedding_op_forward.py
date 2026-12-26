@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """Compiled-inference path of _install_offload_embedding_hooks: exact op under compile, module elsewhere."""
 
 import ast, functools, os
@@ -37,7 +24,11 @@ needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs C
 def _load_installer():
     src = open(VISION, encoding = "utf-8").read()
     ns = {"torch": torch}
-    wanted = {"_is_scaled_word_embedding_forward", "_install_offload_embedding_hooks"}
+    wanted = {
+        "_is_scaled_word_embedding_forward",
+        "_head_weight_no_decode",
+        "_install_offload_embedding_hooks",
+    }
     for node in ast.parse(src).body:
         if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(ast.get_source_segment(src, node), ns)

@@ -10,7 +10,7 @@ Windows and WSL used to be refused outright (unslothai/unsloth#13388); the
 platform inputs are driven explicitly so the host's own os.name never decides.
 """
 
-import ast, os, types
+import ast, os, runpy, types
 from contextlib import contextmanager
 
 import pytest
@@ -22,6 +22,7 @@ nn = pytest.importorskip("torch.nn")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
+COMPUTE_DEVICE = os.path.join(HERE, "unsloth", "models", "_compute_device.py")
 
 _SRC = open(VISION, encoding = "utf-8").read()
 
@@ -38,6 +39,8 @@ def _load(*names):
         "OFFLOAD_EMBEDDING_AUTO": "auto",
         "is_distributed": lambda: _DISTRIBUTED[0],
         "_zoo_reserve_estimate": None,
+        "compute_device": runpy.run_path(COMPUTE_DEVICE)["compute_device"],
+        "is_nf4_embedding": lambda embedding: False,  # plain nn.Embedding tables only
     }
     wanted = set(names)
     for node in mod.body:
@@ -390,6 +393,7 @@ def _spare_ns():
     ns = _load(
         "_embeddings_are_tied",
         "_embedding_dispatch_device",
+        "_head_weight_no_decode",
         "_input_side_embeddings",
         "_accelerator_device",
         "offload_spare_embeddings",
@@ -448,6 +452,7 @@ def test_headless_model_hooks_a_table_the_block_swap_load_left_on_cpu():
 def test_headless_streamed_table_returns_rows_to_the_decoder_card():
     ns = _load(
         "_embeddings_are_tied",
+        "_head_weight_no_decode",
         "_input_side_embeddings",
         "_accelerator_device",
         "offload_input_embedding",
@@ -462,3 +467,11 @@ def test_headless_streamed_table_returns_rows_to_the_decoder_card():
     model.per_layer.to("cpu")
     ns["offload_input_embedding"](model, [model.per_layer])
     assert [(e is model.per_layer, d.type) for e, d in hooked] == [(True, "cuda")]
+
+
+def test_accelerator_device_of_a_cpu_or_meta_model_is_none():
+    # Runs without a card, unlike the tests above: a helper missing from `_load` shows here.
+    find = _load("_accelerator_device")["_accelerator_device"]
+    assert find(nn.Linear(2, 2)) is None
+    assert find(nn.Linear(2, 2, device = "meta")) is None
+    assert find(nn.Identity()) is None

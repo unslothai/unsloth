@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``resident_mib``: the best-effort per-model size the Loaded models card shows.
-
-Decoration only, so every path that cannot measure answers None instead of raising.
-"""
+"""None instead of raising: this size is decoration only."""
 
 import asyncio
 from types import SimpleNamespace

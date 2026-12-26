@@ -246,8 +246,13 @@ def test_loop_executes_fragmented_calls_and_replays_signed_and_hosted_blocks(
             await client.close()
 
     lines = asyncio.run(run())
-    assert executed == [("python", {"query": "one"}), ("web_search", {"query": "two"})]
-    assert len(bodies) == (3 if repeat_calls and max_calls > 2 else 2)
+    asked_again = repeat_calls and max_calls > 2
+    assert executed == [
+        ("python", {"query": "one"}),
+        ("web_search", {"query": "two"}),
+        *([("python", {"query": "one"})] if asked_again else []),
+    ]
+    assert len(bodies) == (3 if asked_again else 2)
     assistant, results = bodies[1]["messages"][1:3]
     assert assistant["role"] == "assistant"
     native_prefix = [thinking, redacted, hosted] + ([] if pending_fetch else [hosted_result])
@@ -327,6 +332,7 @@ def test_tool_result_images_survive_translation(monkeypatch):
     [("tool_use", 1), ("max_tokens", 0), ("refusal", 0), ("error", 0), ("eof", 0)],
 )
 def test_incomplete_turns_never_execute_client_calls(monkeypatch, ending, expected_calls):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
     executed, bodies = [], []
     events = [
         {

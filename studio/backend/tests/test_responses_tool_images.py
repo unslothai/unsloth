@@ -128,6 +128,7 @@ def post(
     vision,
     path = "/v1/responses",
     gguf = True,
+    headers = None,
 ):
     seen = {"preflight": []}
 
@@ -160,7 +161,7 @@ def post(
     app.include_router(inf.router, prefix = "/v1")
     app.dependency_overrides[inf.get_current_subject] = lambda: "test"
     with TestClient(app) as client:
-        response = client.post(path, json = body)
+        response = client.post(path, json = body, headers = headers)
     return response, seen
 
 
@@ -326,3 +327,20 @@ def test_auto_download_needs_an_mmproj_only_for_non_tool_images(monkeypatch, too
         asyncio.run(switch)
 
     assert asked == [not tool_images_only]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("vision", [True, False])
+@pytest.mark.parametrize("opt_in", [True, False])
+def test_earlier_images_require_opt_in_on_text_only(monkeypatch, stream, vision, opt_in):
+    body = payload(stream, user_image = True)
+    body["input"] = [
+        body["input"][0],
+        {"role": "assistant", "content": "red"},
+        {"role": "user", "content": "what did you say?"},
+    ]
+    headers = {"X-Unsloth-Omit-Earlier-Images": "true"} if opt_in else {}
+    response, seen = post(monkeypatch, body, vision = vision, headers = headers)
+    assert response.status_code == (200 if opt_in or vision else 400), response.text
+    if response.status_code == 200:
+        assert ("image_url" in str(seen["wire"]["messages"])) == vision

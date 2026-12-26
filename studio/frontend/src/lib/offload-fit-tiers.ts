@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Total load-device VRAM and AVAILABLE system RAM, in GiB. */
+/** GiB; system RAM is AVAILABLE. */
 export interface ReportedOffloadFitTier {
   gpuGb: number;
   systemRamGb: number;
   requiresQuantisedStreaming?: boolean;
+  requiresDenseQuant?: boolean;
+  sharedMemory?: boolean;
 }
 
-/** Malformed tiers are dropped, never coerced; missing streaming flag means required. */
+/** No streaming flag means required. */
 export function normalizeReportedOffloadFitTiers(
   raw: unknown,
 ): Record<string, ReportedOffloadFitTier[]> {
@@ -37,6 +39,8 @@ export function normalizeReportedOffloadFitTiers(
         gpuGb,
         systemRamGb,
         requiresQuantisedStreaming: t.requires_quantised_streaming !== false,
+        ...(t.requires_dense_quant === true && { requiresDenseQuant: true }),
+        ...(t.shared_memory === true && { sharedMemory: true }),
       });
     }
     if (kept.length) out[repoId.trim().toLowerCase()] = kept;

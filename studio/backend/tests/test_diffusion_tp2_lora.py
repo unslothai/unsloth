@@ -343,3 +343,109 @@ def test_lokr_is_refused_not_silently_dropped(tmp_path):
             tp2.check_loras(tp)
         lora_files.unload_adapters(pipe)
     assert torch.equal(_run(tp), base)
+
+
+def _cancelling_row_case(dtype):
+    """Each half's partial is +-1.6e5, past fp16; the unsplit product is exactly 0."""
+    ref, tp = _pair(dtype)
+    stem = "transformer.transformer_blocks.0.ff.down"
+    lin = dict(ref.named_modules())["transformer_blocks.0.ff.down"]
+    k = lin.in_features // 2
+    a = torch.zeros(RANK, lin.in_features)
+    a[0, 0] = a[0, k] = 2.0
+    b = torch.zeros(lin.out_features, RANK)
+    b[:, 0] = 1.0
+    sd = {f"{stem}.lora_A.weight": a.to(dtype), f"{stem}.lora_B.weight": b.to(dtype)}
+    _load(ref, sd, "a")
+    with tp2.lora_view(tp):
+        _load(tp, sd, "a")
+    x = torch.zeros(3, lin.in_features)
+    x[:, 0], x[:, k] = 40000.0, -40000.0
+    cards = tp.transformer_blocks[0].shards()
+    shards = [tp2._get(cards[c][0], "ff.down") for c in range(2)]
+    ref_layer = dict(ref.named_modules())["transformer_blocks.0.ff.down"]
+    return x, k, shards, ref_layer
+
+
+def test_fp16_row_adapter_partials_do_not_overflow_before_the_reduce():
+    x, k, shards, ref_layer = _cancelling_row_case(torch.float16)
+    xh = x.half()
+    with torch.no_grad():
+        parts = [shards[0](xh[:, :k]), shards[1](xh[:, k:])]
+        want = ref_layer(xh).float()
+    assert all(p.dtype == torch.float32 for p in parts)
+    got = parts[0] + parts[1]
+    assert torch.isfinite(want).all()
+    assert torch.isfinite(
+        got
+    ).all(), "a shard-local adapter partial overflowed fp16 before the reduce"
+    torch.testing.assert_close(got.half().float(), want, rtol = 1e-2, atol = 1.0)
+
+
+def test_fp16_autocast_row_adapter_partials_do_not_overflow_before_the_reduce():
+    x, k, shards, ref_layer = _cancelling_row_case(torch.float32)
+    try:
+        with torch.autocast("cpu", dtype = torch.float16):
+            torch.mm(torch.ones(2, 2), torch.ones(2, 2))
+    except Exception:  # noqa: BLE001
+        pytest.skip("this torch has no fp16 CPU autocast")
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16):
+        parts = [shards[0](x[:, :k]), shards[1](x[:, k:])]
+        want = ref_layer(x).float()
+    got = parts[0] + parts[1]
+    assert torch.isfinite(want).all()
+    assert torch.isfinite(
+        got
+    ).all(), "a shard-local adapter partial overflowed fp16 before the reduce"
+
+
+def test_backend_request_path_refuses_a_dora_file_on_a_tp_load(monkeypatch, tmp_path):
+    """The diffusers Krea 2 loader drops dora_scale with only a warning."""
+    import threading
+
+    from diffusers.loaders.lora_pipeline import Krea2LoraLoaderMixin
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion as backend_mod
+    from core.inference import diffusion_lora as dl
+
+    class Pipe(Krea2LoraLoaderMixin):
+        def __init__(self, m):
+            self.transformer = m
+            self.hf_device_map = None
+            self.components = {"transformer": m}
+
+    ref, tp = _pair()
+    base = _run(tp)
+    stem = "transformer.transformer_blocks.0.attn.to_q."
+    sd = {k: v for k, v in _lora(ref, 9).items() if k.startswith(stem)}
+    sd[stem + "dora_scale"] = torch.full((len(sd[stem + "lora_B.weight"]),), 2.0)
+    path = str(tmp_path / "dora.safetensors")
+    save_file({k: v.contiguous() for k, v in sd.items()}, path)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_: [
+            dl.ResolvedLora(i, dl.sanitize_alias(i), path, "safetensors", w) for i, w in specs
+        ],
+    )
+    pipe = Pipe(tp)
+    state = SimpleNamespace(
+        pipe = pipe,
+        family = SimpleNamespace(name = "krea-2"),
+        kind = "pipeline",
+        transformer_quant = None,
+        hf_token = None,
+    )
+    backend = backend_mod.DiffusionBackend()
+    with pytest.raises(ValueError, match = "DoRA"):
+        backend._apply_loras_with_tp_view(state, [("style", 1.0)], threading.Event())
+    assert tp2.status(tp)["lora_layers"] == 0
+    assert getattr(pipe, "_unsloth_loras", ()) == ()
+    assert torch.equal(_run(tp), base)
+
+
+def test_status_response_keeps_tp_lora():
+    from models.inference import DiffusionStatusResponse
+    assert DiffusionStatusResponse(loaded = True, tp_lora = True).model_dump()["tp_lora"] is True
+    assert DiffusionStatusResponse(loaded = True).model_dump()["tp_lora"] is False

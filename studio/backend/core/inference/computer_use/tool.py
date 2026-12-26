@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import re
+import math
+import threading
 import time
 from typing import Any, Optional
 
@@ -28,6 +30,9 @@ _FENCE = "untrusted_screen_text"
 _DRAG_STEPS = 12
 _CORNER = 2.0
 _OPEN_APP_WAIT_S = 0.8
+_OPEN_APP_MAX_S = 3.0
+# As a share of the picture's longer side: a click this close to the last one aimed at the same thing.
+_SAME_SPOT = 0.03
 _TYPE_CHUNK = 40
 _SECURITY_PROMPT = (
     "an operating system security prompt is there, and only the user can answer it. Ask the "
@@ -164,6 +169,14 @@ def _fenced(text: str) -> str:
     return f"<{_FENCE}>{text}</{_FENCE}>"
 
 
+def _near(point: tuple, other: Optional[tuple]) -> bool:
+    return other is not None and max(abs(a - b) for a, b in zip(point, other)) <= _CORNER
+
+
+class _UserBack(Exception):
+    """A scheduled run's user came back: the whole call answers with policy.USER_IS_BACK."""
+
+
 class _Halt(Exception):
     def __init__(
         self,
@@ -202,6 +215,25 @@ class _Run:
         self.before: Any = self.session.frame
         # Counted before the call was authorised, so a switch-off while it waited ends it too.
         self.halts = halts
+        self.notes: list[str] = []
+        self._look_at_pointer()
+
+    def _look_at_pointer(self) -> Optional[tuple]:
+        """Where the pointer is; forgets the corners it has left, so one reached again is the user's stop."""
+        point = self._cursor()
+        if point is None:
+            return None
+        if not _near(point, self.state.stop_corner):
+            self.state.stop_corner = None
+        if not _near(point, self.state.placed):
+            self.state.placed = None
+        if not self.session.begun:
+            # A pointer already resting in a corner is not the stop gesture, unless it just stopped a chat.
+            self.session.begun = True
+            self.session.rest = None if self.state.stop_corner else point
+        elif not _near(point, self.session.rest):
+            self.session.rest = None
+        return point
 
     def _stopped(self) -> bool:
         if self.state.halts(self.key[0]) != self.halts:
@@ -234,9 +266,11 @@ class _Run:
     def _failsafe(self) -> None:
         if self._stopped():
             raise _Halt("it was stopped.")
+        if policy.user_is_back(self.backend):
+            raise _UserBack()
         x, y = self.backend.cursor()
-        ours = self.session.pointer
-        if ours is not None and abs(x - ours[0]) <= _CORNER and abs(y - ours[1]) <= _CORNER:
+        self._look_at_pointer()
+        if _near((x, y), self.session.pointer) or self.session.rest or self.state.placed:
             return
         for display in self.displays:
             if not display.contains(x, y) and len(self.displays) > 1:
@@ -244,7 +278,11 @@ class _Run:
             at_side = x <= display.x + _CORNER or x >= display.x + display.width - 1 - _CORNER
             at_end = y <= display.y + _CORNER or y >= display.y + display.height - 1 - _CORNER
             if at_side and at_end:
+                # A stop kept on a scheduled run's task or project key would refuse every later run.
+                if policy.in_scheduled_run():
+                    raise _UserBack()
                 self.state.stop(self.key)
+                self.state.stop_corner = (x, y)
                 raise _Halt(
                     "the user moved the pointer into a corner of the screen to take back "
                     "control, so computer use has stopped. Do not try again; tell the user."
@@ -314,7 +352,8 @@ class _Run:
         if policy.is_blocked(name):
             raise _Halt(_BLOCKED_APP.format(app = name))
         if self.allowed:
-            self.session.apps.add(name.casefold())
+            if not policy.in_scheduled_run():
+                self.session.apps.add(name.casefold())
         elif policy.asks_every_time(name, app_id) or not policy.app_allowed(name, self.session):
             raise _Halt(
                 f"{name} has not been allowed in this chat, and this call was not asked about. "
@@ -333,7 +372,7 @@ class _Run:
         ix, iy = self._image_point(frame, x, y)
         if self.checked_at != self.done:
             self.checked_at = self.done
-            if not frame.lenient:
+            if not frame.lenient or frame.display != self._display():
                 now = self._shoot()
                 if screen.target_moved(frame, now.frame, ix, iy):
                     now.frame.lenient = True
@@ -356,8 +395,66 @@ class _Run:
             )
         return gx, gy
 
+    def _post(self, send: Any, *args: Any) -> Any:
+        if policy.user_is_back(self.backend):
+            raise _UserBack()
+        # So an idle read on another thread mid-post doesn't take it for the user's.
+        self.backend.last_synthetic_input_at = math.inf
+        try:
+            return send(*args)
+        finally:
+            self.backend.last_synthetic_input_at = time.time()
+            if not policy.in_scheduled_run():
+                self.backend.last_chat_input_at = self.backend.last_synthetic_input_at
+            self._posted = True
+
     def _moved(self, x: float, y: float) -> None:
-        self.session.pointer = (x, y)
+        self.state.place(self.key, x, y)
+
+    def _opened(self, name: str, before: FrontWindow) -> tuple[FrontWindow, bool]:
+        """The bool says whether the front window is that app's."""
+        wanted = name.casefold()
+        end = time.monotonic() + _OPEN_APP_MAX_S
+        wait = _OPEN_APP_WAIT_S
+        while True:
+            alive = self._sleep(wait)
+            front = self.backend.front_window()
+            shown = front.app.casefold()
+            if shown == wanted or (not shown and not before.app):
+                return front, True
+            # "Firefox" shows as "Mozilla Firefox"; "Notes" was in front before "Sticky Notes" was opened.
+            changed = (front.app, front.app_id) != (before.app, before.app_id)
+            if changed and shown and re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", shown):
+                return front, True
+            if not alive or time.monotonic() >= end:
+                return front, False
+            wait = 0.3
+
+    def _pointer_drag(self, front: FrontWindow) -> tuple[float, float]:
+        x, y = self.backend.cursor()
+        # Only where the last action left it: answering the question moved it, maybe onto another app.
+        if not _near((x, y), self.session.pointer) or self._on_own_window(x, y, front):
+            raise _Halt(
+                "the pointer has moved since your last action. Give x and y to start the drag from."
+            )
+        return x, y
+
+    def _note_misses(self, frame: screen.Frame) -> Optional[str]:
+        """After a call that changed nothing: small models click the same spot again a few pixels off."""
+        clicks = [action for action in self.actions if action["op"] == "click"]
+        if len(self.actions) != 1 or not clicks:
+            self.session.misses = (0, 0.0, 0.0)
+            return None
+        x, y = self._image_point(frame, clicks[0]["x"], clicks[0]["y"])
+        count, last_x, last_y = self.session.misses
+        near = math.hypot(x - last_x, y - last_y) <= _SAME_SPOT * max(frame.width, frame.height)
+        self.session.misses = (count + 1 if near else 1, x, y)
+        if self.session.misses[0] < 2:
+            return None
+        return (
+            f"{self.session.misses[0]} clicks around there changed nothing. Do not click there again: "
+            "zoom in on that part to see where the target is, or use the keyboard."
+        )
 
     def _do(self, action: dict) -> None:
         op = action["op"]
@@ -386,26 +483,38 @@ class _Run:
             self._failsafe()
             # A part of a name can open another app, so the one that would start is checked.
             self._use_app(backend.resolve_app(action["name"]) or action["name"])
-            action["name"] = backend.open_app(action["name"])
-            self._sleep(_OPEN_APP_WAIT_S)
-            opened = backend.front_window()
-            if self.allowed or policy.blocked_window(opened):
-                self._use(opened)
+            before = backend.front_window()
+            action["name"] = self._post(backend.open_app, action["name"])
+            opened, its_own = self._opened(action["name"], before)
+            if its_own or policy.blocked_window(opened):
+                if self.allowed or policy.blocked_window(opened):
+                    self._use(opened)
+                return
+            shown = _one_line(opened.app, 60)
+            note = f"it was started, but {_fenced(shown) if shown else 'another window'} is in front. Look again first."
+            if self.done + 1 < len(self.actions):
+                # What follows was approved for the opened app, not for the one that would get it now.
+                raise _Halt(note)
+            self.notes.append(note[0].upper() + note[1:])
         elif op == "click":
             front = self._front(action)
             x, y = self._target(action["x"], action["y"], front)
             self._use(self._under(x, y, front))
-            backend.click(x, y, action["button"], action["count"], action["mods"])
+            self._post(backend.click, x, y, action["button"], action["count"], action["mods"])
             self._moved(x, y)
         elif op == "move":
             self._failsafe()
             # Hovering changes nothing, so it may pass over Unsloth's own window.
             x, y = self._target(action["x"], action["y"], FrontWindow(), guard = False)
-            backend.move(x, y)
+            self._post(backend.move, x, y)
             self._moved(x, y)
         elif op == "drag":
             front = self._front(action)
-            start = self._target(action["x"], action["y"], front)
+            start = (
+                self._target(action["x"], action["y"], front)
+                if "x" in action
+                else self._pointer_drag(front)
+            )
             end = self._target(action["to_x"], action["to_y"], front)
             self._use(self._under(*start, front))
             self._use(self._under(*end, front))
@@ -416,14 +525,14 @@ class _Run:
                 )
                 for step in range(_DRAG_STEPS + 1)
             ]
-            backend.drag(points)
+            self._post(backend.drag, points)
             self._moved(*end)
         elif op == "scroll":
             front = self._front(action)
             if "x" in action:
                 x, y = self._target(action["x"], action["y"], front)
                 self._use(self._under(x, y, front))
-                backend.move(x, y)
+                self._post(backend.move, x, y)
                 self._moved(x, y)
             elif self._on_own_window(*backend.cursor(), front):
                 raise _Halt(
@@ -432,7 +541,7 @@ class _Run:
                 )
             else:
                 self._use(self._under(*backend.cursor(), front))
-            backend.scroll(action["dx"], action["dy"])
+            self._post(backend.scroll, action["dx"], action["dy"])
         elif op == "type":
             # In pieces: a stop, a switch-off or another app coming forward must end a long text.
             text = action["text"]
@@ -442,9 +551,9 @@ class _Run:
                     raise _Halt("it was stopped.")
                 self._use(self._front(action))
                 if piece is None:
-                    backend.key((), "enter")
+                    self._post(backend.key, (), "enter")
                 elif piece:
-                    backend.type_text(piece)
+                    self._post(backend.type_text, piece)
         elif op == "key":
             for chord in action["chords"]:
                 if policy.blocked_chord(chord):
@@ -455,7 +564,7 @@ class _Run:
             for _ in range(action["repeat"]):
                 for mods, key in action["chords"]:
                     self._use(self._front(action))
-                    backend.key(mods, key)
+                    self._post(backend.key, mods, key)
                 if self._stopped():
                     break
 
@@ -475,8 +584,14 @@ class _Run:
             if self._stopped():
                 failed, failed_at = "it was stopped.", index
                 break
+            self._posted = False
             try:
                 self._do(action)
+            except _UserBack:
+                partly = [f"part of {describe(action)}"] if self._posted else []
+                if not done and not partly:
+                    raise
+                return "Error: " + policy.USER_IS_BACK_PARTWAY.format(done = "; ".join(done + partly))
             except _Halt as halt:
                 failed, failed_at = str(halt), index
                 if halt.shot is not None:
@@ -509,6 +624,7 @@ class _Run:
                 lines.append(f"Not run: the {left} action{'s' if left != 1 else ''} after it.")
         else:
             lines.append("Done: " + "; ".join(done) + ".")
+        lines.extend(self.notes)
         if any(action["op"] == "cursor" for action in self.actions[: len(done)]):
             lines.append(self._pointer_line())
 
@@ -533,7 +649,11 @@ class _Run:
                     and screen.unchanged(self.before, shot.frame)
                 ):
                     lines.append("Nothing changed on the screen.")
+                    advice = self._note_misses(shot.frame) if failed is None else None
+                    if advice:
+                        lines.append(advice)
                 else:
+                    self.session.misses = (0, 0.0, 0.0)
                     image = shot.image
                     lines.append(self._screen_note(shot.frame))
                     if self.wants_shot and len(self.displays) > 1:
@@ -601,6 +721,8 @@ def execute_computer_tool(
         actions = parse_actions(arguments)
     except ValueError as exc:
         return f"Error: {exc}"
+    if policy.user_is_back(backend):
+        return f"Error: {policy.USER_IS_BACK}"
     key = state.session_key(session_id)
     halts = state.halts(key[0])
     if state.is_stopped(key) and not approved:
@@ -619,7 +741,9 @@ def execute_computer_tool(
                 "Error: computer use needs the user's go-ahead in this chat first, and this "
                 "request had no way to ask for it, so nothing was done."
             )
-        state.grant(key)
+        # A scheduled run's Full access is not the go-ahead of a project chat sharing its folder.
+        if not policy.in_scheduled_run():
+            state.grant(key)
     try:
         with state.control(key, cancel_event, take_over = approved):
             if state.halts(key[0]) != halts or not policy.settings()["enabled"]:
@@ -627,7 +751,17 @@ def execute_computer_tool(
                     "Error: computer use was switched off while this waited its turn, so "
                     "nothing was done. Do not try again; tell the user."
                 )
-            return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+            run = threading.get_ident()
+            # For this run's own waits: another chat's approval lookup on this backend must not end with it.
+            backend.cancelled = lambda: threading.get_ident() == run and (
+                state.halts(key[0]) != halts or (cancel_event is not None and cancel_event.is_set())
+            )
+            try:
+                return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+            finally:
+                backend.cancelled = None
+    except _UserBack:
+        return f"Error: {policy.USER_IS_BACK}"
     except state.ControlBusy as exc:
         return f"Error: {exc}"
     except BackendError as exc:

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Old backend: every failure hides the row, and a missing route is memoized.
-// Field skew: missing fields degrade to documented fallbacks, not zero.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 register("./helpers/memory-estimate-resolver.mjs", import.meta.url);
 
@@ -238,7 +236,7 @@ test("a missing kv_estimable degrades to the floor path, not a confident total",
     freeGpuCapacityGb: 23,
     usableSystemRamGb: 60,
     singleMemoryPool: false,
-  });
+  }, enText);
   assert.equal(result.bounded, true);
   assert.equal(result.prefix, "≥ ");
   assert.equal(result.advisory?.tone, "warn");

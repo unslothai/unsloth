@@ -15,7 +15,10 @@ import {
   parseExternalModelId,
 } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { buildTitleRequest } from "@/features/chat/utils/chat-title";
+import {
+  buildShortRequest,
+  resolveExternalRouting,
+} from "@/features/chat/utils/chat-title";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
 import {
@@ -32,12 +35,10 @@ import {
 } from "@/features/hub/lib/model-identity";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import {
-  isTranslationHeldSlot,
-  isTranslationOnlyRepo,
-} from "@/lib/translation-models";
+import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
+  CHAT_TRANSLATE_MODEL,
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   TRANSLATE_CONTEXT_TOKENS,
@@ -46,18 +47,26 @@ import {
   type TranslateSampling,
   dedicatedTranslateModel,
   translateMessages,
+  translateModelSampling,
   translatePromptModel,
-  translationSampling,
 } from "./models";
 import { quantOnDisk } from "./quant-on-disk";
 import {
   type NameSpelling,
   annotateNames,
   findNames,
+  nameInsideName,
   nameSpelling,
   namesAreCapitalised,
+  spellingWithin,
   stripTags,
 } from "./translate-names";
+import {
+  type OverlapOptions,
+  type PartRequest,
+  runParts,
+  translateOverlap,
+} from "./translate-overlap";
 import {
   parseSubtitles,
   translateSubtitles,
@@ -98,6 +107,7 @@ export type TranslateRunOptions = {
   prompt: TranslatePromptOptions;
   modelId: TranslateModelId;
   custom: CustomTranslateModel | null;
+  sampling?: { temperature?: number; top_p?: number };
   signal: AbortSignal;
   onPhase: (phase: TranslatePhase) => void;
   onOutput: (output: string) => void;
@@ -133,7 +143,6 @@ function isServing(
 
 type LocalModel = {
   repo: string;
-  /** Null for a model with no quants to pick from; the load fetches whatever it needs. */
   variant: string | null;
   sizeBytes: number;
   fp8?: true;
@@ -141,7 +150,6 @@ type LocalModel = {
 
 type CachedModelsListing = () => Promise<readonly CachedModelRepo[]>;
 
-/** One /api/hub/cached-models read shared by every row of a probe pass, fetched on first use. */
 export function sharedCachedModelsListing(
   signal?: AbortSignal,
 ): CachedModelsListing {
@@ -164,7 +172,6 @@ async function repoOnDisk(
   }
 }
 
-/** Disk first: a quant already on disk needs no Hub listing. `remote: false` never asks the Hub. */
 export async function translateModelDownloaded(
   model: LocalModel,
   signal?: AbortSignal,
@@ -207,7 +214,7 @@ async function downloadModel(
     totalBytes: model.sizeBytes,
   });
 
-  // A job still cancelling from an earlier Stop would be joined, and its cancellation end this run.
+  // Joining a cancelling job would let its cancellation end this run.
   await new Promise<void>((resolve, reject) => {
     const cancelling = () =>
       useDownloadManagerStore.getState().jobs[jobKey]?.state === "cancelling";
@@ -271,7 +278,6 @@ async function downloadModel(
         });
       }),
     );
-    // Stop means stop: the user asked for a translation, not for a model in the background.
     const onAbort = () => {
       cancelJob();
       finish(signal.reason ?? new DOMException("Aborted", "AbortError"));
@@ -289,7 +295,6 @@ async function downloadModel(
       .then(
         (outcome) => {
           if (outcome === "started" && signal.aborted) cancelJob();
-          // "conflict" and "busy" are settled in the Hub's download card; "error" already toasted.
           if (outcome !== "started")
             finish(new TranslateRunError("downloadFailed"));
         },
@@ -303,7 +308,7 @@ async function ensureLocalModel(
   signal: AbortSignal,
   onPhase: (phase: TranslatePhase) => void,
 ): Promise<string> {
-  // A bare repo id matches any loaded quant of it, so the picked quant is part of the id.
+  // A bare repo id matches any loaded quant.
   const requestModel = model.variant
     ? `${model.repo}:${model.variant}`
     : model.repo;
@@ -317,7 +322,7 @@ async function ensureLocalModel(
     return requestModel;
 
   const hfToken = useHfTokenStore.getState().token || null;
-  // An unreadable listing is left to the load, which fetches a missing file itself.
+  // An unreadable listing is left to the load, which fetches missing files.
   if (
     (model.variant || model.fp8) &&
     (await translateModelDownloaded(model, signal)) === false
@@ -327,7 +332,7 @@ async function ensureLocalModel(
   }
   signal.throwIfAborted();
   onPhase({ kind: "loading" });
-  // A dropped fetch does not stop the server's load; this cancel id does, and never unloads a resident model.
+  // A dropped fetch leaves the server loading; this id cancels it without unloading a resident model.
   const loadRequestId = createNavigationNonce();
   let sent = false;
   const cancelLoad = () => {
@@ -347,7 +352,7 @@ async function ensureLocalModel(
         max_seq_length: TRANSLATE_CONTEXT_TOKENS,
         load_in_4bit: true,
         is_lora: false,
-        // Beside the chat model under Keep multiple models loaded; the server ignores this when off.
+        // The server ignores this when Keep multiple models loaded is off.
         alongside: true,
         load_request_id: loadRequestId,
       },
@@ -370,9 +375,8 @@ async function chatModel(signal: AbortSignal): Promise<string> {
     useChatRuntimeStore.getState();
   const picked = params.checkpoint;
   if (isExternalModelId(picked)) return picked;
-  // Two loaded quants of a repo both answer to its bare id: only the quant's own name reaches it.
+  // Two loaded quants of a repo share its bare id; only the quant's name is exact.
   const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
-  // The slot serving Chat's pick, which is not the primary under Keep multiple models loaded.
   const status = await getInferenceStatus(signal, served || undefined);
   if (
     !status.active_model ||
@@ -382,12 +386,11 @@ async function chatModel(signal: AbortSignal): Promise<string> {
   ) {
     throw new TranslateRunError("noChatModel");
   }
-  // Pinned: a quant loaded beside it mid-translation would take the bare repo id.
+  // Pinned: a quant loaded mid-translation would take the bare repo id.
   const pinned = pinnedCheckpoint(served, activeGgufVariant);
   return pinned !== picked ? pinned : status.active_model;
 }
 
-/** A provider's model by its own id, never the internal `external::...` one. */
 export function translateModelName(requestModel: string): string {
   return parseExternalModelId(requestModel)?.modelId ?? requestModel;
 }
@@ -409,9 +412,9 @@ async function baseRequest(
       enable_thinking: false,
     };
   }
-  const base = await buildTitleRequest(requestModel, "", "");
+  const base = await buildShortRequest(requestModel, "", "");
   if (!base) throw new TranslateRunError("unavailable");
-  // A provider's own minimum can sit above this cap.
+  // A provider's own minimum can exceed this cap.
   return {
     ...base,
     max_tokens: Math.max(base.max_tokens ?? 0, TRANSLATE_MAX_TOKENS),
@@ -422,13 +425,19 @@ type TranslateSetup = Omit<TranslateRunOptions, "text" | "onOutput">;
 
 type Complete = (
   source: string,
-  onText?: (text: string) => void,
-  names?: readonly NameSpelling[],
+  request?: Partial<PartRequest> & { names?: readonly NameSpelling[] },
 ) => Promise<string>;
+
+function connectionOverlap(requestModel: string): OverlapOptions | undefined {
+  const routing = resolveExternalRouting(requestModel);
+  if (routing.kind !== "external") return undefined;
+  return { key: requestModel, limit: translateOverlap(routing.provider) };
+}
 
 async function prepareTranslation(options: TranslateSetup): Promise<{
   complete: Complete;
   model: string;
+  requestModel: string;
 }> {
   const { prompt, modelId, signal, onPhase } = options;
   onPhase({ kind: "preparing" });
@@ -449,33 +458,41 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
     ? await ensureLocalModel(local, signal, onPhase)
     : (custom?.id ?? (await chatModel(signal)));
   const promptModel = translatePromptModel(modelId, custom);
-  const sampling =
-    dedicated?.sampling ??
-    (custom && isTranslationOnlyRepo(custom.id)
-      ? translationSampling(custom.id)
-      : null);
-  const base = await baseRequest(sampling, requestModel);
+  const base = await baseRequest(
+    translateModelSampling(modelId, custom),
+    requestModel,
+  );
+  // Only fields already sent: some providers reject temperature.
+  for (const [key, value] of Object.entries(options.sampling ?? {})) {
+    if (key in base) Object.assign(base, { [key]: value });
+  }
 
-  const complete: Complete = async (source, onText, names) => {
+  const complete: Complete = async (source, request) => {
     let raw = "";
     let finishReason: string | null = null;
     const stream = streamChatCompletions(
       {
         ...base,
-        messages: translateMessages(promptModel, source, { ...prompt, names }),
+        messages: translateMessages(promptModel, source, {
+          ...prompt,
+          names: request?.names,
+        }),
       },
-      signal,
+      request?.signal ?? signal,
+      undefined,
+      false,
+      { useChatModel: modelId === CHAT_TRANSLATE_MODEL },
     );
     for await (const event of stream) {
       const choice = event.choices?.[0];
-      // A later usage chunk has no finish reason; it must not erase this one.
+      // A later usage chunk has no finish reason; keep the earlier one.
       finishReason = choice?.finish_reason ?? finishReason;
       const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
-      onText?.(stripLeadingReasoning(raw).trimStart());
+      request?.onText?.(stripLeadingReasoning(raw).trimStart());
     }
-    // Either stop leaves a partial passage: never one to save as a finished translation.
+    // Partial output must never be saved as a finished translation.
     if (finishReason === "length") throw new TranslateRunError("cutOff");
     if (finishReason === "content_filter")
       throw new TranslateRunError("filtered");
@@ -484,18 +501,37 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
   return {
     complete,
     model: dedicated?.label ?? custom?.name ?? translateModelName(requestModel),
+    requestModel,
   };
 }
+
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
 
 async function spellNames(
   text: string,
   complete: Complete,
   known: Map<string, string | null>,
   signal: AbortSignal,
-): Promise<NameSpelling[]> {
+): Promise<{ names: NameSpelling[]; unused: Map<string, string> }> {
+  const found = findNames(text);
+  // Full names first, so surnames are checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
   const names: NameSpelling[] = [];
-  for (const source of findNames(text)) {
-    if (!known.has(source)) {
+  const unused = new Map<string, string>();
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
       let target: string | null = null;
       try {
         target = nameSpelling(source, await complete(source));
@@ -503,19 +539,36 @@ async function spellNames(
         signal.throwIfAborted();
         if (!(error instanceof TranslateRunError)) throw error;
       }
-      known.set(source, target);
+      probes.set(source, target);
     }
-    const target = known.get(source);
-    if (target) names.push({ source, target });
+    return probes.get(source) ?? null;
+  };
+  for (const source of ordered) {
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other) ? [target] : [],
+    );
+    const spelled = await ask(source);
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading or another referent; don't use it.
+      unused.set(source, spelled);
+      continue;
+    } else {
+      known.set(source, spelled);
+    }
+    if (spelled) names.push({ source, target: spelled });
   }
-  return names;
+  return { names, unused };
 }
 
 export async function runTranslation(
   options: TranslateRunOptions,
 ): Promise<{ output: string; model: string }> {
   const { text, signal, onPhase, onOutput } = options;
-  const { complete, model } = await prepareTranslation(options);
+  const { complete, model, requestModel } = await prepareTranslation(options);
   const subtitles = parseSubtitles(text);
   const keepNames =
     options.prompt.keepNames === true &&
@@ -527,22 +580,30 @@ export async function runTranslation(
             : text,
         ),
     );
+  // Kept names carry over from one passage to the next.
+  const overlap = keepNames ? undefined : connectionOverlap(requestModel);
   const spellings = new Map<string, string | null>();
+  let leftOut = new Map<string, string>();
   const annotated = new Set<string>();
   let output = "";
   if (subtitles) {
     output = await translateSubtitles(
       subtitles,
-      async (source) =>
-        complete(
-          source,
-          undefined,
-          keepNames
-            ? await spellNames(source, complete, spellings, signal)
+      async (source, request) =>
+        complete(source, {
+          ...request,
+          names: keepNames
+            ? await spellNames(source, complete, spellings, signal).then(
+                ({ names, unused }) => {
+                  leftOut = unused;
+                  return names;
+                },
+              )
             : [],
-        ),
+        }),
       {
         signal,
+        overlap,
         onPhase,
         onOutput,
         annotate: keepNames
@@ -551,16 +612,40 @@ export async function runTranslation(
                 cue,
                 findNames(source).flatMap((name) => {
                   const target = spellings.get(name);
-                  return target ? [{ source: name, target }] : [];
+                  return target && !leftOut.has(name)
+                    ? [{ source: name, target }]
+                    : [];
                 }),
                 annotated,
+                findNames(source).flatMap((name) => {
+                  const target = leftOut.get(name);
+                  return target ? [target] : [];
+                }),
               )
           : undefined,
       },
     );
   } else {
     const chunks = splitForTranslation(text);
-    const parts = chunks.filter((chunk) => chunk.text).length;
+    const passages = chunks.filter((chunk) => chunk.text);
+    const parts = passages.length;
+    const takePassage = runParts({
+      parts,
+      signal,
+      overlap,
+      start: async (index, request) => {
+        const source = passages[index].text;
+        const { names, unused } = keepNames
+          ? await spellNames(source, complete, spellings, signal)
+          : { names: [], unused: new Map<string, string>() };
+        return annotateNames(
+          await request((sent) => complete(source, { ...sent, names })),
+          names,
+          annotated,
+          [...unused.values()],
+        );
+      },
+    });
     let part = 0;
     let previous: TranslateChunk | undefined;
     for (const chunk of chunks) {
@@ -572,17 +657,8 @@ export async function runTranslation(
       }
       part += 1;
       onPhase({ kind: "translating", part, parts });
-      const names = keepNames
-        ? await spellNames(chunk.text, complete, spellings, signal)
-        : [];
-      const translated = annotateNames(
-        await complete(
-          chunk.text,
-          (partial) => onOutput(joinPassage(output, partial, previous, chunk)),
-          names,
-        ),
-        names,
-        annotated,
+      const translated = await takePassage(part - 1, (partial) =>
+        onOutput(joinPassage(output, partial, previous, chunk)),
       );
       output = joinPassage(
         output,
@@ -597,13 +673,13 @@ export async function runTranslation(
   return { output, model };
 }
 
-/** Each text translated on its own, in numbered batches like subtitle cues. */
 export async function runTextListTranslation(
   options: TranslateSetup & { texts: readonly string[] },
 ): Promise<string[]> {
-  const { complete } = await prepareTranslation(options);
+  const { complete, requestModel } = await prepareTranslation(options);
   return translateTextList(options.texts, complete, {
     signal: options.signal,
+    overlap: connectionOverlap(requestModel),
     onPhase: options.onPhase,
   });
 }

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled sm75 fp16 no-bias native W8A8 Linears run CUTLASS through an opaque op only when armed at load from a
-shipped verdict (others keep _int_mm and race at idle). CPU: fake CUDA tensors; card, probe, store, kernel stubbed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -188,6 +185,12 @@ def test_a_failed_launch_drops_the_plan_and_falls_back(monkeypatch):
 
 
 _WON = {m: 2 for m in cut._NATIVE_RACE_M}
+
+
+@pytest.fixture(autouse = True)
+def raced(monkeypatch):
+    """The path of a card whose fixed tiles are not usable (test_diffusion_int8_cutlass_native_settled has the other)."""
+    monkeypatch.setenv(cut.NATIVE_SETTLED_ENV, "0")
 
 
 @pytest.fixture

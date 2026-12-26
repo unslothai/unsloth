@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Trusted policy construction for the Windows MXC Studio profile."""
 
 from __future__ import annotations
 
@@ -29,11 +28,13 @@ logger = logging.getLogger(__name__)
 MAX_ENVIRONMENT_ENTRIES = 512
 DACL_FALLBACK_ENV = "UNSLOTH_MXC_ALLOW_DACL_FALLBACK"
 _WSL_TERMINAL_MARKERS = ("\\system32\\bash.exe", "\\windowsapps\\bash.exe")
-# CreateProcessW's lpCommandLine bound, in UTF-16 units; cmd itself stops at 8191 characters of payload.
+# CreateProcessW's lpCommandLine bound in UTF-16 units; cmd itself stops at 8191 characters of payload.
 MAX_COMMAND_LINE = 32767
 _CMD_NAMES = {"cmd", "cmd.exe"}
 _CMD_SWITCHES = {"/d", "/s"}
 _DRIVE_ROOT = re.compile(r"[A-Za-z]:\\\Z")
+# Backstop: wxc-exec does not report its own timeout, so Studio's limit must fire first.
+_CLOCK_MARGIN_S = 5
 
 
 def _studio_ui_policy() -> dict:
@@ -59,7 +60,7 @@ class MxcPolicyError(RuntimeError):
 
 
 def dacl_fallback_enabled() -> bool:
-    """Opt-in to the AppContainer tier (temporarily adds ACEs); always off on MXC 1.1.0, which has none."""
+    """Opt-in to the AppContainer tier, which temporarily adds ACEs; MXC 1.1.0 has none."""
     if not mxc_runtime.selected_pin().has_host_prep:
         return False
     if DACL_FALLBACK_ENV in os.environ:
@@ -69,6 +70,12 @@ def dacl_fallback_enabled() -> bool:
         return dacl_fallback_setting()
     except Exception:  # noqa: BLE001 - outside the backend (installer, probe child) there is no setting
         return False
+
+
+def _appcontainer_local_appdata(workdir: str) -> str:
+    # Child TEMP derives from this, but the profile is under the real LocalAppData: other roots lack TEMP (#23646).
+    host = os.environ.get("LOCALAPPDATA")
+    return os.path.realpath(host) if host and os.path.isdir(host) else workdir
 
 
 def _reject_grants_over_dacl_journal(grants: list[str]) -> None:
@@ -81,7 +88,7 @@ def _reject_grants_over_dacl_journal(grants: list[str]) -> None:
 
 
 def _object_identity(path: str, *, directory: bool) -> dict[str, int]:
-    """Read stable volume/file identity without following the final reparse point."""
+    """Does not follow the final reparse point."""
     if os.name != "nt":
         metadata = os.stat(path, follow_symlinks = False)
         return {"volumeSerialNumber": metadata.st_dev, "fileId": metadata.st_ino}
@@ -136,7 +143,6 @@ def _object_identity(path: str, *, directory: bool) -> dict[str, int]:
 
 
 def _long_path(path: str) -> str:
-    """Expand 8.3 components (RUNNER~1); realpath already returns the long form."""
     if os.name != "nt":
         return path
     import ctypes
@@ -201,7 +207,7 @@ def _scan_workdir(workdir: str, *, required: bool) -> tuple[str, ...]:
 
 
 def _trusted_terminal_path_dirs(plan) -> list[str]:
-    """PATH entries under Program Files (admin-writable only): the Git userland tools.py adds for bash."""
+    """PATH entries under Program Files, which only admins can write."""
     if plan.execution_kind != "terminal":
         return []
     from .tools import _is_trusted_windows_program_dir
@@ -212,7 +218,7 @@ def _trusted_terminal_path_dirs(plan) -> list[str]:
             continue
         if not os.path.isdir(entry):
             continue
-        # Skipped, not fatal: one third-party link on PATH (Java 8's java8path, #13656) failed every Terminal launch.
+        # Skipped, not fatal: one third-party link on PATH would fail every Terminal launch (#13656).
         try:
             result.append(_safe_canonical_path(entry, directory = True))
         except MxcPolicyError as exc:
@@ -221,7 +227,7 @@ def _trusted_terminal_path_dirs(plan) -> list[str]:
 
 
 def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
-    # Resolve base_prefix first: uv junction can be retargeted on upgrade. Never broaden grants to the profile or drive root; reject reparse points in inputs
+    # Resolve base_prefix first (uv junctions move on upgrade). No profile or drive-root grants, no reparse points.
     base_prefix = os.path.realpath(sys.base_prefix)
     roots = [os.path.dirname(os.path.abspath(executable)), sys.prefix, base_prefix, *extra]
     roots.extend(site.getsitepackages())
@@ -234,7 +240,7 @@ def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
     for root in roots:
         if not root:
             continue
-        # sys.prefix is also site.getsitepackages()[0] on Windows; other spellings keep their checks.
+        # sys.prefix is also site.getsitepackages()[0] on Windows.
         if root in seen:
             continue
         seen.add(root)
@@ -249,7 +255,7 @@ def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
 
 
 def _without_nested(roots: list[str]) -> list[str]:
-    """Drop grants inside another, first spelling wins: on the DACL tier each re-walks its tree."""
+    """On the DACL tier each nested grant re-walks its tree; the first spelling wins."""
     return [
         root
         for index, root in enumerate(roots)
@@ -267,11 +273,11 @@ def _within(path: str, root: str) -> bool:
 
 
 def _model_read_roots(workdir: str, granted: list[str]) -> list[str]:
-    """Registered model folders and editable package sources, read-only as on Linux and macOS; one that cannot be granted is skipped."""
+    """Model folders and editable sources are read-only, as on Linux and macOS; ungrantable ones are skipped."""
     covered = [workdir, *granted]
     result: list[str] = []
     candidates = [("model folder", root) for root in os_sandbox.model_library_roots()]
-    # Directories only: a single-module editable install is a file, which the profile does not grant.
+    # A single-module editable install is a file, which the profile does not grant.
     candidates += [
         ("editable package", root)
         for root in os_sandbox.editable_source_roots()
@@ -291,7 +297,7 @@ def _model_read_roots(workdir: str, granted: list[str]) -> list[str]:
 
 
 def _approved_grant_problem(folder: str) -> str | None:
-    """Why an approved folder may not join this launch's grants, or None. MXC grants are inherited folder grants."""
+    """MXC grants are inherited folder grants."""
     from storage.studio_db import is_denied_system_path
 
     if is_denied_system_path(folder):
@@ -331,7 +337,6 @@ def _approved_grants(paths) -> list[str]:
 
 
 def is_cmd_argv(argv) -> bool:
-    """``cmd [/d] [/s] /c <payload>``: the Terminal shape whose payload must reach cmd unescaped."""
     if len(argv) < 3 or not all(isinstance(part, str) for part in argv):
         return False
     if ntpath.basename(argv[0]).casefold() not in _CMD_NAMES or argv[-2].casefold() != "/c":
@@ -341,7 +346,7 @@ def is_cmd_argv(argv) -> bool:
 
 
 def cmd_command_line(cmd_path: str, payload: str) -> str:
-    """Quotes for cmd: /s strips only the outer pair, and list2cmdline escapes break paths, so a denied read looks like a command that never ran"""
+    """cmd /s strips only the outer quote pair, and list2cmdline escapes break paths."""
     if "\0" in payload:
         raise MxcPolicyError("the Terminal command contains a NUL character")
     if "\n" in payload or "\r" in payload:
@@ -355,17 +360,17 @@ def cmd_command_line(cmd_path: str, payload: str) -> str:
 
 
 def host_spawn_args(argv):
-    """What Popen gets for an unisolated launch: a cmd Terminal keeps cmd's own quoting there too."""
+    """A cmd Terminal keeps cmd's own quoting in an unisolated launch too."""
     if not is_cmd_argv(argv):
         return argv
     try:
         return cmd_command_line(_system_cmd(), argv[-1])
     except MxcPolicyError:
-        return argv  # a multi-line or oversized command keeps today's argv behaviour on the host
+        return argv  # a multi-line or oversized command keeps argv on the host
 
 
 def _system_cmd() -> str:
-    """System32's cmd.exe. COMSPEC is caller-controlled, so it is never consulted."""
+    """COMSPEC is caller-controlled, so it is never consulted."""
     try:
         import ctypes
 
@@ -380,7 +385,7 @@ def _system_cmd() -> str:
 
 
 def _checked_cwd_alias(cwd_alias: str, workdir_identity: dict[str, int]) -> str:
-    """A drive letter defined to name the workdir: stock git cannot resolve a nested cwd inside the container."""
+    """Stock git cannot resolve a nested cwd inside the container."""
     if not isinstance(cwd_alias, str) or not _DRIVE_ROOT.match(cwd_alias):
         raise MxcPolicyError(
             f"the MXC workdir alias must be a drive root such as Z:\\: {cwd_alias!r}"
@@ -424,7 +429,6 @@ def _selected_runtime(plan) -> str:
 
 
 def canonical_config_bytes(config: dict) -> bytes:
-    """Serialize exactly the deterministic request sent to WXC."""
     return json.dumps(
         config,
         ensure_ascii = False,
@@ -438,12 +442,11 @@ def compute_policy_hash(config: dict) -> str:
 
 
 def policy_hash_of_bytes(config_bytes: bytes) -> str:
-    """The policy hash of bytes canonical_config_bytes already produced."""
     return "sha256:" + hashlib.sha256(config_bytes).hexdigest()
 
 
 def verify_launch_identities(request: dict) -> None:
-    """Re-check the selected workload and workdir immediately before WXC dispatch."""
+    """Call immediately before WXC dispatch."""
     if _object_identity(request["runtimePath"], directory = False) != request["runtimeIdentity"]:
         raise MxcPolicyError("the selected workload executable changed before WXC dispatch")
     if _object_identity(request["cwd"], directory = True) != request["workdirIdentity"]:
@@ -465,11 +468,11 @@ def verify_launch_identities(request: dict) -> None:
 
 
 def _with_session_packages(env: dict[str, str], workdir: str) -> dict[str, str]:
-    """As on Linux and macOS: the interpreter is read-only in the container, so pip installs into the session."""
+    """The interpreter is read-only in the container, so pip installs into the session."""
     packages = os.path.join(workdir, os_sandbox.SESSION_PACKAGES_RELPATH)
 
     def key(name: str) -> str:
-        # Windows environment names are case-insensitive, and the inherited PATH is often spelled Path.
+        # Windows environment names are case-insensitive; PATH is often spelled Path.
         return next((k for k in env if k.upper() == name), name)
 
     env[key("PIP_PREFIX")] = packages
@@ -534,7 +537,7 @@ def _egress_rules(plan) -> dict:
 def _download_rc_dir() -> str:
     directory = mxc_runtime._studio_root() / "mxc-runtime" / "download-rc"
     directory.mkdir(parents = True, exist_ok = True)
-    # MXC filters addresses. curl can restrict redirect schemes, and GNU Wget can only cap the count.
+    # curl can restrict redirect schemes; GNU Wget can only cap the count.
     files = (
         (".curlrc", 'proto = "=http,https"\nproto-redir = "=http,https"\n'),
         ("wgetrc", "netrc = off\nmax_redirect = 0\n"),
@@ -579,7 +582,7 @@ def build_launch_request(
     rc_dir = _download_rc_dir() if egress_rules else None
     if rc_dir:
         readonly = _without_nested(readonly + [rc_dir])
-    # User-approved paths for this launch only: per-launch grants like the workdir's, never the persistent cache.
+    # User-approved paths for this launch only, never in the persistent cache.
     approved_write = [
         path
         for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
@@ -600,7 +603,7 @@ def build_launch_request(
     if approved_read:
         readonly = _without_nested(readonly + approved_read)
     _reject_grants_over_dacl_journal([*readwrite, *readonly])
-    # Tier 3 walks every readonly tree per launch, so a one-time grant skips it. Read fresh: a grant on a stale cached on would outlive another process opt-out
+    # Refresh first: a stale cached "on" would let a grant outlive another process's opt-out.
     mxc_read_grants.refresh_saved_switches()
     if dacl_fallback_enabled():
         mxc_read_grants.ensure(runtime_roots)
@@ -617,11 +620,11 @@ def build_launch_request(
         cwd_alias = _checked_cwd_alias(cwd_alias, workdir_identity)
     run_id = run_id or uuid.uuid4().hex
     workload_env = dict(plan.env)
-    # Downloads use the tool binaries on the isolated PATH, with no session-installed executables.
+    # Downloads must not see session-installed executables.
     if not rc_dir:
         workload_env = _with_session_packages(workload_env, workdir)
-    # MXC ProcessContainer validator requires LOCALAPPDATA; point it inside the session, not at the real profile
-    workload_env.setdefault("LOCALAPPDATA", workdir)
+    # Required by the MXC validator; Windows rewrites the child's value to its package AC folder.
+    workload_env.setdefault("LOCALAPPDATA", _appcontainer_local_appdata(workdir))
     if rc_dir:
         wgetrc = os.path.join(rc_dir, "wgetrc")
         workload_env.update(
@@ -639,12 +642,12 @@ def build_launch_request(
         "lifecycle": {"destroyOnExit": True, "preservePolicy": False},
         "process": {
             "commandLine": command_line,
-            # Grants, scans and identities stay on the canonical workdir; only the workload starts in the alias.
+            # Grants, scans and identities stay on the canonical workdir.
             "cwd": cwd_alias or workdir,
             "env": [f"{key}={value}" for key, value in sorted(workload_env.items())],
             "timeout": 0
             if plan.timeout_seconds is None
-            else max(1, int(plan.timeout_seconds * 1000)),
+            else max(1, int((plan.timeout_seconds + _CLOCK_MARGIN_S) * 1000)),
         },
         "filesystem": {
             "readwritePaths": readwrite,

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit-scale fp8 GEMM: tensorwise _scaled_mm at scale 1, then the row/column scales in an fp32 epilogue.
-
-Two uses. sm_89 precise accumulate, where it beats torchao row-wise (fast accumulate stays on torchao, no gain).
-And any card whose torch build has no row-wise _scaled_mm (the Windows wheels: "Rowwise scaling is not currently
-supported on your device"): a one-off per-card probe finds it, and every fp8 GEMM on that card then runs here, fast
-accumulate included and at every row count. UNSLOTH_DIFFUSION_FP8_UNIT_SCALE=0 off, =fallback acts as if no card had
-the row-wise kernel. Installed only where it can engage: installing tags the process-wide compile cache key.
-On those fallback cards, sm_89 / sm_12x run the GEMM and epilogue as one fused Triton kernel instead
-(diffusion_fp8_triton_gemm; UNSLOTH_DIFFUSION_FP8_TRITON_GEMM=0 off)."""
+"""Tensorwise fp8 GEMM at scale 1, then row/column scales in fp32; UNSLOTH_DIFFUSION_FP8_UNIT_SCALE=0 is off."""
 
 from __future__ import annotations
 
@@ -20,17 +12,16 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
-# Unit-scale wins from M = 256 up (L4: row-wise 2.5-4x slower from 512); below, tens of microseconds either way.
+# On sm_89, row-wise scaling is slower than unit-scale from about this many rows.
 _DEFAULT_MIN_ROWS = 256
-# A card whose kernel self-check hit an OOM retries it from an eager call at most this often (seconds).
+# Minimum seconds between eager retries of a kernel self-check that hit an OOM.
 _TRITON_RETRY_S = 30.0
-# Eager epilogue chunk size, avoids a full fp32 [M, N] buffer.
+# Eager epilogue chunk size; avoids a full fp32 [M, N] buffer.
 _EAGER_EPILOGUE_ELEMS = 1 << 24
 _OFF_WORDS = ("0", "off", "false", "no", "none")
 _ON_WORDS = ("1", "on", "true", "yes", "force")
 FALLBACK_WORD = "fallback"
 _ADA_CAPS = ((8, 9),)
-# The tensorwise / row-wise fp8 GEMMs need sm_89+; older cards have no fp8 path to rescue.
 _FP8_MIN_CAP = (8, 9)
 
 _COUNTS = {"unit_scale": 0, "rowwise": 0, "triton_gemm": 0}
@@ -45,15 +36,14 @@ _STATE: dict = {
     "forced_fallback": False,
     "triton_eager": frozenset(),
     "triton_compiled": frozenset(),
-    # (card, output dtype, fast accumulate) the traced path sends to the kernel, frozen at install (the compile tag
-    # names them).
+    # (card, output dtype, fast accumulate) that traced calls send to the kernel; frozen at install.
     "triton_kinds": frozenset(),
-    # Cards whose bf16 self-check / accuracy check hit an OOM: {"eager": set, "accuracy": set, "next": {card: t},
-    # "resolved": bool}. Eager calls retry them; the next install rebuilds the dispatcher and compile tag.
     "triton_pending": None,
 }
-# device index -> True (row-wise kernel runs), False (only tensorwise runs), None (neither / unknown); per process.
+# device index -> True (row-wise runs), False (only tensorwise runs), None (neither / unknown).
 _ROWWISE: dict = {}
+# Set only in the scheme probe child: skips the fused GEMM self-check; serving still runs it.
+_PROBE_CHILD = False
 
 
 def _mode() -> str:
@@ -75,7 +65,7 @@ def _min_rows() -> int:
 
 
 def _compiling() -> bool:
-    # Counters are eager-only: a module-global mutated inside a traced region makes Dynamo guard on it and recompile.
+    # A module global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
         return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
@@ -83,9 +73,7 @@ def _compiling() -> bool:
 
 
 def _traced(t: Any) -> bool:
-    """Dynamo, or the dispatch-level trace AOTAutograd runs through torchao's tensor subclass, where
-    ``is_compiling()`` reads False: a fake (or functional-over-fake) operand. The eager chunk loop must never be traced,
-    it specializes the graph on the row count."""
+    """True under tracing, including AOTAutograd's, which is_compiling() misses; never trace the eager chunk loop."""
     if _compiling():
         return True
     try:
@@ -98,8 +86,7 @@ def _traced(t: Any) -> bool:
 def _scale_epilogue(
     acc: Any, a_scale: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> Any:
-    """``(acc * a_scale * b_scale + bias)`` in fp32, rounded once to ``output_dtype``. Eager runs it per row chunk
-    in place (bitwise identical) to bound peak memory."""
+    """fp32 math, rounded once to output_dtype; eager row chunks are bitwise identical and bound peak memory."""
     import torch
 
     if _traced(acc):
@@ -120,14 +107,11 @@ def _scale_epilogue(
         if bf is not None:
             tmp.add_(bf)
         out[start:stop].copy_(tmp)
-        # Free before the next chunk, else two are live.
         del tmp
     return out
 
 
 def can_engage(fast_accum: Optional[bool]) -> bool:
-    """The sm_89 speed path: False only for fast accumulate outside ``force``; None (unknown) installs. A card without
-    the row-wise kernel engages whatever this says."""
     return _mode() in ("force", FALLBACK_WORD) or fast_accum is not True
 
 
@@ -135,14 +119,13 @@ def stats() -> dict:
     return {**_COUNTS, "installed": bool(_STATE["installed"])}
 
 
-# What torch raises for a scaled_mm layout this build or card does not have ("Rowwise scaling is not currently
-# supported on your device" on the Windows wheels). Anything else (OOM, a busy or lost device) is no verdict.
+# Error texts for an unsupported scaled_mm layout; anything else (OOM, busy or lost device) is no verdict.
 _UNSUPPORTED_WORDS = (
     "not currently supported",
     "not supported",
     "unsupported",
     "is only supported",
-    # torch 2.10 sends sm_12x row-wise scales to cuBLASLt, which refuses them (Windows RTX 5090 wheel)
+    # torch 2.10 sends sm_12x row-wise scales to cuBLASLt, which refuses them.
     "cublas_status_not_supported",
 )
 
@@ -174,9 +157,6 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 def _probe_rowwise(index: int) -> Optional[bool]:
-    """True when the row-wise fp8 _scaled_mm runs on ``index``; False only when the tensorwise one runs and the
-    row-wise one raises torch's "not supported"; None for anything else (no fp8 GEMM at all, an OOM, a transient
-    error, a wrong answer), which is never cached or persisted. One tiny GEMM pair per card."""
     import torch
 
     if not torch.cuda.is_available() or not hasattr(torch, "_scaled_mm"):
@@ -203,7 +183,7 @@ def _probe_rowwise(index: int) -> Optional[bool]:
         return False if _is_unsupported(exc) else None
 
 
-_PERSIST: list = []  # [Namespace or None], built once
+_PERSIST: list = []
 
 
 def _namespace() -> Any:
@@ -247,8 +227,7 @@ def _has_context(index: int) -> bool:
 
 
 def _probe_refused() -> bool:
-    """ROCm (fnuz fp8, gfx versions in the CUDA capability API; Studio keeps it on GGUF) and a stubbed torchao are
-    never probed: an fp8 GEMM there proves nothing and may not fail cleanly."""
+    """An fp8 GEMM on ROCm or a stubbed torchao proves nothing and may not fail cleanly."""
     try:
         from core._torchao_stub import is_stubbed, torch_is_rocm
         return bool(torch_is_rocm() or is_stubbed("torchao"))
@@ -265,10 +244,7 @@ def _current_device() -> Optional[int]:
 
 
 def rowwise_verdicts(caps: dict) -> dict:
-    """Row-wise verdicts for the fp8-capable cards in ``caps``: in-process, then the persisted probe table (keyed like
-    the quant probe verdicts: torch, driver, card, env), then a probe. Only cards this process already uses (a CUDA
-    context; the current device when none has one) are probed, so no context opens on a card it never touches, and
-    each verdict belongs to the card that was probed. A card with no verdict keeps torchao's own path."""
+    """Probes only cards in use, so no CUDA context opens on an untouched card."""
     out: dict = {}
     if _probe_refused():
         return out
@@ -295,13 +271,12 @@ def rowwise_verdicts(caps: dict) -> dict:
             verdict = None
         out[index] = verdict
         if verdict is not None:
-            # None (OOM, transient) is neither cached nor persisted: the next install probes again.
             _ROWWISE[index] = verdict
             _persist_rowwise(index, verdict)
     return out
 
 
-_FP32_OUT: dict = {}  # device index -> whether the tensorwise fp8 GEMM writes fp32 there
+_FP32_OUT: dict = {}
 
 
 def _fp32_out_runs(index: int) -> bool:
@@ -326,12 +301,10 @@ def _fp32_out_runs(index: int) -> bool:
 
 
 def fallback_cards() -> frozenset:
-    """Cards whose fp8 GEMMs run on the unit-scale path because their row-wise kernel is missing (or forced)."""
     return frozenset(_STATE["fallback"]) if _STATE["installed"] else frozenset()
 
 
 def gemm_path(device_index: Optional[int] = None) -> dict:
-    """Which fp8 GEMM a quantized layer on ``device_index`` runs (status field). Never raises."""
     try:
         cards = fallback_cards()
         index = device_index if device_index is not None else (min(cards) if cards else None)
@@ -371,8 +344,6 @@ _CACHE_TAG_PREFIX = "unsloth_fp8_unit_scale="
 
 
 def _triton_status(index: Any) -> dict:
-    """Eager: the card takes the kernel; fast / precise accumulate: bf16 requests of that mode pass its accuracy
-    check (eager, live); compiled_kinds: what a trace sends to it (frozen at install)."""
     eager = index in _STATE["triton_eager"]
     fast = precise = False
     if eager:
@@ -401,8 +372,7 @@ def _kind_names(kinds: Any) -> list:
 
 
 def _set_compile_cache_tag(tag: Optional[str]) -> None:
-    """Key torch's FX/AOTAutograd caches on the dispatcher: the Dynamo graph is identical with or without the patch,
-    so untagged, a graph cached on the other side of install / the kill switch is reused. ``None`` removes our tag."""
+    """The Dynamo graph is identical with or without the patch, so untagged caches would be reused across it."""
     try:
         import torch.compiler.config as _cc
     except Exception:  # noqa: BLE001 - torch without compiler config: no persistent compile cache to split
@@ -435,13 +405,9 @@ def _triton_cards(
     caps: dict,
     logger: Any = None,
 ) -> tuple:
-    """(eager cards, compiled cards, compiled kinds, module) for the fused Triton GEMM: measured arches, CUDA only,
-    kill switch unset, bf16 self-check passed. A request kind (output dtype x fast / precise accumulate; Studio's
-    hosted FP8 checkpoints are baked precise) takes the kernel only where the accuracy check passed it. Compiled kinds
-    = (card, dtype, fast) a trace sends to it: self-checked dtypes only, since no check can run inside a trace. Cards
-    used later rejoin on the next install."""
+    """Compiled kinds hold self-checked dtypes only: no check can run inside a trace."""
     none = (frozenset(), frozenset(), frozenset(), None)
-    if not in_use:
+    if not in_use or _PROBE_CHILD:
         return none
     try:
         from core._torchao_stub import torch_is_rocm
@@ -495,11 +461,34 @@ def _triton_status_kinds(tg: Any, index: Any) -> str:
     return "+".join(names) or "none"
 
 
+def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
+    """Host-copied weights are skipped: a later pin restores their unshifted codes."""
+    cards = _STATE.get("triton_acc16") or ()
+    if not cards:
+        return 0
+    try:
+        from . import diffusion_fp8_triton_gemm as tg
+
+        parts = [
+            c
+            for c in dict(getattr(pipe, "components", None) or {}).values()
+            if hasattr(c, "modules")
+        ]
+        from .diffusion_memory import host_copied_ids
+
+        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("fp8: weights not prepared for short sums: %s", exc)
+        return 0
+    if logger is not None:
+        logger.info("fp8: %d weight(s) prepared for short fp16 sums", n)
+    return n
+
+
 def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
-    """Patch torchao addmm; idempotent, False when off, no qualifying GPU, or layout moved."""
     if _STATE["installed"]:
-        # A card that started being used after install needs the dispatcher rebuilt: it lacks the row-wise kernel,
-        # or it is a fallback card whose accumulator check was deferred while it was idle.
+        # A card first used after install may need a dispatcher rebuild (no row-wise kernel, or a deferred check).
         if _STATE["orig"] is not None:
             pending = _STATE["triton_pending"]
             if any(_has_context(i) for i in _STATE["acc_deferred"]):
@@ -507,8 +496,6 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             elif pending is not None and (
                 pending["eager"] or pending["accuracy"] or pending["resolved"]
             ):
-                # A kernel self-check deferred by an OOM: check again, and give a card that passed since its compiled
-                # path and compile cache tag (graphs compiled before keep the tensorwise GEMM they traced).
                 uninstall()
             elif _mode() == "auto" and not _STATE["forced_fallback"]:
                 caps_now = _device_caps()
@@ -551,11 +538,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
     import torch
 
     unit_out_dtypes = (torch.bfloat16, torch.float16, torch.float32)
-    # Fallback cards take the tensorwise GEMM's fp32 output: no bf16 rounding before the scales, so eager output is
-    # bitwise the row-wise kernel's (FLUX.2 Klein on G4). sm_89 keeps its faster bf16 accumulator.
-    # Probed only on fallback cards in use, like the row-wise probe: a card known only from a persisted verdict has no
-    # CUDA context here, so it keeps the bf16 accumulator (its tensorwise bf16 GEMM is what the probe proved) until it
-    # is used, when the next install rebuilds the dispatcher with its own check.
+    # Fallback cards use fp32 GEMM output, avoiding bf16 rounding before the scales; sm_89 keeps bf16.
     in_use = frozenset(i for i in fallback if _has_context(i))
     if not in_use and not any(_has_context(i) for i in caps):
         in_use = fallback & {_current_device()}
@@ -570,8 +553,16 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             frozenset(),
             None,
         )
-    # Live eager set: an OOM-deferred self-check that passes later joins it from an eager call, and eager calls read
-    # the accuracy verdicts live. Traced calls read only the frozen install-time kinds, which the compile tag names.
+    triton_acc16 = frozenset()
+    if tg is not None:
+        triton_acc16 = frozenset(i for i in sorted(triton_compiled) if tg.verify_acc16(i))
+        if logger is not None and triton_acc16:
+            logger.info(
+                "fp8: short fp16 sums on cuda:%s (%s=0 disables)",
+                ",".join(str(i) for i in sorted(triton_acc16)),
+                tg.ACC16_ENV,
+            )
+    # Eager calls read this set live; traced calls read only the install-time kinds.
     live_eager = set(triton_eager)
     pending = {"eager": set(), "accuracy": set(), "next": {}, "resolved": False}
     if tg is not None:
@@ -589,7 +580,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             pending["accuracy"].clear()
 
     def retry_pending(index: Any, device: Any) -> None:
-        # Eager only, never inside a CUDA graph capture (the checks sync the host), at most every _TRITON_RETRY_S.
+        # Never inside a CUDA graph capture: the checks sync the host.
         now = time.monotonic()
         if now < pending["next"].get(index, 0.0) or tg._capturing(device):
             return
@@ -634,19 +625,22 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         bias: Optional[Any] = None,
         use_fast_accum: bool = False,
     ) -> Any:
-        # No row-wise kernel on this card: every row count and accumulate mode, as torchao would fail.
         missing = a_data.device.type == "cuda" and a_data.device.index in fallback
-        # Each request kind (dtype x fast / precise accumulate) only where the accuracy check passed it.
         if missing and output_scale is None and tg is not None:
             index = a_data.device.index
             if _traced(a_data):
-                # Traced: the install-time kinds only (no launch can run inside a trace). A launch failure since
-                # can only turn the kernel off, never on.
                 if (
                     (index, output_dtype, bool(use_fast_accum)) in triton_kinds
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        else {}
+                    )
                     return tg.traced_gemm(
                         a_data,
                         a_scale,
@@ -656,6 +650,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                         output_dtype,
                         fast_accum = bool(use_fast_accum),
                         acc_fp32 = index in fp32_acc,
+                        **short,
                     )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
@@ -665,7 +660,17 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.accurate(index, output_dtype, use_fast_accum)
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                 ):
-                    out = tg.eager_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        and tg.acc16_ready(a_data, b_data.t())
+                        else {}
+                    )
+                    out = tg.eager_gemm(
+                        a_data, a_scale, b_data, b_scale, bias, output_dtype, **short
+                    )
                     if out is not None:
                         _COUNTS["triton_gemm"] += 1
                         return out
@@ -696,7 +701,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                 out_dtype = torch.float32 if a_data.device.index in fp32_acc else torch.bfloat16,
                 use_fast_accum = use_fast_accum,
             )
-            if isinstance(acc, tuple):  # torch < 2.5 returns (out, amax)
+            if isinstance(acc, tuple):
                 acc = acc[0]
             return _scale_epilogue(acc, a_scale, b_scale, bias, output_dtype)
         if not _compiling():
@@ -727,9 +732,9 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         triton_eager = live_eager,
         triton_compiled = triton_compiled,
         triton_kinds = triton_kinds,
+        triton_acc16 = triton_acc16,
         triton_pending = pending,
     )
-    # Only a fallback install changes the tag: an sm_89 / force install keys exactly as before.
     # "+" between cards: "," and ";" separate whole tags in cache_key_tag.
     missing_tag = (
         f":rowwise-missing={'+'.join(str(i) for i in sorted(fallback))}"
@@ -742,8 +747,9 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         missing_tag += (
             f":gemm=triton-{'+'.join(str(i) for i in sorted(triton_compiled))}-{tg.source_digest()}"
         )
-        # The request kinds traced to the kernel: graphs from installs with other verdicts must not share a cache entry.
         missing_tag += f":kinds={'+'.join(_kind_names(triton_kinds))}"
+        if triton_acc16:
+            missing_tag += f":shortw={'+'.join(str(i) for i in sorted(triton_acc16))}-{tg._ACC16_K}"
     _set_compile_cache_tag(f"{min_rows}{':force' if force else ''}{missing_tag}")
     if logger is not None:
         try:
@@ -786,6 +792,7 @@ def uninstall() -> None:
             triton_eager = frozenset(),
             triton_compiled = frozenset(),
             triton_kinds = frozenset(),
+            triton_acc16 = frozenset(),
             triton_pending = None,
         )
         _set_compile_cache_tag(None)

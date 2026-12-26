@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MLX audio mirror must not change TTS or whisper classification, only audio_vlm."""
-
 import sys
 from types import SimpleNamespace
 
@@ -22,7 +20,6 @@ class _Q:
 
 
 def _mlx_entry_for(mc):
-    """Expected from the real classifier, not hand-written: what MLXInferenceBackend.load_model records."""
     resolved = _classify_mlx_audio_type(
         SimpleNamespace(),
         None,
@@ -44,7 +41,6 @@ def _drive_handle_load(
     load_model = lambda **kw: True,
     **worker_config,
 ):
-    """Run _handle_load against a stub MLX backend, return the emitted model_info."""
     backend = SimpleNamespace(
         device = device,
         active_model_name = mc.identifier,
@@ -111,7 +107,7 @@ def test_saved_mlx_dtype_only_reaches_standalone_chat_models(
 
 @pytest.mark.parametrize("codec", ["snac", "csm", "bicodec", "dac"])
 def test_tts_classification_survives_the_mlx_post_load_mirror(monkeypatch, codec):
-    """A TTS checkpoint is never a vision model, so mirroring the probe's silence drops the TTS redirect."""
+    """A TTS checkpoint is never vision; mirroring the probe's silence drops the TTS redirect."""
     info = _drive_handle_load(monkeypatch, _mc(codec, is_audio = True, has_audio_input = False))
 
     assert info["audio_type"] == codec, (
@@ -122,8 +118,6 @@ def test_tts_classification_survives_the_mlx_post_load_mirror(monkeypatch, codec
 
 
 def test_whisper_classification_survives_the_mlx_post_load_mirror(monkeypatch):
-    """Same for ASR: losing audio_type='whisper' drops both the audio-input
-    route and the "Whisper models require audio input" guard."""
     info = _drive_handle_load(monkeypatch, _mc("whisper", is_audio = False, has_audio_input = True))
 
     assert info["audio_type"] == "whisper"
@@ -131,8 +125,7 @@ def test_whisper_classification_survives_the_mlx_post_load_mirror(monkeypatch):
 
 
 def test_audio_cpp_workflow_fields_cross_the_worker_and_the_parent(monkeypatch):
-    """Dropped at either hop, status falls back to "speak" from audio_type and offers
-    Speak for a clone-only model."""
+    """Dropped at either hop, status offers Speak for a clone-only model."""
     from core.inference.orchestrator import _mirrored_model_entry
 
     mc = _mc("audiocpp_tts", is_audio = True, has_audio_input = False)
@@ -186,8 +179,7 @@ def test_a_classified_load_failure_crosses_the_worker_and_the_parent(monkeypatch
 def test_an_mlx_vision_config_served_as_text_stops_accepting_images(
     monkeypatch, device, config_vision, served_as_vision, published
 ):
-    """MLX serves a vision config mlx-lm built (Muse Spark) as text: the parent must not offer images.
-    And a tower only mlx-vlm knows (OXR's vit_config) reads them although the config detector said no."""
+    """MLX may serve a vision config as text, or read images the config detector missed."""
     from core.inference.orchestrator import _mirrored_model_entry
 
     mc = _mc(None, is_audio = False, has_audio_input = False)

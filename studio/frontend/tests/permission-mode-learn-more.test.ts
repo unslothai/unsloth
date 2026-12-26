@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 const MENU = await readFile(
   new URL("../src/features/chat/permission-mode-select.tsx", import.meta.url),
@@ -54,10 +55,8 @@ test("Settings picks the sandbox level with the Queue/Steer style Low | High tog
   assert.match(SANDBOX_TAB, /settings\.sandbox\.levelFullAccessNote/);
   assert.match(section, /hub-tab-toggle inline-flex/);
   assert.match(section, /\(\["low", "high"\] as const\)/);
-  // Full access adds a Disabled option and locks the others.
   assert.match(section, /\(\["off", "low", "high"\] as const\)/);
   assert.match(section, /disabled=\{disabled && !selected\}/);
-  // Each description names the option it explains.
   assert.match(section, /<SelectedOptionDescription/);
   assert.match(section, /aria-pressed=\{selected\}/);
   assert.doesNotMatch(section, /<Switch\b/);
@@ -71,26 +70,22 @@ test("the menu heading carries a Sandbox chip that opens the level picker, Learn
   );
   assert.doesNotMatch(label, /Tool call permissions/);
   assert.match(label, /settings\.general\.permissions\.sectionTitle/);
-  // "Sandbox High ›": a submenu trigger, not a switch.
   assert.match(label, /<DropdownMenuPrimitive\.SubTrigger/);
   assert.match(label, /className="menu-heading-chip\b/);
   // Click to open: hover must not open the picker.
   assert.match(label, /onPointerMove=\{\(event\) => event\.preventDefault\(\)\}/);
-  // Controlled: stays open until a click outside the picker, the chip, or ArrowLeft.
+  // Controlled: stays open until an outside click, the chip, or ArrowLeft.
   assert.match(label, /<DropdownMenuPrimitive\.Sub\s+open=\{open\}/);
   assert.match(label, /addEventListener\("pointerdown", onPointerDown, true\)/);
   assert.match(label, /if \(next\) setOpen\(true\);/);
-  // Offset for the side it lands on: left when only the left fits.
   assert.match(label, /!fitsRight && fitsLeft\s*\?\s*chipBox\.left - menuBox\.left \+ SANDBOX_PICKER_GAP/);
   assert.match(label, /icon=\{ChevronRightStandardIcon\}/);
   assert.doesNotMatch(label, /<Switch\b|CheckboxItem/);
   assert.match(label, /<DropdownMenuSubContent[\s\S]*?className="unsloth-plus-menu\b/);
   assert.match(label, /settings\.sandbox\.levelLowShort/);
   assert.match(label, /settings\.sandbox\.levelHighShort/);
-  // Learn more sits in the picker's heading row, not under the levels.
   assert.match(label, /settings\.sandbox\.levelPickerTitle"\)\}<\/span>\s*<DropdownMenuPrimitive\.Item[\s\S]*?settings\.sandbox\.learnMore/);
   assert.doesNotMatch(label, /DropdownMenuSeparator/);
-  // Measured offsets keep the picker clear of the menu.
   assert.match(label, /sideOffset=\{offsets\.side\}/);
 });
 
@@ -102,7 +97,7 @@ test("the rows carry no sandbox hint and no setup banner", () => {
 
 test("menu descriptions stay to one short line", () => {
   const options = MENU.slice(MENU.indexOf("export const PERMISSION_MODE_OPTIONS"), MENU.indexOf("] as const;"));
-  const descriptions = [...options.matchAll(/description: "([^"]+)",/g)].map((m) => m[1]);
+  const descriptions = [...options.matchAll(/descriptionKey: "([^"]+)",/g)].map((m) => enText(m[1]));
   assert.equal(descriptions.length, 4);
   for (const text of descriptions) assert.ok(text.length <= 60, text);
 });
@@ -112,18 +107,19 @@ test("Full access is orange in the menus and asks in a short, neutral confirmati
   assert.match(CSS, /\.menu-item-full-access \* \{\s*color: var\(--full-access\) !important;/);
   // Run settings' dropdown has no .unsloth-plus-menu.
   assert.match(CSS, /^\t:is\(\[data-slot="dropdown-menu-item"\], \[data-slot="context-menu-item"\]\)\.menu-item-full-access,$/m);
-  assert.match(MENU, /<AlertDialogAction variant="destructive" onClick=\{onConfirm\}>\s*Confirm\s*<\/AlertDialogAction>/);
+  assert.match(MENU, /<AlertDialogAction variant="destructive" onClick=\{onConfirm\}>\s*\{t\("permissionMenu\.fullAccess\.confirm"\)\}\s*<\/AlertDialogAction>/);
   for (const source of [MENU, SANDBOX_TAB]) assert.doesNotMatch(source, /text-bypass|data-variant=\{fullAccess/);
   assert.match(MENU, /icon: ShieldAlertGlyph,/);
-  assert.match(MENU, /Turn on Full access\?/);
+  assert.match(MENU, /t\("permissionMenu\.fullAccess\.title"\)/);
+  assert.equal(enText("permissionMenu.fullAccess.title"), "Turn on Full access?");
   assert.doesNotMatch(MENU, /text-sky-/);
   assert.match(MENU, /className="gap-5 p-7 ring-0 [^"]*"\s+onOverlayClick=\{onClose\}/);
   assert.match(MENU, /icon: InternetIcon,/);
-  assert.match(MENU, /outside the sandbox, including:/);
-  assert.match(MENU, /<AlertDialogCancel variant="muted">Cancel<\/AlertDialogCancel>/);
+  assert.match(enText("permissionMenu.fullAccess.description"), /outside the sandbox, including:/);
+  assert.match(MENU, /<AlertDialogCancel variant="muted">\{t\("common\.cancel"\)\}<\/AlertDialogCancel>/);
   assert.match(MENU, /onOpenAutoFocus=\{\(event\) => \{\s*event\.preventDefault\(\);/);
   assert.match(MENU, /<AlertDialogDescription className="text-pretty leading-relaxed">/);
-  assert.equal([...MENU.matchAll(/title: "/g)].length, 3);
+  assert.equal([...MENU.matchAll(/titleKey: "/g)].length, 3);
 });
 
 const DICTATION = await readFile(

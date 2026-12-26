@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Reads are independent so a missing runtime does not blank other rows. Feature modules are
-// imported directly because their indexes re-export pages kept out of the eager bundle.
+// Direct imports: feature indexes pull pages into the eager bundle.
 
 import { authFetch, isAccountOwner } from "@/features/auth";
 import { confirmStopRunningChatsIfNeeded } from "@/features/chat/utils/confirm-stop-running-chats";
@@ -10,19 +9,18 @@ import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { trackNewChatModelEject, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { generatorRepo, useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import {
   disposableTimeoutSignal,
   pollSignal,
 } from "@/features/hub/lib/abort-signals";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
-import {
-  getDiffusionStatus,
-  unloadDiffusionModel,
-} from "@/features/images/api";
-import { getVideoStatus, unloadVideoModel } from "@/features/video/api";
+import { type DiffusionStatus, getDiffusionStatus } from "@/features/images/api";
+import { getVideoStatus, type VideoStatus } from "@/features/video/api";
 import { unloadEmbeddingModel } from "@/features/settings/api/embedding-model";
 import { useEmbeddingModelStore } from "@/features/settings/stores/embedding-model-store";
+import { readFastApiError } from "@/lib/format-fastapi-error";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { ejectChatModel } from "./eject-chat-model";
 import {
@@ -60,14 +58,14 @@ async function readInferenceStatus(
 async function readSttStatus(
   signal?: AbortSignal,
 ): Promise<SttStatusResponse | null> {
-  const response = await authFetch("/api/inference/audio/stt/status", {
-    signal,
-  });
+  const response = await authFetch(
+    "/api/inference/audio/stt/status?check_transformers=false",
+    { signal },
+  );
   if (!response.ok) return null;
   return (await response.json()) as SttStatusResponse;
 }
 
-// Owner-only route: a managed account would only collect 403s, so it is not asked.
 async function readEmbeddingStatus(
   signal?: AbortSignal,
 ): Promise<EmbeddingStatusResponse | null> {
@@ -78,9 +76,6 @@ async function readEmbeddingStatus(
   return (await response.json()) as EmbeddingStatusResponse;
 }
 
-// A runtime that accepts the connection and never answers would leave the whole batch pending
-// forever, and with it the in-flight guard gating every later refresh. Well past a cold status
-// probe, so a slow-but-healthy read still lands and only a real hang trips it.
 const READ_TIMEOUT_MS = 10_000;
 
 async function settled<T>(
@@ -99,17 +94,13 @@ async function settled<T>(
   }
 }
 
-/** Null when the account-scoped STT residency could not be read. */
 export function readSttResidency(
   signal?: AbortSignal,
 ): Promise<SttStatusResponse | null> {
   return settled(readSttStatus, signal);
 }
 
-/**
- * Bounds eject reads but rethrows. Not applied to unloads: they wait on the generate lock
- * for tens of seconds, and aborting would not cancel the teardown.
- */
+/** Bounds eject reads, not unloads: those wait on the generate lock, and aborting won't cancel the teardown. */
 async function bounded<T>(
   read: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -121,10 +112,6 @@ async function bounded<T>(
   }
 }
 
-/**
- * A failed read is not evidence the runtime is empty: an unreadable source keeps its last
- * rows, a readable one is always replaced (even by an empty answer).
- */
 export type LoadedModelsRead = {
   entries: LoadedModelEntry[];
   unreadable: LoadedModelSource[];
@@ -154,7 +141,6 @@ export async function readLoadedModels(
     unreadable.push(source);
     return kept(source);
   };
-  // /status sizes only the primary slot; each kept model is asked for on its own.
   const chat = await Promise.all(
     group("chat", inference, describeInferenceStatus).map(async (entry) =>
       entry.servingCheckpoint
@@ -190,6 +176,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     entry.label ?? entry.name,
   );
   if (!decision.proceed) return { status: "declined" };
+  const noteEjected = trackNewChatModelEject();
   const { unloadedAliases, stillResident, replacedBy } = await ejectChatModel(
     entry.name,
     {
@@ -204,7 +191,6 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
           ),
         };
       },
-      // Only once an unload is really sent: a row replaced since the poll unloads nothing.
       unload: (modelPath) => {
         requestScopedLocalPromptQueueStop(decision.promptQueueThreadIds);
         return unloadModel({
@@ -220,7 +206,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   if (stillResident) return { status: "stillResident", model: stillResident };
   if (replacedBy) return { status: "replaced", resident: replacedBy };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
-  // Only when the model is really gone: a reload during the run leaves it usable.
+  noteEjected(unloadedAliases);
   clearChatSelectionFor(unloadedAliases);
   return { status: "ejected" };
 }
@@ -233,7 +219,8 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     checkpoint,
   );
   if (!decision.proceed) return { status: "declined" };
-  // Unloading a twin drops the quant from the survivor's name, so list both forms.
+  const noteEjected = trackNewChatModelEject();
+  // Unloading a twin drops the quant from the survivor's name, so list both name forms.
   const servedCheckpoints = async () => {
     const status = await bounded(getInferenceStatus);
     return (status.serving_checkpoints ?? []).flatMap((name, i) => {
@@ -257,12 +244,11 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   });
   if (stillResident) return { status: "stillResident", model: stillResident };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
+  noteEjected([checkpoint, entry.name]);
   clearChatSelectionFor([checkpoint, entry.name]);
   return { status: "ejected" };
 }
 
-/** Clear the picker only when it names something this eject released: chat can
- *  hold an external selection while a local model is resident. */
 function clearChatSelectionFor(aliases: string[]): void {
   const store = useChatRuntimeStore.getState();
   const selected = store.params.checkpoint;
@@ -272,22 +258,22 @@ function clearChatSelectionFor(aliases: string[]): void {
   }
 }
 
-/**
- * `replaced`: the runtime holds another model, so nothing was unloaded (these endpoints
- * carry no model id). `alreadyFree`: it held nothing.
- */
+function clearCreateImageGeneratorFor(names: (string | undefined)[]): void {
+  const store = useCreateImageStore.getState();
+  const repo = store.generator ? generatorRepo(store.generator) : null;
+  if (repo && names.some((name) => name && modelIdsMatch(repo, name))) store.setGenerator(null);
+}
+
 export type EjectOutcome =
   | { status: "ejected" }
   | { status: "alreadyFree" }
   | { status: "declined" }
   | { status: "replaced"; resident: string }
   | { status: "stillResident"; model: string }
-  // Unload accepted but the confirming read did not answer: neither done nor failed.
   | { status: "unverified" };
 
 const UNVERIFIED = Symbol("unverified");
 
-/** Narrows the stale-row window to the round trip; only a model-id unload could close it. */
 async function ejectRuntimeRow(
   entry: LoadedModelEntry,
   resident: string | null,
@@ -303,6 +289,48 @@ async function ejectRuntimeRow(
     : { status: "ejected" };
 }
 
+// The server checks the row's load id under its lock; a name check can't cover the gap between GET and POST.
+async function ejectMediaRow(
+  entry: LoadedModelEntry,
+  source: "image" | "video",
+): Promise<EjectOutcome> {
+  const readStatus: (signal: AbortSignal) => Promise<DiffusionStatus | VideoStatus> =
+    source === "image" ? getDiffusionStatus : getVideoStatus;
+  const before = await bounded(readStatus);
+  if (!before.loaded) return { status: "alreadyFree" };
+  if (!entry.residentLoadId || !before.resident_load_id) {
+    throw new Error("Missing resident load ID. Nothing was ejected. Try the model’s own page.");
+  }
+  if (
+    entry.residentLoadId !== before.resident_load_id ||
+    !before.repo_id ||
+    !modelIdsMatch(entry.name, before.repo_id)
+  ) {
+    return { status: "replaced", resident: before.repo_id ?? entry.name };
+  }
+  const path = source === "image" ? "images" : "video";
+  const response = await authFetch(`/api/inference/${path}/unload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_load_id: entry.residentLoadId }),
+  });
+  if (!response.ok) throw new Error(await readFastApiError(response));
+  const after = await response.json();
+  if (after?.outcome === "superseded" || after?.outcome === "cancelled") {
+    const now = await bounded(readStatus).catch(() => null);
+    if (now && !now.loaded) return { status: "alreadyFree" };
+    if (now?.repo_id) return { status: "replaced", resident: now.repo_id };
+    return { status: "unverified" };
+  }
+  if (after?.unloaded !== true || after.outcome !== "unloaded") return { status: "unverified" };
+  notifyModelEjected(source);
+  // The generator may name the display repo, not the loaded id.
+  if (source === "image") clearCreateImageGeneratorFor([entry.name, entry.label]);
+  return after.loaded
+    ? { status: "stillResident", model: after.repo_id ?? entry.name }
+    : { status: "ejected" };
+}
+
 /** Release one row, after checking the runtime still holds what the row names. */
 export async function ejectLoadedModel(
   entry: LoadedModelEntry,
@@ -310,30 +338,9 @@ export async function ejectLoadedModel(
   switch (entry.source) {
     case "chat":
       return ejectChatRow(entry);
-    case "image": {
-      const before = await bounded(getDiffusionStatus);
-      return ejectRuntimeRow(
-        entry,
-        before.loaded ? before.repo_id : null,
-        async () => {
-          const after = await unloadDiffusionModel();
-          notifyModelEjected("image");
-          return after.loaded ? (after.repo_id ?? entry.name) : null;
-        },
-      );
-    }
-    case "video": {
-      const before = await bounded(getVideoStatus);
-      return ejectRuntimeRow(
-        entry,
-        before.loaded ? before.repo_id : null,
-        async () => {
-          const after = await unloadVideoModel();
-          notifyModelEjected("video");
-          return after.loaded ? (after.repo_id ?? entry.name) : null;
-        },
-      );
-    }
+    case "image":
+    case "video":
+      return ejectMediaRow(entry, entry.source);
     case "embedding": {
       const before = await bounded(readEmbeddingStatus);
       if (!before) {
@@ -343,7 +350,7 @@ export async function ejectLoadedModel(
       }
       if (!(before.backend_loaded ?? before.loaded))
         return { status: "alreadyFree" };
-      // The unload route releases whatever is resident: a model swapped in since the poll stays.
+      // The unload route frees whatever is resident, so keep a swapped-in model.
       const resident = embeddingRowName(before);
       if (resident !== entry.name) return { status: "replaced", resident };
       await useEmbeddingModelStore
@@ -358,7 +365,6 @@ export async function ejectLoadedModel(
     case "stt": {
       const engine = entry.sttEngine;
       if (!engine) throw new Error("This row names no dictation engine.");
-      // Dictation loads and releases on its own, so the resident model can change unprompted.
       const before = await bounded(readSttStatus);
       if (!before) {
         throw new Error(
@@ -374,9 +380,9 @@ export async function ejectLoadedModel(
             "@/features/chat/adapters/studio-model-dictation-adapter"
           );
           await unloadSttModel(engine, resident?.loaded_model ?? entry.name);
-          // The unload body is fixed and the backend may serve `gguf` from transformers, so re-read.
+          // The backend may serve `gguf` from transformers, so re-read.
           const after = await bounded(readSttStatus);
-          // A failed read is null too; treating it as empty would hide a model still holding memory.
+          // A failed read is not empty: the model may still hold memory.
           if (!after) return UNVERIFIED;
           return sttEngineStatus(after, engine)?.loaded_model ?? null;
         },

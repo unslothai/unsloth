@@ -1,8 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A uv off THIS process's PATH made setup.sh re-download it every update. Astral's
-# destinations are searched first; only a uv that runs and is at or above the floor counts.
+# A uv off THIS process's PATH made setup.sh re-download it every update. Astral's dirs come first.
 set -e
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -22,19 +21,30 @@ HELPER=$(awk '
     /^_setup_uv_is_astral\(\) \{/ { grab = 1 }
     /^_setup_uv_version_at_least\(\) \{/ { grab = 1 }
     /^_setup_find_installed_uv\(\) \{/ { grab = 1 }
+    /^_setup_uv_mark_too_new\(\) \{/ { grab = 1 }
+    /^_setup_uv_at_cap\(\) \{/ { grab = 1 }
     grab { print }
     grab && /^}/ { grab = 0 }
 ' "$SETUP_SH")
-# The floor lives beside the function, not inside it.
-HELPER="$(grep '^_SETUP_UV_MIN_VERSION=' "$SETUP_SH")
+HELPER="$(grep -E '^_SETUP_UV_(MIN|CAP)_VERSION=' "$SETUP_SH")
 $HELPER"
 for _fn in _setup_probe_signal_target _setup_probe_terminate _setup_probe_restore_trap _setup_probe_on_signal _setup_probe_version \
-           _setup_uv_is_astral _setup_uv_version_at_least _setup_find_installed_uv; do
+           _setup_uv_is_astral _setup_uv_version_at_least _setup_find_installed_uv _setup_uv_mark_too_new _setup_uv_at_cap; do
     printf '%s\n' "$HELPER" | grep -q "^$_fn() {" || {
         echo "FATAL: could not extract $_fn from setup.sh" >&2; exit 1; }
 done
 printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_MIN_VERSION=' || {
     echo "FATAL: could not extract _SETUP_UV_MIN_VERSION from setup.sh" >&2; exit 1; }
+printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_CAP_VERSION="0.14.0"$' || {
+    echo "FATAL: could not extract _SETUP_UV_CAP_VERSION from setup.sh" >&2; exit 1; }
+NEWDIAG="$WORK/newdiag.sh"
+{
+    printf '%s\n' "$HELPER"
+    cat <<'BODY'
+if _setup_find_installed_uv; then printf 'found=%s' "$_SETUP_UV_DIR"; else printf 'none'; fi
+printf ' new=%s private=%s unmanaged=%s' "$_SETUP_UV_TOO_NEW" "$_SETUP_UV_PRIVATE_DIR" "${UV_UNMANAGED_INSTALL:-}"
+BODY
+} > "$NEWDIAG"
 
 PROBE="$WORK/probe.sh"
 {
@@ -59,8 +69,8 @@ PS_FINDER=$(awk '
 printf '%s\n' "$PS_FINDER" | grep -q '^function Find-InstalledUv {' || {
     echo "FATAL: could not extract Find-InstalledUv from setup.ps1" >&2; exit 1; }
 
-fake_uv() {  # fake_uv <dir> [exit code] [version]
-    # Prints a version (a silent stand-in is refused) and lists venv under --help as astral's does (#21474).
+fake_uv() {
+    # A silent or venv-less stand-in is refused, so print both (#21474).
     mkdir -p "$1"
     printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "  venv  Create a virtual environment"; exit 0; fi\necho "uv %s (0123456 2026-01-01)"\nexit %s\n' "${3:-0.13.5}" "${2:-0}" > "$1/uv"
     chmod +x "$1/uv"
@@ -103,7 +113,6 @@ for shell in sh bash; do
     assert_eq "$shell: ...and with nothing else installed that is a miss" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$BROKEN" "$shell" "$PROBE")"
 
-    # Below the floor, uv's bundled roots still trust the emSign CAs (GHSA-hq85-5cpj-mr62).
     OLD="$CASE/old uv"
     fake_uv "$OLD" 0 0.12.1
     assert_eq "$shell: a uv below the minimum version is not reused" \
@@ -115,14 +124,31 @@ for shell in sh bash; do
     fake_uv "$OLD" 0 0.13.4
     assert_eq "$shell: a uv exactly at the minimum version is reused" \
         "found=$OLD" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OLD" "$shell" "$PROBE")"
-    # A prerelease of the floor is below it; install.sh's _uv_version_ok refuses it too.
     fake_uv "$OLD" 0 "0.13.4-rc.1"
     assert_eq "$shell: a prerelease of the minimum version is not reused" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OLD" "$shell" "$PROBE")"
     fake_uv "$OLD" 0 "0.13.5-rc1"
     assert_eq "$shell: a prerelease above the minimum version is reused" \
         "found=$OLD" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OLD" "$shell" "$PROBE")"
-    # Runs but answers as something else; a Windows stand-in cannot express this.
+    NEW="$CASE/new uv"
+    STUDIO="$CASE/studio home"
+    fake_uv "$NEW" 0 0.14.0
+    assert_eq "$shell: a uv at the cap (0.14.0) is not reused" \
+        "none new=$NEW/uv private=$STUDIO/uv unmanaged=$STUDIO/uv" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
+    fake_uv "$NEW" 0 "0.14.0-rc.1"
+    assert_eq "$shell: a prerelease of the cap is not reused either" \
+        "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$PROBE")"
+    fake_uv "$NEW" 0 1.2.3
+    fake_uv "$STUDIO/uv" 0 0.13.5
+    assert_eq "$shell: behind a too-new uv, Studio's own pinned uv is reused" \
+        "found=$STUDIO/uv new=$NEW/uv private=$STUDIO/uv unmanaged=$STUDIO/uv" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
+    rm -rf "$STUDIO"
+    fake_uv "$NEW" 0 0.13.99
+    assert_eq "$shell: a uv just below the cap is reused as before" \
+        "found=$NEW new= private= unmanaged=" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
     NOTUV="$CASE/not uv"
     mkdir -p "$NOTUV"
     printf '#!/bin/sh\necho "curl 8.9.1 (x86_64-pc-linux-gnu)"\nexit 0\n' > "$NOTUV/uv"
@@ -160,14 +186,13 @@ BODY
     assert_eq "$shell: a second search does not inherit the first one's destinations" \
         "looked=$HOME_DIR/.local/bin/uv" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" "$shell" "$TWICE")"
 
-    # Not gated on `command -v timeout`: stock macOS has none and would skip the watchdog branch.
+    # Not gated on `command -v timeout`: stock macOS has none.
     if true; then
         HANG="$CASE/hangs"
         mkdir -p "$HANG"
         printf '#!/bin/sh\nsleep 60\n' > "$HANG/uv"
         chmod +x "$HANG/uv"
         HANG_PROBE="$WORK/$shell hang probe.sh"
-        # The 20 s ceiling is the helper's; the test only needs it finite.
         { echo '_SETUP_PROBE_SECONDS=2'; cat "$PROBE"; } > "$HANG_PROBE"
         _hang_started=$(date +%s)
         assert_eq "$shell: a uv that never answers is not reused" \
@@ -181,7 +206,7 @@ BODY
         mkdir -p "$NOTO"
         ln -s "$(command -v sleep)" "$NOTO/sleep"
         ln -s "$(command -v "$shell")" "$NOTO/$shell"
-        # Stock macOS ships ps, which the probe uses to learn whether its child got a process group.
+        # The probe uses ps to check the child's process group.
         [ -n "$(command -v ps)" ] && ln -s "$(command -v ps)" "$NOTO/ps"
         _hang_started=$(date +%s)
         assert_eq "$shell: without GNU timeout a uv that never answers is still not reused" \
@@ -191,7 +216,7 @@ BODY
         else
             bad "$shell: ...and the fallback bound held"
         fi
-        # Only the watchdog branch needs this: `timeout` enforces its ceiling even if the shell dies.
+        # `timeout` enforces its ceiling even if the shell dies; only the watchdog needs this.
         CANCEL="$WORK/$shell cancel probe.sh"
         {
             printf '%s\n' "$HELPER"
@@ -217,11 +242,9 @@ BODY
         # A loop, not one long sleep: TERM ends `sleep`, so the stand-in would not survive TERM.
         printf '#!/bin/sh\ntrap "" TERM\n_i=0\nwhile [ "$_i" -lt 60 ]; do sleep 1; _i=$((_i + 1)); done\n' > "$DEAF/uv"
         chmod +x "$DEAF/uv"
-        # Tested on the shared terminate routine (TERM, grace, KILL), not by cancelling setup: orphan
-        # lifetime after the shell dies is the host's business.
         TERMINATE="$WORK/$shell terminate.sh"
         DEAF_READY="$CASE/deaf is deaf"
-        # It announces itself only after TERM is ignored, so the escalation is really exercised.
+        # Announce only after TERM is ignored, so the escalation is really exercised.
         printf '#!/bin/sh\ntrap "" TERM\n: > "%s"\n_i=0\nwhile [ "$_i" -lt 20 ]; do sleep 1; _i=$((_i + 1)); done\n' \
             "$DEAF_READY" > "$DEAF/ready uv"
         chmod +x "$DEAF/ready uv"
@@ -245,7 +268,6 @@ wait "$_t_pid" 2>/dev/null
 printf '%s' "$?"
 BODY
         } > "$TERMINATE"
-        # 137 is 128 + SIGKILL.
         assert_eq "$shell: a probe that ignores TERM is escalated to KILL" \
             "137" "$(env -i PATH="$NOTO" HOME="$HOME_DIR" "$shell" "$TERMINATE")"
         for _deaf_path in "$BARE_PATH" "$NOTO"; do
@@ -261,7 +283,6 @@ BODY
     fi
 done
 
-# Source contract: the reuse sits between the PATH probe and the download, in both shells.
 _probe_at=$(grep -n '^if command -v uv &>/dev/null && \[ -z "\$_SETUP_UV_PATH_OLD" \]; then$' "$SETUP_SH" | head -1 | cut -d: -f1)
 _reuse_at=$(grep -n '^elif _setup_find_installed_uv; then$' "$SETUP_SH" | head -1 | cut -d: -f1)
 _install_at=$(grep -n 'if _setup_install_uv_pinned[ ;]' "$SETUP_SH" | head -1 | cut -d: -f1)
@@ -311,7 +332,6 @@ else
     bad "setup.ps1 reuses only a uv with an ok verdict"
 fi
 
-# Each side clears its platform's installer floor.
 _sh_floor=$(grep '^_SETUP_UV_MIN_VERSION="' "$SETUP_SH" | head -1 | sed 's/.*"\(.*\)"/\1/')
 _ps_floor=$(grep '^\$SetupUvMinVersion = "' "$SETUP_PS1" | head -1 | sed 's/.*"\(.*\)"/\1/')
 _install_floor=$(grep '^UV_MIN_VERSION="' "$SCRIPT_DIR/../../install.sh" | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -337,8 +357,6 @@ else
     bad "setup.ps1 keeps install.ps1's floor (setup.ps1=$_ps_floor install.ps1=$_install_ps_floor)"
 fi
 
-# A Write-Output in the verdict function would ride along in its return value and force a
-# re-download every update.
 _verdict=$(awk '/^function Get-SetupUvExecutableVerdict \{/ { grab = 1 } grab { print } grab && /^\}/ { exit }' "$SETUP_PS1")
 if [ -n "$_verdict" ] && ! printf '%s\n' "$_verdict" | grep -q 'Write-Output'; then
     ok "setup.ps1 uv verdict returns only the verdict"
@@ -351,7 +369,7 @@ else
     bad "setup.ps1 uv verdict accepts a printed version"
 fi
 
-# Join-Path terminates on a missing drive under ErrorActionPreference Stop, so use .NET Combine.
+# Join-Path terminates on a missing drive under ErrorActionPreference Stop.
 _finder=$(awk '/^function Find-InstalledUv \{/ { grab = 1 } grab { print } grab && /^\}/ { exit }' "$SETUP_PS1")
 if [ -n "$_finder" ] && ! printf '%s\n' "$_finder" | grep -q 'Join-Path' && printf '%s\n' "$_finder" | grep -q 'System.IO.Path\]::Combine'; then
     ok "setup.ps1 builds uv candidates without Join-Path"

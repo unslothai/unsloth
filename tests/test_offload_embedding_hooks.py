@@ -1,6 +1,4 @@
-"""Tests _install_offload_embedding_hooks in vision.py: the offloaded lookup must work and
-its output must land on the decoder device, read live from the output embeddings (lm_head)
-so it tracks model.to() moves. CUDA cases skip without a GPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, os
 import torch
@@ -13,12 +11,15 @@ VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
 def _load_installer():
     src = open(VISION, encoding = "utf-8").read()
     mod = ast.parse(src)
+    ns = {"torch": torch}
+    # The hooks read the head's device through _head_weight_no_decode.
+    wanted = ("_head_weight_no_decode", "_install_offload_embedding_hooks")
     for node in mod.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "_install_offload_embedding_hooks":
-            ns = {"torch": torch}
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(ast.get_source_segment(src, node), ns)
-            return ns["_install_offload_embedding_hooks"]
-    raise AssertionError("_install_offload_embedding_hooks not found in vision.py")
+    if "_install_offload_embedding_hooks" not in ns:
+        raise AssertionError("_install_offload_embedding_hooks not found in vision.py")
+    return ns["_install_offload_embedding_hooks"]
 
 
 install = _load_installer()
@@ -84,7 +85,7 @@ def test_live_decoder_over_stale_fallback():
 
 
 def test_meta_lm_head_falls_back():
-    # Moving hidden states to meta is unrecoverable, so a meta lm_head is not the return device.
+    # A meta lm_head must not be the return device: a move to meta is unrecoverable.
     emb = _emb().to("cpu")
     lm = _lm_head(CPU)
     lm.weight = nn.Parameter(lm.weight.to("meta"))

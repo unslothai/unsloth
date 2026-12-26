@@ -1,15 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Checks each TRL tag's GitHub source for every RL symbol unsloth depends on, with no pip install."""
 
 from __future__ import annotations
 
+import ast
 import re
+import textwrap
 
 import pytest
 
 from tests.version_compat._fetch import fetch_text, first_match, has_def, is_bound
-from tests.version_compat._rl_anchors import _reject_aux_loss_opt_in, _rl_py_constant
+from tests.version_compat._rl_anchors import (
+    _reject_aux_loss_opt_in,
+    _rl_py_constant,
+    _rl_py_function,
+    _rl_replacements_function,
+)
 
 
 # 0.19.0 is pyproject-excluded (broken) but kept to see which symbols break.
@@ -57,11 +63,9 @@ pytestmark = pytest.mark.parametrize("tag", TRL_TAGS)
 
 
 def _tag_ge(tag: str, floor: str) -> bool:
-    """True if `tag` is `main` or a version >= `floor` (e.g. "1.7.0")."""
     if tag == "main":
         return True
     from packaging.version import Version
-
     try:
         return Version(tag.lstrip("v")) >= Version(floor)
     except Exception:
@@ -69,7 +73,6 @@ def _tag_ge(tag: str, floor: str) -> bool:
 
 
 def test_trl_top_level_grpo_sft(tag: str):
-    """GRPO/SFT Trainer+Config must resolve at the trl package root."""
     src = fetch_text("huggingface/trl", tag, "trl/__init__.py")
     assert src is not None, f"trl/__init__.py missing in {tag}"
     for name in ("GRPOTrainer", "GRPOConfig", "SFTTrainer", "SFTConfig"):
@@ -91,7 +94,6 @@ def test_grpo_trainer_class_canonical_path(tag: str):
 
 
 def test_grpo_config_class_canonical_path(tag: str):
-    """GRPOConfig must be discoverable by the *Config heuristic in rl.py:579-618."""
     candidates = ["trl/trainer/grpo_config.py", "trl/trainer/grpo_trainer.py"]
     hit = first_match("huggingface/trl", tag, candidates)
     assert hit is not None, f"{tag}: neither grpo_config.py nor grpo_trainer.py found"
@@ -103,7 +105,6 @@ def test_grpo_config_class_canonical_path(tag: str):
 
 
 def test_data_collator_for_preference_resolvable(tag: str):
-    """DataCollatorForPreference must exist in dpo_trainer or utils (rl_replacements.py:318 imports it)."""
     new_path = fetch_text("huggingface/trl", tag, "trl/trainer/dpo_trainer.py")
     old_path = fetch_text("huggingface/trl", tag, "trl/trainer/utils.py")
     have = []
@@ -131,7 +132,6 @@ def test_trl_trainer_utils_pad(tag: str):
 
 
 def test_unwrap_model_for_generation_either_path(tag: str):
-    """unwrap_model_for_generation must resolve via one of the two paths rl.py:152-155 tries (mirror prod exactly)."""
     candidates = [
         "trl/models/utils.py",
         "trl/models/__init__.py",
@@ -160,9 +160,6 @@ def test_trl_experimental_openenv_gated(tag: str):
 
 
 def test_trl_generation_vllm_generation_gated(tag: str):
-    """VLLMGeneration + its _init_vllm/sync_weights/generate methods must
-    exist when the module is present, else rl_replacements.py:1851-1971
-    rewrites silently no-op and the server fast_inference path breaks."""
     src = fetch_text("huggingface/trl", tag, "trl/generation/vllm_generation.py")
     if src is None:
         pytest.skip(f"{tag}: trl.generation.vllm_generation not present (OK)")
@@ -177,7 +174,6 @@ def test_trl_generation_vllm_generation_gated(tag: str):
         )
 
 
-# The TRL version string must be parseable because rl.py string-matches it.
 def test_trl_version_parseable(tag: str):
     src = fetch_text("huggingface/trl", tag, "trl/__init__.py")
     assert src is not None
@@ -209,15 +205,15 @@ def test_trl_is_conversational_export(tag: str):
 
 
 def test_trl_sft_trainer_module_internals(tag: str):
-    """sft_trainer symbols for the `from trl.trainer.sft_trainer import *` at tokenizer_utils.py:1538."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/sft_trainer.py")
     assert src is not None, (
         f"{tag}: trl/trainer/sft_trainer.py missing; "
-        f"unsloth/tokenizer_utils.py:1538 wildcard import fails"
+        f"`import trl.trainer.sft_trainer` in unsloth/models/rl.py fails"
     )
     assert has_def(src, "SFTTrainer", "class"), f"{tag}: class SFTTrainer missing in sft_trainer.py"
-    if "neftune_post_forward_hook" not in src:
-        pass
+    assert (
+        "SFTConfig" in src
+    ), f"{tag}: unsloth/tokenizer_utils.py imports SFTConfig from sft_trainer.py"
 
 
 def test_trl_dpo_trainer_module_exists(tag: str):
@@ -296,11 +292,8 @@ def test_trl_openenv_utils_generators(tag: str):
     )
 
 
-# rl_replacements dispatches on method names; a rename silently skips the patch.
 def test_trl_grpo_trainer_required_methods(tag: str):
-    """GRPOTrainer methods unsloth rewrites against; drift silently skips
-    the rewrite. _get_per_token_logps was renamed to
-    _get_per_token_logps_and_entropies in TRL 0.20+; either is fine."""
+    """_get_per_token_logps became _get_per_token_logps_and_entropies in TRL 0.20; either is fine."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
     for m in ("_prepare_inputs", "_generate_and_score_completions", "compute_loss"):
@@ -320,12 +313,10 @@ def test_trl_grpo_trainer_required_methods(tag: str):
         _ = _present
 
 
-# Each substring is one half of a source .replace(); if it vanishes the rewrite silently no-ops.
+# Each substring is half of a source .replace(); if it vanishes the rewrite silently no-ops.
 
 
 def test_trl_grpo_source_inference_mode_unwrap(tag: str):
-    """`torch.inference_mode` and `self.accelerator.unwrap_model` must both
-    appear, or rl_replacements.py:526-535 autocast insertion no-ops."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
     has_inference_mode = "torch.inference_mode" in src
@@ -338,7 +329,7 @@ def test_trl_grpo_source_inference_mode_unwrap(tag: str):
 
 
 def test_trl_kto_get_batch_logps_signature(tag: str):
-    """KTO must expose either get_batch_logps or the TRL 1.x _compute_logps form, since both are patched."""
+    """KTO has get_batch_logps or, in TRL 1.x, _compute_logps; both are patched."""
     candidates = [
         "trl/trainer/kto_trainer.py",
         "trl/experimental/kto/kto_trainer.py",
@@ -361,7 +352,7 @@ def test_trl_kto_get_batch_logps_signature(tag: str):
         'must have the same shape.")'
     )
     if checked_sources and not any(old_shape_check in src for _, src in checked_sources):
-        # TRL main inlined KTO log-probs; nothing to guard until a new rewrite target appears.
+        # TRL main inlined KTO log-probs, so returning without failing is deliberate.
         return
     pytest.fail(
         f"{tag}: KTO log-prob computation not found in any of {candidates}; "
@@ -371,15 +362,13 @@ def test_trl_kto_get_batch_logps_signature(tag: str):
 
 # transformers 5.0 removed push_to_hub_token; without the bare pop our patch no-ops.
 def test_trl_sft_trainer_class(tag: str):
-    """SFTTrainer must exist. The push_to_hub_token pop literal is checked
-    only when present; its absence means TRL already adapted (fine)."""
+    """A missing push_to_hub_token pop literal is fine: TRL has already adapted."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/sft_trainer.py")
     assert src is not None
     assert has_def(src, "SFTTrainer", "class"), f"{tag}: class SFTTrainer missing"
 
 
 def test_trl_dpo_trainer_methods(tag: str):
-    """DPO methods are optional and version-windowed; absence is logged so regressions stay visible."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/dpo_trainer.py")
     assert src is not None
     assert has_def(src, "DPOTrainer", "class"), f"{tag}: class DPOTrainer missing in dpo_trainer.py"
@@ -394,9 +383,37 @@ def test_trl_dpo_trainer_methods(tag: str):
         _ = _present
 
 
+def test_trl_dpo_token_types_anchor_contract(tag: str):
+    src = fetch_text("huggingface/trl", tag, "trl/trainer/dpo_trainer.py")
+    assert src is not None
+    methods = {
+        node.name: ast.get_source_segment(src, node, padded = True)
+        for cls in ast.parse(src).body
+        if isinstance(cls, ast.ClassDef) and cls.name == "DPOTrainer"
+        for node in cls.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert ("concatenated_forward" in methods) == (not _tag_ge(tag, "0.29.0")), tag
+    if "concatenated_forward" not in methods:
+        return
+    rewrite = _rl_replacements_function(
+        "dpo_trainer_concatenated_forward",
+        "_dpo_trainer_extend_vision_model_kwargs",
+        "_dpo_trainer_align_mm_token_type_ids",
+        "_DPO_VISION_KEYS",
+    )
+    forward = rewrite("concatenated_forward", methods["concatenated_forward"])
+    ast.parse(textwrap.dedent(forward))
+    call = "_unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)"
+    assert forward.count(call) == 1, tag
+    before, after = forward.split(call)
+    pad = " " * 16
+    assert before.endswith(f'{pad}model_kwargs["attention_mask"] = attention_mask\n{pad}'), tag
+    assert "outputs = model(input_ids, **model_kwargs)" in after, tag
+    assert "self.concatenated_forward(" in methods["compute_ref_log_probs"], tag
+
+
 def test_trl_grpo_internal_helpers_in_scope(tag: str):
-    """Chat-template kwargs need maybe_apply_chat_template (TRL<=0.24) or apply_chat_template
-    (TRL>=0.25)."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
     legacy = "maybe_apply_chat_template" in src
@@ -411,32 +428,41 @@ def test_trl_grpo_internal_helpers_in_scope(tag: str):
 
 
 def test_trl_truncate_with_protected_tokens_optional(tag: str):
-    """Informational: track truncate_with_protected_tokens (shipped TRL
-    0.22.2-0.23.1, later removed) so a silent rename doesn't slip past
-    the rl_replacements.py:712 regex that handles both presence/absence."""
+    """Asserts nothing on purpose: rl_replacements.py handles presence and absence."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
     has_it = "truncate_with_protected_tokens" in src
     _ = has_it
 
 
-# These pin exact source strings rl.py transforms for TRL >= 1.7.0; a restructure silently no-ops.
 def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
-    """Both anchors must exist or the ref adapter gets created; enable_input_require_grads must survive."""
     if not _tag_ge(tag, "1.4.0"):
         pytest.skip(
             f"{tag}: pre-1.4.0 uses the `if is_peft_available()...` form (rl.py 0.27 branch)"
         )
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "elif is_peft_model(model) and args.beta != 0.0:" in src, (
-        f"{tag}: PEFT ref-adapter `elif` anchor gone; unsloth/models/rl.py "
-        f"peft_pattern re.sub no-ops and TRL's ref adapter init runs under Unsloth"
+    # rl.py must put TRL's add_adapter("ref") under `if False:`, however the condition is spelled.
+    skip = _rl_py_function(
+        "_skip_rl_ref_adapter",
+        "_RL_REF_ADAPTER_HEADER",
+        "_RL_REF_ADAPTER_MULTILINE_HEADER",
+        "_is_rl_ref_adapter_multiline_header",
     )
-    assert "ref_param.data.copy_(param.data)" in src, (
-        f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
-        f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
+    assert (
+        'add_adapter("ref"' in src
+    ), f"{tag}: TRL no longer adds a ref adapter; re-check unsloth/models/rl.py"
+    patched = skip(src)
+    ast.parse(patched)
+    assert "Unsloth: no frozen ref adapter" in patched, (
+        f"{tag}: unsloth/models/rl.py _skip_rl_ref_adapter no longer finds the condition owning "
+        f'add_adapter("ref"), so TRL\'s ref adapter init runs under Unsloth'
     )
+    if "elif is_peft_model(model) and args.beta != 0.0:" in src:
+        assert "ref_param.data.copy_(param.data)" in src, (
+            f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
+            f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
+        )
     assert "enable_input_require_grads" in src, (
         f"{tag}: `enable_input_require_grads` block gone from grpo_trainer.py; "
         f"the tightened PR #6904 regex assumed it follows the ref-adapter block"
@@ -444,14 +470,11 @@ def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
 
 
 def test_trl_grpo_quantized_model_cast_contract(tag: str):
-    """rl.py (trl>=1.7.0) neutralizes TRL's hardcoded QLoRA bf16 cast
-    `if _is_quantized_model:` -> `if False:`. A rename leaves the cast active,
-    which ignores the user's dtype and breaks GradScaler with fp16=True."""
+    """An active QLoRA bf16 cast ignores user dtype and breaks GradScaler with fp16."""
     if not _tag_ge(tag, "1.7.0"):
         pytest.skip(f"{tag}: pre-1.7.0 spells the cast differently (is_loaded_in_4bit)")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    # Apply rl.py's own substitution: every guarded cast must end up under `if False:`.
     patched = re.sub(_rl_py_constant("_TRL_QLORA_CAST_GUARD"), "if False:", src)
     lines = patched.splitlines()
     casts = [i for i, l in enumerate(lines) if "param.data = param.data.to(torch.bfloat16)" in l]
@@ -472,7 +495,7 @@ def test_trl_grpo_quantized_model_cast_contract(tag: str):
 
 
 def test_trl_grpo_aux_loss_enabled_contract(tag: str):
-    """Fail-fast anchors on self.aux_loss_enabled assignment, not its expression, which TRL rewrote."""
+    """Anchor on the aux_loss_enabled assignment, not its expression, which TRL rewrote."""
     if not _tag_ge(tag, "1.7.0"):
         pytest.skip(f"{tag}: aux_loss_enabled / router_aux_loss_coef added in TRL 1.7.0")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
@@ -492,7 +515,6 @@ def test_trl_grpo_aux_loss_enabled_contract(tag: str):
 
 
 def test_trl_grpo_per_token_logps_aux_arity_contract(tag: str):
-    """Pins the aux arity: 3-tuple from TRL 1.7.0, 2-tuple before; has_def checks cannot see the change."""
     if not _tag_ge(tag, "0.20.0"):
         pytest.skip(f"{tag}: pre-0.20 uses legacy _get_per_token_logps (2-tuple, no aux)")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")

@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Drop finished rows from the decode batch of a graphed generate() call.
-
-transformers keeps every row in the batch until the last one stops: a finished row only has its next token
-replaced by the pad id, yet it still reads its weights share and its whole KV every step. In RL rollouts
-(GRPO / RLOO without vLLM) completion lengths spread widely, so most decode work late in a call is spent on
-finished rows. Once the live rows fit in a smaller multiple of 8, the StaticCache rows of the live ones are
-gathered to the front of the same tensors and the layers are pointed at that prefix view, so every later
-step runs the model on the live rows only. Each compact batch size is a decode graph key of its own
-(_generic_decode_graphs), on the same cache memory, so the graphs stay valid across calls.
-
-transformers' own loop is unchanged: its tensors stay full size, the step's batch inputs are gathered to the
-live rows and the logits are scattered back (finished rows get zeros, which transformers overwrites with the
-pad id). Which rows are finished is read from the stopping criteria themselves, so sampling consumes the
-same random numbers and every live row sees exactly its own logits. Only plain text decoders over full
-attention StaticCache layers take part; anything else (beams, returned scores or cache, VLMs, sliding or
-linear layers) decodes as before. UNSLOTH_DECODE_COMPACT_ROWS=0 turns it off."""
+"""Gathers live rows to the front of the StaticCache so decode steps skip finished rows."""
 
 import collections
 import os
@@ -24,6 +9,7 @@ import weakref
 
 import torch
 
+from .._module_walk import walk_modules
 from ._cache_kwarg import get_cache_kwarg
 
 __all__ = ["enabled", "RowCompactor", "STATS"]
@@ -31,8 +17,7 @@ __all__ = ["enabled", "RowCompactor", "STATS"]
 STEP = 8
 # A batch of STEP rows or fewer has no smaller bucket to drop to.
 MIN_ROWS = 2 * STEP
-# Decode steps between two compactions: rows finishing in a burst give one drop (one new graph), not a
-# capture per step.
+# Decode steps between two compactions, so a burst of finishing rows costs one graph capture.
 MIN_GAP = 16
 STATS = collections.Counter()
 # Decode step inputs a plain text decoder takes; any other tensor input (images, rope state) refuses.
@@ -73,7 +58,6 @@ def enabled():
 
 
 def bucket(rows):
-    """Smallest multiple of STEP holding `rows`."""
     return max(STEP, -(-int(rows) // STEP) * STEP)
 
 
@@ -115,7 +99,7 @@ def call_refusal(model, kwargs):
         value = _setting(kwargs, generation_config, name, default)
         if value is not None and value is not default and value != default:
             return name
-    for module in model.modules():
+    for module in walk_modules(model):
         # Per-row rope state kept on the model (Qwen2-VL style) would not follow the compaction.
         if getattr(module, "rope_deltas", None) is not None:
             return "rope state"
@@ -123,7 +107,7 @@ def call_refusal(model, kwargs):
 
 
 class _Rows:
-    """The compacted rows of one call: `rows[i]` is the original row in compact slot i."""
+    """`rows[i]` is the original row in compact slot i."""
 
     def __init__(self, batch, device):
         self.batch = batch
@@ -132,9 +116,7 @@ class _Rows:
 
 
 class RowCompactor:
-    """One generate() call. `install()` before transformers builds its stopping criteria; `step(kwargs)`
-    in the model forward returns the live-row inputs (or None for the full batch); `expand(output)`
-    scatters the step's logits back; `finish()` gives the layers their full tensors back."""
+    """Call `install()` before transformers builds its stopping criteria, and `finish()` when the call ends."""
 
     def __init__(self, model, kwargs):
         self.model = model
@@ -150,8 +132,6 @@ class RowCompactor:
         self._pending = None
         self._previous = None
         self.tail = None
-
-    # Finished rows, from transformers' own stopping criteria.
 
     def install(self):
         if self.refusal is not None:
@@ -175,8 +155,7 @@ class RowCompactor:
             compactor = owner()
             if compactor is None:
                 return criteria
-            # transformers pads finished rows only when a criterion carries eos_token_id; without one
-            # (stop strings or custom criteria and no EOS) finished rows keep sampling real tokens.
+            # transformers pads finished rows only when a criterion carries eos_token_id.
             if not any(hasattr(c, "eos_token_id") for c in criteria):
                 compactor.refusal = "finished rows not padded"
                 STATS[f"refused: {compactor.refusal}"] += 1
@@ -211,10 +190,7 @@ class RowCompactor:
         self.done |= cut
         return is_done | cut.to(is_done.device)
 
-    # Per step.
-
     def _first_step(self, kwargs, batch):
-        """Checks the first decode step; returns a refusal or None."""
         if batch < MIN_ROWS:
             return "small batch"
         for name, value in kwargs.items():
@@ -277,8 +253,7 @@ class RowCompactor:
         return self._inputs(kwargs)
 
     def _live_rows(self):
-        """Live rows, or None if not known yet. On CUDA read from an async pinned copy once its event
-        completes (no host sync); rows only finish, so the late count is an upper bound."""
+        """Avoids a host sync on CUDA: rows only finish, so a late count is an upper bound."""
         done = self.done
         if done.device.type != "cuda":
             return int((~done).sum())
@@ -313,8 +288,7 @@ class RowCompactor:
         for layer in self.cache.layers:
             for name in ("keys", "values"):
                 current = getattr(layer, name)
-                # Compact rows are a prefix view of the full tensor; only the view holds it, so a growth
-                # (new tensors of the compact size) frees it layer by layer as transformers' own would.
+                # Only the prefix view holds the full tensor, so cache growth frees it layer by layer.
                 base = _full_of(current, state.batch)
                 length = current.shape[2] if written is None else min(written, current.shape[2])
                 picked = current[:, :, :length].index_select(0, select.to(current.device))
@@ -339,9 +313,7 @@ class RowCompactor:
         return output
 
     def finish(self, keep = False):
-        """Gives the layers their full-batch tensors back. A cache that grew while compacted only has the
-        compact rows: with `keep`, it gets new full-batch tensors of its grown size (the next call resets
-        a kept cache anyway), else it stays compact and must not be kept (`restorable` is False)."""
+        """A cache that grew while compacted must not be kept unless `restorable` is True."""
         if self._previous is not None:
             if self._previous is _MISSING:
                 self.model.__dict__.pop("_get_stopping_criteria", None)
@@ -382,7 +354,6 @@ class RowCompactor:
         self._release()
 
     def _release(self):
-        # The call is over: hold no tensors of it (the cache, the finished rows).
         self.cache = None
         self.done = None
         self._pending = None
@@ -421,7 +392,6 @@ _RECORDING = []
 
 
 def _recording_class():
-    """A StoppingCriteriaList that also reports each step's finished rows to its compactor (weakly held)."""
     if not _RECORDING:
         try:
             from transformers.generation.stopping_criteria import StoppingCriteriaList
@@ -446,9 +416,7 @@ def _recording_class():
 
 
 def _full_of(tensor, batch):
-    """`batch` rows over the storage a compact prefix view was cut from, else the tensor itself (it grew
-    while compacted, so only the compact rows exist). Read from the storage, not `_base`: views of
-    inference tensors carry no base."""
+    """Read from the storage, not `_base`: views of inference tensors carry no base."""
     rows = int(tensor.shape[0])
     if rows == batch or tensor.storage_offset() != 0 or not tensor.is_contiguous():
         return tensor
@@ -458,7 +426,7 @@ def _full_of(tensor, batch):
 
 
 def _written(cache):
-    """Filled slots of a growable cache (host counter), or None for a plain StaticCache (copy all)."""
+    """None for a plain StaticCache: copy all slots."""
     try:
         from . import _kv_cache as KV
         if KV.is_growable(cache):

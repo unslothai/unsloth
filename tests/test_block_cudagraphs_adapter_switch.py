@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs: parameter gradients leave the graph pool even when requires_grad changes.
-
-TRL's DPOTrainer scores the reference with PEFT's set_adapter("ref") (or disable_adapter), which
-freezes the trained adapter. When the first graphed block call was that no-grad reference forward,
-only the "ref" weights got the copy-out hook, so the trained adapter's .grad stayed in the graph
-pool and clip_grad_norm read memory the next replay had overwritten ("accessing gradient tensor
-output of CUDAGraphs that has been overwritten by a subsequent run")."""
-
 import importlib.util
 import os
 import sys
@@ -34,7 +26,7 @@ def _load():
 
 bc = _load()
 
-# Replayed-backward stand-in: one reused weight grad buffer per shape, like the cudagraph pool.
+# One reused grad buffer per shape, like the cudagraph pool.
 _POOL = {}
 
 
@@ -63,8 +55,6 @@ def _block_env(monkeypatch):
 
 
 class AdapterDecoderLayer(torch.nn.Module):
-    """Two adapters like PEFT LoRA: only the active one runs; switching flips requires_grad."""
-
     def __init__(self):
         super().__init__()
         self.adapters = torch.nn.ParameterDict(
@@ -94,7 +84,7 @@ def _forward(layers, x):
     for layer in layers:
         y = layer(y)
     if any(layer.__dict__.get("_unsloth_block_mode") == bc._OFF for layer in layers):
-        # e.g. Windows without MSVC ("Compiler: cl is not found"): the stock forward has no hooks to test.
+        # e.g. Windows without MSVC: the stock forward has no hooks to test.
         pytest.skip("block compile fell back to the stock forward on this host")
     return y
 
@@ -123,7 +113,6 @@ def _add_ref_adapter(layers):
 
 
 def test_reference_forward_first_still_copies_trained_adapter_grads():
-    """DPO order: the first graphed call is the reference forward under set_adapter("ref")."""
     layers = _layers()
     _add_ref_adapter(layers)
     x = torch.randn(2, 4, 8)
@@ -139,7 +128,6 @@ def test_reference_forward_first_still_copies_trained_adapter_grads():
 
 
 def test_disabled_adapter_forward_first_still_copies_grads():
-    """GRPO / KTO / DPO without a "ref" adapter: disable_adapter freezes the adapter instead."""
     layers = _layers()
     x = torch.randn(2, 4, 8)
     for layer in layers:
@@ -154,7 +142,6 @@ def test_disabled_adapter_forward_first_still_copies_grads():
 
 
 def test_adapter_added_after_graphed_training_is_copied():
-    """A parameter registered after the first graphed step (a new adapter) gets the hook too."""
     layers = _layers()
     x = torch.randn(2, 4, 8)
     _forward(layers, x).square().mean().backward()

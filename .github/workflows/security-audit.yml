@@ -73,7 +73,7 @@ jobs:
     steps:
       # Per-job egress allowlist. Audit mode for now: logs dialed hosts, does not block them.
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -103,7 +103,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -161,7 +161,9 @@ jobs:
           print("# Auto-generated from pyproject.toml by security-audit.yml.")
           print("# core deps + huggingfacenotorch extras + audio-torch211.")
           for spec in core + extras + audio:
-              print(spec)
+              # Not our own extras (Windows limits): the scan ignores markers and would fetch the published unsloth.
+              if not spec.startswith("unsloth["):
+                  print(spec)
           PY
           for extra in audio-torch210 audio-torch290 audio-torch280; do
           python - "$extra" <<'PY' > "audit-reqs/$extra.txt"
@@ -633,7 +635,7 @@ jobs:
     steps:
       # Egress block: this job only fetches PyPI archives.
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -682,7 +684,9 @@ jobs:
           print("# Auto-generated from pyproject.toml by security-audit.yml.")
           print("# core deps + huggingfacenotorch extras + audio-torch211.")
           for spec in core + extras + audio:
-              print(spec)
+              # Not our own extras (Windows limits): the scan ignores markers and would fetch the published unsloth.
+              if not spec.startswith("unsloth["):
+                  print(spec)
           PY
           for extra in audio-torch210 audio-torch290 audio-torch280; do
           python - "$extra" <<'PY' > "audit-reqs/$extra.txt"
@@ -797,7 +801,7 @@ jobs:
     steps:
       # Egress: registry.npmjs.org plus GitHub for checkout/setup machinery.
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -862,7 +866,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
           disable-sudo: true
@@ -879,7 +883,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

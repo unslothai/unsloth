@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An installed bitsandbytes' Lion and AdEMAMix on Unsloth's Triton kernels (unsloth/optimizers/own_8bit.py)
-against the same optimizers on bitsandbytes' own kernels (UNSLOTH_OWN_8BIT_OPTIM=0): weights and every state
-tensor bit for bit over 60 steps, 8-bit and 32-bit state, paged state left to bitsandbytes, the alpha / beta3
-schedules, NaN gradients, weight decay large enough to show its order, and checkpoints handed across. AdEMAMix
-8-bit weights whose size is not a multiple of 256 stay on bitsandbytes' kernel (its slow-EMA absmax slot races
-there), so they are checked for routing, not compared."""
+"""AdEMAMix 8-bit sizes not divisible by 256 race in bitsandbytes' kernel: routing only checked."""
 
 import json
 import os
@@ -159,6 +154,9 @@ for cls_name, kwargs in (("Lion8bit", {"lr": 1e-4, "weight_decay": 0.1}), ("AdEM
         got = run(cls, own, kwargs, handover = other)
         out[f"handover_{cls_name}_from_own_{own}"] = {"equal": same(ref, got, keep), "compared": len(keep)}
 out["bnb_version"] = bnb.__version__
+here = torch.device("cuda", torch.cuda.current_device())
+out["concurrent_managed"] = bool(own_8bit._stand_in()._concurrent_managed_access(here))
+out["paged_aliases"] = sum(v[1] is not None for v in own_8bit._PAGED_ALIASES.values())
 out["decay_after_step_env"] = os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP")
 print("OUT " + json.dumps(out))
 """
@@ -191,16 +189,22 @@ def test_routed_lion_ademamix_bitwise_equal_to_bitsandbytes():
         family = "lion" if name.startswith(("Lion", "PagedLion")) else "ademamix"
         assert sum(row["routed_off"].values()) == 0, (name, row)
         assert sum(row["routed_adam_only"].values()) == 0, (name, row)
-        # small weights (under min_8bit_size) keep 32-bit state; the 8-bit classes route both kinds
+        # Weights under min_8bit_size keep 32-bit state; the 8-bit classes route both kinds.
         assert row["routed_on"][f"{family}_32bit"] > 0, (name, row)
         if "32bit" not in name:
             assert row["routed_on"][f"{family}_8bit"] > 0, (name, row)
         else:
             assert row["routed_on"][f"{family}_8bit"] == 0, (name, row)
         assert row["routed_on"]["8bit"] == row["routed_on"]["32bit"] == 0, (name, row)
-    # AdEMAMix 8-bit: 4 weights of 8-bit state (of 8) are multiples of 256 elements, so 4 of them per step
+    # 4 of the 8 weights with 8-bit state are multiples of 256 elements.
     assert rows["AdEMAMix8bit"]["routed_on"]["ademamix_8bit"] == 60 * 4
-    # paged: bitsandbytes' managed-memory state (>= 1e5 elements) stays on its kernels
-    assert (
-        rows["PagedLion8bit"]["routed_on"]["lion_8bit"] < rows["Lion8bit"]["routed_on"]["lion_8bit"]
+    # Paged weights route only with concurrent managed access; else bitsandbytes steps them.
+    paged, plain = (
+        rows["PagedLion8bit"]["routed_on"]["lion_8bit"],
+        rows["Lion8bit"]["routed_on"]["lion_8bit"],
     )
+    assert plain == 60 * 8, rows["Lion8bit"]
+    if out["concurrent_managed"]:
+        assert paged == plain and out["paged_aliases"] > 0, (paged, plain, out["paged_aliases"])
+    else:
+        assert paged == 60 * 6 and out["paged_aliases"] == 0, (paged, plain, out["paged_aliases"])

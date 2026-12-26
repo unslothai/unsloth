@@ -1,0 +1,736 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Gating, RAM sizing and stream timers for llama-server KV parking (--preempt-ram)."""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import weakref
+from dataclasses import dataclass
+from typing import Callable, Mapping, Optional, Union
+
+from core.inference.llama_server_args import _flag_name, iter_flag_values, last_toggle
+
+PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
+
+PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
+DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
+
+# Each marker must be in the spawned server or the libs it links, never in stray sibling libraries.
+KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
+# The LLAMA_KVU_FAST_* pins stay out: they change no memory.
+KV_RESIDENT_LIB_ENVS = (
+    "LLAMA_KVU_RESIDENT",
+    "LLAMA_KVU_RSROWS",
+    "LLAMA_KVU_QSAPOOL",
+)
+KV_RESIDENT_LIB_MARKERS = tuple(name.encode() + b"\0" for name in KV_RESIDENT_LIB_ENVS)
+# The fixed builds' 400 for n_cmpl > R; earlier builds word it differently and must not match.
+KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows in parallel; this server keeps",)
+# Bumped whenever the marker set above changes meaning.
+KV_RESIDENT_CONTRACT = 4
+HYBRID_RESTORE_MARKERS = (
+    b"no recurrent state row is free: the saved chat is loaded when the request starts",
+)
+_KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT",)
+KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
+KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
+PREEMPT_RAM_ARG_ENV = "LLAMA_ARG_PREEMPT_RAM"
+PREEMPT_RECOMPUTE_ARG_ENV = "LLAMA_ARG_PREEMPT_RECOMPUTE"
+STUDIO_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT_SEQS"
+KV_RESIDENT_NEEDED_CTX = 32768
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+
+PREEMPT_NOTICES_MIN = 2
+
+PARK_GRACE_CAP_S = 1800.0
+
+# Per parked slot on top of its KV: sampler, draft and recurrent bookkeeping (#10301 sizing).
+PREEMPT_RAM_SLOT_MARGIN_MIB = 64
+PREEMPT_RAM_HOST_SHARE = 0.25
+PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
+PREEMPT_RAM_RESERVE_SHARE = 0.15
+
+DSV4_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
+
+_GATED_OFF_ARCHITECTURES = frozenset(
+    {
+        "mamba",
+        "mamba2",
+        "rwkv6",
+        "rwkv6qwen2",
+        "rwkv7",
+        "arwkv7",
+    }
+)
+
+
+# Mirrors llama.cpp's llm_arch_is_hybrid plus NemoChonk: --kv-resident-seqs also caps their state rows.
+HYBRID_ROW_ARCHITECTURES = frozenset(
+    {
+        "bailingmoe3",
+        "clover_moe",
+        "deepseek4",
+        "deepseek41",
+        "falcon-h1",
+        "glm5-next",
+        "granitehybrid",
+        "inkling",
+        "inkling2",
+        "inkling2_loop",
+        "jamba",
+        "kimi-k3",
+        "kimi-k31",
+        "kimi-linear",
+        "lfm2",
+        "lfm2moe",
+        "lfm3",
+        "metis16",
+        "minimax-01",
+        "nemochonk",
+        "nemotron_h",
+        "nemotron_h_moe",
+        "plamo2",
+        "qwen35",
+        "qwen35moe",
+        "qwen3next",
+        "qwen4exp",
+        "raon1",
+        "zaya1",
+        "zonos3",
+    }
+)
+
+
+def has_recurrent_rows(architecture: Optional[str]) -> bool:
+    return (architecture or "").strip().lower() in HYBRID_ROW_ARCHITECTURES
+
+
+def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (os.environ if env is None else env).get(PREEMPT_ENV)
+    return value is None or value.strip().lower() not in _OFF_VALUES
+
+
+def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
+    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even on a build without the resident-window pins."""
+    value = (os.environ if env is None else env).get(PREEMPT_ENV)
+    return value is not None and value.strip().lower() in _ON_VALUES
+
+
+def parking_asked(extra_args, env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return preempt_switch_forced(env) or extra_args_preempt_ram(extra_args, env) is not None
+
+
+def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return any(str(env.get(name) or "").strip() == "0" for name in _KV_RESIDENT_PRICE_KILLS)
+
+
+def architecture_gated_off(architecture: Optional[str]) -> bool:
+    return (architecture or "").strip().lower() in _GATED_OFF_ARCHITECTURES
+
+
+def is_dsv4_architecture(architecture: Optional[str]) -> bool:
+    return (architecture or "").strip().lower() in DSV4_ARCHITECTURES
+
+
+def dsv4_pool_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    """LLAMA_DSV4_PREEMPT_POOL=0 in the inherited environment disables libllama's row pool."""
+    value = (os.environ if env is None else env).get(DSV4_POOL_ENV)
+    return value is not None and value.strip() == "0"
+
+
+def dsv4_can_park(has_pool_marker: bool, env: Optional[Mapping[str, str]] = None) -> bool:
+    return bool(has_pool_marker) and not dsv4_pool_killed(env)
+
+
+@dataclass(frozen = True)
+class ServerPreempt:
+    enabled: bool
+    ram_mib: int
+    notices: int
+    policy: Optional[str] = None
+    resident: int = 0
+    # The server may drop and re-prefill a generating sequence.
+    recompute: bool = False
+
+    @property
+    def parks(self) -> bool:
+        # Without the notices stream readers cannot see a park; slot admission assumes swap parks only.
+        return (
+            self.enabled
+            and self.notices >= PREEMPT_NOTICES_MIN
+            and self.ram_mib != 0
+            and not self.recompute
+        )
+
+
+def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
+    if not isinstance(props, Mapping):
+        return None
+    raw = props.get("preempt")
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        ram_mib = int(raw.get("ram_mib") or 0)
+    except (TypeError, ValueError):
+        ram_mib = 0
+    try:
+        notices = int(raw.get("notices") or 0)
+    except (TypeError, ValueError):
+        notices = 0
+    policy = raw.get("policy")
+    try:
+        resident = max(0, int(raw.get("resident") or 0))
+    except (TypeError, ValueError):
+        resident = 0
+    return ServerPreempt(
+        resident = resident,
+        enabled = raw.get("enabled") is True,
+        ram_mib = ram_mib,
+        notices = notices,
+        policy = policy if isinstance(policy, str) else None,
+        recompute = raw.get("recompute") is True,
+    )
+
+
+def server_instance_key(backend) -> Optional[tuple]:
+    """A relaunch or a model swap changes this key."""
+    process = getattr(backend, "_process", None)
+    if process is None:
+        return None
+    return (id(process), getattr(process, "pid", None), getattr(backend, "_port", None))
+
+
+def record_server_preempt(backend, props: Optional[Mapping]) -> Optional[ServerPreempt]:
+    info = parse_props_preempt(props)
+    backend._server_preempt = (server_instance_key(backend), info)
+    planned = int(getattr(backend, "_kv_resident_seqs_planned", 0) or 0)
+    if info is not None and planned and info.resident != planned:
+        import logging
+        logging.getLogger(__name__).warning(
+            "llama-server applies --kv-resident-seqs %d; the launch priced %d.",
+            info.resident,
+            planned,
+        )
+    return info
+
+
+def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) -> bool:
+    if backend is None or not preempt_switch_on(env):
+        return False
+    architecture = getattr(backend, "_architecture", None)
+    if architecture_gated_off(architecture):
+        return False
+    if is_dsv4_architecture(architecture) and not (
+        getattr(backend, "_preempt_dsv4_pool", False) and not dsv4_pool_killed(env)
+    ):
+        return False
+    if int(getattr(backend, "effective_parallel_slots", 1) or 1) < 2:
+        return False
+    recorded = getattr(backend, "_server_preempt", None)
+    if not isinstance(recorded, tuple) or len(recorded) != 2:
+        return False
+    key, info = recorded
+    if info is None or key is None or key != server_instance_key(backend):
+        return False
+    return info.parks
+
+
+# llama.cpp reads "_" as "-" in long options, and argv wins over LLAMA_ARG_*.
+
+
+def _last_int_arg(args, flag: str) -> Optional[int]:
+    value: Optional[int] = None
+    for _flag, text in iter_flag_values(args, {flag}):
+        try:
+            value = int(text)
+        except ValueError:
+            continue
+    return value
+
+
+def _env_int(env: Mapping[str, str], name: str) -> Optional[int]:
+    value = env.get(name)
+    if value is None or not str(value).strip():
+        return None
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return None
+
+
+def args_kv_unified(args, env: Optional[Mapping[str, str]] = None) -> Optional[bool]:
+    value = last_toggle(args, ("-kvu", "--kv-unified"), ("-no-kvu", "--no-kv-unified"))
+    if value is None:
+        raw = (os.environ if env is None else env).get("LLAMA_ARG_KV_UNIFIED")
+        if raw is not None and raw.strip():
+            value = raw.strip().lower() in _ON_VALUES
+    return value
+
+
+def extra_args_preempt_ram(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
+    """LLAMA_ARG_PREEMPT_RAM is read only when env is given."""
+    named = _last_int_arg(extra_args, "--preempt-ram")
+    if named is not None or env is None:
+        return named
+    return _env_int(env, PREEMPT_RAM_ARG_ENV)
+
+
+def user_kv_resident_seqs(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
+    named = _last_int_arg(extra_args, "--kv-resident-seqs")
+    if named is not None:
+        return named
+    return _env_int(os.environ if env is None else env, KV_RESIDENT_ARG_ENV)
+
+
+def studio_resident_opt_in(env: Optional[Mapping[str, str]] = None) -> Optional[int]:
+    value = _env_int(os.environ if env is None else env, STUDIO_RESIDENT_ENV)
+    return value if value is not None and value >= 1 else None
+
+
+def studio_resident_auto(env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return str(env.get(STUDIO_RESIDENT_ENV) or "").strip().lower() == "auto"
+
+
+def parking_planned(
+    *,
+    caps: Mapping,
+    architecture: Optional[str],
+    has_preempt_marker: bool,
+    has_dsv4_pool_marker: bool = False,
+    has_resident_marker: bool = False,
+    measured: bool = True,
+    hybrid_unfixed: bool = False,
+    extra_args = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Pre-launch plan only: /props confirms it, and admission keeps the fair share until then."""
+    env = os.environ if env is None else env
+    if not preempt_switch_on(env) or not has_preempt_marker:
+        return False
+    if not has_resident_marker and not preempt_switch_forced(env):
+        return False
+    if (not measured or hybrid_unfixed) and not parking_asked(extra_args, env):
+        return False
+    if not caps.get("supports_kv_unified"):
+        return False
+    if architecture_gated_off(architecture):
+        return False
+    if is_dsv4_architecture(architecture) and not dsv4_can_park(has_dsv4_pool_marker, env):
+        return False
+    if extra_args_preempt_ram(extra_args, env) == 0:
+        return False
+    if args_kv_unified(extra_args, env) is False:
+        return False
+    return True
+
+
+def resident_cap_possible(
+    *,
+    parking: bool,
+    has_resident_marker: bool,
+    architecture: Optional[str] = None,
+    hybrid_unfixed: bool = False,
+    extra_args = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """hybrid_unfixed needs a user- or env-named count, since fewer rows stall; DeepSeek-V4 cannot be capped."""
+    if (
+        hybrid_unfixed
+        and user_kv_resident_seqs(extra_args, env) is None
+        and studio_resident_opt_in(env) is None
+    ):
+        return False
+    return bool(
+        parking
+        and has_resident_marker
+        and not kv_resident_killed(env)
+        and not is_dsv4_architecture(architecture)
+    )
+
+
+def _pad_cells(cells: int) -> int:
+    return -(-max(0, int(cells)) // 256) * 256
+
+
+def throughput_safe_resident(
+    n_parallel: int,
+    window: int,
+    ubatch: int,
+    *,
+    recurrent_rows: bool = False,
+) -> int:
+    """Smallest R whose padded SWA pool (W*R + U cells) holds all slot windows; hybrids need 2+ rows if multi-slot."""
+    n = max(1, int(n_parallel or 1))
+    w = max(0, int(window or 0))
+    u = max(0, int(ubatch or 0))
+    if n < 2:
+        return n
+    if w <= 0:
+        r = n
+    else:
+        r = min(n, max(1, -(-(n * w - u) // w)))
+        while r > 1 and _pad_cells(w * (r - 1) + u) >= n * w:
+            r -= 1
+    if recurrent_rows:
+        r = max(r, 2)
+    return min(n, r)
+
+
+def resident_candidates(n_parallel: int, safe: int) -> tuple[int, ...]:
+    n = max(1, int(n_parallel or 1))
+    return tuple(sorted({r for r in (safe, 2, 1) if 1 <= r < n}, reverse = True))
+
+
+def choose_resident(
+    contexts: Mapping[int, int],
+    *,
+    base_ctx: int,
+    safe: int,
+    needed_ctx: int = KV_RESIDENT_NEEDED_CTX,
+    recurrent_rows: bool = False,
+) -> int:
+    """0 keeps the uncapped plan; R goes below safe only if the best plan at or above safe is under needed_ctx."""
+    floor = 2 if recurrent_rows else 1
+    gaining = {r: c for r, c in contexts.items() if c and c > base_ctx and r >= floor}
+    if not gaining:
+        return 0
+    safe_plans = [r for r in gaining if r >= safe]
+    best = min(safe_plans) if safe_plans else 0
+    best_ctx = gaining[best] if best else base_ctx
+    if best_ctx < needed_ctx:
+        smaller = [r for r in gaining if (not best or r < best) and gaining[r] > best_ctx]
+        if smaller:
+            return max(smaller, key = lambda r: (gaining[r], -r))
+    return best
+
+
+def strip_preempt_recompute(args) -> tuple[list, bool]:
+    out, removed = [], False
+    for raw in args or ():
+        if _flag_name(str(raw)) == "--preempt-recompute":
+            removed = True
+            continue
+        out.append(raw)
+    return out, removed
+
+
+def preempt_ram_mib(
+    *,
+    target_pool_bytes: int,
+    draft_pool_bytes: int,
+    slots: int,
+    available_mib: Optional[int],
+    total_mib: Optional[int],
+    expert_host_bytes: int = 0,
+    unsized_mib: int = 8192,
+    draft_kv_bytes: Optional[int] = None,
+    every_slot: bool = False,
+) -> int:
+    """Each slot may park the whole pool, target plus draft, so the need scales with slots (#10301)."""
+    slots = max(0, int(slots or 0))
+    if slots < 2:
+        return 0
+    target, draft = max(0, int(target_pool_bytes or 0)), max(0, int(draft_pool_bytes or 0))
+    pool_mib = -(-(target + draft) // (1 << 20))
+    need = (pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB) * slots
+    draft_kv = draft if draft_kv_bytes is None else min(draft, max(0, int(draft_kv_bytes)))
+    state = -(-(target + draft_kv) // (1 << 20)) + PREEMPT_RAM_SLOT_MARGIN_MIB
+    least = state * (slots - 1 if every_slot else 1)
+    if not available_mib or available_mib <= 0:
+        if not pool_mib:
+            return unsized_mib
+        return min(need, unsized_mib) if unsized_mib >= least else 0
+    avail = int(available_mib) - -(-max(0, int(expert_host_bytes or 0)) // (1 << 20))
+    total = int(total_mib or available_mib)
+    reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
+    bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
+    if bound <= 0 or (pool_mib and bound < least):
+        return 0
+    return int(min(need, bound)) if pool_mib else int(bound)
+
+
+def host_can_park(available_mib: Optional[int], total_mib: Optional[int]) -> bool:
+    """Unreadable host RAM counts as parkable: it is sized later with a fixed budget."""
+    return (
+        preempt_ram_mib(
+            target_pool_bytes = 0,
+            draft_pool_bytes = 0,
+            slots = 2,
+            available_mib = available_mib,
+            total_mib = total_mib,
+        )
+        > 0
+    )
+
+
+# In a park notice, the index names the completion when n_cmpl > 1.
+_NOTICE_RE = re.compile(r"^:\s*(preempted|resumed|recomputed|preempt-keepalive)(?:\s+(\d+))?\s*$")
+_LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
+
+
+def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]:
+    if isinstance(line, (bytes, bytearray)):
+        line = bytes(line).decode("utf-8", "replace")
+    match = _NOTICE_RE.match(line.strip("\r\n"))
+    if match is None:
+        return None
+    index = match.group(2)
+    return match.group(1), int(index) if index is not None else None
+
+
+_KEEPALIVE_KEY = "keepalive"
+_ROW_WAIT_KEY = "row-wait"
+
+_streams_lock = threading.Lock()
+_streams_in_flight: dict = {}
+
+
+def streams_in_flight(backend) -> int:
+    key = server_instance_key(backend) if backend is not None else None
+    with _streams_lock:
+        return _streams_in_flight.get(key, 0) if key is not None else 0
+
+
+def row_wait_grace(backend, others: Optional[int] = None) -> bool:
+    """A hybrid model with all R state rows busy holds a new request without any SSE notice."""
+    if backend is None or not preempt_switch_on():
+        return False
+    if not getattr(backend, "_preempt_hybrid_rows", False):
+        return False
+    try:
+        resident = int(getattr(backend, "_kv_resident_seqs_planned", 0) or 0)
+        slots = int(getattr(backend, "effective_parallel_slots", 1) or 1)
+    except Exception:
+        return False
+    if not 0 < resident < slots:
+        return False
+    if others is None:
+        others = streams_in_flight(backend)
+    return others >= resident
+
+
+class StreamTicket:
+    __slots__ = ("key", "row_wait", "_open")
+
+    def __init__(self, key, row_wait: bool) -> None:
+        self.key = key
+        self.row_wait = row_wait
+        self._open = key is not None
+
+    def close(self) -> None:
+        if not self._open:
+            return
+        self._open = False
+        with _streams_lock:
+            left = _streams_in_flight.get(self.key, 0) - 1
+            if left > 0:
+                _streams_in_flight[self.key] = left
+            else:
+                _streams_in_flight.pop(self.key, None)
+
+    def __enter__(self) -> "StreamTicket":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+# Sync responses whose stream started behind R others; read by LlamaCppBackend._iter_text_cancellable.
+_row_wait_responses: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def grant_row_wait(response) -> None:
+    try:
+        _row_wait_responses.add(response)
+    except TypeError:
+        pass
+
+
+def row_wait_granted(response) -> bool:
+    try:
+        return response in _row_wait_responses
+    except TypeError:
+        return False
+
+
+def stream_started(backend) -> StreamTicket:
+    """Close the returned ticket when the stream ends."""
+    key = server_instance_key(backend) if backend is not None else None
+    if key is None:
+        return StreamTicket(None, False)
+    with _streams_lock:
+        others = _streams_in_flight.get(key, 0)
+        _streams_in_flight[key] = others + 1
+    return StreamTicket(key, row_wait_grace(backend, others))
+
+
+class ParkGrace:
+    """Stops first-token and stall timers while parked; readers add paused_s to their deadlines."""
+
+    __slots__ = (
+        "cap_s",
+        "enabled",
+        "_clock",
+        "_buffer",
+        "_parked",
+        "_since",
+        "_paused",
+        "_after_notice",
+        "parks",
+        "recomputes",
+    )
+
+    def __init__(
+        self,
+        cap_s: float = PARK_GRACE_CAP_S,
+        *,
+        enabled: Optional[bool] = None,
+        clock: Optional[Callable[[], float]] = None,
+        row_wait: bool = False,
+    ) -> None:
+        self.cap_s = float(cap_s)
+        self.enabled = preempt_switch_on() if enabled is None else bool(enabled)
+        # Looked up per call, so a patched time.monotonic reaches it.
+        self._clock = clock or (lambda: time.monotonic())
+        self._buffer = ""
+        # Parked keys: a completion index (None unindexed), _KEEPALIVE_KEY, _ROW_WAIT_KEY.
+        self._parked: set = set()
+        self._since: Optional[float] = None
+        self._paused = 0.0
+        self._after_notice = False
+        self.parks = 0
+        self.recomputes = 0
+        if self.enabled and row_wait:
+            self._park(_ROW_WAIT_KEY, self._clock())
+
+    @property
+    def parked(self) -> bool:
+        return bool(self._parked)
+
+    @property
+    def row_waiting(self) -> bool:
+        return _ROW_WAIT_KEY in self._parked
+
+    def _park(self, key, now: float) -> bool:
+        if key in self._parked:
+            return False
+        if not self._parked:
+            self._since = now
+        self._parked.add(key)
+        return True
+
+    def _unpark(self, key, now: float) -> None:
+        if key not in self._parked:
+            return
+        self._parked.discard(key)
+        if not self._parked and self._since is not None:
+            self._paused += min(self.cap_s, max(0.0, now - self._since))
+            self._since = None
+
+    def _note(self, kind: str, index: Optional[int], now: float) -> None:
+        if kind == "preempted":
+            # A real park replaces the row wait (a fresh capped span).
+            self._unpark(_ROW_WAIT_KEY, now)
+            self._unpark(_KEEPALIVE_KEY, now)
+            self.parks += self._park(index, now)
+        elif kind == "preempt-keepalive":
+            if not self._parked:
+                self._park(_KEEPALIVE_KEY, now)
+        elif kind == "resumed":
+            self._unpark(_ROW_WAIT_KEY, now)
+            self._unpark(_KEEPALIVE_KEY, now)
+            self._unpark(index, now)
+        elif kind == "recomputed":
+            self.recomputes += 1
+
+    def _saw_line(self, line: str, now: float) -> None:
+        # A data line means the server runs this request: a row wait is over.
+        if line.strip() and not line.lstrip().startswith(":"):
+            self._unpark(_ROW_WAIT_KEY, now)
+
+    def observe(self, chunk: Union[str, bytes, None]) -> bool:
+        """True when the chunk held only park notices (or the start of one) and blank lines."""
+        if not self.enabled or not chunk:
+            return False
+        if isinstance(chunk, (bytes, bytearray)):
+            chunk = bytes(chunk).decode("utf-8", "replace")
+        if ":" not in chunk and not self._buffer:
+            if not chunk.strip():
+                # Blank keep-alive line of a parked stream still is not output.
+                return self.parked
+            self._saw_line(chunk, self._clock())
+            return False
+        text = self._buffer + chunk
+        lines = _LINE_SPLIT_RE.split(text)
+        self._buffer = lines.pop()
+        if len(self._buffer) > 256:
+            self._buffer = ""
+        now = self._clock()
+        saw_notice = False
+        only_notices = True
+        for line in lines:
+            parsed = parse_notice(line)
+            if parsed is not None:
+                saw_notice = True
+                self._note(parsed[0], parsed[1], now)
+            elif line.strip():
+                only_notices = False
+                self._saw_line(line, now)
+        pending_notice = False
+        if self._buffer:
+            if parse_notice(self._buffer) is not None or _could_be_notice(self._buffer):
+                pending_notice = True
+            else:
+                only_notices = False
+                self._saw_line(self._buffer, now)
+        return (saw_notice or pending_notice) and only_notices
+
+    def observe_line(self, line: Union[str, bytes, None]) -> bool:
+        """True for a park notice, the blank line ending it, or a blank line while parked."""
+        if not self.enabled or line is None:
+            return False
+        if isinstance(line, (bytes, bytearray)):
+            line = bytes(line).decode("utf-8", "replace")
+        line = line.rstrip("\r\n")
+        now = self._clock()
+        parsed = parse_notice(line)
+        if parsed is not None:
+            self._note(parsed[0], parsed[1], now)
+            self._after_notice = True
+            return True
+        after_notice, self._after_notice = self._after_notice, False
+        if not line.strip():
+            return after_notice or self.parked
+        self._saw_line(line, now)
+        return False
+
+    def paused_s(self, now: Optional[float] = None) -> float:
+        if not self.enabled:
+            return 0.0
+        paused = self._paused
+        if self._since is not None:
+            now = self._clock() if now is None else now
+            paused += min(self.cap_s, max(0.0, now - self._since))
+        return paused
+
+
+def _could_be_notice(prefix: str) -> bool:
+    stripped = prefix.lstrip()
+    if not stripped.startswith(":"):
+        return False
+    body = stripped[1:].lstrip()
+    return any(
+        word.startswith(body) or body.startswith(word)
+        for word in ("preempted", "resumed", "recomputed", "preempt-keepalive")
+    )

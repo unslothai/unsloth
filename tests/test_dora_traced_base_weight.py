@@ -114,6 +114,22 @@ def test_unquantized_weight_is_used_as_is(monkeypatch):
     assert _traced(mod, plain, torch.ones(2)) is True
 
 
+@pytest.mark.parametrize(
+    "dtype",
+    [torch.int32, torch.uint8] + ([torch.float8_e4m3fn] if hasattr(torch, "float8_e4m3fn") else []),
+)
+def test_packed_or_fp8_plain_weight_keeps_peft_dequant(monkeypatch, dtype):
+    mod = _load(monkeypatch)
+    calls = _stub_helpers(mod, eligible = False)
+    layer = torch.nn.Linear(2, 4)
+    layer.weight = torch.nn.Parameter(torch.zeros(4, 2).to(dtype), requires_grad = False)
+    assert _traced(mod, layer, torch.ones(2)) is True
+    assert calls["dequant"] == 0
+    for dense in (torch.float16, torch.bfloat16, torch.float32):
+        layer.weight = torch.nn.Parameter(torch.zeros(4, 2, dtype = dense), requires_grad = False)
+        assert _traced(mod, layer, torch.ones(2)) is False
+
+
 def test_standalone_keeps_peft_dequant(monkeypatch):
     mod = _load(monkeypatch)
     assert mod._nf4_helpers() is None
@@ -172,9 +188,8 @@ def _graph_breaks_of_dora_forward(monkeypatch, env):
 
 
 def test_traced_dora_forward_has_no_graph_break(monkeypatch):
-    # The default reads the weight in the trace and never reaches PEFT's dequantize_module_weight.
+    # The default reads the weight in the trace and never calls PEFT's dequantize_module_weight.
     assert _graph_breaks_of_dora_forward(monkeypatch, None) == (0, 0)
-    # Negative control: with the kill switch the compiled forward takes PEFT's dequantize. Whether that breaks the
-    # graph on a plain Linear depends on the torch version (torch 2.10 traces it), so the route is what is asserted.
+    # Assert the route: whether PEFT's dequantize breaks the graph depends on the torch version.
     _, calls = _graph_breaks_of_dora_forward(monkeypatch, "0")
     assert calls > 0

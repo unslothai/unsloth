@@ -1,17 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on transformers-native attention modules (FastModel families).
-
-With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
-the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
-kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families also
-need ``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1``.
-"""
+"""PrefixGrouper for transformers-native attention; raises if the flex kernel was not reached."""
 
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
 import types
@@ -30,14 +25,49 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# Opt-in until a GRPO step-time A/B shows a win: UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1.
+# 16-bit MoE needs an unsloth_zoo whose PrefixGrouper forward replays the expert GEMMs (keep_base_suspended).
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
 MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
 
 
-def moe_opt_in() -> bool:
-    return os.environ.get(MOE_ENV, "0").lower() not in ("0", "false", "no", "off", "")
+def _moe_default_on() -> bool:
+    # Unsloth's device type when loaded ("hip" on ROCm), else torch's view of the same.
+    device_type = getattr(sys.modules.get("unsloth.device_type"), "DEVICE_TYPE", None)
+    if device_type is not None:
+        return device_type == "cuda"
+    return torch.cuda.is_available() and getattr(torch.version, "hip", None) is None
+
+
+def _loaded_in_4bit(config) -> bool:
+    qc = getattr(config, "quantization_config", None)
+    if qc is None:
+        return False
+    if isinstance(qc, dict):
+        return bool(qc.get("load_in_4bit", False))
+    return bool(getattr(qc, "load_in_4bit", False))
+
+
+def _zoo_replays_16bit_experts() -> bool:
+    try:
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_suspended  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _default_load(config) -> bool:
+    if _loaded_in_4bit(config):
+        return True
+    return getattr(config, "quantization_config", None) is None and _zoo_replays_16bit_experts()
+
+
+def moe_opt_in(config = None) -> bool:
+    """MoE gate. Unset: NVIDIA CUDA with a 4-bit or unquantized load (``config`` given); explicit 0 / 1 always win."""
+    raw = os.environ.get(MOE_ENV, "").strip().lower()
+    if raw == "":
+        return _moe_default_on() and config is not None and _default_load(config)
+    return raw not in ("0", "false", "no", "off")
 
 
 def lfm2_opt_in() -> bool:
@@ -57,7 +87,7 @@ def _qwen3_moe_text_ok(module) -> bool:
         and getattr(module, "is_causal", True)
         and not getattr(config, "attention_dropout", 0)
         and not getattr(config, "output_router_logits", False)
-        and moe_opt_in()
+        and moe_opt_in(config)
         and not _routing_replay_requested()
     )
 
@@ -93,8 +123,25 @@ def _lfm2_attention_ok(module) -> bool:
     )
 
 
-# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18).
-# Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
+def _dense_attention_ok(module) -> bool:
+    # Plain causal softmax attention that dispatches through the attention interface with its own scaling.
+    config = getattr(module, "config", None)
+    return (
+        getattr(config, "model_type", None) in _DENSE_TEXT_TYPES
+        and getattr(module, "is_causal", True)
+        and not getattr(config, "attention_dropout", 0)
+    )
+
+
+def _scales_by_stream_offset(cls) -> bool:
+    # transformers < 5.4 scales Ministral 3 queries by cache_position: the offset in the shared stream, not in the answer.
+    return (
+        cls.__name__ == "Ministral3Attention"
+        and "cache_position" in inspect.signature(cls.forward).parameters
+    )
+
+
+# Gemma-3 (head_dim 256) is correct but slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
     "Qwen3_5Attention": _gdn_hybrid_attention_ok,
@@ -102,6 +149,9 @@ _FAMILIES = {
     "Qwen4TextAttention": _qwen4_attention_ok,
     "Qwen4ExpTextAttention": _qwen4_attention_ok,
     "Qwen4MoeTextAttention": _qwen4_attention_ok,
+    "Ministral3Attention": _dense_attention_ok,
+    "Qwen3VLTextAttention": _dense_attention_ok,
+    "MuseGlimmerTextAttention": _dense_attention_ok,
 }
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention"))
 # QSA keeps the top budget // ratio blocks plus the partial one: a span of that many blocks or fewer keeps every token.
@@ -114,6 +164,7 @@ _FAMILY_REQUIRED_ATTRS = {
     **{name: _REQUIRED_ATTRS + ("indexer",) for name in _INDEXED_FAMILIES},
 }
 
+_DENSE_TEXT_TYPES = frozenset(("ministral3", "qwen3_vl_text", "muse_glimmer_text"))
 _QWEN4_TEXT_TYPES = frozenset(("qwen4_text", "qwen4_exp_text", "qwen4_moe_text"))
 _GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",)) | _QWEN4_TEXT_TYPES
 # GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
@@ -516,7 +567,11 @@ def _gdn_tree_ready(
     if any(getattr(m, "_unsloth_varlen_wrapped", False) and not _gdn_kwargs_mode(m) for m in gdns):
         return False
     try:
-        from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
+        from ..models.rl import (
+            _patch_tree_recurrent_namespace,
+            _tree_gdn_plan,
+            record_tree_namespace_patch,
+        )
     except Exception:
         return False
     families = (_GDN_OP_NAMES, _GDN_OP_NAMES[:1]) if ples else (_GDN_OP_NAMES,)
@@ -539,6 +594,7 @@ def _gdn_tree_ready(
                 if callable(alias.get(name)) and not getattr(
                     alias[name], "_unsloth_tree_recurrent", False
                 ):
+                    record_tree_namespace_patch(alias, name, alias[name], space[name])
                     alias[name] = space[name]
     return True
 
@@ -899,9 +955,16 @@ def _register_interface() -> bool:
     return True
 
 
-# Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
-# Qwen3.5 checkpoints ship image-text; GRPO runs them text-only.
-_COMPOSITE_MODEL_TYPES = ("qwen3_5", "qwen4", "qwen4_exp", "qwen4_moe")
+# Composite configs verified text-only; the GRPO gate excludes pixel_values / token_type_ids.
+_COMPOSITE_MODEL_TYPES = (
+    "qwen3_5",
+    "qwen4",
+    "qwen4_exp",
+    "qwen4_moe",
+    "mistral3",
+    "qwen3_vl",
+    "muse_glimmer",
+)
 
 
 def _text_config_of(config):
@@ -954,12 +1017,7 @@ def _same_attention_config(config, text_config) -> bool:
 
 
 def enable_hf_prefix_seg_info(model, num_layers) -> bool:
-    """Route prefix_seg_info through the flex kernel on every eligible HF attention module of model.
-
-    True only when all ``num_layers`` decoder layers have an eligible attention module reading the
-    model's text config (callers cap the segment span at that config's ``sliding_window``).
-    Nothing is patched unless the whole model qualifies.
-    """
+    """True only when all num_layers decoder layers are eligible; otherwise nothing is patched."""
     if not isinstance(num_layers, int) or num_layers <= 0:
         return False
     text_config = _text_config_of(getattr(model, "config", None))
@@ -1012,6 +1070,8 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         if not callable(forward) or getattr(forward, "_unsloth_gated", False):
             return False
         found.append(module)
+    if any(_scales_by_stream_offset(cls) for cls in {type(m) for m in found}):
+        return False
     mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False

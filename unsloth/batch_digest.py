@@ -1,19 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Batch digest for TP / CP peer checks; apart from context_parallel, which probes the device at import."""
+"""Kept apart from context_parallel, which probes the device at import."""
 
 import torch
 
 
-# packed_seq_lengths: the segment boundaries of a packed row when no position_ids carry them.
+# packed_seq_lengths: a packed row's segment boundaries when no position_ids carry them.
 _BATCH_DIGEST_KEYS = (
     "input_ids",
     "labels",
+    "shift_labels",
     "attention_mask",
     "position_ids",
     "token_type_ids",
+    "mm_token_type_ids",
     "packed_seq_lengths",
+    "cu_seq_lens_q",
+    "cu_seq_lens_k",
+    "cu_seqlens",
+    "seq_idx",
 )
 _BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
 

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Once an image load has published its pipeline, /images/status reads loaded while the load still waits for its
-encoder pins. A generate sent in that tail waits for it instead of getting the "model is loading" 409; a load that
-has not published yet is still refused. No GPU: the backend is faked."""
-
 from __future__ import annotations
 
 import sys
@@ -53,6 +49,13 @@ def test_generate_in_a_published_loads_tail_waits_and_runs(client, monkeypatch):
     resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
     assert resp.status_code == 200, resp.text
     assert len(calls) == 1 and calls[0] > 3
+
+
+def test_a_load_that_ends_between_the_two_reads_is_not_refused(client, monkeypatch):
+    calls = _arm(monkeypatch, tail = False, polls_until_ready = 2)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
 
 
 def test_generate_before_the_pipeline_is_published_is_still_refused(client, monkeypatch):
@@ -109,13 +112,13 @@ def test_every_image_commit_site_publishes_through_the_helper():
     import inspect
 
     src = inspect.getsource(diffusion_module.DiffusionBackend)
-    # The helper is the one place that assigns a loaded pipeline; both load paths go through it.
+    # One helper assigns a loaded pipeline; both load paths must go through it.
     assert src.count("self._state = state") == 1
     assert src.count("self._publish_state_locked(state)") >= 2
 
 
 def test_a_stop_during_the_tail_wait_cancels_the_run(client, monkeypatch):
-    """A Stop in the load tail has no generation ticket, so the wait must cancel the run."""
+    """A Stop in the load tail has no generation ticket, so the wait must cancel."""
     import routes.inference as inference_routes
 
     monkeypatch.setattr(inference_routes, "_IMAGE_LOAD_TAIL_POLL_S", 0.0)

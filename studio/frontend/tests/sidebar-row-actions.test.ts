@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts";
 import { en } from "../src/i18n/locales/en.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
@@ -70,7 +70,7 @@ test("every chat row offers the pin without opening a menu", () => {
   assert.equal(
     (
       APP_SIDEBAR.match(
-        /icon=\{isPinned \? PinOffIcon : PinIcon\} strokeWidth=\{1\.75\} className="size-icon"/g,
+        /icon=\{isPinned \? (?:PinOffIcon|PinSolidIcon) : PinIcon\} strokeWidth=\{1\.75\} className="size-icon"/g,
       ) ?? []
     ).length,
     3,
@@ -81,7 +81,7 @@ test("every chat row offers the pin without opening a menu", () => {
 test("a chat row reserves one gutter, whatever its state", () => {
   assert.match(
     APP_SIDEBAR,
-    /showWorkSpinner \? "pr-16" : hasUnreadActivity \|\| showForkMark \? "pr-9" : showScheduledMark \? "pr-7" : undefined,/,
+    /showWorkSpinner \? "pr-16" : hasUnreadActivity \|\| showPausedMark \|\| showForkMark \? "pr-9" : showScheduledMark \? "pr-7" : undefined,/,
   );
   // The fork mark sits in the trailing column in grey, not inline after the title.
   assert.match(

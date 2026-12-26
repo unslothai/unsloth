@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { browserFrameUrl, type PageResponse, requestForPage } from "./api";
-import { type AnnotateEvent, type FrameMessage, parseFrameMessage, userActionGate } from "./frame-message";
+import { type AnnotateEvent, type FrameMessage, type WebAnchor, parseFrameMessage, userActionGate } from "./frame-message";
 import { pageRequests } from "./page-requests";
 import { type ScrollPosition, useBrowserStore } from "./store";
 import {
@@ -30,6 +30,8 @@ export function useFrameAvailable(tabId: string | null): boolean {
   return useSyncExternalStore(subscribeFrames, () => !!tabId && frames.has(tabId), () => false);
 }
 
+export type MarkNumber = [id: number, number: number, saved?: WebAnchor | null];
+
 export type FrameCommand =
   | { command: "find"; query: string }
   | { command: "findStep"; delta: -1 | 1 }
@@ -48,10 +50,10 @@ export type FrameCommand =
       seq: number | null;
       refused: boolean;
     }
-  | { command: "annotateInstall"; code: string }
+  | { command: "annotateInstall"; code: string; numbers?: MarkNumber[] }
   | { command: "annotate"; on: boolean; color?: string }
   | { command: "annotateForget"; id: number }
-  | { command: "annotateNumbers"; numbers: Array<[number, number]> }
+  | { command: "annotateNumbers"; numbers: MarkNumber[] }
   | { command: "agent"; id: string; op: Record<string, unknown>; code?: string }
   | ({ command: "response"; id: string } & (({ ok: true } & PageResponse) | { ok: false }));
 
@@ -59,7 +61,6 @@ type AgentReply = { installed: boolean; result: Record<string, unknown> | null }
 const agentRequests = new Map<string, (reply: AgentReply | null) => void>();
 let agentCounter = 0;
 
-/** Runs a browser agent command in `tabId`'s page; null when the page didn't answer. */
 export function requestFrameAgent(
   tabId: string,
   op: Record<string, unknown>,
@@ -89,7 +90,6 @@ export function onFrameAnnotate(tabId: string, listener: (event: AnnotateEvent) 
   };
 }
 
-/** Register an artifact's opaque-origin frame for annotation and browser agent commands only. */
 export function registerArtifactFrame(tabId: string, frame: HTMLIFrameElement): () => void {
   frames.set(tabId, frame);
   for (const notify of frameListeners) notify();
@@ -109,7 +109,6 @@ export function registerArtifactFrame(tabId: string, frame: HTMLIFrameElement): 
   };
 }
 
-/** CSS zoom on a file preview scales the frame as well as its annotation coordinates. */
 export function frameScale(tabId: string): number {
   const frame = frames.get(tabId);
   return frame?.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 1;
@@ -117,7 +116,6 @@ export function frameScale(tabId: string): number {
 
 const snapshotRequests = new Map<string, (html: string | null) => void>();
 
-/** The page's markup as it is now (see `snapshot` in routes/browser.py); null if it can't say. */
 export function requestFrameSnapshot(tabId: string): Promise<string | null> {
   return new Promise((resolve) => {
     snapshotRequests.get(tabId)?.(null);
@@ -143,14 +141,14 @@ export function sendFrameCommand(tabId: string, command: FrameCommand): boolean 
   return true;
 }
 
-/** Recent user activation in the focused frame; without the API, focus opens a tab but never the system browser. */
+/** Without the userActivation API, focus opens a tab but never the system browser. */
 function userActive(frame: HTMLIFrameElement, message: FrameMessage): boolean {
   if (document.activeElement !== frame) return false;
   const active = navigator.userActivation?.isActive;
   return active ?? message.type !== "external";
 }
 
-/** A page written into the sandbox shell (opaque origin, so it can't reach Studio's storage or API). */
+/** Opaque-origin sandbox: the page can't reach Studio's storage or API. */
 export function PageFrame({
   html,
   url,
@@ -190,16 +188,14 @@ export function PageFrame({
     urlRef.current = url;
   });
   const [loadId] = useState(() => String(++loadCounter));
-  // Fixed per frame, from the address the panel loaded: never from what the page says.
+  // Fixed per frame from the loaded address, never from what the page says.
   const [origin] = useState(() => pageOrigin(url));
   const postedRef = useRef(false);
 
   useEffect(() => {
-    // A page loads and leaves once; repeats are spam.
     let loaded = false;
     let left = false;
     const userAction = userActionGate();
-    // The page's requests to its own site, answered through the shell, which relays to the page.
     const requests = pageRequests(
       requestForPage,
       (id, answer) => {
@@ -259,7 +255,7 @@ export function PageFrame({
         // An unrequested redirect replaces this page, as browsers keep it off Back.
         if (message.type === "navigate" && !userActive(frame, message)) message = { ...message, replace: true };
       } else if (message.type === "back" || message.type === "forward") {
-        // At the tab's first or last page nothing moves and the frame stays, so it has not left.
+        // At the first or last history entry nothing moves, so the frame has not left.
         const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabIdRef.current);
         if (left || !tab?.history[tab.index + (message.type === "back" ? -1 : 1)]) return;
         left = true;
@@ -268,7 +264,7 @@ export function PageFrame({
     };
     window.addEventListener("message", listener);
     const stopClearing = onPageStorageClear(() => sendFrameCommand(tabIdRef.current, { command: "clearStorage" }));
-    // sessionStorage belongs to one tab, which shows one page.
+    // sessionStorage is per tab, which shows one page.
     const stopSyncing = onPageStorageWrite(({ origin: site, area, key, value, requested, from, url, seq }) => {
       const target = frameRef.current;
       if (!target || site !== origin || area === "session") return;
@@ -308,7 +304,6 @@ export function PageFrame({
     };
   }, [tabId]);
 
-  // The first zoom goes with the page; later changes are commands.
   const zoomRef = useRef(zoom);
   useEffect(() => {
     if (zoomRef.current === zoom) return;
@@ -316,7 +311,6 @@ export function PageFrame({
     if (postedRef.current) sendFrameCommand(tabId, { command: "zoom", value: zoom });
   }, [tabId, zoom]);
 
-  // Muting goes with the page too, so a muted tab's next page loads muted.
   const mutedRef = useRef(muted);
   useEffect(() => {
     if (mutedRef.current === muted) return;

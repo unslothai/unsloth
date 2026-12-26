@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Focused reproduction for Hugging Face's process-unique partial filenames."""
-
 import os
 import time
 from types import SimpleNamespace
@@ -69,7 +67,6 @@ def test_incomplete_blob_hash_supports_legacy_and_process_unique_names():
 
 
 def test_registry_groups_duplicate_process_unique_writers_by_blob(monkeypatch, tmp_path):
-    """Parallel partial attempts are one logical blob, not additive progress."""
     entry = tmp_path / "models--Org--Model"
     blobs = entry / "blobs"
     blobs.mkdir(parents = True)
@@ -125,7 +122,6 @@ def test_registry_purges_process_unique_partial(tmp_path):
 
 
 def test_progress_counts_process_unique_incomplete_blob(monkeypatch, tmp_path):
-    """An active ``<etag>.<uuid>.incomplete`` target must contribute bytes."""
     entry = tmp_path / "models--Org--Model-GGUF"
     blobs = entry / "blobs"
     blobs.mkdir(parents = True)
@@ -149,7 +145,6 @@ def test_progress_counts_process_unique_incomplete_blob(monkeypatch, tmp_path):
 
 
 def test_progress_counts_completed_materialized_snapshot_file(monkeypatch, tmp_path):
-    """A Windows copy-layout snapshot must count without a finalized blob file."""
     entry = tmp_path / "models--Org--Model"
     snapshot = entry / "snapshots" / "revision"
     (entry / "blobs").mkdir(parents = True)
@@ -180,7 +175,6 @@ def test_progress_counts_completed_materialized_snapshot_file(monkeypatch, tmp_p
 
 
 def test_progress_groups_duplicate_process_unique_writers(monkeypatch, tmp_path):
-    """Racing writers for one etag each fetch the whole file, so keep the largest."""
     entry = tmp_path / "models--Org--Model-GGUF"
     blobs = entry / "blobs"
     blobs.mkdir(parents = True)
@@ -204,7 +198,6 @@ def test_progress_groups_duplicate_process_unique_writers(monkeypatch, tmp_path)
 
 
 def test_progress_ignores_stale_revision_in_copy_layout(monkeypatch, tmp_path):
-    """A copy-layout snapshot from another commit is not this download; refs/main is the only marker."""
     commit, entry = _shared_setup_4(tmp_path)
     stale = entry / "snapshots" / ("c" * 40)
     stale.mkdir(parents = True)
@@ -233,7 +226,6 @@ def test_progress_ignores_stale_revision_in_copy_layout(monkeypatch, tmp_path):
 
 
 def test_progress_ignores_stale_revision_without_a_manifest(monkeypatch, tmp_path):
-    """No manifest is not a licence to count any retained snapshot."""
     commit, entry = _shared_setup_4(tmp_path)
     stale = entry / "snapshots" / ("c" * 40)
     stale.mkdir(parents = True)
@@ -253,7 +245,6 @@ def test_progress_ignores_stale_revision_without_a_manifest(monkeypatch, tmp_pat
 
 
 def test_progress_counts_the_snapshot_the_refs_point_at(monkeypatch, tmp_path):
-    """The revision check must not cost the Windows copy-layout fix it guards."""
     commit, entry = _shared_setup_4(tmp_path)
     current = entry / "snapshots" / commit
     current.mkdir(parents = True)
@@ -271,7 +262,6 @@ def test_progress_counts_the_snapshot_the_refs_point_at(monkeypatch, tmp_path):
 
 
 def test_finalized_blob_supersedes_an_orphaned_partial(monkeypatch, tmp_path):
-    """A racer that installed the blob settles it; the loser's leftover is not progress."""
     commit = "b" * 40
     entry = tmp_path / "models--Org--Model-GGUF"
     blobs = entry / "blobs"
@@ -317,7 +307,6 @@ def test_finalized_blob_supersedes_an_orphaned_partial(monkeypatch, tmp_path):
 
 
 def test_progress_is_stable_across_which_racer_wrote_last(monkeypatch, tmp_path):
-    """Two genuinely live writers must not make the bar jump between leader and straggler."""
     entry = tmp_path / "models--Org--Model-GGUF"
     blobs = entry / "blobs"
     blobs.mkdir(parents = True)

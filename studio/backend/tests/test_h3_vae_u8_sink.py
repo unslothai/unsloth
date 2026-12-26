@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 uint8 sink decode: the session's frames equal the full-clip export, no whole clip is built, and the
-kill switch restores the full-clip path."""
-
 from __future__ import annotations
 
 import pytest
@@ -60,7 +57,7 @@ def _vae(clip_length = 9, token_drop = 1):
 
 
 class _Pipe:
-    """MiniMaxH3VideoDecodeStep's tail: decode, ImageNet denormalise, postprocess_video (pil, Studio's default)."""
+    """Mimics the tail of MiniMaxH3VideoDecodeStep: decode, ImageNet denormalise, postprocess_video."""
 
     pixel_mean, pixel_std = _PIXEL
     audio_sampling_rate = _RATE
@@ -131,12 +128,11 @@ def test_sink_frames_equal_the_full_clip_export(clip_length, token_drop, latent_
     reference = _reference(pipe, z)
     session = _open(pipe)
     frames = _render(pipe, session, z)
-    # the decode handed the pipeline an empty placeholder: no float clip of the whole video was built
+    # The decode returns an empty placeholder, so no float clip of the whole video is built.
     assert pipe.decoded[-1][-1] == 0 and pipe.decoded[-1][2] == len(reference)
     assert session.sink_passes == 1
     assert h3_sink_frames(pipe.vae, latent_frames) == len(reference)
     assert frames.dtype == torch.uint8 and torch.equal(frames, reference)
-    # the streamed file is the sink's own frames: every frame streamed, the tail included
     assert sum(chunk.frames for chunk in session.chunks) == len(frames)
     audio = (torch.rand(2, _RATE * len(frames) // 8) * 2 - 1) * 0.5
     data = session.take(frames, 8, audio, _RATE)
@@ -170,7 +166,6 @@ def test_kill_switch_restores_the_full_clip_path(monkeypatch):
     reference = _reference(pipe, z)
     session = _open(pipe)
     frames = _render(pipe, session, z)
-    # today's path: the decode returns the whole clip, the stream replays it passively
     assert pipe.decoded[-1][-1] > 0 and session.sink_passes == 0
     assert torch.equal(frames, reference)
     streamed = sum(chunk.frames for chunk in session.chunks)
@@ -184,7 +179,7 @@ def test_a_layered_decode_keeps_the_full_clip_path():
     pipe = _Pipe(_vae())
     vae = pipe.vae
     stock = vae._decode
-    # a Sol decoder or an OOM ladder layered on _decode: the sink must not bypass it
+    # The sink must not bypass a Sol decoder or an OOM ladder layered on _decode.
     vae._decode = lambda z, *a, **k: stock(z, *a, **k)
     z = _latents(14)
     reference = _reference(pipe, z)
@@ -218,7 +213,6 @@ def test_a_restarted_decode_keeps_the_last_pass_frames():
         del vae.decode
     assert stock_decode is type(vae).decode
     assert session.sink_passes == 2 and torch.equal(frames, reference)
-    # the streamed file is dropped, the frames are still exported
     assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
     assert vse.STATS["last"] == "decoder restarted"
 
@@ -230,3 +224,113 @@ def test_a_non_finite_chunk_is_refused():
     session = _open(pipe)
     with pytest.raises(NonFiniteFramesError):
         _render(pipe, session, z)
+
+
+def _refuse_thread_start(monkeypatch):
+    import threading
+    import types
+
+    class _NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(
+        vse, "threading", types.SimpleNamespace(**{**vars(threading), "Thread": _NoThread})
+    )
+
+
+def test_a_refused_encoder_thread_keeps_the_sink_decode(monkeypatch):
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    assert session.sink_passes == 1 and torch.equal(frames, reference)
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_encoder_thread_keeps_the_passive_stream_closable(monkeypatch):
+    monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    assert session.sink_passes == 0 and torch.equal(frames, reference)
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_pin_keeps_the_pixel_constants(monkeypatch):
+    pipe = _Pipe(_vae())
+    session = _open(pipe)
+    cuda = torch.device("cuda")
+    real_to = torch.Tensor.to
+
+    def refuse_pin(self, *args, **kwargs):
+        raise RuntimeError("host pin refused")
+
+    def to(self, *args, **kwargs):
+        # this host has no CUDA: the copy to the card is the identity
+        if args and args[0] == cuda:
+            return self
+        return real_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(vse, "host_pinning_allowed", lambda device: True)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", refuse_pin)
+    monkeypatch.setattr(torch.Tensor, "to", to)
+    mean, std = session._pixel_tensors(cuda)
+    monkeypatch.undo()
+    assert mean.flatten().tolist() == pytest.approx(list(_PIXEL[0]))
+    assert std.flatten().tolist() == pytest.approx(list(_PIXEL[1]))
+    session.close()
+
+
+@pytest.mark.parametrize("stream", ["sink", "passive", "none"])
+@pytest.mark.parametrize("at", ["first", "last"])
+def test_a_stop_between_chunks_ends_the_decode(monkeypatch, stream, at):
+    import contextlib
+    import os
+
+    from core.inference.video import _h3_decode_stop
+
+    if stream != "sink":
+        monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    vae = pipe.vae
+    z = _latents(20)
+    reference = _reference(pipe, z)
+    calls = []
+    vae.decoder.register_forward_pre_hook(lambda *_: calls.append(1))
+    seen = []
+    with torch.inference_mode(), uint8_video_frames(pipe), _open(pipe).hooks():
+        with _h3_decode_stop(pipe, lambda: seen.append(len(calls))):
+            pipe(z)
+    boundaries = sorted(set(seen))
+    assert boundaries[0] == 0 and len(boundaries) > 3
+    stop_at = boundaries[1] if at == "first" else boundaries[-1]
+
+    class _Stopped(Exception):
+        pass
+
+    def check_cancel():
+        if len(calls) >= stop_at:
+            raise _Stopped()
+
+    calls.clear()
+    session = _open(pipe)
+    hooks = session.hooks() if stream != "none" else contextlib.nullcontext()
+    with pytest.raises(_Stopped):
+        with torch.inference_mode(), uint8_video_frames(pipe), hooks:
+            with _h3_decode_stop(pipe, check_cancel):
+                pipe(z)
+    assert len(calls) == stop_at
+    if stream != "none":
+        assert not os.path.exists(session.path)
+    else:
+        session.close()
+    assert "_decode_clip" not in vars(vae) and "_decode" not in vars(vae)
+    assert torch.equal(_render(pipe, _open(pipe), z), reference)

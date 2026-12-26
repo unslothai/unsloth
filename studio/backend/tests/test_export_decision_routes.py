@@ -214,3 +214,52 @@ def test_non_decision_gguf_details_unchanged(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert seen == [(str(tmp_path / "out"), True)]
     assert response.json()["details"] == {"output_path": "out"}
+
+
+def _share_probes(monkeypatch) -> list:
+    probes = []
+    for name in ("is_dir", "is_file", "exists", "stat"):
+        original = getattr(Path, name)
+
+        def spy(
+            self,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            if str(self).startswith(("//", "\\\\")):
+                probes.append(str(self))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, spy)
+    return probes
+
+
+def _share_based_clef_adapter(folder: Path) -> Path:
+    return _write(
+        folder,
+        {
+            "joint_head.safetensors": {},
+            "joint_head_config.json": {},
+            "adapter_config.json": {"base_model_name_or_path": "//evil.example/share/base"},
+        },
+    )
+
+
+def test_managed_decision_info_never_probes_a_share_named_by_the_checkpoint(monkeypatch, tmp_path):
+    folder = _share_based_clef_adapter(tmp_path / "ckpt")
+    monkeypatch.setattr(export_routes, "validate_job_paths", lambda *_a, **_k: None)
+    monkeypatch.setattr(export_routes.account_access, "managed_account", lambda: True)
+    client = _client(monkeypatch)
+    probes = _share_probes(monkeypatch)
+    response = client.get("/api/export/decision-info", params = {"checkpoint_path": str(folder)})
+    assert probes == []
+    assert response.status_code == 400
+    assert "network share" in response.json()["detail"]
+
+
+def test_owner_decision_info_for_a_share_based_adapter_is_unchanged(monkeypatch, tmp_path):
+    folder = _share_based_clef_adapter(tmp_path / "ckpt")
+    monkeypatch.setattr(export_routes.account_access, "managed_account", lambda: False)
+    decision = _info(_client(monkeypatch), folder)
+    assert decision["layout"] == "clef" and decision["adapter_only"] is True
