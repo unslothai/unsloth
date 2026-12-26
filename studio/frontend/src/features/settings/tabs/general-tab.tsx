@@ -214,6 +214,7 @@ const PREFS_KEYS: string[] = [
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
   "unsloth_voice_settings",
+  "unsloth_voice_typing",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
 ];

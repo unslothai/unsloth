@@ -137,7 +137,14 @@ export default defineConfig({
       include: [/node_modules/, /@dagrejs\/dagre/, /@dagrejs\/graphlib/],
     },
     rolldownOptions: {
-      // import() of a static import splits extra startup chunks.
+      // The overlay window loads its own tiny entry (voice-hud.html) instead of the
+      // whole shell, so both pages have to be part of the build.
+      input: {
+        index: path.resolve(__dirname, "index.html"),
+        "voice-hud": path.resolve(__dirname, "voice-hud.html"),
+      },
+      // import() of a statically imported module defers nothing and splits extra startup chunks,
+      // so fail the build rather than warn.
       onLog(level, log, handler) {
         if (log.code === "INEFFECTIVE_DYNAMIC_IMPORT") {
           throw new Error(log.message);

@@ -619,19 +619,20 @@ test("every Settings dictation path carries the saved quant", () => {
   assert.match(adapter, /sttModelVariant\(model, settings\.sttGgufVariant\)/);
   assert.match(adapter, /const sessionVariant = usesExternalEndpoint\s*\?\s*null\s*:\s*sttModelVariant\(sessionModel, settings\.sttGgufVariant\);/);
   assert.match(adapter, /ggufVariant: sessionVariant,/);
-  assert.match(adapter, /sessionEngine,\s*undefined,\s*undefined,\s*sessionVariant,/);
+  assert.match(adapter, /sessionEngine,\s*abortController\.signal,\s*undefined,\s*sessionVariant,/);
 
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(voiceTab, /await loadSttModel\(sttModel, undefined, undefined, undefined, sttVariant\);/);
   assert.match(voiceTab, /void autoLoadSttModel\(sttModel, sttVariant\);/);
-  assert.match(voiceTab, /\(!sttVariant \|\| engineStatus\.loaded_variant === sttVariant\)/);
+  // ready requires the pinned quant to be resident, not merely its row.
+  assert.match(voiceTab, /\(!sttVariant \|\| loadedEngine\.loaded_variant === sttVariant\)/);
   // status is row-level; the listing shows whether the pinned quant is cached.
   assert.match(
     voiceTab,
     /!sttListedQuantDownloaded\(sttVariantListing\.listing, sttVariant\)\s*\?\s*sttDownload\?\.error\s*\?\s*"error"\s*:\s*"missing"/,
   );
   assert.match(voiceTab, /value=\{sttVariant \?\? ""\}/);
-  assert.match(voiceTab, /setSttGgufVariant\(next\);\s*if \(next === shownSttVariant\) return;/);
+  assert.match(voiceTab, /setSttGgufVariant\(next\);/);
   assert.match(voiceTab, /<SelectValue placeholder=\{shownSttLabel\}>/);
 
   const prompt = readSrc("features/settings/components/stt-download-prompt.tsx");

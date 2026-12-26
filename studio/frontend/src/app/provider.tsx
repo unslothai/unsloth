@@ -35,6 +35,7 @@ import {
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
 import { FloatingStopReading } from "@/components/floating-stop-reading";
+import { MicrophonePermissionDialog } from "@/features/microphone";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
@@ -57,6 +58,7 @@ import {
   useTheme,
 } from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
+import { useVoiceTyping } from "@/features/voice-typing";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import {
   TauriUpdateContext,
@@ -73,7 +75,6 @@ import {
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
 import { useDocumentFlag } from "@/lib/document-flag";
-import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import {
   CHAT_SETTINGS_INSET_VAR,
   COMPOSER_CLEARANCE_VAR,
@@ -81,6 +82,7 @@ import {
   getToastOffsets,
   insetPastChatSettings,
 } from "@/lib/toast-offset";
+import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import { Z_LAYER } from "@/lib/z-layers";
 import { useRouterState } from "@tanstack/react-router";
 import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
@@ -793,6 +795,9 @@ function DesktopChromeVarsEffect({
 }
 
 function TauriWrapper({ children }: { children: ReactNode }) {
+  // System-wide voice typing stays armed for the whole desktop session, including
+  // while the window is hidden in the tray.
+  useVoiceTyping();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
   const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
@@ -1307,6 +1312,7 @@ export function AppProvider({ children }: AppProviderProps) {
         <DeepLinkHandler onOpenUrls={receiveSharedRunConfigUrls} />
         <TauriWrapper>{children}</TauriWrapper>
         <SttDownloadPrompt />
+        <MicrophonePermissionDialog />
         <Toaster
           position="top-right"
           visibleToasts={2}

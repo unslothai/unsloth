@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ensureMicrophonePermission } from "@/features/microphone";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
   applyDictationDictionary,
@@ -418,6 +419,14 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       const attempt = opening;
       const wanted = () => !ended && attempt === opening;
       try {
+        // The shared consent dialog is the only prompt in the desktop app; the
+        // native gate then lets the browser engine open the microphone.
+        if (!(await ensureMicrophonePermission("dictation"))) {
+          throw new DOMException(
+            "Microphone access was not granted.",
+            "NotAllowedError",
+          );
+        }
         const opened = await openDictationMicrophone(wanted);
         if (!opened) return;
         stream = opened;
