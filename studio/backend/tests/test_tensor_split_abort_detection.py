@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detect buried tensor-split asserts without latching drafter crashes."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -124,8 +122,7 @@ def test_assert_behind_a_gdb_dump_raises_to_layer_split_on_the_first_spawn(crash
     assert _latched(backend)
 
 
-# The DFlash sidecar reaches the command line when DFlash is chosen in the dropdown, or under Auto only with
-# UNSLOTH_AUTO_DFLASH=1 (#22586: Auto otherwise keeps MTP); both stay covered.
+# DFlash under Auto needs UNSLOTH_AUTO_DFLASH=1, else Auto keeps MTP (#22586).
 @pytest.mark.parametrize(
     "source", ["dflash_sidecar", "auto_sidecar_opt_in", "extra_args", "environment"]
 )

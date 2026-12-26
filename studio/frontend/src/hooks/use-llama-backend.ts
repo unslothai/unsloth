@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 import { loadLlamaBackendStatus } from "@/features/settings/api/llama-backend";
 
-/** null until known or when the status call fails. */
+/** Null if unavailable. */
 export function useLlamaCppBackend(): string | null {
   const [backend, setBackend] = useState<string | null>(null);
   useEffect(() => {

@@ -18,7 +18,6 @@ export function readSort(): SortKey {
 
 const sortListeners = new Set<(sort: SortKey) => void>();
 
-/** Settings > Characters can change the sort while the library is mounted underneath it. */
 export function subscribeSort(listener: (sort: SortKey) => void): () => void {
   sortListeners.add(listener);
   return () => {
@@ -40,7 +39,6 @@ export interface TagGroup {
   label: string;
 }
 
-/** Tags group case-insensitively; each group shows its most common spelling. */
 export function groupTags(characters: readonly Character[]): TagGroup[] {
   const groups = new Map<string, { count: number; spellings: Map<string, number> }>();
   for (const character of characters) {
@@ -64,7 +62,7 @@ export function groupTags(characters: readonly Character[]): TagGroup[] {
 export interface LibraryFilter {
   query: string;
   favoritesOnly: boolean;
-  /** A lowercase tag key from groupTags, or null for every tag. */
+  /** A lowercase tag key from groupTags; null means every tag. */
   tag: string | null;
 }
 
@@ -83,14 +81,13 @@ export function filterCharacters(characters: readonly Character[], filter: Libra
   );
 }
 
-/** "recent" keeps the store's order, which already sorts by last chat. */
+/** "recent" keeps the store's order, already sorted by last chat. */
 export function sortCharacters(characters: Character[], sort: SortKey): Character[] {
   if (sort === "name") return [...characters].sort((a, b) => a.name.localeCompare(b.name));
   if (sort === "newest") return [...characters].sort((a, b) => b.createdAt - a.createdAt);
   return characters;
 }
 
-/** The selection minus characters deleted since they were picked. */
 export function liveSelection(selected: readonly string[], characters: Record<string, Character>): string[] {
   return selected.filter((id) => characters[id] !== undefined);
 }

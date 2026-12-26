@@ -13,7 +13,6 @@ export function sourceFolderUnavailableMessage(isDesktop: boolean): string {
 export const FOLDER_SYNC_HELP =
   "Synced files have been read and indexed (or set aside because they can't be), out of every supported file found in the folder. Chats can search a file as soon as it is synced.";
 
-/** Null before the scan counts the folder; processedFiles would stop short of the total. */
 export function folderSyncProgress(job: {
   discoveredFiles?: number | null;
   syncedFiles?: number | null;
@@ -46,13 +45,13 @@ export function linkedFolderDocumentsSummary(
   };
 }
 
-/** Floored so a chip still indexing never reads 100%. */
+/** Floored and capped so indexing never reads 100%. */
 export function runningPercent(progress: number): number {
   const value = progress <= 1 ? progress * 100 : progress;
   return Math.max(0, Math.min(99, Math.floor(value)));
 }
 
-/** Only while documents are still embedding; failed and legacy empty rows count on neither side. */
+/** Failed and legacy empty rows count on neither side. */
 export function embeddedSummary(kb: { indexedCount?: number; indexingCount?: number }): string {
   const indexing = kb.indexingCount ?? 0;
   if (!indexing || kb.indexedCount == null) return "";

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads INT8 .pt on torchao >= 0.18 via inert stand-ins for deleted classes; weights_only kept on."""
+"""Loads legacy INT8 .pt files on torchao >= 0.18 via inert stand-ins, keeping weights_only on."""
 
 from __future__ import annotations
 
@@ -210,7 +210,7 @@ _LOAD_LOCK = threading.Lock()
 
 
 def load_legacy_int8_pickle(path: str, **kwargs: Any) -> Any:
-    """Lock stops overlapping loads unregistering each other; plain loads in the window: ``rebuild_stray_standins``."""
+    """The lock stops overlapping loads from unregistering each other's stand-ins."""
     import torch
 
     api = _int8_tensor_api()

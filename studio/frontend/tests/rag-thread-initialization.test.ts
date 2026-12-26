@@ -195,6 +195,7 @@ function harness(
         useRagToolDisabled: () => false,
       },
       "@/features/chat": {
+        setChatUploads() {},
         chatHistoryClearBoundary: { capture: () => 0 },
         ChatThreadDeletedError: class extends Error {},
         isThreadIncognito: () => incognito,

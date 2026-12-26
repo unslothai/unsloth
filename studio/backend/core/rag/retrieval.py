@@ -26,7 +26,6 @@ _query_vectors: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def query_vector_memo():
-    """Within the block, each (model, query) is encoded once; a nested entry shares the outer memo."""
     if _query_vectors.get() is not None:
         yield
         return
@@ -116,7 +115,7 @@ _untagged_warned = False
 
 
 def _warn_once_on_untagged(conn: sqlite3.Connection) -> None:
-    """Warns once that untagged documents are served as current; reports rather than re-embeds unasked."""
+    """Reports untagged documents once rather than re-embedding them unasked."""
     global _untagged_warned
     if _untagged_warned:
         return
@@ -250,11 +249,10 @@ def retrieve_hybrid(
     dense_weight: float | None = None,
     context: Sequence[str] = (),
 ) -> list[Hit]:
-    """lexical_query changes only the FTS5 leg; the dense leg always encodes the natural-language query.
-    dense_weight fuses by weighted score instead of RRF.
-    lexical_k / dense_k size the legs (default TOP_K_LEXICAL / TOP_K_DENSE): fused output never exceeds their sum."""
+    """lexical_query changes only the FTS5 leg; dense_weight fuses by weighted score instead of RRF.
+    Fused output never exceeds lexical_k + dense_k."""
     k = k if k is not None else config.TOP_K_HYBRID
-    k = int(k)  # tool-call / scope top_k may arrive as a float; LIMIT + slice need int
+    k = int(k)  # top_k may arrive as a float; LIMIT and slicing need int.
     if mode == "lexical":
         lexical = retrieve_lexical(conn, scope, query, k, match_query = lexical_query)
         return _with_context(conn, scope, lexical, context, k)[:k] if context else lexical
@@ -282,7 +280,7 @@ def retrieve_hybrid(
 
 
 def filter_min_score(hits: list[Hit], min_score: float) -> list[Hit]:
-    """Cosine floor; gates only hits with a dense_score (lexical-only pass)."""
+    """Hits without a dense_score (lexical-only) pass the cosine floor."""
     if min_score <= 0:
         return hits
     return [h for h in hits if h.dense_score is None or h.dense_score >= min_score]

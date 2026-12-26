@@ -1,3 +1,4 @@
+import { steady } from "@/lib/steady";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -41,7 +42,7 @@ import {
 import { monitorSelection } from "../use-resident-run-target";
 import { ModelLoadError } from "./model-load-error";
 
-// A pick superseded by a newer one rejects too; the newer pick owns the outcome.
+// A superseded pick also rejects; the newer pick owns the outcome.
 function loadErrorMessage(err: unknown, fallback: string): string | null {
   const runtime = useChatRuntimeStore.getState();
   if (runtime.modelLoading || runtime.loadingModelPick) {
@@ -50,7 +51,6 @@ function loadErrorMessage(err: unknown, fallback: string): string | null {
   return err instanceof Error ? err.message : fallback;
 }
 
-// An uncached Hub pick downloads first, so the resident model keeps serving the API meanwhile.
 async function startStagedDownload(
   id: string,
   meta: ModelSelectorChangeMeta | undefined,
@@ -116,7 +116,7 @@ function localSelection(
     isDiffusion: meta?.isDiffusion,
     config: meta?.config,
     loadConfig: meta?.config ? undefined : saved,
-    // As in Chat: a per-model config's speculative mode must not become the global preference.
+    // A per-model speculative mode must not become the global preference.
     keepSpeculative: meta?.config !== undefined,
     nativePathToken: meta?.nativePathToken,
     nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
@@ -132,8 +132,7 @@ type PendingDownload = {
   originModel: string | null;
 };
 
-// Starts a staged pick's managed download and loads it on completion, as Chat does. The listener
-// is bound before the start, and a newer pick cancels this one's start result.
+// Bind the download listener before the download starts.
 function useLoadAfterDownload(
   pending: PendingDownload | null,
   setPending: Dispatch<SetStateAction<PendingDownload | null>>,
@@ -146,7 +145,7 @@ function useLoadAfterDownload(
       return;
     }
     setPending(null);
-    // An unload, reload or API switch since the pick means the user moved on.
+    // Skip the load if the user has since unloaded, reloaded or switched.
     if (loadIt && pending.originModel === activeModel) {
       load(pending.id, { ...pending.meta, isDownloaded: true });
     }
@@ -195,7 +194,7 @@ function toModelOptions(
   }));
 }
 
-export function ApiModelLoadControls({
+export const ApiModelLoadControls = steady(function ApiModelLoadControls({
   runtime,
   activeModel,
   residencyKey,
@@ -209,11 +208,11 @@ export function ApiModelLoadControls({
 }: {
   runtime: ReturnType<typeof useChatModelRuntime>;
   activeModel: string | null | undefined;
-  // Not active_model: a kept-model unload or a side load leaves that unchanged.
+  // A kept-model unload or side load leaves active_model unchanged.
   residencyKey: string;
   onSettled: () => void;
   onUnloadActive: () => void;
-  // The page's unload rereads the resident on its second pass, so a load started meanwhile would be unloaded.
+  // A load started during the page's unload would be unloaded.
   unloading: boolean;
   configRequest?: ModelConfigHandoffRequest | null;
   onConfigRequestAdopted?: (requestId: string) => void;
@@ -242,15 +241,12 @@ export function ApiModelLoadControls({
     onLastLoadChanged?.();
   }, [refresh, refreshLocalModels, onLastLoadChanged]);
 
-  // Opened during render, as the picker adopts the request, so the same pass mounts its page.
   const [openedRequestId, setOpenedRequestId] = useState<string | null>(null);
   if (configRequest && configRequest.requestId !== openedRequestId) {
     setOpenedRequestId(configRequest.requestId);
     setSelectorOpen(true);
   }
 
-  // An API auto-switch changes the resident model behind Chat's store; this page's own loads
-  // reconcile themselves.
   // biome-ignore lint/correctness/useExhaustiveDependencies: residencyKey is the trigger, not an input
   useEffect(() => {
     if (activeModel === undefined) {
@@ -291,7 +287,6 @@ export function ApiModelLoadControls({
       setActionError(null);
       setSelectorOpen(false);
       if (meta && wantsDownloadManagerStaging({ id: value, ...meta })) {
-        // A repeat pick of the download already pending keeps it rather than starting another.
         setPendingDownload((current) =>
           current?.id === value &&
           (current.meta.ggufVariant ?? null) === (meta.ggufVariant ?? null)
@@ -360,8 +355,6 @@ export function ApiModelLoadControls({
   const { id: effectiveModel, ggufVariant: activeGgufVariant } =
     monitorSelection(activeModel);
   const isLoaded = Boolean(activeModel);
-  // Chat's live settings describe the resident only when its checkpoint is the one the monitor reports.
-  // The monitor reports a local GGUF by its public id (file stem), Chat's runtime by its path.
   const runtimeIsResident =
     isLoaded &&
     runtimeCheckpoint != null &&
@@ -373,11 +366,12 @@ export function ApiModelLoadControls({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels: NO_EXTERNAL_MODELS,
       onPick: (value, meta) => {
         handlePick(value, meta);
       },
-      // The page unload skips the runtime's load guard, so a replacement mid-load would land after it.
+      // Page unload skips the load guard; a mid-load replacement would land after it.
       eject: (modelId) => {
         if (!busy) {
           handleEject(modelId);
@@ -400,7 +394,7 @@ export function ApiModelLoadControls({
       },
       deleteDisabled: modelLoading,
       activeModelConfig: runtimeIsResident ? runtimeConfig : null,
-      // Only the file the server holds: two files can share the monitor's stem.
+      // Pass only the file the server holds: two files can share the monitor's stem.
       activeModelCheckpoint:
         runtimeIsResident && runtimeCheckpoint === residentCheckpoint
           ? runtimeCheckpoint
@@ -456,4 +450,4 @@ export function ApiModelLoadControls({
       ) : null}
     </div>
   );
-}
+}, ["onSettled", "onUnloadActive", "onConfigRequestAdopted", "onEjectAll"]);

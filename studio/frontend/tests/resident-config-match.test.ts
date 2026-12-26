@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Remembered configs pass without forceReload, so adopting on identity alone drops settings. */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -50,7 +48,6 @@ const BLANK = {
 
 const DEFAULTS = {};
 
-/** Four fields are not per-model: the applier resolves them, and the load sends the result. */
 const STANDING = {
   speculativeType: "auto",
   gpuMemoryMode: "auto" as const,
@@ -61,7 +58,6 @@ const STANDING = {
     customContextLength ?? 0,
   parallelSlots: 1,
   splitRatio: null,
-  // The comparator must normalize the speculative mode on both sides.
   normalizeSpeculative: (v: string | null | undefined) =>
     v == null || !String(v).trim()
       ? null
@@ -185,7 +181,6 @@ const FIELDS: {
     differs: { gpu_memory_mode: "auto" },
   },
   {
-    // The backend compares offload knobs only under Manual, MoE count only with a layer pin.
     name: "GPU layers",
     config: { gpuMemoryMode: "manual", gpuLayers: 20 },
     same: { gpu_memory_mode: "manual", gpu_layers: 20 },
@@ -219,7 +214,6 @@ for (const field of FIELDS) {
     );
   });
   test(`a ${field.name} the resident load never reported is a real reload`, () => {
-    // A backend that does not echo the field cannot prove agreement.
     assert.equal(matches({}, { ...BLANK, ...field.config }), false);
   });
 }
@@ -230,7 +224,6 @@ test("Auto adopts a resident model the backend reported as Auto", () => {
 });
 
 test("GPU placement compares as an order, not as a set", () => {
-  // Position decides which card takes the prompt, so a reorder is a different placement.
   assert.equal(
     matches(
       { requested_gpu_ids: [3, 1, 0] },
@@ -255,7 +248,6 @@ test("automatic placement does not adopt a load pinned to chosen GPUs", () => {
   assert.equal(matches({}, { ...BLANK, selectedGpuIds: null }), true);
 });
 
-/** The three states of llamaExtraArgs are load-bearing; see PerModelConfig. */
 test("llama args never read by this copy express no opinion", () => {
   assert.equal(
     matches({ requested_llama_extra_args: ["--verbose"] }, { ...BLANK }),
@@ -282,7 +274,7 @@ test("llama args the user cleared only agree with a load that has none", () => {
 });
 
 test("llama args differing only in order are a real reload", () => {
-  // argv order changes what llama-server does; unlike GPU ids these are not a set.
+  // argv order changes llama-server behaviour, unlike GPU ids.
   assert.equal(
     matches(
       { requested_llama_extra_args: ["b", "a"] },
@@ -292,7 +284,6 @@ test("llama args differing only in order are a real reload", () => {
   );
 });
 
-/** tensorParallel is the one non-nullable field, so it always has an opinion. */
 test("tensor parallel off agrees with a status that omits the field", () => {
   assert.equal(matches({}, { ...BLANK, tensorParallel: false }), true);
 });
@@ -304,12 +295,10 @@ test("tensor parallel off is a reload when the resident load split tensors", () 
   );
 });
 
-/** maxSeqLength never reaches llama-server, so it cannot force a reload. */
 test("a generation cap alone still adopts the resident model", () => {
   assert.equal(matches(DEFAULTS, { ...BLANK, maxSeqLength: 2048 }), true);
 });
 
-/** Zero is a real value in this API (0 = Auto for context, 0 layers = CPU only). */
 test("zero is a pinned value, not an absent one", () => {
   const manual = { ...BLANK, gpuMemoryMode: "manual" as const };
   assert.equal(
@@ -353,7 +342,6 @@ test("one differing field among many agreeing ones is still a reload", () => {
   assert.equal(matches({ ...status, cache_type_kv: "f16" }, config), false);
 });
 
-/** The config and lease gates must be checked before the reload is decided. */
 test("selectModel weighs the config and the lease before confirming a reload", () => {
   const configCheck = USE_CHAT_MODEL_RUNTIME.search(/residentRuntimeMatchesConfig\(\s*status/);
   const identityCheck = USE_CHAT_MODEL_RUNTIME.indexOf("residentModelMatchesPick(status");
@@ -368,8 +356,7 @@ test("selectModel weighs the config and the lease before confirming a reload", (
   assert.ok(confirmPrompt > 0, "selectModel no longer confirms running chats");
   assert.ok(identityCheck < confirmPrompt);
   assert.ok(configCheck < confirmPrompt);
-  // A leased native file's label can be shared and the lease is only written by a load.
-  // Scoped to the adoption short-circuit, since residency is also checked when cancelling.
+  // Native-lease picks must load: labels can be shared and only a load writes the lease.
   const guard = USE_CHAT_MODEL_RUNTIME.lastIndexOf(
     "if (!forceReload && !nativePathToken) {",
     confirmPrompt,
@@ -388,7 +375,6 @@ test("selectModel weighs the config and the lease before confirming a reload", (
   );
 });
 
-/** Standing fields resolve from a preference or constant, so unset is not silence. */
 test("an unset speculative mode is the standing preference, not silence", () => {
   assert.equal(
     matches({ ...DEFAULTS, speculative_type: "mtp" }, BLANK, {
@@ -425,7 +411,7 @@ test("the speculative mode is normalized on both sides", () => {
 });
 
 test("the GPU pick is compared after reconciliation, not as saved", () => {
-  // performLoad reconciles saved ids by namespace, so compare the reconciled ids.
+  // performLoad reconciles saved ids by namespace.
   const dropped = { ...STANDING, reconcileGpuIds: () => null };
   assert.equal(
     matches(
@@ -459,7 +445,6 @@ test("the GPU pick is compared after reconciliation, not as saved", () => {
 });
 
 test("an unset context length is resolved the way the load resolves it", () => {
-  // An Auto GGUF resolves to 0; any positive resolution must equal the recorded request.
   assert.equal(
     matches({ ...DEFAULTS, requested_context_length: 0 }, BLANK),
     true,
@@ -485,7 +470,7 @@ test("an unset context length is resolved the way the load resolves it", () => {
 });
 
 test("an unset slot count is the server default, not null", () => {
-  // _resolve_parallel_slots stores the server default, so the status never echoes null.
+  // The status echoes the server default slot count, never null.
   assert.equal(
     matches({ ...DEFAULTS, requested_parallel_slots: 4 }, BLANK, {
       ...STANDING,
@@ -521,7 +506,6 @@ test("an unset slot count is the server default, not null", () => {
 });
 
 test("a pick naming the fitted subset of a wider pool is not a reload", () => {
-  // matches_gpu_ids accepts the request or the fitted pool.
   assert.equal(
     matches(
       { ...DEFAULTS, requested_gpu_ids: [0, 1], gpu_ids: [0] },
@@ -543,7 +527,7 @@ test("a pick naming the fitted subset of a wider pool is not a reload", () => {
     ),
     false,
   );
-  // An absent echo is no placement, not Automatic, or unpinned picks adopt pinned servers.
+  // An absent echo is not Automatic, or unpinned picks adopt pinned servers.
   assert.equal(
     matches({ ...DEFAULTS, requested_gpu_ids: [0, 1] }, BLANK),
     false,
@@ -551,7 +535,6 @@ test("a pick naming the fitted subset of a wider pool is not a reload", () => {
 });
 
 test("a retry arm that records no fallback reason still declines the shortcut", () => {
-  // Two retry arms leave spec_fallback_reason null, so the reason alone is not enough.
   assert.equal(
     residentSpeculativeNeedsRepair(
       { spec_fallback_reason: null, spec_dflash_retry_pending: true },
@@ -656,7 +639,7 @@ test("an MLX resident is judged on its speculative settings, a standing ngram re
   const deep = { ...BLANK, speculativeType: "mtp", specDraftNMax: 6 };
   assert.equal(matches({ ...mlx, speculative_type: "mtp", spec_draft_n_max: 6 }, deep), true);
   assert.equal(matches({ ...mlx, speculative_type: "mtp", spec_draft_n_max: 4 }, deep), false);
-  // An MLX load reads "+ngram" as its kind, which already copies; GGUF keeps the two apart.
+  // MLX reads "+ngram" as its kind, which already copies; GGUF keeps the two apart.
   const copying = { ...BLANK, speculativeType: "mtp+ngram" };
   assert.equal(matches({ ...mlx, speculative_type: "mtp" }, copying), true);
   assert.equal(matches({ ...DEFAULTS, speculative_type: "mtp" }, copying), false);
@@ -688,7 +671,7 @@ test("MLX-only load settings are judged on an MLX resident, not on a transformer
 });
 
 test("a non-GGUF resident is not judged on a GGUF invocation field", () => {
-  // requested_context_length is GGUF-only, so its absence on safetensors/MLX is not 0.
+  // requested_context_length is GGUF-only, so its absence elsewhere is not 0.
   assert.equal(
     matches({ ...DEFAULTS, is_gguf: false }, BLANK, {
       ...STANDING,
@@ -721,7 +704,6 @@ test("a non-GGUF resident is not judged on a GGUF invocation field", () => {
 });
 
 test("a hidden MoE count under Auto layers is not a reload", () => {
-  // _runtime_matches_intent compares nCpuMoe only under Manual with a non-negative pin.
   assert.equal(
     matches({ ...DEFAULTS, n_cpu_moe: 0 }, { ...BLANK, nCpuMoe: 8 }),
     true,
@@ -745,7 +727,7 @@ test("a hidden MoE count under Auto layers is not a reload", () => {
 });
 
 test("a standalone .gguf never reaches the drafter retry arm", () => {
-  // The arm is guarded on gguf_path being None, so a directly loaded file dedupes.
+  // The retry arm requires gguf_path None, so a direct .gguf load dedupes.
   const status = {
     spec_fallback_reason: "drafter_not_found",
     spec_drafter_kind: "mtp",
@@ -774,7 +756,6 @@ test("a standalone .gguf never reaches the drafter retry arm", () => {
 });
 
 test("a permanently absent drafter does not decline the shortcut", () => {
-  // Two drafter kinds are permanently absent, and retrying them relaunches forever.
   assert.equal(
     residentSpeculativeNeedsRepair(
       {
@@ -838,7 +819,7 @@ test("a permanently absent drafter does not decline the shortcut", () => {
 });
 
 test("a tensor split the architecture gate normalized away still matches", () => {
-  // The gate rewrites tensor-parallel to layer mode, so status false still matches a true request.
+  // The arch gate rewrites tensor-parallel to layer mode, so false still matches true.
   const gated = {
     ...DEFAULTS,
     tensor_parallel: false,
@@ -877,7 +858,7 @@ test("a tensor split the architecture gate normalized away still matches", () =>
 });
 
 test("the arch-gate excuse reads the resolved split, not the toggle", () => {
-  // --split-mode tensor in pass-through args can request the split the toggle does not.
+  // Pass-through --split-mode tensor can request a split the toggle does not.
   assert.equal(
     matches(
       {
@@ -954,7 +935,7 @@ test("a malformed manual layer override declines rather than normalizing away", 
 });
 
 test("a virtualised Metal host cannot disagree about placement", () => {
-  // Paravirtual hosts normalize every GGUF request to manual zero layers before comparing.
+  // Paravirtual hosts normalize every GGUF request to manual zero layers.
   const pv = {
     ...DEFAULTS,
     gpu_placement_paravirtual: true,
@@ -1009,18 +990,14 @@ test("a diffusion resident is not judged on the chat-only invocation fields", ()
 });
 
 test("a diffusion pick matches its lowest GPU or the GPUs it split over (#6347)", () => {
-  // Fits one card: the runner reports only the lowest picked GPU.
   const single = { ...DEFAULTS, is_diffusion: true, requested_gpu_ids: [0], gpu_ids: [0] };
   assert.equal(matches(single, { ...BLANK, selectedGpuIds: [1, 0] }), true);
-  // Too big for one card: it reports the whole sorted pick it split over.
   const split = { ...DEFAULTS, is_diffusion: true, requested_gpu_ids: [0, 1], gpu_ids: [0, 1] };
   assert.equal(matches(split, { ...BLANK, selectedGpuIds: [1, 0] }), true);
-  // Narrowing that pick to one card is a reload.
   assert.equal(matches(split, { ...BLANK, selectedGpuIds: [0] }), false);
 });
 
 test("a dropped diffusion split is rechecked once the shim can apply it", () => {
-  // Once the shim gains --ngl support, the retained request must reload to apply the split.
   const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: 12 };
   const dropped = {
     ...DEFAULTS,
@@ -1060,7 +1037,6 @@ test("a dropped diffusion split is rechecked once the shim can apply it", () => 
 });
 
 test("a diffusion pick is reduced to its lowest GPU, as the backend reduces it", () => {
-  // A diffusion runner drives only the lowest GPU id, which is all the status reports.
   const diffusion = { ...DEFAULTS, is_diffusion: true, requested_gpu_ids: [1] };
   assert.equal(matches(diffusion, { ...BLANK, selectedGpuIds: [3, 1] }), true);
   assert.equal(matches(diffusion, { ...BLANK, selectedGpuIds: [1] }), true);
@@ -1076,7 +1052,7 @@ test("a diffusion pick is reduced to its lowest GPU, as the backend reduces it",
 });
 
 test("no llama.cpp invocation field decides against a non-GGUF resident", () => {
-  // Non-GGUF /load never reads llama.cpp flags, so they must not force a reload.
+  // Non-GGUF /load never reads llama.cpp flags.
   const resident = { ...DEFAULTS, is_gguf: false };
   assert.equal(
     matches(resident, {
@@ -1145,7 +1121,7 @@ test("a diffusion resident is judged on its NGL, not on the placement fields", (
 });
 
 test("a model switch is judged on the defaults it resets to, not the outgoing settings", () => {
-  // performLoad clears per-model fields on a switch, so compare against defaults, not outgoing.
+  // performLoad clears per-model fields on a switch.
   const outgoing = { ...BLANK, nParallel: 4 };
   const reset = {
     ...DEFAULT_ISH,
@@ -1176,7 +1152,7 @@ test("a model switch is judged on the defaults it resets to, not the outgoing se
 });
 
 test("a pass-through split mode decides the tensor-parallel comparison", () => {
-  // An explicit --split-mode last-wins over the toggle before the comparator sees it.
+  // An explicit --split-mode overrides the toggle before comparison.
   assert.equal(
     matches(
       {
@@ -1213,7 +1189,7 @@ test("a pass-through split mode decides the tensor-parallel comparison", () => {
 });
 
 test("a manual pass-through layer count is compared as the field it becomes", () => {
-  // The route moves the last -ngl into gpu_layers and strips the flag before comparing.
+  // The route moves the last -ngl into gpu_layers and strips the flag.
   const manual = { ...BLANK, gpuMemoryMode: "manual" as const };
   const running = {
     ...DEFAULTS,
@@ -1323,7 +1299,7 @@ test("unset GPU layers and CPU MoE layers resolve to Auto and 0", () => {
 });
 
 test("no config at all still adopts, whatever the resident runtime is", () => {
-  // The load path reads the live runtime, which was hydrated from the resident model.
+  // The load path reads the live runtime, hydrated from the resident model.
   assert.equal(
     matches(
       {
@@ -1338,7 +1314,6 @@ test("no config at all still adopts, whatever the resident runtime is", () => {
   );
 });
 
-/** The applier resolves unset nullable fields to null, so a blank pick asks for the default. */
 test("unset nullable settings ask for the default, not for the resident value", () => {
   const pinnedResident = {
     ...DEFAULTS,
@@ -1395,7 +1370,6 @@ test("a blank chat template agrees with a load that has none", () => {
   );
 });
 
-/** Retryable drafter failures must reload; permanent downgrades must not prompt each pick. */
 test("a retryable drafter failure declines the shortcut", () => {
   for (const reason of [
     "drafter_not_found",
@@ -1413,7 +1387,7 @@ test("a retryable drafter failure declines the shortcut", () => {
 });
 
 test("a repaired drafter has to reach the backend to be re-checked", () => {
-  // The remedy replaces the sidecar in place, and adoption would skip the re-check.
+  // Adoption would skip the re-check of a sidecar repaired in place.
   for (const mode of ["auto", "mtp", "mtp+ngram"]) {
     assert.equal(
       residentSpeculativeNeedsRepair(
@@ -1424,7 +1398,7 @@ test("a repaired drafter has to reach the backend to be re-checked", () => {
       `drafter_unloadable under ${mode} must reload`,
     );
   }
-  // No sendsGgufPath exclusion: this re-check is in the drafter comparison, not the refetch.
+  // No sendsGgufPath exclusion: this re-check is in the drafter comparison.
   assert.equal(
     residentSpeculativeNeedsRepair(
       { spec_fallback_reason: "drafter_unloadable", spec_drafter_kind: "mtp" },
@@ -1475,7 +1449,7 @@ test("a healthy runtime and a pick wanting no drafter both stay on the shortcut"
       `${mode} must not reload`,
     );
   }
-  // A null resolved mode is Auto, which is a speculative mode.
+  // A null resolved mode is Auto, a speculative mode.
   assert.equal(
     residentSpeculativeNeedsRepair(
       { spec_fallback_reason: "drafter_not_found" },
@@ -1485,7 +1459,6 @@ test("a healthy runtime and a pick wanting no drafter both stay on the shortcut"
   );
 });
 
-/** No status echoes maxSeqLength, so the shortcut must carry the picked model's own cap. */
 test("the resident shortcut keeps the picked model's own sequence cap", () => {
   const configCheck = USE_CHAT_MODEL_RUNTIME.search(/residentRuntimeMatchesConfig\(\s*status/);
   const rollback = USE_CHAT_MODEL_RUNTIME.indexOf("restorePreviousConfig();", configCheck);
@@ -1502,7 +1475,6 @@ test("the resident shortcut keeps the picked model's own sequence cap", () => {
     "await confirmStopRunningChatsIfNeeded(",
   );
   assert.ok(reapply < confirmPrompt, "the re-apply escaped the shortcut");
-  // applyPerModelConfigToRuntime resolves an absent cap to the default, not the outgoing cap.
   assert.match(
     USE_CHAT_MODEL_RUNTIME.slice(reapply, reapply + 260),
     /\?\?\s*defaultInferenceParams\.maxSeqLength/,
@@ -1510,11 +1482,11 @@ test("the resident shortcut keeps the picked model's own sequence cap", () => {
   );
 });
 
-/** load_model re-probes audio only on its fast path, so an unprobed model must not skip /load. */
+/** load_model re-probes audio only on its fast path, so an unprobed model must load. */
 test("an outstanding audio probe keeps the shortcut from skipping the load", () => {
   const identity = USE_CHAT_MODEL_RUNTIME.search(/residentModelMatchesPick\(\s*status/);
   const probe = USE_CHAT_MODEL_RUNTIME.indexOf("status.audio_probe_pending !== true", identity);
-  // The route derives gguf_path from the identifier, and the drafter retry is guarded on it.
+  // The route derives gguf_path from the identifier; the drafter retry depends on it.
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
     /\(loadPath \?\? modelId\)\.toLowerCase\(\)\.endsWith\("\.gguf"\)/,
@@ -1526,11 +1498,11 @@ test("an outstanding audio probe keeps the shortcut from skipping the load", () 
   );
   const decision = USE_CHAT_MODEL_RUNTIME.indexOf("const confirmedStatus", identity);
   assert.ok(probe < decision, "the probe check escaped the residency verdict");
-  // Only an explicit true declines: a backend too old to report it behaves as before.
+  // An older backend that omits the flag must not decline.
   assert.match(USE_CHAT_MODEL_RUNTIME.slice(probe - 40, probe + 40), /!== true/);
 });
 
-/** Another tab can swap the resident model during the awaits, so re-read before adopting. */
+/** Another tab can swap the model during the awaits, so re-read before adopting. */
 test("the shortcut re-reads and re-judges the status before adopting", () => {
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
@@ -1554,7 +1526,7 @@ test("the shortcut re-reads and re-judges the status before adopting", () => {
     USE_CHAT_MODEL_RUNTIME.slice(adopt, adopt + 60),
     /applyActiveModelStatusToStore\(confirmedStatus/,
   );
-  // Skipping /load skips the backend's pool update, so the pick's GPU selection must be restored.
+  // Skipping /load skips the pool update, so the pick's GPUs must be restored.
   const restore = USE_CHAT_MODEL_RUNTIME.indexOf("selectedGpuIds: picked", decision);
   const hydrate = USE_CHAT_MODEL_RUNTIME.indexOf("applyActiveModelStatusToStore(", decision);
   assert.ok(
@@ -1568,7 +1540,6 @@ test("the shortcut re-reads and re-judges the status before adopting", () => {
   );
 });
 
-/** With no saved config compare what /load would send: defaults on a switch, else the live store. */
 test("with no saved config the gate compares what the load would send", () => {
   const configCheck = USE_CHAT_MODEL_RUNTIME.search(/residentRuntimeMatchesConfig\(\s*status/);
   assert.ok(
@@ -1589,7 +1560,6 @@ test("with no saved config the gate compares what the load would send", () => {
 });
 
 test("adopting reseeds the slot and batch controls the rollback left behind", () => {
-  // The rollback restores the outgoing model's config, so slot and batch controls must reseed.
   const hydrator = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
   assert.match(
     hydrator.replace(/\s+/g, " "),
@@ -1611,10 +1581,7 @@ test("selectModel asks about a repairable drafter before adopting", () => {
   assert.ok(repairCheck < confirmPrompt);
 });
 
-/**
- * Must agree with the backend's _LEGACY_SPEC_MODE_MAP. The store cannot be imported here,
- * so the function is lifted from source and evaluated.
- */
+/** Must agree with the backend's _LEGACY_SPEC_MODE_MAP. */
 test("the speculative normalizer reads llama.cpp's disable spellings as off", () => {
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
   const start = store.indexOf("export function normalizeSpeculativeType");
@@ -1646,7 +1613,6 @@ test("the speculative normalizer reads llama.cpp's disable spellings as off", ()
   assert.equal(normalize(null), null);
 });
 
-/** Forced ngram-mod stand-down is invisible to settings, so only the repair check reloads. */
 test("a forced ngram stand-down reloads onto an updated binary", () => {
   const stoodDown = {
     spec_fallback_reason: "binary_outdated",
@@ -1680,7 +1646,6 @@ test("a runtime_error resident does not claim its draft depth is the default", (
   }
 });
 
-/** In auto mode the store never holds a split, while the server legitimately reports one. */
 test("an auto tensor-parallel server that reports a split still adopts", () => {
   assert.equal(
     matches(
@@ -1691,7 +1656,7 @@ test("an auto tensor-parallel server that reports a split still adopts", () => {
   );
 });
 
-/** A pending ratio set under Manual survives the switch to Auto and is still sent. */
+/** A ratio set under Manual survives the switch to Auto and is still sent. */
 test("a pending ratio the auto resident is not running is still a reload", () => {
   assert.equal(
     matches(
@@ -1815,7 +1780,7 @@ test("cancelling a load clears the selection unless kept models stay loaded and 
 });
 
 test("reloading one of several stays in its own slot; a new pick with the setting off replaces as before", () => {
-  // /load replaces the model in its own slot, so no preliminary unload is needed.
+  // /load replaces the model in its own slot, so no unload is needed first.
   assert.doesNotMatch(USE_CHAT_MODEL_RUNTIME, /replacesOneOfSeveral/);
   assert.match(USE_CHAT_MODEL_RUNTIME, /const touchesOnlySelected =\s*forceReload &&/);
 });

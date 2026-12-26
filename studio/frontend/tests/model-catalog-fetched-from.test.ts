@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A vendor id with an unsloth mirror stays a one-click download via fetchedFrom, not gated: true (the
-// router would skip it); the nightly check judges the mirror, which holds only while the backend
-// redirects that id, so each fetchedFrom must be a diffusion_families mirror pair (gated or ungated).
+// Each fetchedFrom must be a diffusion_families mirror pair, so the backend redirects that id.
 
 import assert from "node:assert/strict";
 import test from "node:test";

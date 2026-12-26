@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Math must not change the fence share that span density rests on, or the span-free preamble."""
-
 from __future__ import annotations
 
 import re
@@ -25,7 +23,7 @@ FENCE = re.compile(r"```.*?```", re.S)
 DISPLAY = (re.compile(r"\$\$\n(.*?)\n\$\$", re.S), re.compile(r"\\\[\n(.*?)\n\\\]", re.S))
 INLINE = (re.compile(r"\$ ([^$\n]+?) \$"), re.compile(r"\\\( (.+?) \\\)"))
 
-# Measured v1 fence share; math substitutes for prose so it should not drift past 0.005.
+# Fence share before math existed; the span-density calibration rests on it.
 V1_FENCE_SHARE = 0.4754
 FENCE_SHARE_TOLERANCE = 0.005
 
@@ -63,7 +61,6 @@ def test_there_is_both_display_and_inline_math():
 
 
 def test_the_fence_share_is_what_it_was_before_math_existed():
-    # If the fence share moved, the 5.6 chars/span calibration no longer holds.
     texts = _texts()
     total = sum(len(t) for t in texts)
     fenced = sum(len(m.group(0)) for t in texts for m in FENCE.finditer(t))
@@ -71,7 +68,6 @@ def test_the_fence_share_is_what_it_was_before_math_existed():
 
 
 def test_the_preamble_stays_free_of_math_and_fences():
-    # The preamble must stay math-free: it is the zero-cost baseline stretch.
     for index in range(4):
         unit = generate_unit(index)
         head = unit.reasoning[: int(len(unit.reasoning) * 0.20)]
@@ -90,7 +86,7 @@ def test_prose_without_the_math_flag_has_none():
 
 
 def test_every_expression_is_balanced():
-    """Brace balance and empty groups only: KaTeX draws malformed LaTeX as error nodes, not failures."""
+    """KaTeX draws malformed LaTeX as error nodes, not failures."""
     joined = "\n".join(_texts())
     bodies = [m.group(1) for p in DISPLAY for m in p.finditer(joined)]
     bodies += [m.group(1) for p in INLINE for m in p.finditer(joined)]
@@ -106,7 +102,6 @@ def test_every_expression_is_balanced():
 
 
 def test_the_shipped_corpus_matches_the_generator_byte_for_byte():
-    # Fails if the generator changed without re-running `freeze`.
     corpus = Corpus.load()
     for index in range(min(6, len(corpus.manifest["units"]))):
         assert generate_unit(index, corpus.seed).sha256 == corpus.manifest["units"][index]["sha256"]

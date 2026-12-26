@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel fp16 GradScaler on a rank with no gradient at all (gloo CPU, 2 ranks): expert-only training over
-per-expert ModuleList experts where every token routes to rank 0's expert, so rank 1's expert keeps no gradient.
-Every rank's scaler must record an inf check (GradScaler.step asserts otherwise) and agree on skipping the step."""
 
 import multiprocessing
 import os
@@ -166,9 +163,7 @@ def test_a_rank_without_gradients_skips_the_step_with_its_peers():
     results = _spawn("_case_no_grad_rank", poison = True)
     _ok(results)
     assert [r["params"] for r in results] == [1, 1], results
-    assert all(
-        "crash" not in r for r in results
-    ), results  # main: rank 1 "No inf checks were recorded"
+    assert all("crash" not in r for r in results), results
     assert [r["scale"] for r in results] == [0.5, 0.5], results
     assert [r["stepped"] for r in results] == [False, False], results
 

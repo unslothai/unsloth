@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#12842: a CUDA source build on a driver below CUDA 12.4 passes GGML_CUDA_COMPRESSION_MODE=none."""
-
 from __future__ import annotations
 
 import re
@@ -21,7 +19,7 @@ SETUP_PS1_TEXT = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "u
 
 
 def _usable_bash():
-    # On Windows a bare which() can find System32's WSL bash.exe with no distro behind it.
+    # On Windows, which() can find WSL's bash.exe with no distro behind it.
     exe = shutil.which("bash")
     if exe is None:
         return None
@@ -42,7 +40,7 @@ def _usable_bash():
 BASH = _usable_bash()
 PWSH = shutil.which("pwsh")
 
-# (driver CUDA version as the scripts parse it, needs uncompressed kernels)
+# (driver CUDA, needs uncompressed kernels)
 CASES = [
     ("11.8", True),
     ("12.0", True),
@@ -103,7 +101,6 @@ def test_setup_ps1_decision():
         f"Write-Output ('{driver}=' + (Test-CudaDriverNeedsUncompressedFatbin -DriverMaxCuda '{driver}'))\n"
         for driver, _ in CASES
     )
-    # $null is what the script holds when no driver was detected.
     calls += (
         "Write-Output ('null=' + (Test-CudaDriverNeedsUncompressedFatbin -DriverMaxCuda $null))\n"
     )
@@ -137,8 +134,7 @@ def test_setup_ps1_wires_the_flag_into_the_cuda_build():
     block = SETUP_PS1_TEXT[on : SETUP_PS1_TEXT.index('$CmakeArgs += "-DCMAKE_CUDA_COMPILER=', on)]
     assert "Test-CudaDriverNeedsUncompressedFatbin -DriverMaxCuda $script:DriverMaxCuda" in block
     assert "-DGGML_CUDA_COMPRESSION_MODE=none" in block
-    # $DriverMaxCuda is local to Resolve-CudaToolkit; the build reads the published copy.
-    # Its body holds column-0 braces, so slice to the publish block that ends it.
+    # $DriverMaxCuda is local; the build reads the published copy.
     start = SETUP_PS1_TEXT.index("function Resolve-CudaToolkit {")
     resolve = SETUP_PS1_TEXT[
         start : SETUP_PS1_TEXT.index("$script:CudaToolkitReady = $true\n}", start)

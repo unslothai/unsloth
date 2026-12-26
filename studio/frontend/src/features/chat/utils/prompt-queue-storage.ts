@@ -14,10 +14,11 @@ import {
   keepDraftFiles,
   savedDraftFiles,
 } from "./draft-files.ts";
+import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
-type StoredFile = { name: string; type: string; text: string; base64?: string };
+type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
 
 type ChannelMessage =
   | { type: "alive"; tabId: string }
@@ -25,16 +26,16 @@ type ChannelMessage =
 
 type Claim = {
   refused: boolean;
-  /** Reads and removes at once, so what an owner sent since the claim is not sent again. */
+  /** Reads and removes at once, so prompts sent since the claim aren't resent. */
   result: Promise<(() => QueuedPrompt[]) | null>;
 };
 
-// account-transition.ts clears "unsloth" keys on an account switch.
+// account-transition.ts clears "unsloth" keys on account switch.
 const KEY_PREFIX = "unsloth_prompt_queue:";
 const CLAIM_WAIT_MS = 200;
-// localStorage holds about 5 MB for the whole app, so larger files go to the drafts' file store.
+// localStorage holds about 5 MB app-wide; larger files use the file store.
 const MAX_INLINE_FILE_BYTES = 100_000;
-// Another tab's newest reference may not be visible in this one yet.
+// Another tab's newest reference may not be visible here yet.
 const UNUSED_FILES_AGE_MS = 60_000;
 
 const tabId = `${Date.now()}-${Math.random()}`;
@@ -95,7 +96,6 @@ function writeStorage(key: string, value: string | null): boolean {
   }
 }
 
-/** Another tab took this tab's copy while it could not answer, or deleted the chat. */
 export function isPromptQueueTakenOver(threadId: string): boolean {
   if (!savedQueues.get(threadId)?.written) return false;
   try {
@@ -113,6 +113,7 @@ function serializeFiles(files: File[] | undefined): StoredFile[] | undefined {
       type: file.type,
       text: cachedTextAttachment(file) ?? "",
       ...(bytes && { base64: btoa(strFromU8(bytes, true)) }),
+      projectPlace: projectPlaceOf(file),
     };
   });
 }
@@ -151,11 +152,11 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   return { prompt, storedFiles: { id, names: attachments?.map(({ name }) => name) ?? [] } };
 }
 
-function restoreFile({ name, type, text, base64 }: StoredFile): File {
+function restoreFile({ name, type, text, base64, projectPlace }: StoredFile): File {
   const bytes = base64 === undefined ? undefined : new Uint8Array(strToU8(atob(base64), true));
   const file = new File([bytes ?? text], name, { type });
   rememberTextAttachment(file, text, bytes);
-  return file;
+  return withProjectPlace(file, projectPlace);
 }
 
 function readStoredQueue(key: string) {
@@ -262,7 +263,6 @@ async function abandonedKeys(threadId?: string) {
   );
 }
 
-/** Asks without claiming, so a tab opening the chat still wins. */
 export async function findSavedPromptQueues(): Promise<string[]> {
   void dropUnusedQueuedFiles(
     Date.now() - UNUSED_FILES_AGE_MS,
@@ -287,7 +287,7 @@ export function claimPromptQueue(threadId: string): Claim["result"] {
         const prompts = keys.flatMap((key) => parseStoredQueue(key, loaded));
         const fileIds = storedFileIds(keys);
         for (const key of keys) writeStorage(key, null);
-        // After the caller queued the prompts again, which stores the files under their new ids.
+        // Deferred until the caller requeues, which stores the files under new ids.
         queueMicrotask(() => dropStoredFiles(fileIds));
         return prompts;
       };
