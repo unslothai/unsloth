@@ -326,7 +326,7 @@ def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, wind
                 for got, want in zip(gots, wants)
             )
         except torch.OutOfMemoryError:
-            return False
+            return False  # Not cached: no verdict on the kernel.
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
                 raise
@@ -351,7 +351,7 @@ def _efficient_varlen_takes(
             ok = ok and {"cu_seqlens_q", "scale"} <= names
             schema = torch.ops.aten._efficient_attention_backward.default._schema
             ok = ok and "cu_seqlens_q" in {argument.name for argument in schema.arguments}
-            # torch 2.11 added the window; older builds take the rows without one.
+            # A build without the window argument still takes rows that have none.
             windows = "window_size" in names and "window_size" in {a.name for a in schema.arguments}
         except Exception:
             ok = windows = False
