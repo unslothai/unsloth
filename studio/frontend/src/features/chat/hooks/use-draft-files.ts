@@ -3,8 +3,8 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
-import { draftMemoryIsOff, keepDraftMemoryOff } from "../utils/composer-draft";
+import { draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
+import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
@@ -34,9 +34,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     [],
   );
   const save = useCallback(
-    (key: string) =>
-      // Until the files are saved, a tab with the older ones can clear the choice.
-      void keepDraftFiles(key, unsentFiles(key, shown(), refused.current)).then(() => draftMemoryIsOff(key) && keepDraftMemoryOff(key, true)),
+    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(), refused.current)),
     [shown],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ids say when the attachments changed

@@ -432,6 +432,7 @@ import {
   draftMemoryIsOff,
   flushComposerDraft,
   moveDraftMemoryOff,
+  saveDraftFiles,
   latestDraft,
   NEW_CHAT_DRAFT_ID,
   stageComposerDraft,
@@ -5414,7 +5415,7 @@ const Composer: FC<{
           if (!draftKey || unsentFrom.temporary) return;
           writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
           const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
-          if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
+          if (files.length > 0) void draftFiles(draftKey).then((kept) => saveDraftFiles(draftKey, [...files, ...kept]));
           return;
         }
         const composer = aui.composer();

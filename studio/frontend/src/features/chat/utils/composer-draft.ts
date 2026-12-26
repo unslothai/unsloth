@@ -157,6 +157,12 @@ function storeMemoryOff(key: string): void {
   });
 }
 
+/** Until the files are saved, a tab with the older ones can clear the choice, so Off is stored again after. */
+export async function saveDraftFiles(key: string, files: readonly File[]): Promise<void> {
+  await keepDraftFiles(key, files);
+  if (draftMemoryIsOff(key)) keepDraftMemoryOff(key, true);
+}
+
 /** Goes with the text and pastes that replace those in the other slot. */
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);

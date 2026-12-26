@@ -644,6 +644,7 @@ export {
   composerDraftKey,
   draftMemoryIsOff,
   moveDraftMemoryOff,
+  saveDraftFiles,
   composerPasteDraftKey,
   readComposerDraft,
   readPasteDraft,

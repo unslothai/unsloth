@@ -692,6 +692,28 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   saved();
   await view.settle();
   assert.notEqual(localStorage.getItem(stored), null);
+
+  const { unsentFiles: _, ...helpers } = first;
+  const scope = {
+    ...helpers,
+    aui: { composer: () => ({ getState: () => ({ text: "", attachments: [{ file: new File(["x"], "sent.pdf", { lastModified: 1 }) }] }) }) },
+    composerIdentity: "sent",
+    draftKeyRef: { current: key },
+    draftScopeRef: { current: key },
+    INCOGNITO_DRAFT_SCOPE: "temporary",
+    justSentRef: {},
+    stillOnScreen: () => false,
+    pastedTextOf: () => undefined,
+    returnDraftMemoryOff: (slot: string) => first.keepDraftMemoryOff(slot, true),
+  };
+  const fail = new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
+  for (const tab of [first, old]) await tab.keepDraftFiles(key, []);
+  saving = new Promise((done) => (saved = done));
+  fail();
+  assert.equal(await switchOn(old), true, "the file that comes back is not saved yet");
+  saved();
+  await new Promise((done) => later(done, 5));
+  assert.deepEqual([rows.has(key), localStorage.getItem(stored) !== null], [true, true]);
 });
 
 test("a private file added while older files are still read keeps Memory off", async () => {

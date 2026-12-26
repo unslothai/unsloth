@@ -528,7 +528,7 @@ test("a message whose file fails while sending comes back, above what was typed 
       INCOGNITO_DRAFT_SCOPE: "temporary",
       pastedTextOf: () => undefined,
       draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
-      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
+      saveDraftFiles: (...entry: unknown[]) => stored.push(entry),
       latestDraft: () => typedSince,
       writeComposerDraft: (...entry: string[]) => stored.push(entry),
     })();
