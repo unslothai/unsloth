@@ -3690,10 +3690,16 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    return not template or any(
-        _template_replays_past_thought(template, preserve_thinking, tool_turn) is not False
+    if not template:
+        return True
+    shown = {
+        _template_replays_past_thought(template, preserve_thinking, tool_turn)
         for tool_turn in (False, True)
-    )
+    }
+    if True in shown or shown == {None}:
+        return True
+    # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
+    return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
@@ -15402,7 +15408,7 @@ _QWEN4_PROMPT_ROOM = {
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    """Only for the launches it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
@@ -15410,7 +15416,7 @@ def _qwen4_prompt_room_env(
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
@@ -17850,7 +17856,7 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
-        host = _x86_64_linux,
+        host = _x86_64_linux_or_windows,
         value = "25",
     ),
     _PinOptIn(
@@ -69120,6 +69126,10 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                if truncation and truncation.pop("thoughts_off", False):
+                    preserve_thinking = False
+                    _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                    payload["chat_template_kwargs"] = _reasoning_kw
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -70278,8 +70288,22 @@ class LlamaCppBackend:
             )
 
         _document_shortened = False
+        _live_payload: dict = {}
 
         def _fit_with_document(messages, **fit):
+            nonlocal preserve_thinking, _reasoning_kw
+            fitted, truncation = _fit_around_document(messages, **fit)
+            if truncation and truncation.pop("thoughts_off", False):
+                preserve_thinking = False
+                _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                # A respawn or a continuation sends a payload built before this fit once more.
+                _live_payload["chat_template_kwargs"] = {
+                    **(_live_payload.get("chat_template_kwargs") or {}),
+                    "preserve_thinking": False,
+                }
+            return fitted, truncation
+
+        def _fit_around_document(messages, **fit):
             nonlocal _document_shortened
             call_id = _document_call_id
             if _auto and _auto.get("long"):
@@ -70684,6 +70708,7 @@ class LlamaCppBackend:
             """Evicts older turns from a continuation one eviction short, using the plain fit only, not the full preflight (which would archive and recall again)."""
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
+            _kept_thoughts = preserve_thinking
             try:
                 _fitted, _truncation = _fit_with_document(
                     list(candidate),
@@ -70711,7 +70736,7 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return None
+                return _fitted if preserve_thinking is not _kept_thoughts else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -71379,6 +71404,7 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
                 payload["chat_template_kwargs"] = _reasoning_kw
@@ -74804,6 +74830,7 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
         _budget = self._window_thinking_budget(
