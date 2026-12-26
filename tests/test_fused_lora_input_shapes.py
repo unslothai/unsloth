@@ -260,7 +260,7 @@ def test_shared_flag_keeps_apply_qkv_identity():
     assert block.apply_qkv is fast_lora.apply_lora_qkv
 
 
-def _tiny_peft_model(model_type):
+def _tiny_peft_model(model_type, num_hidden_layers = 1):
     import transformers
     from peft import LoraConfig, get_peft_model
 
@@ -268,7 +268,7 @@ def _tiny_peft_model(model_type):
         vocab_size = 64,
         hidden_size = 32,
         intermediate_size = 64,
-        num_hidden_layers = 1,
+        num_hidden_layers = num_hidden_layers,
         num_attention_heads = 2,
         num_key_value_heads = 2,
     )
@@ -301,10 +301,7 @@ def _tiny_peft_model(model_type):
     )
 
 
-@pytest.mark.parametrize(
-    "model_type,shared", [("cohere", False), ("falcon_h1", True), ("llama", False)]
-)
-def test_patch_peft_model_marks_parallel_blocks(monkeypatch, model_type, shared):
+def _patch_peft_model(monkeypatch, model):
     from transformers.trainer import Trainer
     from unsloth.models.llama import FastLlamaModel
 
@@ -312,9 +309,28 @@ def test_patch_peft_model_marks_parallel_blocks(monkeypatch, model_type, shared)
         raise AssertionError("not called")
 
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
-    model = FastLlamaModel.patch_peft_model(
-        _tiny_peft_model(model_type), use_gradient_checkpointing = False
-    )
+    return FastLlamaModel.patch_peft_model(model, use_gradient_checkpointing = False)
+
+
+@pytest.mark.parametrize(
+    "model_type,shared", [("cohere", False), ("falcon_h1", True), ("llama", False)]
+)
+def test_patch_peft_model_marks_parallel_blocks(monkeypatch, model_type, shared):
+    model = _patch_peft_model(monkeypatch, _tiny_peft_model(model_type))
     attention = model.base_model.model.model.layers[0].self_attn
     assert attention.apply_qkv is fast_lora.apply_lora_qkv
     assert attention.__dict__.get(fast_lora._QKV_INPUT_SHARED, False) is shared
+
+
+@pytest.mark.parametrize("activation", [torch.nn.ReLU, torch.nn.GELU])
+def test_swiglu_checks_the_activation_of_each_layer(monkeypatch, activation):
+    model = _tiny_peft_model("llama", num_hidden_layers = 2)
+    first, second = model.base_model.model.model.layers
+    first.mlp.act_fn = activation()
+    original = first.mlp.forward
+    _patch_peft_model(monkeypatch, model)
+
+    assert first.mlp.forward == original
+    assert second.mlp.forward.__func__ is fast_lora.apply_lora_mlp_swiglu
+    assert first.self_attn.apply_qkv is fast_lora.apply_lora_qkv
+    assert first.self_attn.apply_o is fast_lora.apply_lora_o
