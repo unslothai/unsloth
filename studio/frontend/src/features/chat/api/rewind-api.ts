@@ -5,7 +5,7 @@ import { authFetch } from "@/features/auth";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import type { RewindResult } from "../utils/rewind";
 
-/** 409 during a tool call or generation. */
+/** 409 in a tool call or generation. */
 export async function rewindChatThread(
   threadId: string,
   body: {

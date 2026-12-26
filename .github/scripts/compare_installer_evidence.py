@@ -118,7 +118,7 @@ def normalise_line(line: str) -> str:
     for pattern, replacement, _why, _in_scripts in _NORMALISERS:
         out = pattern.sub(replacement, out)
     out = _VERSION_PATTERN.sub(lambda m: f"{m.group(1)}/<version>", out)
-    # Keep leading indent: it is part of the pinned REQUIRED_OUTPUT.
+    # Keep leading indent: REQUIRED_OUTPUT pins it.
     return out.rstrip()
 
 

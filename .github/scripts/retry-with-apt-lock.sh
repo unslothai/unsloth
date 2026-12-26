@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Runs an apt-using command (or playwright install --with-deps) with per-attempt timeouts and retries.
+# Retries apt commands and playwright install --with-deps, with per-attempt timeouts.
 set -uo pipefail
 
 ATTEMPTS="${RETRY_ATTEMPTS:-3}"
@@ -63,7 +63,7 @@ release_apt_locks() {
   sleep 5
 }
 
-# apt fails over only on errors, so a slow mirror never times out (runner-images #14823).
+# apt fails over only on errors, not on a slow mirror (runner-images #14823).
 APT_MIRRORS="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
 MIRROR_PROBE_SECONDS="${APT_MIRROR_PROBE_SECONDS:-5}"
 
@@ -139,7 +139,7 @@ stop_orphaned_apt() {
   sleep 2
 }
 
-# Mirrors publish amd64v3 after baseline, so installs can 404 (runner-images #15409).
+# Mirrors publish amd64v3 late, so installs can 404 (runner-images #15409).
 APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
 
 use_baseline_apt_arch() {
@@ -158,14 +158,14 @@ use_baseline_apt_arch() {
   rm -f "$BASELINE_REFRESHED"
 }
 
-# Runs inside the attempt's timeout so callers' budgets hold; plain update exits 0 on fetch failures.
+# Inside the attempt's timeout so callers' budgets hold; plain update exits 0 on fetch failures.
 REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
   if sudo apt-get update -qq --error-on=any; then : > "$0"
   else echo "::warning::apt-get update after clearing the apt architecture variant failed"; fi
 fi
 exec "$@"'
 
-# A killed attempt can leave dpkg interrupted; repair only after release_apt_locks.
+# A killed attempt can interrupt dpkg; repair only after release_apt_locks.
 REPAIR_THEN_RUN='if ! sudo dpkg --configure -a; then
   echo "::warning::dpkg --configure -a failed; this attempt may stop at an interrupted dpkg"
 fi

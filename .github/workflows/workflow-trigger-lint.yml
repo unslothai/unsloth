@@ -1,4 +1,4 @@
-# Refuses pull_request_target and cache keys shared by PR and publish workflows (fork poisoning); never add a paths filter.
+# Fork-poisoning lint: no pull_request_target or PR/publish shared cache keys. Never add a paths filter.
 
 name: Workflow trigger lint
 

@@ -419,7 +419,7 @@ function getProjectChannel(): BroadcastChannel | null {
   return projectChannel;
 }
 
-/** BroadcastChannel does not replay, so a newly opened tab must ask for work in flight. */
+/** BroadcastChannel does not replay, so a new tab must ask. */
 function askForWorkInFlight(): void {
   projectChannel?.postMessage({ kind: "work-query" });
 }
@@ -488,7 +488,7 @@ function publishProjectWorkChanged(projectId: string): void {
   );
 }
 
-/** Another tab's work expires, since that tab may close before reporting the end. */
+/** Another tab may close before reporting the end, so its work expires. */
 const REMOTE_WORK_TTL_MS = 120_000;
 const remoteProjectWork = new Map<
   string,

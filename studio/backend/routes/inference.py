@@ -57401,16 +57401,17 @@ def _has_active_loras(loras: Any) -> bool:
     return has_active_loras(loras)
 
 
-async def _outgrows_mac_kwarg(
+async def _outgrows_torch_kwarg(
     request: DiffusionLoadRequest,
     fam: Any,
     kind: Optional[str],
     *,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     outgrows = await asyncio.to_thread(
-        gguf_outgrows_mac,
+        gguf_outgrows_torch,
         fam,
         request.model_path,
         request.gguf_filename,
@@ -57421,8 +57422,9 @@ async def _outgrows_mac_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        gpu_ordinal = gpu_ordinal,
     )
-    return {"outgrows_mac": True} if outgrows else {}
+    return {"outgrows_torch": True} if outgrows else {}
 
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
@@ -57552,7 +57554,11 @@ async def diffusion_download_plan(
                 request.gpu_ids, allow_ranking = not training, request = request, fam = fam
             )
         # Plan for the engine /images/load will pick; card-scoped, since failure records are per card.
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        outgrows_torch = (
+            await _outgrows_torch_kwarg(request, fam, kind, gpu_ordinal = gpu_ordinal)
+            if fam is not None
+            else {}
+        )
         # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
             await asyncio.to_thread(
@@ -57564,7 +57570,7 @@ async def diffusion_download_plan(
                     engine = request.engine,
                     with_loras = _has_active_loras(request.loras),
                     mlx_blocker = _mlx_load_blocker(request),
-                    **outgrows_mac,
+                    **outgrows_torch,
                 )
             )
             if fam is not None
@@ -57634,6 +57640,24 @@ async def diffusion_download_plan(
             memory_verdict = not training,
         )
         if fam is not None and planner is backend:
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training:
+                hosted_int8 = kind == "pipeline" and any(
+                    name.endswith("-INT8-ConvRot.safetensors") and "-text_encoder-" not in name
+                    for entry in plan["entries"]
+                    for name in entry["files"]
+                )
+                warm_media_imports_on_page_open(
+                    to_download = plan["total_bytes"],
+                    then = functools.partial(
+                        backend.prepare_beside_download,
+                        fam,
+                        int8 = hosted_int8,
+                        speed_mode = request.speed_mode,
+                        gpu_ordinal = gpu_ordinal,
+                    ),
+                )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
@@ -57940,7 +57964,9 @@ async def load_diffusion_model_gated(
                 allow_network = allow_network,
             )
 
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind, allow_network = allow_network)
+        outgrows_torch = await _outgrows_torch_kwarg(
+            request, fam, kind, allow_network = allow_network, gpu_ordinal = gpu_ordinal
+        )
 
         # Refuse a gated companion repo before selection unloads the current engine; fails open on offline/transient errors.
         try:
@@ -57955,7 +57981,7 @@ async def load_diffusion_model_gated(
                         engine = request.engine,
                         with_loras = _has_active_loras(request.loras),
                         mlx_blocker = _mlx_load_blocker(request),
-                        **outgrows_mac,
+                        **outgrows_torch,
                     )
                 )
                 if fam is not None
@@ -58122,7 +58148,7 @@ async def load_diffusion_model_gated(
                 engine = request.engine,
                 with_loras = _has_active_loras(request.loras),
                 mlx_blocker = _mlx_load_blocker(request),
-                **outgrows_mac,
+                **outgrows_torch,
             ),
         )
         # A failed sd-cli install lands on an engine predict_engine didn't name: re-preflight.

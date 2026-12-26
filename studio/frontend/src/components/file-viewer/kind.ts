@@ -3,7 +3,7 @@
 
 export type DocumentKind = "pdf" | "docx" | "sheet" | "slides" | "notebook";
 
-/** 1-based page; each new object scrolls again. */
+/** 1-based page; a new object scrolls again. */
 export type PageTarget = { page: number; quote?: string };
 
 const EXTENSION_KINDS: Record<string, DocumentKind> = {

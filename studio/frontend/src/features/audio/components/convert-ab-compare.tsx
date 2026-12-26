@@ -59,7 +59,7 @@ export function ABCompare({
   const barsSrc = src ? barsFor(current) : null;
   const bars = barsSrc ? (peaks[barsSrc] ?? null) : null;
 
-  // A new side starts from the top unless a switch carries the moment over (handleLoadedMetadata).
+  // New sides start at 0 unless a switch carries the time over.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the source is the trigger, not an input.
   useEffect(() => {
     setPlaying(false);

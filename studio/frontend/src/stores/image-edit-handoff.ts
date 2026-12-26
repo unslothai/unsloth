@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 
-// Images page may not be mounted yet.
+// Images page may not be mounted.
 interface ImageEditHandoffState {
   pending: string | null;
   offer: (dataUrl: string) => void;

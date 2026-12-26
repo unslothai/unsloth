@@ -554,7 +554,6 @@ export function useRagDocuments(
       const changed = (event as CustomEvent<{ projectId?: string }>).detail
         ?.projectId;
       if (changed !== projectScopeId) return;
-      // This load counts as work, which keeps sends gated.
       void loadProjectSources(projectScopeId, { quiet: true });
     };
     subscribeProjectSourcesBroadcast();
@@ -729,7 +728,6 @@ export function useRagDocuments(
           return;
         }
 
-        // A null-scope batch skips the generation bump.
         const resolvedKey =
           activeScope.type === "kb"
             ? `kb:${activeScope.kbId}`

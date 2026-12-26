@@ -107,7 +107,12 @@ _HTML_BLOCK_TAGS = frozenset(
     " td text textarea th title tr ul xmp".split()
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
-_HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
+_HTML_BOX_TAGS = frozenset(("button", "img", "select"))
+# a browser shows any type not listed here, even an unknown one, as a text field
+_HTML_OTHER_INPUT_TYPES = frozenset(
+    "button checkbox color date datetime-local file hidden image month number password radio"
+    " range reset submit time week".split()
+)
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -508,8 +513,17 @@ class _Stripper(HTMLParser):
                 self._lists[-1][2].append(item)
                 self._label = f"\ue000{self.nonce}.{len(self.labels)}\ue001 "
                 self.labels.append("")
-        elif tag == "input" and (dict(attrs).get("type") or "").lower() in ("checkbox", "radio"):
-            self.handle_data(" ☒ " if "checked" in dict(attrs) else " ☐ ")
+        elif tag == "input" and not self._skip:
+            # HTML keeps the first occurrence of a duplicate attribute.
+            input_attrs = dict(reversed(attrs))
+            input_type = (input_attrs.get("type") or "text").lower()
+            if input_type in ("checkbox", "radio"):
+                self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
+            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
+                value = value.replace("\r", "").replace("\n", "")
+                self.handle_data(f" {value} ")
+            elif not self._pre:
+                self._line.append(" ")
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):

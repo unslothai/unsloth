@@ -8,7 +8,7 @@ function usesDecimalComma(): boolean {
   return new Intl.NumberFormat(locale).format(0.5).includes(",");
 }
 
-// Whole boxes group a mark before 3 digits.
+// Whole boxes group marks before 3 digits.
 export function normalizeTypedNumber(text: string, whole = false): string {
   const raw = text.replace(/\s/g, "").replace(/(\d)[.,]+$/, "$1");
   const mark = raw[Math.max(raw.lastIndexOf("."), raw.lastIndexOf(","))];
