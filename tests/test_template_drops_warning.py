@@ -159,6 +159,44 @@ def test_the_options_of_the_render_count(warnings_, monkeypatch):
     assert "reasoning (reasoning_content)." in warnings_[0]
 
 
+@pytest.mark.parametrize("kept", ["reasoning_content", "reasoning", "thinking"])
+def test_each_reasoning_field_is_checked_by_its_name(warnings_, monkeypatch, kept):
+    fields = ("reasoning_content", "reasoning", "thinking")
+
+    def render(
+        conversations,
+        tools = None,
+        **kwargs,
+    ):
+        row = conversations[0]
+        return ["".join(m["content"] + (m.get(kept) or "") for m in row)], None
+
+    monkeypatch.setattr(drops, "_dropped", {})
+    question = {"role": "user", "content": "Q"}
+    for name in fields:
+        drops._warned.clear()
+        warnings_.clear()
+        both = {"role": "assistant", "content": "A", name: "R", kept: "R"}
+        drops.note_dropped_text([[question, both]], None, "template", render)
+        assert warnings_ == []
+        one = {"role": "assistant", "content": "A", name: "R"}
+        drops.note_dropped_text([[question, one]], None, "template", render)
+        assert [f"reasoning ({name})." in m for m in warnings_] == ([] if name == kept else [True])
+
+
+def test_a_kept_system_message_is_not_reported_when_earlier_turns_are_lost(warnings_):
+    template = (
+        "{%- if messages[0].role == 'system' %}{{- messages[0].content }}{%- endif %}"
+        "{%- for m in messages[-2:] %}{{- '<' + m.role + '>' + m.content }}{%- endfor %}"
+    )
+    system = {"role": "system", "content": "S"}
+    with drops.counting_dropped_text("some/model"):
+        _tokenizer(template).apply_chat_template(
+            [[system, *row] for row in _rows(3, calls = 0)], tokenize = False
+        )
+    assert warnings_ == []
+
+
 def test_nothing_is_said_when_nothing_is_lost(warnings_):
     for template, rows in ((ALL, _rows(5, calls = 5)), (PLAIN, _rows(5, calls = 0))):
         with drops.counting_dropped_text("some/model"):

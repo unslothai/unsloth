@@ -21,7 +21,9 @@ _LABELS = {
     "calls": "tool calls",
     "results": "tool results",
     "tools": "tool definitions",
-    "reasoning": "reasoning (reasoning_content)",
+    "reasoning_content": "reasoning (reasoning_content)",
+    "reasoning": "reasoning (reasoning)",
+    "thinking": "reasoning (thinking)",
     "inline": "reasoning (<think> in the answer)",
 }
 _NO_THINK_BLOCK = "no_think_block"
@@ -99,7 +101,7 @@ def dropped_by_template(
     schema = {"type": "object", "properties": {"city": {"type": "string"}}}
     tool = {"name": "Ttool", "description": "Tdescription", "parameters": schema}
     tool = [{"type": "function", "function": tool}]
-    system = [{"role": "system", "content": "Sone"}, *chat]
+    system = [{"role": "system", "content": "Sone"}, *chat[:2]]
     _probing.on = True
     try:
         found = {
@@ -109,9 +111,10 @@ def dropped_by_template(
             "calls": missing(called, "Rome"),
             "results": missing(called, "Rone"),
             "tools": missing(chat, "Tdescription", tool),
-            "reasoning": missing(
-                [_user("Uone"), _answer("Aone", reasoning_content = "Tone")], "Tone"
-            ),
+            **{
+                name: missing([_user("Uone"), _answer("Aone", **{name: "Tone"})], "Tone")
+                for name in _REASONING_FIELDS
+            },
             "inline": missing([_user("Uone"), _answer("<think>\nTone\n</think>\n\nAone")], "Tone"),
             _NO_THINK_BLOCK: (shown(chat[:1], add_generation_prompt = True) or "")
             .rstrip()
@@ -139,8 +142,11 @@ def _dropped_from(row, tools, dropped):
         kinds.add("tools")
     # Templates leave out the reasoning of earlier turns on purpose.
     last = row[-1]
-    if any(last.get(name) for name in _REASONING_FIELDS):
-        kinds.add("reasoning")
+    fields = [name for name in _REASONING_FIELDS if last.get(name)]
+    if fields:
+        # The same text under a second name is not lost.
+        if dropped.issuperset(fields):
+            kinds.add(fields[0])
     elif "</think>" in str(last.get("content")):
         kinds.add("inline")
     else:
