@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="${1:-$SCRIPT_DIR/../../install.sh}"
 _FUNC_FILE=$(mktemp)
 {
-    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_route _cu130_torch213_platform _cu130_torch213_host_ok _torchaudio_for_torch_minor _torch_release_in_window _previous_torch_pin _dir_has_entries _macos_torch213_platform _newer_torch_index _install_torch_default_index; do
+    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_route_open _torch_index_url_leaf _cu130_torch213_route _cu130_torch213_platform _cu130_torch213_host_ok _torchaudio_for_torch_minor _torch_release_in_window _previous_torch_pin _dir_has_entries _macos_torch213_platform _newer_torch_index _install_torch_default_index; do
         sed -n "/^${fn}()/,/^}/p" "$INSTALL_SH"
         echo ""
     done
@@ -104,6 +104,102 @@ assert_eq "UV_INDEX_URL keeps the old window" "no" "$(UV_INDEX_URL=https://mirro
 _UVCFG="$VENV_DIR/uv.toml"; printf '[[index]]\nurl = "https://mirror.example/simple"\ndefault = true\n' > "$_UVCFG"
 assert_eq "uv.toml index keeps the old window" "no" "$(UV_CONFIG_FILE="$_UVCFG" _cu130_torch213_route "$CU130")"
 
+_MIRROR_PYPI=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple
+_MIRROR_CALL=$(sed -n '/^_uv_index_by_user=no$/,/^_mirror_fallback$/p' "$INSTALL_SH")
+_route_after_fallback() (
+    _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple; }
+    eval "${_MIRROR_CALL:-_mirror_fallback}"
+    _cu130_torch213_route "$CU130"
+)
+assert_eq "a mirror the installer picked keeps the route open" "yes" "$(_route_after_fallback)"
+assert_eq "a user's index still keeps the old window after the fallback" "no" "$(UV_DEFAULT_INDEX=https://mirror.example/simple _route_after_fallback)"
+assert_eq "a mirror an earlier installer run picked keeps it open too" "yes" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI _route_after_fallback)"
+assert_eq "... not the same mirror marked as the user's" "no" "$(_UNSLOTH_MIRROR_PROBED=user UV_DEFAULT_INDEX=$_MIRROR_PYPI _route_after_fallback)"
+assert_eq "... nor a user's index beside it" "no" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI UV_INDEX=https://mirror.example/simple _route_after_fallback)"
+
+echo "=== a mirror the installer picked answers before PyPI ==="
+cat > "$VENV_DIR/mirror.py" <<'PY'
+import gzip, http.server, json, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        pin = {"/open": "torch<2.15.0,>=2.4.0", "/capped": "torch<2.14.0,>=2.4.0", "/old": "numpy", "/slow": "torch<2.15.0,>=2.4.0"}.get(self.path[:-len("/pypi/web/json/unsloth")])
+        ok = pin and self.path.endswith("/pypi/web/json/unsloth") and self.headers["User-Agent"] == "unsloth-installer"
+        body = json.dumps({"info": {"requires_dist": [pin]}}).encode() if ok else b"no"
+        zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+        if self.path.startswith("/slow/"):
+            time.sleep(10)
+        self.send_response(200 if ok else 403)
+        if zipped:
+            self.send_header("Content-Encoding", "gzip")
+            body = gzip.compress(body)
+        self.end_headers()
+        if self.path.startswith("/slow/"):
+            time.sleep(10)
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush = True)
+s.serve_forever()
+PY
+python3 "$VENV_DIR/mirror.py" > "$VENV_DIR/port" & _MIRROR_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$VENV_DIR/port" ] && break; sleep 1; done
+_MIRROR="http://127.0.0.1:$(cat "$VENV_DIR/port")"
+_answer_through() (
+    unset UNSLOTH_PYPI_JSON_URL http_proxy HTTP_PROXY all_proxy ALL_PROXY
+    export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+    _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX="$_MIRROR/$1/pypi/web/simple"; }
+    eval "$_MIRROR_CALL"
+    [ -z "${2:-}" ] || _run_bounded() { shift 4; echo "$*"; }
+    _pypi_unsloth_admits_torch 2.14.1
+)
+_MIRROR_CALL=$(printf '%s' "$_MIRROR_CALL" | sed 's/^_mirror_fallback$/_mirror_fallback "$1"/')
+assert_eq "PyPI blocked: the mirror's release opens the route" "yes" "$(_answer_through open)"
+assert_eq "the mirror's no is final" "the newest Unsloth release does not allow it yet" "$(_answer_through capped)"
+assert_eq "an old copy without torch is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through old)"
+assert_eq "a mirror without the file is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through missing)"
+_t0=$(date +%s)
+assert_eq "a mirror slow in headers and body gets 15 s in all" "neither the PyPI mirror nor PyPI answered" "$(_answer_through slow)"
+assert_eq "... and leaves PyPI its own 15 s" "yes" "$([ $(( $(date +%s) - _t0 )) -lt 19 ] && echo yes)"
+_owner() (  # the marker a Studio started by install.sh inherits
+    _mirror_fallback() { export _UNSLOTH_MIRROR_PROBED="${_UNSLOTH_MIRROR_PROBED:-1}"; }
+    eval "$(sed -n '/^_uv_index_by_user=no$/,/^\[ .*_UNSLOTH_MIRROR_PROBED=/p' "$INSTALL_SH")"
+    echo "$_UNSLOTH_MIRROR_PROBED"
+)
+assert_eq "a picked mirror is marked as picked" "1" "$(_owner)"
+assert_eq "... and stays so in a run that inherits it" "1" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI _owner)"
+assert_eq "the user's own index is marked as the user's" "user" "$(UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple _owner)"
+_asked() (
+    unset UNSLOTH_PYPI_JSON_URL
+    _run_bounded() { shift 5; echo "$*" > "$VENV_DIR/asked"; }
+    "$@" >/dev/null; cat "$VENV_DIR/asked"
+)
+_uv_index_by_user=no
+assert_eq "the mirror first, then PyPI" "https://m.example/pypi/web/json/unsloth https://pypi.org/pypi/unsloth/json" \
+    "$(UV_DEFAULT_INDEX=https://m.example/pypi/web/simple _asked _pypi_unsloth_admits_torch 2.14.1)"
+assert_eq "no mirror picked: PyPI alone" "https://pypi.org/pypi/unsloth/json" "$(_asked _pypi_unsloth_admits_torch 2.14.1)"
+assert_eq "UNSLOTH_PYPI_JSON_URL is asked alone" "UNSLOTH_PYPI_JSON_URL did not answer" \
+    "$(UV_DEFAULT_INDEX="$_MIRROR/open/pypi/web/simple" UNSLOTH_PYPI_JSON_URL=http://127.0.0.1:9/x _pypi_unsloth_admits_torch 2.14.1)"
+unset _uv_index_by_user
+kill "$_MIRROR_PID" 2>/dev/null || true
+
+echo "=== an asked-for upgrade says why it does not happen ==="
+_said() (
+    substep() { printf '%s' "$1"; }
+    _PREV_TORCH_VER="$1"; UNSLOTH_TORCH_UPGRADE="${3-1}"
+    _torch_route_open "$2" && printf open; true
+)
+assert_eq "an open route says nothing" "open" "$(_said 2.11.0+cu130 yes)"
+for why in "UV_OFFLINE=1|offline mode is on (UV_OFFLINE)" "UV_EXCLUDE_NEWER=2026-01-01|an upload cutoff is set (UV_EXCLUDE_NEWER)" \
+    "UV_DEFAULT_INDEX=https://mirror.example/simple|uv is set to use your own package index" \
+    "_pin=torch<2.14.0,>=2.4.0|the newest Unsloth release does not allow it yet" "UNSLOTH_PYPI_JSON_URL=|PyPI did not answer"; do
+    assert_eq "says: ${why#*|}" "[WARN] not upgrading PyTorch to 2.14: ${why#*|}" "$(
+        export https_proxy=http://127.0.0.1:9 "${why%%|*}"
+        [ -z "${_pin:-}" ] || _pypi_fixture "$_pin"
+        _said 2.11.0+cu130 "$(_pypi_unsloth_admits_torch 2.14.1)")"
+done
+assert_eq "a home already on 2.14 is told nothing" "" "$(_said 2.14.1+cu130 "PyPI did not answer")"
+assert_eq "an install nobody asked to upgrade says nothing" "" "$(_said 2.11.0+cu130 "PyPI did not answer" 0)"
+
 echo "=== preservation never waits on PyPI; only a fresh home takes 2.14 ==="
 _PRESERVE_BLOCK=$(sed -n '/^_PRESERVE_TORCH_CONSTRAINT="\$TORCH_CONSTRAINT"$/,/^    TORCHVISION_CONSTRAINT="\$_CU130_NEW_INSTALL_VISION"$/p' "$INSTALL_SH"; echo fi)
 assert_eq "block found in install.sh" "yes" "$(printf '%s' "$_PRESERVE_BLOCK" | grep -q _CU130_NEW_INSTALL_ROUTE && echo yes)"
@@ -148,6 +244,7 @@ for gate in unreachable capped; do
     assert_eq "upgrade with PyPI $gate keeps a resident 2.13" "torch==2.13.0" "$TORCH_CONSTRAINT"
     _run_block true "2.10.0+cu128"
     assert_eq "upgrade with PyPI $gate still moves 2.10 to the default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
+    assert_eq "upgrade with PyPI $gate says so" "[WARN] not upgrading PyTorch to 2.14" "$(substep() { printf '%.36s' "$1"; }; _run_block true "2.11.0+cu130")"
     unset UNSLOTH_TORCH_UPGRADE
 done
 echo "=== Linux x86_64 and aarch64 new installs take torch 2.14 ==="
