@@ -257,14 +257,14 @@ def _patch_torchao_intmm_module(mod):
 
 def eager_int_mm_ready() -> bool:
     """Whether torchao's uncompiled INT8 multiply is ours. Its own reads the tensor back from the card on every layer."""
-    for name in _TORCHAO_INTMM_MODULES:
+    try:
+        from torchao.kernel import intmm
+    except Exception:
         try:
-            module = importlib.import_module(name)
+            from torchao.quantization.quantize_.workflows.int8 import kernels as intmm
         except Exception:
-            continue
-        if getattr(getattr(module, "safe_int_mm", None), "__unsloth_patched__", False):
-            return True
-    return False
+            return False
+    return bool(getattr(getattr(intmm, "safe_int_mm", None), "__unsloth_patched__", False))
 
 
 class _TorchaoIntmmLoader(importlib.abc.Loader):

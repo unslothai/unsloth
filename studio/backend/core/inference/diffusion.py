@@ -10530,8 +10530,22 @@ class DiffusionBackend:
                     )
                     # A 16-bit file converted in the RAM cannot be page-locked beside itself (7x the time per picture):
                     # only an INT8 file counts.
-                    if (local_files_only and not int8_cached) or (
-                        denoiser_prequant_source(
+                    if (
+                        (local_files_only and not int8_cached)
+                        or not self._auto_uncompiled_int8(
+                            target,
+                            fam,
+                            base,
+                            kind = kind,
+                            memory_mode = memory_mode,
+                            cpu_offload = cpu_offload,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            prequant_path = transformer_prequant_path,
+                            text_encoder_quant = None if local_files_only else text_encoder_quant,
+                            int8_only_on_disk = int8_cached and not full_cached,
+                        )
+                        or denoiser_prequant_source(
                             fam,
                             TQ_INT8,
                             base_repo = base,
@@ -10540,20 +10554,6 @@ class DiffusionBackend:
                             cache_dir = hub_cache_dir(),
                         )
                         is None
-                    ):
-                        return None
-                    if not self._auto_uncompiled_int8(
-                        target,
-                        fam,
-                        base,
-                        kind = kind,
-                        memory_mode = memory_mode,
-                        cpu_offload = cpu_offload,
-                        repo_id = repo_id,
-                        fetch_base = fetch_base,
-                        prequant_path = transformer_prequant_path,
-                        text_encoder_quant = None if local_files_only else text_encoder_quant,
-                        int8_only_on_disk = int8_cached and not full_cached,
                     ):
                         return None
                     uncompiled_auto = True
@@ -10778,6 +10778,26 @@ class DiffusionBackend:
         """Whether AUTO takes int8 in a process that cannot compile: where the 16-bit denoiser is larger than the free RAM
         and its int8 build is not, or its int8 file is the only build on disk. Elsewhere int8 is no faster."""
         try:
+            if not int8_only_on_disk:
+                memory = snapshot_device_memory(target)
+                plan = self._bf16_table_plan(
+                    target,
+                    fam,
+                    base or repo_id or "",
+                    memory_mode,
+                    cpu_offload,
+                    kind = kind,
+                    repo_id = repo_id,
+                    fetch_base = fetch_base,
+                    text_encoder_quant = text_encoder_quant,
+                    device_memory_override = replace(memory, free_mib = memory.total_mib),
+                )
+                int8 = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+                if int8 is None or not dense_denoiser_exceeds_host_ram(
+                    plan, int8.steady_transformer_mib, self._outgoing_host_mib()
+                ):
+                    return False
+            # Last: these import torchao and may start the scheme probe's child.
             if (
                 not _uncompiled_int8_runs(target)
                 or _planned_quant_scheme(
@@ -10788,24 +10808,6 @@ class DiffusionBackend:
                 return False
             if int8_only_on_disk:
                 return True
-            memory = snapshot_device_memory(target)
-            plan = self._bf16_table_plan(
-                target,
-                fam,
-                base or repo_id or "",
-                memory_mode,
-                cpu_offload,
-                kind = kind,
-                repo_id = repo_id,
-                fetch_base = fetch_base,
-                text_encoder_quant = text_encoder_quant,
-                device_memory_override = replace(memory, free_mib = memory.total_mib),
-            )
-            int8 = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
-            if int8 is None or not dense_denoiser_exceeds_host_ram(
-                plan, int8.steady_transformer_mib, self._outgoing_host_mib()
-            ):
-                return False
         except Exception:  # noqa: BLE001 - unanswerable keeps bf16
             return False
         logger.info(

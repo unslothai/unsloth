@@ -218,6 +218,15 @@ def test_torchaos_own_multiply_keeps_the_refusal(pc, monkeypatch):
         _ask("int8")
 
 
+def test_a_pc_that_keeps_16_bits_never_asks_torchao(pc, monkeypatch):
+    asked = []
+    monkeypatch.setattr(dmod, "_uncompiled_int8_runs", lambda t: asked.append(t) or True)
+    pc.update(ram = 64)
+    assert _seed() is None and not asked
+    pc.update(ram = 16)
+    assert _seed() == "int8" and asked
+
+
 def test_an_unsized_plan_is_no_reason(pc):
     plan = types.SimpleNamespace(offload_policy = "group", estimates = {}, device_memory = None)
     assert dm.dense_denoiser_exceeds_host_ram(plan, 1) is False
