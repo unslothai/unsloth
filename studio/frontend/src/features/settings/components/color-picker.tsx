@@ -10,7 +10,11 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ColorPickerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+
+// A colour is a root CSS variable, so each change restyles the whole page.
+const DRAG_REST_MS = 100;
+
 /* ------------------------- HSV ↔ hex conversions ------------------------- */
 
 type Hsv = { h: number; s: number; v: number };
@@ -90,11 +94,26 @@ export function ColorPickerSwatch({
     }
   }, [open, value]);
 
+  // A drag moves its own thumb at once; the page follows when it pauses or ends.
+  const pending = useRef<{ timer: number; commit: () => void } | null>(null);
+  const settle = () => {
+    const last = pending.current;
+    if (!last) return;
+    window.clearTimeout(last.timer);
+    pending.current = null;
+    last.commit();
+  };
+  const settleSoon = (commit: () => void) => {
+    window.clearTimeout(pending.current?.timer);
+    pending.current = { timer: window.setTimeout(settle, DRAG_REST_MS), commit };
+  };
+  useLayoutEffect(() => settle, []);
+
   const emit = (next: Hsv) => {
     setHsv(next);
     const hex = hsvToHex(next);
     setHexDraft(hex);
-    onChange(hex);
+    settleSoon(() => onChange(hex));
   };
 
   const moveFromPointer = (e: React.PointerEvent) => {
@@ -108,6 +127,7 @@ export function ColorPickerSwatch({
   };
 
   const commitHex = () => {
+    settle();
     const match = HEX_PATTERN.exec(hexDraft.trim());
     if (!match) {
       setHexDraft(hsvToHex(hsv));
@@ -125,6 +145,7 @@ export function ColorPickerSwatch({
 
   const pickFromScreen = async () => {
     if (!eyeDropperCtor) return;
+    settle();
     try {
       const result = await new eyeDropperCtor().open();
       const hex = result.sRGBHex.toLowerCase();
@@ -167,7 +188,7 @@ export function ColorPickerSwatch({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-60 rounded-xl p-3">
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3" onPointerUp={settle}>
           <div
             ref={areaRef}
             role="slider"
@@ -200,6 +221,7 @@ export function ColorPickerSwatch({
               if (next) {
                 e.preventDefault();
                 emit(next);
+                settle();
               }
             }}
           >

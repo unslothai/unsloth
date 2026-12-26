@@ -8,29 +8,43 @@ export function useSliderDraft(
   value: number,
   onCommit: (value: number) => void,
   onDraft?: (value: number | null) => void,
+  {
+    restMs,
+    stored = value,
+  }: {
+    /** Also commits when a held drag pauses this long, as a preview. */
+    restMs?: number;
+    /** What the owner holds, when `value` stands in for an unset one. */
+    stored?: number | null;
+  } = {},
 ) {
   const [draft, setDraft] = useState<number | null>(null);
   const pointers = useRef(new Set<number>());
-  const dragged = useRef<{ value: number; base: number } | null>(null);
-  const owner = useRef(value);
+  const dragged = useRef<{ value: number; base: number | null } | null>(null);
+  const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const owner = useRef(stored);
   useLayoutEffect(() => {
-    owner.current = value;
-  }, [value]);
+    owner.current = stored;
+  }, [stored]);
   const show = (next: number | null) => {
     setDraft(next);
     onDraft?.(next);
   };
-  const end = () => {
-    const drag = dragged.current;
-    pointers.current.clear();
-    dragged.current = null;
-    show(null);
+  const commit = (drag: typeof dragged.current) => {
     if (
       drag !== null &&
       drag.base === owner.current &&
       drag.value !== owner.current
     )
       onCommit(drag.value);
+  };
+  const end = () => {
+    const drag = dragged.current;
+    clearTimeout(resting.current);
+    pointers.current.clear();
+    dragged.current = null;
+    show(null);
+    commit(drag);
   };
   const release = ({ pointerId }: { pointerId: number }) => {
     if (!pointers.current.delete(pointerId)) return;
@@ -63,6 +77,9 @@ export function useSliderDraft(
         dragged.current = drag;
         flushSync(() => show(next));
         drag.base = owner.current;
+        if (restMs === undefined) return;
+        clearTimeout(resting.current);
+        resting.current = setTimeout(() => commit(dragged.current), restMs);
       },
       onValueCommit: ([next]: number[]) => {
         if (pointers.current.size === 0) onCommit(next);

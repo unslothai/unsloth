@@ -31,7 +31,9 @@ test.afterEach(() => {
 
 const FINGER = { pointerId: 1 };
 
-function mountDraft(value: number, onDraft?: (value: number | null) => void) {
+type Options = { restMs?: number; stored?: number | null };
+
+function mountDraft(value: number, onDraft?: (value: number | null) => void, options?: Options) {
   const slots: unknown[] = [];
   const synced: unknown[] = [];
   const cleanups: (() => void)[] = [];
@@ -79,6 +81,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void) {
       value: number,
       onCommit: (value: number) => void,
       onDraft?: (value: number | null) => void,
+      options?: Options,
     ) => Draft;
   }>(new URL("../src/hooks/use-slider-draft.ts", import.meta.url), {
     react,
@@ -99,7 +102,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void) {
   let owned = value;
   const SliderRow = () => {
     cursor = 0;
-    return useSliderDraft(owned, (next) => commits.push(next), onDraft);
+    return useSliderDraft(owned, (next) => commits.push(next), onDraft, options);
   };
   const unmount = () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
@@ -323,4 +326,59 @@ test("a draft callback that unmounts the row still commits the latest move", () 
   held.render().sliderProps.onValueChange([0.8]);
   assert.deepEqual(held.commits, [0.8]);
   assert.equal(held.render().draft, null);
+});
+
+test("a drag that pauses hands over a preview, and one that keeps moving does not", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const held = mountDraft(20, undefined, { restMs: 100 });
+  held.render().sliderProps.onPointerDown(FINGER);
+  for (const next of [30, 40, 50]) {
+    held.render().sliderProps.onValueChange([next]);
+    t.mock.timers.tick(99);
+  }
+  assert.deepEqual(held.commits, [], "every move restyled the whole page");
+  t.mock.timers.tick(1);
+  assert.deepEqual(held.commits, [50]);
+  held.setOwned(50);
+  assert.equal(held.render().draft, 50, "the drag goes on after its preview");
+  held.render().sliderProps.onValueChange([20]);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, [50, 20], "back at the start is a change once the preview is stored");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(held.commits, [50, 20], "a pause that began before the release commits nothing");
+});
+
+test("a value replaced from outside is not overwritten when the drag pauses", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const held = mountDraft(20, undefined, { restMs: 100 });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onValueChange([50]);
+  held.setOwned(77);
+  held.render();
+  t.mock.timers.tick(100);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, []);
+});
+
+test("an unset value shown at its stand-in is stored once the user picks it", () => {
+  const held = mountDraft(12, undefined, { stored: null });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onValueChange([30]);
+  // The stand-in is the theme's own strength, so a theme switch moves it during the drag.
+  held.setOwned(14);
+  held.render().sliderProps.onValueChange([14]);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, [14]);
+});
+
+test("the outline sliders drag on a draft and preview it when the drag pauses", () => {
+  const source = readSrc("features/settings/components/appearance-custom-controls.tsx");
+  for (const row of ["ElementOutlineSliderRow", "ComposerOutlineSliderRow"]) {
+    const at = source.indexOf(`export function ${row}`);
+    const body = source.slice(at, source.indexOf("\n}\n", at));
+    assert.match(body, /= useSliderDraft\(value, set, undefined, \{\s*restMs: OUTLINE_REST_MS,\s*stored: outline,\s*\}\);/, row);
+    assert.match(body, /\{\.\.\.sliderProps\}/, row);
+    assert.match(body, /value=\{draft \?\? value\}/, `${row}: the number beside the slider follows the drag`);
+    assert.doesNotMatch(body, /onValueChange=/, `${row}: each move restyled the whole page`);
+  }
 });
