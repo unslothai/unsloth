@@ -403,6 +403,7 @@ def _whisper_retry_owed() -> bool:
 
 
 def _settle_whisper_rider(status: dict) -> dict:
+    """List a pending whisper.cpp release only beside a llama.cpp, backend or audio.cpp update, to retry a failed whisper phase, or to leave a withdrawn release."""
     whisper = status.get("whisper")
     if not whisper or not whisper.get("update_available"):
         return status

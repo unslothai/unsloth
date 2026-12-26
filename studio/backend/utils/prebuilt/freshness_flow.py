@@ -90,6 +90,7 @@ def github_rate_limit_remaining() -> float:
 # A ``withdrawn: <reason>`` line in a pre-release's notes marks it taken back.
 _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
+# Repo -> withdrawn tag -> whether it came out after the newest release.
 _withdrawn_tags: dict[str, dict[str, bool]] = {}
 
 
