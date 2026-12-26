@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""load_in_fp8 on a 16-bit MoE checkpoint: the torchao conversion only takes nn.Linear, so the routed-expert stacks
-(most of the weights) are quantized to block FP8 after the load. Only when that conversion ran (its torchao float8
-config is on the model), never for a checkpoint already quantized otherwise (NVFP4 Inkling 2 loads as before), and
-UNSLOTH_MOE_EXPERTS_QUANTIZE still wins."""
+"""load_in_fp8 block-quantizes MoE experts only when the torchao float8 conversion ran."""
 
 import types
 
@@ -89,7 +86,6 @@ def test_without_load_in_fp8_nothing_changes(monkeypatch, load_in_fp8):
 
 @pytest.mark.parametrize("quant", [None, _NVFP4, _TORCHAO_INT4])
 def test_fp8_not_applied_leaves_experts_alone(monkeypatch, quant):
-    # NVFP4 Inkling 2 / a 16-bit load the conversion skipped: experts stay as they load.
     assert _run(monkeypatch, _model(quant), load_in_fp8 = True) == (0, [])
 
 
@@ -109,18 +105,83 @@ def test_full_finetuning_keeps_experts_16bit_quietly(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_unmeasured_gpu_keeps_16bit_with_one_line(monkeypatch, capsys):
-    count, calls = _run(
-        monkeypatch, _model(_TORCHAO_FP8), reason = "not measured on sm90", load_in_fp8 = True
-    )
+def _moe(quant = _TORCHAO_FP8, name = "gate_up_proj"):
+    """2 MiB of fused experts beside a Linear layer."""
+    import torch
+
+    model = torch.nn.Module()
+    model.config = _model(quant).config
+    model.linear = torch.nn.Linear(4, 4)
+    model.experts = torch.nn.Module()
+    stack = torch.nn.Parameter(torch.zeros(4, 512, 512, dtype = torch.bfloat16))
+    model.experts.register_parameter(name, stack)
+    return model
+
+
+@pytest.mark.parametrize("packs", [True, False])
+def test_unmeasured_gpu_keeps_16bit_with_one_line(monkeypatch, capsys, packs):
+    monkeypatch.setattr(loader, "_packed_by_4bit", lambda module: packs)
+    count, calls = _run(monkeypatch, _moe(), reason = "not measured on sm90", load_in_fp8 = True)
     assert (count, calls) == (0, [])
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and "keeps the routed experts in 16 bit" in out and "sm90" in out
-    # An explicit request still quantizes there.
+    assert ("load_in_4bit = True" in out) is packs
+    assert f"{'Or set' if packs else 'Set'} UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block" in out
     _, calls = _run(
         monkeypatch, _model(_TORCHAO_FP8), env = "fp8_block", reason = "x", load_in_fp8 = True
     )
     assert calls == ["fp8_block"]
+
+
+def test_experts_the_fp8_quantizer_does_not_know_are_named_too(monkeypatch, capsys):
+    zoo = types.SimpleNamespace(
+        EXPERTS_QUANTIZE_FORMATS = ("fp8_block",),
+        experts_quantize_format = lambda: None,
+        quantize_moe_expert_stacks = lambda model, fmt, summary = None: 0,
+    )
+    monkeypatch.setattr(loader, "_zoo", lambda: zoo)
+    monkeypatch.setattr(loader, "_fp8_experts_keep_16bit_reason", lambda pe, model: None)
+    monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
+    monkeypatch.delenv("UNSLOTH_ENABLE_FULL_FINETUNING", raising = False)
+    model = _moe(name = "up_proj")
+    assert loader.quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "in 16 bit" in out and "load_in_4bit" not in out
+    # Without experts there is nothing to say.
+    model.experts = None
+    assert loader.quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 0
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "family, name, packs",
+    [
+        ("gpt_oss", "GptOssExperts", True),
+        ("llama4", "Llama4TextExperts", True),
+        ("qwen3_moe", "Qwen3MoeExperts", True),
+        ("jetmoe", "JetMoeParallelExperts", False),
+        ("nemotron_h", "NemotronHExperts", False),
+    ],
+)
+def test_the_4bit_hint_only_shows_where_4bit_packs_the_experts(family, name, packs):
+    import importlib
+
+    import torch
+    from transformers import AutoConfig
+
+    try:
+        modeling = importlib.import_module(f"transformers.models.{family}.modeling_{family}")
+        experts_class = getattr(modeling, name)
+    except (ImportError, AttributeError):
+        pytest.skip(f"this transformers has no {name}")
+    with torch.device("meta"):
+        args = (
+            (4, 8, 8) if family == "jetmoe" else (AutoConfig.for_model(family).get_text_config(),)
+        )
+        model = torch.nn.Module()
+        model.experts = experts_class(*args)
+    note = loader.experts_in_16bit_note(model, "load_in_8bit = True")
+    assert "in 16 bit" in note and ("load_in_4bit" in note) is packs
 
 
 def _stacks_on(device):
@@ -152,7 +213,7 @@ def test_keep_16bit_reason_by_device(monkeypatch):
             torch.cuda, "get_device_capability", lambda device = None, c = capability: c
         )
         assert want in loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None)
-    assert loader._FP8_EXPERTS_MEASURED == ()  # measured slower on sm120: opt-in everywhere for now
+    assert loader._FP8_EXPERTS_MEASURED == ()  # FP8 experts are opt-in on every GPU for now.
     monkeypatch.setattr(loader, "_FP8_EXPERTS_MEASURED", ((12, 0),))
     for capability in loader._FP8_EXPERTS_MEASURED:
         monkeypatch.setattr(

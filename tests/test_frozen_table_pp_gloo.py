@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Frozen lookup tables under pipeline parallelism on 2 gloo stages, every UNSLOTH_FROZEN_TABLE mode."""
-
 import multiprocessing
 import os
 
@@ -52,20 +50,18 @@ def test_pp_tables(ckpt, cell):
     assert ftp.violations(res, "pp", kw["table_mode"], ckpt) == []
     assert ftp.check_ids(res, ckpt, kw["table_mode"], "pp") == []
     if kw.get("gc"):
-        # Forward + checkpoint recompute per micro-batch and step: every one checked against the file rows above.
+        # Forward + recompute per micro-batch and step.
         assert len(res[0]["calls"]) == 2 * 2 * 2, len(res[0]["calls"])
         memo = res[0]["table_memo"]
         if memo and memo[0] is not None:
-            # One memo slot per in-flight micro-batch; under 1F1B recomputes are memo hits.
             assert memo == [{"memo_hits": 2, "memo_misses": 2}] * 2, memo
             assert res[0]["stats"]["gathers"] == 2 * 2, res[0]["stats"]
-            assert res[1]["table_memo"] == [None, None]  # the stage without the table
-        else:  # an unsloth_zoo with a single-entry memo: the recompute (F0 F1 B0 B1) re-reads its rows
+            assert res[1]["table_memo"] == [None, None]
+        else:  # An unsloth_zoo with a single-entry memo re-reads rows on recompute.
             assert res[0]["stats"]["gathers"] == 2 * 2 * 2, res[0]["stats"]
 
 
 def test_pp_named_adapter_gets_every_stages_tables(ckpt):
-    """Only stage 1 holds the table; both saved adapters get the merged record of every stage."""
     _pipelining()
     res = ftp.run(
         2, mode = "pp", path = ckpt, table_mode = "ram", second_adapter = True, layers_per_stage = [1, 3]
@@ -112,8 +108,7 @@ def test_pp_sharded_load_never_reads_the_table(ckpt, table_mode):
     res = ftp.run(2, mode = "pp", table_mode = table_mode, path = ckpt, sharded_load = True)
     refused = [r["load_refused"] for r in res if "load_refused" in r]
     if refused:
-        # Sharded (meta-device) loading refuses this MoE model before reading anything: the full load (the tests
-        # above, which prove the table is never read) is the only path. A future sharded MoE load runs the checks.
+        # Sharded (meta-device) loading may refuse this MoE model.
         assert len(refused) == len(res) and all(
             "experts" in m or "mixture-of-experts" in m for m in refused
         ), refused
@@ -130,7 +125,6 @@ def bnb4_fp8(tmp_path_factory):
 
 @pytest.mark.parametrize("table_mode", ["disk", "ram", "gpu"])
 def test_pp_sharded_load_of_a_bnb4_checkpoint_with_an_fp8_table(bnb4_fp8, table_mode):
-    """Each stage reads its own layers; the stage with the table looks up its scaled rows and trains."""
     _pipelining()
     if table_mode == "gpu":
         import unsloth_zoo.frozen_table_store as store

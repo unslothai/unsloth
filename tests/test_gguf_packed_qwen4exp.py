@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import re
@@ -615,8 +605,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        # Per layer and on one input: over the whole random model a rounding difference of the 16-bit packed experts
-        # can route a token elsewhere, which says nothing about them.
+        # Compare per layer: over the whole model, 16-bit expert rounding can reroute a token.
         torch.manual_seed(0)
         x = torch.randn(2, 16, config.get_text_config().hidden_size)
         for i, layer in enumerate(packed.model.layers):
@@ -624,6 +613,26 @@ def test_packed_load_matches_the_dense_reference(fixture):
             assert (rounded - full).norm() < 0.02 * full.norm(), i
         exact = packed(input_ids = ids).logits
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
+
+
+def test_the_table_of_a_gguf_names_the_rows_of_a_later_batch(fixture, monkeypatch):
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "frozen_table_read_ahead"):
+        pytest.skip(reason = "this unsloth_zoo reads no rows ahead")
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    model = _gguf_load(fixture[1])
+    ((_, table),) = fts.iter_frozen_table_modules(model)
+    assert fts.frozen_table_read_ahead(model) is not None
+    seen, gather = [], table.frozen_table_store.gather
+    monkeypatch.setattr(
+        table.frozen_table_store,
+        "gather",
+        lambda ids, **kw: seen.append(ids.clone()) or gather(ids, **kw),
+    )
+    with torch.no_grad():
+        model(input_ids = _ids())
+    assert torch.equal(table._unsloth_ids_of_tokens(_ids()), seen[0])
 
 
 def test_mixed_halves_stay_packed_beside_an_unpacked_stack(fixture, tmp_path):
@@ -1084,8 +1093,6 @@ print("RESAVED " + open(os.path.join(out, "unsloth_gguf.json")).read().replace(c
 
 
 def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
-    """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
-    it was trained on". The save records the file, and the reload loads it."""
     import json
     import subprocess
     from pathlib import Path
@@ -1172,6 +1179,7 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wid
 
     from unsloth.models import gguf_requant as rq
     from unsloth.models import gguf_stream_merge as sm
+    from unsloth.models import lora_rounding
 
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
     torch.manual_seed(3)
@@ -1204,17 +1212,23 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wid
     out.parent.mkdir()
     sm.write_stream_merged_gguf(plan, out)
     merged = dict(_gguf_load([str(out)]).named_modules())
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
     for name, layer in sm._lora_layers(trained):
         base = layer.get_base_layer()
-        want = base.dequantize_weight(torch.float32) + sm._lora_delta(
-            layer, list(layer.active_adapters), "cpu"
-        )
+        delta = sm._lora_delta(layer, list(layer.active_adapters), "cpu")
+        want = base.dequantize_weight(torch.float32) + delta
         if wide:
             got = merged[name].weight
             assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
             continue
         columns = base.input_permutation
-        want = want if columns is None else want[:, columns]
+        if columns is not None:
+            want, delta = want[:, columns], delta[:, columns]
         assert merged[name].ggml_type == base.ggml_type
-        assert torch.equal(merged[name].weight_packed, rq.quantize_rows(want, base.ggml_type)), name
+        blocks = lora_rounding.merge_gguf_rows(
+            base.weight_packed, base.ggml_type, delta, names[name]
+        )
+        if lora_rounding.nearest_keeps_gguf(base.weight_packed, base.ggml_type, delta):
+            blocks = rq.quantize_rows(want, base.ggml_type)
+        assert torch.equal(merged[name].weight_packed, blocks), name
         assert not torch.equal(merged[name].weight_packed, base.weight_packed), name

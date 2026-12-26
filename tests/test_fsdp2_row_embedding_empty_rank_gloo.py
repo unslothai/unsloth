@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 row-sharded input embedding (gloo world of 2) with zero-count ranks.
-
-A rank whose batch is empty, whose ids all live on the other rank's shard, whose batch is only padding, or
-whose shard of the table is empty (vocab below the world size) must still join every collective, and the
-outputs and the table gradient must match an unsharded nn.Embedding fed every rank's ids."""
-
 import multiprocessing
 import os
 
@@ -39,7 +33,7 @@ CASES = {
 
 
 def _load_row():
-    """fsdp2_row_embedding.py by path: it needs only torch, the unsloth package needs a GPU."""
+    """Loaded by path: importing the unsloth package needs a GPU."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(root, "unsloth", "models", "fsdp2_row_embedding.py")
     spec = importlib.util.spec_from_file_location("_unsloth_fsdp2_row_embedding_under_test", path)
@@ -77,7 +71,6 @@ def _case(case, rank):
     grad = table.weight.grad
     grad = grad.full_tensor() if isinstance(grad, DTensor) else grad
 
-    # Unsharded reference: every rank's ids through one table, FSDP2's mean over the shard group.
     ref_loss = 0
     for r, rank_ids in enumerate(all_ids):
         x = torch.tensor(rank_ids, dtype = torch.long).reshape(1, -1)

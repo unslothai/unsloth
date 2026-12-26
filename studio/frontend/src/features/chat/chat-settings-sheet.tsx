@@ -3,10 +3,14 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
+import {
+  runSettingsPlace,
+  useInstructionsRequest,
+  useRunSettingsDock,
+} from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -62,6 +66,7 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
@@ -82,13 +87,13 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
-  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
 import { ensureServedWindow } from "./served-window-refresh";
 import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import { useSystemPromptDraft } from "./hooks/use-system-prompt-draft";
 import {
   type ExternalProviderConfig,
   getExternalProviderApiKey,
@@ -132,11 +137,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -189,7 +193,7 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -300,7 +304,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
+}, ["onChange", "onDraft"]);
 
 const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
 
@@ -466,6 +470,8 @@ function CollapsibleSection({
 
 interface ChatSettingsPanelProps {
   open: boolean;
+  /** Stays the same when a new chat gets its id. */
+  chatKey: string;
   onOpenChange?: (open: boolean) => void;
   actionsBefore?: ReactNode;
   actionsAfter?: ReactNode;
@@ -506,6 +512,10 @@ function specFallbackMessage({
     case "drafter_unloadable":
       // The file is present but unloadable as a draft, so neither placement nor network is the remedy.
       return translate("runSettings.specFallback.drafterUnloadable");
+    case "drafter_not_published":
+      return translate("runSettings.specFallback.drafterNotPublished", { drafter });
+    case "mtp_not_in_model":
+      return translate("runSettings.specFallback.mtpNotInModel");
     case "drafter_not_found":
       if (drafter === "DSpark") {
         return isLocalGguf
@@ -529,6 +539,7 @@ function specFallbackMessage({
 
 export function ChatSettingsPanel({
   open,
+  chatKey,
   onOpenChange,
   actionsBefore = null,
   actionsAfter = null,
@@ -545,7 +556,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -567,7 +579,10 @@ export function ChatSettingsPanel({
   const showPresencePenalty =
     !isExternalModel || Boolean(providerCapabilities?.presencePenalty);
   const isCompact = useIsCompact();
-  const dockSlot = useRunSettingsDock((state) => state.slot);
+  const slot = useRunSettingsDock((state) => state.slot);
+  const [placed, setPlaced] = useState(slot);
+  const dockSlot = runSettingsPlace(open, placed, slot);
+  if (placed !== dockSlot) setPlaced(dockSlot);
   const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
@@ -680,8 +695,7 @@ export function ChatSettingsPanel({
     platformChatOnlyReason,
     platformMlxInference,
   );
-  // The backend's own classification: the native token survives a switch to a remote GGUF, and
-  // org/name.gguf is a repo id, not a file.
+  // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =
     isGguf && (activeModelIsLocal || isLocalModelPath(currentCheckpoint ?? ""));
   const maxContextLength = useChatRuntimeStore(
@@ -807,8 +821,7 @@ export function ChatSettingsPanel({
       inheritedSystemPrompt() !== undefined,
   );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
-  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorDraft | null>(null);
+  const systemPromptDraft = useSystemPromptDraft(chatKey);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -948,8 +961,6 @@ export function ChatSettingsPanel({
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
-  // Budget, duration and dedupe are knobs of Unsloth's own tool loop, which external turns run
-  // only when the provider supports Unsloth tools (`=== true`, the same test the request uses).
   const showStudioToolLoopControls =
     !isExternalModel ||
     providerModelSupportsStudioTools(
@@ -1174,7 +1185,7 @@ export function ChatSettingsPanel({
   const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
-    setSystemPromptEditorDraft(null);
+    systemPromptDraft.open();
     const state = useChatRuntimeStore.getState();
     editorContext.current = {
       epoch: state.activeThreadEpoch,
@@ -1644,10 +1655,13 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
-          {characterChat ? (
-            // Deep Research still reads this prompt, so show a note rather than hiding it.
+          {threadScene ? (
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
-              {t("runSettings.systemPrompt.characterChat")}
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
             </p>
           ) : (
           <div
@@ -1656,7 +1670,10 @@ export function ChatSettingsPanel({
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
-              onChange={(e) => set("systemPrompt")(e.target.value)}
+              onChange={(e) => {
+                set("systemPrompt")(e.target.value);
+                systemPromptDraft.typedBeside();
+              }}
               rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
@@ -1888,8 +1905,8 @@ export function ChatSettingsPanel({
         clearLabel={t("runSettings.systemPrompt.clear")}
         canClearDefault={systemPromptInherited}
         saveDisabled={!settingsHydrated || threadScopedSettingsPending}
-        draft={systemPromptEditorDraft}
-        onDraftChange={setSystemPromptEditorDraft}
+        draft={systemPromptDraft.draft}
+        onDraftChange={systemPromptDraft.keep}
         title={t("runSettings.systemPrompt.editorTitle")}
         description={t("runSettings.systemPrompt.editorDescription")}
         helperText={t("runSettings.systemPrompt.editorHelper")}
@@ -1919,6 +1936,7 @@ export function ChatSettingsPanel({
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
         "relative z-50 shrink-0 font-heading",

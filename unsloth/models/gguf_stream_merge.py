@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextlib
 import math
@@ -557,8 +547,7 @@ def _tokenizer_mismatch(
     for key in ("bos", "eos"):
         source = values.get(f"tokenizer.ggml.add_{key}_token")
         if source is None:
-            # Without the key llama.cpp picks a per-vocabulary default (BOS on for SentencePiece). A tokenizer
-            # adding nothing gets the key written as false (`_header_flags`); one adding the token falls back.
+            # Without the key llama.cpp picks a per-vocabulary default, so a tokenizer adding the token falls back.
             if adds[key]:
                 return f"the tokenizer adds {key.upper()} and the source GGUF does not say so"
         elif bool(source) != adds[key]:
@@ -1000,11 +989,7 @@ def _lora_delta(
     rows = None,
     cols = None,
 ):
-    """Float32 LoRA delta for `rows` (and `cols`) of the weight: each adapter's term in float64, rounded once to
-    float32, then summed in adapter order. A float32 matmul picks its kernel (and so its summation order) by shape:
-    one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2 path).
-    Float32 products are exact in float64, so the block only moves the last float64 bit; after the rounding about 1
-    element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
+    """Float64 terms: a float32 matmul rounds differently by shape, so a few rows would not match the whole matrix."""
     dtype = _delta_dtype(device)
     delta = None
     for adapter in adapters:
@@ -1031,8 +1016,7 @@ def _add_lora_delta(
     tile_rows = None,
     columns = None,
 ):
-    """`weight += _lora_delta(...)` for `rows` in float64 blocks; an adapter whose blocks outgrow the tile uses float32,
-    which can round differently across tile sizes; `tile_rows` (the full tile) sets the precision per tensor."""
+    """Adds the LoRA delta in float64; an adapter whose blocks outgrow `tile_rows` (the full tile) uses float32."""
     n, cols = weight.shape
     budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
@@ -1078,9 +1062,7 @@ def _float32_math(device):
 
 
 _MERGE_CHUNK_ELEMENTS = 1 << 24
-# Largest merged |weight| each requantized type stores without an infinity. The block types keep their scales and
-# minimums in float16, each bounded by the block's largest |weight|, so float16's maximum is a safe bound for them;
-# float32 holds any finite value and bfloat16 shares float32's exponent range (its largest finite value is below).
+# Block types keep scales and minimums in float16, so its maximum bounds |weight|; 30 is bfloat16.
 _FP16_MAX = 65504.0
 _ENCODABLE_MAGNITUDE = {0: math.inf, 30: 3.3895313892515355e38}
 
@@ -1135,6 +1117,66 @@ def _row_order(packed, source, rows, config, name):
     return _eliminate_row_orders(candidates, [(0, source.to(packed.device))], packed, name)
 
 
+# Rows that show whether a tensor's LoRA survives round to nearest, as in unsloth_zoo's 16-bit merge.
+_SAMPLE_ROWS = 256
+
+
+def _rounds_by_chance(
+    packed,
+    info,
+    layer,
+    adapters,
+    columns = None,
+):
+    """A base in its own type sits on the grid, so round to nearest would drop a LoRA below half a step."""
+    from . import lora_rounding
+
+    ggml_type = info["type"]
+    if (
+        _out_type(info) != ggml_type
+        or ggml_type not in lora_rounding.GGUF_CODE_TYPES
+        or not lora_rounding.keep_lora_enabled()
+    ):
+        return False
+    device, rows = packed.device, packed.shape[0]
+    index = torch.arange(0, rows, max(1, rows // _SAMPLE_ROWS), device = device)
+    with _float32_math(device):
+        delta = _lora_delta(
+            layer, adapters, device, index.to(layer.lora_B[adapters[0]].weight.device)
+        )
+        if columns is not None:
+            delta = delta.index_select(1, columns)
+        return not lora_rounding.nearest_keeps_gguf(packed[index], ggml_type, delta)
+
+
+def _merged_rows(
+    packed,
+    info,
+    layer,
+    adapters,
+    rows,
+    tile_rows,
+    cols,
+    by_chance,
+    columns = None,
+):
+    """The file's blocks for some `rows` of base + LoRA. `packed` are the base's own blocks of them."""
+    from .gguf_packed import _effective_weight
+    from .gguf_requant import quantize_rows
+    from .lora_rounding import merge_gguf_rows
+
+    shape, ggml_type = (packed.shape[0], cols), info["type"]
+    if by_chance:
+        delta = torch.zeros(shape, dtype = torch.float32, device = packed.device)
+        _add_lora_delta(delta, layer, adapters, packed.device, rows, tile_rows, columns)
+        _check_encodable(delta, info)
+        return merge_gguf_rows(packed, ggml_type, delta, info["name"], rows.start)
+    weight = _effective_weight(packed, ggml_type, shape, torch.float32, None)
+    _add_lora_delta(weight, layer, adapters, packed.device, rows, tile_rows, columns)
+    _check_encodable(weight, info)
+    return quantize_rows(weight, _out_type(info))
+
+
 def _write_rotary_tensor(
     dst,
     src,
@@ -1145,8 +1187,7 @@ def _write_rotary_tensor(
     resident = None,
     owner = None,
 ):
-    from .gguf_packed import _effective_weight, _resident_packed
-    from .gguf_requant import quantize_rows
+    from .gguf_packed import _resident_packed
 
     if resident is not None:
         resident.hold(owner)
@@ -1187,17 +1228,14 @@ def _write_rotary_tensor(
         inverse[order] = torch.arange(rows, dtype = order.dtype, device = order.device)
         del order
     base = dst.tell()
+    by_chance = _rounds_by_chance(packed, info, layer, adapters)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
             n = part.stop - part.start
-            weight = _effective_weight(
-                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            blocks = _merged_rows(
+                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance
             )
-            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
-            _check_encodable(weight, info)
-            blocks = quantize_rows(weight, out_type)
-            del weight
             if tuple(blocks.shape) != (n, out_row_bytes):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             blocks = blocks.cpu()
@@ -1241,8 +1279,7 @@ def _write_merged_tensor(
         if layer.get_base_layer().input_permutation is not None:
             raise StreamMergeFallback(f"{info['name']}: permuted rows and columns")
         return _write_rotary_tensor(dst, src, info, layer, adapters, config, resident, owner)
-    from .gguf_packed import _effective_weight, _resident_packed
-    from .gguf_requant import quantize_rows
+    from .gguf_packed import _resident_packed
 
     if resident is not None:
         resident.hold(owner)
@@ -1264,6 +1301,7 @@ def _write_merged_tensor(
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
+    by_chance = _rounds_by_chance(packed, info, layer, adapters, columns)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
@@ -1278,13 +1316,9 @@ def _write_merged_tensor(
                 raise StreamMergeFallback(
                     f"{info['name']}: the loaded blocks are not the source tensor's rows"
                 )
-            weight = _effective_weight(
-                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            blocks = _merged_rows(
+                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance, columns
             )
-            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows), columns)
-            _check_encodable(weight, info)
-            blocks = quantize_rows(weight, out_type)
-            del weight
             if tuple(blocks.shape) != (n, out_nbytes // rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())
@@ -1310,9 +1344,7 @@ def _out_type(info):
 
 
 def _widen_targets(layout, targets):
-    """(layout, targets, added bytes) with adapted tensors in F16, or None for a dense model or too much growth.
-    Base weights lie on their quant type's grid, so requantizing base + LoRA rounds a small LoRA away. A mixture of
-    experts adapts only a small part of its bytes (its attention), so 16 bit costs little there."""
+    """Requantizing base + LoRA rounds a small LoRA away; 16 bit costs little in a mixture of experts."""
     if not any("_exps." in info["name"] for info in layout["tensors"]):
         return None
     adapted = {info["name"] for info, *_ in targets if info["type"] not in (0, 1, 30)}

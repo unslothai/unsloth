@@ -64,10 +64,7 @@ def test_result_fits_after_the_old_window_has_zero_room(monkeypatch, mode):
         )
     )
     assert len(seen) == 1
-    # Past the threshold the window still has room, so the result needs no reset to land (#25533).
-    assert seen[0][1] >= min(800, len(output))
-    if mode in ("checkpoint", "page"):
-        assert seen[0][0] >= min(800, len(output))
+    assert min(seen[0]) >= min(800, len(output))
     assert len(payloads) == 2
     messages = payloads[-1]["messages"]
     assert count(messages) <= 3072

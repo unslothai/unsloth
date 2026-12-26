@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for the find bar: real bar, index and CSS Custom Highlight API; no backend.
-
 /* eslint-disable no-restricted-imports -- a harness entry point, not app code. */
 import {
   Popover,
@@ -79,8 +77,7 @@ function Conversation({ extra, older }: { extra: string[]; older: string[] }) {
           ) : null}
         </div>
       ))}
-      {/* Skipped, not hidden: what a Hub README and a maths-bearing thread use. It sits below the
-          fold of a long list, so the engine really is skipping it, and it has to stay searchable. */}
+      {/* Must stay searchable though skipped. */}
       <div
         data-skipped=""
         style={{
@@ -115,16 +112,13 @@ function Conversation({ extra, older }: { extra: string[]; older: string[] }) {
         <span className="block">Open</span>
         <span className="block">AI models</span>
       </div>
-      {/* An inline SVG, as a Mermaid diagram renders. Its tag name is lowercase in an HTML
-          document, which is how it slipped past a skip list spelled in HTML casing. */}
       <svg viewBox="0 0 200 40" role="img" aria-label="diagram">
         <title>diagram</title>
         <text x="0" y="20">
           unsloth drawn into a diagram
         </text>
       </svg>
-      {/* Boxless, not hidden: `display: contents` is how the shell and the training page hand a
-          grid its children, and `checkVisibility` calls a wrapper with no box invisible. */}
+      {/* `checkVisibility` calls a display: contents wrapper invisible. */}
       <div className="contents">
         <p>unsloth inside a display contents wrapper</p>
       </div>
@@ -306,9 +300,7 @@ function Harness() {
   );
 }
 
-// StrictMode as in main.tsx: effects mount, unmount and remount in development.
 const rootElement = document.getElementById("root") as HTMLElement;
-// As main.tsx: the checks read registered surfaces, so the smoke covers the path the app takes.
 trustSurfaceRegistry(rootElement);
 createRoot(rootElement).render(
   <StrictMode>

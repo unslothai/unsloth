@@ -15,7 +15,7 @@ export type QueuedPrompt = {
   prompt: string;
   attachments?: CompleteAttachment[];
   attachmentFiles?: File[];
-  /** Names of files a restart could not bring back. */
+  /** Files a restart could not restore. */
   lostFiles?: string[];
 };
 
@@ -48,7 +48,6 @@ export async function prepareQueuedPromptFiles(
   };
 }
 
-/** keeps normal sends and queues aligned on filenames, encoding, and paste markers. */
 export function completeTextAttachment(
   attachment: PendingAttachment,
   text: string,
@@ -74,7 +73,7 @@ export function completeTextAttachment(
   };
 }
 
-/** requires a validated decode because extensions can also match pending, failed, or binary files. */
+/** Needs a validated decode: extensions also match pending, failed or binary files. */
 export function canQueueTextAttachment(attachment: Attachment): boolean {
   return (
     attachment.type === "document" &&
@@ -85,7 +84,7 @@ export function canQueueTextAttachment(attachment: Attachment): boolean {
   );
 }
 
-/** snapshots decoded content without File objects or reads that later submits could overtake. */
+/** No File objects or reads, which later submits could overtake. */
 export function snapshotQueuedTextAttachments(
   attachments: readonly Attachment[],
 ): CompleteAttachment[] | null {

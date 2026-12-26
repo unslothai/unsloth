@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The rotated int8 LoRA base on an AMD GPU (kernels/int8_lora.py, ROCm route: hipBLASLt torch._int_mm GEMMs,
-Triton rotation / quantization / un-rotation with the backend-neutral libdevice) against fp64 references.
-RDNA4 (gfx12) runs it for real; on other AMD GPUs the kernels still run (only the loader refuses them there),
-so their numerics are checked on whatever ROCm GPU is present."""
-
 import math
 import os
 
@@ -15,7 +10,7 @@ import torch
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(
-        # AMD SDK wheels (2.9.0+rocmsdk...) leave torch.version.hip unset; the version tag still names ROCm.
+        # AMD SDK wheels leave torch.version.hip unset; the version tag still names ROCm.
         not torch.cuda.is_available()
         or (torch.version.hip is None and "rocm" not in str(torch.__version__).lower()),
         reason = "needs an AMD GPU on ROCm torch",
@@ -104,7 +99,6 @@ def test_forward_and_dgrad_match_fp64(M, N, K, dtype):
 
 
 def test_rint_rounds_half_to_even():
-    # The backend-neutral libdevice.rint must lower on AMD: 0.5 -> 0, 1.5 -> 2, 2.5 -> 2.
     x = torch.zeros((1, 128), device = "cuda", dtype = torch.float32)
     x[0, 0], x[0, 1] = 127.0, 0.0
     q, s = IL.quantize_rows_scaled(x.to(torch.bfloat16), torch.ones(128, device = "cuda"))
@@ -115,8 +109,7 @@ def test_rint_rounds_half_to_even():
     x[0, 6] = 127.0  # row max 127: scale 1, codes = rint(values)
     q, _ = IL.quantize_rows_scaled(x, torch.ones(128, device = "cuda"))
     assert q[0, :6].tolist() == [126, 126, 0, 2, 2, -2]
-    # The scale multiply must not fuse into the rounding add: fp32(1.51181102 * 127 / 128) is 1.5 -> 2 (the
-    # exact product is just below 1.5, which a fused multiply-add rounds to 1).
+    # The scale multiply must not fuse into the rounding add, or this 1.5 rounds to 1.
     c = torch.zeros(128, device = "cuda")
     c[0], c[1] = 1.5118110179901123, 128.0
     q, _ = IL.quantize_rows_scaled(torch.ones((1, 128), device = "cuda", dtype = torch.bfloat16), c)
@@ -124,7 +117,6 @@ def test_rint_rounds_half_to_even():
 
 
 def _int8_runs_here():
-    # The production gate: RDNA4 (gfx1200 / gfx1201) on Linux with the ROCm path on.
     name = IL._rocm_arch_name(torch.cuda.current_device())
     return name.startswith("gfx120") and os.name != "nt" and IL._ROCM_INT8
 
@@ -147,7 +139,6 @@ def test_epilogue_delta_and_nan_rows():
 
 
 def test_linear_layer_trains_like_bf16(monkeypatch):
-    """An attached nn.Linear: forward / input gradient close to the 16-bit layer, LoRA-style grads flow."""
     monkeypatch.setattr(
         IL, "_device_refusal", lambda device: None
     )  # gfx11 / gfx10 runners: numerics only
@@ -193,8 +184,6 @@ def _tiny_lora_on_gpu(hidden = 2560):
 
 @pytest.mark.parametrize("gate_open", [False, True])
 def test_lora_bases_attach_on_amd_through_the_int8_gate(monkeypatch, gate_open):
-    """The frozen-base attach loop asks the int8 kernels' own gate on ROCm (it used to skip every AMD GPU):
-    RDNA4 converts; other AMD GPUs convert only with the gate opened here."""
     from unsloth.models import float8_training as f8t
 
     if gate_open:

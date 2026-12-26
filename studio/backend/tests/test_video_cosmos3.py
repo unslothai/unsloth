@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3-Nano / Cosmos3-Edge: families, video_cosmos3 glue, catalog, and VideoBackend's load and render over
-test_video_backend's fake runtime. Hub metadata: fixtures/cosmos3_checkpoints.json at pinned revisions; card values
-from README.md of nvidia/Cosmos3-Nano@e59a53c2 and nvidia/Cosmos3-Edge@344d602b."""
+"""Card values come from nvidia/Cosmos3-Nano@e59a53c2 and Cosmos3-Edge@344d602b READMEs."""
 
 from __future__ import annotations
 
@@ -154,8 +152,7 @@ def _no_guardrail_access_check(monkeypatch):
 
 
 def _set_guardrail(monkeypatch, state):
-    """The safety checker is off by default. "default" (no env, no package), "opted out" (env 0, no package),
-    "installed" (turned on with env 1, package present) or "absent" (turned on, package missing)."""
+    """The safety checker is off by default."""
     if state == "opted out":
         monkeypatch.setenv(_OPT_OUT_ENV, "0")
     elif state == "default":
@@ -1692,8 +1689,8 @@ def test_a_long_timestamp_gap_is_refused_even_when_the_rate_hides_it(monkeypatch
             self._container = container
             self.streams = types.SimpleNamespace(video = [_Stream(container.streams.video[0])])
 
-        def decode(self, **kwargs):
-            return self._container.decode(**kwargs)
+        def demux(self, stream):
+            return self._container.demux(stream._stream)
 
         def __enter__(self):
             return self
@@ -1942,8 +1939,7 @@ def test_an_fp8_build_loads_its_transformer_through_the_modelopt_loader(
 def test_a_lora_load_of_an_fp8_build_dequantizes_and_prices_the_bf16_dit(
     cosmos3_runtime, monkeypatch, tmp_path, runtime
 ):
-    """Adapters bake into dense float weights, so whatever fp8 runtime the card would run, a LoRA load builds (and
-    the planner prices) the dequantized bf16 DiT and the bake gets it."""
+    """Adapters bake into dense float weights, so a LoRA load uses the bf16 DiT."""
     from core.inference import video_lora
 
     calls = _modelopt_fake(monkeypatch, runtime)

@@ -36,7 +36,9 @@ The switch beside an app controls whether it is available across chats. The **MC
 **Skills** menus in the composer pick what the current chat uses; ticking an app or skill turns it on.
 Type `@` or `/` in an empty message to search the same list, or `:` and two letters to paste a
 skill's text into the message.
-Choosing one app while none is on starts with that app alone. The project and
+Choosing one app while none is on starts with that app alone. New chats start with the
+choice you made last, except one made in a temporary chat, so an app connected later
+starts unticked once you have picked apps. The project and
 assistant can further restrict the selection. Apps excluded by those settings appear
 as **Outside this chat**.
 
@@ -70,8 +72,8 @@ Each app has a permission, used in chats set to **Approve for me**:
 
 A single tool can be set to **Allow**, **Ask** or **Off**. **Always allow** on an approval
 card saves the same choice for that tool. A tool counts as changing something by its name
-(`send_`, `create_`, `delete_` and so on) or when the server marks it destructive. A server's
-own read-only mark never overrides the name. Moving an app to another address drops
+(`send_`, `create_`, `delete_` and so on) or when the server marks it destructive or
+not read-only. A server's own read-only mark never overrides the name. Moving an app to another address drops
 **Always allow**, and API keys cannot change permissions. Unsloth's own tools, the
 editors below and Google Workspace keep the approvals they already had.
 

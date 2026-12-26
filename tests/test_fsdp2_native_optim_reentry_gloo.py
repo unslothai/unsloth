@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2 where a process group is needed):
-
-* a prebuilt optimizer over mixed DTensor / replicated groups that already holds state is refused
-  (its groups cannot be split), also without an LR scheduler;
-* Trainer(optimizer_cls_and_kwargs = (bitsandbytes class, ...)), by keyword or position, is refused
-  before sharding; a torch optimizer class passes;
-* native_fsdp2_unsharded is re-entrant: generate() inside an outer block leaves the weights gathered
-  until the outer block exits, also when an inner block raises;
-* accelerate's FP8 mixed precision is refused before any model change."""
-
 import multiprocessing
 import os
 
@@ -60,7 +50,7 @@ def _case_stateful(native, tmp):
     optimizer = torch.optim.AdamW(trainable, lr = 1e-3, foreach = False)
     ids = torch.randint(1, 100, (1, 8))
     model(input_ids = ids, labels = ids).loss.backward()
-    optimizer.step()  # the optimizer now holds state (as after load_state_dict)
+    optimizer.step()
     res = {"state": len(optimizer.state)}
     try:
         trainer = Trainer(
@@ -92,9 +82,6 @@ def _case_optimizer_cls(native, tmp):
                 if how == "keyword":
                     Trainer(model = model, args = targs, optimizer_cls_and_kwargs = (cls, {"lr": 1e-3}))
                 else:
-                    # model, args, data_collator, train_dataset, eval_dataset, processing_class,
-                    # model_init, compute_loss_func, compute_metrics, callbacks, optimizers,
-                    # optimizer_cls_and_kwargs.
                     Trainer(
                         model,
                         targs,
@@ -113,7 +100,7 @@ def _case_optimizer_cls(native, tmp):
             except Exception as exc:
                 err = f"{type(exc).__name__}: {str(exc)[:200]}"
             res[f"{name}.{how}"] = {"error": err, "sharded": native.is_native_fsdp2(model)}
-    # #15008: a real bitsandbytes Adam / AdamW steps local shards when this bitsandbytes can.
+    # #15008: real bitsandbytes Adam / AdamW steps local shards when this bitsandbytes can.
     res["_bnb_local"] = bool(native._bnb_local_shards_available())
     return res
 
@@ -263,7 +250,6 @@ def test_stateful_mixed_optimizer_is_refused(tmp_path):
 
 
 def test_bnb_optimizer_cls_and_kwargs_is_refused(tmp_path):
-    """bnb Adam/AdamW kept only if it steps local shards (#15008); AdamW8bitLike always refused"""
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     for rank, r in _run("optimizer_cls", tmp_path).items():
@@ -282,8 +268,6 @@ def test_bnb_optimizer_cls_and_kwargs_is_refused(tmp_path):
 
 
 def test_unsharded_context_without_reshard_setter(tmp_path):
-    """torch 2.6 / 2.7 FSDPModule has no set_reshard_after_forward: the gather / reshard still runs
-    and every unit's post-forward mesh comes back unchanged."""
     pytest.importorskip("transformers")
     for rank, r in _run("reentry_no_setter", tmp_path).items():
         assert r["has_setter"] is False and r["units"] > 1, (rank, r)
@@ -301,13 +285,9 @@ def test_unsharded_context_is_reentrant(tmp_path):
         assert r["after_outer"] == r["before"] and r["depth"] == 0, (rank, r)
 
 
-# ---- CPU unit checks (no process group) -------------------------------------------------------
-
-
 def test_accelerate_fp8_is_refused_before_sharding(monkeypatch, tmp_path):
     pytest.importorskip("transformers")
-    # transformers 5: TrainingArguments reads ACCELERATE_MIXED_PRECISION into args.mixed_precision.
-    # Built before the distributed env below (a WORLD_SIZE without MASTER_ADDR fails its setup).
+    # Build args before the distributed env: WORLD_SIZE without MASTER_ADDR fails their setup.
     for key in ("WORLD_SIZE", "RANK", "LOCAL_RANK", "MASTER_ADDR"):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "fp8")
@@ -332,7 +312,7 @@ def test_accelerate_fp8_is_refused_before_sharding(monkeypatch, tmp_path):
     ):
         with pytest.raises(RuntimeError, match = "FP8"):
             native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
-    # bf16 overrides the env (both transformers lines): not FP8, sharding proceeds.
+    # bf16 overrides the FP8 env, so sharding proceeds.
     args = types.SimpleNamespace(fp16 = False, bf16 = True, **base)
     with pytest.raises(_Stop):
         native.native_fsdp2_trainer_setup(model = _tiny_llama(), phase = "pre", training_args = args)

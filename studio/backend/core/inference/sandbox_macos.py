@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default-deny Seatbelt profiles for sandbox-exec; file rules do not block AF_UNIX connect, so sockets get their own."""
-
 from __future__ import annotations
 import contextvars
 import functools
@@ -31,6 +29,7 @@ from .os_sandbox import (
     editable_import_roots,
     editable_source_roots,
     model_library_roots,
+    runtime_prefixes,
     scan_workdir_for_host_channels,
     session_package_paths,
     session_script_dirs,
@@ -51,7 +50,7 @@ LIMITATIONS = (
     "posix_semaphore_namespace_shared",
     # kern.proc.pid./pgrp. leak host kinfo_proc, but that sysctl is how ps works.
     "host_process_metadata_readable",
-    # Only RootDomainUserClient: Metal's user clients stay ungranted, so MPS cannot initialise.
+    # Metal's user clients stay ungranted, so MPS cannot initialise.
     "gpu_devices_hidden",
 )
 
@@ -120,13 +119,11 @@ _OPTIONAL_ROOT_PREFIXES = ("/usr/local", "/opt/homebrew")
 _OPTIONAL_READ_LITERALS = (
     "/etc/gitconfig",
     "/etc/gitattributes",
-    # A Homebrew git reads its own prefix, and the binary on PATH decides which.
     "/usr/local/etc/gitconfig",
     "/usr/local/etc/gitattributes",
     "/opt/homebrew/etc/gitconfig",
     "/opt/homebrew/etc/gitattributes",
     "/Library/Preferences/com.apple.dt.Xcode.plist",
-    # Newer xcode-select and /bin/sh links; a developer dir target is granted only when trusted.
     "/private/var/select/developer_dir",
     "/private/var/select/sh",
 )
@@ -213,7 +210,6 @@ _developer_paths_lock = threading.Lock()
 
 
 def available() -> tuple[bool, str]:
-    """Presence and executability only; whether a profile loads is the probe's."""
     try:
         info = os.stat(SANDBOX_EXEC, follow_symlinks = False)
     except OSError as exc:
@@ -231,11 +227,10 @@ def available() -> tuple[bool, str]:
 
 @functools.lru_cache(maxsize = 4096)
 def _sbpl_string(value: str) -> str:
-    """An SBPL string literal with non-ASCII left RAW: TinyScheme has no u-escape, so json's default breaks accented paths."""
+    """TinyScheme has no u-escape, so json's default ASCII escaping breaks accented paths."""
     return json.dumps(value, ensure_ascii = False)
 
 
-# One render's path spellings (each a realpath, asked for by several rules); a later launch re-resolves.
 _render_spellings: contextvars.ContextVar = contextvars.ContextVar(
     "seatbelt_render_spellings", default = None
 )
@@ -243,12 +238,10 @@ _render_spellings: contextvars.ContextVar = contextvars.ContextVar(
 
 def _validated(path: str) -> str:
     if not path or not posixpath.isabs(path) or any(c in path for c in _REJECTED_CONTROLS):
-        # TinyScheme cannot interpret JSON's \b, \f or \u00XX control escapes.
         raise SandboxUnavailableError(
             f"Seatbelt paths must be absolute and free of control characters: {path!r}"
         )
     try:
-        # Reject surrogateescaped bytes before encoding the profile into argv.
         path.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise SandboxUnavailableError(
@@ -262,7 +255,6 @@ def _within(path: str, root: str) -> bool:
 
 
 def _within_any(path: str, roots: "tuple[str, ...]") -> bool:
-    """``_within`` across both /private alias spellings; a miss is an active denial, not a missing grant."""
     candidates = _sbpl_spellings(path)
     return any(
         _within(candidate, root_spelling)
@@ -273,7 +265,6 @@ def _within_any(path: str, roots: "tuple[str, ...]") -> bool:
 
 
 def _rule(operations: str, filters: list[str]) -> str:
-    """A filterless rule is UNCONDITIONAL, so reaching here empty means a list collapsed."""
     if not filters:
         raise SandboxUnavailableError(
             f"the Seatbelt profile would apply {operations!r} unconditionally: no paths survived"
@@ -282,14 +273,12 @@ def _rule(operations: str, filters: list[str]) -> str:
 
 
 def _sbpl_spellings(path: str, *, resolve: bool = True) -> tuple[str, ...]:
-    """Both /private aliases even when absent; ``resolve = False`` keeps symlink targets out."""
     memo = _render_spellings.get()
     if memo is None:
         return _compute_sbpl_spellings(path, resolve)
     key = (path, resolve)
     found = memo.get(key)
     if found is None:
-        # A rejected path raises and is not stored, so every use still refuses it.
         found = memo[key] = _compute_sbpl_spellings(path, resolve)
     return found
 
@@ -297,7 +286,7 @@ def _sbpl_spellings(path: str, *, resolve: bool = True) -> tuple[str, ...]:
 def _compute_sbpl_spellings(path: str, resolve: bool) -> tuple[str, ...]:
     selected = [posixpath.abspath(_validated(path))]
     if resolve:
-        # Validated: a newline in a symlink target would end up inside a quoted string.
+        # A newline in a symlink target would end up inside a quoted string.
         canonical = _validated(os.path.realpath(path))
         if canonical not in selected:
             selected.append(canonical)
@@ -312,9 +301,7 @@ def _compute_sbpl_spellings(path: str, resolve: bool) -> tuple[str, ...]:
 
 
 def _path_filters(paths: tuple[str, ...]) -> list[str]:
-    """``(literal ...)`` per spelling, plus ``(subpath ...)`` for directories."""
     filters: list[str] = []
-    # Keyed by kind, so a file's literal cannot suppress a directory's subpath.
     seen: set[tuple[str, str]] = set()
     for path in paths:
         if not os.path.exists(path):
@@ -330,7 +317,7 @@ def _path_filters(paths: tuple[str, ...]) -> list[str]:
 
 
 def _literal_filters(paths: tuple[str, ...], *, resolve: bool = True) -> list[str]:
-    """Existence not required: for a deny, dropping the rule is the wrong way to fail."""
+    """Missing paths are kept: dropping a deny rule would fail open."""
     filters: list[str] = []
     seen: set[str] = set()
     for path in paths:
@@ -343,7 +330,6 @@ def _literal_filters(paths: tuple[str, ...], *, resolve: bool = True) -> list[st
 
 
 def _ancestor_filters(spellings: tuple[str, ...]) -> list[str]:
-    """Allow ancestor metadata for path resolution, without directory listing."""
     filters: list[str] = []
     seen: set[str] = set()
     for spelling in spellings:
@@ -361,7 +347,6 @@ def _ancestor_filters(spellings: tuple[str, ...]) -> list[str]:
 
 
 def _trusted_system_dir(path: str) -> bool:
-    """Require a root-owned directory writable only by root before granting reads."""
     try:
         info = os.stat(path)
     except OSError:
@@ -372,7 +357,6 @@ def _trusted_system_dir(path: str) -> bool:
 
 
 def _developer_paths() -> tuple[str, ...]:
-    """Versioned on many hosts (/Applications/Xcode_16.4.app), so the static list cannot name it."""
     global _developer_paths_cache
     with _developer_paths_lock:
         if _developer_paths_cache is not None:
@@ -396,7 +380,6 @@ def _developer_paths() -> tuple[str, ...]:
                     for spelling in (os.path.realpath(candidate), candidate):
                         if spelling not in found:
                             found.append(spelling)
-                    # xcselect validates against the enclosing app bundle.
                     marker = ".app/Contents/Developer"
                     for spelling in list(found):
                         if spelling.endswith(marker):
@@ -410,12 +393,12 @@ def _developer_paths() -> tuple[str, ...]:
 
 
 def runtime_read_paths(workdir: str | None = None) -> tuple[str, ...]:
-    """Exclude candidates under either workdir spelling BEFORE resolving, or a venv/lib symlink grants ~/.ssh."""
+    """Excludes candidates under the workdir before resolving, or a venv/lib symlink grants ~/.ssh."""
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]
-    # Subdirectories, never the prefix (``python -m venv .`` would expose .env); all four prefixes for uv.
-    for prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
+    # Subdirectories, never the prefix (``python -m venv .`` would expose .env).
+    for prefix in runtime_prefixes(workdir):
         candidates.extend(
             posixpath.join(prefix, name)
             for name in ("bin", "include", "lib", "lib64", "libexec", "pyvenv.cfg", "ssl")
@@ -431,9 +414,7 @@ def runtime_read_paths(workdir: str | None = None) -> tuple[str, ...]:
         )
     except (KeyError, OSError):
         pass
-    # Editable source roots are outside site-packages; candidates inherit every guard below.
     candidates.extend(editable_source_roots())
-    # Keep argv[0]'s spelling without granting its possibly private parent.
     candidates.append(sys.executable)
     try:
         candidates.extend(site.getsitepackages())
@@ -450,7 +431,6 @@ def runtime_read_paths(workdir: str | None = None) -> tuple[str, ...]:
         ):
             continue
         for path in (posixpath.abspath(candidate), os.path.realpath(candidate)):
-            # "/" or "/usr" as a read ROOT hands back most of the host.
             if path in ("/", "/usr") or not os.path.exists(path):
                 continue
             if path not in selected and not any(_within(path, root) for root in selected):
@@ -471,21 +451,18 @@ def _contained_optional_roots() -> tuple[str, ...]:
 
 
 def runtime_paths_under(workdir: str) -> tuple[str, ...]:
-    """Protect Studio's runtime under every writable spelling of the workdir."""
     roots: list[str] = []
     for root in (posixpath.abspath(workdir), os.path.realpath(workdir)):
         if root not in roots:
             roots.append(root)
     canonical_root = os.path.realpath(workdir)
     inside: list[str] = []
-    # Include standalone Python and the framework's top-level dyld image.
     candidates = [sys.executable, *editable_source_roots()]
     for prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
         candidates.extend(
             posixpath.join(prefix, name)
             for name in ("bin", "include", "lib", "lib64", "libexec", "pyvenv.cfg", "ssl", "Python")
         )
-    # sys.executable stays first, keeping its identity check below.
     for candidate in dict.fromkeys(candidates):
         if not os.path.exists(candidate):
             continue
@@ -500,7 +477,7 @@ def runtime_paths_under(workdir: str) -> tuple[str, ...]:
                     f"{posixpath.abspath(candidate)}"
                 )
             continue
-        # Protect the alias name as well as its target, or the tool can replace the alias.
+        # Protect the alias name too, or the tool can replace it.
         written = posixpath.abspath(candidate)
         for form in (resolved, written):
             if not _within(form, canonical_root):
@@ -514,7 +491,6 @@ def runtime_paths_under(workdir: str) -> tuple[str, ...]:
 
 
 def _state_filters(paths: tuple[str, ...]) -> list[str]:
-    """Like ``_path_filters``, but a state root that does not exist yet is still denied, as a directory."""
     filters = _path_filters(tuple(path for path in paths if os.path.exists(path)))
     for path in paths:
         if os.path.exists(path):
@@ -528,7 +504,6 @@ def _state_filters(paths: tuple[str, ...]) -> list[str]:
 def _studio_state_rules(
     runtime_paths: tuple[str, ...], developer_paths: tuple[str, ...], workdir: str, private_tmp: str
 ) -> list[str]:
-    """Deny Studio's own state, then restore only paths the profile already needs (the venv may live there)."""
     state = studio_state_roots()
     if not state:
         return []
@@ -540,7 +515,7 @@ def _studio_state_rules(
     # file-read-data, NOT file-read*: denying stat on the workdir's ancestors breaks os.makedirs.
     rules = [_rule("deny file-read-data file-map-executable", _state_filters(state))]
     if needed:
-        # file-read-data named, not only file-read*: a rule on the exact operation beats one on its wildcard, whatever the order.
+        # In Seatbelt a rule on the exact operation beats one on its wildcard, whatever the order.
         rules.append(
             _rule(
                 "allow file-read* file-read-data file-test-existence file-map-executable",
@@ -551,7 +526,6 @@ def _studio_state_rules(
 
 
 def _overlaps(path: str, roots: "tuple[str, ...]") -> bool:
-    """Either one inside the other, across both /private alias spellings."""
     return _within_any(path, roots) or any(_within_any(root, (path,)) for root in roots)
 
 
@@ -593,7 +567,6 @@ def build_profile(
     approved_read_paths: tuple[str, ...] = (),
     approved_write_paths: tuple[str, ...] = (),
 ) -> str:
-    """Writes and spawns nothing, so a test can assert on the text anywhere."""
     token = _render_spellings.set({})
     try:
         return _build_profile(
@@ -633,13 +606,11 @@ def _build_profile(
         *developer_paths,
         *_DEVICES,
         *runtime_paths,
-        # Model folders the approval gate already reads silently.
         *model_library_roots(),
         workdir,
         private_tmp,
     )
     read_filters = ['(literal "/")', *_path_filters(readable_paths)]
-    # Optional literals and mDNSResponder's socket still need parent stat.
     metadata_filters = _ancestor_filters(
         tuple(
             spelling
@@ -661,7 +632,7 @@ def _build_profile(
         for spelling in _sbpl_spellings(path)
     )
     mdns_filters = _literal_filters((_MDNSRESPONDER_SOCKET,))
-    # resolve = False: a symlinked /etc/gitconfig must not grant the home. Editable roots as literals, not subpaths.
+    # resolve = False: a symlinked /etc/gitconfig must not grant the home.
     optional_filters = _literal_filters(
         _OPTIONAL_READ_LITERALS + editable_import_roots(), resolve = False
     )
@@ -672,7 +643,6 @@ def _build_profile(
     lines = [
         "(version 1)",
         "(deny default)",
-        # Scoped to the same Seatbelt instance, so a tool cannot poke at Studio.
         "(allow process-fork)",
         "(allow process-exec)",
         "(allow signal (target same-sandbox))",
@@ -687,7 +657,7 @@ def _build_profile(
             if (approved_read_filters := _path_filters(granted_reads))
             else []
         ),
-        # An approved native binary must map to run; never a writable grant, so nothing written here runs.
+        # Approved binaries must map to run, but never from a writable grant.
         *(
             [_rule("allow file-map-executable", approved_exec_filters)]
             if (
@@ -697,7 +667,7 @@ def _build_profile(
             )
             else []
         ),
-        # AFTER the read allowances (Seatbelt is last-match-wins), or a Studio home under a read root leaks auth.db.
+        # After the read allowances: Seatbelt is last-match-wins.
         *_studio_state_rules(runtime_paths, developer_paths, workdir, private_tmp),
         _rule("allow file-write*", write_filters),
         *(
@@ -705,17 +675,16 @@ def _build_profile(
             if (approved_write_filters := _path_filters(granted_writes))
             else []
         ),
-        # AFTER the allowance (last-match-wins): Studio's runtime stays read-only even under the workdir.
+        # This deny must follow the allowance.
         *(
             [_rule("deny file-write*", _path_filters(runtime_under))]
             if (runtime_under := runtime_paths_under(workdir))
             else []
         ),
         _rule("allow file-read* file-test-existence file-write-data", device_filters),
-        # bash process substitution opens /dev/fd/63.
         '(allow file-read* (regex #"^/dev/fd/[0-9]+$"))',
         '(allow file-write* (regex #"^/dev/fd/[0-9]+$"))',
-        # Unlistable, CPython close()s every fd up to RLIMIT_NOFILE before exec: forever when unlimited.
+        # Without it CPython close()s every fd up to RLIMIT_NOFILE before exec.
         '(allow file-read* (literal "/dev/fd"))',
         _rule("allow file-ioctl", device_filters),
         "(allow ipc-posix-sem)",
@@ -729,13 +698,11 @@ def _build_profile(
         "(allow ipc-posix-shm-read-data ipc-posix-shm-write-create "
         "ipc-posix-shm-write-data ipc-posix-shm-write-unlink "
         '(ipc-posix-name-regex #"^/psm_[0-9a-f]+$"))',
-        # Unfiltered: configd resolvers create route and AF_SYSTEM sockets; network authority only, never filesystem.
         "(allow system-socket)",
         # IP only: an unfiltered bind covers AF_UNIX at paths no file rule governs.
         '(allow network-bind (local ip "*:*"))',
         "(allow network-inbound)",
-        # Filtered to ip: an unfiltered outbound covers AF_UNIX, e.g. /var/run/docker.sock.
-        # A proxied call reaches only its proxy, which resolves and checks every destination on the host.
+        # An unfiltered outbound covers AF_UNIX, e.g. /var/run/docker.sock.
         (
             f'(allow network-outbound (remote ip "localhost:{int(egress_port)}"))'
             if egress_port is not None
@@ -757,7 +724,6 @@ def _build_profile(
 
 
 def _tmpdir(env: dict[str, str], workdir: str, private_tmp: str) -> str:
-    """The caller's TMPDIR when inside the workdir: ``private_tmp`` is deleted when the call ends."""
     requested = env.get("TMPDIR") or ""
     if requested and _within(posixpath.abspath(requested), workdir):
         return requested
@@ -765,7 +731,6 @@ def _tmpdir(env: dict[str, str], workdir: str, private_tmp: str) -> str:
 
 
 def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) -> dict[str, str]:
-    """HOME and TMPDIR must point inside the sandbox; DYLD_* is the linker-injection surface."""
     sanitized = {
         key: value
         for key, value in env.items()
@@ -791,7 +756,7 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
             "XDG_RUNTIME_DIR": private_tmp,
             "PIP_PREFIX": packages,
             "PIP_IGNORE_INSTALLED": "1",
-            # <target>/bin LAST: it is tool-writable and must not shadow a command approval treats as safe.
+            # <target>/bin goes last: it is tool-writable and must not shadow a command approval treats as safe.
             "PATH": os.pathsep.join(
                 part for part in (env.get("PATH") or "", *session_script_dirs(packages)) if part
             ),
@@ -804,7 +769,6 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
     )
     developer_paths = _developer_paths()
     if developer_paths and "DEVELOPER_DIR" not in sanitized:
-        # xcselect honours DEVELOPER_DIR before the xcode_select link.
         sanitized["DEVELOPER_DIR"] = developer_paths[0]
     return sanitized
 
@@ -812,7 +776,6 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
 def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     ok, reason = available()
     if not ok:
-        # A user-writable argv[0] must not reach Popen even if the probe missed it.
         raise SandboxUnavailableError(reason)
     try:
         workdir = _validated(os.path.abspath(plan.workdir))
@@ -821,16 +784,14 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         raise WorkdirUnsafeError(str(exc)) from exc
     if not os.path.isdir(workdir):
         raise WorkdirUnsafeError(f"the session workdir does not exist: {workdir}")
-    # Grants follow the resolved path: tool code can swap the workdir for a link and move them.
+    # Tool code can swap the workdir for a link and move the grants.
     if os.path.islink(workdir):
         raise WorkdirUnsafeError(f"the session workdir is a symbolic link: {workdir}")
     resolved = os.path.realpath(workdir)
     if posixpath.dirname(workdir) == workdir:
-        # "/" would make the entire filesystem the writable set.
         raise WorkdirUnsafeError(f"the session workdir cannot be a filesystem root: {workdir}")
     # file-write* on the workdir writes through external hard links to the host inode.
     workdir_limitations = scan_workdir_for_host_channels(workdir)
-    # /tmp, not /var/folders, keeping it out of the confidential per-user container.
     private_tmp = tempfile.mkdtemp(
         prefix = "us-seatbelt-", dir = "/tmp" if sys.platform == "darwin" else None
     )
@@ -839,7 +800,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     try:
         if plan.egress_proxy:
             try:
-                # Readable, not writable, inside the profile: the empty rc files stay empty.
                 rc_dir = tempfile.mkdtemp(
                     prefix = "us-egress-rc-", dir = "/tmp" if sys.platform == "darwin" else None
                 )
@@ -862,7 +822,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
                 approved_write_paths = tuple(plan.approved_write_paths or ()),
             )
         except SandboxUnavailableError as exc:
-            # Refusal for a swapped-in link must not select auto's unisolated fallback.
             raise WorkdirUnsafeError(str(exc)) from exc
         if os.path.islink(workdir) or os.path.realpath(workdir) != resolved:
             raise WorkdirUnsafeError(

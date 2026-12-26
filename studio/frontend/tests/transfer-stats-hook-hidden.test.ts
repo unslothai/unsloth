@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Hidden tabs clamp the 1.5s poll to about a minute, and the effect is keyed on bytes, so a
-// stalled counter never recomputes and a stale estimate would stay on screen.
+// Hidden tabs clamp the poll and a stalled counter never recomputes the estimate.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -30,7 +29,6 @@ test("the shared hook skips sampling while the tab is hidden", () => {
   );
 });
 
-// The effect only runs when bytes change, so model that rather than a timer.
 test("a stale estimate does not outlive the transfer that produced it", () => {
   const displayed = (guardHidden: boolean) => {
     const samples: TransferSample[] = [];

@@ -1,8 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests install.ps1's torch-flavor helpers, AST-extracted and run in-process.
-# Run: pwsh -NoProfile -File tests/studio/test_torch_flavor.ps1
+# Tests install.ps1's torch-flavor helpers.
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")

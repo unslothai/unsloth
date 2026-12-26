@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Moving experts to RAM (UNSLOTH_MOE_EDGE_CTX) keeps the context, slots and n-gram drafter of the plan without it."""
-
 from __future__ import annotations
 
 import sys
@@ -16,6 +14,8 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
         sys.path.insert(0, _p)
 
 import _launch_plan_harness as H  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("moe_edge_keeps_ngram")
 
 FREE = {f"free{mib}": {"free_mib": mib} for mib in (22900, 23200, 23300)}
 CELLS = [

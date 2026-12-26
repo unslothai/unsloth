@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The -1 top_k mapping runs before use_vllm is set for fast_inference, so vLLM gets None."""
 
 from __future__ import annotations
 
@@ -35,7 +34,7 @@ def _vllm_setter_block():
     from trl import GRPOTrainer
 
     assert GRPOTrainer.__name__ == "UnslothGRPOTrainer", "GRPO patch did not apply"
-    # __init__ is wrapped after generation, so read the generated module rather than the method.
+    # __init__ is wrapped after generation, so read the generated module.
     source = inspect.getsource(sys.modules[GRPOTrainer.__module__])
     match = re.search(
         r"^( +)if hasattr\(model, 'vllm_engine'\) and hasattr\(args, 'use_vllm'\):\n(?:\1 {4}.*\n)+",
@@ -67,6 +66,5 @@ def test_a_user_top_k_is_kept(top_k):
 
 
 def test_a_model_without_vllm_keeps_none():
-    # HF generate reads None as 'use generation_config', so it must survive.
     args = _run(_vllm_setter_block(), types.SimpleNamespace(), use_vllm = False, top_k = None)
     assert args.top_k is None and args.use_vllm is False

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ab_plan must not be filed under header, which is collapsed to its first row and drops the plan."""
+"""ab_plan filed under header would be lost, since header collapses to its first row."""
 
 from __future__ import annotations
 
@@ -142,7 +142,6 @@ def test_an_unbalanced_session_the_resume_did_not_touch_stays_live():
 
 
 def test_a_retry_that_never_reached_its_cell_row_still_owns_the_cell():
-    """Hard-killed mid-cell: `action` and `window` rows, no terminal `cell` row."""
     rows = [
         ROWS[0],
         _plan("s1", LADDER, balanced = False),
@@ -154,8 +153,6 @@ def test_a_retry_that_never_reached_its_cell_row_still_owns_the_cell():
 
 
 def test_a_plan_balanced_as_written_is_unbalanced_if_only_its_first_half_ran():
-    """Interrupted --reps 2 run plans base,treatment,treatment,base but runs only the first half, so
-    balanced must be False, not True."""
     rows = [ROWS[0], _plan("s1", LADDER, balanced = True), *_cells("s1", *PAIR)]
     assert _assemble(rows)["ab_plan"]["balanced"] is False
     whole = [ROWS[0], _plan("s1", LADDER, balanced = True), *_cells("s1", *LADDER)]
@@ -174,8 +171,6 @@ def test_an_id_that_is_not_a_cell_id_keeps_the_plans_own_word():
 
 
 def test_one_arm_running_alone_is_never_balanced():
-    """With one arm every first-count is trivially equal. `order_is_balanced` calls this the
-    one answer it exists to prevent."""
     base_only = [cell for cell in LADDER if ".base." in cell]
     rows = [ROWS[0], _plan("s1", LADDER, balanced = True), *_cells("s1", *base_only)]
     assert _assemble(rows)["ab_plan"]["balanced"] is False

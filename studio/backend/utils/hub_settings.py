@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved source (HF or ModelScope) sets HF_ENDPOINT and HF_DATASETS_SERVER; operator-exported env
-holds until saved; restricted HF with nothing set defaults to ModelScope"""
-
 from __future__ import annotations
 
 import json
@@ -68,12 +65,10 @@ def _operator_endpoint() -> str:
 
 
 def operator_hf_endpoint() -> str:
-    """The endpoint the environment configured: the one state recorded before saved settings refers to."""
     return _operator_endpoint() or DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]
 
 
 def _read_stored() -> dict | None:
-    """The saved hub settings: ``{}`` before the database exists, None when it cannot be read."""
     keys = [HF_ENDPOINT_KEY, DATASETS_SERVER_FOLLOWS_KEY, SOURCE_KEY]
     try:
         from utils.account_context import OWNER, run_as
@@ -100,7 +95,6 @@ def _read_stored() -> dict | None:
 
 
 def _automatic_modelscope(stored: dict) -> bool:
-    """ModelScope by default where Hugging Face is restricted, until a source or an endpoint is saved or exported."""
     from utils.region import mirror_fallback_enabled
     return (
         SOURCE_KEY not in stored
@@ -142,12 +136,11 @@ def active_source_label() -> str:
 
 
 def hugging_face_endpoint() -> str:
-    """The Hugging Face endpoint the settings select, also while ModelScope serves."""
+    """The Hugging Face endpoint the settings select, returned even while ModelScope serves."""
     return (get_hub_settings().hf_endpoint or DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]).rstrip("/")
 
 
 def set_hub_source(source: str) -> HubSettings:
-    """Persist and apply the model source. Raises ValueError on an unknown one."""
     if source not in SOURCES:
         raise ValueError(f"Unknown model source {source!r}.")
     from storage.studio_db import upsert_app_settings
@@ -158,7 +151,7 @@ def set_hub_source(source: str) -> HubSettings:
 
 
 def claim_automatic_source() -> bool:
-    """Save the automatic ModelScope default. True only for the call that saved it, whose client tells the owner."""
+    """True only for the call that saved the automatic ModelScope default; that call's client tells the owner."""
     if not get_hub_settings().source_automatic or active_source() != MODELSCOPE:
         return False
     from storage.studio_db import compare_and_set_app_setting
@@ -168,7 +161,6 @@ def claim_automatic_source() -> bool:
 
 
 def set_hub_settings(hf_endpoint: str, datasets_server_follows_endpoint: bool) -> HubSettings:
-    """Validate, persist and apply. Raises ValueError on an unusable endpoint."""
     endpoint = validate_hub_endpoint(hf_endpoint)
     from storage.studio_db import upsert_app_settings
 
@@ -184,7 +176,6 @@ def set_hub_settings(hf_endpoint: str, datasets_server_follows_endpoint: bool) -
 
 
 def _effective_env(settings: HubSettings) -> tuple[dict[str, str | None], str]:
-    """The environment for ``settings``, and the source it actually selects."""
     operator = _capture_operator_env()
     if settings.source == MODELSCOPE:
         try:
@@ -206,7 +197,7 @@ def _effective_env(settings: HubSettings) -> tuple[dict[str, str | None], str]:
 
 
 def apply_hub_settings() -> None:
-    """Safe before or after huggingface_hub import; running workers keep the endpoint they started with."""
+    """Safe before or after huggingface_hub import; running workers keep their old endpoint."""
     global _operator_endpoints, _saved_only_endpoints
     with _apply_lock:
         if _operator_endpoints is None:
@@ -241,12 +232,11 @@ def apply_hub_settings() -> None:
 
 
 def saved_only_endpoints() -> frozenset[str]:
-    """Endpoints only saved settings name, which the browser reaches through the backend relay."""
     return _saved_only_endpoints
 
 
 def _bypass_proxy_for(url: str) -> None:
-    """Keep the loopback adapter off a configured proxy: httpx proxies 127.0.0.1 too unless NO_PROXY lists it."""
+    """httpx proxies 127.0.0.1 too unless NO_PROXY lists it."""
     # Env proxies only: on macOS/Windows env no_proxy makes getproxies() skip system proxy.
     from urllib.request import getproxies_environment
 

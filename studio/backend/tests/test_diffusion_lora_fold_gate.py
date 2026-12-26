@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LoRA fold gate: fold only while every denoiser sits whole on the card with no offload hook (torch only)."""
-
 from __future__ import annotations
 
 import types
@@ -30,9 +28,9 @@ def _hooked(module, kind):
     [
         ("none", "auto", None, False, True),
         ("group", "auto", None, True, True),
-        ("group", "auto", "cache", True, True),  # a non-offload hook does not move weights
+        ("group", "auto", "cache", True, True),
         ("group", "auto", "group", True, False),
-        ("group", "auto", "block_group", True, False),  # a hook on one block is enough
+        ("group", "auto", "block_group", True, False),
         ("group", "auto", "accelerate", True, False),
         ("group", "auto", None, False, False),
         ("group", "low_vram", None, True, False),  # low_vram keeps the denoiser streamed
@@ -66,7 +64,7 @@ def test_fold_gate_needs_a_resident_denoiser(
     ],
 )
 def test_group_fold_is_opt_in(monkeypatch, env, group_expected):
-    """Unset keeps group offload unfused (PEFT's branch is closer to fp32); no offload folds as before."""
+    """Unset keeps group offload unfused: PEFT's branch is closer to fp32."""
     from core.inference import diffusion_lora_fuse as lora_fuse
 
     if env is None:
