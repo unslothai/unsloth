@@ -647,6 +647,21 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         # 2GB embeddings + 1GB router gate; `gate_proj` (2GB) quantizes.
         assert S._unquantized_parameter_bytes(model, patterns) == 3 * GB
 
+    @pytest.mark.parametrize("model_type, kept", [("gpt_oss", 8), ("qwen3_moe", 2)])
+    def test_the_experts_of_gpt_oss_are_priced_in_16_bits(self, model_type, kept):
+        embeddings = _embedding(1024**3)
+        experts = _FakeModule(parameters = [_FakeParameter(3 * 1024**3)])
+        layer = _FakeModule(children = {"mlp": _FakeModule(children = {"experts": experts})})
+        model = _ShapedModel(
+            children = {
+                "model": _FakeModule(children = {"embed_tokens": embeddings, "layers": layer}),
+            },
+            config = _Config(model_type = model_type, num_local_experts = 32),
+            input_embeddings = embeddings,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == kept * GB
+
     def test_a_dense_model_gets_no_gate_patterns(self):
         model = _ShapedModel(children = {}, config = _Config(model_type = "llama"))
         assert "re:.*\\.gate$" not in S._compressed_ignore_patterns(model)
@@ -688,9 +703,11 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        export_source = inspect.getsource(Q._export)
-        assert "compressed_ignore_patterns(config)" in export_source
-        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
+        assert "compressed_ignore_patterns(config)" in inspect.getsource(Q._ignored_layers)
+        for export in (Q._export_loaded, Q._export_from_files):
+            source = inspect.getsource(export)
+            assert "_ignored_layers" in source
+            assert "re:.*mtp.*" not in source, "the export must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:

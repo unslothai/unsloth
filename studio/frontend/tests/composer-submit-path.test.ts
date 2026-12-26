@@ -72,6 +72,12 @@ const reservedSendCallback = lift(
     n.getText(source).startsWith("(...alsoGuard: string[]) =>") &&
     n.getText(source).includes("reservePreStreamRun"),
 );
+const captureUnsentCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).includes("const unsentFrom = {") &&
+    ts.isCallExpression(n.parent),
+);
 const steerParkedSendCallback = lift(
   (n) =>
     ts.isArrowFunction(n) &&
@@ -469,13 +475,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
-      composerIdentity: "chat",
-      draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: "draft:chat" },
-      draftThreadIdRef: { current: "chat" },
-      pasteDraftKeyRef: { current: "pastes" },
-      isTemporaryDraft,
-      INCOGNITO_DRAFT_SCOPE: "temporary",
+      captureUnsent: () => undefined,
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -502,16 +502,16 @@ test("a message whose file fails while sending comes back, above what was typed 
     const nothing = () => undefined;
     const draftScopeRef = { current: sentFrom.scope };
     const draftThreadIdRef = { current: sentFrom.id ?? "chat" };
+    const aui = {
+      threads: () => ({}),
+      composer: () => ({
+        getState: () => draft,
+        setText: (text: string) => (draft = { ...draft, text }),
+        send: () => (draft = { text: "", attachments: [] }),
+      }),
+    };
     createCallback(reservedSendCallback, {
-      aui: {
-        threads: () => ({}),
-        composer: () => ({
-          getState: () => draft,
-          setText: (text: string) => (draft = { ...draft, text }),
-          addAttachment: async (next: File) => added.push(next),
-          send: () => (draft = { text: "", attachments: [] }),
-        }),
-      },
+      aui,
       reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
         failed = options.failed;
         return Symbol("reservation");
@@ -526,22 +526,25 @@ test("a message whose file fails while sending comes back, above what was typed 
       claimThreadCreation: nothing,
       projectScope: null,
       armJustSent: nothing,
-      justSentRef: { current: {} },
-      composerIdentity: "chat",
-      stillOnScreen: (identity: string) => identity === openChat,
-      draftKeyRef: { current: "draft" },
-      pasteDraftKeyRef: { current: "pastes" },
-      draftScopeRef,
-      draftThreadIdRef,
-      INCOGNITO_DRAFT_SCOPE: "temporary",
-      isTemporaryDraft,
-      draftPasteOf,
-      latestPasteDraft: () => ["Pasted since"],
-      writePasteDraft: (...entry: unknown[]) => stored.push(entry),
-      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
-      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
-      latestDraft: () => typedSince,
-      writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      captureUnsent: createCallback(captureUnsentCallback, {
+        aui,
+        justSentRef: { current: {} },
+        composerIdentity: "chat",
+        stillOnScreen: (identity: string) => identity === openChat,
+        draftKeyRef: { current: "draft" },
+        pasteDraftKeyRef: { current: "pastes" },
+        draftScopeRef,
+        draftThreadIdRef,
+        isTemporaryDraft,
+        INCOGNITO_DRAFT_SCOPE: "temporary",
+        restoreDraftFiles: (files: File[]) => added.push(...files),
+        draftPasteOf,
+        latestPasteDraft: () => ["Pasted since"],
+        writePasteDraft: (...entry: unknown[]) => stored.push(entry),
+        addDraftFiles: (...entry: unknown[]) => stored.push(entry),
+        latestDraft: () => typedSince,
+        writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      }),
     })();
     draft = { ...draft, text: typedSince };
     draftScopeRef.current = now.scope;
@@ -561,6 +564,15 @@ test("a message whose file fails while sending comes back, above what was typed 
   assert.deepEqual(run("chat", "More", remembered, ordinary), ["More", [], saved], "under its own key, which is kept in memory");
   const paste = createPastedTextFile("A long pasted log");
   assert.deepEqual(run("chat", "More", remembered, ordinary, [file, paste])[2], [saved[0], ["pastes", ["A long pasted log", "Pasted since"]], saved[1]]);
+  const hugePaste = createPastedTextFile("x".repeat(250_001));
+  const mixed = [file, paste, hugePaste];
+  assert.deepEqual(run("chat", "More", undefined, undefined, mixed), ["Sent\n\nMore", mixed, []]);
+  assert.deepEqual(run("other", "More", undefined, undefined, mixed), [
+    "More",
+    [],
+    [["draft", "Sent\n\nMore"], ["pastes", ["A long pasted log", "Pasted since"]], ["draft", [file, hugePaste]]],
+  ]);
+  assert.deepEqual(run("other", "More", temporary, temporary, mixed), ["More", [], []]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

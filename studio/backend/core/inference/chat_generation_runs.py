@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Background producer for durable local Studio chat generations."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,18 +28,17 @@ from state import active_generations, run_subscribers
 from storage import chat_generation_runs_db as db
 
 logger = get_logger(__name__)
-# Followers only see appended chunks, so this is the chat's text frame rate: at most one commit per display frame.
+# Followers only see appended chunks, so this commit interval is the chat's text frame rate.
 _EVENT_FLUSH_SECONDS = 1 / 60
-# Reading pauses past this many events behind a running commit, so a wedged database cannot buffer a generation.
+# Reading pauses past this many pending events, so a wedged database cannot buffer a generation.
 _MAX_PENDING_EVENTS = 4096
 _SHUTDOWN_GRACE_SECONDS = 10.0
-# Post-cancel budget, shorter than the grace period: the run is abandoned, only prompt return matters
 _SHUTDOWN_CANCEL_SECONDS = 5.0
 # Desktop force-kills the backend after five seconds.
 _SWEEP_SHUTDOWN_SECONDS = 0.5
-# Durable runs set cancel_on_disconnect=False, so reaping keys on progress, not connectedness. A century: clear of real leases, far below ms overflow.
+# About a century: far above real leases, far below millisecond overflow.
 _MAX_ENV_SECONDS = 100.0 * 365.0 * 24.0 * 60.0 * 60.0
-# Admission keep-alive cap: a day means the queue never reports; 3x still fits _MAX_ENV_SECONDS
+# A longer keep-alive would mean the queue never reports.
 _MAX_ADMISSION_INTERVAL_SECONDS = 24.0 * 60.0 * 60.0
 _LEASE_TIMEOUT_SECONDS = 1200.0
 _LEASE_SWEEP_INTERVAL_SECONDS = 60.0
@@ -65,7 +62,7 @@ def _background_request(
         "use_chat_model": use_chat_model and not external and not via_api_key,
     }
     if external:
-        # Admission refused keyless creators of connection runs; this request carries no credential to re-check.
+        # Admission already refused keyless creators; this request carries no credential to re-check.
         from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
         state[KEYLESS_ADMISSION_STATE_KEY] = False
     scope = {
@@ -79,7 +76,7 @@ def _background_request(
         "query_string": b"",
         "headers": [
             (b"x-unsloth-generation-run", run_id.encode("ascii", "ignore")),
-            # Durable runs replay their event log to the UI, which needs the Unsloth control frames (see routes.inference).
+            # The UI replays the event log and needs the Unsloth control frames.
             (b"x-unsloth-events", b"1"),
             *(
                 (name.encode("latin-1"), value.encode("latin-1"))
@@ -109,7 +106,6 @@ def _chunk_finish_reason(chunk: dict[str, Any]) -> str | None:
 
 
 def _exception_text(exc: BaseException) -> str:
-    """A refusal raised before streaming, as the live stream shows it rather than ``400: {...}``."""
     if not isinstance(exc, HTTPException):
         return str(exc)
     detail = exc.detail
@@ -156,7 +152,6 @@ def _env_seconds(name: str, default: float) -> float:
         )
         return default
     if value > _MAX_ENV_SECONDS:
-        # Past ~1.8e305 the multiply to ms overflows and every sweep raises; clamp rather than reject, since huge already meant never reap.
         logger.warning(
             "chat_generation_lease_env_clamped",
             variable = name,
@@ -169,12 +164,12 @@ def _env_seconds(name: str, default: float) -> float:
 
 
 async def _sweep_in_daemon_thread(fn, /, *args, **kwargs):
-    """A daemon thread, since to_thread's non-daemon threads would keep a sweep alive past shutdown."""
+    """Uses a daemon thread because to_thread would keep a sweep alive past shutdown."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
     def _settle(setter, value):
-        # Loop may already be closed: this daemon thread can outlive the shutdown that abandoned it
+        # The loop may already be closed: this daemon thread can outlive shutdown.
         try:
             loop.call_soon_threadsafe(lambda: future.done() or setter(value))
         except RuntimeError:
@@ -193,8 +188,7 @@ async def _sweep_in_daemon_thread(fn, /, *args, **kwargs):
 
 
 def _run_id_held_by_another_account(account: Any, run_id: str) -> bool:
-    """Client-chosen ids are per account but the supervisor keys by bare id, so a live
-    registration under another account is theirs. No registration still cancels."""
+    """Run ids are client-chosen and unique per account only, but the supervisor keys by bare id."""
     account_id = getattr(account, "account_id", None)
     return any(
         entry.get("run_id") == run_id and entry.get("account_id") != account_id
@@ -203,13 +197,7 @@ def _run_id_held_by_another_account(account: Any, run_id: str) -> bool:
 
 
 class ChatGenerationLeaseSweeper:
-    """Periodically settle durable runs whose progress lease has expired.
-
-    reconcile_orphaned_runs used to run exactly once, at process boot, so a run that
-    wedged while Studio kept running was never repaired and browser reloads could not
-    clear it. This runs the same reconciliation on an interval, bounded to runs that
-    have made no progress for the lease timeout so a live generation is never reaped.
-    """
+    """Periodically settles durable runs whose progress lease has expired."""
 
     def __init__(
         self,
@@ -227,7 +215,7 @@ class ChatGenerationLeaseSweeper:
                 "UNSLOTH_STUDIO_CHAT_RUN_LEASE_SWEEP_INTERVAL_S", _LEASE_SWEEP_INTERVAL_SECONDS
             ),
         )
-        # 0 disables the sweep entirely, matching UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S.
+        # 0 disables the sweep.
         configured = max(
             0.0,
             timeout_s
@@ -238,7 +226,7 @@ class ChatGenerationLeaseSweeper:
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
 
-    # Generous grace for a settled producer to unwind; cancelling mid-teardown is worse
+    # Long grace: cancelling a settled producer mid-teardown is worse.
     _FORCE_CANCEL_GRACE_S = 30.0
 
     @property
@@ -264,7 +252,7 @@ class ChatGenerationLeaseSweeper:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # A failed sweep (locked DB, torn-down home in tests) must not retire the watchdog for process life
+                # A failed sweep must not retire the watchdog.
                 logger.warning("chat_generation_lease_sweep_failed", error = repr(exc))
             try:
                 await self.prune_once()
@@ -301,14 +289,13 @@ class ChatGenerationLeaseSweeper:
             if supervisor is None:
                 continue
             if _run_id_held_by_another_account(account, run_id):
-                # Another account started a live run under this id; the slot is theirs.
                 logger.warning(
                     "chat_generation_lease_cancel_skipped",
                     run_id = run_id,
                     reason = "another account holds the live registration for this id",
                 )
                 continue
-            # Settled row, but a wedged producer still holds its slot; cancel it inside the owner's namespace
+            # The row is settled, but a wedged producer still holds its slot.
             try:
                 run_as(account, supervisor.cancel, run_id)
             except Exception as exc:
@@ -349,7 +336,6 @@ class ChatGenerationLeaseSweeper:
         if task is None or task.done():
             return
         if account is not None and _run_id_held_by_another_account(account, run_id):
-            # The slot changed hands during the grace period.
             return
         logger.warning(
             "chat_generation_run_force_cancelled",
@@ -365,7 +351,7 @@ class ChatGenerationLeaseSweeper:
         task, self._task = self._task, None
         if task is None:
             return
-        # Short wait, not the producer grace: a sweep parked on the writer lock would use up the Desktop exit budget. asyncio.wait, never wait_for(gather(...)).
+        # Short wait to spare the Desktop exit budget on a locked sweep; use asyncio.wait, never wait_for(gather()).
         _done, pending = await asyncio.wait({task}, timeout = _SWEEP_SHUTDOWN_SECONDS)
         if not pending:
             return
@@ -378,7 +364,6 @@ class ChatGenerationLeaseSweeper:
 
 
 def start_lease_sweeper(app: Any) -> ChatGenerationLeaseSweeper | None:
-    """Attach one lease sweeper to the app and start it. Idempotent per app."""
     state = getattr(app, "state", None)
     sweeper = getattr(state, "chat_generation_lease_sweeper", None)
     if sweeper is None:
@@ -391,11 +376,10 @@ def start_lease_sweeper(app: Any) -> ChatGenerationLeaseSweeper | None:
 
 # Pinned by a test against the constant in routes.
 _ADMISSION_WAIT_MARKER = ": admission-wait"
-# Renew unconditionally: wait renewals are rate limited and the lease equals the first-token timeout
+# Renew unconditionally, since wait renewals are rate limited.
 _ADMISSION_DONE_MARKER = ": admission-done"
-# A server-side tool still running. Rate limited like the wait marker.
 _TOOL_HEARTBEAT_MARKER = ": tool-heartbeat"
-# Prefill advancing while prompt_progress is dropped; renews the lease like the tool heartbeat.
+# Prefill advances while prompt_progress is dropped, so this renews the lease.
 _PREFILL_PROGRESS_MARKER = ": prefill-progress"
 
 
@@ -408,7 +392,7 @@ def _minimum_lease_seconds() -> float:
         interval = float(llama_admission_config_from_env().keepalive_interval_s)
     except Exception:
         interval = float(DEFAULT_ADMISSION_KEEPALIVE_INTERVAL_S)
-    # inf passes the upstream parser and makes the lease infinite; an oversized finite cadence stretches it past any horizon.
+    # inf passes the upstream parser and would make the lease infinite.
     if not math.isfinite(interval) or interval > _MAX_ADMISSION_INTERVAL_SECONDS:
         logger.warning(
             "chat_generation_admission_cadence_ignored",
@@ -427,7 +411,7 @@ def _applied_lease_timeout(configured: float) -> float:
 
 
 def _clamped_lease_timeout(configured: float) -> float:
-    """Raises a lease no renewal can satisfy and logs it; silently keeping it would reap healthy runs."""
+    """Raises a lease that no renewal can satisfy, which would reap healthy runs."""
     applied = _applied_lease_timeout(configured)
     if applied == configured:
         return applied
@@ -441,11 +425,11 @@ def _clamped_lease_timeout(configured: float) -> float:
 
 
 def _renew_interval_seconds() -> float:
-    """Derived from the lease, not a fixed 30s that renews after a shorter lease expired; a quarter gives 3 renewals, floor 0.25s avoids write per second."""
+    """Derived from the lease: a fixed 30s could renew after a shorter lease expired."""
     lease = _applied_lease_timeout(
         _env_seconds("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", _LEASE_TIMEOUT_SECONDS)
     )
-    if lease <= 0.0:  # sweeping disabled, so cadence only controls write volume
+    if lease <= 0.0:
         return 30.0
     # The floor must stay under the lease.
     return min(30.0, max(0.25, lease / 4.0))
@@ -524,16 +508,16 @@ class ChatGenerationSupervisor:
                 pass
             return True
         cancel_event = threading.Event()
-        # Read by wait_tool_decision. The UNSLOTH_STUDIO_TOOL_APPROVAL_TIMEOUT_S ceiling ends one wait, not the run; the lease sweeper bounds a stalled producer.
+        # Read by wait_tool_decision.
         cancel_event.durable = True
         cancel_event.durable_run_id = run_id
-        # Same scope ActiveGeneration captures below: the id alone is not unique across accounts.
+        # The run id alone is not unique across accounts.
         cancel_event.durable_account_id = current_account_id() or ""
         # Parking makes no progress, so without renewal the sweeper caps an attended approval at the lease.
         cancel_event.renew_lease = lambda: db.touch_progress(run_id)
         activity = InferenceActivityReservation()
         activity.reserve()
-        # External runs stay out of the local swap guard, as the legacy proxy's registration does.
+        # External runs stay out of the local swap guard.
         registration = active_generations.ActiveGeneration(
             cancel_event,
             run_id = run_id,
@@ -609,7 +593,7 @@ class ChatGenerationSupervisor:
             if task is not None and not task.done():
                 task.cancel()
         active_generations.cancel_run(run_id)
-        # Inference cancel registry closes the gap where registration is imminent but not yet observed here
+        # Covers a registration that is imminent but not yet visible here.
         from routes.inference import _cancel_by_cancel_id_or_stash
 
         _cancel_by_cancel_id_or_stash(run_id)
@@ -625,7 +609,7 @@ class ChatGenerationSupervisor:
 
     async def stop(self) -> None:
         self._stopping = True
-        # before the runs, so the sweeper cannot settle a run as stalled while shutdown is settling it as interrupted
+        # Stop the sweeper first, or it could settle a run as stalled while shutdown marks it interrupted.
         sweeper = getattr(getattr(self.app, "state", None), "chat_generation_lease_sweeper", None)
         if sweeper is not None:
             await sweeper.stop()
@@ -651,7 +635,7 @@ class ChatGenerationSupervisor:
                 ", ".join(stuck),
             )
 
-    # Total time, not a count: the interval derives from the lease. Capped so a preparation that never returns cannot keep its lease alive forever.
+    # Total time, capped so a preparation that never returns cannot keep its lease alive forever.
     _PREPARE_RENEW_MAX_SECONDS = 2 * 60 * 60
 
     @contextlib.asynccontextmanager
@@ -669,8 +653,7 @@ class ChatGenerationSupervisor:
                 await task
 
     async def _try_touch_progress(self, run_id: str) -> None:
-        """Lock contention costs one missed stamp, not a failure, so a busy SQLite writer cannot
-        abort it."""
+        """Lock contention costs one missed stamp, not the run."""
         try:
             await asyncio.to_thread(db.touch_progress, run_id)
         except Exception:
@@ -680,7 +663,6 @@ class ChatGenerationSupervisor:
         interval = _renew_interval_seconds()
         for _ in range(max(1, int(self._PREPARE_RENEW_MAX_SECONDS / interval))):
             await asyncio.sleep(interval)
-            # Skip a contended stamp, not the rest, or a healthy long load is reaped when stamps age out
             await self._try_touch_progress(run_id)
 
     async def _produce(
@@ -709,14 +691,15 @@ class ChatGenerationSupervisor:
         writing: list[tuple[str, dict[str, Any], int]] = []
         write_task: asyncio.Task | None = None
         held_cancel: asyncio.CancelledError | None = None
-        # When the last commit STARTED: a commit slower than a frame must not leave each later chunk its own commit.
+        # When the last commit started, so a slow commit does not leave each later chunk its own commit.
         last_flush = -math.inf
         finish_reason: str | None = None
         error: str | None = None
         # Sent on its own chunk, since the finish chunk still reads `stop`.
         quote_cut = False
+        repeating = False
         saw_done = False
-        # Read as each chunk lands, before the next pull resumes the stream: the provider proxy sets the shared event in its own teardown.
+        # Read as each chunk lands: the provider proxy sets the shared event in its own teardown.
         stopped = False
         worker_token: str | None = None
         next_raw_task: asyncio.Task | None = None
@@ -731,8 +714,7 @@ class ChatGenerationSupervisor:
             )
 
         async def settle_write() -> BaseException | None:
-            """Wait out the in-flight commit and return its failure; a failed batch goes back in front of pending.
-            Never cancelled: finish_run must not overtake the thread, so a cancel is held until the run settles."""
+            """Never cancelled: finish_run must not overtake the write thread, so a cancel is held until the run settles."""
             nonlocal writing, pending, write_task, held_cancel
             if write_task is None:
                 return None
@@ -763,7 +745,7 @@ class ChatGenerationSupervisor:
                     error = "Unsloth shut down during generation" if shutting_down else None,
                 )
                 return
-            # Covers the lifecycle gate too: a queued run's lease ages with nothing renewing it.
+            # A queued run's lease ages with nothing else renewing it.
             async with self._lease_heartbeat(run_id):
                 await activity.start(cancel_event)
                 if cancel_event.is_set():
@@ -812,7 +794,6 @@ class ChatGenerationSupervisor:
                     use_chat_model = use_chat_model,
                 )
                 background_scope = background.scope
-                # Prep runs before the first-token budget; one later touch cannot cover prep longer than the lease
                 response = await produce_openai_chat_completions(
                     payload,
                     background,
@@ -837,7 +818,7 @@ class ChatGenerationSupervisor:
                         start_write()
                     else:
                         timeout = _EVENT_FLUSH_SECONDS - since_flush
-                # Wake to renew the lease across a first-token wait the backend is still inside its own deadline for.
+                # Wake to renew the lease during a long first-token wait.
                 timeout = renew_interval if timeout is None else min(timeout, renew_interval)
                 waiting = {next_raw_task} if len(pending) < _MAX_PENDING_EVENTS else set()
                 if write_task is not None:
@@ -896,6 +877,7 @@ class ChatGenerationSupervisor:
                     finish_reason = _chunk_finish_reason(chunk) or finish_reason
                     error = _chunk_error(chunk) or error
                     quote_cut = quote_cut or chunk.get("quote_cut") is True
+                    repeating = repeating or chunk.get("repeating") is True
                 if saw_done or raw is None:
                     break
 
@@ -912,7 +894,7 @@ class ChatGenerationSupervisor:
                 finish_reason = "interrupted"
                 error = "Unsloth shut down during generation"
             elif current["cancelRequested"] or (stopped and error is None):
-                # The streaming paths set this event after an in-band error too, so a parsed failure outranks it.
+                # Streams also set this event after an in-band error, so that error wins.
                 status = "cancelled"
                 finish_reason = "cancelled"
             elif error is not None:
@@ -932,6 +914,7 @@ class ChatGenerationSupervisor:
                 error = error,
                 pending_events = pending,
                 quote_cut = quote_cut,
+                repeating = repeating,
             )
             pending = []
         except asyncio.CancelledError:
@@ -981,5 +964,4 @@ class ChatGenerationSupervisor:
                     next_raw_task.cancel()
                 await asyncio.gather(next_raw_task, return_exceptions = True)
             await _close_iterator(iterator)
-            # The provider proxy untracks its scope and drops the started count itself.
             activity.finish(background_scope)

@@ -9,6 +9,7 @@ import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachm
 import * as accept from "../src/features/chat/open-document-accept.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
+import { hasPreStreamRunReservation, releasePreStreamRunReservation, reservePreStreamRun } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
 import { createPastedTextFile, draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -266,12 +267,13 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       requestTemporaryPromptQueueStop() {},
       newChatsStartTemporary: () => props.byDefault,
       isPendingNewThread: (id: string) => id === "local-new",
+      hasPreStreamRunReservation,
       useChatPreferencesStore: { getState: () => ({ shareComposerDraft: props.share }) },
       navigate: ({ search }: { search: Search }) => void (props.search = search),
       useChatRuntimeStore: {
         getState: () => ({
           incognito: props.incognito,
-          activeThreadId: props.search.new ? (props.remoteId ?? null) : props.runtimeId,
+          activeThreadId: props.remoteId ?? props.runtimeId,
           setIncognito,
           setActiveThreadId() {},
           setActiveProjectId() {},
@@ -376,6 +378,19 @@ for (const [address, search] of [
     tab.save();
     assert.deepEqual([tab.props.incognito, tab.shown(), stored().sort()], [false, PRIVATE, before], "nothing typed while temporary is stored");
   });
+
+test("Temporary starts a separate chat during the first attachment upload", async () => {
+  const tab = await openTab();
+  const token = reservePreStreamRun([tab.props.runtimeId]);
+  assert.ok(token);
+  try {
+    await tab.press();
+    assert.equal(tab.props.incognito, true);
+    assert.notEqual(tab.props.search.new, "nonce-1");
+  } finally {
+    releasePreStreamRunReservation(token);
+  }
+});
 
 test("text typed just before the button is not left behind, nor is what was saved of it", async () => {
   const tab = await withPrivateDraft();
@@ -565,7 +580,7 @@ for (const search of [{ new: "nonce-1" }, {}] as Search[])
     const tab = await withPrivateDraft({ share: true, search });
     const before = stored().sort();
     await tab.press();
-    assert.equal(tab.props.text, "");
+    assert.deepEqual(tab.shown(), [""]);
     await tab.press();
     tab.save();
     assert.deepEqual([tab.shown(), stored().sort()], [PRIVATE, before]);
