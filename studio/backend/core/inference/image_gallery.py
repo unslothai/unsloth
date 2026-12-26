@@ -652,13 +652,13 @@ def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None
         keys |= image_sources.keys_of(meta.get("sources"))
     if not keys:
         return
+    # Read inside release, under its lock: a save that finishes meanwhile would be in neither list.
+    used = (meta.get("sources") for _stem, meta in _all_meta(directory, strict = True))
     try:
-        # Read in full first: an upload a file we cannot read may still use must stay.
-        used = [meta.get("sources") for _stem, meta in _all_meta(directory, strict = True)]
+        image_sources.release(directory, keys, used)
     except OSError as exc:
+        # An upload that an unreadable file may still use must stay.
         logger.warning("image_gallery: kept the uploads of deleted edits: %s", exc)
-        return
-    image_sources.release(directory, keys, used)
 
 
 def delete(image_id: str) -> bool:
