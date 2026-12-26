@@ -645,7 +645,7 @@ export function MediaViewer({
                 <MediaTitle title={title} editing={renaming} onEditing={setRenaming} onRename={onRename} className="text-sm font-medium" />
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
-              <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
+              <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2 max-[22.5rem]:gap-1">
                 {tools ? null : editButton}
                 {(tools || extra) && (
                   <div className="flex items-center gap-2 max-sm:absolute max-sm:right-3 max-sm:top-15">
