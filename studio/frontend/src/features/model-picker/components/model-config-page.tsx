@@ -13,6 +13,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
 import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
+import { ApiQuantDefault } from "./api-quant-default";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -4907,6 +4908,13 @@ export function ModelConfigPage({
         hasSavedSettings={savedRemember}
       />
       <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
+        {target.isGguf && target.ggufVariant && !classifiedIsDiffusion && !target.meta.audioType && (
+          <ApiQuantDefault
+            key={JSON.stringify([configId, target.ggufVariant])}
+            modelId={configId}
+            variant={target.ggufVariant}
+          />
+        )}
         {!target.isGguf &&
           (!targetIsMlx || localMlxCheckpoint) &&
           !targetIsNpu &&

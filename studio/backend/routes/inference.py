@@ -13594,6 +13594,16 @@ async def _maybe_auto_switch_model(
     cancel_id: Optional[str] = None,
 ) -> None:
     """If auto-switch is on, load the named local model; routes that may still reject pass claim_resident=False."""
+    # Resolve the account's default before slot routing and resident reuse. Treating
+    # it as an explicit quant reuses admission instead of silently keeping another quant.
+    if (
+        isinstance(requested_model, str)
+        and requested_model
+        and requested_model != _RELOAD_ONLY_MODEL
+        and not _auto_switch_opted_out(fastapi_request)
+    ):
+        from utils.model_gguf_preferences import with_model_gguf_preference
+        requested_model = await asyncio.to_thread(with_model_gguf_preference, requested_model)
     # Text-only GGUFs read tool-result images as a note, so only audio or video needs mmproj.
     gguf_requires_vision = (
         (require_audio_input or require_video) if tool_images_only else require_vision
