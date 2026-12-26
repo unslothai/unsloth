@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import inspect
+import sys
 import warnings
 from collections import defaultdict
 from pathlib import Path
@@ -16,6 +18,19 @@ import pytest
 import torch
 
 SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
+
+
+@pytest.fixture(autouse = True)
+def _load_subclass_loss(monkeypatch):
+    # Importing the entire models package requires Triton, even for CPU tests.
+    name = "unsloth.models._grpo_subclass_loss"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, SOURCE.with_name("_grpo_subclass_loss.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, name, module)
 
 
 def _load():
