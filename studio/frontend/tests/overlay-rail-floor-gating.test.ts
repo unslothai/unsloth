@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * A rail floor may only be reserved when what it protects is on screen: the rail is
- * bottom-anchored, so dead space lifts every visible card. Geometry lives in Playwright.
- */
+/** Reserve a rail floor only when what it protects shows, or every card lifts. */
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -102,10 +99,9 @@ function sourceOf(name: string): { path: URL; label: string } | null {
   return followed ? { path: followed, label: `${base}/${hop[1]}` } : null;
 }
 
-/** Any spelling counts; `min-h-0` only removes the flex auto default, so it is no floor. */
+/** `min-h-0` only drops the flex auto default, so it is no floor. */
 const FLOOR_TOKEN = /(^|:)min-h-(?!0$)\S+/;
 
-/** getText() keeps the quotes, which are not class tokens. */
 const classTokens = (literal: ts.Node): string[] =>
   literal.getText().replace(/["'`]/g, " ").split(/\s+/).filter(Boolean);
 
@@ -128,7 +124,6 @@ function floorLiterals(file: ts.SourceFile): ts.Node[] {
   return found;
 }
 
-/** Read from the tree, not by name: substring matches accept toggles and footer slots. */
 function notesPanels(): { components: Set<string>; slots: Set<string> } {
   const components = new Set<string>();
   const slots = new Set<string>();
@@ -161,7 +156,7 @@ function gatedByHas(literal: ts.Node): boolean {
   );
 }
 
-/** `whenTrue` only: a floor in the else branch applies whenever the predicate is false. */
+/** `whenTrue` only: an else-branch floor applies when the predicate is false. */
 function branchConditions(literal: ts.Node): string[] {
   const conditions: string[] = [];
   let node: ts.Node = literal;
@@ -176,7 +171,6 @@ function branchConditions(literal: ts.Node): string[] {
   return conditions;
 }
 
-/** The className painted inside this floor's own slot: its element's first child. */
 function paintedSurface(literal: ts.Node): string | null {
   let node: ts.Node | undefined = literal;
   while (node && !ts.isJsxAttribute(node)) node = node.parent;
@@ -234,7 +228,6 @@ for (const name of CHILDREN) {
     assert.ok(resolved, `<${name} /> did not resolve`);
     const file = parse(resolved.path, `${name}.tsx`);
     const source = readFileSync(resolved.path, "utf8");
-    // Invisible to the analysis below; the rail keeps its geometry in CSS.
     assert.doesNotMatch(
       source,
       /\bminHeight\s*:/,
@@ -272,7 +265,7 @@ Floor found in: ${literal.getText().slice(0, 200)}
 Ternary conditions around it: ${branchConditions(literal).join(", ") || "(none)"}`,
       );
 
-      // This floor's own painted child: another branch's `grow` would vouch for the wrong surface.
+      // Another branch's `grow` would vouch for the wrong surface.
       const surface = paintedSurface(literal);
       assert.ok(
         surface,

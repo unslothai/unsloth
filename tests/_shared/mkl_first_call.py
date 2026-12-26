@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One small math call as soon as torch is imported: a first one made from several threads can run a low accuracy
-kernel (pytorch/pytorch#188792). unsloth.import_fixes does the same, but many spawned gloo ranks never import unsloth."""
+"""A first vector math call from several threads can pick a low accuracy kernel (pytorch/pytorch#188792)."""
 
 from __future__ import annotations
 

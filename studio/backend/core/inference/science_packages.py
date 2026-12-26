@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Studio is installed without these; code that needs one adds it. Smart App Control always refuses _REFUSED."""
+"""Adds packages that Windows Studio is installed without when code needs them."""
 
 from __future__ import annotations
 
@@ -22,16 +22,16 @@ from utils.code_integrity import smart_app_control_is_on
 logger = get_logger(__name__)
 
 _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
-# Smart App Control accepted these versions on some PCs, so they are tried.
+# Smart App Control accepted these versions on some PCs.
 _PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0", "pythoncom": "pywin32<=312"}
-# mcp imports pywin32, and only Studio's own processes give it something else (utils/mcp_without_pywin32.py).
+# mcp imports pywin32; utils/mcp_without_pywin32.py replaces it only in Studio's own processes.
 _PYWIN32 = re.compile(r"win32\w*|pythoncom|pywintypes|winerror|mcp|fastmcp")
-# These scikit-learn plots call contourf themselves; tricontour does not need contourpy.
+# These scikit-learn plots call contourf themselves.
 _CONTOUR = re.compile(
     r"\.contourf?(?:3D)?\b|\bcontourf?(?:\(|\s+as\b)|\b(?:DecisionBoundary|PartialDependence)Display\b"
 )
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
-# A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
+# Quoted "my script.py" is one path, "python fit.py" is not.
 _SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
 _QUOTED_SCRIPT = re.compile(r""""([^"\n]+\.py)"|'([^'\n]+\.py)'""")
 _CD = re.compile(
@@ -59,7 +59,7 @@ def _imported(code: str) -> set[str]:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         pass
-    else:  # so that a text which only mentions an import does not count
+    else:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names.update(alias.name.partition(".")[0] for alias in node.names)
@@ -73,7 +73,7 @@ def _imported(code: str) -> set[str]:
 
 
 def _installed(name: str) -> bool:
-    """On disk. Not importlib.util.find_spec: with Smart App Control on at the start, this process hides the package."""
+    """Not importlib.util.find_spec: under Smart App Control this process may hide the package."""
     return importlib.machinery.PathFinder.find_spec(name) is not None
 
 
@@ -94,7 +94,7 @@ def _install(names: list[str]) -> None:
         uv = _uv()
         command = [
             *_installer_prefix(uv),
-            # A file linked from uv's cache keeps the cache's permissions, so the chat's sandbox could not read it.
+            # Files linked from uv's cache keep its permissions, so the chat's sandbox could not read them.
             *(("--link-mode", "copy") if uv else ()),
             "--only-binary",
             ":all:",
@@ -124,7 +124,6 @@ def _install(names: list[str]) -> None:
                 os.unlink(constraints)
             except OSError:
                 pass
-    # What is on disk decides, not the exit code: _add asks again until a name is there or has failed.
     absent = [name for name in names if not _installed(name)]
     if absent:
         _failed.update(dict.fromkeys(absent, time.monotonic()))
@@ -162,7 +161,6 @@ def add_what_code_imports(
     workdir: str | None = None,
     cancel_event = None,
 ) -> str | None:
-    """Returns why the code must not run, or None. Waits for any install, unless cancelled."""
     if sys.platform != "win32":
         return None
     names = _imported(code)
@@ -204,8 +202,7 @@ def _add(names: set[str], cancel_event = None) -> None:
 
 
 def _loads(source: str) -> tuple[set[str], set[str]]:
-    """(packages, modules beside it) a file cannot load without, as transformers' get_imports reads it: not what a try
-    or is_*_available() guards."""
+    """(packages, sibling modules) a file cannot load without; guarded imports are skipped."""
     packages, beside = set(), set()
     try:
         todo: list[ast.AST] = [ast.parse(source)]
@@ -231,7 +228,7 @@ def _loads(source: str) -> tuple[set[str], set[str]]:
                 for call in ast.walk(node.test)
             )
         ):
-            # Not the packages, but transformers does follow the files beside it from here.
+            # transformers still follows the sibling files from here.
             beside.update(
                 sub.module.replace(".", "/")
                 for sub in ast.walk(node)
@@ -263,8 +260,7 @@ def _model_cannot_load_without(files) -> set[str]:
 
 
 def add_what_model_code_imports(decision) -> str | None:
-    """Runs once the user approved the model's code, before transformers imports it.
-    Returns why it cannot load, or None."""
+    """Call after the user approved the model's code, before transformers imports it; returns why it can't load."""
     if sys.platform != "win32" or decision.blocked or not decision.code_files:
         return None
     if smart_app_control_is_on():

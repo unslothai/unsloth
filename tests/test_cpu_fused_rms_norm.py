@@ -281,7 +281,7 @@ def test_self_check_rejects_kernels_that_move_the_rounding(monkeypatch):
 
     def drifted(
         x, weight, eps
-    ):  # the normalized value kept in float32: no rounding before the weight
+    ):  # The normalized value stays float32: no rounding before the weight.
         h = x.to(torch.float32)
         rstd = torch.rsqrt(h.pow(2).mean(-1, keepdim = True) + eps)
         return (weight * (h * rstd)).to(x.dtype), rstd
@@ -378,8 +378,7 @@ def test_torch_before_2_13_skips_the_compile(fused, monkeypatch):
 @pytest.mark.parametrize("gate_step", [None, 2, 3])
 def test_no_plan_next_to_the_layer_compile(monkeypatch, gate_step):
     monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
-    # The layer gate's decide step comes from unsloth_zoo.cpu.trainer when it is imported (another test in this
-    # worker may have), else 2. Pin it, so the plan step does not depend on test order.
+    # Pin the layer gate's decide step so the plan step does not depend on test order.
     if gate_step is None:
         monkeypatch.delitem(sys.modules, "unsloth_zoo.cpu.trainer", raising = False)
     else:
@@ -427,8 +426,7 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch, gate_step):
 
 @pytest.mark.parametrize("trainable", [False, True])
 def test_non_reentrant_checkpoint_ending_in_a_norm(fused, trainable):
-    # Glm4 / Exaone4 decoder layers end in a post-MLP RMSNorm: under non-reentrant checkpointing (the CPU
-    # loader's default) the recompute stops inside that norm, and the stop signal must reach torch.
+    # Under non-reentrant checkpointing the recompute stops in the last norm; the signal must reach torch.
     from torch.utils.checkpoint import checkpoint
 
     llama, _ = _norm_classes()
@@ -458,7 +456,6 @@ def test_non_reentrant_checkpoint_ending_in_a_norm(fused, trainable):
         y = checkpoint(layer, proj, norm, xi, use_reentrant = False)
         y.backward(g)
         if patch:
-            # The forward took the fused path (the recompute stops inside it), and the kernels stay enabled.
             assert fused.ENGAGED[0] == before + 1 and fused.STATE[1] is not False
         params = [xi, proj.weight] + ([norm.weight] if trainable else [])
         grads.append([p.grad.float() for p in params])

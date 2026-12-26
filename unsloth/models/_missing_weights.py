@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Stop a load that leaves weights of a quantized repo at random numbers, and warn for a 16-bit repo.
-
-transformers 4 logs "Some weights of ... are newly initialized", which `RaiseUninitialized` (_utils.py) turns into an
-error. transformers 5 logs a table instead, so the same check reads its loading report here. It runs only while Unsloth
-loads a model, and looks at nothing but the names that transformers reports as missing."""
+"""Stop or warn when a load leaves weights newly initialized, from transformers 5's loading report."""
 
 import contextlib
 import functools
@@ -25,8 +21,7 @@ _active = threading.local()
 
 
 def _running():
-    """The checks whose starting call is still running. One that was never stopped (its load failed on the way) is
-    dropped here, so that it cannot reach a later load of plain transformers."""
+    """Drops checks whose starting call has ended, so a failed load cannot affect a later one."""
     checks = getattr(_active, "checks", None)
     if not checks:
         return []
@@ -38,13 +33,13 @@ def _running():
     return _active.checks
 
 
-# New weights are normal here: a task head (as in the transformers 4 check), a pooler, a position table, ESM's contact map.
+# New weights are normal here: a task head, a pooler, a position table, ESM's contact map.
 _NEW_HEADS = re.compile(
     r"(?:^|\.)(?:score|classifier|classification_head|qa_outputs|pooler|v_head|value_head|position_ids|contact_head)(?:\.|$)"
     r"|cls\.predictions|predictions\.decoder"
 )
 _TASK_CLASS = re.compile(r"(?:Classification|QuestionAnswering|MultipleChoice|RewardModel|Reward)$")
-# Parts a checkpoint may leave out as a whole: a text-only save of a multimodal model, or its prediction layers.
+# Parts a checkpoint may omit whole: a multimodal model's towers, or its prediction layers.
 _OPTIONAL_PART = re.compile(
     r"^(.*?(?:^|\.)[^.]*(?:vision|visual|image|video|audio|speech|multi_modal|multimodal|mm_|mtp|nextn)[^.]*)(?:\.|$)"
 )
@@ -62,7 +57,7 @@ def _optional_part(name):
 
 
 def lost_weights(model, missing):
-    """The missing parameters that make this model wrong: not tied to a loaded one, no new head, no whole part left out."""
+    """Missing parameters that matter: not tied to a loaded one, no new head, no whole part left out."""
     if not missing:
         return []
     missing = set(missing)
@@ -88,7 +83,6 @@ def lost_weights(model, missing):
 
 
 def _repo_that_works(name):
-    """The unquantized repo this one was made from, if the Hub has it. Only asked once a load has failed."""
     stem = _QUANT_SUFFIX.sub("", str(name or ""))
     if stem == name or stem.count("/") != 1 or os.path.exists(str(name)):
         return None
@@ -107,7 +101,7 @@ def _repo_that_works(name):
 
 
 def _in_every_decoder_layer(model, lost):
-    """Lost names whose tensor is missing in every decoder layer that has it: all experts, all attention, ..."""
+    """Lost names whose tensor is missing in every decoder layer that has it."""
     lost, layers = set(lost), {}
     for name, _ in model.named_parameters(remove_duplicate = False):
         m = _LAYER.match(name)
@@ -117,7 +111,7 @@ def _in_every_decoder_layer(model, lost):
 
 
 def _only_zero_biases(model, lost):
-    """A config that asks for biases the checkpoint was made without: transformers fills zeros, which may be right."""
+    """transformers fills biases the checkpoint lacks with zeros, which may be right."""
     if not all(name.endswith("bias") for name in lost):
         return False
     parameters = dict(model.named_parameters(remove_duplicate = False))
@@ -163,8 +157,7 @@ def _message(
 
 
 def _repo_is_quantized(name, load_config):
-    """Whether the checkpoint itself is quantized. Quantizing a 16-bit repo on load (load_in_4bit) does not count,
-    requantizing a packed repo on load does: then only the repo's own config still says so."""
+    """Whether the checkpoint itself is quantized; quantizing a 16-bit repo on load does not count."""
     if getattr(getattr(load_config, "hf_quantizer", None), "pre_quantized", False):
         return True
     try:
@@ -176,7 +169,7 @@ def _repo_is_quantized(name, load_config):
 
 
 def _report(check, model, load_config, lost):
-    """Stop for a quantized repo, or when a kind of tensor is missing in every decoder layer; else warn after the load."""
+    """Stop for a quantized repo or a tensor missing in every decoder layer; else warn after the load."""
     name = getattr(load_config, "pretrained_model_name_or_path", None)
     name = name or getattr(model.config, "_name_or_path", "")
     if _only_zero_biases(model, lost):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: flex_attention training calls over short rows run on SDPA with the same mask."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -78,7 +76,7 @@ def test_a_short_row_gives_the_flex_output(rocm, monkeypatch, kind):
     mask = _mask(kind, 150)
     out = wrapped(_Module(), q, k, v, mask, scaling = 0.05)[0].transpose(1, 2)
     expected = flex_attention(q, k, v, block_mask = mask, scale = 0.05, enable_gqa = True)
-    # A fully masked query row is NaN on some backends: compare the rows that attend to something.
+    # A fully masked query row is NaN on some backends.
     rows = torch.isfinite(expected).all(-1) & (expected != 0).any(-1)
     assert not calls and rows.float().mean() > 0.6
     torch.testing.assert_close(out[rows], expected[rows], atol = 1e-5, rtol = 1e-4)

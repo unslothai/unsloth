@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The launched --parallel must equal the requested slot count; MTP must not clamp it to 1."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,7 @@ def mtp_backend(tmp_path, monkeypatch):
     monkeypatch.setattr(
         type(backend), "probe_server_capabilities", classmethod(lambda cls, binary = None: _CAPS)
     )
-    # _is_mtp_model_name reads the filename, so this GGUF resolves to MTP.
+    # The "MTP" filename makes this GGUF resolve to MTP.
     return backend, _write_gguf(tmp_path / "Qwen3.5-9B-MTP.gguf")
 
 
@@ -51,7 +49,6 @@ def test_the_launch_serves_the_slots_that_were_asked_for(mtp_backend, requested,
 
 @pytest.mark.parametrize("requested", [2, 4, 8])
 def test_extras_owned_mtp_keeps_the_slots_too(mtp_backend, requested):
-    """The other route into MTP: --spec-type in the user's own extra args."""
     backend, gguf = mtp_backend
     cmd = _launch(
         backend,
@@ -64,7 +61,7 @@ def test_extras_owned_mtp_keeps_the_slots_too(mtp_backend, requested):
 
 @pytest.mark.parametrize("requested", [2, 4, 8])
 def test_an_inherited_spec_env_does_not_take_the_slots(mtp_backend, monkeypatch, requested):
-    """LLAMA_ARG_SPEC_TYPE cannot be cleared by a later flag, so it used to clamp."""
+    """A later flag cannot clear LLAMA_ARG_SPEC_TYPE."""
     backend, gguf = mtp_backend
     monkeypatch.setenv("LLAMA_ARG_SPEC_TYPE", "draft-mtp")
     cmd = _launch(backend, gguf, n_parallel = requested)["cmd"]
@@ -73,7 +70,6 @@ def test_an_inherited_spec_env_does_not_take_the_slots(mtp_backend, monkeypatch,
 
 @pytest.mark.parametrize("requested", [2, 8])
 def test_the_batch_floor_follows_the_slot_count(mtp_backend, requested):
-    """llama-server aborts below the slot count, so -b rises with an MTP load too."""
     backend, gguf = mtp_backend
     cmd = _launch(backend, gguf, n_parallel = requested, n_batch = 1, speculative_type = "mtp")["cmd"]
     assert _slots(cmd) == requested
@@ -81,7 +77,6 @@ def test_the_batch_floor_follows_the_slot_count(mtp_backend, requested):
 
 
 def test_a_build_without_kv_unified_still_falls_back_to_one_slot(tmp_path, monkeypatch):
-    """The one downgrade that survives: more slots would split the context window."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = _MEMORY)
     monkeypatch.setattr(
         type(backend),

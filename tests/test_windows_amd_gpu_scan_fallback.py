@@ -19,17 +19,16 @@ SETUP_PS1 = REPO_ROOT / "studio" / "setup.ps1"
 
 requires_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 
-_RADEON = "AMD Radeon(TM) 8060S Graphics"  # -> gfx1151
-_RX9070 = "AMD Radeon RX 9070 XT"  # -> gfx1201
-_R780M = "AMD Radeon 780M Graphics"  # -> gfx1103, a shadowing arch
-_R9700 = "AMD Radeon AI PRO R9700"  # -> gfx1201
+_RADEON = "AMD Radeon(TM) 8060S Graphics"
+_RX9070 = "AMD Radeon RX 9070 XT"
+_R780M = "AMD Radeon 780M Graphics"
+_R9700 = "AMD Radeon AI PRO R9700"
 _ARC = "Intel(R) Arc(TM) A770 Graphics"
 
 HANDOFF = "_UNSLOTH_ROCM_GFX_ARCH_HANDOFF"
 
 
 def _balanced(src: str, start: int, opener: str, closer: str) -> str:
-    """Slice from `start` through the delimiter that closes the first `opener` after it."""
     depth, i = 0, src.index(opener, start)
     while True:
         if src[i] == opener:
@@ -62,7 +61,6 @@ _ARRAY_WRAPS = (
 
 
 def _without_the_array_wraps(src: str) -> str:
-    """setup.ps1 with only the two `@()` wraps undone: the source as it behaved before the fix."""
     for fixed, unfixed in _ARRAY_WRAPS:
         assert src.count(fixed) == 1, f"expected exactly one occurrence of {fixed!r}"
         src = src.replace(fixed, unfixed)
@@ -70,9 +68,6 @@ def _without_the_array_wraps(src: str) -> str:
 
 
 def _amd_scan_block(src: str) -> str:
-    """The `if (-not $HasROCm)` WMI fallback: the adapter list the label is read from.
-    The report-only peer scan added for #8529 is a SEPARATE block and is deliberately not
-    covered here: it feeds no label and no arch."""
     m = re.search(
         r"^    if \(-not \$HasROCm\) \{\n        try \{\n.*?^    \}\n",
         src,
@@ -83,7 +78,7 @@ def _amd_scan_block(src: str) -> str:
 
 
 def _arch_resolution_block(src: str) -> str:
-    """Anchored on code, not comments, which a comment pass rewrites; a missed anchor is a ValueError."""
+    """Anchored on code, since comment passes rewrite comments."""
     marker = src.index("$script:ROCmUnsupportedGfxArch = $null")
     start = src.index("    if (-not $script:ROCmGfxArch) {", marker)
     end = src.index("    if ($HasROCm -or $HipSdkInstalled) {", start)
@@ -91,7 +86,6 @@ def _arch_resolution_block(src: str) -> str:
 
 
 def _prelude(src: str) -> str:
-    """The declarations and helpers the two blocks close over."""
     shadowing = _balanced(src, src.index("$script:ShadowingIntegratedGfx = @("), "(", ")")
     arch_family = _balanced(src, src.index("$archFamilyMap = @{"), "{", "}")
     return "\n".join(
@@ -112,7 +106,7 @@ def _driver(
     ps51: bool = False,
     strict: bool = False,
 ) -> str:
-    """ps51 gives stub adapters an explicit Count = $null, as a bare CimInstance does on PowerShell 5.1."""
+    """ps51 nulls Count on stubs, as PowerShell 5.1 does on a bare CimInstance."""
     count_member = "; Count = $null" if ps51 else ""
     items = ", ".join(
         f"[pscustomobject]@{{ Name = '{name}'; ConfigManagerErrorCode = {code}{count_member} }}"
@@ -132,12 +126,10 @@ def _driver(
             "$wmiGpus = $null",
             _prelude(src),
             _amd_scan_block(src),
-            # Captured in the arch block: the indexing bug corrupts $gpuNames; [0] is what the arch lookup gets.
             _arch_resolution_block(src).replace(
                 "$nameIdx = Resolve-VisibleGpuIndex $gpuNames.Count",
                 "$script:GpuNamesProbe = $gpuNames\n            $nameIdx = Resolve-VisibleGpuIndex $gpuNames.Count",
             ),
-            # ConvertTo-Json keeps a null as null instead of "".
             "@{",
             "  wmi_type    = $(if ($null -ne $wmiGpus) { $wmiGpus.GetType().FullName } else { $null })",
             "  wmi_array   = [bool]($wmiGpus -is [array])",
@@ -164,7 +156,7 @@ def _run(
     script.write_text(
         _driver(source or _setup_source(), adapters, ps51 = ps51, strict = strict), encoding = "utf-8"
     )
-    # Minimal env so a developer's exported UNSLOTH_ROCM_GFX_ARCH cannot win assertions.
+    # Minimal env so an exported UNSLOTH_ROCM_GFX_ARCH cannot win assertions.
     child_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
     child_env.update(env or {})
     proc = subprocess.run(
@@ -179,14 +171,12 @@ def _run(
 
 
 def test_scan_wraps_the_whole_if_in_an_array():
-    """The unwrapped form is the bug, so keep it out of the source."""
     block = _amd_scan_block(_setup_source())
     assert "$wmiGpus = @(if (" in block
     assert re.search(r"\$wmiGpus = if \(", block) is None
 
 
 def test_gpu_name_list_wraps_the_whole_if_in_an_array():
-    """Same expression, one block down: wrapping each branch is not enough."""
     block = _arch_resolution_block(_setup_source())
     assert "$gpuNames = @(if (" in block
     assert re.search(r"\$gpuNames = if \(", block) is None
@@ -200,20 +190,17 @@ def test_installer_forwards_the_arch_through_a_private_handoff():
 
 
 def test_installer_never_exports_the_public_override():
-    """install_llama_prebuilt.py reads UNSLOTH_ROCM_GFX_ARCH back as _manual to decide whether a
-    forwarded --rocm-gfx outranks its own probe, so publishing an auto-detected arch there disarms
-    that safeguard on exactly the multi-GPU hosts it exists for."""
+    """Exporting UNSLOTH_ROCM_GFX_ARCH makes install_llama_prebuilt.py treat auto-detection as manual."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     assert re.search(r"\$env:UNSLOTH_ROCM_GFX_ARCH\s*=", src) is None
 
 
 def test_installer_restores_the_private_handoff_after_setup():
-    """install.ps1 runs in the caller's shell via irm | iex, so the handoff must not leak."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     assert f"$previousRocmGfxHandoff = $env:{HANDOFF}" in src
     assert f"$env:{HANDOFF} = $previousRocmGfxHandoff" in src
     assert f"Remove-Item Env:{HANDOFF} -ErrorAction SilentlyContinue" in src
-    # Assert save < bail < restore: the bail must sit inside the restoring try.
+    # The bail must sit inside the restoring try.
     saved = src.index("$previousRocmGfxHandoff = $env:")
     bail = src.index("--with-llama-cpp-dir path does not exist")
     restored = src.index(f"$env:{HANDOFF} = $previousRocmGfxHandoff")
@@ -221,7 +208,6 @@ def test_installer_restores_the_private_handoff_after_setup():
 
 
 def test_setup_consumes_the_handoff_only_after_its_own_inference():
-    """The handoff must never pre-empt setup's inference, which applies the mask and repick."""
     block = _arch_resolution_block(_setup_source())
     assert block.index("gfx arch inferred from GPU name") < block.index(f"$env:{HANDOFF}")
 
@@ -233,7 +219,6 @@ def test_single_amd_adapter_is_reported(tmp_path, ps51, strict):
     out = _run(tmp_path, [(_RADEON, 0)], ps51 = ps51, strict = strict)
     assert out["wmi_array"], f"one adapter must stay an array, got {out['wmi_type']}"
     assert out["labels"] == [_RADEON]
-    # A label alone installs cpu torch, so the name must reach arch inference.
     assert out["arch"] == "gfx1151"
     assert out["label"] == "AMD ROCm (gfx1151)"
 
@@ -246,7 +231,7 @@ def test_every_amd_adapter_is_kept_for_shadowing_inference(tmp_path):
 
 @requires_pwsh
 def test_a_parked_adapter_still_reports_when_it_is_the_only_one(tmp_path):
-    """Error code 45 ("not connected") is routine on a muxless laptop, so do not drop the host."""
+    """Error code 45 is routine on a muxless laptop, so do not drop the host."""
     out = _run(tmp_path, [(_RX9070, 45)])
     assert out["wmi_array"]
     assert out["labels"] == [_RX9070]
@@ -269,7 +254,7 @@ def test_a_host_with_no_amd_adapter_is_not_read_as_amd(tmp_path, adapters):
 
 @requires_pwsh
 def test_the_adapter_name_reaches_inference_whole(tmp_path):
-    """Unwrapped, $gpuNames is a String and $gpuNames[0] is the character "A"."""
+    """Unwrapped, $gpuNames is a String and $gpuNames[0] is one character."""
     out = _run(tmp_path, [(_RADEON, 0)])
     assert out["names_first"] == _RADEON, "the name was indexed as a string, not as a list"
     assert "Object[]" in (out["names_type"] or "")
@@ -304,7 +289,7 @@ def test_a_single_adapter_infers_its_arch(tmp_path, name, expected):
     "var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_a_pinned_single_gpu_host_still_infers_its_arch(tmp_path, mask, var):
-    """Mask disables the $nameArches[0] rescue, so the string-indexing bug shows as no arch."""
+    """A mask disables the $nameArches[0] rescue, so string indexing shows as no arch."""
     assert _run(tmp_path, [(_RADEON, 0)], env = {var: mask})["arch"] == "gfx1151"
 
 
@@ -322,8 +307,6 @@ def test_a_pinned_mask_is_honoured_over_the_shadowing_preference(tmp_path):
 
 @requires_pwsh
 def test_the_handoff_fills_the_gap_when_nothing_else_resolves(tmp_path):
-    """The case the handoff exists for: setup's own scan came up empty where the installer's did
-    not, and without this the two disagree and the install rolls back."""
     out = _run(tmp_path, [], env = {HANDOFF: "gfx1151"})
     assert out["arch"] == "gfx1151"
     assert out["label"] == "AMD ROCm (gfx1151)"
@@ -331,7 +314,6 @@ def test_the_handoff_fills_the_gap_when_nothing_else_resolves(tmp_path):
 
 @requires_pwsh
 def test_the_handoff_never_deposes_setups_own_inference(tmp_path):
-    """install.ps1 would forward the iGPU here, so setup's own arch inference has to win."""
     out = _run(tmp_path, [(_R780M, 0), (_RX9070, 0)], env = {HANDOFF: "gfx1103"})
     assert out["arch"] == "gfx1201"
 
@@ -362,16 +344,14 @@ def test_an_empty_handoff_is_ignored(tmp_path):
     "var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_a_mask_suppresses_the_handoff(tmp_path, var):
-    """Under a mask, resolve no arch rather than borrow the 780M's: the installer's unmasked arch
-    would target a GPU the runtime hides (ROCR filters below HIP)."""
-    # RX 580 (gfx803) has no routed arch; the RX 5700 XT now routes.
+    """Under a mask, the installer's unmasked arch may target a GPU the runtime hides."""
+    # RX 580 (gfx803) has no routed arch.
     adapters = [(_R780M, 0), ("AMD Radeon RX 580", 0)]
     assert _run(tmp_path, adapters, env = {var: "1", HANDOFF: "gfx1103"})["arch"] is None
 
 
 @requires_pwsh
 def test_a_mask_suppresses_the_handoff_even_with_no_adapters_to_check_it_against(tmp_path):
-    """No names, so setup cannot confirm the forwarded arch is the selected device; refuse."""
     assert _run(tmp_path, [], env = {"HIP_VISIBLE_DEVICES": "0", HANDOFF: "gfx1151"})["arch"] is None
 
 
@@ -386,11 +366,7 @@ def test_a_user_override_is_the_escape_hatch_under_a_mask(tmp_path):
 
 
 def _installer_scan_block() -> str:
-    """install.ps1's own `if (-not $HasROCm)` WMI fallback plus the name table it feeds.
-    The report-only peer scan added for #8529 is a SEPARATE block, deliberately outside
-    this one: it feeds no label and no arch."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
-    # Anchored on code at both ends; a comment anchor gets deleted by comment passes.
     body = src.index("$amdAdapters = @(Get-CimInstance Win32_VideoController")
     start = src.rindex("        if (-not $HasROCm) {", 0, body)
     end = src.index("        if ($HasROCm -or $HipSdkInstalled) {", start)
@@ -411,10 +387,8 @@ def _run_installer_scan(
         "\n".join(
             [
                 "$ErrorActionPreference = 'Stop'",
-                # Both names: routing scan uses WMI, the report-only peer scan uses CIM.
                 "$script:cimCalls = 0",
                 (
-                    # A partial answer: CIM reports a non-terminating error beside the rows it read.
                     f"function Get-CimInstance {{ [CmdletBinding()] param([Parameter(ValueFromRemainingArguments = $true)]$Rest) $script:cimCalls++; Write-Error 'partial'; @({items}) }}"
                     if cim_error
                     else f"function Get-CimInstance {{ param([Parameter(ValueFromRemainingArguments = $true)]$Rest) $script:cimCalls++; @({items}) }}"
@@ -444,7 +418,6 @@ def _run_installer_scan(
 
 @requires_pwsh
 def test_the_installer_skips_a_disabled_adapter(tmp_path):
-    """Skip disabled adapters as setup does, else a dead first Radeon gets the ROCm wheels."""
     out = _run_installer_scan(tmp_path, [("AMD Radeon RX 9070 XT", 22), ("AMD Radeon RX 580", 0)])
     assert out["label"] == "AMD Radeon RX 580"
     assert out["arch"] is None, "the active card is unsupported, so this host belongs on CPU"
@@ -452,7 +425,6 @@ def test_the_installer_skips_a_disabled_adapter(tmp_path):
 
 @requires_pwsh
 def test_the_peer_scan_reuses_the_routing_scan(tmp_path):
-    """With no arch inferred, the report-only peer scan runs too, reusing the one WMI query."""
     out = _run_installer_scan(tmp_path, [("AMD Radeon RX 9070 XT", 22), ("AMD Radeon RX 580", 0)])
     assert out["arch"] is None
     assert out["peers"] == ["AMD Radeon RX 580"]
@@ -461,23 +433,18 @@ def test_the_peer_scan_reuses_the_routing_scan(tmp_path):
 
 @requires_pwsh
 def test_the_installer_keeps_a_parked_adapter_when_it_is_the_only_one(tmp_path):
-    """Code 45 is routine on muxless laptops, so keep the adapter when no healthy peer exists."""
     out = _run_installer_scan(tmp_path, [("AMD Radeon RX 9070 XT", 45)])
     assert out["arch"] == "gfx1201"
 
 
 @requires_pwsh
 def test_a_lone_r9700_is_detected_by_both_scans(tmp_path):
-    """Reported on PR #8398: single R9700 on Windows 11, not detected. One healthy adapter
-    and no HIP SDK, so the name is the only evidence left, and it holds neither "9070" nor
-    "9080". Both scans must reach gfx1201 (#7624, #7307) or the install lands on CPU torch."""
     assert _run(tmp_path, [(_R9700, 0)])["arch"] == "gfx1201"
     assert _run_installer_scan(tmp_path, [(_R9700, 0)])["arch"] == "gfx1201"
 
 
 @requires_pwsh
 def test_the_installer_and_setup_agree_on_which_adapter_is_active(tmp_path):
-    """The handoff is only sound because both scans start from the same healthy set."""
     adapters = [("AMD Radeon RX 9070 XT", 22), (_RADEON, 0)]
     setup = _run(tmp_path, adapters)
     assert setup["labels"] == [_RADEON], "setup discards the disabled card"
@@ -500,7 +467,6 @@ _CALLER_ENV_NAMES = (
     "UNSLOTH_LOCAL_LLAMA_CPP_DIR",
     "UNSLOTH_INSTALL_ROLLBACK_MANAGED",
     "UNSLOTH_SETUP_PYTHON",
-    # The UNSLOTH_WOA_* four are restored from a table, so a wrong index only shows at runtime.
     "UNSLOTH_WOA_HAS_TORCHAUDIO",
     "UNSLOTH_WOA_TORCH_PRERELEASE",
     "UNSLOTH_WOA_SELECTED_TORCH_INDEX",
@@ -529,7 +495,6 @@ def _present_names(pattern: str) -> tuple[str, ...]:
 
 
 def test_the_presence_masks_separate_every_ordered_pair():
-    """Checks every ORDERED pair: the unordered form let 43 of 182 directed substitutions survive."""
     patterns = [_present_names(p) for p in _PRESENCE_PATTERNS]
     for a in _CALLER_ENV_NAMES:
         for b in _CALLER_ENV_NAMES:
@@ -542,7 +507,7 @@ def test_the_presence_masks_separate_every_ordered_pair():
 
 
 def _assert_caller_env_restored(out: dict, present: tuple[str, ...], what: str) -> None:
-    """Absence means Test-Path Env:NAME is false; an empty value still counts as present on pwsh 7.5+."""
+    """An empty value still counts as present on pwsh 7.5+."""
     for name, sentinel in _CALLER_ENV:
         key = name.lower()
         if name in present:
@@ -567,14 +532,12 @@ def _studio_home_dir(tmp_path: Path) -> Path:
 
 
 def _studio_repo_dir(tmp_path: Path) -> Path:
-    """DISTINCT from the studio home, so a restore that swapped the two shows rather than passing."""
     path = tmp_path / "studio-local-repo"
     path.mkdir(exist_ok = True)
     return path
 
 
-# UNSLOTH_STUDIO_HOME and STUDIO_LOCAL_REPO are not always assigned by the try; only
-# env_redirect_local makes their else-arm restores load-bearing.
+# Only env_redirect_local makes the STUDIO_HOME and LOCAL_REPO else-arm restores matter.
 _STUDIO_MODES = ("default", "env_redirect_local")
 
 
@@ -599,7 +562,6 @@ def _caller_env_report() -> str:
 
 
 def _handoff_lifecycle_block() -> str:
-    """Starts at the first save, not the ROCm one, so no $previous* is left to the harness."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     start = src.index("    $previousSkipStudioBase = $env:SKIP_STUDIO_BASE")
     end = src.index("    if ($setupExit -ne 0) {", start)
@@ -627,7 +589,6 @@ def _run_handoff_lifecycle(
     probe = (
         "$script:SeenByChild = $env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF; "
         "$script:SeenLlamaCppDir = $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR; "
-        # Test-Path, not the value: the default modes remove these two.
         "$script:SeenStudioHome = $(if (Test-Path Env:UNSLOTH_STUDIO_HOME) "
         "{ $env:UNSLOTH_STUDIO_HOME } else { $null }); "
         "$script:SeenLocalRepo = $(if (Test-Path Env:STUDIO_LOCAL_REPO) "
@@ -647,7 +608,6 @@ def _run_handoff_lifecycle(
                 (
                     f"$WithLlamaCppDir = '{tmp_path / 'no-such-llama.cpp'}'"
                     if bails
-                    # Must exist to reach the block's only write to that variable.
                     else f"$WithLlamaCppDir = '{_existing_llama_dir(tmp_path)}'"
                     if with_llama_cpp_dir
                     else "$WithLlamaCppDir = $null"
@@ -663,7 +623,6 @@ def _run_handoff_lifecycle(
                 "$script:SeenByChild = '<never ran>'; $script:SeenLlamaCppDir = '<never ran>'",
                 "$script:SeenStudioHome = '<never ran>'; $script:SeenLocalRepo = '<never ran>'",
                 "$script:BlockError = $null",
-                # Read right after the setup call; null makes the block return early.
                 "$script:ManagedUnslothCliExit = 0",
                 "$script:PrevTorchPin = $null",
                 "$ROCmGfxArch = " + ("$null" if arch is None else f"'{arch}'"),
@@ -683,7 +642,6 @@ def _run_handoff_lifecycle(
                 "  after = $(if (Test-Path Env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF) { $env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF } else { $null })",
                 "  after_set = [bool](Test-Path Env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF)",
                 "  public = $(if (Test-Path Env:UNSLOTH_ROCM_GFX_ARCH) { $env:UNSLOTH_ROCM_GFX_ARCH } else { $null })",
-                # On 7.5+ an empty value is still present, so Test-Path is needed.
                 _caller_env_report(),
                 "} | ConvertTo-Json -Compress",
             ]
@@ -707,7 +665,6 @@ def _run_handoff_lifecycle(
     assert reports, f"the handoff block printed no report:\n{proc.stdout}\n{proc.stderr}"
     out = json.loads(reports[-1])
     if fails:
-        # Must be the injected throw; an earlier helper failure would also pass.
         assert "setup exploded" in (
             out.get("block_error") or ""
         ), f"the block failed before the injected throw: {out.get('block_error')}"
@@ -729,7 +686,6 @@ def _run_handoff_lifecycle(
 def test_the_caller_environment_survives_the_setup_call(
     tmp_path, arch, inherited, fails, caller_env
 ):
-    """Runs in caller's shell: child-set vars are restored on success/failure, even if unset."""
     out = _run_handoff_lifecycle(
         tmp_path,
         arch = arch,
@@ -749,11 +705,6 @@ def test_the_caller_environment_survives_the_setup_call(
 )
 @pytest.mark.parametrize("fails", [False, True], ids = ["setup_ok", "setup_throws"])
 def test_the_optional_handoffs_are_restored_when_this_run_sets_them(tmp_path, fails, caller_env):
-    """UNSLOTH_STUDIO_HOME and STUDIO_LOCAL_REPO are the two the try does not always assign.
-
-    The case above hard-codes redirect mode 'none' and no local install, so the try left these two
-    ABSENT and deleting the finally's else arm was invisible; every other saved variable is
-    assigned unconditionally, so the same deletion shows there at once."""
     out = _run_handoff_lifecycle(
         tmp_path,
         arch = "gfx1151",
@@ -772,7 +723,6 @@ def test_the_optional_handoffs_are_restored_when_this_run_sets_them(tmp_path, fa
 
 
 def test_every_save_sits_above_the_handoff_try():
-    """Saves must sit above the try: a throw leaves them unset, so finally clears the caller's value."""
     block = _handoff_lifecycle_block()
     assert block.count("\n    try {") == 1, "the block no longer has exactly one handoff try"
     try_at = block.index("\n    try {")
@@ -803,7 +753,6 @@ _RESTORE_TABLE_APPLY = re.compile(r"""Set-Item\s+["']Env:\$\(""")
 
 
 def _restored_names(block: str) -> set[str]:
-    """Reads inline and table restore spellings; a table counts only when a loop walks its rows."""
     names = set(_RESTORE_INLINE.findall(block))
     rows = set(_RESTORE_TABLE_ROW.findall(block))
     if rows:
@@ -817,7 +766,6 @@ def _restored_names(block: str) -> set[str]:
 
 
 def test_the_restore_reader_sees_both_spellings_and_no_others():
-    """Written as a table, not against install.ps1, so it survives a rewrite and can state negative rows."""
     inline = "    $env:SKIP_STUDIO_BASE = $previousSkipStudioBase\n"
     table = (
         "    foreach ($_p in @(\n"
@@ -839,11 +787,11 @@ def test_the_restore_reader_sees_both_spellings_and_no_others():
 
 
 def test_every_saved_variable_in_the_block_is_covered():
-    """UV_CACHE_DIR, TMP and TEMP are excluded: they are saved hundreds of lines outside this block."""
+    """UV_CACHE_DIR, TMP and TEMP are saved far outside this block, so are excluded."""
     block = _handoff_lifecycle_block()
     covered = {name for name, _ in _CALLER_ENV} | {HANDOFF}
     saved = set(re.findall(r"\$previous\w+ = \$env:(\w+)", block))
-    # A save prepended above the anchor is invisible here, but its restore is not.
+    # A save above the slice anchor is invisible here, but its restore is not.
     restored = _restored_names(block)
     assert restored == covered, (
         "the block restores variables this file does not claim to cover: "
@@ -862,14 +810,6 @@ def test_every_saved_variable_in_the_block_is_covered():
     "caller_env", list(_PRESENCE_PATTERNS), ids = [f"caller_env_{p}" for p in _PRESENCE_PATTERNS]
 )
 def test_the_bail_restores_the_caller_environment(tmp_path, caller_env):
-    """The --with-llama-cpp-dir bail returns from inside the try, so the finally still runs.
-
-    Textual ordering cannot show that: move the try below the bail and `saved < bail <
-    restored` still holds while the return walks out past the restore. So this takes the
-    bail, with a directory that does not exist, and reads the environment afterwards.
-
-    STUDIO_PACKAGE_NAME and SKIP_STUDIO_BASE, asserted individually here before, are now two of the
-    fifteen the helper checks, in both directions rather than only for removal."""
     out = _run_handoff_lifecycle(
         tmp_path,
         arch = "gfx1151",
@@ -889,10 +829,6 @@ def test_the_bail_restores_the_caller_environment(tmp_path, caller_env):
     "caller_env", list(_PRESENCE_PATTERNS), ids = [f"caller_env_{p}" for p in _PRESENCE_PATTERNS]
 )
 def test_a_real_llama_cpp_dir_is_handed_over_and_then_put_back(tmp_path, caller_env):
-    """The other side of the bail: --with-llama-cpp-dir naming a directory that is there.
-
-    Nothing reached the block's only write to UNSLOTH_LOCAL_LLAMA_CPP_DIR, so its restore was
-    satisfied by never being dirtied, which is not the same as being correct."""
     out = _run_handoff_lifecycle(
         tmp_path,
         arch = "gfx1151",
@@ -919,8 +855,7 @@ def test_a_real_llama_cpp_dir_is_handed_over_and_then_put_back(tmp_path, caller_
 def test_only_this_runs_arch_is_handed_to_the_child(
     tmp_path, arch, inherited, expected, caller_env
 ):
-    """Inherited values are cleared, not forwarded as this run's answer; parametrise over caller
-    patterns, since only the empty-caller pattern catches a clear keyed off $hadPrevious flag."""
+    """Only the empty-caller pattern catches a clear keyed off the $hadPrevious flag."""
     out = _run_handoff_lifecycle(
         tmp_path, arch = arch, inherited = inherited, fails = False, caller_env = caller_env
     )
@@ -929,7 +864,6 @@ def test_only_this_runs_arch_is_handed_to_the_child(
 
 @requires_pwsh
 def test_these_assertions_fail_without_the_array_wraps(tmp_path):
-    """Undoing the two array wraps must bring the failures back, or the test proves nothing."""
     unfixed = _without_the_array_wraps(_setup_source())
     before = _run(tmp_path, [(_RADEON, 0)], source = unfixed, ps51 = True)
     pinned = _run(tmp_path, [(_RADEON, 0)], source = unfixed, env = {"HIP_VISIBLE_DEVICES": "0"})
@@ -940,7 +874,6 @@ def test_these_assertions_fail_without_the_array_wraps(tmp_path):
 
 @requires_pwsh
 def test_the_peer_scan_asks_again_after_a_routing_scan_error(tmp_path):
-    """A routing scan that reported an error may be partial, so the peer scan queries WMI itself, as before."""
     out = _run_installer_scan(
         tmp_path, [("AMD Radeon RX 9070 XT", 22), ("AMD Radeon RX 580", 0)], cim_error = True
     )

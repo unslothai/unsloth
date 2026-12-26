@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 
-// Chat HTML opens in the browser panel; there is no canvas panel of its own.
 test("no canvas surface is left to open", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   assert.doesNotMatch(page, /<ArtifactSurface|artifacts\/artifact-surface/);
@@ -71,7 +70,7 @@ test("the browser over the chat is a modal: focus moves in, is trapped, and Esca
   assert.match(overlay, /\(focusableIn\(dialog\)\[0\] \?\? dialog\)\.focus\(\)/);
   assert.match(overlay, /previous instanceof HTMLElement && previous\.isConnected\) previous\.focus\(\)/);
   assert.match(overlay, /event\.key !== "Tab"/);
-  // Background tabs stay mounted but hidden; the trap counts only what is on screen.
+  // Hidden background tabs stay mounted; the trap counts only what is on screen.
   assert.match(page, /!element\.closest\('\[aria-hidden="true"\], \[inert\]'\) &&\s*element\.getClientRects\(\)\.length > 0 &&/);
   // Menus, fields and annotating keep their own Escape.
   assert.match(overlay, /event\.defaultPrevented \|\| typing \|\| useBrowserStore\.getState\(\)\.annotateTabId !== null/);
@@ -138,7 +137,8 @@ test("a desktop research run opens as a side panel tab beside the chat's pages, 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {
   const panel = read("../src/features/browser/browser-panel.tsx");
   assert.doesNotMatch(panel, /\{requestEdits \|\| canAnnotate \? \(/);
-  assert.equal(panel.match(/\(requestEdits \?\? stageEditsPrompt\)\(/g)?.length, 2);
+  assert.equal(panel.match(/\(requestEdits \?\? stageEditsPrompt\)\(/g)?.length, 1);
+  assert.equal(panel.match(/<RequestEditsButton\n/g)?.length, 2, "one button for both file toolbars");
   assert.match(read("../src/features/browser/file-view.tsx"), /onFixWithModel=\{requestEdits \?\? stageEditsPrompt\}/);
   const stage = read("../src/features/browser/stage-edits.ts");
   assert.match(stage, /stageFixPrompt\(prompt\);\s*if \(!browserPanelAvailable\(\)\) useBrowserStore\.getState\(\)\.closePanel\(\);/);
@@ -154,7 +154,7 @@ test("a project's browser overlay stages Request edits in the project composer",
 
 test("leaving Chat and coming back keeps a new chat's pages open", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  // outside Chat, activeThreadId is cleared and restored, so ?new uses the first shown thread id.
+  // activeThreadId is cleared outside Chat, so ?new uses the first shown thread id.
   assert.match(page, /if \(search\.new && activeThreadId === null\) \{\s*newChatIdentityBlankedRef\.current = search\.new;/);
   assert.match(page, /if \(search\.new && activeThreadId && newChatIdentityBlankedRef\.current === search\.new\) \{/);
   assert.match(page, /view\.newThreadNonce === newChat\.nonce \? newChat\.threadId : null;/);
@@ -165,7 +165,7 @@ test("leaving Chat and coming back keeps a new chat's pages open", () => {
 test("a new chat deleted while Chat is hidden re-latches onto its replacement thread", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const identity = page.slice(page.indexOf("const newChatIdentityBlankedRef"), page.indexOf("const modelOperationInProgress"));
-  // ThreadNewChatSwitch starts a fresh thread under the same nonce when the recorded one is tombstoned.
+  // A tombstoned thread is replaced by a fresh one under the same nonce.
   assert.match(identity, /newChatRef\.current = \{ nonce: search\.new, threadId: activeThreadId \};\s*newChatIdentityBlankedRef\.current = null;/);
   assert.doesNotMatch(identity, /newChatRef\.current\?\.nonce !== search\.new/);
 });
@@ -190,15 +190,14 @@ test("a chat switch removes stale pages before destination artifacts auto-open",
 test("a new chat started inside a project closes the previous project chat's pages", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const key = page.slice(page.indexOf("const shownChatKey ="), page.indexOf("closeChatPages();"));
-  // the project URL stays ?project=, so projectNewThreadNonce distinguishes its chats.
+  // The project URL stays ?project=, so the nonce distinguishes its chats.
   assert.match(key, /`project:\$\{view\.projectId\}:\$\{projectNewThreadNonce\}`/);
 });
 
 test("a project chat keeps its pages when its new thread gains a URL", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const key = page.slice(page.indexOf("const shownChatKey ="), page.indexOf("closeChatPages();"));
-  // ProjectLanding shows a newly-created thread before its row changes the route to ?thread=.
-  // Both representations use the same identity once the runtime has assigned the thread id.
+  // ProjectLanding shows a new thread before the route changes to ?thread=.
   assert.match(key, /view\.mode === "project"\s*\? projectChatShownId\s*\? `single:\$\{projectChatShownId\}`/);
   assert.match(key, /view\.threadId \?\? newChatShownId \?\? activeThreadId/);
 });
@@ -206,7 +205,7 @@ test("a project chat keeps its pages when its new thread gains a URL", () => {
 test("leaving Chat and coming back keeps a new project chat's pages open", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const key = page.slice(page.indexOf("const projectChatBlankedRef"), page.indexOf("closeChatPages();"));
-  // RootLayout clears activeThreadId while Chat is hidden, so retain the first created thread by nonce.
+  // RootLayout clears activeThreadId while Chat is hidden, so retain the thread by nonce.
   assert.match(key, /projectChatRef\.current = \{\s*projectId: view\.projectId,\s*nonce: projectNewThreadNonce,\s*threadId: activeThreadId,/);
   assert.match(key, /projectChat\.nonce === projectNewThreadNonce\s*\? projectChat\.threadId\s*:\s*null/);
 });

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LTX-2.5 encoder worker starts every prompt with ``<bos>``, as ltx-core's ``LTXGemmaTokenizer`` does. Gemma 4's
-tokenizer (LTX-2.5) adds no ``<bos>`` with ``add_special_tokens=True``; Gemma 3's does, and keeps the stock ids. The
-tokenizers here are real ``PreTrainedTokenizerFast`` objects: one without a post-processor (Gemma 4's behaviour),
-one whose template adds ``<bos>`` (Gemma 3's). UNSLOTH_LTX25_TE_BOS=0 keeps the stock ids."""
-
 from __future__ import annotations
 
 import pytest
@@ -49,7 +44,7 @@ def _tokenizer(adds_bos: bool) -> PreTrainedTokenizerFast:
 
 
 def _ltx_core(tok, text: str, max_len: int):
-    """ltx-core ``LTXGemmaTokenizer.tokenize_with_weights`` (packages/ltx-core/.../gemma/tokenizer.py)."""
+    """ltx-core LTXGemmaTokenizer.tokenize_with_weights (packages/ltx-core/.../gemma/tokenizer.py)"""
     ids = tok(text.strip(), padding = False, truncation = True, max_length = max_len).input_ids
     if not ids or ids[0] != tok.bos_token_id:
         ids = [tok.bos_token_id, *ids][:max_len]
@@ -76,7 +71,6 @@ def _stock(tok, texts, max_len):
 
 @pytest.fixture
 def captured(monkeypatch):
-    """Runs the worker's real ``_encode_on`` (its tokenization included) with the encode itself stubbed."""
     seen = []
 
     def fake_run(model, config, inputs, device, stream):
@@ -91,7 +85,7 @@ def captured(monkeypatch):
 
 def test_gemma4_prompts_start_with_bos_like_ltx_core(captured):
     tok = _tokenizer(adds_bos = False)
-    assert tok("a woman").input_ids[0] != tok.bos_token_id  # the Gemma 4 behaviour this guards
+    assert tok("a woman").input_ids[0] != tok.bos_token_id
     worker._encode_on(tok, None, {"resident": True}, PROMPTS, MAX_LEN)
     (inputs,) = captured
     for row, text in enumerate(PROMPTS):
@@ -100,7 +94,6 @@ def test_gemma4_prompts_start_with_bos_like_ltx_core(captured):
         assert inputs.attention_mask[row].tolist() == mask.tolist(), text
         first = int(mask.argmax())
         assert int(inputs.input_ids[row, first]) == tok.bos_token_id
-    # one <bos> only, even for the prompt that already carried it
     assert (inputs.input_ids[4] == tok.bos_token_id).sum() == 1
 
 
@@ -137,8 +130,6 @@ def test_kill_switch_keeps_the_stock_ids(captured, monkeypatch):
 
 
 def test_training_caption_cache_key_changes_with_bos(monkeypatch):
-    """LTX-2.5 LoRA training encodes captions through the same worker; its on-disk caption cache must not hand back
-    embeddings encoded without ``<bos>``."""
     import types
 
     import core.inference.video_ltx25 as v25

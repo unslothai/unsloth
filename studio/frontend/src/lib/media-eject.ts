@@ -3,7 +3,6 @@
 
 import { toast } from "@/lib/toast";
 
-/** Images / Video pill eject: the chat pill's unloading toast, one unload at a time. */
 export async function ejectWithToast(
   inFlight: { current: boolean },
   unload: () => Promise<boolean>,
