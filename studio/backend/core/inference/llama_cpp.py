@@ -16762,8 +16762,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
-# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
-_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
+# Archs that passed on Strix Halo under Windows.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe", "qwen35moe", "qwen4exp"})
 
 
 def _hip_prompt_kernels_on() -> bool:
