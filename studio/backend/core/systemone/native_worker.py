@@ -23,6 +23,7 @@ from typing import Any, Callable
 import httpx
 
 from utils import gpu_stop
+from utils.windows_power import full_speed_without_window
 
 DEFAULT_CTX = 16384
 LOAD_TIMEOUT_S = 1800.0
@@ -423,6 +424,7 @@ class NativeClefAgent:
             raise
         finally:
             log.close()
+        full_speed_without_window(self._process)
         adopt_pid(self._process.pid)
         self._client = httpx.Client(trust_env = False, timeout = DECIDE_TIMEOUT_S)
         try:

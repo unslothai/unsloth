@@ -5,8 +5,7 @@ name: Release Desktop App
 
 on:
   workflow_dispatch:
-    # studio_version alone decides the release tag (e.g. v0.1.52-beta); pypi_version has no v
-    # (e.g. 2026.8.3). Keep these examples in sync with the validation step's error messages.
+    # Keep these examples in sync with the validation step's error messages.
     inputs:
       studio_version:
         description: 'Unsloth SemVer tag to release, leading v with no dot after it (for example, v0.1.52-beta)'
@@ -471,9 +470,7 @@ jobs:
             args: '--target aarch64-apple-darwin'
             label: macOS (Apple Silicon)
             artifact: macos-aarch64
-          # - platform: macos-latest
-          #   args: '--target x86_64-apple-darwin'
-          #   label: macOS (Intel)
+          # macOS (Intel) is not built: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ''
             label: Linux (x64)
@@ -522,8 +519,6 @@ jobs:
       # ── Linux dependencies ──
       - name: Install Linux dependencies
         if: startsWith(matrix.artifact, 'linux-')
-        # Bounded and retried: a hung apt step is reported as `cancelled` with no reason.
-        # update + install retry as one unit; two long attempts, since slow mirrors are common.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -540,8 +535,7 @@ jobs:
 
       - name: Lockfile supply-chain audit (pre-install scan)
         shell: bash
-        # Must run BEFORE any `npm ci`: this job has contents: write, so a malicious lockfile
-        # postinstall could publish binaries.
+        # Run before any npm ci: with contents: write, a malicious lockfile postinstall could publish binaries.
         run: python3 scripts/lockfile_supply_chain_audit.py
 
       - name: Install pinned Tauri CLI
@@ -732,8 +726,7 @@ jobs:
         with:
           workspaces: 'studio/src-tauri -> target'
 
-          # Restore only: this job holds signing secrets, and caches saved on main are readable by
-          # every PR. Cargo fingerprints can capture rerun-if-env-changed values.
+          # Restore only: caches saved on main are readable by every PR, and this job holds signing secrets.
           save-if: false
 
       # ── macOS: fail before the build if notarization cannot run ──
@@ -773,8 +766,6 @@ jobs:
           security find-identity -v -p codesigning build.keychain
           rm -f certificate.p12
 
-      # ── Windows: install Azure Trusted Signing CLI ──
-      # Pinned prebuilt with a SHA-256 check: this binary runs next to the signing secrets.
       # Bump the URL and digest together.
       - name: Install trusted-signing-cli
         if: matrix.platform == 'windows-latest'
@@ -803,8 +794,6 @@ jobs:
           # $GITHUB_PATH prepends, so the verified copy wins over a stale one in ~/.cargo/bin.
           $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      # ── Windows: verify signing CLI is accessible ──
-      # Fails closed, so a broken binary does not surface later as an obscure signing error.
       - name: Verify trusted-signing-cli
         if: matrix.platform == 'windows-latest'
         shell: pwsh
@@ -910,9 +899,7 @@ jobs:
           tauriScript: npx --prefix . tauri
           args: -v ${{ matrix.args }}
 
-      # ── macOS: notarize + staple the disk image itself ──
-      # tauri notarizes the .app but only codesigns the .dmg (tauri-apps/tauri#7533), so
-      # notarize and staple the disk image here.
+      # tauri notarizes the .app but only codesigns the .dmg (tauri-apps/tauri#7533).
       - name: Notarize final macOS disk image
         if: matrix.platform == 'macos-latest'
         shell: bash
@@ -1011,7 +998,6 @@ jobs:
             --verbose=4 \
             "$dmg_path"
 
-      # ── Windows: build + sign ──
       # install.ps1 is a bundle resource the bundler never signs, but the app runs it first.
       - name: Sign the bundled install script
         if: matrix.platform == 'windows-latest'
@@ -1054,9 +1040,7 @@ jobs:
           tauriScript: npx --prefix . tauri
           args: -v ${{ matrix.args }}
 
-      # ── Windows: scan the signed bundles with Defender before publishing ──
-      # Runner disables Defender, so restore and verify it; "!ml" is a cloud verdict, so MAPS
-      # must be on; MpCmdRun exit codes are ambiguous, so read the output.
+      # "!ml" is a cloud verdict, so MAPS must be on; MpCmdRun exit codes are ambiguous.
       - name: Scan Windows bundles with Defender
         if: matrix.platform == 'windows-latest'
         # A custom MpCmdRun scan defaults to a one-day timeout.
@@ -1147,8 +1131,7 @@ jobs:
           if (-not $unavailable -and -not $status) { $unavailable += 'Get-MpComputerStatus returned nothing' }
           if (-not $unavailable -and -not $pref)   { $unavailable += 'Get-MpPreference returned nothing' }
 
-          # Only a missing scanner may skip; dead cmdlets are not a missing scanner, so the EICAR
-          # control below decides.
+          # Dead cmdlets are not a missing scanner; the EICAR control decides.
           $cmdletsDown = [bool]$unavailable
           if ($cmdletsDown) {
             Write-Host "::warning::Defender cmdlets are unavailable on this runner ($($unavailable -join '; ')); configuration cannot be read or enforced. Falling back to a direct MpCmdRun scan."
@@ -1157,12 +1140,8 @@ jobs:
             Write-Host "engine $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion) ($($status.AntivirusSignatureLastUpdated))"
           }
 
-          # Verify each setting; cloud gaps invalidate a clean verdict. Guard each check on the
-          # cmdlet that read it, since the two fail independently.
           $fatal = @()
           $degraded = @()
-          # RTP off only loses block-at-first-sight for on-demand scans; it is demoted after the
-          # EICAR control runs, since that decision needs $controlPassed.
           $rtpOff = $false
           if ($status) {
             if (-not $status.RealTimeProtectionEnabled) {
@@ -1272,8 +1251,7 @@ jobs:
           Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-          # Exclude both copy ends so RTP cannot quarantine mid-copy; -DisableRemediation ignores
-          # exclusions, so the verdict is unaffected.
+          # Exclude both copy ends so RTP cannot quarantine mid-copy.
           $exclude = @($work) + @($paths | Split-Path -Parent | Sort-Object -Unique)
           Add-MpPreference -ExclusionPath $exclude -ErrorAction Continue
 
@@ -1363,8 +1341,7 @@ jobs:
           }
           exit $code
 
-      # Kept 90 days: clearance is per hash, so these copies are the only submittable sample.
-      # The submission packet is uploaded by a later step, after it is assembled.
+      # Clearance is per hash, so these copies are the only submittable sample.
       - name: Preserve flagged Windows bundles
         if: failure() && matrix.platform == 'windows-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -1375,7 +1352,6 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-      # ── Windows: every executable in the bundle must be signed ──
       # NSIS runs plugin DLLs from $PLUGINSDIR; signing the installer misses them.
       - name: Verify every executable in the Windows bundles is signed
         if: matrix.platform == 'windows-latest'
@@ -1388,8 +1364,6 @@ jobs:
           if (-not $paths) { Write-Host '::error::no Windows installer to verify'; exit 1 }
           .github/scripts/assert-bundle-signed.ps1 -Path $paths
 
-      # ── Windows: assemble a Microsoft false-positive submission packet ──
-      # WDSI has no API; pre-fill the lookups so submission is quick.
       - name: Prepare Microsoft submission packet
         if: (success() || failure()) && matrix.platform == 'windows-latest' && steps.build_windows.outcome == 'success'
         shell: pwsh
@@ -1701,9 +1675,7 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # The exact signed files users will download, checked while they can still be held back: v0.1.941-beta
-  # was public before its scan ran, and the scan ran out of time before the main installers (#25581).
-  # Own job: the files go to a third party, so it holds no signing or release credentials.
+  # Files go to a third party, so this job holds no signing or release credentials.
   virustotal-windows:
     name: Check Windows installers on VirusTotal
     needs: [prepare-version]
@@ -1843,9 +1815,7 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-  # The signed installers on Windows 11 with Smart App Control enforced and Defender on. v0.1.941-beta
-  # was refused by both, and nothing here tried it (#25581). Three equal machines, because the answers vary and
-  # one in a few hangs for good when Smart App Control is switched on: "smart-app-control" below decides.
+  # Three machines: one in a few hangs for good when Smart App Control is switched on.
   smart-app-control-windows:
     name: Start Windows installers with Smart App Control (${{ matrix.machine }})
     needs: [prepare-version]
@@ -2052,8 +2022,6 @@ jobs:
         run: |
           set -uo pipefail
 
-          # Package Windows installer starts beside the matrix, so all eight records exist from the
-          # start; its own wait plus packaging can run past the last build leg.
           LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer' 'Check Windows installers on VirusTotal' 'Check Windows installers with Smart App Control')
           POLL=30
           DEADLINE=$(( $(date +%s) + 135 * 60 ))
@@ -2519,7 +2487,6 @@ jobs:
           PY
 
 
-  # ── Discord announcement once the desktop release is live ──
   # Not on `release: published`: that fires before any desktop asset is attached.
   discord-announce:
     name: Announce release on Discord

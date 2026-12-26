@@ -109,6 +109,7 @@ export const es419 = {
     revealFolder: "Mostrar en la carpeta",
     pathCopied: "Ruta copiada",
     contentsCopied: "Contenido copiado",
+    versionNotKept: "La versión de {name} de esta respuesta no se conservó. Esta es la que está ahora en la carpeta del proyecto.",
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
@@ -4130,6 +4131,7 @@ export const es419 = {
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
             mlxDiffusion: "Modelos de imagen convertidos para Mac",
+            unslothFp8: "Modelos convertidos a FP8",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",
@@ -4536,6 +4538,8 @@ export const es419 = {
         size: "{used} / {max} KB",
         save: "Guardar",
         saved: "Memoria guardada",
+        changedElsewhere: "Este texto se modificó en otro lugar, así que el tuyo no se guardó. El texto guardado está abajo. Guarda de nuevo para reemplazarlo por el tuyo o cancela para conservarlo.",
+        savedText: "Texto guardado",
         loadError: "No se pudo cargar la memoria.",
         saveError: "No se pudo guardar la memoria.",
         keywords:
@@ -5290,6 +5294,8 @@ export const es419 = {
         dockerCopyData: "Para conservarlos, cópialos en un volumen nuevo antes de pasar a la imagen más reciente. El comando detiene Unsloth primero. Los archivos guardados en otras carpetas del contenedor no se copian. En Windows, ejecútalo en el Símbolo del sistema (cmd), porque PowerShell puede dañar la copia:",
         dockerCopyDataCommand: "Comando de copia de Docker",
         dockerPullThenAddVolume: "Luego descarga la imagen más reciente, elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run, agregando la opción de volumen de abajo:",
+        dockerModelsNotKept: "Los modelos descargados no están en un volumen con nombre ni en una carpeta del host, así que se perderán cuando se elimine este contenedor. La opción de volumen de abajo conserva los modelos que descargues a partir de entonces. El volumen empieza vacío y no recupera los que tienes ahora.",
+        dockerPullAndAddVolume: "Para pasar a la imagen más reciente, descárgala, luego elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run y los mismos volúmenes, agregando la opción de volumen de abajo:",
         dockerVolumeOption: "Opción de volumen de docker run",
         desktopReady: "Actualizaciones de la app de escritorio",
         desktopReadyDescription:
@@ -6662,7 +6668,7 @@ export const es419 = {
       presencePenalty: "Penalización por presencia",
       modelDefaultHint: "Desactivado usa la configuración del propio chat.",
       webFetch: "Leer páginas web",
-      webFetchHint: "Permite que los chats nuevos abran y lean enlaces.",
+      webFetchHint: "Permite que los chats nuevos abran y lean enlaces. Activa Buscar si el modelo lo necesita.",
       deepResearch: "Investigación profunda",
       deepResearchHint: "Activa Investigación profunda en los chats nuevos.",
       settings: "Configuración",
@@ -8665,6 +8671,10 @@ export const es419 = {
         "No se encontró ningún sidecar DFlash compatible. Coloca su dflash-*.gguf junto al modelo y vuelve a cargar el modelo.",
       dflashNotFoundRemote:
         "No se pudo descargar el sidecar DFlash, así que este modelo se ejecuta sin decodificación especulativa. Revisa la red o el acceso a Hugging Face y vuelve a cargarlo.",
+      drafterNotPublished:
+        "El repositorio de este modelo no tiene un drafter {drafter}, por lo que se ejecuta sin decodificación especulativa. Elige Auto u otro método de decodificación especulativa.",
+      mtpNotInModel:
+        "Este modelo no tiene cabezal MTP ni drafter MTP, por lo que no se usa MTP. Elige Auto u otro método de decodificación especulativa.",
       mtpNotFoundLocal:
         "Este modelo local es compatible con MTP, pero no se encontró ningún archivo de modelo de borrador compatible. Coloca su mtp-*.gguf junto al modelo o en su carpeta MTP y vuelve a cargar el modelo.",
       mtpNotFoundRemote:
@@ -9220,6 +9230,7 @@ export const es419 = {
       fastVerifyHint: "Acelera la decodificación especulativa con comprobaciones más rápidas de los tokens del modelo de borrador. Las respuestas pueden variar ligeramente respecto a la decodificación normal, de la misma forma en cada ejecución. Solo se aplica cuando se carga un modelo de borrador; cambiarlo vuelve a cargar el modelo.",
       ggufHint: "Generación más rápida. Automático elige la mejor estrategia para el modelo y la plataforma, o elige una para forzarla. DSpark y DFlash descargan un sidecar de modelo de borrador (unos 11 GB y 1,5 GB) y cambian VRAM por velocidad; MTP y ngram no cambian la salida.",
       ggufDraftTokensHint: "Máximo de tokens de borrador por paso. Déjalo en blanco para usar el valor predeterminado (2 o 3, según la estrategia y el dispositivo).",
+      noDrafter: "Este modelo no tiene un drafter {drafter}.",
     },
     npu: {
       powerSaver: "Ahorro de energía",
@@ -10170,11 +10181,13 @@ export const es419 = {
         contextWindow: "La respuesta llenó la ventana de contexto del modelo.",
         empty: "El modelo devolvió una respuesta vacía.",
         quoteCut: "Puede que esta respuesta haya terminado antes de tiempo.",
+        repeating: "Se detuvo porque el modelo repetía el mismo texto una y otra vez.",
       },
       remedy: {
         contextWindow: "Empieza un chat nuevo o acorta este para continuar.",
         empty: "Inténtalo de nuevo o elige otro modelo.",
         quoteCut: "Puede que el modelo emitiera un token especial al citarlo. Escribe los tokens especiales con un espacio dentro, como < |im_end|> o < end_of_turn>, pide al modelo que haga lo mismo e inténtalo de nuevo.",
+        repeating: "La respuesta hasta aquí se conserva. Vuelve a intentarlo o reduce el esfuerzo de razonamiento.",
       },
     },
     infoHint: {
@@ -10237,6 +10250,27 @@ export const es419 = {
     newFolder: "Nueva carpeta",
     folderName: "Nombre de la carpeta",
     confirm: "Usar esta carpeta",
+  },
+  recipePackages: {
+    title: "Preparando Data Recipes",
+    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    preparing: "Preparando...",
+    waiting: "Esperando a que termine otra instalación...",
+    downloading: "Descargando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "No se pudo preparar Data Recipes",
+    offline: "Unsloth no pudo conectarse al servidor de paquetes. Revisa tu conexión a internet.",
+    diskFull: "No hay suficiente espacio libre en el disco.",
+    failed: "La instalación no terminó. Los detalles están en el registro del servidor.",
+    retry: "Intentar de nuevo",
+    notInstalled: "Los paquetes de Data Recipes aún no están instalados.",
+  },
+  recipeCommand: {
+    title: "¿Ejecutar el comando de esta receta?",
+    body: "Esta receta es importada e inicia un servidor MCP local: el comando de abajo se ejecuta en la computadora donde funciona Unsloth, fuera del entorno aislado. Ejecútalo solo si confías en el origen de la receta.",
+    env: "Variables de entorno: {names}",
+    run: "Ejecutar",
+    refused: "No se aprobó el comando de la receta importada.",
   },
   projectDialog: {
     removeItem: "Quitar {name}",
