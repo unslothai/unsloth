@@ -20920,6 +20920,17 @@ class LlamaCppBackend:
     def _binary_changed_since_launch(self) -> bool:
         """True if the installed llama-server differs from the launch binary; False when either side
         is unreadable, so an in-flight install is not treated as finished."""
+        runtime = getattr(getattr(self, "_last_load_intent", None), "runtime", None)
+        if runtime is not None and not runtime.allows_stock_recovery:
+            # A named resident must prove the exact launch and its approved bundle.
+            # Unlike Default, a missing baseline or revoked/changed bytes is not reusable.
+            if not self._launch_binary_revision or self._launch_binary_revision != runtime.key.binary_revision:
+                return True
+            try:
+                LlamaCppBackend._assert_selected_runtime_current(runtime)
+            except (ValueError, OSError, RuntimeError):
+                return True
+            return False
         # Same path space as the launch (macOS resolves managed entrypoints), else every Apply reloads.
         return self._binary_changed_since_revision(self._launch_binary_revision)
 
@@ -20936,6 +20947,11 @@ class LlamaCppBackend:
 
     def spec_binary_fallback_can_retry(self) -> bool:
         """Checks the drafter's capability, not the stand-down reason; binary_outdated compares the file."""
+        runtime = getattr(getattr(self, "_last_load_intent", None), "runtime", None)
+        if runtime is not None and not runtime.allows_stock_recovery:
+            # An approved named launch cannot retry on a replacement binary. A fresh
+            # selection must resolve the newly approved key instead of repairing stock.
+            return False
         if self._spec_fallback_reason == "binary_outdated":
             return self._binary_changed_since_launch()
         if self._spec_fallback_reason != "binary_no_mtp":
@@ -22082,7 +22098,9 @@ class LlamaCppBackend:
         if (
             self._capability_probe_inconclusive
             and not self._is_diffusion
-            and not self.probe_server_capabilities().get("mtp_probe_inconclusive")
+            and not self.probe_server_capabilities(
+                **({"runtime": intent.runtime} if intent.runtime is not None else {})
+            ).get("mtp_probe_inconclusive")
         ):
             return False
 

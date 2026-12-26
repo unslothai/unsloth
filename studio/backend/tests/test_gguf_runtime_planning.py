@@ -202,3 +202,25 @@ def test_resident_adoption_and_cross_account_components_refuse_different_runtime
     candidate = GgufLoadIntent(model_identifier="org/model")
     assert not backend.adopt_load_intent_if_matched(candidate)
     assert not backend.components_match_intent(candidate)
+
+
+def test_named_resident_binary_drift_check_never_uses_stock_finder(tmp_path, registry_db, signed_owner, monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+    pid, binary = _register(tmp_path)
+    runtime = LlamaCppBackend.resolve_selected_runtime(pid)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._last_load_intent = GgufLoadIntent(model_identifier="org/model", runtime=runtime)
+    backend._launch_binary_revision = runtime.key.binary_revision
+    backend._spec_fallback_reason = "binary_no_mtp"
+    backend._spec_drafter_kind = "mtp"
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder used by named resident")))
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", classmethod(lambda cls, *a, **kw: pytest.fail("stale or unchanged resident probed")))
+    assert not backend._binary_changed_since_launch()
+    assert not backend.spec_binary_fallback_can_retry()
+    backend._launch_binary_revision = ()
+    assert backend._binary_changed_since_launch()
+    backend._launch_binary_revision = runtime.key.binary_revision
+    data = binary.read_bytes()
+    binary.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    assert backend._binary_changed_since_launch()
+    assert not backend.spec_binary_fallback_can_retry()
