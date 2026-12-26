@@ -39,7 +39,7 @@ from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
 _NVFP4_TRACED_OPAQUE = os.environ.get("UNSLOTH_NVFP4_TRACED_OPAQUE", "1") != "0"
-from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear
+from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear, nvfp4_lora_first
 
 # torch.cuda.amp.custom_fwd is deprecated from 2.4.
 import torch
@@ -894,12 +894,12 @@ elif torch.version.cuda is not None:
 LORA_FIRST_STATS = {"calls": 0}
 
 
-def _lora_first_decode(device):
+def _lora_first_decode(device, rows):
     # Only where the one launch kernel is on. An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step.
     return (
         _CAPABILITIES.get(device.index) == (7, 5)
         and not _is_rocm_torch(torch)
-        and _nf4_lora_takes(1, device.index)
+        and _nf4_lora_takes(rows, device.index)
     )
 
 
@@ -2267,7 +2267,7 @@ def _nf4_onto_lora(
     base output already rounded to 16 bits, which loses updates smaller than half a step of that output."""
     M, _, in_dim = X.shape
     if (
-        not _lora_first_decode(X.device)
+        not _lora_first_decode(X.device, M)
         or not _USE_NF4_KERNELS
         or not _TRITON_GEMV_EAGER
         or M > _gemv_rows_cap(X.device)
@@ -2749,7 +2749,7 @@ def fast_linear_forward(
         if (
             fused is None
             and lora_A is not None
-            and _lora_first_decode(X.device)
+            and _lora_first_decode(X.device, bsz)
             and _USE_NF4_KERNELS
             and bsz <= _GEMV_MAX_ROWS
         ):
@@ -3336,9 +3336,19 @@ def matmul_lora(
     ):
         # Traced forward: decode inside the opaque NVFP4 op. A dense weight as a graph intermediate is saved by
         # AOTAutograd for backward in every layer (+2 GB peak at Qwen3-1.7B); the LoRA term is added below.
-        out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
-        if out.dtype != dtype:
-            out = out.to(dtype)
+        if lora_first and not torch.is_grad_enabled() and type(s) in (int, float):
+            # No backward for nvfp4_lora_first: grad-enabled callers take the else branch.
+            if XA is None:
+                XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+            Bt = B.t() if B.dtype is dtype else B.t().to(dtype)
+            out = nvfp4_lora_first(
+                X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
+            )
+            A = None
+        else:
+            out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
+            if out.dtype != dtype:
+                out = out.to(dtype)
     elif _is_packed_state(W_quant) and not (
         lora_first and getattr(type(W_quant), "_unsloth_fp8_dgrad", False)
     ):

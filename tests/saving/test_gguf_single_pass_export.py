@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A direct f32/f16/bf16/q8_0 export takes one pass; k-quants and imatrix keep the two-pass route."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,8 +35,6 @@ def test_choose_first_conversion_imatrix_forces_two_pass():
 
 
 class _Harness:
-    """Monkeypatched convert/quantize recording calls and creating real files."""
-
     def __init__(
         self,
         monkeypatch,
@@ -258,8 +254,6 @@ def _merge_weights(tmp_path):
 
 
 def test_a_disposable_merge_is_reclaimed_when_the_disk_is_tight(monkeypatch, tmp_path):
-    """End to end: the flag has to survive the trip from save_to_gguf down to the
-    reclamation, not just exist at both ends."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)
@@ -273,7 +267,6 @@ def test_a_disposable_merge_is_reclaimed_when_the_disk_is_tight(monkeypatch, tmp
 
 
 def test_the_ownership_record_survives_the_same_trip(monkeypatch, tmp_path):
-    """Files in `preexisting_weights` are the caller's; a tight-disk save_to_gguf must not reclaim them."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)
@@ -296,8 +289,6 @@ def test_an_export_that_cannot_say_what_it_owns_reclaims_nothing(monkeypatch, tm
 
 
 def test_a_merge_the_caller_owns_survives_the_same_export(monkeypatch, tmp_path):
-    """Same tight disk, default flag: nothing is deleted, which is what every
-    existing caller of save_to_gguf gets."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)

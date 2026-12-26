@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Hub download manager (/api/hub/downloads/*)."""
-
 from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
 
@@ -101,12 +99,12 @@ class DownloadStartResponse(BaseModel):
     job_key: str
     state: str
     accepted: bool
-    # True when this start attached to a job already running rather than starting one.
+    # True when attached to a job already running.
     attached: bool = False
     generation: int
-    # The transport the job is really on, which can differ from the one the client asked for.
+    # The job's real transport, which can differ from the requested one.
     transport: Optional[str] = None
-    # Set when a job fell back from Xet to HTTP: cancelling leaves a restart-only partial.
+    # Set on Xet-to-HTTP fallback: cancelling leaves a restart-only partial.
     cancel_transport: Optional[str] = None
 
 
@@ -161,9 +159,9 @@ class TransportCapabilities(BaseModel):
     xet: TransportCapability
     auto_resolves_to: Literal["xet", "http"] = "xet"
     auto_reason: Optional[str] = None
-    # False when huggingface_hub refetches interrupted files from zero; no transport can byte-resume, so the UI must not label one.
+    # False when huggingface_hub refetches interrupted files from zero; UI must not label a transport.
     partials_resumable: bool = True
-    # A download speed limit puts every download that fits under the HTTPS ceiling on HTTP.
+    # A speed limit puts every download that fits under the HTTPS ceiling on HTTP.
     speed_limited: bool = False
 
 
@@ -253,7 +251,7 @@ class DatasetDownloadStartResponse(BaseModel):
     repo_id: str
     state: str
     accepted: bool
-    # Attached to a job already running, rather than starting one (see above).
+    # Attached to a job already running.
     attached: bool = False
     generation: int
     transport: Optional[str] = None

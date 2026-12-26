@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The API page's example request reads its sampling values from /sampling-defaults, so they have to
-be the ones a /v1 request that omits them would get."""
-
 import asyncio
 import inspect
 import os
@@ -91,7 +88,6 @@ class _Unloaded:
 
 
 def test_a_kept_model_resolves_against_its_own_slot(monkeypatch):
-    # The primary holds something else; the request path routes a kept Qwen3 to its slot, and so must this.
     from types import SimpleNamespace
 
     monkeypatch.setattr(inference_routes, "_llama_cpp_backend", _Unloaded())
@@ -99,7 +95,7 @@ def test_a_kept_model_resolves_against_its_own_slot(monkeypatch):
     real = inference_routes._route_to_extra_slot
     calls = []
 
-    # Bound against the real router, so a new parameter there cannot turn this into a TypeError.
+    # Bound against the real router, so a new parameter there cannot cause a TypeError.
     async def route(*args, **kwargs):
         calls.append(inspect.signature(real).bind(*args, **kwargs).arguments)
         inference_routes.routed_slot.set(SimpleNamespace(llama = _LoadedQwen()))
@@ -117,7 +113,7 @@ def test_a_kept_model_resolves_against_its_own_slot(monkeypatch):
     assert got == inference_config.resolve_effective_sampling(
         "unsloth/Qwen3-4B-GGUF", {}, thinking = False
     )
-    # Reading defaults is not a use of the kept model: it must not refresh its eviction order.
+    # Reading defaults must not refresh the kept model's eviction order.
     assert [call.get("touch", True) for call in calls] == [False]
 
 

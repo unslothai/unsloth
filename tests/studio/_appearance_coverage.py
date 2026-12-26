@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Every appearance setting the app has, read from its source, is either measured by the long-chat
-gate (a mode in _area_matrix.modes) or listed here with the reason it cannot slow an area down.
-
-Glass shipped as a new look that was itself several times slower than the default; the gate only
-caught it because MATERIALS happened to be measured. This module closes the gap for every other
-appearance setting: a new key in DEFAULT_CUSTOMIZATION or DEFAULT_ADJUSTMENTS, a new value of an
-enum setting, a new palette outside the shared palette rule, or a new <html> attribute or class that
-switches on costly CSS (backdrop-filter, filter, animation, box-shadow, ...) fails
-test_appearance_coverage.py until it is measured or allowlisted with a reason. No browser needed.
-"""
 
 from __future__ import annotations
 
@@ -35,11 +25,10 @@ CUSTOM_MEASURED = {
     "uiFontSize": 20,
     "codeFontSize": 20,
 }
-# Not in CUSTOM_MEASURED: +custom modes are compared with a base that keeps motion reduced, so motion on
-# would charge open-animation frames to the look settings.
+# Separate: the +custom base reduces motion, so motion would charge animation frames to look settings.
 MOTION_MEASURED = {"reduceMotion": "off"}
 MOTION_EXPECT = ["force-motion"]
-# Root attributes / classes the `+custom` modes must show, so a renamed key cannot measure nothing.
+# Root attributes the `+custom` modes must show, so a renamed key cannot measure nothing.
 CUSTOM_EXPECT = [
     "data-contrast-adjust",
     "data-element-outline",
@@ -64,7 +53,7 @@ CUSTOM_ALLOW = {
     "sidebarNav": "which sidebar items are pinned",
     "sidebarNavAuto": "which sidebar items auto-show",
 }
-# Enum settings: every value must be the default, measured, or listed here.
+# Every enum value must be the default, measured, or listed here.
 ENUM_ALLOW = {
     ("chatWidth", "wide"): "between standard and the measured full width",
     ("reduceMotion", "on"): "removes motion (the default)",
@@ -73,11 +62,8 @@ ENUM_ALLOW = {
     ("sentAttachments", "chips"): "attachment row layout",
 }
 
-# Measured by solid+palette: neon-cyberpunk's own effect rules (composer glow) on top of the shared rule.
 PALETTE_MEASURED = "neon-cyberpunk"
-# Palettes with their own effect rules beyond the shared one, each measured by its own
-# `solid+palette-<id>` mode (palette_mode): the rules differ per palette (candy-cane's striped
-# switches and drop-shadow knobs; the textured, masked, shadowed sidebar edge and ornaments of the rest).
+# These palettes have their own effect rules, so each is measured by its own mode.
 PALETTE_EFFECTS = ("evergreen", "candy-cane", "gingerbread", "frost-night", "fireside")
 
 
@@ -85,7 +71,6 @@ def palette_mode(palette: str) -> str:
     return f"solid+palette-{palette}"
 
 
-# Measured: the `+wallpaper` modes seed a stored chat wallpaper with these adjustments.
 WALLPAPER_MEASURED = {"scope": "all", "conversation": 100, "blur": 20}
 WALLPAPER_EXPECT = ["data-chat-wallpaper-ready", "data-chat-wallpaper-workspace-ready"]
 WALLPAPER_ALLOW = {
@@ -101,8 +86,7 @@ WALLPAPER_ALLOW = {
     "glassFade": "static gradient over the image on Glass",
 }
 
-# <html> attributes / classes that switch on costly CSS: what measures each, or why it needs nothing.
-# A value naming a mode must be one of _area_matrix.app_modes() (checked by the test).
+# A value naming a mode must be one of _area_matrix.app_modes().
 ROOT_FLAGS = {
     "data-glass": "liquid-3d",
     "data-glass=liquid-3d": "liquid-3d",
@@ -141,7 +125,7 @@ ROOT_FLAGS = {
     "data-sidebar-glass-frame": "allow: pinned sidebar under the Windows / Linux desktop titlebar, not reachable from the browser gate",
 }
 
-# Persisted Glass settings (useMaterialStore partialize in material.ts): what measures each.
+# Mirrors useMaterialStore partialize in material.ts.
 MATERIAL_KEYS = {
     "material": "every MATERIALS entry is its own mode",
     "style": "follows material for every Glass mode",
@@ -159,7 +143,6 @@ COSTLY = re.compile(
 
 
 def object_keys(source: str, name: str) -> list[str]:
-    """Top-level keys of `export const NAME ... = { ... }` in a TS module."""
     m = re.search(rf"export const {name}\b[^=]*=\s*\{{", source)
     if not m:
         raise ValueError(f"{name} not found")
@@ -203,7 +186,6 @@ def union_values(source: str, type_name: str) -> list[str]:
 
 
 def enum_settings(source: str) -> dict[str, list[str]]:
-    """Customization keys typed by an exported string-literal union: {key: values}."""
     body = re.search(r"export type AppearanceCustomization\s*=\s*\{(.*?)\n\};", source, re.S)
     if not body:
         raise ValueError("AppearanceCustomization type not found")
@@ -214,9 +196,8 @@ def enum_settings(source: str) -> dict[str, list[str]]:
 
 
 def palettes() -> tuple[list[str], set[str]]:
-    """Every palette id, and the ids listed in the shared palette rule of index.css."""
     themes = THEMES_TS.read_text(encoding = "utf-8")
-    # Every id list COLOR_THEME_IDS spreads (standard, flavor, holiday, ...), so a new list is not missed.
+    # Include every id list COLOR_THEME_IDS spreads, so a new list is not missed.
     combined = re.search(r"export const COLOR_THEME_IDS\s*=\s*\[(.*?)\]", themes, re.S)
     if not combined:
         raise ValueError("COLOR_THEME_IDS not found")
@@ -250,7 +231,6 @@ def _split_top(selector: str) -> list[str]:
 
 
 def _root_compound(part: str) -> str | None:
-    """The first compound of a selector when it targets <html> / :root, else None."""
     part = part.strip()
     if not re.match(r"(html|:root)(?![\w-])", part):
         return None
@@ -267,7 +247,6 @@ def _root_compound(part: str) -> str | None:
 
 
 def _flags(compound: str) -> set[str]:
-    """Attribute names (`name=value` when the selector pins an exact value) and classes."""
     # A flag inside :not() turns the rule off, never on.
     compound = re.sub(r":not\((?:[^()]|\([^()]*\))*\)", "", compound)
     out = set(re.findall(r"\.([\w-]+)", compound))
@@ -279,8 +258,7 @@ def _flags(compound: str) -> set[str]:
 
 
 def root_flags(css: str) -> dict[str, list[str]]:
-    """{flag: [selector, ...]} for <html> attributes / classes on rules that set costly properties,
-    nested rules included (a flag on an enclosing rule applies to its children)."""
+    """Nested rules count: a flag on an enclosing rule applies to its children."""
     css = re.sub(r"/\*.*?\*/", "", css, flags = re.S)
     out: dict[str, list[str]] = {}
 
@@ -298,7 +276,6 @@ def root_flags(css: str) -> dict[str, list[str]]:
                             flags |= _flags(compound)
                 j, body = i + 1, ""
                 depth = 1
-                # direct declarations of this block (nested blocks are walked separately)
                 k = j
                 while k < len(css) and depth:
                     if css[k] == "{":
@@ -333,7 +310,6 @@ def css_root_flags() -> dict[str, list[str]]:
 
 
 def uncovered(mode_names: set[str]) -> list[str]:
-    """Problems, one sentence each telling the author what to add; empty when covered."""
     problems = []
     custom = CUSTOM_TS.read_text(encoding = "utf-8")
     for key in object_keys(custom, "DEFAULT_CUSTOMIZATION"):

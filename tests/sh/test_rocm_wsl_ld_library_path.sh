@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The ROCm-on-WSL env drop-in must not add an empty LD_LIBRARY_PATH element (the cwd) when the
-# variable starts unset, a re-run must repair an older drop-in, and a second run changes nothing.
+# An empty LD_LIBRARY_PATH element means the cwd.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,7 +15,6 @@ mkdir -p "$_tmp/rocm/lib" "$_tmp/profile.d" "$_tmp/home"
 : > "$_tmp/rocm/lib/librocdxg.so"
 _dropin="$_tmp/profile.d/unsloth-rocm-wsl.sh"
 
-# Every function the writer needs, with the system paths pointed into the sandbox.
 _fns="$(sed -n '/^_rocm_wsl_dropin_stale() {$/,/^}$/p; /^_repair_rocm_wsl_bashrc() {$/,/^}$/p; /^_persist_rocm_wsl_dropin() {$/,/^}$/p' "$INSTALL_SH" \
     | sed "s|/etc/profile.d/unsloth-rocm-wsl.sh|$_dropin|g; s|/opt/rocm|$_tmp/rocm|g")"
 case "$_fns" in
@@ -29,7 +27,6 @@ _run_writer() {
 }
 
 _ld_after_source() {
-    # A login shell with LD_LIBRARY_PATH unset, as /etc/profile.d sees it.
     env -i PATH=/usr/bin:/bin sh -c '. "$1"; printf "%s" "$LD_LIBRARY_PATH"' _ "$1"
 }
 
@@ -53,7 +50,6 @@ cp "$_dropin" "$_tmp/first"
 _run_writer
 if cmp -s "$_tmp/first" "$_dropin"; then ok "second run is byte-identical"; else bad "second run changed the drop-in"; fi
 
-# An older install left the trailing-colon form: a re-run must fix that line and keep the rest.
 printf '# >>> Unsloth ROCm-on-WSL (gfx1151) >>>\nexport LD_LIBRARY_PATH="%s/lib:${LD_LIBRARY_PATH:-}"\nexport HSA_CUSTOM=1\n# <<< Unsloth ROCm-on-WSL (gfx1151) <<<\n' "$_tmp/rocm" > "$_dropin"
 _run_writer
 assert_not_contains "stale drop-in line fixed on re-run" "$(cat "$_dropin")" 'lib:${LD_LIBRARY_PATH:-}'
@@ -64,14 +60,12 @@ cp "$_dropin" "$_tmp/fixed_first"
 _run_writer
 if cmp -s "$_tmp/fixed_first" "$_dropin"; then ok "fixed drop-in unchanged by another run"; else bad "another run changed the fixed drop-in"; fi
 
-# A drop-in an operator edited (no stale form) is left alone.
 printf 'export LD_LIBRARY_PATH=/custom\n' > "$_dropin"
 _run_writer
 assert_eq "current drop-in not overwritten" "export LD_LIBRARY_PATH=/custom" "$(cat "$_dropin")"
 
 echo "=== non-root re-run: passwordless sudo, an explained prompt only on a terminal ==="
-# Fake sudo: logs its args; without -n it stands in for a password prompt (accepted when
-# FAKE_SUDO_PW=1), with -n it refuses (no cached credentials) unless FAKE_SUDO_OK=1 (a NOPASSWD rule).
+# Fake sudo: without -n it acts as a password prompt; with -n it refuses unless FAKE_SUDO_OK=1.
 mkdir -p "$_tmp/fakebin"
 cat > "$_tmp/fakebin/sudo" <<'FAKE'
 #!/bin/bash
@@ -115,7 +109,7 @@ assert_eq "repaired drop-in: a re-run asks nothing" "" "$_out"
 _stale_dropin; : > "$_tmp/sudo.log"
 _out="$(_run_writer_nonroot 0 1 0)"
 assert_contains "terminal, password refused: hint printed" "$_out" "re-run the installer"
-# Desktop (--tauri) runs the installer in a background process group: an inherited terminal cannot answer.
+# --tauri runs the installer in a background process group: an inherited terminal cannot answer.
 _stale_dropin; : > "$_tmp/sudo.log"
 _out="$(_run_writer_nonroot 0 1 1 true)"
 assert_not_contains "--tauri with a terminal: no interactive sudo" "$(cat "$_tmp/sudo.log")" "PROMPTED"
@@ -181,7 +175,6 @@ cp "$_tmp/home/.bashrc" "$_tmp/bashrc_first"
 _run_helper_step4 >/dev/null
 if cmp -s "$_tmp/bashrc_first" "$_tmp/home/.bashrc"; then ok "helper second run leaves ~/.bashrc byte-identical"; else bad "helper second run changed ~/.bashrc"; fi
 
-# An older helper's ~/.bashrc block is replaced through a symlink, the user's own lines kept.
 printf '# user line\n# >>> Unsloth ROCm-on-WSL >>>\nexport LD_LIBRARY_PATH="%s/lib:${LD_LIBRARY_PATH:-}"\n# <<< Unsloth ROCm-on-WSL <<<\n# after\n' "$_tmp/rocm" > "$_tmp/dotfiles/helper_bashrc"
 rm -f "$_tmp/home/.bashrc"; ln -s "$_tmp/dotfiles/helper_bashrc" "$_tmp/home/.bashrc"
 _run_helper_step4 >/dev/null
@@ -191,7 +184,6 @@ assert_contains "user lines kept" "$(cat "$_tmp/home/.bashrc")" "# after"
 _ld="$(_ld_after_source "$_tmp/home/.bashrc")"
 assert_eq "repaired ~/.bashrc with LD_LIBRARY_PATH unset" "$_tmp/rocm/lib" "$_ld"
 
-# A ~/.bashrc it cannot edit must not abort the helper after ROCm is installed.
 if [ "$(id -u)" != "0" ]; then
     mkdir -p "$_tmp/ro"
     printf '# >>> Unsloth ROCm-on-WSL >>>\nexport LD_LIBRARY_PATH="%s/lib:${LD_LIBRARY_PATH:-}"\n# <<< Unsloth ROCm-on-WSL <<<\n' "$_tmp/rocm" > "$_tmp/ro/.bashrc"

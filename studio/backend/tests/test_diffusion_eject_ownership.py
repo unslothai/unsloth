@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eject authority: resident first, then admitted background load, then the invocation record."""
-
 from __future__ import annotations
 
 import threading
@@ -22,7 +20,6 @@ BOB = "b" * 32
 @pytest.fixture
 def backend(monkeypatch):
     engine = DiffusionBackend()
-    # The eject path's own authorization is under test, not require_resident_control.
     monkeypatch.setattr(account_access, "require_resident_control", lambda *a, **k: None)
     monkeypatch.setattr(engine, "_unload_locked", lambda: setattr(engine, "_state", None))
     return engine
@@ -41,7 +38,6 @@ def _background_load(
 
 
 def _pending_invocation(engine, account_id):
-    """What a direct load_pipeline / a caller still inside begin_load preflight leaves behind."""
     engine._load_accounts[object()] = (engine._load_token, account_id)
 
 
@@ -85,7 +81,6 @@ def test_an_active_foreign_generation_still_refuses_the_eject(backend):
 
 
 def test_a_refused_eject_leaves_no_fence_behind(backend, monkeypatch):
-    """If teardown raises, _unload_waiters must still return to zero or later loads stall."""
     _resident(backend)
     boom = RuntimeError("teardown exploded")
 
@@ -103,7 +98,6 @@ def test_the_owner_can_eject_an_idle_backend(backend):
 
 
 def test_a_preflight_caller_cannot_block_the_owner_of_the_load_in_flight(backend):
-    """Bob's preflight is only recorded: the admitted load owns the epoch, so Alice can cancel."""
     _background_load(backend, ALICE)
     _pending_invocation(backend, BOB)
     backend.unload(expected_account = ALICE)
@@ -111,14 +105,12 @@ def test_a_preflight_caller_cannot_block_the_owner_of_the_load_in_flight(backend
 
 
 def test_a_preflight_caller_cannot_block_the_resident_owner(backend):
-    """Same, with a published resident instead of a load in flight."""
     _resident(backend)
     _pending_invocation(backend, BOB)
     assert backend.unload(expected_account = ALICE)["loaded"] is False
 
 
 def test_an_eject_arriving_between_the_wait_and_the_lock_is_waited_out(backend, monkeypatch):
-    """An eject landing in that gap must be waited out, or the load is admitted mid-teardown."""
     from core.inference.diffusion import _account_owned_load
 
     calls = {"waits": 0}
@@ -126,13 +118,13 @@ def test_an_eject_arriving_between_the_wait_and_the_lock_is_waited_out(backend, 
     started = threading.Event()
 
     def racing_wait(*args, **kwargs):
-        # Counted on entry: the second call blocks, and the releasing thread must see it start.
+        # Counted on entry: the releasing thread must see the blocking second call start.
         calls["waits"] += 1
         if calls["waits"] >= 2:
             started.set()
         real_wait(*args, **kwargs)
         if calls["waits"] == 1:
-            # The race: eject lands after the wait returns, before _load_cancel_lock is taken.
+            # Eject lands after the wait returns, before _load_cancel_lock is taken.
             with backend._load_cancel_lock:
                 backend._unload_waiters += 1
                 backend._load_token += 1
@@ -160,7 +152,7 @@ def test_an_eject_arriving_between_the_wait_and_the_lock_is_waited_out(backend, 
 
 
 def test_a_load_waiting_out_an_eject_sleeps_instead_of_spinning(backend):
-    """_teardown_drained stays set until teardown is reserved, so a waiter there spins a core."""
+    """_teardown_drained stays set until teardown is reserved, so waiting on it spins."""
     with backend._load_cancel_lock:
         backend._unload_waiters += 1
         backend._unload_fence_clear.clear()
@@ -186,12 +178,11 @@ def test_a_load_waiting_out_an_eject_sleeps_instead_of_spinning(backend):
     backend._wait_for_pending_unloads()
     releaser.join(timeout = 10)
 
-    # ~5 polls at the 0.1s timeout. A spin does tens of thousands in the same half second.
+    # ~5 polls at the 0.1s timeout; a spin does thousands.
     assert polls["n"] <= 20, polls
 
 
 def test_stop_cancels_a_queued_generation_while_an_eject_waits_for_the_lock(backend):
-    """Stop must cancel a queued generation while an eject waits for the lock; the fence denies it."""
     queued = threading.Event()
     backend._queued_generate_cancels.add(queued)
     with backend._load_cancel_lock:
@@ -209,8 +200,7 @@ def test_stop_still_reports_nothing_to_cancel_on_an_idle_backend(backend):
 
 
 def test_a_cancelled_load_still_reports_the_repos_it_is_reading(backend):
-    """The eject drops _loading at once, but that load's thread reads on until it unwinds, holding
-    no lock inside _prefetch_files. The delete guard must keep refusing until it is done."""
+    """The cancelled load's thread reads on unlocked, so the delete guard must still refuse."""
     backend._loading = _LoadingState(
         repo_id = "org/model-GGUF",
         base_repo = "org/base",
@@ -224,7 +214,7 @@ def test_a_cancelled_load_still_reports_the_repos_it_is_reading(backend):
 
     assert backend._loading is None
     assert set(backend.draining_repo_ids()) == everything, "deletable while still being read"
-    # Not loading_repo_ids: release_if, keep-warm and the auto-switch read that as ownership.
+    # release_if, keep-warm and auto-switch read loading_repo_ids as ownership.
     assert backend.loading_repo_ids() == ()
 
     with backend._load_cancel_lock:
@@ -233,7 +223,6 @@ def test_a_cancelled_load_still_reports_the_repos_it_is_reading(backend):
 
 
 def test_a_cancelled_load_still_reports_its_claimed_asset_repos(backend):
-    """The encoder download ignores the cancel event, so its repo stays undeletable after an eject."""
     backend._loading = _LoadingState(
         repo_id = "unsloth/Qwen-Image-2.1-GGUF",
         base_repo = "Qwen/Qwen-Image-2.1",
@@ -245,7 +234,6 @@ def test_a_cancelled_load_still_reports_its_claimed_asset_repos(backend):
 
 
 def test_the_load_thread_releases_its_own_drain(backend, monkeypatch):
-    """Nothing else knows when a prefetch returned, and during one there is no record to key on."""
     backend._loading = _LoadingState(
         repo_id = "org/model-GGUF", base_repo = "org/base", account_id = ALICE
     )
@@ -263,14 +251,12 @@ def test_the_load_thread_releases_its_own_drain(backend, monkeypatch):
 
 
 def test_an_eject_with_no_load_in_flight_holds_nothing(backend):
-    """Nothing is reading, so holding ids would only refuse deletes for no reason."""
     _resident(backend)
     backend.unload(expected_account = ALICE)
     assert backend._draining_repos == {} and backend.draining_repo_ids() == ()
 
 
 def test_a_generation_turned_away_by_the_load_fence_sleeps_on_it(backend):
-    """Retry waited on _teardown_drained (still set) and spun against the eject's _lock."""
     with backend._load_cancel_lock:
         backend._unload_waiters += 1
         backend._unload_fence_clear.clear()
@@ -303,6 +289,5 @@ def test_a_generation_turned_away_by_the_load_fence_sleeps_on_it(backend):
         pass
     releaser.join(timeout = 10)
 
-    # ~4 sleeps across the 0.4s fence. A spin does tens of thousands, on the wrong event.
     assert polls["fence"] >= 2, polls
     assert polls["teardown"] == 0, "the retry slept on the fence that was already clear"

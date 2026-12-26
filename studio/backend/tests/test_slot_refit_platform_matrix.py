@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metal, CPU-only, tensor-parallel and manual-memory hosts are excluded from the context re-fit."""
-
 from __future__ import annotations
 
 import platform as _platform
@@ -67,7 +65,7 @@ ALL_CELLS = [(o, v) for o in OS_CELLS for v in VENDOR_CELLS]
 
 
 class _RefitSpy:
-    """Counts re-fit entries: only ``_slots_hold`` passes ``include_requested``."""
+    """Only _slots_hold passes include_requested."""
 
     def __init__(self):
         self.calls = 0
@@ -89,14 +87,13 @@ class _RefitSpy:
         return False
 
 
-# Reducible at each of 4096, 8192 and 16384, so a later floor change is less likely to move it out.
 _FIXTURE_WEIGHTS_MIB = 8_800
 _FIXTURE_SLOTS = 4
 
 
 @pytest.fixture(autouse = True)
 def _f16_kv(monkeypatch):
-    # These fixtures price slot reduction at f16; the KV step would buy the context instead.
+    # With the KV step on, it would buy context, not reduce slots.
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
 
 
@@ -112,19 +109,18 @@ def _plan(
     tensor_parallel = False,
     gpu_memory_mode = None,
 ):
-    """Drive the real planner under a spoofed host. Returns (plan, refit_entries)."""
     sys_platform, system, apple_silicon = OS_CELLS[os_key]
     vulkan, enumerates_gpu = VENDOR_CELLS[vendor]
 
     with ExitStack() as stack:
-        # Never os.name: it swaps pathlib's flavour and the temp GGUF stops opening.
+        # Patching os.name would swap pathlib's flavour and break opening the GGUF.
         stack.enter_context(patch.object(llama_mod.sys, "platform", sys_platform))
-        # A cpuset-limited runner would add its own --threads; this matrix grades an unrestricted host.
+        # A cpuset-limited runner would add its own --threads.
         stack.enter_context(
             patch.object(llama_mod, "_restricted_cpu_default_threads", lambda *_a: None)
         )
         stack.enter_context(patch.object(_platform, "system", lambda: system))
-        # The Metal budget selects the Apple arm; 0 elsewhere keeps it inert.
+        # 0 off Apple disables the Metal arm.
         stack.enter_context(
             patch.object(
                 LlamaCppBackend,
@@ -134,7 +130,6 @@ def _plan(
         )
         stack.enter_context(patch.object(llama_mod, "_metal_device_is_paravirtual", lambda: False))
 
-        # macOS enumerates no torch.cuda device; a CPU-only host has none either.
         cards = [] if (not enumerates_gpu or sys_platform == "darwin") else [vram_mib]
         memory = [(i, mib, mib) for i, mib in enumerate(cards)]
         backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = memory)
@@ -180,7 +175,6 @@ def _plan(
 
 class TestWhoTheRefitIsAllowedToTouch:
     def test_the_fixture_still_reaches_the_refit_at_this_fit_floor(self, tmp_path):
-        """The fixture must reach the refit at _FIT_MIN_CTX, or the nine cells fail."""
         got, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia")
         assert entries > 0, (
             f"the shared fixture ({_FIXTURE_WEIGHTS_MIB} MiB of weights on a "
@@ -193,7 +187,6 @@ class TestWhoTheRefitIsAllowedToTouch:
 
     @pytest.mark.parametrize("os_key,vendor", ALL_CELLS, ids = [f"{o}-{v}" for o, v in ALL_CELLS])
     def test_only_a_gpu_host_enters_the_refit(self, tmp_path, os_key, vendor):
-        """Metal and CPU-only hosts must not reach the new block at all."""
         got, entries = _plan(tmp_path, os_key = os_key, vendor = vendor)
         if (os_key, vendor) in REACHABLE:
             assert entries > 0, (
@@ -208,13 +201,11 @@ class TestWhoTheRefitIsAllowedToTouch:
 
     @pytest.mark.parametrize("os_key", ["macos_arm", "macos_intel"])
     def test_macos_plans_exactly_as_it_did(self, tmp_path, os_key):
-        """No enumerated GPU means the Apple arm owns the plan, untouched."""
         got, entries = _plan(tmp_path, os_key = os_key, vendor = "nvidia")
         assert entries == 0
         assert got["ngl"] is None
 
     def test_tensor_parallel_is_excluded(self, tmp_path):
-        """The tensor arm has no --fit valve, so the re-fit must stay out."""
         _, entries = _plan(
             tmp_path,
             os_key = "linux",
@@ -225,21 +216,16 @@ class TestWhoTheRefitIsAllowedToTouch:
         assert entries == 0
 
     def test_manual_memory_mode_is_excluded(self, tmp_path):
-        """Manual mode is the caller taking the budget over."""
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", gpu_memory_mode = "manual")
         assert entries == 0
 
     def test_a_single_slot_request_is_excluded(self, tmp_path):
-        """Nothing to reduce, so nothing to re-fit."""
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", n_parallel = 1)
         assert entries == 0
 
 
 class TestWindowsPlansLikeLinux:
-    """The re-fit must not newly arm the Windows full-offload thread cap."""
-
     def test_the_thread_cap_tracks_the_slot_reduction_not_the_refit(self, tmp_path):
-        """--threads 2 rides fully_gpu_offloaded, which the reduction already set."""
         win, win_entries = _plan(tmp_path, os_key = "windows", vendor = "nvidia")
         linux, linux_entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia")
         assert win_entries == linux_entries > 0

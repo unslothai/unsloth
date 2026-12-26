@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local float16 / bfloat16 cache of components loaded from fp32 shards (Wan, Z-Image, SDXL, Lumina, ...), written
-from the live tensors after publish.
-
-Later loads read the half-size file at the same dtype (a no-op cast, bit-identical); a sampled source comparison
-refuses a module changed in place. Shares ``diffusion_prequant_cache``'s root, locks, manifest and LRU.
-Kill switch: ``UNSLOTH_DIFFUSION_CAST_CACHE=0`` (``UNSLOTH_DIFFUSION_PREQUANT_CACHE=0`` disables it too);
-``UNSLOTH_DIFFUSION_CAST_CACHE=fp16`` / ``=bf16`` keeps one target dtype only; ``UNSLOTH_DIFFUSION_CAST_CACHE_IMAGE=0``
-turns the image pipeline path off.
-"""
+"""float16 / bfloat16 disk cache of components loaded from fp32 shards, written from the live tensors."""
 
 from __future__ import annotations
 
@@ -109,7 +101,7 @@ def _read_json(path: Optional[str]) -> Optional[dict]:
 def _shards_of(
     source: str, component: str, stem: str, cache_dir: Optional[str], revision: Optional[str]
 ) -> Optional[list]:
-    """The shard files ``from_pretrained(source/component)`` reads, or None when unsure (both layouts, or any missing)."""
+    """None when unsure: both layouts present, or any shard missing."""
     index = _cache._local_file(
         source, f"{component}/{stem}.safetensors.index.json", cache_dir, revision
     )
@@ -139,7 +131,7 @@ def _shard_header(path: str) -> Optional[dict]:
 
 
 def _cast_bytes(shards: list) -> Optional[int]:
-    """16-bit bytes if every floating tensor is fp32 / fp64, else None. An estimate: fp32-kept modules count at 16 bits."""
+    """16-bit bytes if every floating tensor is fp32 / fp64, else None; fp32-kept modules count at 16 bits."""
     seen = False
     total = 0
     for shard in shards:
@@ -198,7 +190,7 @@ def _narrow_cast_bytes(
 
 
 def _fit_budget(cands: list, logger: Any = None) -> list:
-    """A set over the LRU budget would evict its own entries every load. Greedy largest-first, so it is deterministic."""
+    """A set over the LRU budget would evict its own entries on every load."""
     budget = _cache.max_cache_bytes()
     if budget is None:
         return cands
@@ -222,7 +214,7 @@ def fit_beside(
     cands: list,
     logger: Any = None,
 ) -> list:
-    """``narrow`` candidates that fit the budget left by ``cands``: one over it would evict this load's staged entry."""
+    """A narrow candidate over the remaining budget would evict this load's staged entry."""
     budget = _cache.max_cache_bytes()
     if budget is None:
         return narrow
@@ -265,8 +257,7 @@ def candidates(
     narrow: bool = False,
     budget: bool = True,
 ) -> list:
-    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
-    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
+    """Fp32-shard parts loading as 16-bit (narrow: bf16 shards); local reads, never raises; budget=False: all."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -441,7 +432,7 @@ def read(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> Any:
-    """The cached cast ``cand.component``, or None (a miss: the dense load runs). Never raises."""
+    """None is a miss: the dense load runs."""
     if not enabled():
         return None
     try:
@@ -512,7 +503,6 @@ def read_all(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> dict:
-    """``{component: module}`` of every cached candidate. Never raises."""
     out: dict = {}
     for cand in cands or ():
         if cancel_check is not None:
@@ -576,7 +566,7 @@ def _offload_groups(module: Any) -> list:
 
 
 def _state_names(module: Any) -> Optional[list]:
-    """``[(name, dtype, shape)]`` to write: the state dict minus tied aliases ``from_pretrained`` restores."""
+    """The state dict minus tied aliases, which from_pretrained restores."""
     import torch
 
     tied = _tied_keys(module)
@@ -601,7 +591,7 @@ def capture(
     *,
     logger: Any = None,
 ) -> list:
-    """Right after ``from_pretrained``: record what each missed candidate's module holds (names only, no tensors)."""
+    """Call right after from_pretrained; records names only, no tensors."""
     out = []
     for cand in cands or ():
         try:
@@ -634,7 +624,7 @@ def render_turn(
     wait: Optional[Any] = None,
     give_up: Optional[Any] = None,
 ) -> Any:
-    """One Metal queue for MPS: copies hold the render's ``lock`` (overlap aborts); ``give_up()`` breaks a teardown deadlock."""
+    """MPS has one Metal queue: copies hold the render's lock; give_up() breaks a teardown deadlock."""
     from contextlib import contextmanager
 
     @contextmanager
@@ -664,11 +654,7 @@ def _hooked(module: Any) -> bool:
 
 
 class _Reader:
-    """Host copies of one component's live tensors, read while the pipeline may be rendering.
-
-    Streamed tensors come from their offload group's host copy: device ``.data`` is re-pointed before the prefetch
-    lands, so reading it races the copy stream (NaN entries). Other device tensors are read on a side stream after
-    a per-read device synchronise, never behind the render on the default stream."""
+    """Streamed tensors use the group's host copy: device .data is re-pointed before the prefetch lands."""
 
     def __init__(
         self,
@@ -699,7 +685,7 @@ class _Reader:
         return None
 
     def _kept_copy(self, ref: Any, name: str) -> Any:
-        """While ``ref`` is onloaded: the host copy its device copy was uploaded from (top-level group or keep-cpu offload)."""
+        """While ref is onloaded: the host copy its device copy was uploaded from."""
         live = ref.data if hasattr(ref, "data") else ref
         device = getattr(live, "device", None)
         if device is None or device.type == "cpu":
@@ -764,7 +750,7 @@ class _Reader:
 
 
 def _sample_keys(header: dict, names: dict) -> list:
-    """The largest cast tensor up to ``_SAMPLE_MAX_BYTES`` and the smallest tensor kept wide, of one shard."""
+    """Per shard: the largest cast tensor up to _SAMPLE_MAX_BYTES and the smallest tensor kept wide."""
     import torch
 
     cast, wide = [], []
@@ -779,7 +765,7 @@ def _sample_keys(header: dict, names: dict) -> list:
 
 
 def _matches_source(cand: CastCandidate, reader: _Reader) -> Optional[str]:
-    """None when sampled live tensors equal the source cast bit for bit, else why not (a module changed in place)."""
+    """None when sampled live tensors equal the source cast bit for bit, else the reason."""
     import torch
     from safetensors import safe_open
 
@@ -815,7 +801,7 @@ def _drop_pages(fd: int, upto: int) -> None:
 
 
 def _write(path: str, cand: CastCandidate, metadata: dict, hasher: Any, reader: "_Reader") -> int:
-    """safetensors of ``cand.names`` read live one tensor at a time (``save_file``'s order, so mmap stays aligned)."""
+    """Reads one live tensor at a time, in save_file's order so mmap stays aligned."""
     import torch
 
     order = sorted(
@@ -876,15 +862,14 @@ def save(
     check: Optional[Any] = None,
     device_turn: Optional[Any] = None,
 ) -> Optional[str]:
-    """Persist ``module`` (the cast ``cand.component``); returns the artifact path or None (logged). Never raises."""
+    """Returns the artifact path or None (logged). Never raises."""
     check = check or (lambda: None)
     t0 = time.perf_counter()
     root = _cache.cache_root()
     try:
         names = _state_names(module)
         live = {n: (d, s) for n, d, s in names or ()}
-        # Tensors added after the load (fuse_qkv's to_qkv) are left out: the next load re-adds them from the same
-        # weights. A renamed / removed / re-typed one (LoRA wrap, quantize, layerwise fp8 storage) refuses the write.
+        # Tensors added after the load (fuse_qkv's to_qkv) are left out: the next load re-adds them.
         if names is None or any(n not in live for n, _d, _s in cand.names):
             _log(
                 logger, "info", f"{cand.component}: not cached (its tensors changed after the load)"
@@ -929,7 +914,6 @@ def _persist(
     logger: Any = None,
     t0: float = 0.0,
 ) -> Optional[str]:
-    """Write ``cand.names`` through ``reader`` into the cast cache; returns the artifact path or None. Raises."""
     import torch
 
     root = _cache.cache_root()
@@ -1026,7 +1010,7 @@ def _persist(
 
 
 class _ShardReader:
-    """``tensor(name)`` straight from the source shards, cast to the cached dtype: one tensor in RAM at a time."""
+    """Reads source shards cast to the cached dtype, one tensor in RAM at a time."""
 
     def __init__(self, cand: CastCandidate, where: dict, check: Any) -> None:
         self.cand = cand
@@ -1057,7 +1041,7 @@ class _ShardReader:
 
 
 def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
-    """(name, dtype, shape) list and name -> shard map of a ``cand.dtype`` load; (None, {}) when class and headers disagree."""
+    """Returns (None, {}) when class and headers disagree."""
     import torch
 
     from accelerate import init_empty_weights
@@ -1110,8 +1094,7 @@ def save_from_source(
     logger: Any = None,
     check: Optional[Any] = None,
 ) -> Optional[str]:
-    """Write ``cand``'s cast straight from its source shards, one tensor in RAM at a time, for a component whose
-    dense load would not fit host RAM; the load then maps the cached file. Returns the path or None. Never raises."""
+    """Writes the cast from source shards, one tensor in RAM at a time, when a dense load would not fit host RAM."""
     check = check or (lambda: None)
     t0 = time.perf_counter()
     reader = None
@@ -1146,7 +1129,7 @@ def map_zimage_from_source(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> Any:
-    """Cold discrete ROCm load. Return the validated mapped DiT or leave the RAM refusal in force."""
+    """Cold discrete ROCm load; None leaves the RAM refusal in force."""
     import torch
 
     from .diffusion_small_host import spill_capacity_mib
@@ -1191,8 +1174,6 @@ def map_zimage_from_source(
 
 
 class CastWrites:
-    """Background writes of one load's cast components; registered with the prequant cache's background set."""
-
     def __init__(
         self,
         pipe: Any,
@@ -1285,7 +1266,7 @@ def defer_writes(
     logger: Any = None,
     device_turn: Optional[Any] = None,
 ) -> Optional[CastWrites]:
-    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises."""
+    """Call start() on the result after publish. Never raises."""
     try:
         if not enabled() or not cands:
             return None
@@ -1297,7 +1278,7 @@ def defer_writes(
 
 
 def finish(writes: Any, timeout: float = 60.0) -> None:
-    """Teardown: let a running write finish for ``timeout`` s, then cancel it. Never raises."""
+    """timeout is in seconds; a write still running after it is cancelled. Never raises."""
     if writes is None:
         return
     try:

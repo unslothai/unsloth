@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-forward carry on the video path: two-expert (Wan2.2-A14B) routing and the render wiring."""
-
 from __future__ import annotations
 
 import copy
@@ -75,7 +73,6 @@ def _wan_loop(
     cfg = True,
     timesteps_seen = None,
 ):
-    """diffusers' WanPipeline denoise loop: the expert picked per step by ``t >= boundary``."""
     boundary = pipe.config.boundary_ratio * 1000 if pipe.config.boundary_ratio is not None else None
     ran = []
     with op.cross_forward_render(pipe):
@@ -114,14 +111,12 @@ def test_two_experts_never_carry_across_the_switch(cfg, switch_at):
     ran = _wan_loop(pipe, [(a, ga), (b, gb)], cfg = cfg)
     assert ran == [a] * switch_at + [b] * (steps - switch_at)
     for pf in (a, b):
-        # every carried copy was read by the next forward of the same expert, except a switch right after step 0:
-        # no callback runs before step 0's carry, so step 0's callback drops it (before the other expert begins)
+        # A switch right after step 0 wastes one carry, which step 0's callback drops.
         wasted = 2 if pf is a and switch_at == 1 else 0
         assert pf.stats.get("carried", 0) == pf.stats.get("carried_hits", 0) + wasted
         assert pf.stats.get("carried_dropped", 0) == wasted
         assert not pf.ready and not pf.carried and pf.inflight_bytes == 0
         assert pf.stats["missed"] == 0
-    # the low-noise expert carries within its own run of steps (none when it runs only the last step)
     assert (b.stats.get("carried", 0) > 0) == (steps - switch_at >= 2)
     if switch_at > 1 or cfg:
         assert a.stats.get("carried", 0) > 0
@@ -214,7 +209,7 @@ def test_streamed_two_experts_bit_identical(cfg):
     def run(models, on_step):
         x = xs[0]
         for i, t in enumerate(ts):
-            model = models[0] if t >= 875.0 else models[1]  # the Wan loop's own routing
+            model = models[0] if t >= 875.0 else models[1]
             v = model(x)
             if cfg:
                 v = v + 0.5 * model(xs[1] + x)

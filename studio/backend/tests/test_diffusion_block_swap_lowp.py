@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for block swap over a frozen fp8 / int8 W8A8 base: the gate, plan sizing from the converted bytes,
-where the codes and scales land, and the fp8 backward cache never serving a ring-slot address."""
+"""Block swap over frozen fp8 and int8 W8A8 bases."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ def _env(monkeypatch):
 
 def test_gate_allows_fp8_and_w8a8_only(monkeypatch):
     assert bs.block_swap_error(4, "fp8", "cuda", True) is None
-    # torchao weight-only int8 (the opt-out) is a tensor subclass the swapper cannot stream; W8A8 is the default.
+    # Weight-only int8 is a torchao subclass the swapper cannot stream; W8A8 is the default.
     monkeypatch.setenv(bs._INT8_TRAIN_ENV, "weight-only")
     assert "W8A8" in bs.block_swap_error(4, "int8", "cuda", True)
     monkeypatch.delenv(bs._INT8_TRAIN_ENV)
@@ -205,7 +204,7 @@ def test_swapped_codes_become_host_params_scales_stay_buffers(monkeypatch, mode)
     for i, blk in enumerate(model.blocks):
         for lin in (blk.a, blk.b):
             assert getattr(lin, "_studio_lowp", None) == mode
-            assert on_card(lin.weight_scale)  # scales always resident
+            assert on_card(lin.weight_scale)
             if i in swapped:
                 assert isinstance(lin.weight, nn.Parameter) and not lin.weight.requires_grad
                 assert not on_card(lin.weight) and lin.weight.dtype == code_dtype
@@ -233,8 +232,7 @@ def test_host_lowp_weight_values_unchanged():
 
 
 def _ring_pair(seed = 0):
-    """Two same-shape frozen fp8 layers (two swapped blocks) and a two-slot ring, as zoo's BlockSwap streams them:
-    each weight is a frozen parameter whose .data is a slot view while resident and empty when evicted."""
+    """Weight .data is a slot view while resident and empty once evicted, as zoo's BlockSwap does."""
     torch.manual_seed(seed)
     lins = [
         nn.Linear(64, 64, bias = False).to(torch.bfloat16).requires_grad_(False) for _ in range(2)
@@ -278,7 +276,6 @@ def test_fp8_cache_never_serves_a_ring_slot_address(bypass):
     if bypass:
         for ly in (a, c):
             setattr(ly, bs.SWAPPED_WEIGHT_ATTR, True)
-    # Step 1: block A runs from slot 0. Step 2: A is resident in slot 1 while block C reuses slot 0.
     _fetch(a, ha, s0)
     assert torch.equal(_grad(a, x), ref[0])
     _fetch(a, ha, s1)
@@ -288,7 +285,7 @@ def test_fp8_cache_never_serves_a_ring_slot_address(bypass):
         assert torch.equal(got_c, ref[1]) and torch.equal(_grad(a, x), ref[0])
         assert len(f8.BACKWARD_WEIGHTS.entries) == 0
     else:
-        # The data_ptr key hands C block A's column-major copy: wrong dX, silently.
+        # Keyed by data_ptr, C would get A's column-major copy and a wrong dX.
         assert not torch.equal(got_c, ref[1])
 
 
@@ -347,7 +344,7 @@ def test_trainer_spec_targets_and_refusal(monkeypatch):
 
 
 def test_auto_plan_resized_when_a_conversion_fails(monkeypatch):
-    # A layer whose conversion fails stays bf16; the plan must count its real 2-byte weights, not 1-byte codes.
+    # A failed conversion stays bf16, so the plan must count its 2-byte weights, not codes.
     made = []
     _install_fake_zoo(monkeypatch, made)
     monkeypatch.setattr(bs, "_place_rest", lambda *a, **k: None)
@@ -374,7 +371,6 @@ def test_auto_plan_resized_when_a_conversion_fails(monkeypatch):
     m, bad = plan_for(lambda n: not n.startswith(("blocks.11.", "blocks.7.", "blocks.3.")))
     assert ok["lowp_failed"] == 0 and bad["lowp_failed"] > 0
     assert bad["swapped_blocks"] > ok["swapped_blocks"]
-    # The resized plan keeps the first plan's blocks, and every swapped block's converted codes went to host RAM.
     assert set(ok["swapped"]["blocks"]) <= set(bad["swapped"]["blocks"])
     for i in bad["swapped"]["blocks"]:
         for lin in (m.blocks[i].a, m.blocks[i].b):

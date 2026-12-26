@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NF4 dequant cache with inference tensors (built under torch.inference_mode, no version counter).
-
-One inference tensor among the scales used to drop the version of every scale from the cache key, so an in place
-write to an ordinary scale served a stale dense weight; an inference packed weight raised on admission. Runs on
-CPU with real bitsandbytes NF4 states and a faked memory reading (fixtures from test_nf4_dequant_cache_scales)."""
-
 import pytest
 import torch
 
@@ -29,7 +23,7 @@ def test_other_scale_written_in_place_with_an_inference_scale(inference):
             qs.absmax = qs.absmax.clone()
     first = dc.dequantize(W, qs)
     assert dc.STATS.get("admits", 0) == 1
-    qs.state2.absmax.mul_(2)  # an ordinary (versioned) tensor, written outside inference mode
+    qs.state2.absmax.mul_(2)  # Written outside inference mode, so versioned.
     got = dc.dequantize(W, qs)
     fresh = bnb_functional.dequantize_4bit(W, qs)
     assert not torch.equal(first, fresh)

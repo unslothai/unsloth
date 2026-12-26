@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO training in Studio: the request model, the built-in reward library, the prompt-only dataset
-mapping, the route's refusals, the worker / trainer wiring and the RL metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
@@ -1107,7 +1104,7 @@ def test_grpo_model_error_refuses_non_text_models():
     exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
     check = namespace["_grpo_model_error"]
     assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
-    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "images or audio" in check(SimpleNamespace(is_vlm = True))
     assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
     assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
 
@@ -1514,8 +1511,7 @@ def test_every_prompt_over_budget_is_a_clear_error():
 
 
 class _Processor:
-    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
-    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+    """Like a vision processor; typed_only skips plain-text content, as LLaVA's template does."""
 
     chat_template = "{% if content['type'] == 'text' %}"
 

@@ -16,6 +16,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject  
 from models.training import TrainingJobResponse  # noqa: E402
 from routes import openai_fine_tuning, training as training_routes  # noqa: E402
 from storage import studio_db  # noqa: E402
+from utils.api_errors import install_api_error_handlers  # noqa: E402
 import core.training.training as _training_core  # noqa: E402
 
 _REAL_TRAINS_ALONE = openai_fine_tuning._trains_alone
@@ -69,6 +70,8 @@ def studio(monkeypatch):
 
     app = FastAPI()
     app.include_router(openai_fine_tuning.router, prefix = "/v1")
+    # As main.py: newer openai clients show only an OpenAI error body's message, not `detail`.
+    install_api_error_handlers(app)
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
     app.dependency_overrides[authenticated_via_api_key] = lambda: True
     client = openai.AsyncOpenAI(
