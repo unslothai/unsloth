@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compaction resets the epoch, keeping each user standing instruction and standing rule verbatim."""
+"""Compaction resets the epoch, keeping each standing instruction and standing rule of the user verbatim."""
 
 from __future__ import annotations
 

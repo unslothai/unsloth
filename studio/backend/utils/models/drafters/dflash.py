@@ -117,7 +117,7 @@ def detect_dflash_file(
         candidates = kept
 
     for candidate in sorted(candidates, key = _rank):
-        # Check before reading: under native grants symlinks may leave the lease.
+        # Check before reading: under a native grant a symlink may leave the lease.
         try:
             launch = _drafter_launch_path(candidate)
         except OSError:

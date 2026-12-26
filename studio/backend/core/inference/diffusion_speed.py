@@ -846,7 +846,7 @@ def apply_speed_optims(
             ):
                 ok, reason = False, STEP_GRAPH_EAGER_W8A8_REASON
             if ok and after_placement:
-                # The graph needs hooks placement installs: arm_graphs_after_placement arms it later.
+                # The graph depends on hooks that placement installs: arm_graphs_after_placement arms it later.
                 ok, reason = False, "armed after placement"
                 try:
                     pipe._unsloth_cuda_graph_after_placement = True

@@ -4966,7 +4966,7 @@ class SdCppDiffusionBackend:
                     flux2_inner_dim = inner_dim,
                     # One-shot re-resolves sd-cli per image, with nothing else to verify it.
                     sd_accelerator = engine_accelerator if mode == "oneshot" else None,
-                    # Never on an off-torch card: parent-visible ids are torch's, so CUDA0 would name one.
+                    # Never on an off-torch card: parent-visible ids are torch's, so CUDA0 would name one of them.
                     physical_gpu_id = (
                         (
                             _split_physical_gpu_id(_masked_primary())

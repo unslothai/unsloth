@@ -804,7 +804,7 @@ _LOAD_HF_TOKEN: contextvars.ContextVar = contextvars.ContextVar(
 
 
 def scoped_local_files_only(fn: Any) -> Any:
-    """Cache probes fn reaches see its local_files_only; an outer True persists."""
+    """Cache probes that fn reaches see its local_files_only; an outer True persists."""
 
     @functools.wraps(fn)
     def _wrapper(*args: Any, **kwargs: Any) -> Any:

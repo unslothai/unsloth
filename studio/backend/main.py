@@ -3317,7 +3317,7 @@ def _nvfp4_diffusion_enabled() -> bool:
 
 
 def _checkpoint_quant_formats() -> list[str]:
-    """CUDA only: nvidia-smi sees cards CPU-only torch or a device mask can't load on."""
+    """CUDA only: nvidia-smi sees cards that CPU-only torch or a device mask cannot load on."""
     try:
         from utils.hardware import get_device
         from utils.hardware.hardware import _backend_label

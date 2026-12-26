@@ -10491,7 +10491,7 @@ def _drop_half_installed(before: "set[str]") -> None:
 
 
 def _keep_what_is_installed() -> None:
-    """Override installed versions in uv (pip can't), or sqlfluff's old click breaks huggingface-hub."""
+    """uv override of installed versions (pip has none), or sqlfluff's old click breaks huggingface-hub."""
     lines = [
         f"{dist.metadata['Name']}=={dist.version}\n"
         for dist in importlib.metadata.distributions()

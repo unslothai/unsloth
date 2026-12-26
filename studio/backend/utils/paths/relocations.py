@@ -11,7 +11,7 @@ from typing import Callable, Optional
 
 from utils.account_context import is_owner_context
 
-# Not fine-tunes/exports: history, chats, picker hold their absolute paths.
+# Not fine-tunes/exports: history, chats and the picker hold their absolute paths.
 MOVABLE = ("uploads", "images", "videos", "audio")
 
 _SETTING = "library.locations"
