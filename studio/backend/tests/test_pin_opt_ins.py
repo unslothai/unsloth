@@ -3419,25 +3419,23 @@ def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
 @pytest.mark.parametrize(
     "case",
     [
-        {"link": PCIE_3_X16},  # also PCIe 4 x8: not timed
-        {"link": None},  # unreadable
+        {"link": PCIE_3_X16},
+        {"link": None},
         {"table_in_ram": False},
         {"free": 12000},
         {"free": 24100},
-        {"cuda_sm": 89},  # timed in a PC with 32 GB of RAM only
+        {"cuda_sm": 89},
         {"cuda_sm": None},
         {"n_gpus": 2},
         {"backend": "rocm"},
         {"arch": "gemma4"},
-        {
-            "args": [*_from_ram("1024", IQ3_GGUF), *MTP]
-        },  # most experts are on the card: it would send more
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
         {"args": [*_from_ram("2048"), *MTP]},
         {"args": [*_from_ram("1024"), *DFLASH]},
         {"args": _from_ram("1024")},
         {"args": [*_from_ram("1024"), *MTP, "-b", "2048"]},
         {"args": [*_from_ram("1024"), *MTP, "--moe-cache-mib", "6000"]},
-        {"args": ["-m", Q4_GGUF, *CACHE, *MTP, "--ubatch-size", "1024"]},  # mapped experts
+        {"args": ["-m", Q4_GGUF, *CACHE, *MTP, "--ubatch-size", "1024"]},
         {"env": {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}},
         {"env": {"LLAMA_ARG_BATCH": "4096"}},
         {"env": {"LLAMA_BATCH_CUTS_BALANCE": "1"}},
@@ -3461,13 +3459,13 @@ def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
 @pytest.mark.parametrize(
     "gib, lazy, once, scanned, on",
     [
-        (29.0, None, "1", True, False),  # a PC with 32 GB
+        (29.0, None, "1", True, False),
         (37.0, None, "1", True, False),
         (37.3, None, "1", True, True),
         (120.0, None, "1", True, True),
-        (120.0, None, "0", True, False),  # llama.cpp leaves it on disk
+        (120.0, None, "0", True, False),
         (120.0, "on", "1", True, True),
-        (29.0, "off", None, True, True),  # loaded with the rest
+        (29.0, "off", None, True, True),
         (None, None, "1", True, False),
         (120.0, None, "1", False, False),
     ],

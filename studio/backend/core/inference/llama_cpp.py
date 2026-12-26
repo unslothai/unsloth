@@ -16654,7 +16654,7 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
-# A batch of 16384 left 175 MiB of VRAM free. llama.cpp's one-pass defaults for the last two (1 and 400) changed replies and left 223 MiB.
+# Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
 _ONE_PASS_SETS = (
     ("LLAMA_SERVER_CKPT_INCALL", "1"),
     ("LLAMA_MOE_PROMPT_LEND", "1"),
@@ -16665,7 +16665,6 @@ _ONE_PASS_SETS = (
 
 
 def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The one launch this was timed on."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -17581,7 +17580,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # llama.cpp#896: long prompts upload the experts outside the cache once per 12288 tokens, not per 4096. RTX 40 is untimed with the table in RAM.
+    # llama.cpp#896: experts outside the cache upload once per 12288 tokens, not 4096. RTX 40 is untimed with the table in RAM.
     _PinOptIn(
         "LLAMA_PROMPT_ONE_PASS_MIN",
         "UNSLOTH_MOE_PROMPT_ONE_PASS",
@@ -42591,7 +42590,6 @@ class LlamaCppBackend:
         return kept if moved else None
 
     def _lookup_table_in_ram(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-        """Loaded with the rest, or llama.cpp will have room to read it once after the load."""
         if _effective_lazy_mode(cmd, env) == "off":
             return True
         scan = self._gguf_tensor_scan(_last_flag_value(cmd, frozenset({"-m", "--model"})))
