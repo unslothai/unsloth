@@ -907,24 +907,19 @@ def fit_old_thoughts_first(
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
 
-    shown, size, off = None, 0, {}
-    cuts = sorted({end for end in ends.values() if end > sticky_thoughts})
-    if (
-        cuts
-        and kwargs.get("can_reset")
-        and not (truncation and truncation.get("checkpoint_started", True))
-    ):
-        shown = leaving_out(fitted, sticky_thoughts)
-        size = count_tokens(shown)
+    shown, off = None, {}
+    steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
+    started = truncation and truncation.get("checkpoint_started", True)
+    if len(steps) > 1 and kwargs.get("can_reset") and not started:
+        count = lambda at: count_tokens(leaving_out(fitted, steps[at]))
+        size, at, line = count(0), 0, target
         before = size if before is None else before
         if size > target:
-            line, cuts = _with_headroom(target, kwargs.get("headroom_ratio")), [0, *cuts]
-            count = lambda at: count_tokens(leaving_out(fitted, cuts[at]))
-            shown = leaving_out(
-                fitted, cuts[_first_fit(count, 0, size, [1] * (len(cuts) - 1), len(cuts), line)]
-            )
-            size = count_tokens(shown)
-            shown = shown if size <= line else None
+            line = _with_headroom(target, kwargs.get("headroom_ratio"))
+            at = _first_fit(count, 0, size, [1] * (len(steps) - 1), len(steps), line)
+            size = count(at)
+        if size <= line:
+            shown = leaving_out(fitted, steps[at])
     if shown is None:
         shown, line = fitted, target + (window - target) // 4
         # What the switch may still add before the running turn's steps: empty tags, thoughts in the text.
