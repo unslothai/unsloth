@@ -76,8 +76,6 @@ from typing import NamedTuple
 
 
 class Finding(NamedTuple):
-    """`key` identifies WHICH duplicate this is, independently of where it sits. Compare mode needs that: gating on "is this line new" is not sound, since a merge that inserts the FIRST copy above an existing definition reports on the SECOND, unchanged line, and a duplicate alias added to a multi-line import reports at the statement's opening line. Both are the exact bug this gate exists for, and both would read as pre-existing, so the before and after revisions are scanned and their finding keys compared."""
-
     line: int
     key: str
     message: str
@@ -89,7 +87,6 @@ SKIP_DIRS = re.compile(r"(^|/)(unsloth_compiled_cache|node_modules|build|dist|\.
 
 
 def _decorator_name(node) -> str:
-    """Dotted name of a decorator expression, ignoring any call arguments."""
     if isinstance(node, ast.Call):
         node = node.func
     parts = []
@@ -103,19 +100,17 @@ def _decorator_name(node) -> str:
 
 
 def _overload_names(tree) -> set:
-    """Every spelling of `typing.overload` this module actually binds. The exact-name set alone reads the decorator as written, so `import typing as t` with `@t.overload`, or `from typing import overload as ov` with `@ov`, was not recognised and the overload signatures were reported as duplicate definitions, which is the wrong way for a gate to be wrong: a conventional typing pattern would block CI on correct code. MODULE-SCOPED, and not by a whole-tree walk: an alias bound INSIDE a function is not in effect at module level, so collecting it globally let a local `import typing as t` exempt module-level `@t.overload` definitions where `t` is something else entirely, and widening the exemption is the one direction that hides merge damage. Nested statements are still descended into, because the conventional spellings are wrapped (`try: from typing import overload / except ImportError: from typing_extensions import ...` is an ast.Try at module level); function and class bodies are what get skipped."""
     return _overload_names_in(tree.body, OVERLOAD_DECORATORS)
 
 
 def _overload_names_in(body, base) -> set:
-    """`base` plus every overload spelling bound directly by THIS body. Called once for the module and again for each class body, because a class that does its own `import typing as t` binds `t` in the class namespace, where its `@t.overload` methods resolve it; collecting only module-level aliases reported those valid overloads as duplicates, which blocks CI on correct code."""
     names: set = set(base)
     modules = {"typing", "typing_extensions"}
 
     def visit(nested) -> None:
         for node in nested:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue  # a binding in here belongs to a scope of its own, not to this one
+                continue
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name in modules and alias.asname:
@@ -136,7 +131,6 @@ def _overload_names_in(body, base) -> set:
 
 
 def _branch_bodies(node):
-    """Each nested statement body of a control-flow node, to be scanned INDEPENDENTLY. One definition per branch of an if/else, or a fallback import in try/except, is the normal conditional idiom, so the branches are never compared with each other or with the body around them; but two copies of one def inside ONE branch is the same merge damage as anywhere else, and skipping the branch entirely meant never looking. Functions and classes are excluded: a function body is a scope this gate does not scan, and a class body is recursed into separately so it gets its own name prefix and its own aliases."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return
     for field in ("body", "orelse", "finalbody"):
@@ -146,21 +140,18 @@ def _branch_bodies(node):
     for handler in getattr(node, "handlers", []) or []:
         if handler.body:
             yield handler.body
-    # match keeps branches in cases[*].body, which the loop above does not walk.
     for case in getattr(node, "cases", []) or []:
         if case.body:
             yield case.body
 
 
 def _is_overload_def(node, overloads) -> bool:
-    """True for `@overload`, the one family where any number of copies is legitimate."""
     return any(
         _decorator_name(decorator) in overloads for decorator in getattr(node, "decorator_list", [])
     )
 
 
 def _accessor_kind(node) -> str:
-    """`setter` / `deleter` / `getter` for the accessor form, else "". `@property` itself is NOT one of them: it is the FIRST binding of the name, so exempting it hid two complete copies of a property in one class, which is the same merge damage as any other duplicated def. What legitimately rebinds is `@v.setter` / `@v.deleter` / `@v.getter`."""
     for decorator in getattr(node, "decorator_list", []):
         name = _decorator_name(decorator)
         if name.count(".") == 1 and name.split(".")[1] in PROPERTY_ATTRS:
@@ -169,7 +160,6 @@ def _accessor_kind(node) -> str:
 
 
 def _constant_targets(target):
-    """The uppercase names a single assignment target binds. A tuple target is not one binding but several: `B, H, N, D = 1, 16, 50345, 128` is a shape this repo declares module constants with, and duplicating that line rebinds every one of them at once."""
     if isinstance(target, ast.Name):
         return [target.id] if target.id.isupper() else []
     if isinstance(target, (ast.Tuple, ast.List)):
@@ -178,27 +168,23 @@ def _constant_targets(target):
 
 
 def _defined_names(node, overloads):
-    """[(name, kind)] bound by a direct child of a module/class body."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         if _is_overload_def(node, overloads):
             return []
         if node.name == "_" and node.decorator_list:
             return []
-        # ONE ACCESSOR OF EACH KIND IS LEGITIMATE; A SECOND OF THE SAME KIND IS NOT. Discarding every accessor meant a getter followed by two copies of the same `@value.setter` scanned clean, with the later setter silently replacing the earlier one, exactly the merge damage this gate is for. Keying on the KIND keeps the getter and the setter apart while making two setters collide.
         kind = _accessor_kind(node)
         if kind:
             return [(f"{node.name}.{kind}", f"{kind} accessor")]
         return [(node.name, "def")]
     if isinstance(node, ast.ClassDef):
         return [(node.name, "class")]
-    # Handle AnnAssign and every target of a chained `N = K = 256`.
     if isinstance(node, ast.Assign):
         targets, value = node.targets, node.value
     elif isinstance(node, ast.AnnAssign) and node.value is not None:
         targets, value = [node.target], node.value
     else:
         return []
-    # `X = frozenset(X)` transforms rather than redefines; decided per name for tuple targets.
     referenced = {sub.id for sub in ast.walk(value) if isinstance(sub, ast.Name)}
     names = []
     for target in targets:
@@ -209,7 +195,6 @@ def _defined_names(node, overloads):
 
 
 def _scope_duplicates(body, scope, out, overloads, module_overloads) -> None:
-    """Names bound twice as direct children of one body; recurses into class bodies. `overloads` is what a decorator in THIS body resolves to; `module_overloads` is what a decorator in a fresh class body resolves to. They differ because a class body is not part of the scope chain of a class nested inside it."""
     seen = {}
     for node in body:
         for name, kind in _defined_names(node, overloads):
@@ -226,7 +211,6 @@ def _scope_duplicates(body, scope, out, overloads, module_overloads) -> None:
             else:
                 seen[name] = (node.lineno, kind)
         if isinstance(node, ast.ClassDef):
-            # A class body's unbound names resolve in the module, never in the enclosing class.
             _scope_duplicates(
                 node.body,
                 f"{scope}{node.name}.",
@@ -239,29 +223,25 @@ def _scope_duplicates(body, scope, out, overloads, module_overloads) -> None:
 
 
 def _import_duplicates(body, scope, out) -> None:
-    """A name imported twice within one statement, or twice from the same module. Keyed on the name each alias BINDS, not on the name it comes from: `from m import x as v` followed by `from m import y as v` binds `v` twice and the second silently wins, which is the dead-binding this is here to catch. Plain `import a.b` keeps the full dotted path in its key too, since `import urllib.parse` beside `import urllib.request` is correct."""
-    seen_implicit: dict = {}  # (bound name, source) -> line; a name nobody chose
-    seen_explicit: dict = {}  # bound name -> line; a name the author wrote after `as`
+    seen_implicit: dict = {}
+    seen_explicit: dict = {}
     for node in body:
         if isinstance(node, ast.ImportFrom):
             module = f"{'.' * node.level}{node.module or ''}"
         elif isinstance(node, ast.Import):
-            module = None  # the source is per-alias for a plain import, not per-statement
+            module = None
         else:
             if isinstance(node, ast.ClassDef):
                 _import_duplicates(node.body, f"{scope}{node.name}.", out)
-            # Each branch on its own: try/except fallback imports stay clean.
             for nested in _branch_bodies(node):
                 _import_duplicates(nested, scope, out)
             continue
         for alias in node.names:
             if alias.name == "*":
                 continue
-            # `import a.b` binds `a`; only an `as` clause binds the dotted name.
             source = module if module is not None else alias.name
             bound = alias.asname or (alias.name if module is not None else alias.name.split(".")[0])
             implicit = alias.asname is None
-            # Implicit clashes with the same source; explicit with any earlier binding.
             first = seen_explicit.get(bound)
             if implicit:
                 first = seen_implicit.get((bound, source), first)
@@ -279,7 +259,6 @@ def _import_duplicates(body, scope, out) -> None:
                 out.append(
                     Finding(
                         node.lineno,
-                        # Identity must mirror the detection key; delimited because scope and source both contain dots.
                         f"import:{scope}|{source}:{bound}",
                         f"{scope}{bound} is imported {where}",
                     )
@@ -291,7 +270,6 @@ def _import_duplicates(body, scope, out) -> None:
 
 
 def scan_source(source: str, filename: str = "<unknown>"):
-    """Findings for one Python source string. A file that does not parse is itself a finding."""
     try:
         tree = ast.parse(source, filename = filename)
     except SyntaxError as exc:
@@ -308,7 +286,6 @@ def _git(args, cwd = None):
 
 
 def _decode_source(data: bytes) -> str:
-    """Decode Python source by ITS OWN declared encoding, the way the parser would. `text = True` decodes with the runner's locale, so a valid `# coding: cp1252` file holding a non-UTF-8 byte raised UnicodeDecodeError out of `subprocess` and took the whole run down, on an unrelated edit and on a file `compileall` and ruff both accept. PEP 263 says the declaration decides, and `tokenize.detect_encoding` is the parser's own reader for it."""
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
     except SyntaxError:
@@ -317,7 +294,6 @@ def _decode_source(data: bytes) -> str:
 
 
 def _revision_findings(revision: str, path: str):
-    """Findings for `path` at `revision`, or None if the file does not exist there."""
     shown = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output = True)
     if shown.returncode != 0:
         return None
@@ -329,8 +305,6 @@ def _revision_findings(revision: str, path: str):
 
 
 def _rename_map(before: str, after: str):
-    """{new path: old path} for the renames in this range. The changed-file sweep reports a renamed file under its NEW name, so looking the before side up under that name finds nothing and every finding in it reads as introduced, which would block a branch that only moves a file carrying one of the duplicates already on main."""
-    # -z: git quotes non-ASCII paths otherwise. Each rename is three NUL records: status, old, new.
     listed = _git(["diff", "--name-status", "-z", "-M", "--diff-filter=R", before, after])
     if listed.returncode != 0:
         return {}
@@ -402,7 +376,7 @@ _SELF_TEST_CASES = [
     (0, "from a import x\nfrom b import x\n"),
     (0, "NAMES = ['a']\nNAMES = frozenset(n.lower() for n in NAMES)\n"),
     (0, "COUNT: int = 1\nCOUNT = COUNT + 1\n"),
-    (0, "REGISTRY: dict\nREGISTRY = {}\n"),  # a bare annotation binds nothing
+    (0, "REGISTRY: dict\nREGISTRY = {}\n"),
     (0, "from m import x\nfrom m import x as other\n"),
     (0, "ROWS = (1,)\nROWS = ROWS + (2,)\n"),
     (0, "A = 1\nB = 2\nA, B = B, A\n"),
@@ -411,7 +385,7 @@ _SELF_TEST_CASES = [
     (0, "import os\nfrom a import b\n\nX = 1\n\n\ndef go():\n    return os, b, X\n"),
     (2, "N = K = 256\nN = K = 512\n"),
     (0, "N = K = 256\nM = 512\n"),
-    (0, "X = X = 1\n"),  # one statement, one live binding
+    (0, "X = X = 1\n"),
     (
         0,
         "import typing as t\n@t.overload\ndef f(x: int) -> int: ...\n"
@@ -497,7 +471,6 @@ _SELF_TEST_CASES = [
     (1, "try:\n    import json\n    import json\nexcept ImportError:\n    pass\n"),
 ]
 
-# `match` is 3.10 syntax and this tool supports 3.9.
 if sys.version_info >= (3, 10):
     _SELF_TEST_CASES += [
         (
@@ -565,11 +538,9 @@ def main() -> int:
     renames = _rename_map(args.before, args.after) if args.before else {}
     for path in paths:
         if args.before:
-            # Read both revisions from git: a pull_request checkout is the merge ref, neither end of the range.
             after = _revision_findings(args.after, str(path))
             if after is None:
-                continue  # not present at the head revision (deleted, or renamed away)
-            # Follow a rename back only to a path that was itself Python.
+                continue
             old = renames.get(str(path), str(path))
             before = _revision_findings(args.before, old) if old.endswith(".py") else None
             was = Counter(f.key for f in (before or []))

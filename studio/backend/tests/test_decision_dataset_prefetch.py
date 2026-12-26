@@ -13,6 +13,7 @@ from threading import Event, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 try:
     from ._muon_stand_in import use_muon_stand_in
@@ -516,7 +517,7 @@ def _frontend_regex(name):
 
 def test_preparing_rows_reports_counted_dataset_progress(monkeypatch):
     clock = iter(range(0, 10_000, 2))
-    monkeypatch.setattr(decision.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, decision.time, "monotonic", lambda: next(clock))
     messages, stops = [], []
     rows = decision._ProgressRows(
         [{"state": i} for i in range(5)],

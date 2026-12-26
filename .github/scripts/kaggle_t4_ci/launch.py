@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Push the kernels to Kaggle, wait for them, and bring the evidence back.
-
-All kernels are pushed FIRST and only then waited on: pushing one, waiting, then pushing the next would serialise sessions Kaggle runs happily at once, and the control/canary pair's whole value is that they ran at the same time on the same account. A kernel that could not be pushed does not stop the others; a half-launched run reports ``partial``, a warning rather than a failure.
-
-Failure semantics are the point of this file. ``exit 0`` with ``verdict=infra`` means the test never ran or its result never got back (push throttled, account at its concurrency cap, a kernel that died on Kaggle's side, a download that would not complete, our own wall-clock ceiling), so nothing turns red. ``exit 0`` with ``verdict=pass``/``fail`` means the payload reached a conclusion, which ``report.py`` judges. The only nonzero exit is a usage error.
-
-Wall clock is bounded three times over, and the order of trust is the opposite of what it looks like: DELETING the kernel is the control observed to work (deletion stops the billing, measured as the account's used-hours figure going DOWN when a wedged kernel was deleted), then our polling deadline (``--max-wait``), then Kaggle's own kernel timeout, which is a backstop and NOT sufficient alone: on 2026-08-11 a kernel pushed with ``-t 5400`` whose nbconvert crashed at t=406s sat in RUNNING for over two hours and stopped only on a manual delete. A socket timeout is set globally for the same reason: one status call that never returns stalls the poll loop past every deadline above.
-
-No credential is printed.
-"""
+"""Exit 0 with verdict=infra means the test never ran or its result never got back."""
 
 from __future__ import annotations
 
@@ -42,8 +33,6 @@ RESULT_PREFIX = "T4_SMOKE_REPORT "
 
 
 def failed_payload_names(failing: list) -> str:
-    """Every payload report names itself under "label" (run_t4_smoke.py, the gptoss / GRPO payloads, the
-    install probe in build_kernel.py)."""
     return ", ".join(str(r.get("label") or r.get("payload") or "?") for r in failing)
 
 
@@ -54,11 +43,10 @@ TERMINAL_BAD = {"ERROR", "CANCEL_REQUESTED", "CANCEL_ACKNOWLEDGED"}
 
 _STATUS_RE = re.compile(r"KernelWorkerStatus\.(?P<status>[A-Z_]+)")
 
-# The slug is the only record collect.py sees: kind, then sha12, then a uid.
 # gate.py's OWN_KERNEL_PREFIX must keep matching SLUG_PREFIX.
 SLUG_PREFIX = "unsloth-t4-ci-"
 
-# Wire format read back by the collector; one char each to fit Kaggle's slug limit.
+# Read back by the collector; one char each to fit Kaggle's slug limit.
 KIND_CODES = {"notebook": "n", "studio": "s"}
 CODE_KINDS = {v: k for k, v in KIND_CODES.items()}
 
@@ -74,7 +62,7 @@ CI_SLUG_RE = re.compile(
 
 
 def parse_slug(slug: str) -> dict | None:
-    """What a kernel name says about itself, or None if it is not ours. None for anything unrecognised is the collector's safety property: it enumerates a shared ACCOUNT and deletes what it collects, so a collector that guessed would eventually delete someone's work."""
+    """None if unrecognised: the collector deletes what it matches on a shared account."""
     match = CI_SLUG_RE.match(slug or "")
     if match is None:
         return None
@@ -92,7 +80,6 @@ def slug_name(
     commit_sha: str = "",
     slot: str = "1",
 ) -> str:
-    """The name for a kernel about to be pushed. Falls back to the legacy random form when no commit is named, as a local probe or an older workflow does; a dispatched run always names one."""
     code = KIND_CODES.get(kind, "")
     sha = (commit_sha or "").strip().lower()[:SLUG_SHA_LEN]
     slot = str(slot or "1").strip()
@@ -143,8 +130,7 @@ DELETE_ATTEMPTS = 3
 DELETE_BACKOFF_SEC = 5
 DELETE_SUBPROCESS_TIMEOUT_SEC = 180
 
-# One budget for all evidence, started before collection, so the job deadline can be derived.
-# Bodies are read in chunks against it because urllib's timeout is per socket operation.
+# One budget for all evidence, so the job deadline can be derived.
 EVIDENCE_BUDGET_SEC = 600
 OUTPUT_PAGE_LIMIT = 20
 READ_CHUNK_BYTES = 1 << 16
@@ -155,12 +141,7 @@ def worst_case_seconds(
     kernels: int,
     dispatch: bool = False,
 ) -> int:
-    """Wall clock ONE invocation of this launcher can take, from its constants.
-
-    Every phase that can keep a pushed kernel UP is in it, because a kernel bills from the moment Kaggle accepts it until a delete is confirmed: ``push()`` per notebook (PUSH_ATTEMPTS attempts at the subprocess ceiling, the backoffs, and the ``_discard()`` of the previous attempt's slug); the polling, which shares ONE deadline started before the first push so it does not stack on top of the pushes; the evidence phase, one budget for every kernel together; and ``release()``, which deletes every slug every push FILED.
-
-    Computed here rather than restated by each consumer: the workflow's job deadline, the quota the gate reserves and the pre-push guard in main() are all wrong by the same amount if a phase is left out.
-    """
+    """Count every phase: the job deadline and the quota the gate reserves use this."""
     one_delete = DELETE_ATTEMPTS * DELETE_SUBPROCESS_TIMEOUT_SEC + sum(
         DELETE_BACKOFF_SEC * 2**i for i in range(DELETE_ATTEMPTS - 1)
     )
@@ -186,7 +167,6 @@ _IN_SIGNAL_HANDLER = False
 
 
 def _writable(fd: int) -> bool:
-    """Whether a write to ``fd`` can proceed without blocking, asked without writing. A regular file or a terminal always answers yes; a pipe answers no exactly when it has backed up. Any error answers no: a closed or unselectable descriptor is not somewhere to risk a stall from a signal handler."""
     try:
         return bool(select.select([], [fd], [], 0)[1])
     except BaseException:  # noqa: BLE001
@@ -194,12 +174,7 @@ def _writable(fd: int) -> bool:
 
 
 def _line_from_signal(line: str) -> None:
-    """One line out, from a context where the ordinary path can raise OR block.
-
-    It can RAISE: a handler runs on the main thread wherever that thread happened to be, and if it was inside a write to stdout the interpreter refuses the second one outright (``RuntimeError: reentrant call inside <_io.BufferedWriter name='<stdout>'>``), which was captured on a loaded CI runner and left a cancelled launcher exiting 1 instead of dying of its signal. ``os.write`` goes straight to the descriptor and takes no lock the interrupted frame could hold.
-
-    It can also BLOCK, which no ``except`` or ``finally`` catches: stdout in CI is a pipe, and if the collector stops draining it both the buffered flush and the raw write sleep in the kernel. Asking first turns the stall into a dropped line, since POSIX reports a pipe writable only when at least PIPE_BUF bytes fit and these lines are far shorter.
-    """
+    """In a signal handler, print can raise a reentrant call error or block on a full pipe."""
     if not _writable(_STDOUT_FD):
         return
     try:
@@ -216,7 +191,6 @@ def _emit(line: str) -> None:
 
 
 def _write_line(line: str) -> None:
-    """Every line this script puts on stdout goes through here, unconditionally on the ordinary path: nothing dropped, nothing swallowed, no syscall added."""
     if not _IN_SIGNAL_HANDLER:
         _emit(line)
         return
@@ -228,7 +202,6 @@ def _log(msg: str) -> None:
 
 
 def _log_from_signal(msg: str) -> None:
-    """``_log`` for the handler's own lines. Kept as its own name because the handler runs before the flag it sets can matter to anything else reading this."""
     _line_from_signal(f"[launch] {msg}")
 
 
@@ -257,14 +230,14 @@ def _api():
 
 
 def username_of(api) -> str | None:
-    """The account this client authenticated as, as Kaggle itself reports it. `_authenticate_with_access_token` introspects the token and records the name that comes back, so this is not a guess. It matters because a kernel id is `<owner>/<slug>`: pushing under a name the token does not own fails, and DELETING under the wrong name silently reaps nothing while the real kernel keeps billing. Takes the client the caller already authenticated rather than building one, since a second `authenticate()` is another network round trip and could answer for a different token."""
+    """Deleting under the wrong account name reaps nothing while the real kernel keeps billing."""
     try:
         return api.config_values.get(api.CONFIG_NAME_USER) or None
     except Exception:  # noqa: BLE001
         return None
 
 
-# Kernels pushed but not deleted, reclaimed after kill -9; keyed on pid, live owners' are kept.
+# Pushed, undeleted kernels, reclaimed after kill -9; live pids' entries are kept.
 INFLIGHT = (
     Path(os.environ.get("UNSLOTH_WORKSPACE") or Path(__file__).resolve().parents[3])
     / "logs"
@@ -285,11 +258,11 @@ def _inflight_write(entries: list[dict]) -> None:
         INFLIGHT.parent.mkdir(parents = True, exist_ok = True)
         INFLIGHT.write_text(json.dumps(entries, indent = 1), encoding = "utf-8")
     except OSError:
-        pass  # bookkeeping only; never fail a run over it
+        pass
 
 
 def _inflight_add(slug: str, owner: str | None = None) -> None:
-    """File a slug, WITH the account that owns it. The owner is recorded because the sweep below runs with whatever token the NEXT job was handed, and CI now hands out more than one: a slug is `<owner>/<name>`, so an entry filed by one account cannot be deleted by the other, and without the owner on the record a failed delete reads exactly like a kernel that was already gone."""
+    """Record the owner: a token for one account cannot delete another account's kernel."""
     entries = [e for e in _inflight_read() if e.get("slug") != slug]
     entry = {"slug": slug, "pid": os.getpid(), "at": time.time()}
     owner = owner or (slug.split("/", 1)[0] if "/" in slug else None)
@@ -304,7 +277,7 @@ def _inflight_drop(slug: str) -> None:
 
 
 def _inflight_mark_kept(slug: str) -> None:
-    """Flag a kernel as deliberately retained, so no later sweep reclaims it. ``--keep-kernel`` leaves the kernel up on purpose, but its registry entry still names this process, which is about to exit, so the next launcher would see a dead owner and delete the very thing the flag asked to keep."""
+    """Without the flag, the next launcher sees a dead owner and deletes the kernel."""
     entries = _inflight_read()
     for entry in entries:
         if entry.get("slug") == slug:
@@ -318,14 +291,13 @@ def _pid_alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True  # exists, owned by someone else
+        return True
     except (OSError, TypeError):
         return True  # unknown: assume alive, deleting is the costly error
     return True
 
 
 def sweep_orphans(owner: str | None = None) -> list[str]:
-    """Delete kernels left behind by a launcher that was killed outright, returning the slugs reclaimed. Only entries whose owning process is gone are eligible, so a concurrent run is never disturbed. ``owner``, when given, is the account this process authenticated as, and an entry belonging to a DIFFERENT account is left alone rather than attempted: this token cannot delete that kernel, so trying would turn a real leak into a log line indistinguishable from an already-absent kernel and would drop the only record that still knows the kernel exists."""
     entries = _inflight_read()
     if not entries:
         return []
@@ -373,7 +345,7 @@ def sweep_orphans(owner: str | None = None) -> list[str]:
 
 
 def _pushed(ok: bool, reason: str, out: str, attempted: list[str]) -> dict:
-    """A push outcome, always carrying the slugs the call filed. A failed attempt may still have landed, Kaggle answering a committed push with a 5xx often enough to be a known issue, so the slug is reported rather than forgotten and the caller can reconcile it."""
+    """A failed attempt may still have landed, so its slugs are reported for cleanup."""
     return {"ok": ok, "reason": reason, "detail": out.strip()[:400], "attempts": attempted}
 
 
@@ -387,18 +359,10 @@ def push(
     commit_sha: str = "",
     slot: str = "1",
 ) -> dict:
-    """Push as a fresh private kernel. Every attempt gets its own slug.
-
-    A fresh slug per attempt is not cosmetic: pushing to an id that ALREADY exists does not replace what is there, it files a new version and starts a SECOND batch session while the running one keeps running, and since ``kernels status`` and ``kernels/output`` send no version label they answer for the newest session only, so the other burns a slot and its quota unseen.
-
-    The retried failures are exactly the ambiguous ones (a reset connection, an aborted transfer, a 5xx) where Kaggle may have accepted the push whose response never arrived, so each attempt also DELETES the previous attempt's slug first: deletion is kernel-level, costs one call, and frees the session slot the retry is probably waiting on.
-
-    Returns the accepted attempt's slug, plus ``attempts``: every slug this call filed, newest last. ``attempted`` is that list, and the caller may OWN it, so every slug appears in it the moment it is filed rather than on return. Only a return can be lost, and anything this raises other than the timeout it handles (a ``UnicodeDecodeError`` on a malformed response, an ``OSError`` or ``MemoryError`` from the runner) would otherwise take the slug of a push Kaggle may have ACCEPTED with it, leaving a kernel nothing will delete. See main().
-    """
+    """Fresh slug per attempt: re-pushing an id starts a second session while the first runs."""
     attempted = [] if attempted is None else attempted
 
     def _discard(slug: str) -> None:
-        """Best effort; the attempt usually created nothing at all. release() reconciles whatever this leaves, so the outcome is only logged here, but it IS read rather than assumed."""
         if not delete_kernel(slug):
             _log(f"could not discard the previous push attempt {slug}")
 
@@ -459,7 +423,7 @@ def push(
                 )
                 out = proc.stdout + proc.stderr
             except subprocess.TimeoutExpired:
-                # A timed-out push may still have been accepted, so record it as a failed attempt.
+                # A timed-out push may still have been accepted.
                 out = f"push subprocess exceeded {PUSH_SUBPROCESS_TIMEOUT_SEC}s and was killed; timed out"
                 _log(f"push timed out after {PUSH_SUBPROCESS_TIMEOUT_SEC}s ({attempted[-1]})")
                 _inflight_add(attempted[-1])
@@ -485,21 +449,11 @@ def push(
 
 
 def _already_gone(text: str) -> bool:
-    """Is this failed delete Kaggle saying the kernel is not there? The gate's vocabulary, imported rather than copied: the two files ask the same question of the same account through the same client, and a second list would drift out of agreement with the first without either being wrong on its own."""
     return any(marker in text.lower() for marker in GONE_MARKERS)
 
 
 def delete_kernel(slug: str, deadline: float | None = None) -> bool:
-    """Delete one kernel, and answer whether Kaggle actually deleted it.
-
-    ``deadline`` (absolute ``time.time()``) bounds the whole call: attempts are clamped to what is left and none starts past it, so a release phase sharing one deadline ends when it says it will.
-
-    ``subprocess.run`` does not raise on a nonzero exit, so the caller used to record every slug as released whatever came back: a refused delete, an expired token, or the case that made this visible, where the pinned client had no ``kernels delete`` subcommand at all and argparse exited 2 before any request was sent while the run still reported the kernel released. Cleanup is this workflow's budget control, so an unestablished delete has to read as STILL BILLING. The exit code is the signal Kaggle's client offers and means what it says: kaggle/cli.py exits 1 on a failed call and 0 once the kernel is gone.
-
-    NOT FOUND IS THE OTHER CONFIRMED ANSWER, and a common one: most of the slugs release() reconciles are earlier push attempts, which usually created nothing. Kaggle answering "this kernel is not there" settles the only question cleanup asks, so retrying it three times and then naming it in a "may still be running" warning spends the deletion window on absent kernels ahead of the live one. The gate reads a 404 the same way, through the same GONE_MARKERS; the client surfaces one as `404 Client Error: Not Found for url: ...` on stderr with exit 1.
-
-    Every OTHER nonzero exit keeps its retries: a 5xx, a reset connection or an argparse refusal says nothing about the kernel. Returns True only on a confirmed deletion or a confirmed absence.
-    """
+    """ "404 Client Error: Not Found" from kernels delete confirms absence."""
     for attempt in range(DELETE_ATTEMPTS):
         timeout = DELETE_SUBPROCESS_TIMEOUT_SEC
         if deadline is not None:
@@ -533,10 +487,7 @@ def delete_kernel(slug: str, deadline: float | None = None) -> bool:
 
 
 def _slugs_filed(entry: dict) -> list[str]:
-    """Every slug one kernel entry's push filed, in the order it filed them.
-
-    Cleanup reconciles ALL of them, not only the accepted one, and both routes to a leaked slug are ambiguous by construction: the last attempt of a FAILED push (``push()`` keeps the slug precisely because Kaggle answers an accepted push with a 5xx or a reset connection often enough to be a known issue), and an EARLIER attempt of a push that later succeeded (``_discard()`` runs before each retry but is best effort). Either keeps a session slot and bills GPU quota with nobody reading the result. A delete for a slug Kaggle never created is refused and costs one call.
-    """
+    """Includes failed attempts, since Kaggle may have accepted them despite an error."""
     filed = [*(entry.get("attempted") or []), entry.get("slug")]
     return list(dict.fromkeys(s for s in filed if s))
 
@@ -552,7 +503,6 @@ def poll(api, slug: str) -> str:
 
 
 def wait(api, slug: str, poll_every: int, max_wait: int) -> str:
-    """Poll to a terminal state. An unreadable status must NOT count as "still running" forever: with no status to match, sitting here for the full ceiling on a kernel that long since finished is an hour of wall clock spent learning nothing. So bound the consecutive failures and hand back UNREADABLE, never COMPLETE, since how it ended is genuinely unknown."""
     deadline = time.time() + max_wait
     unknowns = 0
     last = "UNKNOWN"
@@ -581,12 +531,10 @@ def _bearer() -> str:
 
 
 def _evidence_deadline(deadline: float | None) -> float:
-    """The shared budget if the caller has one, otherwise a fresh one. Never unbounded: ``deadline=None`` used to mean "no ceiling", which is the state this constant exists to end, so a caller can only make the bound TIGHTER by sharing one."""
     return time.time() + EVIDENCE_BUDGET_SEC if deadline is None else deadline
 
 
 def _time_left(deadline: float, timeout: int) -> int | None:
-    """Seconds this call may take, or None when the deadline has passed. The single place the evidence budget is applied, so no caller can start a request the phase has no time for: the timeout handed to urllib is the SMALLER of the call's own ceiling and what is left."""
     remaining = int(deadline - time.time())
     if remaining <= 0:
         return None
@@ -594,7 +542,7 @@ def _time_left(deadline: float, timeout: int) -> int | None:
 
 
 def _clamp_socket(resp, seconds: float) -> None:
-    """Tighten the live socket's timeout to what is left of the budget. The timeout handed to ``urlopen`` is fixed when the response opens, so a read that starts just inside the deadline may still block for all of it; re-clamping per chunk bounds the overshoot by one chunk rather than by one socket timeout. Best effort: the loop below stops at the deadline whether or not the socket can be reached."""
+    """urlopen's timeout is fixed at open, so re-clamp per chunk to respect the deadline."""
     sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
     setter = getattr(sock, "settimeout", None)
     if setter is None:
@@ -610,7 +558,7 @@ def _read_within(
     deadline: float,
     sink = None,
 ) -> bytes:
-    """Read a response body under the ABSOLUTE deadline, not a socket timeout. ``urlopen(timeout=...)`` bounds each blocking socket operation, so a server that keeps trickling bytes renews it indefinitely and ``resp.read()`` runs past the evidence budget into the wall clock ``release()`` needs, with billable kernels still up. So: one chunk at a time, deadline re-checked before each, and ``read1`` so a chunk is at most ONE underlying socket read (``read(n)`` loops until it has n bytes, which a slow trickle can stretch arbitrarily). ``sink`` streams straight to disk, which also keeps a response nobody sized out of memory."""
+    """urlopen's timeout is per socket operation; a trickling server would outlast the budget."""
     reader = getattr(resp, "read1", None) or resp.read
     chunks: list[bytes] = []
     while True:
@@ -633,7 +581,6 @@ def list_outputs(
     timeout: int = 120,
     deadline: float | None = None,
 ) -> dict:
-    """List a kernel's outputs, one page at a time, inside the budget. ``truncated`` says the listing is INCOMPLETE (the page limit or the evidence deadline stopped it), so a caller can tell "Kaggle listed these files" from "these are the files we got to before the clock ran out"."""
     deadline = _evidence_deadline(deadline)
     user, _, name = slug.partition("/")
     params = {"userName": user, "kernelSlug": name}
@@ -670,7 +617,7 @@ def list_outputs(
 
 
 def _dest_name(file_name: str) -> str:
-    """Basename of a listed output, safe on every platform. Kaggle lists nested outputs with POSIX separators, so joining a listed name onto the output directory unexamined would let ``../`` walk out of it, and ``Path`` answers for the HOST rather than for the name: peel POSIX first and Windows second with both pure flavours."""
+    """Listed names are untrusted: `../` must not escape the output directory on any platform."""
     name = PureWindowsPath(PurePosixPath(file_name).name).name
     return name or PurePosixPath(file_name).name
 
@@ -681,7 +628,7 @@ def fetch_evidence(
     timeout: int = 300,
     deadline: float | None = None,
 ) -> dict:
-    """Pull the executed notebooks and the kernel log by direct URL rather than the bulk download: the bulk call returns the WHOLE of /kaggle/working as one stream, and a previous incident lost two PASSING notebooks because a multi-GB saved model sorted alphabetically ahead of them and the stream broke partway through. ``deadline`` is the shared evidence budget (EVIDENCE_BUDGET_SEC), an absolute ``time.time()`` covering every kernel of the run, so this phase cannot eat the wall clock release() needs."""
+    """Fetch by direct URL: bulk download streams all of /kaggle/working and can break partway."""
     deadline = _evidence_deadline(deadline)
     outdir.mkdir(parents = True, exist_ok = True)
     listing = list_outputs(slug, timeout = min(timeout, 120), deadline = deadline)
@@ -726,7 +673,7 @@ def fetch_evidence(
 
 
 def flatten_kernel_log(raw: str) -> str:
-    """A kernel log as flat text, whichever shape Kaggle returned it in. ``kernels/output`` returns the log as a JSON array of ``{stream_name, time, data}`` records, whose boundaries are not line boundaries, so scanning it as-is finds no line beginning with the report prefix and a payload whose executed notebook never came back read as no report and was downgraded to ``infra``. ``report.kernel_log_text`` does the same for the summary; both are kept because the two scripts are separate processes and neither imports the other."""
+    """Kaggle may return a JSON array of records whose boundaries are not line boundaries."""
     try:
         records = json.loads(raw)
     except ValueError:
@@ -737,7 +684,6 @@ def flatten_kernel_log(raw: str) -> str:
 
 
 def extract_reports(outdir: Path) -> list[dict]:
-    """Every T4_SMOKE_REPORT payload found in the collected evidence. Cell outputs of the executed notebooks first, flat kernel log second: the notebook is the better source (one cell, unambiguous ownership), but the log survives cases where the notebook never got written back."""
     reports: list[dict] = []
     seen: set[str] = set()
 
@@ -758,13 +704,11 @@ def extract_reports(outdir: Path) -> list[dict]:
             seen.add(key)
             reports.append(parsed)
 
-    # rglob: each kernel collects into its own subdirectory.
     for nb_path in sorted(outdir.rglob(f"*{OUTPUT_SUFFIX}")):
         try:
             nb = json.loads(nb_path.read_text(encoding = "utf-8", errors = "replace"))
         except Exception:  # noqa: BLE001
             continue
-        # One malformed file must not drop its neighbours' reports.
         if not isinstance(nb, dict):
             continue
         for cell in nb.get("cells") or []:
@@ -786,7 +730,6 @@ def extract_reports(outdir: Path) -> list[dict]:
 
 
 def _install_release_handlers(release: Callable[[], None]) -> None:
-    """Make release survive the ways this process actually dies: finish() calls it on a normal return or handled error, atexit covers an unhandled exception, the signal handlers here cover Ctrl-C, kill and an Actions cancel, and nothing in-process can cover kill -9, where the orphan sweep at the next launch reclaims it. Before this, only the first worked: `finish()` is reached only on paths that RETURN, KeyboardInterrupt was re-raised past it, and the default SIGTERM disposition exits without running atexit or finally, so a cancelled workflow left its kernel running."""
     atexit.register(release)
 
     def _release_and_die(signum, _frame):
@@ -798,7 +741,6 @@ def _install_release_handlers(release: Callable[[], None]) -> None:
             _log_from_signal(f"received signal {signum}; deleting kernels before exiting")
             release()
         except BaseException as exc:  # noqa: BLE001
-            # Retried once, since the kernel is billing; the exit status must still be the signal.
             _log_from_signal(f"release() failed under signal {signum}: {type(exc).__name__}: {exc}")
             try:
                 release()
@@ -818,7 +760,6 @@ def _install_release_handlers(release: Callable[[], None]) -> None:
         try:
             signal.signal(_sig, _release_and_die)
         except (ValueError, OSError, AttributeError):
-            # No SIGHUP on Windows, and signal() only works on the main thread.
             pass
 
 
@@ -831,7 +772,6 @@ def main() -> int:
         help = "kernel notebook to push. Repeatable: all of them "
         "are pushed before any of them is waited on",
     )
-    # Optional; when given it is checked against the token's owner, never trusted.
     ap.add_argument(
         "--user",
         default = "",
@@ -922,9 +862,7 @@ def main() -> int:
     }
 
     def release() -> None:
-        """Delete every kernel this process pushed. Idempotent, and on every path out of main(). The budget control, not a tidy-up: a kernel left behind bills to its own ceiling with nobody reading the result, and Kaggle's push-time timeout has been observed not to stop one that wedged (deleting a two-hour-old stuck kernel took the account's used-hours figure DOWN). Every slug the push FILED is reconciled, not only the accepted one; see ``_slugs_filed``. A slug counts as released only once Kaggle CONFIRMS the delete, and anything else is named in the log, in ``launch_result.json`` and in a workflow annotation rather than quietly counted as cleaned up."""
         if args.keep_kernel:
-            # Flagged so the next launcher does not reap a kernel --keep-kernel asked to keep.
             for entry in result.get("kernels") or []:
                 for slug in _slugs_filed(entry):
                     _inflight_mark_kept(slug)
@@ -945,7 +883,7 @@ def main() -> int:
             entry["released"] = all(s in done for s in _slugs_filed(entry))
         result["unreleased"] = leaked
         if leaked:
-            # _write_line: the [launch] prefix breaks annotations and print can block in the signal handler.
+            # The [launch] prefix breaks annotations and print can block in the signal handler.
             _write_line(
                 "::warning title=Kaggle kernels may still be running::"
                 + ", ".join(leaked)
@@ -965,7 +903,6 @@ def main() -> int:
         return code
 
     def window_fits(after: str) -> bool:
-        """Does the job's remaining wall clock still cover the worst case? Asked TWICE, because the answer expires: everything between the two asks is time the guard already granted."""
         if not args.deadline_epoch:
             return True
         need = worst_case_seconds(args.max_wait, len(args.notebook), dispatch = args.dispatch)
@@ -987,7 +924,6 @@ def main() -> int:
         )
         return False
 
-    # Check the window before authenticating and pushing; once killed, release() cannot finish.
     if not window_fits("after the setup steps"):
         return finish()
 
@@ -999,7 +935,6 @@ def main() -> int:
         result["reason"] = f"kaggle auth failed: {type(exc).__name__}"
         return finish()
 
-    # Owner comes from the authenticated client; exit via finish() so launch_result.json is written.
     owner = username_of(api)
     if not owner:
         result["reason"] = "could not determine which Kaggle account this token belongs to"
@@ -1014,20 +949,18 @@ def main() -> int:
     args.user = owner
     _log(f"authenticated as {owner}")
 
-    # Reclaim orphans before pushing to free Kaggle's two GPU session slots.
     for _slug in sweep_orphans(owner):
         _log(f"reclaimed orphaned kernel {_slug} from a killed launcher")
     # Again: authenticate() hits the network and can consume the remaining window.
     if not window_fits("after authenticating"):
         return finish()
 
-    # Any exception from here on must still delete pushed kernels.
     try:
         # One deadline started before the first push: kernels bill from acceptance.
         deadline = time.time() + args.max_wait
 
         kernels: list[dict] = []
-        # Same list object throughout: release() reads it, so partial pushes stay visible.
+        # release() reads this same list object, so partial pushes stay visible.
         result["kernels"] = kernels
         for notebook in args.notebook:
             _log(f"pushing {notebook} (kernel ceiling {args.kernel_timeout_sec}s)")
@@ -1064,7 +997,6 @@ def main() -> int:
             return finish()
         result["slug"] = live[0]["slug"]
 
-        # Dispatch mode: `dispatched` is not `pass`; collect.py posts the real verdict later.
         if args.dispatch:
             result["verdict"] = "dispatched"
             result["dispatched"] = [{"slug": k["slug"], "notebook": k["notebook"]} for k in live]
@@ -1078,7 +1010,6 @@ def main() -> int:
             )
             return finish()
 
-        # Shared deadline: kernels run concurrently.
         for entry in live:
             remaining = max(0, int(deadline - time.time()))
             entry["state"] = wait(api, entry["slug"], args.poll_every, remaining)
@@ -1110,7 +1041,6 @@ def main() -> int:
             )
             return finish()
 
-        # ERROR usually means the session died, which is infra unless a report says otherwise.
         failing = [r for r in reports if not r.get("passed")]
         if failing:
             result["verdict"] = "fail"
@@ -1131,7 +1061,6 @@ def main() -> int:
 
         return finish()
     except BaseException as exc:  # noqa: BLE001
-        # An abort is infra: nothing was learned about the code.
         result["verdict"] = "infra"
         result["reason"] = (
             f"the launcher aborted: {type(exc).__name__}: {str(exc)[:300]}. "

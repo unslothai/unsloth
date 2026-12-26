@@ -157,6 +157,7 @@ except ImportError:
     # Older unsloth_zoo: fall back to reading the config fields directly.
     detect_logit_transforms = None
 from .._gc_passes import collect_garbage
+from ._gc_load_scope import gc_freeze_during_peft
 from ..device_type import (
     xpu_keeps_explicit_bf16,
     xpu_vllm_refuses_bf16,
@@ -4112,6 +4113,12 @@ def _fused_lora_layers(layers, mlp_function):
 
 def _legacy_block_compile(model):
     """Off before torch 2.11 unless UNSLOTH_BLOCK_COMPILE_LEGACY=1: untraced fused LoRA splits each block."""
+    try:
+        # Before the returns below: zoo compiles the norms even without regions.
+        from ._block_compile import norm_sums_in_fixed_blocks
+        norm_sums_in_fixed_blocks()
+    except Exception as e:
+        logger.warning(f"Unsloth: norms keep Inductor's block sizes: {e}")
     mode = os.environ.get("UNSLOTH_BLOCK_COMPILE_LEGACY", "auto")
     if mode == "0":
         return []
@@ -5414,6 +5421,7 @@ class FastLlamaModel:
         return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
+    @gc_freeze_during_peft
     @seed_default_lora_init
     def get_peft_model(
         model,

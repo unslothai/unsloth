@@ -236,6 +236,42 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
     assert calls == []
 
 
+def test_low_precision_loads_say_what_runs_instead(monkeypatch):
+    import types
+
+    from unsloth.models import tp_env
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        load_in_fp8 = False,
+        **kwargs,
+    ):
+        raise AssertionError("refused before the load")
+
+    def said(tp, pp, **asked):
+        layout = types.SimpleNamespace(tp = tp, pp = pp, env_vars = f"tp={tp},pp={pp}")
+        monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+        with pytest.raises(NotImplementedError) as info:
+            tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)
+        return str(info.value)
+
+    assert 'use load_in_8bit = "int8"' in said(2, 1, load_in_8bit = True)
+    assert "use a model stored in FP8" in said(2, 1, load_in_fp8 = True)
+    assert "use a model stored in FP8" in said(2, 2, load_in_fp8 = True)
+    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora")):
+        text = said(1, 2, **asked)  # the int8 base has no pipeline stages: it is not offered there
+        assert "load in 4-bit or 16-bit" in text and "use load_in_8bit" not in text, text
+        assert "fp8" not in text.split("Unset")[0], text
+    values = dict(float8_training = "int8_lora")
+    assert tp_env._refused_under_ep(values) == []
+    assert "the int8 base" in tp_env._refused_flags(tp_env._REFUSED_EP_LOAD_FLAGS, values)[0]
+
+
 @pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])
 def test_ep_env_swaps_after_the_experts_are_cut(monkeypatch, key, value):
     from unsloth_models_loader import load_models_module

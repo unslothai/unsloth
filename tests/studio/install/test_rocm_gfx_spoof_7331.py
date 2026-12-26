@@ -37,7 +37,9 @@ _ROCM63_TORCH = "2.9.1+rocm6.3|6.3.42134|\n"
 
 
 @pytest.fixture(autouse = True)
-def _reset_torch_runtime_probe():
+def _reset_torch_runtime_probe(monkeypatch):
+    # A bitsandbytes at the floor is kept, so the runner's own must not count.
+    monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", lambda: None)
     stack_mod._invalidate_torch_runtime_probe()
     stack_mod._invalidate_rocm_version_probe()
     yield
@@ -77,14 +79,15 @@ def _run_install(
         inferred = _env["UNSLOTH_ROCM_GFX_ARCH"]
 
     def _record_env(*a, **kw):
-        if env_probe is not None and "HSA_OVERRIDE_GFX_VERSION" not in env_probe:
+        # At the bitsandbytes step, after the torch reroute had its chance to clear it.
+        if env_probe is not None and "bitsandbytes" in str(a):
             env_probe["HSA_OVERRIDE_GFX_VERSION"] = os.environ.get("HSA_OVERRIDE_GFX_VERSION")
         return True
 
     with (
         patch.object(stack_mod, "IS_WINDOWS", False),
         patch.object(stack_mod, "pip_install_try", side_effect = _record_env) as pip_try,
-        patch.object(stack_mod, "pip_install") as pip,
+        patch.object(stack_mod, "pip_install", side_effect = _record_env) as pip,
         patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
         patch.object(stack_mod, "_has_rocm_gpu", return_value = True),
         patch.object(stack_mod, "_infer_linux_amd_gfx_arch", return_value = inferred),
