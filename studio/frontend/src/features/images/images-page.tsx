@@ -292,7 +292,7 @@ import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
-import { activeTier, draftSettings, qualityTiers, sameArea, tierSettings } from "./lib/quality-tiers";
+import { activeTier, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
@@ -5660,11 +5660,10 @@ export function ImagesPage({
       : imageDefaultRecipe,
     maxSteps ?? STEPS_REQUEST_MAX,
   );
-  const defaultArea = imageDefaultRecipe.width * imageDefaultRecipe.height;
   const settingsChanged =
     steps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
-    !sameArea(width * height, defaultArea);
+    sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
   const applyModelSettings = (recipe: Recipe) => {
     const size =
       recipe.width && recipe.height

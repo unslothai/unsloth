@@ -9,7 +9,7 @@ import type { GalleryImage } from "../src/features/images/api.ts";
 
 registerBundlerResolver();
 const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
-const { activeTier, draftSettings, qualityTiers, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
+const { activeTier, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
 const { restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
 
@@ -73,4 +73,12 @@ test("Restore asks for every input that was kept, in order", () => {
     restorableSlots(image({ sources: { init: { id: "a" }, mask: { key: "m" }, marks: { key: "k" }, references: [{ key: "1" }, { key: "2" }] } })),
     { init: "init", mask: "mask", marks: "marks", references: ["references-0", "references-1"] },
   );
+});
+
+test("turning a saved size on its side is a change, turning a recommended one is not", () => {
+  const [wide, tall] = [{ width: 1344, height: 768 }, { width: 768, height: 1344 }];
+  assert.equal(sizeChanged(wide, tall, true), true);
+  assert.equal(sizeChanged(tall, tall, true), false);
+  assert.equal(sizeChanged(wide, tall, false), false);
+  assert.equal(sizeChanged({ width: 1024, height: 1536 }, tall, false), true);
 });

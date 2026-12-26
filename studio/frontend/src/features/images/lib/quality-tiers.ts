@@ -40,6 +40,13 @@ export function qualityTiers(recommended: TierSettings, maxSteps: number): Quali
 
 export const sameArea = (a: number, b: number) => Math.abs(a / b - 1) < 0.06;
 
+type Size = Pick<TierSettings, "width" | "height">;
+/** A saved size is a shape too; a recommended one is only how large. */
+export const sizeChanged = (now: Size, start: Size, saved: boolean) =>
+  saved
+    ? now.width !== start.width || now.height !== start.height
+    : !sameArea(now.width * now.height, start.width * start.height);
+
 export function tierSettings(tier: QualityTier, current: TierSettings, limits: SizeLimits): TierSettings {
   const { steps, guidance } = tier;
   if (sameArea(current.width * current.height, tier.area)) return { ...current, steps, guidance };
