@@ -400,8 +400,7 @@ const extent = (lines: Extent[]): Extent => ({
 });
 const meets = (a: Extent, b: Extent) => a.left < b.right && a.right > b.left;
 
-/** Canva and others draw the names of a list as one block of text and its prices as another, so the prices follow as
- *  a bare list. Each goes behind the name on its printed line; a list that leaves any doubt stays as it is drawn. */
+/** Canva and others draw a list's names and its prices as separate blocks: each price goes behind its name on the printed line; a list in doubt stays as drawn. */
 function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextItem[] {
   if (page.some(({ str }) => str.search(RTL_TEXT) >= 0)) return page;
   const lines: PdfLine[] = [];
@@ -443,7 +442,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     }
     return low;
   };
-  // More pieces than that are no row of a list.
   const rowOf = (l: PdfLine, reach: number) => {
     const [from, to] = [firstFrom(l.y - l.em * reach), firstFrom(l.y + l.em * reach)];
     return to - from > 200 ? [] : byHeight.slice(from, to).sort((a, b) => a.left - b.left);
@@ -455,7 +453,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const column = names.find(({ right }) => right === nearest);
     return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
   };
-  // Rules over and under an amount and its neighbour that both end before the name are those of a table the name is not in.
+  // Rules over and under an amount that enclose a neighbour but not the name are those of a table the name is not in.
   const isApart = (l: PdfLine, name: PdfLine, row: PdfLine[]) => {
     const across = flat.filter((rule) => rule.from <= l.left && rule.to >= l.right);
     const nearest = [across.filter((rule) => rule.at <= l.y).at(-1), across.find((rule) => rule.at > l.y)];
@@ -478,7 +476,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
-  // Whether this page prints its amounts before their names, like "£5 Manicure".
+  // Amounts printed before their names, like "£5 Manicure", less those printed after.
   let first = 0;
   for (const { name, next } of places.values()) {
     if (!name && next?.kind === "name") first++;
@@ -498,7 +496,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const isLogScale =
       new Set(list.map((l) => l.text.trim())).size === list.length && list.every((l) => /^0*10*$/.test(l.text.replace(/\D/g, "")));
     if (!/\p{Sc}/u.test(list[0]!.text) && (isEvenScale || isLogScale)) return false;
-    // A number close to the words on its right can be theirs: a form number and its title.
     const leads = (l: PdfLine) => {
       const { next } = places.get(l)!;
       return /^\d+$/.test(l.text.trim()) && next?.kind === "name" && next.left - l.right < l.em * 4;
@@ -508,7 +505,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
       if (before?.kind !== "amount" || end?.kind !== "name") return false;
       return first >= 0 || end.left - before.right < before.left - name!.right;
     };
-    // Lines of running text beside a column of numbers start in lower case.
     const isProse = (_: PdfLine, i: number) => /^[^\p{L}\p{N}]*\p{Ll}/u.test(names[i]!.text);
     return share(leads) < 0.5 && share(endsInName) < 0.5 && share(isProse) < 1 / 3;
   };
@@ -522,13 +518,10 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     if (l.kind === "name" || listed.has(l) || !VALUE.test(l.text)) continue;
     unsure.push(...namesBefore(l, rowOf(l, 0.8)).filter((name) => Math.abs(name.y - l.y) < name.em * 0.8));
   }
-  // An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
   for (const list of kept) {
     const x = extent(list);
-    // From the names to the prices: words in the column of the prices, like "Free", are a price and no name.
     const row = extent([...list, ...list.map(nameOf)]);
     const steps = list.slice(1).map((l, i) => list[i]!.y - l.y).sort((a, b) => a - b);
-    // Rows further away than that are another part of the page.
     const reach = steps[steps.length >> 1]! * 1.9;
     const [top, bottom, em] = [list[0]!.y + reach, list.at(-1)!.y - reach, list[0]!.em];
     const near = byHeight.slice(firstFrom(bottom - em), firstFrom(top + em)).filter((l) => places.get(l)?.name);
@@ -536,7 +529,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const alone = near.filter((l) => l.y > bottom && l.y < top && !priced.has(nameOf(l)) && meets(nameOf(l), row));
     if (alone.length) for (const l of [...list, ...alone]) unsure.push(nameOf(l));
   }
-  // Behind a name the prices read left to right, but the headings of their columns keep the order they are read in.
   const lastOf = new Map<PdfLine, PdfLine>();
   for (const l of listed) {
     if (l.left < (lastOf.get(nameOf(l))?.left ?? -Infinity)) unsure.push(nameOf(l));

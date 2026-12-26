@@ -1096,7 +1096,6 @@ def _flat_rules(page) -> list[list[float]]:
         for item in path["items"]:
             edges = _drawn_edges(item)
             heights = [y for edge in edges for _, y in edge]
-            # A filled shape taller than a rule is a background.
             if len(edges) == 4 and path["type"] == "f" and max(heights) - min(heights) > 3:
                 continue
             rules += [
@@ -1118,8 +1117,7 @@ def _amounts_beside_names(
     area_of,
     flat = (),
 ) -> dict[tuple[int, int], list[_PdfLine]]:
-    """The amounts that a page draws as a list of their own, by the line of the name each is printed beside.
-    The rules are those of amountsBesideNames in the chat's attachment-content.ts."""
+    """Amounts drawn as a list beside names, keyed by the name's line; rules mirror amountsBesideNames in pdf-text.ts."""
     lines, runs = [], [[]]
     for block_no, block in enumerate(blocks):
         for line_no, line in enumerate(block.get("lines", ())):
@@ -1168,7 +1166,6 @@ def _amounts_beside_names(
     heights = [l.y for l in by_height]
 
     def row_of(l, reach):
-        # More pieces than that are no row of a list.
         start = bisect_right(heights, l.y - l.em * reach)
         stop = bisect_right(heights, l.y + l.em * reach)
         return [] if stop - start > 200 else sorted(by_height[start:stop], key = lambda l: l.left)
@@ -1185,7 +1182,6 @@ def _amounts_beside_names(
             (name for name in names if name.right > column.left), key = lambda name: abs(name.y - l.y)
         )
 
-    # Rules over and under an amount and its neighbour that both end before the name are those of a table the name is not in.
     def is_apart(l, name, row):
         across = [rule for rule in flat if rule[1] <= l.left and rule[2] >= l.right]
         over = next((rule for rule in reversed(across) if rule[0] < l.y), None)
@@ -1200,7 +1196,6 @@ def _amounts_beside_names(
     def place(l):
         row = row_of(l, 0.4)
         name = next(iter(names_before(l, row)), None)
-        # A price between a dish and the smaller line under it could stand behind either.
         if name and any(
             other.y != name.y
             and other.kind == "name"
@@ -1219,7 +1214,6 @@ def _amounts_beside_names(
         )
 
     places = {l: place(l) for l in lines if l.kind == "amount"}
-    # Whether this page prints its amounts before their names, like "£5 Manicure".
     first = sum(
         (not name and next_ is not None and next_.kind == "name") - (name is not None and not next_)
         for name, next_, _ in places.values()
@@ -1235,7 +1229,6 @@ def _amounts_beside_names(
         )
         if not is_even and any(abs(r) > 0.3 for r in rise):
             return False
-        # The scale of a chart and the line numbers of a page count on in even steps, or in powers of ten.
         if not re.search(_MONEY, amounts[0].text):
             value = [_number(l.text) for l in amounts]
             step = value[1] - value[0]
@@ -1251,10 +1244,8 @@ def _amounts_beside_names(
             if [other.kind for other in last] == ["amount", "name"]:
                 before, end = last
                 ends_in_name += first >= 0 or end.left - before.right < before.left - name.right
-            # A number close to the words on its right can be theirs: a form number and its title.
             if re.fullmatch("[0-9]+", l.text) and next_ and next_.kind == "name":
                 leads += next_.left - l.right < l.em * 4
-            # Lines of running text beside a column of numbers start in lower case.
             prose += next(filter(str.isalnum, name.text)).islower()
         return (
             leads * 2 < len(amounts)
@@ -1264,7 +1255,6 @@ def _amounts_beside_names(
 
     kept = {id(amounts): amounts for amounts in lists if is_list_of_names(amounts)}
     listed = {l for amounts in kept.values() for l in amounts}
-    # A list moves whole or not at all: part of a row's amounts would pass for all of them.
     lists_of = {}
     for amounts in kept.values():
         for l in amounts:
@@ -1278,13 +1268,10 @@ def _amounts_beside_names(
         for name in names_before(l, row_of(l, 0.8))
         if abs(name.y - l.y) < name.em * 0.8
     ]
-    # An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
     for amounts in kept.values():
         x = _extent(amounts)
-        # From the names to the prices: words in the column of the prices, like "Free", are a price and no name.
         row = _extent([*amounts, *(places[l][0] for l in amounts)])
         steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
-        # Rows further away than that are another part of the page.
         reach = steps[len(steps) // 2] * 1.9
         top, bottom, em = amounts[0].y - reach, amounts[-1].y + reach, amounts[0].em
         near = by_height[bisect_right(heights, top - em) : bisect_right(heights, bottom + em)]
@@ -1297,7 +1284,6 @@ def _amounts_beside_names(
         ]
         if alone:
             unsure += [*alone, *(places[l][0] for l in amounts)]
-    # Behind a name the prices read left to right, but the headings of their columns keep the order they are read in.
     last_of = {}
     for l in sorted(listed, key = lambda l: l.left):
         name = places[l][0]
@@ -1340,7 +1326,7 @@ def _lines_beside_tables_kept():
         page.text_boxes = column_boxes(*args, **kwargs)
         return page.text_boxes
 
-    # The text area a line is read in, in reading order: none for text in a table or outside every area.
+    # Index of the text area a line is read in, in reading order; None in outside_cells or outside every area.
     def area_of(key, box):
         if key in page.outside_cells:
             return None
