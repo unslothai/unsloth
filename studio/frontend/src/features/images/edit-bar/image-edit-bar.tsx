@@ -600,6 +600,7 @@ export default function ImageEditBar({
         canvas: { ...box, of: { width: picture.width, height: picture.height } },
         request: (target) =>
           editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, from }),
+        finish: finishWith(picture, from, { tool: "extend", box }),
       });
       if (!done && stillHere()) set({ mode: "resize" });
     });

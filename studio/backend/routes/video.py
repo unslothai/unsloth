@@ -1582,6 +1582,25 @@ async def cancel_video_generation(
     return {"cancelled": cancelled}
 
 
+class VideoFetchAgainRequest(BaseModel):
+    video_id: str = Field(..., max_length = 128)
+
+
+@router.post("/video/generate/fetch-again")
+async def fetch_paid_video_again(
+    body: VideoFetchAgainRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Follows a connection's clip again that was made but could not be fetched. It orders nothing."""
+    from core.inference import hosted_video_jobs
+
+    if not hosted_video_jobs.fetch_again(current_account_id(), body.video_id):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Studio cannot ask for this clip now. Restart Studio, then look again.",
+        )
+    return {"video_id": body.video_id}
+
+
 class VideoFusedGuidanceRaceRequest(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None

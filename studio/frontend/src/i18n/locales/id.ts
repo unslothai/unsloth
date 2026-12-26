@@ -190,6 +190,7 @@ export const id = {
     alreadyShape: "Gambar ini sudah {shape}",
     alreadyClear: "Gambar ini tidak memiliki latar untuk dihapus",
     cutoutFailed: "Model tidak menyisakan latar bersih untuk dipotong. Coba lagi atau pilih model lain.",
+    redrawn: "Model menggambar ulang seluruh gambar, jadi semuanya disimpan dengan ukuran dari model.",
     unfinished: "Belum selesai",
     unfinishedHint: "Halaman ditutup sebelum langkah terakhir suntingan ini",
     holdOriginal: "Tahan untuk melihat aslinya",

@@ -567,6 +567,19 @@ def apple_silicon_machine() -> bool:
     return False
 
 
+def torch_spec() -> Any:
+    import importlib.util
+    try:
+        return importlib.util.find_spec("torch")
+    except (ImportError, ValueError):
+        return None
+
+
+def metal_without_torch() -> bool:
+    """No PyTorch to name the device, yet the engine draws on this Mac's graphics chip."""
+    return apple_silicon_machine() and torch_spec() is None and not metal_is_paravirtual()
+
+
 def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 

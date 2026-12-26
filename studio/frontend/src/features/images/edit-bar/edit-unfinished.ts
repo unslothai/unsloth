@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { Stroke } from "./edit-geometry";
+import type { Box, Stroke } from "./edit-geometry";
 import type { EditSource } from "./edit-models";
 
 /** What a reloaded page needs to do the last step of an edit that was still running. */
@@ -10,7 +10,7 @@ export interface UnfinishedEdit {
   at: number;
   name: string;
   from: Pick<EditSource, "galleryId" | "temporaryChat">;
-  step: { tool: "erase"; strokes: readonly Stroke[] } | { tool: "cutout"; color: number };
+  step: { tool: "erase"; strokes: readonly Stroke[] } | { tool: "extend"; box: Box } | { tool: "cutout"; color: number };
   /** Set as the page goes: a duplicated tab copies the list while its own page still works on it. */
   left?: boolean;
 }

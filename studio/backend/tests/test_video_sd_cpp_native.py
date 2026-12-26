@@ -117,6 +117,7 @@ def run(req):
     if mode == "fail":
         job.update(status = "failed", error = {{"code": "generation_failed", "message": "bad latent"}}); return
     print("sampling completed", flush = True)
+    print("[I] decode_first_stage completed, taking 40.00s --- video.cpp:1323", flush = True)
     job.update(status = "completed", result = {{"output_format": "avi_raw", "b64_json": clip(req)}})
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -348,6 +349,76 @@ def test_progress_counts_every_pass_and_no_loading_bar(total, refine, lines):
     for line, expected in lines:
         parser.feed(line)
         assert (seen.get("phase"), seen.get("step")) == expected, line
+
+
+# Copied from the engine's own output.
+IN_TILES = [
+    ("[V] processing 6 tiles --- tiling.cpp:365", None),
+    ("[V] LTX VAE temporal tile 2/3: latent frames [3, 7), overlap=1 --- ltx_vae.hpp:1336", None),
+    ("  |####          |  26/84 -  29.39MB/s", None),
+    ("  |========>     | 1/6 -  33.31s/it - ETA 02:46", 1 / 6),
+    ("  |=============| 6/6 -  31.79s/it", 1.0),
+]
+IN_PIECES = [
+    ("[V] LTX VAE temporal tile 1/4: latent frames [0, 4), overlap=0 --- ltx_vae.hpp:1336", 0.0),
+    ("[V] wan_vae temporal tile 3/4: input frames [6, 10) --- vae.hpp:72", 0.5),
+]
+IN_ONE_PIECE = [("[V] wan_vae compute buffer size: 10420.75 MB(VRAM) on Vulkan0", None)]
+
+
+@pytest.mark.parametrize("lines", [IN_TILES, IN_PIECES, IN_ONE_PIECE])
+def test_a_decode_shows_the_part_the_engine_reports_and_the_time_it_runs(monkeypatch, lines):
+    backend = v.VideoBackend()
+    now = [100.0]
+    monkeypatch.setattr(native.time, "monotonic", lambda: now[0])
+    backend._gen = {"active": True, "total": 4}
+    parser = native.ClipProgress(4, backend._gen.update)
+    for line in (
+        "generate_video 64x64x33",
+        "|==| 4/4 - 1.00s/it",
+        "sampling completed, taking 4.00s",
+    ):
+        parser.feed(line)
+    seconds = 0
+    for line, part in lines:
+        now[0], seconds = now[0] + 30, seconds + 30
+        parser.feed(line)
+        seen = backend.generate_progress()
+        assert (seen["phase"], seen["phase_seconds"]) == ("decode", seconds)
+        assert seen.get("phase_fraction") == part, line
+        # Without a measured part there is no estimate.
+        assert seen["eta_seconds"] == (pytest.approx(seconds / part - seconds) if part else None)
+
+
+def test_the_measured_decode_time_of_the_last_clip_is_in_the_estimate_of_the_next(
+    served, monkeypatch
+):
+    make = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2)
+    seen = []
+    parser = native.ClipProgress
+
+    class Seen(parser):
+        def __init__(self, total, publish, **kw):
+            def noted(**given):
+                seen.append(given)
+                publish(**given)
+
+            super().__init__(total, noted, **kw)
+
+    monkeypatch.setattr(native, "ClipProgress", Seen)
+
+    def estimates(**kw):
+        seen.clear()
+        served.backend.generate(**{**make, **kw})
+        step = next(s["eta_seconds"] for s in seen if s.get("step") == 1)
+        decode = next(s for s in seen if s["phase"] == "decode")
+        return step > 30, decode.get("phase_expected_s")
+
+    served.load(WAN5B)
+    assert estimates() == (False, None)
+    assert estimates() == (True, 40.0)
+    # Another size was never measured on this computer.
+    assert estimates(num_frames = 9) == (False, None)
 
 
 @pytest.mark.parametrize(
@@ -747,7 +818,9 @@ def test_a_long_clip_is_decoded_in_pieces_on_a_radeon(served, monkeypatch):
 
     short = dict(width = 768, height = 512, num_frames = 25)
     monkeypatch.setattr(
-        native, "ClipProgress", lambda *_a, **_k: SimpleNamespace(feed = lambda _l: False)
+        native,
+        "ClipProgress",
+        lambda *_a, **_k: SimpleNamespace(feed = lambda _l: False, decode_s = None),
     )
     served.load(LTX25)
     monkeypatch.setattr(native, "host_device", lambda: "vulkan")

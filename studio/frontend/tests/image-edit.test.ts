@@ -53,12 +53,40 @@ test("an erase changes only what was painted, in the picture's own colours", () 
   const alpha = (from: number, to: number) => picture(40, 1, () => [0, 0, 0]).map((v, i) => (i % 4 === 3 && (i >> 2 < from || i >> 2 >= to) ? 0 : v));
   const original = picture(40, 1, (x) => (x >= 16 && x < 24 ? [10, 10, 10] : [100, 120, 200]));
   const own = original.slice();
-  assert.ok(edit.patchIn(own, picture(40, 1, () => [112, 132, 212]), alpha(15, 25), alpha(8, 32)));
+  assert.ok(edit.patchIn(own, picture(40, 1, () => [112, 132, 212]), alpha(15, 25), alpha(8, 32), 40));
   assert.deepEqual(own, picture(40, 1, () => [100, 120, 200]));
   const grain = picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0]));
   const coarse = picture(40, 1, () => [128, 128, 128]);
-  assert.ok(edit.patchIn(grain.slice(), coarse, alpha(15, 25), alpha(8, 32), coarse), "a fine grain the model cannot draw is not a difference");
-  assert.equal(edit.patchIn(original, picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0])), alpha(15, 25), alpha(8, 32)), false);
+  assert.ok(edit.patchIn(grain.slice(), coarse, alpha(15, 25), alpha(8, 32), 40, coarse), "a fine grain the model cannot draw is not a difference");
+  assert.equal(edit.patchIn(original, picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0])), alpha(15, 25), alpha(8, 32), 40), false);
+});
+
+const area = (width: number, height: number, inside: (x: number, y: number) => boolean) =>
+  picture(width, height, () => [0, 0, 0]).map((v, i) => (i % 4 === 3 && !inside((i >> 2) % width, Math.floor((i >> 2) / width)) ? 0 : v));
+
+test("an erased place in a sky fits on every side, also where the model's tones are off differently", () => {
+  const [w, h] = [160, 120];
+  const sky = (x: number, y: number) => [120 + y / 4, 150 + x / 8, 210];
+  const own = picture(w, h, sky);
+  const made = picture(w, h, (x, y) => [sky(x, y)[0] + (x - 80) / 12, sky(x, y)[1] - (y - 60) / 10, 204]);
+  const cover = area(w, h, (x, y) => x >= 50 && x < 110 && y >= 40 && y < 80);
+  const ring = area(w, h, (x, y) => x >= 30 && x < 130 && y >= 25 && y < 95);
+  assert.ok(edit.patchIn(own, made, cover, ring, w));
+  let worst = 0;
+  for (let i = 0; i < own.length; i++) if (i % 4 < 3) worst = Math.max(worst, Math.abs(own[i] - picture(w, h, sky)[i]));
+  assert.ok(worst <= 1, `${worst} of 255`);
+});
+
+test("a picture that was extended keeps its own pixels, and what is new takes their tones", () => {
+  const [w, h] = [200, 100];
+  const inner = { left: 50, top: 0, width: 100, height: 100 };
+  const { cover, ring } = edit.grownArea(w, h, inner);
+  const scene = (x: number) => [100, 120, x % 2 ? 160 : 140];
+  const own = picture(w, h, (x) => (x >= 50 && x < 150 ? scene(x) : [128, 128, 128]));
+  assert.ok(edit.patchIn(own, picture(w, h, () => [106, 117, 150]), cover, ring, w));
+  for (let x = 55; x < 145; x++) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), scene(x));
+  for (const x of [0, 40, 160, 199]) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), [100, 120, 150]);
+  assert.equal(cover[3 + 4 * 100], 0, "the top edge did not grow, so it is not softened");
 });
 
 test("marks reach the model as notes, plain words untouched", () => {

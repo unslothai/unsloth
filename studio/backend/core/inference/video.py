@@ -22805,6 +22805,10 @@ class VideoBackend:
                 gen["active"] = True
             if self._gen_video_id is not None:
                 gen["video_id"] = self._gen_video_id
+        if (since := gen.pop("phase_started", None)) is not None:
+            gen["phase_seconds"] = time.monotonic() - since
+            if expected := gen.pop("phase_expected_s", None):
+                gen["eta_seconds"] = max(0.0, expected - gen["phase_seconds"])
         gen.setdefault("active", False)
         total = int(gen.get("total") or 0)
         step = int(gen.get("step") or 0)

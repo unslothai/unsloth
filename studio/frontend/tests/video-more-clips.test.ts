@@ -38,7 +38,11 @@ test("a clip out of the queue is read by its own progress, never another clip's"
   const running = progressReading(clip, progress({ active: true, phase: "denoise", video_id: "a", eta_seconds: 30 }));
   assert.equal(running.kind === "keep" && running.clip.status, "rendering");
   assert.equal(progressReading(clip, progress({ phase: "completed", video_id: "a" })).kind, "completed");
-  assert.deepEqual(progressReading(clip, progress({ phase: "failed", video_id: "a", error: "x" })), { kind: "failed", error: "x" });
+  assert.deepEqual(progressReading(clip, progress({ phase: "failed", video_id: "a", error: "x" })), {
+    kind: "failed",
+    error: "x",
+    progress: progress({ phase: "failed", video_id: "a", error: "x" }),
+  });
 });
 
 test("a provider's clip is known as one, and whether it can be stopped comes from its own progress", () => {
@@ -93,4 +97,44 @@ test("Cancel all takes the waiting clips first, so none starts, and is charged, 
   await hook.cancelAll();
   view.close();
   assert.deepEqual(order, ["ask waits", "done waits", "ask runs", "done runs"]);
+});
+
+test("a paid clip that could not be fetched offers Try again, which follows the same clip and orders none", async () => {
+  const asked: string[] = [];
+  let refuse = false;
+  const { useMoreClips } = loadWithStubs<typeof import("../src/features/video/use-more-clips.ts")>(
+    new URL("../src/features/video/use-more-clips.ts", import.meta.url),
+    {
+      react,
+      "./more-clips": moreClips,
+      "./video-queue": videoQueue,
+      "./api": {
+        fetchVideoAgain: async (id: string) => {
+          asked.push(id);
+          if (refuse) throw new Error("Restart Studio.");
+        },
+      },
+    },
+  );
+  const failures: unknown[][] = [];
+  let hook!: ReturnType<typeof useMoreClips>;
+  const view = open(() => {
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: (...given) => failures.push(given) });
+    return null;
+  });
+  await view.settle();
+  const failed = progress({ phase: "failed", video_id: "paid", error: "x", provider: "MiniMax" });
+  assert.equal(hook.tryAgain(failed), undefined);
+  const again = hook.tryAgain({ ...failed, can_fetch_again: true });
+  assert.ok(again);
+  again();
+  await view.settle();
+  assert.deepEqual(hook.clips.map((c) => [c.videoId, c.status, c.provider]), [["paid", "rendering", "MiniMax"]]);
+  hook.drop("paid");
+  refuse = true;
+  again();
+  await view.settle();
+  view.close();
+  assert.deepEqual(asked, ["paid", "paid"]);
+  assert.equal(failures[0]?.[0], "Restart Studio.");
 });

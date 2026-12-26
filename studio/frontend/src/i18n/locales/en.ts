@@ -187,6 +187,7 @@ export const en = {
     alreadyShape: "This picture is already {shape}",
     alreadyClear: "This picture has no background to remove",
     cutoutFailed: "The model did not leave a clean background to cut. Try again or pick another model.",
+    redrawn: "The model redrew the whole picture, so all of it was saved, at the model's own size.",
     unfinished: "Not finished",
     unfinishedHint: "The page was closed before the last step of this edit",
     holdOriginal: "Hold to see the original",

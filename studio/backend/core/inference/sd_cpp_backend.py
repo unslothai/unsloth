@@ -4734,6 +4734,8 @@ class SdCppDiffusionBackend:
                 if off_torch is not None
                 else resolve_diffusion_device_target().device
             )
+            if device == "cpu" and off_torch is None and sd_cpp_args_mod.metal_without_torch():
+                device = "mps"
             if sd_cpp_args_mod.forces_cpu_backend(device):
                 device = "cpu"
             torch_device = device

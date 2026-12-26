@@ -3,8 +3,9 @@
 
 import { translate } from "@/i18n";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
+import { toast } from "@/lib/toast";
 import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob, getUnfinishedImages } from "../api";
-import { cutKeyBackground, erasedFrom, openPicture, originalUrl, toPng } from "./edit-canvas";
+import { cutKeyBackground, erasedFrom, extendedFrom, openPicture, originalUrl, toPng } from "./edit-canvas";
 import { KEY_COLORS } from "./edit-geometry";
 import { deliver, originalOf, saveCopy } from "./edit-job";
 import type { EditSource } from "./edit-models";
@@ -22,12 +23,15 @@ export async function lastStep(
   const done =
     step.tool === "erase"
       ? erasedFrom(source, drawn, step.strokes)
-      : cutKeyBackground(source, drawn, KEY_COLORS[step.color]);
+      : step.tool === "extend"
+        ? extendedFrom(source, drawn, step.box)
+        : cutKeyBackground(source, drawn, KEY_COLORS[step.color]);
   if (!done) throw new Error(translate("imageEdit.cutoutFailed"));
-  const image = toPng(done);
+  const image = toPng(done.picture);
   await goOn();
-  const kept = await saveCopy({ image, workflow: step.tool, prompt: name, from });
+  const kept = await saveCopy({ image, workflow: step.tool === "extend" ? "resize" : step.tool, prompt: name, from });
   await deleteGalleryImage(made.id).catch(() => undefined);
+  if (done.redrawn) toast.info(translate("imageEdit.redrawn"));
   return kept;
 }
 

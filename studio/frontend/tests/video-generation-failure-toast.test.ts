@@ -73,8 +73,9 @@ test("the user's own Cancel stays silent", async () => {
 
 test("every failure toast on the Video page goes through one helper", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.equal(page.match(/showVideoFailureToast\([pg]\.error\);/g)?.length, 2);
+  assert.equal(page.match(/showVideoFailureToast\(([pg])\.error, tryClipAgain\(\1\)\);/g)?.length, 2);
   assert.match(page, /if \(!showVideoFailureToast\(refusal\) && refusal\) toast\.error\(refusal\);/);
-  assert.match(page, /action: generationFailureLogsAction\(title\)/);
+  assert.match(page, /action: tryAgain \? \{ label: "Try again", onClick: tryAgain \} : generationFailureLogsAction\(title\)/);
+  assert.match(page, /onFailed: showVideoFailureToast,/);
   assert.doesNotMatch(page, /if \(!msg\.toLowerCase\(\)\.includes\("cancelled"\)\)/);
 });
