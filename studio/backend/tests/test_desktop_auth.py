@@ -784,6 +784,8 @@ def _routers_main_imports() -> set[str]:
 def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module = ModuleType("routes")
     routes_module.__path__ = []
+    backup_module = ModuleType("routes.backup")
+    backup_module.router = APIRouter()
     settings_module = ModuleType("routes.settings")
     settings_module.router = APIRouter()
     claude_desktop_module = ModuleType("routes.claude_desktop")
@@ -854,6 +856,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module.llama = llama_module
 
     monkeypatch.setitem(sys.modules, "routes", routes_module)
+    monkeypatch.setitem(sys.modules, "routes.backup", backup_module)
     monkeypatch.setitem(sys.modules, "routes.settings", settings_module)
     monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
     monkeypatch.setitem(sys.modules, "routes.llama", llama_module)

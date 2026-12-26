@@ -76,6 +76,7 @@ import {
   type ArchivedMediaKind,
   ArchivedMediaView,
 } from "../components/archived-media-dialog";
+import { BackupSection } from "../components/backup-section";
 import { DocumentsRagSection } from "../components/documents-rag-section";
 import { ReembedDocumentsRow } from "../components/reembed-documents-row";
 import { SettingsRow } from "../components/settings-row";
@@ -688,6 +689,8 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
         {/* The owner sees it beside the embedding model below. */}
         {!isOwner ? <ReembedDocumentsRow /> : null}
       </SettingsSection>
+
+      {isOwner ? <BackupSection /> : null}
 
       {isOwner ? <DocumentsRagSection /> : null}
 
