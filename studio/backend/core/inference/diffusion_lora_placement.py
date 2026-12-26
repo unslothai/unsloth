@@ -180,6 +180,8 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
         for group in groups:
             _widen(group)
         stock(module)
+    if len(by_stock) == len(streamed):
+        state.pop("restore", None)  # it names groups the rebuild replaced
     if not added:
         pipe.__dict__.pop(STATE_ATTR, None)
 
@@ -187,8 +189,21 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
 def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
     """The adapters and their forward take the place of resident blocks; False when too few are resident."""
     from .diffusion_lora_memory import forward_mib
-    from .diffusion_memory import _storage_nbytes, release_resident_groups
+    from .diffusion_memory import (
+        _HOST_DROPPED_ATTR,
+        _PINNED_COPY_ATTR,
+        _offload_groups,
+        _storage_nbytes,
+        release_resident_groups,
+    )
 
+    dropped = [
+        g
+        for m in pipe.components.values()
+        if hasattr(m, "_unsloth_resident_room")
+        for g in _offload_groups(m)
+        if getattr(g, _HOST_DROPPED_ATTR, None)
+    ]
     held = sum(sum(_storage_nbytes(t)) for new in moves.values() for t in new)
     forward = [forward_mib(state["roots"][key]) for key in moves]
     need = -(-held // (1 << 20)) + max(_UNPRICED_MIB if f is None else f for f in forward)
@@ -204,6 +219,12 @@ def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
     def restore() -> None:
         for part in reversed(parts):
             part()
+        # the RAM copy made to stream a block goes again where the load had kept none
+        for g in dropped:
+            if getattr(g, "_unsloth_resident", False) and g.cpu_param_dict:
+                setattr(g, _HOST_DROPPED_ATTR, list(g.cpu_param_dict))
+                setattr(g, _PINNED_COPY_ATTR, False)
+                g.cpu_param_dict.clear()
 
     state["restore"] = restore
     if need > 0:

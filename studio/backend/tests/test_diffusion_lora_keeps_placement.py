@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import gc
 import logging
 import threading
 import types
+import weakref
 
 import pytest
 
@@ -23,6 +25,7 @@ from safetensors.torch import save_file
 from core.inference import diffusion as diff
 from core.inference import diffusion_lora as dl
 from core.inference import diffusion_lora_files as dlf
+from core.inference import diffusion_lora_placement
 from core.inference import diffusion_memory as dm
 
 LOG = logging.getLogger("test")
@@ -267,6 +270,76 @@ def test_other_loras_and_two_at_once_match_the_unstreamed_model(rig):
         assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
         assert _resident(rig.dit)
     assert torch.equal(rig.apply([]), bare) and _resident(rig.dit) == before
+
+
+def _drop_resident_copies(module):
+    """As on NVIDIA once the load is done: a block on the card has no copy in RAM."""
+    for g in dm._offload_groups(module):
+        if getattr(g, "_unsloth_resident", False) and g.cpu_param_dict:
+            setattr(g, dm._HOST_DROPPED_ATTR, list(g.cpu_param_dict))
+            g.cpu_param_dict.clear()
+
+
+def _in_ram(pipe):
+    """Bytes of the groups' host copies, and how many tensors they belong to."""
+    copies = [
+        c
+        for m in (pipe.transformer, pipe.components.get("text_encoder_2") or pipe.text_encoder)
+        for g in dm._offload_groups(m)
+        for c in g.cpu_param_dict.values()
+    ]
+    return sum(c.nbytes for c in copies), len(copies)
+
+
+def test_adding_a_lora_beside_another_and_taking_both_out_ends_where_it_began(rig, monkeypatch):
+    from core.inference import diffusion_lora_memory as lm
+
+    monkeypatch.setattr(lm, "forward_mib", lambda _m: 4)
+    _drop_resident_copies(rig.dit)
+    bare, blocks, ram = _run(rig.dit, rig.family), _resident(rig.dit), _in_ram(rig.pipe)
+    fewer = []
+    for loras in ([("a", 1.0)], [("a", 1.0), ("b", 0.6)], [("b", 0.6)]):
+        assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
+        fewer.append(len(_resident(rig.dit)))
+    assert all(0 < n < len(blocks) for n in fewer)
+    assert _in_ram(rig.pipe)[0] > ram[0]
+    adapters = [weakref.ref(p) for n, p in rig.dit.named_parameters() if ".lora_" in n]
+    assert adapters
+    assert torch.equal(rig.apply([]), bare)
+    assert _resident(rig.dit) == blocks and _in_ram(rig.pipe) == ram
+    gc.collect()
+    assert not any(ref() is not None for ref in adapters)
+    assert not any(
+        diffusion_lora_placement.WHOLE_ATTR in vars(g) for g in dm._offload_groups(rig.dit)
+    )
+
+
+@pytest.mark.parametrize("beyond", [False, True])
+def test_a_lora_larger_than_the_room_keeps_fewer_blocks_and_is_never_refused(rig, tmp_path, beyond):
+    on = [g for g in dm._offload_groups(rig.dit) if getattr(g, "_unsloth_resident", False)]
+    total = sum(dm._group_nbytes(g) for g in on)
+    encoder = sum(
+        dm._group_nbytes(g)
+        for g in dm._offload_groups(rig.encoder)
+        if getattr(g, "_unsloth_resident", False)
+    )
+    name = LAYERS[rig.family][1]
+    layer = rig.dit.get_submodule(name)
+    rank = int((total + encoder + (4 << 20) if beyond else total * 0.6) / 4)
+    rank //= layer.in_features + layer.out_features
+    save_file(
+        {
+            f"transformer.{name}.lora_A.weight": torch.randn(rank, layer.in_features) * 0.01,
+            f"transformer.{name}.lora_B.weight": torch.randn(layer.out_features, rank) * 0.01,
+        },
+        tmp_path / "large.safetensors",
+    )
+    bare = _run(rig.dit, rig.family)
+    assert torch.equal(rig.apply([("large", 1.0)]), rig.expected([("large", 1.0)]))
+    left = len(_resident(rig.dit))
+    assert left == 0 if beyond else 0 < left < len(on)
+    assert torch.equal(rig.apply([]), bare)
+    assert beyond or len(_resident(rig.dit)) == len(on)
 
 
 def test_blocks_released_for_a_large_request_come_back_with_the_lora(rig):
