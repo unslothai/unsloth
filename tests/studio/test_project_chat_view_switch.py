@@ -36,6 +36,7 @@ BOUND_NAMES = {
     "checkpoint",
     "loadedContextLength",
     "initialThreadId",
+    "incognito",
     "isLoading",
     "mainThreadId",
     "modelLoading",
@@ -141,6 +142,7 @@ export const world: any = {
   switchedToNewThread: 0,
   switchedToThread: [] as string[],
   clearedAttachments: 0,
+  savedCopyDropped: 0,
   refreshes: 0,
   // Every event the verbatim requestTemporaryPromptQueueStop dispatched, and who fired it.
   stopEvents: [] as any[],
@@ -274,7 +276,9 @@ const isQueryDraftId = (id: string | null): boolean => id?.startsWith("query-") 
 const awaitsTemporaryCharacterChat = (): boolean => false;
 const NEW_CHAT_DRAFT_ID = "__new__";
 const composerDraftKey = (id: string): string => `chat-draft:${id}`;
-const keepDraftFiles = async (): Promise<void> => {};
+const keepDraftFiles = async (): Promise<void> => {
+  world.savedCopyDropped += 1;
+};
 
 // The recount is pinned by test_new_chat_context_recount.py. Here it only has to show
 // whether the pause gate on the second effect lets it fire.
@@ -477,6 +481,7 @@ function renderThreadNewChatSwitch(props: any): void {
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
   // The stale-switch correction subscribes to it, exactly as ThreadAutoSwitch does.
   const mainThreadId = world.mainThreadId;
+  const incognito = state.incognito;
   const scope: any = {
     aui,
     isLoading,
@@ -489,6 +494,7 @@ function renderThreadNewChatSwitch(props: any): void {
     loadedContextLength,
     modelLoading,
     runActive,
+    incognito,
   };
   const effects: any[] = [
 __NEW_CHAT_EFFECTS__
@@ -927,7 +933,37 @@ def test_an_unsent_new_chat_keeps_its_files_until_a_project_or_a_link_opens():
         console.log(JSON.stringify(cleared));
         """,
     )
-    assert out == [0, 0, 0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 7, 7, 8, 8, 9]
+    # The last chat was taken out of its project with its files, so New chat keeps them.
+    assert out == [0, 0, 0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 7, 7, 8, 8, 8]
+
+
+@pytest.mark.parametrize(("then", "dropped"), [('newThreadNonce: "n2"', 0), ('newThreadNonce: "p2", projectId: "p2"', 1)])
+def test_a_chat_taken_out_of_its_project_keeps_its_saved_files_after_a_saved_chat(then, dropped):
+    out = _run(
+        "renderSettled, world",
+        f"""
+        await renderSettled({{ newThreadNonce: "p1", projectId: "p1" }});
+        await renderSettled({{}});
+        await renderSettled({{ initialThreadId: "thread-a" }});
+        await renderSettled({{ {then} }});
+        console.log(JSON.stringify(world.savedCopyDropped));
+        """,
+    )
+    assert out == dropped
+
+
+def test_a_saved_chat_without_an_address_does_not_take_over_a_projects_saved_files():
+    out = _run(
+        "renderSettled, world",
+        """
+        await renderSettled({ newThreadNonce: "p1", projectId: "p1" });
+        await renderSettled({ initialThreadId: "thread-a" });
+        await renderSettled({});
+        await renderSettled({ newThreadNonce: "n1" });
+        console.log(JSON.stringify(world.savedCopyDropped));
+        """,
+    )
+    assert out == 1
 
 
 def test_a_composer_that_is_not_mounted_yet_does_not_break_the_switch():

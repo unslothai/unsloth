@@ -118,19 +118,25 @@ test("Chat about this starts a fresh draft, as it always did", async () => {
   assert.deepEqual(done, ["navigated at 1"]);
 });
 
-test("a project file picked for one unsent chat is not added to the next", () => {
-  const code = between(thread, "            const chat = aui.threadListItem().getState().id;\n            const { draftEpoch }", "\n          }}");
-  const chat = { draftEpoch: 0 };
-  let sameChat = () => true;
-  run(code, {
-    aui: { threadListItem: () => ({ getState: () => ({ id: "local" }) }), composer: () => ({}) },
-    useChatRuntimeStore: { getState: () => chat },
-    pickProjectFile: async (...args: unknown[]) => void (sameChat = args[4] as typeof sameChat),
-    path: "notes.txt",
-    inputRef: {},
-    setPlusText: () => {},
-  });
-  assert.equal(sameChat(), true);
-  chat.draftEpoch += 1;
-  assert.equal(sameChat(), false);
+test("a project file picked for one unsent chat is not added to the next, but still reaches a side or a saved chat", () => {
+  const code = between(thread, "            const { id: chat, remoteId } = aui.threadListItem().getState();", "\n          }}");
+  for (const [detached, remoteId, kept] of [[false, undefined, false], [true, undefined, true], [false, "saved", true]] as const) {
+    const chat = { draftEpoch: 0 };
+    let shown = "local";
+    let sameChat = () => true;
+    run(code, {
+      aui: { threadListItem: () => ({ getState: () => ({ id: shown, remoteId }) }), composer: () => ({}) },
+      useChatRuntimeStore: { getState: () => chat },
+      pickProjectFile: async (...args: unknown[]) => void (sameChat = args[4] as typeof sameChat),
+      detached,
+      path: "notes.txt",
+      inputRef: {},
+      setPlusText: () => {},
+    });
+    assert.equal(sameChat(), true);
+    chat.draftEpoch += 1;
+    assert.equal(sameChat(), kept, `side ${detached}, saved ${remoteId}`);
+    shown = "other";
+    assert.equal(sameChat(), false);
+  }
 });

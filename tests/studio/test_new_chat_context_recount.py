@@ -36,6 +36,7 @@ BOUND_NAMES = {
     "checkpoint",
     "enabled",
     "loadedContextLength",
+    "incognito",
     "isLoading",
     "mainThreadId",
     "runActive",
@@ -530,7 +531,7 @@ const newThreadSwitchStateRef: any = {
 
 export function leaveNewChatForSavedThread(): void {
   newThreadSwitchStateRef.current.activeNonce = null;
-  newThreadSwitchStateRef.current.plainDraft = null;
+  newThreadSwitchStateRef.current.savedShown = true;
   renderedDeps.length = 0;
 }
 
@@ -558,6 +559,7 @@ export function renderNewChatSwitch(props: any): void {
   const loadedContextLength = state.loadedContextLength;
   const modelLoading = state.modelLoading;
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
+  const incognito = state.incognito;
   const scope: any = {
     aui,
     isLoading,
@@ -570,6 +572,7 @@ export function renderNewChatSwitch(props: any): void {
     loadedContextLength,
     modelLoading,
     runActive,
+    incognito,
   };
   const effects: any[] = [
 __EFFECTS__

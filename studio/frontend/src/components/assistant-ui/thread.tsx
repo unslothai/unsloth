@@ -4280,13 +4280,12 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
     if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
-      const leftTemporary = pasteKeyShownRef.current === null;
+      // At once, or the saved files coming back go with the temporary chat's.
+      if (pasteKeyShownRef.current === null) flushResourcesSync(() => void composer.clearAttachments());
       const pasted = composer
         .getState()
         .attachments.filter(
-          (attachment) =>
-            leftTemporary ||
-            draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
+          (attachment) => draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
         for (const attachment of pasted) {
@@ -7844,10 +7843,11 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const chat = aui.threadListItem().getState().id;
+            const { id: chat, remoteId } = aui.threadListItem().getState();
             const { draftEpoch } = useChatRuntimeStore.getState();
+            const sameDraft = () => detached || Boolean(remoteId) || useChatRuntimeStore.getState().draftEpoch === draftEpoch;
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat && useChatRuntimeStore.getState().draftEpoch === draftEpoch);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat && sameDraft());
           }}
         />
       </PlusMenuGroup>

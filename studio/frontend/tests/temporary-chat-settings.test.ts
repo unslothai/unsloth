@@ -403,7 +403,7 @@ function newChatSwitch(
 for (const from of ["n1", null]) {
   test(`New Chat from an edited temporary draft at ${from ? "/chat?new=" : "/chat"} starts the next one on the defaults`, async () => {
     const chat = await open(`temporary-new-chat-${from}`);
-    const store = Object.assign(() => undefined, { getState: chat.state });
+    const store = Object.assign((select: (state: unknown) => unknown) => select(chat.state()), { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
     if (from) {

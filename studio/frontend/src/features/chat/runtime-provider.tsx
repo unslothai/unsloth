@@ -3420,7 +3420,7 @@ type NewThreadSwitchState = {
   // Two switches for the same nonce can be in flight.
   attempt: number;
   draftAttempt: number;
-  // The draft epoch of a New chat; null for a project, temporary chat or link.
+  // The draft epoch of the last unsent chat whose files are saved; null for a temporary chat or link.
   plainDraft: number | null;
   // The project whose unsent files are saved.
   draftProject?: string | null;
@@ -3468,7 +3468,6 @@ function ThreadAutoSwitch({
       return;
     }
     newThreadSwitchStateRef.current.activeNonce = null;
-    newThreadSwitchStateRef.current.plainDraft = null;
     newThreadSwitchStateRef.current.savedShown = true;
     if (mainThreadId !== threadId) {
       // Bumped, not read, so any newer switch supersedes this one.
@@ -3608,16 +3607,22 @@ function ThreadNewChatSwitch({
   const runActive = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
   );
+  const incognito = useChatRuntimeStore((s) => s.incognito);
   useEffect(() => {
-    if (isLoading || paused) {
+    const switchState = newThreadSwitchStateRef.current;
+    // Compare over a temporary chat turns that off, too.
+    if (isLoading || (paused && switchState.activeNonce !== nonce)) {
       return;
     }
-    const switchState = newThreadSwitchStateRef.current;
-    const { incognito } = useChatRuntimeStore.getState();
     const savesFiles = !incognito && !awaitsTemporaryCharacterChat(nonce) && !isQueryDraftId(nonce);
-    const plain = savesFiles && !projectId;
-    const plainDraft = () => (plain ? useChatRuntimeStore.getState().draftEpoch : null);
+    const plainDraft = () => (savesFiles ? useChatRuntimeStore.getState().draftEpoch : null);
+    const sameProject = (projectId || null) === (switchState.draftProject || null);
     if (switchState.activeNonce === nonce) {
+      // A folder can be chosen for it. A temporary chat turned off brings the saved files back, but not a project's.
+      if (savesFiles && switchState.plainDraft === null && !sameProject) {
+        void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
+      }
+      if (savesFiles) switchState.draftProject = projectId;
       switchState.plainDraft = plainDraft();
       return;
     }
@@ -3648,21 +3653,24 @@ function ThreadNewChatSwitch({
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
     }
+    const lastDraft = savesFiles && sameProject && switchState.plainDraft === plainDraft();
+    const afterSaved = switchState.savedShown === true;
     // New chat keeps its unsent text, so the files stay too.
     const sameDraft =
-      switchState.hasSwitched && (takeCarriedDraft(projectId, nonce) || (plain && switchState.plainDraft === plainDraft()));
+      switchState.hasSwitched && (takeCarriedDraft(projectId, nonce) || (lastDraft && !projectId && !afterSaved));
     const shouldClearAttachments = switchState.hasSwitched && !sameDraft;
-    if (shouldClearAttachments) useChatRuntimeStore.getState().giveUpDraft();
+    // After a saved chat the saved copy comes back, and so do files still being read.
+    if (shouldClearAttachments && !(lastDraft && afterSaved)) useChatRuntimeStore.getState().giveUpDraft();
     if (savesFiles) {
       // A temporary or saved chat in between leaves the saved copy, which would come back here.
-      if (shouldClearAttachments && (projectId || null) !== (switchState.draftProject || null)) {
+      if (shouldClearAttachments && !sameProject) {
         void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
       }
       switchState.draftProject = projectId;
     }
     switchState.plainDraft = plainDraft();
     const clearAfterSwitch =
-      shouldClearAttachments && (switchState.activeNonce === null || switchState.savedShown === true);
+      shouldClearAttachments && (switchState.activeNonce === null || afterSaved);
     const attempt = switchState.attempt + 1;
     switchState.attempt = attempt;
     if (!sameDraft) switchState.draftAttempt = attempt;
@@ -3753,7 +3761,7 @@ function ThreadNewChatSwitch({
       },
     );
     useChatRuntimeStore.getState().setActiveThreadId(null);
-  }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
+  }, [aui, incognito, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
 
   useEffect(() => {
     if (isLoading || paused) {
@@ -4856,11 +4864,13 @@ export function ChatRuntimeProvider({
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       const { incognito, draftEpoch } = useChatRuntimeStore.getState();
-      const { activeNonce, plainDraft } = newThreadSwitchStateRef.current;
-      // A project's unsent files are still in the composer.
-      const othersDraft = activeNonce !== null && plainDraft === null;
+      const { activeNonce, plainDraft, savedShown } = newThreadSwitchStateRef.current;
       newThreadSwitchStateRef.current.hasSwitched = true;
-      newThreadSwitchStateRef.current.plainDraft = incognito || othersDraft ? null : draftEpoch;
+      if (savedShown) return;
+      // The composer stays: a chat taken out of its project keeps its files, and a link's are its own.
+      const savesFiles = !incognito && !isQueryDraftId(activeNonce);
+      if (savesFiles && plainDraft !== null) newThreadSwitchStateRef.current.draftProject = null;
+      newThreadSwitchStateRef.current.plainDraft = savesFiles ? draftEpoch : null;
     }
   }, [initialThreadId, newThreadNonce]);
 

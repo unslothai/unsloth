@@ -33,17 +33,18 @@ function chat(search: Search, detached = false) {
   let saved: readonly unknown[] = ["kept"];
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
-  const store = Object.assign(() => undefined, {
-    getState: () => ({
-      activeThreadId: "local",
-      incognito,
-      draftEpoch,
-      giveUpDraft: () => void (draftEpoch += 1),
-      setActiveThreadId() {},
-      setActiveProjectId: (id: string | null) => void (activeProject = id),
-      resetDraftChatSettings() {},
-    }),
+  const chatState = () => ({
+    params: {},
+    runningByThreadId: {},
+    activeThreadId: "local",
+    incognito,
+    draftEpoch,
+    giveUpDraft: () => void (draftEpoch += 1),
+    setActiveThreadId() {},
+    setActiveProjectId: (id: string | null) => void (activeProject = id),
+    resetDraftChatSettings() {},
   });
+  const store = Object.assign((select: (state: object) => unknown) => select(chatState()), { getState: chatState });
   const threads = { isLoading: false, mainThreadId: "local" };
   const aui = {
     composer: () => ({ clearAttachments: async () => void (files = 0) }),
@@ -90,7 +91,8 @@ function chat(search: Search, detached = false) {
       hasSwitched: true,
       attempt: 1,
       draftAttempt: 1,
-      plainDraft: null as number | null,
+      plainDraft: isQueryDraftId(search.new) ? null : 0,
+      draftProject: search.project,
       pendingSavedThreadIds: [],
       nonceThread: null,
       landedAttempt: 1,
@@ -100,15 +102,15 @@ function chat(search: Search, detached = false) {
     Switch({ nonce, projectId, paused: false, newThreadSwitchStateRef: state });
     await new Promise((resolve) => setImmediate(resolve));
   };
-  // ProjectLanding mounts on the page's old nonce, then replaces it.
+  // ProjectLanding mounts on the page's old nonce, then replaces it before that thread arrives.
   const open = async (next: Search) => {
     search = next;
     if (next.thread) return;
     if (next.new) return render(next.new, next.project);
     landings += 1;
-    await render(`old-${landings}`, next.project);
+    const mounted = render(`old-${landings}`, next.project);
     draftPick.settleCarriedDraft(next.project!, `new-${landings}`);
-    await render(`new-${landings}`, next.project);
+    await Promise.all([mounted, render(`new-${landings}`, next.project)]);
   };
   const { useStartInProject, ChooseFolder } = loadWithStubs<{
     useStartInProject: () => (id: string, chat?: undefined, onUnsentMoved?: () => void) => Promise<void>;
@@ -182,11 +184,18 @@ function chat(search: Search, detached = false) {
       if (incognito && !next) draftEpoch += 1;
       incognito = next;
     },
+    // Compare over it, or the switch itself: the message box swaps the temporary files for the saved ones.
+    endTemporary: async (paused = false) => {
+      incognito = false;
+      draftEpoch += 1;
+      Switch({ nonce: search.new, projectId: search.project, paused, newThreadSwitchStateRef: state });
+      files = saved.length;
+    },
     epoch: () => draftEpoch,
     saved: () => saved.length,
     save: () => void (saved = ["kept"]),
     // A saved chat opened, as ThreadAutoSwitch leaves it.
-    leave: () => void Object.assign(state.current, { activeNonce: null, plainDraft: null }),
+    leave: () => void Object.assign(state.current, { activeNonce: null, savedShown: true }),
     addDocument: (id = "saved") => void (savedId = id),
     // Another chat on screen, or the same one at a new address.
     show: (next: Search, id: string | null) => {
@@ -290,6 +299,36 @@ test("the saved copy comes back only in the kind of chat it was made in", async 
   assert.equal(picked.saved(), 1, "a project picked for the draft takes them along");
 });
 
+test("a folder chosen for an unsent chat takes the saved copy along", async () => {
+  for (const [next, kept] of [[{ project: "folder" }, 1], [{ new: "other" }, 0], [{ project: "p2" }, 0]] satisfies [Search, number][]) {
+    const c = chat({ new: "draft" });
+    await c.open({ new: "first" });
+    await c.chooseFolder();
+    assert.deepEqual(c.search(), { new: "first", project: "folder" });
+    c.leave();
+    await c.open(next);
+    assert.equal(c.saved(), kept, JSON.stringify(next));
+  }
+});
+
+test("the files a temporary chat gives back stay when New chat is opened, unless they are a project's", async () => {
+  for (const [from, kept] of [[{ new: "first" }, 1], [{ new: "first", project: "p1" }, 0]] satisfies [Search, number][]) {
+    for (const paused of [false, true]) {
+      const c = chat({ new: "draft" });
+      await c.open(from);
+      c.save();
+      c.temporary(true);
+      await c.open({ new: "secret" });
+      await c.endTemporary(paused);
+      assert.equal(c.files(), kept, JSON.stringify(from));
+      for (const nonce of ["second", "third"]) {
+        await c.open({ new: nonce });
+        assert.deepEqual([c.files(), c.saved()], [kept, kept]);
+      }
+    }
+  }
+});
+
 test("a draft is given up with its files, and only then", async () => {
   const c = chat({ new: "draft" });
   await c.open({ new: "first" });
@@ -300,6 +339,23 @@ test("a draft is given up with its files, and only then", async () => {
   assert.equal(c.epoch(), before + 1);
   await c.pick("p1");
   assert.equal(c.epoch(), before + 1, "a project picked for it keeps it");
+});
+
+test("a look at a saved chat gives up no draft that comes back", async () => {
+  for (const [from, to, given] of [
+    [{ new: "first" }, { new: "other" }, 0],
+    [{ project: "p1" }, { project: "p1" }, 0],
+    [{ new: "first" }, { project: "p1" }, 1],
+    [{ project: "p1" }, { new: "other" }, 1],
+    [{ new: "query-1" }, { new: "other" }, 1],
+  ] satisfies [Search, Search, number][]) {
+    const c = chat({ new: "draft" });
+    await c.open(from);
+    const before = c.epoch();
+    c.leave();
+    await c.open(to);
+    assert.equal(c.epoch() > before, given === 1, `${JSON.stringify(from)} to ${JSON.stringify(to)}`);
+  }
 });
 
 test("a project picked for a link's chat does not keep its files for a later new chat", async () => {
