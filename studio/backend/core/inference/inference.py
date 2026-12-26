@@ -177,7 +177,7 @@ def _offload_kwargs_for_fit(
     load_in_4bit: bool,
     hf_token = None,
     mapped: bool = True,
-    weight_share: float = 1.0,
+    lora_base_precision: Optional[str] = None,
 ) -> dict:
     """Gemma 4 E2B 4-bit is 8.1 GB on an 8 GB card (#13388); "auto" still loads it all onto the GPU if it fits."""
     # "sequential" over several visible cards pools them; "auto" would plan for one.
@@ -191,7 +191,13 @@ def _offload_kwargs_for_fit(
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.
     size = _checkpoint_bytes(_loader_repo(name, load_in_4bit) if mapped else name, hf_token)
-    if not size or size * weight_share < _OFFLOAD_FIT_FRACTION * free:
+    if size and lora_base_precision:
+        from core.training.low_precision import base_precision_weight_share
+        from utils.hardware.hardware import _load_config_for_gpu_estimate
+
+        config = _load_config_for_gpu_estimate(name, hf_token = hf_token)
+        size *= base_precision_weight_share(lora_base_precision, config)
+    if not size or size < _OFFLOAD_FIT_FRACTION * free:
         return {}
     logger.info(
         f"Checkpoint is {size / 2**30:.2f} GiB with {free / 2**30:.2f} GiB free; loading with offload_layers='auto'"
@@ -1470,10 +1476,7 @@ class InferenceBackend:
             logger.info(f"Loading {model_type} model{adapter_info}: {model_name}")
             log_gpu_memory(f"Before loading {model_name}")
 
-            from core.training.low_precision import (
-                base_precision_load_kwargs,
-                base_precision_weight_share,
-            )
+            from core.training.low_precision import base_precision_load_kwargs
 
             # A LoRA trained on an FP8 / NVFP4 / MXFP4 base gets the same base back; 16-bit where Core refuses it.
             precision_kwargs = lora_base_precision and base_precision_load_kwargs(
@@ -1506,7 +1509,7 @@ class InferenceBackend:
                 load_in_4bit,
                 _hf_token_for_loader(hf_token),
                 mapped = not use_exact_model_name,
-                weight_share = base_precision_weight_share(lora_base_precision),
+                lora_base_precision = lora_base_precision,
             )
             if diffusion_lm_profile:
                 # Text-diffusion LMs (LLaDA, Dream, DiffusionGemma, ...) decode with their own sampler,

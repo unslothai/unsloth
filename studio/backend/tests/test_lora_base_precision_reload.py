@@ -202,20 +202,67 @@ def test_core_refusing_fp8_at_the_load_falls_back(monkeypatch):
     assert base_precision_load_kwargs("fp8") == {"load_in_4bit": False, "load_in_fp8": True}
 
 
-@pytest.mark.parametrize("precision, most", [(None, 30.0), ("fp8", 18.5), ("nvfp4", 12.5)])
-def test_the_memory_check_counts_the_format(monkeypatch, precision, most):
+_DENSE = dict(
+    hidden_size = 64,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    intermediate_size = 128,
+    vocab_size = 100,
+)
+_MOE = dict(_DENSE, num_experts = 8, moe_intermediate_size = 32)
+
+
+@pytest.mark.parametrize(
+    "precision, base, most",
+    [
+        (None, _DENSE, 30.0),
+        ("fp8", _DENSE, 18.5),
+        ("nvfp4", _DENSE, 12.5),
+        # load_in_fp8 keeps the routed experts, most of the weights, in 16-bit.
+        ("fp8", _MOE, 30.0),
+        ("fp8_block", _MOE, 30.0),
+        ("fp8_block_experts", _MOE, 18.5),
+        ("nvfp4", _MOE, 12.5),
+        ("fp8", None, 30.0),
+    ],
+)
+def test_the_memory_check_counts_the_format(monkeypatch, precision, base, most):
     gb = 1024**3
+    base = base and SimpleNamespace(**base)
     monkeypatch.setattr(
         hardware, "estimate_fp16_model_size_bytes", lambda *_a, **_k: (20 * gb, "test")
     )
     monkeypatch.setattr(
         hardware, "_resolve_model_identifier_for_gpu_estimate", lambda name, **_k: name
     )
-    monkeypatch.setattr(hardware, "_load_config_for_gpu_estimate", lambda *_a, **_k: None)
+    monkeypatch.setattr(hardware, "_load_config_for_gpu_estimate", lambda *_a, **_k: base)
     needed, _ = hardware.estimate_required_model_memory_gb(
         "org/base", load_in_4bit = False, lora_base_precision = precision
     )
     assert most * 0.8 < needed <= most
+
+
+@pytest.mark.parametrize(
+    "precision, base, offloads",
+    [(None, _DENSE, True), ("fp8", _DENSE, False), ("fp8", _MOE, True), ("nvfp4", _MOE, False)]
+    + [("nvfp4", dict(_DENSE, quantization_config = {"quant_method": "x"}), True)],
+)
+def test_the_offload_check_counts_the_format(monkeypatch, precision, base, offloads):
+    from core.inference import inference
+
+    gb = 1024**3
+    cuda = SimpleNamespace(
+        is_available = lambda: True, device_count = lambda: 1, mem_get_info = lambda _i: (20 * gb, 0)
+    )
+    monkeypatch.setattr(inference, "torch", SimpleNamespace(cuda = cuda))
+    monkeypatch.setattr(inference, "_checkpoint_bytes", lambda *_a: 20 * gb)
+    monkeypatch.setattr(
+        hardware, "_load_config_for_gpu_estimate", lambda *_a, **_k: SimpleNamespace(**base)
+    )
+    kwargs = inference._offload_kwargs_for_fit(
+        "org/base", "sequential", False, mapped = False, lora_base_precision = precision
+    )
+    assert bool(kwargs) == offloads
 
 
 def test_the_exported_lora_keeps_the_note(tmp_path):

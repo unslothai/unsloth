@@ -180,11 +180,21 @@ def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
     return dict(kwargs)
 
 
-def base_precision_weight_share(precision: Optional[str]) -> float:
-    """Size of the loaded weights against the 16-bit checkpoint; embeddings, norms and the output head stay 16-bit."""
-    if precision in _LOAD_IN_FP8_PRECISIONS:
-        return 0.6
-    return 0.4 if precision in QUANTIZED_LORA_BASE_PRECISIONS else 1.0
+def base_precision_weight_share(precision: Optional[str], config: Any) -> float:
+    """Size of the loaded weights against the checkpoint of ``config``; embeddings, norms and the output head stay
+    16-bit. 1.0 for an already quantized checkpoint and for an MoE whose routed experts load_in_fp8 keeps in 16-bit."""
+    if precision not in QUANTIZED_LORA_BASE_PRECISIONS or getattr(
+        config, "quantization_config", None
+    ):
+        return 1.0
+    if precision not in _LOAD_IN_FP8_PRECISIONS:
+        return 0.4
+    if precision != "fp8_block_experts":
+        from utils.hardware.vram_estimation import extract_arch_config
+        arch = extract_arch_config(config) if config is not None else None
+        if arch is None or (arch.num_experts or 0) > 1:
+            return 1.0
+    return 0.6
 
 
 # Full Finetuning: the float8_training recipe Core trains the Linear layers with.

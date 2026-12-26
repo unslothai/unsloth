@@ -7564,7 +7564,7 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        stored_bytes = bnb_bytes = None
+        config = stored_bytes = bnb_bytes = None
         try:
             estimate_model = _resolve_model_identifier_for_gpu_estimate(
                 model_name, hf_token = hf_token
@@ -7596,7 +7596,7 @@ def estimate_required_model_memory_gb(
         elif lora_base_precision:
             from core.training.low_precision import base_precision_weight_share
 
-            base_gb = model_size_gb * base_precision_weight_share(lora_base_precision)
+            base_gb = model_size_gb * base_precision_weight_share(lora_base_precision, config)
             metadata["lora_base_precision"] = lora_base_precision
             required_gb = base_gb + max(base_gb * 0.3, min_buffer_gb)
         else:
