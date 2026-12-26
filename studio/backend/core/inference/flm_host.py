@@ -212,6 +212,20 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _is_ours(process: subprocess.Popen, port: int) -> bool:
+    """False only when another process demonstrably holds the port flm serve was given."""
+    # Run as a script, only this file's own folder is importable.
+    backend = str(Path(__file__).resolve().parents[2])
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+    except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
+        log(f"Could not check who holds port {port}: {exc}")
+        return True
+    return LlamaCppBackend._health_listener_is_ours(process, port)
+
+
 def _relay(process: subprocess.Popen, tail: list[str]) -> None:
     """Never stops reading: a full pipe would block flm serve mid-reply."""
     for line in process.stdout:  # type: ignore[union-attr]
@@ -414,10 +428,9 @@ def make_handler(
                     )
                     return
                 try:
-                    if (
-                        client.get(f"http://127.0.0.1:{port}/v1/models", timeout = 2.0).status_code
-                        == 200
-                    ):
+                    if client.get(
+                        f"http://127.0.0.1:{port}/v1/models", timeout = 2.0
+                    ).status_code == 200 and _is_ours(process, port):
                         break
                 except httpx.HTTPError:
                     pass
@@ -517,6 +530,12 @@ def exit_with_parent(parent_pid: int, serving: Serving) -> None:
     threading.Thread(target = wait, daemon = True, name = "parent-watch").start()
 
 
+class _HostServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows SO_REUSEADDR would share a port that another process already holds.
+    allow_reuse_address = sys.platform != "win32"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("cache_dir", type = Path)
@@ -531,10 +550,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     flm = Flm(args.cache_dir)
     serving = Serving()
     exit_with_parent(os.getppid(), serving)
-    server = ThreadingHTTPServer(
+    server = _HostServer(
         ("127.0.0.1", args.port), make_handler(flm, serving, os.environ.get("LEMONADE_API_KEY", ""))
     )
-    server.daemon_threads = True
     log(f"FastFlowLM host (no Lemonade) on 127.0.0.1:{args.port} using {flm.binary}")
     try:
         server.serve_forever()

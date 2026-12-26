@@ -10,7 +10,9 @@ import json
 import os
 import sys
 import textwrap
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -1027,6 +1029,52 @@ def test_a_port_taken_before_lemond_binds_it_is_retried_on_a_new_one(tmp_path, m
         assert len(handed) == 2
     finally:
         holder.close()
+        server.close()
+
+
+def test_a_squatter_answering_health_never_sees_the_key(tmp_path, monkeypatch):
+    seen = []
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    squatter = ThreadingHTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    ports = [squatter.server_port, LemonadeServer._find_free_port()]
+    monkeypatch.setattr(LemonadeServer, "_find_free_port", staticmethod(lambda: ports.pop(0)))
+    server = _server(tmp_path, _binary(tmp_path))
+    try:
+        server.start(timeout = 30)
+        assert server.port != squatter.server_port
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert seen == []
+    finally:
+        server.close()
+        squatter.shutdown()
+        squatter.server_close()
+
+
+def test_a_start_whose_port_owner_is_unknown_goes_on(tmp_path, monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    def denied(*args, **kwargs):
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil.Process, "net_connections", denied, raising = False)
+    monkeypatch.setattr(psutil, "net_connections", denied)
+    server = _server(tmp_path, _binary(tmp_path))
+    try:
+        server.start(timeout = 30)
+        assert server.is_alive()
+    finally:
         server.close()
 
 

@@ -473,10 +473,22 @@ class LemonadeServer:
             log_file.close()
 
     def _wait_ready(self, timeout: float) -> bool:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.managed_engine import _port_accepts
+
         deadline = time.monotonic() + timeout
+        owned = False
         while time.monotonic() < deadline:
             if not self.is_alive() or self._stop_requested.is_set():
                 return False
+            # The port was free until lemond bound it: send the key only to our own listener.
+            owned = owned or (
+                _port_accepts(self.base_url)
+                and LlamaCppBackend._health_listener_is_ours(self._process, self.port)
+            )
+            if not owned:
+                time.sleep(0.25)
+                continue
             try:
                 response = self._client.get(
                     f"{self.base_url}/v1/health", headers = self.headers(), timeout = 2.0

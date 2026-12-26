@@ -8,11 +8,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import subprocess
 import sys
 import textwrap
 import threading
 import zipfile
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -133,6 +135,52 @@ def test_flm_output_is_tagged_process_so_studio_drops_prompts_outside_a_load(cap
         ("Info", "Process"),
         ("Info", "FlmHost"),
     ]
+
+
+def test_a_load_never_adopts_another_process_on_flms_port(host, monkeypatch):
+    client, _, serving = host
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    squatter = ThreadingHTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    monkeypatch.setattr(fh, "_free_port", lambda: squatter.server_port)
+    try:
+        reply = client.post("/v1/load", json = {"model_name": "qwen3-0.6b-FLM"})
+    finally:
+        squatter.shutdown()
+        squatter.server_close()
+    assert reply.status_code == 500, reply.text
+    assert "failed to start" in reply.text
+    assert serving.port is None
+
+
+def test_the_ownership_check_imports_when_run_as_a_script(tmp_path):
+    """Studio starts flm_host.py by path, so only core/inference is importable at first."""
+    script = tmp_path / "probe.py"
+    script.write_text(
+        "import runpy, socket, subprocess, sys\n"
+        f"sys.path[0] = {str(Path(fh.__file__).parent)!r}\n"
+        f"m = runpy.run_path({fh.__file__!r}, run_name = 'probe')\n"
+        "s = socket.create_server(('127.0.0.1', 0))\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin = subprocess.PIPE)\n"
+        "print('ours', m['_is_ours'](p, s.getsockname()[1]))\n"
+        "p.kill()\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run(
+        [sys.executable, str(script)], capture_output = True, text = True, env = env, timeout = 120
+    )
+    assert "ours False" in done.stdout, done.stdout + done.stderr
+    assert "Could not check" not in done.stdout
 
 
 def test_the_key_is_required_except_for_live(host):
