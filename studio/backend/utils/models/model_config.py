@@ -3512,8 +3512,8 @@ def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
 
 
 def gguf_source_name(name: str, gguf_variant: Optional[str]) -> str:
-    """`owner/name:SIZE`, which is no path, for a size that the folder of that name lacks."""
-    return f"{name}:{gguf_variant}" if _hf_folder_gguf(name, gguf_variant) is None else name
+    """`owner/name:hub`, which is no path, for a size that the folder of that name lacks."""
+    return f"{name}:hub" if _hf_folder_gguf(name, gguf_variant) is None else name
 
 
 def _find_local_gguf_by_variant(

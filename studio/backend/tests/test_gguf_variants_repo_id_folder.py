@@ -190,7 +190,7 @@ def test_the_hub_is_only_probed_for_a_size_the_folder_lacks(folder_size, monkeyp
     monkeypatch.setattr(llama_cpp, "_hf_offline_if_unreachable", guard)
     monkeypatch.setattr(inference, "_estimate_disk_residency", lambda *_a: None)
     monkeypatch.setattr(inference.ModelConfig, "from_identifier", unresolved)
-    for size, expected in (("Q4_K_M", []), ("Q8_0", [True])):
+    for size, expected in (("Q4_K_M", []), ("Q8_0", [True]), ("weights/model-Q8_0", [True])):
         for route, request in (
             (inference.validate_model, ValidateModelRequest),
             (inference._load_model_impl, LoadRequest),
