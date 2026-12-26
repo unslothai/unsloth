@@ -135,13 +135,38 @@ function maxOf(values: readonly (number | null)[]): number | null {
   return best;
 }
 
+// A sample can arrive before the server identifies its quantization. Combine
+// aliases within each poll before taking peaks across different polls.
+function resolveSample(
+  sample: MonitorSample,
+  aliases: ReadonlyMap<string, string>,
+): MonitorSample {
+  if (!sample.byModel) return sample;
+  let merged: Map<string, ModelRates> | undefined;
+  for (const [bare, model] of aliases) {
+    const rates = sample.byModel.get(bare);
+    if (!rates) continue;
+    merged ??= new Map(sample.byModel);
+    const other = merged.get(model);
+    merged.delete(bare);
+    merged.set(model, {
+      decode: rates.decode + (other?.decode ?? 0),
+      prefill: rates.prefill + (other?.prefill ?? 0),
+    });
+  }
+  return merged ? { ...sample, byModel: merged } : sample;
+}
+
 /** Buckets keep peak token rates so a short reply still shows. */
 export function thinSamples(
-  samples: readonly MonitorSample[],
+  history: readonly MonitorSample[],
   limit: number,
+  api: ApiMonitorResponse | null = null,
 ): MonitorSample[] {
+  const aliases = modelAliases(api);
+  const samples = history.map((sample) => resolveSample(sample, aliases));
   if (samples.length <= limit) {
-    return [...samples];
+    return samples;
   }
   const size = Math.ceil(samples.length / limit);
   const thinned: MonitorSample[] = [];
@@ -208,7 +233,7 @@ export function throughputAt(
   const previousServerTime = previous?.server_time ?? null;
   const seen = phasesSeen(previous);
   const byModel = new Map<string, ModelRates>();
-  for (const entry of response.entries) {
+  for (const entry of monitorEntries(response)) {
     if (!isRequest(entry)) {
       continue;
     }
@@ -247,8 +272,6 @@ export function throughputAt(
   return { decode, prefill, byModel };
 }
 
-// A chat row may use the bare repository id while the serving id includes its GGUF variant.
-// Only bind server metadata when exactly one resident matches. Keep distinct request ids separate.
 function monitorServers(api: ApiMonitorResponse | null) {
   const servers = [...(api?.additional_models ?? [])];
   if (api?.active_model) {
@@ -268,6 +291,30 @@ function serverFor(api: ApiMonitorResponse, model: string) {
     ? exact
     : servers.filter((row) => row.model.startsWith(`${model}:`));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+// Chat and API traffic can name the same server with and without its GGUF
+// variant. Keep the full serving id unless the bare id is itself a server or
+// could refer to more than one loaded variant.
+function modelAliases(api: ApiMonitorResponse | null) {
+  const aliases = new Map<string, string>();
+  if (!api) return aliases;
+  for (const { model } of monitorServers(api)) {
+    const bare = model.split(":")[0];
+    if (bare && bare !== model && serverFor(api, bare)?.model === model) {
+      aliases.set(bare, model);
+    }
+  }
+  return aliases;
+}
+
+function monitorEntries(api: ApiMonitorResponse) {
+  const aliases = modelAliases(api);
+  if (!aliases.size) return api.entries;
+  return api.entries.map((entry) => {
+    const model = aliases.get(entry.model);
+    return model && isRequest(entry) ? { ...entry, model } : entry;
+  });
 }
 
 /** Queue snapshots are per resident server, not per request ID. Never
@@ -320,13 +367,8 @@ export function monitorModels(
   for (const sample of samples) {
     sample.byModel?.forEach((_, model) => names.add(model));
   }
-  if (api) {
-    for (const { model } of monitorServers(api)) {
-      const bare = model.split(":")[0];
-      if (names.has(bare) && serverFor(api, bare)?.model === model) continue;
-      names.add(model);
-    }
-  }
+  for (const { model } of monitorServers(api)) names.add(model);
+  for (const bare of modelAliases(api).keys()) names.delete(bare);
   return [...names].sort();
 }
 
@@ -346,7 +388,8 @@ export function scopeMonitor(
 ): ApiMonitorResponse | null {
   if (!api || model === null) return api;
   const server = serverFor(api, model);
-  const entries = api.entries.filter((row) => row.model === model);
+  const selected = server?.model ?? model;
+  const entries = monitorEntries(api).filter((row) => row.model === selected);
   const active = entries.filter(
     (row) => isRequest(row) && row.status === "running",
   ).length;
@@ -355,7 +398,7 @@ export function scopeMonitor(
     ...api,
     entries,
     active_requests: active,
-    active_model: server ? model : null,
+    active_model: server?.model ?? null,
     additional_models: [],
     context_length: server?.context_length,
     queue,
@@ -501,7 +544,7 @@ export function recentRequests(
   if (!response) {
     return [];
   }
-  return response.entries
+  return monitorEntries(response)
     .filter(isRequest)
     .sort((a, b) => b.started_at - a.started_at)
     .slice(0, limit);

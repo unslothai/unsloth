@@ -1587,8 +1587,12 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
   const now = latest(allSamples)?.t ?? Date.now();
   const samples = useMemo(
     () =>
-      thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
-    [allSamples, now, windowMs],
+      thinSamples(
+        samplesInWindow(allSamples, now, windowMs),
+        MAX_CHART_POINTS,
+        snapshot,
+      ),
+    [allSamples, now, windowMs, snapshot],
   );
   const [filter, setFilter] = useState<string | null>(null);
   const names = useMemo(

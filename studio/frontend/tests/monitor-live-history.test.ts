@@ -264,11 +264,122 @@ test("a non-primary reply stays identifiable on old backends and after rows roll
   assert.match(text, /Last reply \(other\): 85.0 tok\/s/);
 });
 
+test("bare and quantized Qwen requests share one row, filter and chart line", () => {
+  const bare = "unsloth/Qwen4-35B-A3B-GGUF";
+  const qwen = `${bare}:UD-Q8_K_XL`;
+  const gemma = "unsloth/gemma-4-E2B-it-GGUF:UD-Q4_K_XL";
+  const queue = { active: 1, capacity: 4, free: 3, queued: 0 };
+  const api = response(
+    [
+      entry({
+        id: "bare",
+        model: bare,
+        completion_tokens: 30,
+        tok_per_sec: 163,
+      }),
+      ...Array.from({ length: 10 }, (_, i) =>
+        entry({
+          id: String(i),
+          model: qwen,
+          completion_tokens: 10,
+          tok_per_sec: 127,
+        }),
+      ),
+      entry({
+        id: "live",
+        model: qwen,
+        status: "running",
+        running_phase: "token_generation",
+        live_tok_per_sec: 126,
+      }),
+      entry({ id: "other", model: gemma, completion_tokens: 5 }),
+    ],
+    {
+      active_model: qwen,
+      context_length: 1_048_576,
+      queue,
+      additional_models: [
+        { model: gemma, queue: { ...queue, active: 0, free: 4 } },
+      ],
+    },
+  );
+  const rows = modelRows(api);
+  assert.deepEqual(
+    rows.map((row) => row.model),
+    [qwen, gemma],
+  );
+  assert.equal(rows[0].requests, 12);
+  assert.equal(rows[0].running, 1);
+  assert.equal(rows[0].totals.outputTokens, 130);
+  assert.equal(rows[0].lastRate, 126);
+  assert.equal(rows[0].contextLength, 1_048_576);
+  assert.equal(rows[0].queue, queue);
+  assert.deepEqual(monitorSlots(api), { active: 1, capacity: 8, queued: 0 });
+  const selected = scopeMonitor(api, qwen);
+  assert.equal(selected?.entries.length, 12);
+  assert.equal(selected?.active_requests, 1);
+  assert.equal(scopeMonitor(api, bare)?.active_model, qwen);
+  assert.equal(api.entries[0].model, bare);
+
+  const running = response(
+    [
+      entry({
+        id: "chat",
+        model: bare,
+        status: "running",
+        running_phase: "token_generation",
+        live_tok_per_sec: 40,
+      }),
+      entry({
+        id: "api",
+        model: qwen,
+        status: "running",
+        running_phase: "token_generation",
+        live_tok_per_sec: 86,
+      }),
+    ],
+    { active_model: qwen },
+  );
+  const point = { ...sample(1), ...throughputAt(running, null) };
+  assert.deepEqual(monitorModels(api, [point]), [qwen, gemma]);
+  assert.equal(point.byModel?.size, 1);
+  assert.equal(modelRate(point, qwen, "decode"), 126);
+  assert.equal(point.decode, 126);
+});
+
+test("variant metadata arriving late reconciles history before thinning", () => {
+  const api = response([], { active_model: "repo:Q8" });
+  const points = [
+    {
+      ...sample(1),
+      decode: 100,
+      prefill: 40,
+      byModel: new Map([
+        ["repo", { decode: 60, prefill: 30 }],
+        ["repo:Q8", { decode: 40, prefill: 10 }],
+      ]),
+    },
+    {
+      ...sample(2),
+      decode: 90,
+      prefill: 0,
+      byModel: new Map([["repo:Q8", { decode: 90, prefill: 0 }]]),
+    },
+  ];
+  assert.deepEqual(monitorModels(api, points), ["repo:Q8"]);
+  const [peak] = thinSamples(points, 1, api);
+  assert.equal(modelRate(peak, "repo:Q8", "decode"), 100);
+  assert.equal(modelRate(peak, "repo:Q8", "prefill"), 40);
+  assert.equal(peak.decode, 100);
+  assert.equal(points[0].byModel.size, 2);
+});
+
 test("bare GGUF requests get slot metadata only for an unambiguous resident", () => {
   const api = response([entry({ model: "repo" })], {
     additional_models: [{ model: "repo:Q8", context_length: 65536 }],
   });
-  assert.deepEqual(monitorModels(api, []), ["local-model", "repo"]);
+  assert.deepEqual(monitorModels(api, []), ["local-model", "repo:Q8"]);
+  assert.equal(scopeMonitor(api, "repo:Q8")?.entries.length, 1);
   assert.equal(scopeMonitor(api, "repo")?.context_length, 65536);
   api.additional_models?.push({ model: "repo:Q4", context_length: 4096 });
   assert.deepEqual(monitorModels(api, []), [
@@ -279,6 +390,8 @@ test("bare GGUF requests get slot metadata only for an unambiguous resident", ()
   ]);
   assert.equal(scopeMonitor(api, "repo")?.context_length, undefined);
   assert.equal(scopeMonitor(api, "repo:Q4")?.context_length, 4096);
+  assert.equal(scopeMonitor(api, "repo:Q8")?.entries.length, 0);
+  assert.equal(scopeMonitor(api, "repo:Q4")?.entries.length, 0);
 });
 
 test("thinning preserves per-model peaks without adding peaks from different polls", () => {
@@ -831,7 +944,10 @@ test("model rows use server limits and leave unknown or ambiguous limits blank",
   );
   const rows = modelRows(api);
   assert.equal(rows.length, 2);
-  assert.equal(rows.find((row) => row.model === "repo")?.contextLength, 65536);
+  assert.equal(
+    rows.find((row) => row.model === "repo:Q8")?.contextLength,
+    65536,
+  );
   assert.equal(rows.find((row) => row.model === "past")?.contextLength, null);
   api.additional_models = [{ model: "repo:Q4", context_length: 4096 }];
   const limits = new Map(
