@@ -61,6 +61,17 @@ def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
         assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")
 
 
+@pytest.mark.parametrize("prompts", ["gpu"], indirect = True)
+@pytest.mark.parametrize("kind", ["grpo", "rloo", "online"])
+def test_rollout_prompts_follow_each_rows_template_options(prompts, kind):
+    seen = [text[text.index("<user>") :] for text in prompts[f"{kind}/options"]]
+    asked = {
+        f"<user>How warm is it?[effort=for-{name}][thinking={thinking}]<assistant>"
+        for name, thinking in zip(NAMES, (False, True))
+    }
+    assert set(seen) == asked and all(seen.count(text) == len(seen) / 2 for text in asked)
+
+
 def test_individually_encoded_function_schemas():
     from unsloth._row_tools import grpo_batch_tools, row_tools
 
@@ -69,7 +80,9 @@ def test_individually_encoded_function_schemas():
     strings = [json.dumps(first["function"]), json.dumps(second)]
     assert row_tools(strings) == [first, second]
     assert row_tools(json.dumps(strings)) == [first, second]
-    assert grpo_batch_tools([{"prompt": "query", "tools": strings}]) == [("query", [first, second])]
+    assert grpo_batch_tools([{"prompt": "query", "tools": strings}]) == [
+        ("query", [first, second], {})
+    ]
 
 
 def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
@@ -142,3 +155,157 @@ def test_prompts_rendered_one_by_one_are_left_padded():
     )
     assert out["input_ids"].tolist() == [[1, 2, 3, 4], [9, 9, 1, 2]]
     assert out["attention_mask"].tolist() == [[1, 1, 1, 1], [0, 0, 1, 1]]
+
+
+TEMPLATE = (
+    "{{ bos_token }}{% if tools %}T{% endif %}{% if enable_thinking is defined and not enable_thinking %}"
+    "off{% endif %}{{ reasoning_effort }}{{ thinking_budget }}{{ thinking }}{{ style }}"
+    "{% for m in messages %}{{ m.content }}{% endfor %}{% if add_generation_prompt %}>{% endif %}"
+)
+
+
+def test_row_template_options_are_the_variables_the_template_reads():
+    from unsloth._row_tools import row_template_options
+
+    def options(**row):
+        return row_template_options(row, TEMPLATE)
+
+    assert options(reasoning_effort = "low", enable_thinking = False, thinking_budget = 0) == {
+        "reasoning_effort": "low",
+        "enable_thinking": False,
+        "thinking_budget": 0,
+    }
+    nested = {"reasoning_effort": "low", "style": "terse", "enable_thinking": None, "unknown": 1}
+    for form in (nested, json.dumps(nested)):
+        # Arrow writes the options of the other rows as nulls: those stay with the template.
+        assert options(reasoning_effort = "high", chat_template_kwargs = form) == {
+            "reasoning_effort": "low",
+            "style": "terse",
+        }
+    # Only the nested column reaches other variables, and a text column "thinking" is a reasoning trace.
+    assert options(style = "terse", thinking = "First, I add") == {}
+    assert options(thinking = True) == {"thinking": True}
+    owned = {"chat_template": "x", "tools": [1], "messages": [], "tokenize": False}
+    owned.update(add_generation_prompt = False, padding = True, bos_token = "x", return_dict = False)
+    assert options(chat_template_kwargs = owned) == {}
+    assert row_template_options({"chat_template_kwargs": {"style": "a"}}, None) == {}
+    assert row_template_options({"thinking": True}, {"default": "", "tool": TEMPLATE}) == {
+        "thinking": True
+    }
+
+
+def _trainer(render, rows, **kwargs):
+    from types import SimpleNamespace
+
+    from unsloth._row_tools import grpo_batch_tools
+
+    processing_class = SimpleNamespace(
+        apply_chat_template = render, chat_template = TEMPLATE, pad_token_id = 9
+    )
+    return SimpleNamespace(
+        processing_class = processing_class,
+        _unsloth_batch_tools = grpo_batch_tools(rows),
+        **kwargs,
+    )
+
+
+def test_equal_rows_keep_the_batched_render_and_mixed_rows_do_not(monkeypatch):
+    from unsloth._row_tools import grpo_batch_tools, grpo_chat_template
+
+    seen = []
+
+    def render(
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        seen.append((len(conversation), kwargs.pop("reasoning_effort", None), tools))
+        assert kwargs == {"tokenize": True, "add_generation_prompt": True}
+        return {"input_ids": [[len(seen)] for _ in conversation]}
+
+    def run(rows, **kwargs):
+        prompts = [row["prompt"] for row in rows]
+        seen.clear()
+        return grpo_chat_template(_trainer(render, rows), prompts)(
+            conversation = prompts, tokenize = True, add_generation_prompt = True, **kwargs
+        )["input_ids"]
+
+    prompt = [{"role": "user", "content": "Same question"}]
+    low = {"prompt": prompt, "chat_template_kwargs": {"reasoning_effort": "low", "tokenize": False}}
+    high, plain = {"prompt": prompt, "reasoning_effort": "high"}, {"prompt": prompt}
+    assert run([low, low, low], reasoning_effort = "medium") == [[1]] * 3
+    assert seen == [(3, "low", None)]
+    assert run([low, high, plain], reasoning_effort = "medium") == [[1], [2], [3]]
+    assert seen == [(1, "low", None), (1, "high", None), (1, "medium", None)]
+    menu = _tools("f")
+    run([{**low, "tools": menu}, high])
+    assert seen == [(1, "low", menu), (1, "high", None)]
+    # The trainer's own tools win over a row's, as before.
+    run([low, low], tools = menu)
+    assert seen == [(2, "low", menu)]
+    monkeypatch.setenv("UNSLOTH_ROW_TEMPLATE_OPTIONS", "0")
+    assert grpo_batch_tools([low, high]) is None
+
+
+def test_pictures_padded_to_the_batch_come_from_one_render():
+    import torch
+
+    from unsloth._row_tools import grpo_chat_template
+
+    sizes = {"a": 2, "b": 3}
+
+    def render(conversation, **kwargs):
+        width = max(sizes[prompt[0]["content"]] for prompt in conversation)
+        extra = 1 if kwargs.get("enable_thinking") is False else 0
+        return {
+            "input_ids": [[7] * (4 + extra) for _ in conversation],
+            "pixel_values": torch.ones(len(conversation), width),
+        }
+
+    rows = [
+        {"prompt": [{"role": "user", "content": "a"}], "enable_thinking": False},
+        {"prompt": [{"role": "user", "content": "b"}]},
+    ]
+    prompts = [row["prompt"] for row in rows]
+    out = grpo_chat_template(_trainer(render, rows), prompts)(conversation = prompts)
+    assert [len(ids) for ids in out["input_ids"]] == [5, 4]
+    assert out["pixel_values"].shape == (2, 3)
+
+
+def test_later_renders_of_a_row_keep_its_options():
+    from unsloth._row_tools import grpo_chat_template, row_prompt_text, row_tool_suffix_ids
+
+    seen = []
+
+    def render(conversation, **kwargs):
+        seen.append(kwargs.get("enable_thinking"))
+        return "text" if kwargs.get("tokenize") is False else {"input_ids": [[1]]}
+
+    prompt = [{"role": "user", "content": "Same question"}]
+    rows = [{"prompt": prompt, "enable_thinking": value} for value in (False, True)]
+    trainer = _trainer(render, rows, chat_template_kwargs = {"enable_thinking": None})
+
+    # The text whose picture token types the training forward takes.
+    text = row_prompt_text(trainer, [prompt, prompt])
+    for _ in rows:
+        text({"prompt": prompt}, trainer.processing_class, **trainer.chat_template_kwargs)
+    assert seen == [False, True]
+
+    # TRL renders an environment's batch prompt by prompt.
+    seen.clear()
+    for index in range(2):
+        grpo_chat_template(trainer, [prompt, prompt], index)(conversation = [prompt])
+    assert seen == [False, True]
+
+    # The tokens of a tool result end in the next generation prompt.
+    trainer._get_tool_suffix_ids = lambda messages: dict(trainer.chat_template_kwargs)
+    assert row_tool_suffix_ids(trainer, [], 1) == {"enable_thinking": True}
+    assert trainer.chat_template_kwargs == {"enable_thinking": None}
+    trainer._unsloth_batch_tools = None
+    assert row_tool_suffix_ids(trainer, [], 1) == {"enable_thinking": None}
+
+
+def test_online_dpo_hands_over_columns():
+    from unsloth._row_tools import grpo_batch_tools
+    columns = {"prompt": ["a", "b"], "enable_thinking": [False, None], "other": 3}
+    assert grpo_batch_tools(columns) == [("a", None, {"enable_thinking": False}), ("b", None, {})]
