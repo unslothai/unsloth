@@ -7,6 +7,7 @@ import contextlib
 import math
 import os
 import threading
+import traceback
 import weakref
 from typing import Optional
 
@@ -1732,7 +1733,8 @@ def _codes_in_place_of_the_master(weight) -> Int8LoRABaseState:
     torch.cuda.empty_cache()
     try:
         return Int8LoRABaseState(weight, device)
-    except BaseException:
+    except BaseException as error:
+        traceback.clear_frames(error.__traceback__)  # they hold the half-made codes
         weight.data = weight.data.to(device)
         raise
 

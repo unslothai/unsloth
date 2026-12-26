@@ -3,6 +3,7 @@
 """The int8 LoRA base is a speed step: a card without room for a second copy of the weights still trains."""
 
 import types
+import weakref
 
 import pytest
 import torch
@@ -51,6 +52,29 @@ def test_codes_come_from_host_ram_when_the_card_is_full(monkeypatch):
     # Nothing to give up when the 16-bit weight has to stay on the card.
     with pytest.raises(OOM):
         IL.attach_int8_lora_base(_layer(), offload = False)
+
+
+def test_a_failed_second_try_frees_its_codes_and_gives_the_weight_back(monkeypatch):
+    monkeypatch.setattr(FL, "_OFFLOAD_CPU_WEIGHTS", True)
+    codes = []
+
+    def full(
+        self,
+        weight,
+        device = None,
+    ):
+        self.wq = torch.empty(8)
+        codes.append(weakref.ref(self.wq))
+        raise OOM("no room at all")
+
+    monkeypatch.setattr(IL.Int8LoRABaseState, "__init__", full)
+    layer = _layer()
+    values = layer.weight.detach().clone()
+    with pytest.raises(OOM) as caught:
+        IL.attach_int8_lora_base(layer, offload = True)
+    assert len(codes) == 2 and caught.tb is not None
+    assert [ref() for ref in codes] == [None, None]
+    assert torch.equal(layer.weight, values) and "_unsloth_fp8_lora" not in layer.__dict__
 
 
 @pytest.mark.parametrize("rows", [16, 100, 4096])
