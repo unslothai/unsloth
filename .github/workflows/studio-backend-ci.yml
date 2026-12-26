@@ -321,7 +321,7 @@ jobs:
         #
         # -n 4 verified order-independent (same failure set as serial).
         #
-        # test_streaming_stripper is ignored here and run serially below, for the reason
+        # test_streaming_stripper is ignored here and run serially below.
         # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
         #
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.

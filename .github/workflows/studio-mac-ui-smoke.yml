@@ -154,7 +154,7 @@ jobs:
         # Runs alongside Install Unsloth; the wait-all step settles it before any step reads its output.
         id: pw_install
         background: true
-        # Pinned <1.58, and --with-deps is omitted because it installs Linux apt packages.
+        # Pinned <1.58: the macOS drivers crash in pipeTransport.js, patched below. No --with-deps: it installs Linux apt packages.
         run: |
           pip install 'playwright>=1.55,<1.58'
           python -m playwright install chromium webkit

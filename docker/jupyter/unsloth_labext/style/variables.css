@@ -1,4 +1,4 @@
-/* root is safe since this file loads only for Unsloth Dark. */
+/* :root is safe since this file loads only for Unsloth Dark. */
 :root {
   --jp-layout-color0: hsl(70, 8%, 12%);
   --jp-layout-color1: hsl(70, 8%, 15%);

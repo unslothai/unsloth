@@ -201,6 +201,7 @@ jobs:
     # `cond && A || B` ternary silently yields the other account's token when the first is empty.
     strategy:
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    # Must exceed launch.py's worst case: a killed runner skips release() and the kernel keeps billing.
     timeout-minutes: 260
     concurrency:
       group: kaggle-t4-account-${{ needs.gate.outputs.account }}-notebook-${{ inputs.slot || '1' }}

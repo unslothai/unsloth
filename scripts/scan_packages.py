@@ -1811,7 +1811,7 @@ _MARKER_ENV_VARS = (
 
 
 def _marker_can_hold_without_extras(parsed) -> bool:
-    """True for sys_platform == 'win32' and python_version >= '3.8' or extra == 'dev'; no extra is requested."""
+    """True when some target satisfies the marker with no extra requested, e.g. `sys_platform == 'win32'`."""
     groups: list[list[bool]] = [[]]
     for item in parsed:
         if isinstance(item, list):
