@@ -61735,7 +61735,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,
