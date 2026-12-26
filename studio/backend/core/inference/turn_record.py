@@ -1159,6 +1159,8 @@ class _Sent(NamedTuple):
     between: list[dict]
     # Of the turn before it, as the reset saved it.
     exchanges: int
+    # The chat is known to be longer than this many tokens.
+    over: int
 
 
 # By account and chat. In memory: without this process the server's prompt cache is gone too.
@@ -1180,7 +1182,7 @@ class TurnRecord:
         self._extends = extends
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
-        self.exchanges = 0
+        self.exchanges = self.over = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1205,6 +1207,7 @@ class TurnRecord:
         sent: list[dict],
         source: Optional[list[dict]],
         exchanges: int = 0,
+        over: int = 0,
     ) -> None:
         """Notes a cut of ``messages`` down to ``kept`` that was made while a turn ran."""
         self._sent = None
@@ -1219,7 +1222,9 @@ class TurnRecord:
         end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
         if source and start is not None and (cut.get("id") and end > start + 1 if cut else left):
             self._request = sent[start]
-            self._sent = _Sent(cut, _said(source), sent[:start], sent[start + 1 : end], exchanges)
+            self._sent = _Sent(
+                cut, _said(source), sent[:start], sent[start + 1 : end], exchanges, over
+            )
         if self._chat is None:
             return
         with _SENT_LOCK:
@@ -1269,7 +1274,7 @@ class TurnRecord:
         if found is None:
             return None
         sent, asked, run = found
-        self.exchanges = sent.exchanges
+        self.exchanges, self.over = sent.exchanges, sent.over
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )
@@ -1508,16 +1513,17 @@ def fit_as_sent(
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
     """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
+    if any(map(turn_record.owns, messages)):
+        return None  # A later step of the same message.
     prompt = turn_record.goes_on(messages)
     target = prompt_budget(context_length, max_tokens)
     if prompt is None or (after := count_tokens(prompt)) > target:
         return None
-    if _counted_overflow(messages, target, count_tokens, estimate_message) is None:
+    before = max(target + 1, sum(map(estimate_message, messages)))
+    if turn_record.over < target:
         before = count_tokens(list(messages))
         if before <= target:
             return None
-    else:
-        before = max(target + 1, sum(map(estimate_message, messages)))
     alive = {id(message) for message in prompt}
     dropped = sum(
         id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages
@@ -1623,7 +1629,7 @@ def fit_without_reset(
         count_tokens = count_tokens,
         searchable = searchable,
     )
-    turn_record.remember(messages, kept, projected, source)
+    turn_record.remember(messages, kept, projected, source, over = 0 if force else prompt_target)
     return projected, {
         "dropped_messages": len(messages) - len(kept),
         "prompt_tokens_before": before,

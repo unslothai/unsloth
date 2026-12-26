@@ -1377,7 +1377,8 @@ def fit_checkpoint_context(
             messages, projected, current_tokens, receipt_limit, count_tokens
         )
     if is_new_epoch and turn_record is not None:
-        turn_record.remember(messages, fitted, projected, checkpoint_source, retained)
+        over = prompt_target if initial_tokens > prompt_target else 0
+        turn_record.remember(messages, fitted, projected, checkpoint_source, retained, over)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
