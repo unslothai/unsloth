@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -18,6 +19,7 @@ from core.inference.diffusion_families import (
     family_sd_cpp_supported,
     named_variant_base,
     resolve_base_repo,
+    sd_cpp_text_encoder_quant,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,6 +42,28 @@ _HOSTED_COMPANIONS_MIB = {
     "qwen-image-edit": 8801,
 }
 _TABLE_ROUNDING_MIB = 64
+
+# The engine's text encoder files: Q4_K_M where a small Windows PC takes that, else the usual one.
+_ENGINE_ENCODER_MIB = {
+    "flux.2-klein": (2382, 7678),
+    "flux.2-klein-9b": (4795, 15629),
+    "flux.3-klein": (4082,),
+    "flux.3-klein-base": (4082,),
+    "qwen-image-2.1": (6015,),
+    "z-image": (2382, 7678),
+}
+
+# Curated image GGUFs, for the page's marks.
+_LISTED_GGUFS = (
+    "unsloth/FLUX.2-klein-4B-GGUF",
+    "unsloth/FLUX.2-klein-9B-GGUF",
+    "unsloth/Z-Image-Turbo-GGUF",
+    "unsloth/flux-3-image-klein-GGUF",
+    "unsloth/flux-3-image-klein-base-GGUF",
+    "unsloth/Qwen-Image-2.1-GGUF",
+    "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+)
+_LISTED_UP_TO_RAM_MIB = 20480
 
 # Cached so the plan and the load of one pick answer alike.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
@@ -69,7 +93,13 @@ def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network:
     return int(size)
 
 
-def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> bool:
+def _outgrows(
+    fam: DiffusionFamily,
+    base: str,
+    gguf_bytes: int,
+    target: Any,
+    best: Any = None,
+) -> bool:
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
     from core.inference.diffusion_memory import (
         apu_memory_at_best,
@@ -88,7 +118,7 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
     if target.backend == "mps":
         memory = mac_memory_at_best(target)
     else:
-        memory, ram = apu_memory_at_best(target) or (None, None)
+        memory, ram = best or apu_memory_at_best(target) or (None, None)
         headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if table is None or memory is None:
         return False
@@ -111,13 +141,34 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
     return ram is None or not apu_pool_offload_fits(plan, fam.name, ram_mib = ram)
 
 
-def _native_holds(gguf_bytes: int, target: Any) -> bool:
+def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
+    """MiB of the encoder files the native engine loads under Windows; None for a family without a measured load."""
+    name = "flux.2-klein-9b" if fam.name == "flux.2-klein" and "9b" in base.lower() else fam.name
+    sizes = _ENGINE_ENCODER_MIB.get(name)
+    if sizes is None:
+        return None
+    return sizes[0 if "Q4_K_M" == sd_cpp_text_encoder_quant() else -1]
+
+
+def _native_holds(
+    fam: DiffusionFamily,
+    base: str,
+    gguf_bytes: int,
+    target: Any,
+    best: Any = None,
+) -> bool:
     from core.inference import diffusion_memory as dm
 
     if target.backend != "mps":
-        best = dm.apu_memory_at_best(target)
-        room = 0 if best is None else int(best[0].free_mib) - _ENGINE_GPU_MARGIN_MIB
-        return gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB <= room
+        best = best or dm.apu_memory_at_best(target)
+        if best is None:
+            return False
+        need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
+        if sys.platform == "win32":
+            encoder = _windows_encoder_mib(fam, base)
+            if encoder is None or need + encoder + dm.SHARED_GPU_KEEP_FREE_MIB > best[1]:
+                return False
+        return need <= int(best[0].free_mib) - _ENGINE_GPU_MARGIN_MIB
     total, _free = dm._system_memory_mib()
     if total is None:
         return False
@@ -176,7 +227,54 @@ def gguf_outgrows_torch(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
-        return bool(size) and _native_holds(size, target) and _outgrows(fam, base, size, target)
+        return (
+            bool(size)
+            and _native_holds(fam, base, size, target)
+            and _outgrows(fam, base, size, target)
+        )
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine
         logger.debug("native route: could not size %s: %s", repo_id, exc)
         return False
+
+
+# The status route asks every few seconds.
+_LARGEST: dict[int, dict[str, float]] = {}
+
+
+def largest_gguf_gib() -> dict[str, float]:
+    """The largest file of each listed GGUF repo that loads on a PC whose Radeon shares 16 GB of RAM; {} elsewhere."""
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion_families import detect_family
+
+    target = resolve_diffusion_device_target()
+    total, _free = dm._system_memory_mib()
+    if target.backend != "rocm" or total is None or total > _LISTED_UP_TO_RAM_MIB:
+        return {}
+    best = dm.apu_memory_at_best(target)
+    if best is None:
+        return {}
+    if total in _LARGEST:
+        return _LARGEST[total]
+    native = os.environ.get(APU_NATIVE_WHEN_SHORT_ENV, "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    found = {}
+    for repo in _LISTED_GGUFS:
+        fam = detect_family(repo)
+        if fam is None:
+            continue
+        base = resolve_base_repo(fam, named_variant_base(fam, repo, None))
+        loads = lambda mib: (  # noqa: E731, B023
+            (native and _native_holds(fam, base, mib << 20, target, best))
+            or not _outgrows(fam, base, mib << 20, target, best)
+        )
+        low, high = 0, total
+        while high - low > 16:
+            middle = (low + high) // 2
+            low, high = (middle, high) if loads(middle) else (low, middle)
+        found[repo.lower()] = round(low / 1024, 2)
+    _LARGEST[total] = found
+    return found

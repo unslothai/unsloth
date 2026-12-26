@@ -10,6 +10,7 @@ import {
   IMAGE_CATALOG,
   VIDEO_CATALOG,
   catalogToModelOptions,
+  classifyMediaGgufFit,
   ggufFirst,
   groupForRepoId,
   isSmallSharedGpu,
@@ -78,4 +79,13 @@ test("both image lists take their order from pinnedGroupsFor", () => {
   const src = (path: string) => readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
   assert.match(src("model-picker/components/model-selector/pickers.tsx"), /pinnedGroupsFor\(catalog, hostClass, smallSharedGpu\)/);
   assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*smallSharedGpu,\s*\),\s*\];/);
+});
+
+test("the server's size limit marks the files that do not load there, and clears the ones that do", () => {
+  const gib = 1024 ** 3;
+  // A 16 GB Windows PC: 6.1 GB for the GPU, FLUX.2 klein 4B up to 3.7 GB.
+  assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0), "fits");
+  assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0, 3.7), "oom");
+  assert.equal(classifyMediaGgufFit(2.4 * gib, 6.1, 0, 3.7), "fits");
+  assert.equal(classifyMediaGgufFit(2.4 * gib, 6.1, 0, 0), "oom");
 });

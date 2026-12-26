@@ -31,7 +31,8 @@ Z = ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf", 3672)
 Z_Q8 = (Z[0], "z-image-turbo-Q8_0.gguf", 6890)
 KLEIN3 = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 3497)
 QWEN = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 12683)
-PICKS = (KLEIN, KLEIN_BF16, Z, Z_Q8, KLEIN3, QWEN)
+QWEN21 = ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", 4005)
+PICKS = (QWEN21, KLEIN, KLEIN_BF16, Z, Z_Q8, KLEIN3, QWEN)
 
 
 @pytest.fixture
@@ -66,6 +67,11 @@ def ryzen(monkeypatch):
                 dm, "windows_apu_share_mib", lambda *_a, whole = False: (int(pool * 1024),) * 2
             )
         monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gib * 1024, 0))
+        monkeypatch.setattr(
+            "core.inference.host_pinning.rocm_is_integrated", lambda *_a: integrated
+        )
+        monkeypatch.setattr(route, "_LARGEST", {})
+        monkeypatch.delenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", raising = False)
         monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda _torch: True))
         target = DiffusionDeviceTarget(
             device = "cuda",
@@ -97,6 +103,7 @@ def _outgrows(pick, **kwargs):
         (16, KLEIN, True),
         (16, KLEIN3, True),
         (16, Z, None),  # Windows: 3,672 + 2,048 + 512 MiB are more than its 6,144
+        (16, QWEN21, None),  # Windows: its encoder does not fit beside it
         (32, KLEIN, False),
         (32, KLEIN3, False),
         (32, Z, False),
@@ -123,6 +130,40 @@ def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
         r.predict_engine(fam, **pick, outgrows_torch = _outgrows(KLEIN), engine = "diffusers")
         == "diffusers"
     )
+
+
+def test_the_page_learns_which_files_load(ryzen):
+    from core.inference.mac_native_route import largest_gguf_gib
+
+    ryzen(16)
+    linux = largest_gguf_gib()
+    ryzen(16, windows = True)
+    windows = largest_gguf_gib()
+    for repo, name, mib in PICKS[:-1]:
+        if repo.lower() not in linux:
+            continue
+        for limits, on_windows in ((linux, False), (windows, True)):
+            ryzen(16, on_windows)
+            assert (mib / 1024 <= limits[repo.lower()]) is _outgrows((repo, name)), name
+    ryzen(32)
+    assert largest_gguf_gib() == {}
+    ryzen(16, integrated = False)
+    assert largest_gguf_gib() == {}
+
+
+def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):
+    from core.inference.diffusion_families import sd_cpp_text_encoders_for
+
+    names = lambda: [  # noqa: E731
+        sd_cpp_text_encoders_for(detect_family(p[0]), p[0], p[1])[0][1] for p in (KLEIN, Z)
+    ]
+    ryzen(16, windows = True)
+    assert names() == ["Qwen3-4B-Q4_K_M.gguf"] * 2
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "q8_0")
+    assert names() == ["Qwen3-4B-Q8_0.gguf"] * 2
+    for pc in (dict(ram_gib = 16), dict(ram_gib = 32, windows = True)):
+        ryzen(**pc)
+        assert names() == ["Qwen3-4B-BF16.gguf"] * 2
 
 
 def test_a_failed_engine_download_is_named_instead_of_pytorchs_refusal(ryzen, monkeypatch):
@@ -164,6 +205,7 @@ def engine_host(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_mmap_keeps_cpu_repack", lambda _binary: True)
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda *_a: True)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_vae_tile_size_in_pixels", lambda _binary: True)
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     sizes = {"diffusion_model": 2484, "llm": 7678, "vae": 160}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
@@ -173,17 +215,21 @@ def engine_host(monkeypatch, tmp_path):
         integrated = True,
         device = "cuda",
         offload = (),
+        gpu_mib = 7500,
     ):
         monkeypatch.setattr(
             "core.inference.host_pinning.rocm_is_integrated", lambda *_a: integrated
         )
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (16 * 1024, free_mib))
+        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
+        monkeypatch.setattr(dm, "_cuda_memory_reading", lambda _b: (gpu_mib, 7800, "", None))
         return sd_cpp_backend._with_mmap_when_ram_short(
             offload,
             sd_cpp_args.SdCppModelFiles(**{k: k for k in sizes}),
             "/x/sd-server",
             device,
             threading.Event(),
+            "flux.2-klein",
         )
 
     return flags
@@ -192,16 +238,30 @@ def engine_host(monkeypatch, tmp_path):
 SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
 
 
+def _tile(px):
+    return ("--vae-tiling", "--vae-tile-size", str(px))
+
+
+def test_the_decode_takes_tiles_that_fit_beside_the_image_model(engine_host, monkeypatch):
+    assert engine_host(11000, gpu_mib = 5200) == SHARED + _tile(768)
+    assert engine_host(7000) == SHARED + _tile(768)
+    monkeypatch.setattr("core.inference.diffusion_memory.sys.platform", "win32")
+    monkeypatch.setattr(dm, "windows_apu_share_mib", lambda *_a, whole = False: (7500, 7800))
+    # The encoder's pages count as used there.
+    assert engine_host(13000)[-1] == "256"
+    assert engine_host(16000)[-1] == "1024"
+
+
 def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_host):
-    assert engine_host(11000) == SHARED
-    # 10,322 of weights + 3,072 for the system + 2,048 to compute in
-    assert engine_host(15442) == ()
-    assert engine_host(15441) == SHARED
+    assert engine_host(11000) == SHARED + _tile(1024)
+    # 10,322 of weights + 3,072 for the system + 3,072 to compute in
+    assert engine_host(16466) == ()
+    assert engine_host(16465) == SHARED + _tile(1024)
     assert engine_host(None) == ()
 
 
 def test_the_processor_fallback_drops_them():
-    assert sd_cpp_backend._cpu_backend_offload(SHARED, None, None) == []
+    assert sd_cpp_backend._cpu_backend_offload(SHARED + _tile(768), None, None) == []
 
 
 def test_cards_and_picked_memory_modes_are_unchanged(engine_host):

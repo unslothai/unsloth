@@ -3527,16 +3527,21 @@ def _settled_host_spare_mib(
 
 
 # What sd.cpp computes in beside the weights.
-_SHARED_GPU_COMPUTE_MIB = 2048
+_SHARED_GPU_COMPUTE_MIB = 3072
 # --params-backend ends auto-fit, which reads an encoder larger than the free RAM into memory instead of mapping it.
 _SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
 
 
 def _shared_gpu_flags(
-    files: Any, binary: Optional[str], device: Optional[str], cancel_event: threading.Event
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+    family: Optional[str] = None,
 ) -> tuple[str, ...]:
     """A Radeon that shares the RAM: sd.cpp's auto-fit counts its memory and the RAM apart and fills both. When they do
-    not hold everything, the text encoder runs on the processor straight from its file, whose pages can be dropped."""
+    not hold everything, the text encoder runs on the processor straight from its file, whose pages can be dropped, and
+    the picture is decoded in tiles that fit beside the image model."""
     from core.inference.host_pinning import rocm_is_integrated
 
     if device != "cuda" or not rocm_is_integrated():
@@ -3554,7 +3559,28 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
-    return _SHARED_GPU_FLAGS
+    return _SHARED_GPU_FLAGS + _shared_gpu_vae_tile(files, binary, family)
+
+
+def _shared_gpu_vae_tile(
+    files: Any, binary: Optional[str], family: Optional[str]
+) -> tuple[str, ...]:
+    try:
+        from core.inference.diffusion_memory import shared_gpu_room_mib
+        from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+
+        encoders = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
+        vae = file_mib(getattr(files, "vae", None))
+        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders)
+        if room is None or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
+            return ()
+        tile = sd_cpp_args_mod.gpu_vae_tile_size(
+            room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
+        )
+    except Exception as exc:  # noqa: BLE001 -- unread: sd.cpp retries a refused decode in tiles
+        logger.debug("sd_cpp.vae_tile: shared memory unreadable: %s", exc)
+        return ()
+    return ("--vae-tiling", "--vae-tile-size", str(tile)) if tile else ()
 
 
 def _with_mmap_when_ram_short(
@@ -3563,11 +3589,12 @@ def _with_mmap_when_ram_short(
     binary: Optional[str],
     device: Optional[str],
     cancel_event: threading.Event,
+    family: Optional[str] = None,
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
     flags = tuple(offload or ())
     if not flags:
-        return _shared_gpu_flags(files, binary, device, cancel_event)
+        return _shared_gpu_flags(files, binary, device, cancel_event, family)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
@@ -3732,7 +3759,7 @@ def _cpu_backend_offload(
     family: Optional[str] = None,
 ) -> list[str]:
     """A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
-    if tuple(flags or ()) == _SHARED_GPU_FLAGS:
+    if tuple(flags or ())[: len(_SHARED_GPU_FLAGS)] == _SHARED_GPU_FLAGS:
         return []
     flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
@@ -4810,7 +4837,7 @@ class SdCppDiffusionBackend:
                     # A started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
                     offload = _with_mmap_when_ram_short(
-                        offload, files, server_binary, device, cancel_event
+                        offload, files, server_binary, device, cancel_event, fam.name
                     )
                     try:
                         server_offload = _offload_with_device_pin_impl(
@@ -4890,7 +4917,12 @@ class SdCppDiffusionBackend:
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
                     offload = _with_mmap_when_ram_short(
-                        offload, files, getattr(engine, "binary", None), device, cancel_event
+                        offload,
+                        files,
+                        getattr(engine, "binary", None),
+                        device,
+                        cancel_event,
+                        fam.name,
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
@@ -6331,7 +6363,12 @@ class SdCppDiffusionBackend:
             else:
                 # Free RAM may have changed since the load.
                 offload = _with_mmap_when_ram_short(
-                    state.offload_flags, state.files, old_server.binary, state.device, cancel
+                    state.offload_flags,
+                    state.files,
+                    old_server.binary,
+                    state.device,
+                    cancel,
+                    getattr(state.family, "name", None),
                 )
                 state = replace(state, offload_flags = offload)
             started = self._start_replacement(

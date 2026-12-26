@@ -3617,6 +3617,15 @@ _SD_CPP_REQUANTABLE_TE_REPOS = frozenset(
 
 def sd_cpp_text_encoder_quant() -> Optional[str]:
     """The ``UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT`` file tag (``BF16`` / ``Q8_0`` / ``Q4_K_M``), else None."""
+    tag = _picked_text_encoder_quant()
+    if tag is None:
+        from .diffusion_memory import small_windows_radeon_pc
+        if small_windows_radeon_pc():
+            return "Q4_K_M"
+    return tag
+
+
+def _picked_text_encoder_quant() -> Optional[str]:
     raw = (os.environ.get(SD_CPP_TEXT_ENCODER_QUANT_ENV) or "").strip().lower()
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
@@ -3641,7 +3650,7 @@ _SD_CPP_TEXT_ENCODER_CACHED_ORDER = ("BF16", "Q8_0", "Q4_K_M")
 def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str) -> tuple[str, ...]:
     """Other precisions a cache-only load may use: defaults moved to BF16 after builds cached
     Q8_0 / Q4_K_M. Empty under UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT (explicit pick honoured)."""
-    if sd_cpp_text_encoder_quant() is not None:
+    if _picked_text_encoder_quant() is not None:
         return ()
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()

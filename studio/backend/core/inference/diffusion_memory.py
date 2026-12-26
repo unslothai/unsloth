@@ -1657,6 +1657,35 @@ def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
     ), ram
 
 
+# What a 16 GB PC keeps for the desktop while a picture is made there.
+SHARED_GPU_KEEP_FREE_MIB = 1536
+# Under Windows the pages of a mapped file count as used while the engine reads them, so the encoder takes RAM there.
+_SMALL_WINDOWS_PC_MIB = 20480
+
+
+def small_windows_radeon_pc() -> bool:
+    """A Windows PC with 16 GB of RAM shared with a Radeon. False before PyTorch is loaded, which polled routes avoid."""
+    if sys.platform != "win32" or "torch" not in sys.modules:
+        return False
+    from core.inference.host_pinning import rocm_is_integrated
+
+    total, _free = _system_memory_mib()
+    return total is not None and total <= _SMALL_WINDOWS_PC_MIB and rocm_is_integrated()
+
+
+def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
+    """MiB the GPU can take now beside ``resident_mib`` of weights, on a Radeon that shares the RAM."""
+    free = _cuda_memory_reading("rocm")[0]
+    ram = _available_system_memory_mib()
+    if free is None or ram is None:
+        return None
+    ram -= SHARED_GPU_KEEP_FREE_MIB
+    if sys.platform == "win32":
+        free = min(free, (windows_apu_share_mib(whole = True) or (free, 0))[0])
+        ram -= encoder_mib
+    return max(0, min(int(free), int(ram)) - resident_mib)
+
+
 def _metal_working_set_mib() -> tuple[Optional[int], int]:
     """(Metal's recommended working set, what this process already holds in Metal) in MiB, or (None, 0) when torch
     cannot report it (``recommended_max_memory`` arrived in torch 2.5)."""

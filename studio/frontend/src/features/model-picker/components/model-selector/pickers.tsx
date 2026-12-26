@@ -2945,6 +2945,7 @@ function GgufVariantExpander({
 
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const anyBudgetGb = (gpuGb ?? 0) > 0 || (systemRamGb ?? 0) > 0;
+  const largestMediaGb = useGpuInfo().mediaGgufMaxGb?.[repoId.toLowerCase()];
 
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
@@ -2955,6 +2956,7 @@ function GgufVariantExpander({
           sizeBytes,
           gpuGb ?? 0,
           mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory),
+          largestMediaGb,
         );
       }
       return classifyGgufFit(sizeBytes, {
@@ -2974,6 +2976,7 @@ function GgufVariantExpander({
       unifiedLoadBudgetGb,
       diffusionLoad,
       hostPooledMemory,
+      largestMediaGb,
       gpuCount,
     ],
   );
@@ -5015,6 +5018,7 @@ export function HubModelPicker({
               budget.systemRamAvailableGb,
               gpu.loadDeviceSharesHostMemory,
             ),
+            gpu.mediaGgufMaxGb?.[repoId.toLowerCase()],
           )
         : classifyGgufFit(sizeBytes, {
             gpuGb: budget.memoryTotalGb,

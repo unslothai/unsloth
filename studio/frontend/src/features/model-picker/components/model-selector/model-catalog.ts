@@ -1404,7 +1404,12 @@ export function classifyMediaGgufFit(
   sizeBytes: number,
   gpuGb: number,
   systemRamGb: number,
+  /** The server's own answer for this repo, where it has one. */
+  largestGb?: number,
 ): GgufFitClass {
+  if (largestGb !== undefined && sizeBytes > 0) {
+    return sizeBytes / 1024 ** 3 <= largestGb ? "fits" : "oom";
+  }
   const gpuBudgetGb = gpuGb * 0.7;
   const totalBudgetGb = gpuBudgetGb + systemRamGb * 0.7;
   const gb = sizeBytes / 1024 ** 3;
