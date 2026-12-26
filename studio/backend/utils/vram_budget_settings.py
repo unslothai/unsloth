@@ -21,7 +21,7 @@ VRAM_FRACTION_MIN = 0.10
 VRAM_FRACTION_MAX = 1.00
 VRAM_FRACTION_DEFAULT = 0.97
 
-# The slider steps in tenths of a percent, so 0.975 is legal.
+# Slider steps are 0.1%, so 0.975 is legal.
 VRAM_FRACTION_DECIMALS = 3
 
 _CACHE_TTL_S = 2.0

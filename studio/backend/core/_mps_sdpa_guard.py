@@ -182,7 +182,7 @@ def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float)
     for start in range(0, sq, rows):
         end = min(start + rows, sq)
         probs = torch.bmm(q[:, start:end], kt).softmax(dim = -1)
-        # Never bmm(out=) into this strided view: MPS on macOS 14 drops the write.
+        # Never bmm(out=) into this view: MPS on macOS 14 drops the write.
         out[:, start:end] = torch.bmm(probs, v)
         del probs
     out = out.to(dtype)

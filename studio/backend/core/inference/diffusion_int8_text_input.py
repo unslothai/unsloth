@@ -50,7 +50,7 @@ def _rounds_its_input(module: Any) -> bool:
     from .diffusion_int8_fused import _plain_int8_weight
     from .diffusion_native_quant import is_native_linear
 
-    # a native Linear's ``weight`` is a dequantised copy: ask the class first
+    # a native Linear's ``weight`` is a dequantised copy
     if is_native_linear(module):
         return module.scheme == "int8" and bool(module.act_int8)
     return _plain_int8_weight(module.weight)
@@ -76,7 +76,7 @@ def _unpacked_weight(module: Any) -> Any:
         group = int(module.convrot_groupsize) if is_rotated_linear(module) else 0
     weight = codes.float().mul_(scale.float())
     if group:
-        # the Hadamard is symmetric and orthogonal: rotating a second time undoes it
+        # the Hadamard is its own inverse: rotating again undoes it
         h = build_convrot_hadamard(group, device = weight.device, dtype = weight.dtype)
         weight = rotate_convrot_activation(weight, h, group)
     return weight.to(dtype)

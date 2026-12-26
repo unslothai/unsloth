@@ -63,10 +63,7 @@ def _is_amount(cell: str) -> bool:
 
 
 def _amount_in_row(delimiter: str | None) -> str:
-    """Finds a cell that `_is_amount`, such as $12.00, "1,234" or 5 kg, without splitting the row.
-
-    Misses rare spellings, never the other way round.
-    """
+    """Regex for a cell that `_is_amount`, without splitting the row; may miss rare spellings, never over-matches."""
 
     def amount(digits: str, end: str) -> str:
         return (

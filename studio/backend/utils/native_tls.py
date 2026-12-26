@@ -38,7 +38,6 @@ def _desktop_owned_process() -> bool:
 
 
 def _uv_system_certs_wanted() -> bool:
-    """uv's system certs replace its bundled roots."""
     if os.environ.get(_NATIVE_TLS_ENV, "").strip().lower() in _TRUTHY:
         return True
     return sys.platform in _DEFAULT_ON_PLATFORMS
@@ -83,13 +82,13 @@ def activate_native_tls() -> bool:
         return True
     if not native_tls_enabled():
         return False
-    # main.py pops the desktop marker, so set env for children.
+    # main.py pops the desktop marker; set env for children.
     uv_default = "1" if _uv_system_certs_wanted() else "0"
     os.environ[_NATIVE_TLS_ENV] = "1"
     # Set both uv variables to one value, even 0: uv opts in on either.
     os.environ.setdefault("UV_SYSTEM_CERTS", os.environ.get("UV_NATIVE_TLS", uv_default))
     os.environ.setdefault("UV_NATIVE_TLS", os.environ["UV_SYSTEM_CERTS"])
-    # append: a user-installed truststore must win.
+    # Appended so a user's truststore wins.
     if _VENDOR_DIR not in sys.path:
         sys.path.append(_VENDOR_DIR)
     try:

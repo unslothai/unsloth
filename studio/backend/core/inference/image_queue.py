@@ -66,7 +66,6 @@ class ImageJob:
     cancel_requested: bool = False
     # Stops this job's render only, never whichever render holds the engine.
     ticket: GenerationTicket = field(default_factory = GenerationTicket)
-    # None = this job renders alone.
     pair: Any = None
 
 
@@ -178,7 +177,7 @@ class ImageGenerationQueue:
             self._jobs.remove(stale)
 
     def waiting(self) -> list[ImageJob]:
-        """Queued jobs in run order; a render's thread calls this too, so it iterates over a copy of the job list."""
+        """Queued jobs in run order; iterates over a copy because a render's thread calls this too."""
         queued = [job for job in list(self._jobs) if job.status == QUEUED]
         if len({job.account_id for job in queued}) < 2 or not _turns_on():
             return queued
@@ -217,7 +216,7 @@ class ImageGenerationQueue:
             self._worker = self.loop.create_task(self._drain())
 
     async def _drain(self) -> None:
-        # On an idle engine the first job renders alone, as a picture rendered in a pair takes longer than one alone.
+        # On an idle engine the first job renders alone, as a pair would delay its picture.
         first = True
         while True:
             if self._next() is None:

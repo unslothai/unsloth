@@ -14,7 +14,7 @@ DEFAULT_MAX_ROWS = 4
 SEAL_TIMEOUT_S = 10.0
 DECODE_LAYER = "video_batch_per_row"
 
-# Wan pipelines: they denoise any batch with one generator per row and no per-row state outside the latents.
+# Wan takes one generator per row and keeps no per-row state outside the latents.
 WAN_FAMILIES = frozenset(
     {
         "wan2.2-ti2v-5b",
@@ -119,7 +119,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
     if fam.name == LTX25_FAMILY and getattr(
         getattr(state, "pipe", None), "_unsloth_ltx25_dev", False
     ):
-        # Unmeasured: the dev DiT runs CFG plus STG, a different cost and guidance path.
+        # Unmeasured: the dev DiT runs CFG plus STG.
         return "the LTX-2.5 dev DiT renders one clip per denoise"
     if chosen == "auto" and fam.name not in AUTO_FAMILIES:
         return "this family batches only when forced (UNSLOTH_VIDEO_BATCH=force)"

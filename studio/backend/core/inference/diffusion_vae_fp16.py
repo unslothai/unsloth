@@ -108,7 +108,6 @@ def enable_fp16_vae_decode(
         slot = types.SimpleNamespace(decode = decode)
 
         def _fp32_call(fn: Any, parts: list, x: Any, *args: Any, **kwargs: Any) -> Any:
-            # Stored fp16 weights stay in place, so they stay pinned under model offload.
             with fp32_keeping_storage(vae, parts):
                 return fn(x.to(torch.float32), *args, **kwargs)
 

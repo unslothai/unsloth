@@ -55,7 +55,6 @@ function Install-UnslothStudio {
     # A profile default like 'Start-Process:WindowStyle' would rebind every launch here.
     $PSDefaultParameterValues = $_UnslothKeptDefaults
 
-    # PowerShell 5.1's progress bar redraws dominate download time.
     $ProgressPreference = 'SilentlyContinue'
 
     # studio/setup.ps1 reads these from _UNSLOTH_PS_PROXY_DEFAULTS; credentials do not travel.
@@ -207,7 +206,6 @@ function Install-UnslothStudio {
         }
     }
 
-    # Machine arch, not process arch.
     function Get-HostMachineArch {
         $osArch = ""
         try { $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() } catch { $osArch = "" }
@@ -229,7 +227,7 @@ function Install-UnslothStudio {
         return "unknown"
     }
 
-    # Windows on ARM with NVIDIA: emulated triton cannot target Blackwell. Probe for a win_arm64 CUDA wheel.
+    # Windows on ARM: emulated triton cannot target NVIDIA Blackwell.
     $script:WoaNativeCudaTorch = $false
     $script:WoaTorchIndexUrl = $null
 
@@ -461,7 +459,7 @@ function Install-UnslothStudio {
         return "$Line$comment"
     }
 
-    # Reads uv's index from uv.toml / pyproject.toml; quote-aware subset parser, as PS 5.1 has no TOML reader.
+    # Subset TOML parser for uv.toml / pyproject.toml indexes: PS 5.1 has no TOML reader.
     function Remove-WoaTomlComment {
         param([string]$Line)
         $inD = $false; $inS = $false
@@ -745,7 +743,7 @@ function Install-UnslothStudio {
         return [bool](Get-WoaUvConfigIndexPolicy).Unreadable
     }
 
-    # Index for torch's shared deps; restates the caller's policy, which Invoke-InstallCommand clears on --default-index.
+    # Index for torch's shared deps; restates the caller's policy (Invoke-InstallCommand clears it on --default-index).
     function Get-WoaDependencyIndexArgs {
         param([string]$Resolver = "uv")
         $pip = ($Resolver -eq "pip")
@@ -879,7 +877,7 @@ function Install-UnslothStudio {
         return (Test-WoaVersionAtLeast -Version $fields[1] -Floor $script:WoaPyarrowFloor)
     }
 
-    # uv's --overrides beat a command-line spec (0.10.7), so drop only the torch trio, and only for this step.
+    # uv's --overrides beat a command-line spec (0.10.7): drop only the torch trio, this step.
     function New-WoaTorchStepOverrideValue {
         param([string]$Value, [string]$Dir = "")
         $result = @{ Value = $null; Temps = @() }
@@ -962,7 +960,7 @@ function Install-UnslothStudio {
             $body = [string](Invoke-RestMethod -Uri "https://pypi.org/simple/pyarrow/" -UseBasicParsing -TimeoutSec 20)
             foreach ($match in [regex]::Matches($body, 'pyarrow-[^"''<>\s]*?win_arm64\.whl')) {
                 if (Test-WoaPyarrowWheelUsable -Name $match.Value -PyTag $tag -AbiTag $AbiTag) {
-                    # Recorded so the override pins THIS wheel: a newer sdist satisfies >=21.0.0.
+                    # Pins THIS wheel in the override: a newer sdist satisfies >=21.0.0.
                     $script:WoaPyarrowWheelName = $match.Value
                     return "pypi"
                 }
@@ -1120,7 +1118,7 @@ function Install-UnslothStudio {
                 $listing = Invoke-NvidiaSmiBounded $p @('-L')
                 if (-not ($LASTEXITCODE -eq 0 -and $listing -match '(?m)^\s*GPU\s+\d+')) { continue }
                 if (-not $woaListing) { $woaListing = $p }
-                # Without a CUDA version, the CUDA-major guard in Initialize-WoaNativeCudaTorch is skipped.
+                # No CUDA version skips the CUDA-major guard in Initialize-WoaNativeCudaTorch.
                 if ((Get-Date) -gt $woaDeadline) { break }
                 $banner = Invoke-NvidiaSmiBounded $p
                 if ($banner -match 'CUDA(?: UMD)? Version:\s+\d+\.\d+') {
@@ -1473,7 +1471,7 @@ function Install-UnslothStudio {
         foreach ($candidate in $candidates) {
             if (-not (Test-WoaCudaWheel -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Project "torch")) { continue }
             $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Below $script:WoaTorchCeiling -MaxCuda $_woaMaxCuda
-            # The nightly index keeps old 2.15 dev builds, so only a release is worth stopping at.
+            # The nightly index keeps old 2.15 dev builds: only stop at a release.
             if (-not $_woaTorchVersion -or $_woaTorchVersion -match '(?i)\d(a|b|rc)\d|\.dev\d') {
                 $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
             }
@@ -1503,7 +1501,7 @@ function Install-UnslothStudio {
             }
             return
         }
-        # CUDA 13 does not run on a CUDA 12 driver, so the wheel's major is checked against the driver's.
+        # CUDA 13 fails on a CUDA 12 driver, so the wheel's major is checked against the driver's.
         $_woaDriver = Get-WoaDriverCudaVersion
         if ($_woaDriver -and $_woaTorchVersion -match '\+cu(\d+)') {
             $_woaWheelMajor = [int]($Matches[1].Substring(0, $Matches[1].Length - 1))
@@ -1536,7 +1534,7 @@ function Install-UnslothStudio {
         $script:WoaTorchWheelVersion = $_woaTorchVersion
         $script:WoaAudioWheelVersion = $_woaAudioVersion
         $script:WoaVisionWheelVersion = $_woaVisionVersion
-        # Read off the wheel: a mirror of the prerelease channel need not say "nightly" in its URL.
+        # Read off the wheel: a prerelease mirror's URL need not say "nightly".
         $script:WoaTorchIsPrerelease = [bool]($_woaTorchVersion -match '(?i)\d(a|b|rc)\d|\.dev\d')
         if ($_woaAudioVersion -and -not $script:WoaTorchAudio) {
             substep "windows on arm: this index has torchaudio $_woaAudioVersion but torch $_woaTorchVersion; skipping torchaudio."
@@ -1615,7 +1613,6 @@ function Install-UnslothStudio {
         if (Get-Command Restore-StudioUvCacheMarker -CommandType Function -ErrorAction SilentlyContinue) {
             Restore-StudioUvCacheMarker -StudioRoot $StudioHome
         }
-        # Under `irm | iex` TMP/TEMP are the caller's variables.
         if (Get-Command Restore-StudioTempEnvironment -CommandType Function -ErrorAction SilentlyContinue) {
             Restore-StudioTempEnvironment
         }
@@ -1669,7 +1666,7 @@ function Install-UnslothStudio {
         try {
             $cutoff = (Get-Date).AddDays(-1)
             foreach ($stale in @(Get-ChildItem -LiteralPath $Root -Directory -Filter "ust-*" -ErrorAction Stop)) {
-                # Match the full name shape before a recursive delete, as scripts/uninstall.ps1 requires.
+                # Full name shape before recursive delete, as scripts/uninstall.ps1 requires.
                 if ($stale.Name -notmatch '^ust-[0-9]+-[0-9a-f]{8}$') { continue }
                 if ($stale.LastWriteTime -ge $cutoff) { continue }
                 # Remove-Item can throw unsuppressibly or walk through a junction on 5.1.
@@ -2061,7 +2058,6 @@ function Install-UnslothStudio {
     } else {
         $UnslothRoot
     }
-    # llama.cpp and node stay siblings of studio under ~/.unsloth, so name that parent.
     if ((Get-CanonicalRootPath $ElevationRoot) -ieq
         (Get-CanonicalRootPath (Join-Path $UnslothRoot "studio"))) {
         $ElevationRoot = $UnslothRoot
@@ -2112,7 +2108,7 @@ function Install-UnslothStudio {
         $item = $null
         try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop } catch { return $null }
         $target = $null
-        # PowerShell 5.1 exposes only the raw reparse target, possibly relative or with an NT prefix.
+        # PowerShell 5.1 gives only the raw target, maybe relative or NT-prefixed.
         if ($item.PSObject.Methods.Name -contains 'ResolveLinkTarget') {
             try {
                 $final = $item.ResolveLinkTarget($true)
@@ -2153,7 +2149,7 @@ function Install-UnslothStudio {
             }
             $target = [System.IO.Path]::GetFullPath($target)
         } catch { return $null }
-        # Normalize $Path like $target, or a relative spelling misses the self-reference guard.
+        # Normalize $Path too, or a relative spelling misses the self-reference guard.
         $self = $Path
         try { $self = [System.IO.Path]::GetFullPath($Path) } catch { $self = $Path }
         if ([string]::Equals(
@@ -2411,7 +2407,7 @@ function Install-UnslothStudio {
             $isFile = $false
             try { $isFile = Test-Path -LiteralPath $candidate -PathType Leaf } catch {}
             if (-not $isFile) { continue }
-            # Runs before the destination guard, so run the venv interpreter only where that guard would allow it.
+            # Before the destination guard: run the venv interpreter only where that guard allows.
             if ($venvCandidates -contains $candidate) {
                 $ours = $false
                 try {
@@ -2698,7 +2694,7 @@ function Install-UnslothStudio {
             try { Set-Content -LiteralPath $listFile -Value $wanted -Encoding UTF8 -ErrorAction Stop }
             catch { Remove-Item -LiteralPath $listDir -Recurse -Force -ErrorAction SilentlyContinue; $listDir = $null; $listFile = $null }
         }
-        # The environment block is limited to 32767 characters, so chunk the list.
+        # Chunked for the 32767-character environment block limit.
         $batches = @()
         if ($listFile) { $batches += ,@{ Args = @($listFile); Env = $null } }
         else {
@@ -3129,7 +3125,7 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Root)
         try {
             $marker = Join-Path $Root ".unsloth-studio-owned"
-            # A run killed between delete and write would lose the only proof this root is ours.
+            # Rewriting an existing marker risks losing the only proof of ownership.
             if (Test-StudioPlainFile -Path $marker) { return }
             if (Test-Path -LiteralPath $Root) {
                 $occupied = $true
@@ -3184,7 +3180,7 @@ function Install-UnslothStudio {
                 # UTF8: 5.1 decodes BOM-less files with the ANSI code page.
                 $previous = Get-Content -LiteralPath $markerFile -Raw -Encoding UTF8 `
                     -ErrorAction SilentlyContinue
-                # A marker we cannot read is one a rollback cannot put back.
+                # A rollback cannot restore a marker we cannot read.
                 if ($null -eq $previous) { return }
                 $script:StudioUvMarkerPrevious = $previous
                 $script:StudioUvMarkerExisted = $true
@@ -3199,7 +3195,7 @@ function Install-UnslothStudio {
         }
         # Set-Content follows a symlink and would truncate its target.
         Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
-        # The removal can fail silently; Get-Item -Force reports the link itself, Test-Path follows it.
+        # Removal can fail silently; Get-Item sees the link itself, Test-Path follows it.
         if ($null -ne (Get-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue)) {
             return
         }
@@ -3269,7 +3265,7 @@ function Install-UnslothStudio {
         try {
             foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Cache)) {
                 $name = [System.IO.Path]::GetFileName($entry)
-                # Non-bucket entries, such as a root-owned lost+found, must not condemn the cache.
+                # Non-bucket entries (a root-owned lost+found) must not condemn the cache.
                 if (-not (Test-StudioUvBucketName -Name $name -Fold:$fold)) { continue }
                 # uv refuses a file or a dangling link where a bucket should be.
                 if (-not [System.IO.Directory]::Exists($entry)) { return $false }
@@ -3304,7 +3300,7 @@ function Install-UnslothStudio {
             return $false
         }
         foreach ($bucket in $buckets) {
-            # A denied subdirectory must not make a cache read as empty; `find` also skips and continues.
+            # A denied subdirectory must not read as empty; `find` also skips and continues.
             $scanErrors = $null
             $entry = Get-ChildItem -LiteralPath $bucket.FullName -File -Recurse -Force `
                     -ErrorAction SilentlyContinue -ErrorVariable scanErrors |
@@ -3365,7 +3361,7 @@ function Install-UnslothStudio {
         $studioCache = Join-Path (Join-Path $StudioRoot "cache") "uv"
         if (-not [string]::IsNullOrWhiteSpace($env:UV_CACHE_DIR)) {
             $script:StudioUvCacheMode = "custom"
-            # Absolute before use, so every install phase and the marker name one directory.
+            # Absolute, so every install phase and the marker name one directory.
             $env:UV_CACHE_DIR = Resolve-StudioUvCachePath -Cache $env:UV_CACHE_DIR
             if (Test-StudioUvNoCache) {
                 step "uv cache" "preserving custom UV_CACHE_DIR ($env:UV_CACHE_DIR); uv caching is off (UV_NO_CACHE), so nothing is recorded"
@@ -3421,7 +3417,7 @@ function Install-UnslothStudio {
 
             # Keep this order in sync with install.sh and unsloth_cli/commands/studio.py.
             $recorded = Read-StudioUvCacheMarker -StudioRoot $StudioRoot
-            # A marker naming a missing directory is stale, so it counts as unmarked.
+            # A marker naming a missing directory counts as unmarked.
             $unmarkedStudio = if ($recorded -and (Test-Path -LiteralPath $recorded -PathType Container -ErrorAction SilentlyContinue)) {
                 $null
             } else { $studioCache }
@@ -3450,7 +3446,6 @@ function Install-UnslothStudio {
 
         if ($chosenCache) {
             $selectedCache = $chosenCache
-            # The launch repoint only moves a "shared" cache.
             $script:StudioUvCacheMode = if ($chosenCache -eq $studioCache) { "studio" } else { "shared" }
         } else {
             $selectedCache = $studioCache
@@ -3479,7 +3474,7 @@ function Install-UnslothStudio {
             "studio" {
                 if ($chosenCache) {
                     step "uv cache" "reusing this install's Unsloth Studio cache ($selectedCache)"
-                # The Studio cache is itself a candidate, so never report it as the cache we fell back from.
+                # The Studio cache is a candidate too: never report it as fallen back from.
                 } elseif ($scanBlocked -and -not [string]::IsNullOrWhiteSpace([string]$blockedCache) -and $blockedCache -ne $selectedCache) {
                     step "uv cache" "using new Unsloth Studio-owned cache ($selectedCache); part of $blockedCache could not be read, so cached packages may download again" "Yellow"
                 } elseif ($scanBlocked -and [string]::IsNullOrWhiteSpace([string]$blockedCache)) {
@@ -3554,7 +3549,7 @@ function Install-UnslothStudio {
     }
     Write-StudioLine ""
 
-    # Here so its warning lands under the banner, before the temp dir's first user.
+    # Here so its warning follows the banner and precedes temp dir use.
     Initialize-StudioTempEnvironment
 
     function Get-ActiveCondaPrefixes {
@@ -3859,20 +3854,12 @@ function Install-UnslothStudio {
 
         if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
 
-        # Read attributes through the filesystem API rather than Get-Item. Getting
-        # attributes needs only FILE_READ_ATTRIBUTES, which survives the ACLs that
-        # deny reading the directory itself, so Get-Item returns nothing in exactly
-        # the case this detail is meant to describe and the caller silently loses
-        # every hint below.
+        # GetAttributes, not Get-Item: it still works when ACLs deny reading the directory.
         $attrs = $null
         try { $attrs = [System.IO.File]::GetAttributes($Path) } catch { $attrs = $null }
         if ($null -eq $attrs) { return "" }
 
-        # Ordered by how much each one changes the fix. takeown/icacls cannot help
-        # with any of the first three, so name them before falling back to ACLs.
-        # On a directory this attribute only means new descendants are encrypted
-        # by default, so listing it never needs the key and a denial there is an
-        # ACL. Only a file's own streams are unreadable without the certificate.
+        # Check causes takeown/icacls cannot fix before ACLs; an EFS directory flag does not block listing.
         $isDirectory = ([int]$attrs -band [int][System.IO.FileAttributes]::Directory) -ne 0
         if (-not $isDirectory -and ($attrs -band [System.IO.FileAttributes]::Encrypted)) {
             return " (it is EFS-encrypted, so it stays unreadable even elevated unless the encrypting account or its recovery certificate is available)"
@@ -3934,12 +3921,7 @@ function Install-UnslothStudio {
         if ($mode -eq 1) {
             return "Controlled folder access is ON here, and it gates writes to protected folders whatever your privileges are, so where it is the cause takeown and icacls will not clear it: Windows Defender Operational events 1123 and 1124 say whether it stopped this path, and Virus & threat protection > Ransomware protection > Allow an app is where to allow Unsloth"
         }
-        # SecurityCenter2 is the registration every consumer antivirus makes, and
-        # it is absent on Server SKUs, so this stays best-effort. productState
-        # packs the running state in 0xF000: 0x1000 on, 0x2000 snoozed, 0 off.
-        # A product that is not running cannot be holding the folder and naming it
-        # sends the user to the wrong console; a state we cannot read proves
-        # nothing either way, so it is kept.
+        # Best-effort (no SecurityCenter2 on Server); skip stopped products (0xF000), keep unreadable state.
         $others = @()
         try {
             $others = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop |
@@ -3983,8 +3965,6 @@ function Install-UnslothStudio {
         substep "takeown /F `"$Path`" /R /D Y" "Yellow"
         substep "icacls `"$Path`" /reset /T" "Yellow"
         substep "Antivirus or Controlled folder access can deny this path too; allow or exclude it, then retry" "Yellow"
-        # After the generic line, since this one either confirms it or rules it
-        # out, and an empty answer must leave the generic advice standing.
         $securitySoftware = Get-SecuritySoftwareNote
         if ($securitySoftware) { substep $securitySoftware "Yellow" }
         if ($UserSupplied) {
@@ -4074,13 +4054,9 @@ function Install-UnslothStudio {
         $dir = Get-ManagedLlamaCppDir -StagingRoot $StagingRoot
         if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
         Write-StudioLine ""
-        # A denied custom home cannot be claimed as an Unsloth-managed cache. Computed rather
-        # than read off $RuntimeRootIsCustom: this runs beside the line that defines it.
+        # A denied custom home isn't our cache. Not $RuntimeRootIsCustom: this runs beside the line defining it.
         $homeIsCustom = (Test-StudioHomeIsCustom) -or [bool](Get-MasterRootOverride)
-        # Preserve user-supplied wording when either override names this tree, or
-        # names a build inside it: moving or deleting this folder takes that build
-        # with it, and the later --with-llama-cpp-dir check then aborts on a path
-        # we made disappear.
+        # Keep user-supplied wording if an override names this tree or a build in it: moving it takes the build.
         $suppliedDir = if ($WithLlamaCppDir) { $WithLlamaCppDir } else { $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR }
         # Walking the ancestors beats comparing the two canonical strings: an
         # override that does not exist yet cannot be resolved, so a prefix test
@@ -4143,7 +4119,6 @@ function Install-UnslothStudio {
                 $moved = $true
             } catch {
                 # Expected when the denial covers the rename; fall through to guidance.
-                # Nothing to clean up: Directory.Move creates nothing when it throws.
             }
             if ($moved) {
                 step "permissions" "llama.cpp install at $dir could not be read, so it was moved aside" "Yellow"
@@ -4152,9 +4127,7 @@ function Install-UnslothStudio {
                 Write-StudioLine ""
                 return $null
             }
-            # This runs before the install lock, so a second run can have moved
-            # the folder in between. Re-probe rather than report a denial for a
-            # path that is no longer there and stop an install that can proceed.
+            # No install lock yet: a second run may have moved the folder, so probe again.
             if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
         }
 
@@ -4526,7 +4499,7 @@ function Install-UnslothStudio {
         return $code
     }
 
-    # uv reuses a damaged or unreadable cached wheel even with --refresh (#17375, #22078); copy failures don't count.
+    # uv reuses damaged or unreadable cached wheels despite --refresh (#17375, #22078); copy failures don't count.
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
@@ -4598,13 +4571,13 @@ function Install-UnslothStudio {
     $script:UnslothCmdShimMarker = "unsloth-studio-managed-launcher"
     $script:UnslothCliTrampoline = "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; sys.argv[0] = 'unsloth'; from unsloth_cli import app; sys.exit(app())"
 
-    # $LASTEXITCODE is stale after a policy refusal, because no process was created.
+    # A policy refusal creates no process, so $LASTEXITCODE is stale.
     function Test-ApplicationControlBlock {
         param($ErrorRecord)
 
         $ex = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { $ErrorRecord.Exception } else { $ErrorRecord }
         while ($ex) {
-            # 1260 is AppLocker, 4551 App Control; outer wrappers keep only the HRESULT form of the code.
+            # 1260 is AppLocker, 4551 App Control; outer wrappers keep only the HRESULT.
             if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -in @(1260, 4551)) { return $true }
             if ($ex.HResult -in @(-2147023636, -2147020345)) { return $true }
             $ex = $ex.InnerException
@@ -4636,7 +4609,7 @@ function Install-UnslothStudio {
         return (@("-X", "utf8", "-c", $quoted) + $safeArgs) -join " "
     }
 
-    # Exit code goes to $script:ManagedUnslothCliExit; $null means the interpreter never started.
+    # $null in $script:ManagedUnslothCliExit means the interpreter never started.
     function Invoke-ManagedUnslothCli {
         param(
             [Parameter(Mandatory = $true)][string]$Python,
@@ -4676,14 +4649,14 @@ function Install-UnslothStudio {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $Path
             $psi.Arguments = "--version"
-            # UseShellExecute = false surfaces a denial as a Win32Exception, not a shell dialog.
+            # UseShellExecute = false gives a Win32Exception on denial, not a shell dialog.
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $proc = [System.Diagnostics.Process]::Start($psi)
             try {
-                # Drain both pipes before waiting, or a child filling one buffer deadlocks.
+                # Drain both pipes before waiting, or a full buffer deadlocks the child.
                 $stdout = $proc.StandardOutput.ReadToEndAsync()
                 $stderr = $proc.StandardError.ReadToEndAsync()
                 if ($proc.WaitForExit(20000)) {
@@ -4778,7 +4751,7 @@ function Install-UnslothStudio {
             [Parameter(Mandatory = $true)][string]$PythonPath
         )
 
-        # Probes inside the try: a throw under the rollback guard would undo the install.
+        # Probes stay in the try: a throw would roll back the install.
         $shimCmd = Join-Path $ShimDir "unsloth.cmd"
         try {
             if (Test-Path -LiteralPath $shimCmd -PathType Container) {
@@ -5194,7 +5167,7 @@ exit 0
             if (-not $launcherUnchanged) {
                 [System.IO.File]::WriteAllBytes($launcherPs1, $desiredLauncher)
             }
-            # Clear mark-of-the-web (RemoteSigned refuses marked unsigned scripts); -Confirm:$false avoids a prompt.
+            # Clear mark-of-the-web, which RemoteSigned refuses; -Confirm:$false avoids a prompt.
             Unblock-File -LiteralPath $launcherPs1 -Confirm:$false -ErrorAction SilentlyContinue
 
             $legacyLauncherVbs = Join-Path $appDir "launch-studio.vbs"
@@ -5276,7 +5249,7 @@ exit 0
             $powershellForLnk = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
             $shortcutTarget = $powershellForLnk
             $shortcutArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$launcherPs1`""
-            # RemoteSigned treats a launcher on a share as remote, so there use Bypass without the hidden window.
+            # RemoteSigned treats a launcher on a share as remote: there use Bypass without the hidden window.
             $launcherIsRemote = $launcherPs1 -like "\\*"
             if (-not $launcherIsRemote) {
                 try {
@@ -5297,7 +5270,6 @@ exit 0
                     if (-not $linkPath -or [string]::IsNullOrWhiteSpace($linkPath)) { continue }
                     try {
                         $shortcut = $wshell.CreateShortcut($linkPath)
-                        # Save() rewrites even when unchanged, so compare first.
                         $shortcutUnchanged = (Test-Path -LiteralPath $linkPath -PathType Leaf) -and
                             ($shortcut.TargetPath -eq $shortcutTarget) -and
                             ($shortcut.Arguments -eq $shortcutArgs) -and
@@ -5382,7 +5354,6 @@ exit 0
                 (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
                 Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
             }
-            # Env mode never writes the registry.
             if ($StudioRedirectMode -ne 'env') {
                 if (Add-ToUserPath -Directory $ShortcutShimDir -Position 'Prepend') {
                     substep "added $ShortcutShimDir to PATH"
@@ -5558,7 +5529,7 @@ exit 0
 
     function Get-StudioRuntimePathHash {
         param([Parameter(Mandatory = $true)][string]$Path)
-        # Byte-for-byte spelling: .NET and Python disagree on Unicode case (the German sharp s).
+        # Byte-for-byte spelling: .NET and Python disagree on Unicode case.
         $canonical = Get-StudioFinalPath -Path $Path
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($canonical)
         $sha256 = [System.Security.Cryptography.SHA256]::Create()
@@ -5900,7 +5871,7 @@ exit 0
         } catch {
             throw "Could not resolve managed Unsloth process path '$VenvPath': $($_.Exception.Message)"
         }
-        # No root-relative fallback: with every path inexact it matched tails across drives.
+        # No root-relative fallback: it can match tails across drives.
 
         # A command line or working directory naming the path is no proof of an open file.
         $studioScanProcesses = @(Get-Process -ErrorAction SilentlyContinue |
@@ -6059,7 +6030,6 @@ exit 0
         } elseif ($RecordedTag) {
             $tag = $RecordedTag
         }
-        # Check this before the opt-out, so the opt-out message only prints for a real ARM64 environment.
         if ($tag -ne "win-arm64") { return $false }
         if (Test-Arm64PythonOptOut) {
             # Without an ARM64 interpreter, the reinstall has already moved the old tree aside.
@@ -6147,7 +6117,7 @@ exit 0
         return $null
     }
 
-    # Every uv in bare-token order (alias, then PATH), so the version gate can skip a stale one.
+    # Every uv in bare-token order, so the version gate can skip a stale one.
     function Get-UvExecutableCandidates {
         $found = [System.Collections.Generic.List[string]]::new()
         $alias = Get-Command uv -CommandType Alias -ErrorAction SilentlyContinue
@@ -6168,7 +6138,7 @@ exit 0
             if (-not $found.Contains($app.Source)) { $found.Add($app.Source) }
         }
         if ($found.Count -gt 0) { return @($found) }
-        # Never hand back the bare token: a wrapper could pass the gate and receive every command.
+        # Never return the bare token: a wrapper could pass the gate and receive every command.
         return @()
     }
 
@@ -6360,7 +6330,7 @@ exit 0
                     break
                 }
                 if ($exe -eq "uv.exe") {
-                    # Compare against the verified archive: a stale uv.exe must not pass for ours.
+                    # A stale uv.exe must not pass for the verified one.
                     $copied = $false
                     try {
                         $copied = (Test-Path -LiteralPath $dst) -and
@@ -6383,7 +6353,7 @@ exit 0
             Add-ToUserPath -Directory $destDir -Position Prepend | Out-Null
         }
         $env:PATH = "$destDir;$env:PATH"
-        # Refresh-SessionPath rebuilds PATH machine-first and drops this prepend.
+        # Refresh-SessionPath drops this PATH prepend.
         $script:UvInstallDestDir = $destDir
         return $true
     }
@@ -6457,7 +6427,7 @@ exit 0
         }
     }
 
-    # A freshly installed uv can sit behind an older one on PATH; prefer known install locations.
+    # A freshly installed uv can sit behind an older one on PATH.
     if (-not (Test-UvVersionOk)) {
         $origPath = $env:PATH
         foreach ($d in @($script:UvInstallDestDir, $env:UV_INSTALL_DIR, $env:XDG_BIN_HOME,
@@ -6535,7 +6505,7 @@ exit 0
         if (-not $ok -and $diagnostic -match '(?i)\b(?:os error|WinError)\s+(?:4551|1260)\b') {
             $blocked = $true
         }
-        # A blocked extension module surfaces only as ImportError text, in the user's language.
+        # A blocked extension module shows only as localized ImportError text.
         if (-not $ok -and -not $blocked) {
             foreach ($policyCode in @(4551, 1260)) {
                 $policyText = ([System.ComponentModel.Win32Exception]::new($policyCode)).Message.Trim()
@@ -6645,14 +6615,14 @@ exit 0
             }
             if ($CacheOnly) { return $null }
             if (-not (Test-SignedPythonDownloadAllowed)) { return $null }
-            # A damaged base may still back a live or rollback venv: publish the replacement beside it.
+            # A damaged base may back a live or rollback venv, so publish beside it.
             if (Test-Path -LiteralPath $destination) {
                 $destination = Join-Path $parent ($name + '-' + [guid]::NewGuid().ToString('N'))
             }
             [System.IO.Directory]::CreateDirectory($parent) | Out-Null
             $work = Join-Path $parent ('.stage-' + [guid]::NewGuid().ToString('N'))
             [System.IO.Directory]::CreateDirectory($work) | Out-Null
-            # .zip extension is needed by Expand-Archive in Windows PowerShell 5.1.
+            # Expand-Archive in Windows PowerShell 5.1 needs .zip.
             $archive = Join-Path $work 'python.zip'
             $why = if ($script:PythonPolicyBlocked) { "Windows blocked uv's Python" } else { "Smart App Control is on" }
             substep "$why; downloading signed Python $($package.Version) ($Arch) for Unsloth." "Yellow"
@@ -6874,7 +6844,7 @@ exit 0
         step "python" "using uv-managed Python $($DetectedPython.Full) ($($DetectedPython.Arch))"
     }
 
-    # -- Create the venv; hand uv the resolved exe path so it does not re-resolve back to conda. --
+    # -- Create the venv; give uv the exe path so it does not re-resolve to conda. --
     Write-TauriLog "STEP" "Creating virtual environment"
     Write-StudioRootOwnerMarker -Root $StudioHome
 
@@ -7191,7 +7161,6 @@ exit 0
                 Move-Item -LiteralPath $entry.FullName -Destination $entryTarget -ErrorAction Stop
                 continue
             }
-            # Junctions are leaves, never recursed through.
             $entryItem = Get-Item -LiteralPath $entry.FullName -Force -ErrorAction Stop
             $targetItem = Get-Item -LiteralPath $entryTarget -Force -ErrorAction Stop
             $linked = (($entryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -or
@@ -7218,7 +7187,6 @@ exit 0
         # The marker restore reads this flag too, so an interruption cannot restore only half an install.
         if ($script:StudioInstallCommitted) { return }
         if (-not $script:StudioVenvRollbackActive) { return }
-        # The flag must not survive into a later rollback in the same run.
         $script:StudioVenvRollbackPreserve = $false
         $backup = $script:StudioVenvRollbackDir
         $target = $script:StudioVenvRollbackTarget
@@ -7777,7 +7745,6 @@ exit 0
                 }
             } catch {}
         }
-        # Prune earlier staged wheels only when the listing could be read.
         if ($null -ne $_woaListing) {
             $_woaKeep = @(@($_woaListing) + @($script:WoaPyarrowWheelName) | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
             $_woaPruned = 0
@@ -8289,7 +8256,7 @@ main()
     # Under `irm | iex` the script scope is the caller's session: probe once per invocation.
     $script:NvidiaLibraryInventoryProbed = $false
     $script:NvidiaLibraryInventory = $null
-    # Detect GPU (robust: PATH + fallback paths, mirrors setup.ps1)
+    # Detect GPU (robust), mirrors setup.ps1
     $HasNvidiaSmi = $false
     $NvidiaSmiExe = $null
     $NvidiaGpuName = $null
@@ -8331,7 +8298,7 @@ main()
             $script:NvidiaSmiWedged = $firstListingWedged
         }
     }
-    # Must stay above callers. WMI can hang despite its timeout, so kill a job on wall clock.
+    # Must stay above callers; WMI can hang despite its timeout.
     function Invoke-BoundedVideoControllerScan {
         param([int]$TimeoutSec = 15)
         # Cached even when Ok = $false: a retry after a hang would hang again.
@@ -8449,7 +8416,7 @@ main()
         return $false
     }
 
-    # Must match the Intel route's pattern exactly (test_nvidia_adapter_presence.ps1); a $null pattern would match everything.
+    # Must exactly match the Intel route's regex (test_nvidia_adapter_presence.ps1); $null matches all.
     function Get-XpuCapableNameRegex { return "(?i)Intel.*(Arc|Data Center GPU)" }
 
     function Test-IntelXpuRuntimeProven {
@@ -8590,7 +8557,7 @@ main()
     if (-not $HasNvidiaSmi -and (Get-NvidiaLibraryInventory)) {
         # A driver too old for any CUDA wheel must leave Intel and AMD routes their turn.
         if ((Get-NvidiaLibraryInventory).CudaMajor -ge 11) {
-            # The gates below read $HasNvidiaSmi as "NVIDIA GPU present".
+            # Gates read $HasNvidiaSmi as "NVIDIA GPU present".
             $HasNvidiaSmi = $true
             Write-StudioLine "   NVIDIA GPU found through the driver library; nvidia-smi is unavailable" -ForegroundColor Gray
         }
@@ -8622,7 +8589,6 @@ main()
             }
         } catch {}
     }
-    # "" or -1 hides every NVIDIA device.
     function Test-CudaMaskHidesNvidia {
         if ($null -eq $env:CUDA_VISIBLE_DEVICES) { return $false }
         $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
@@ -8691,7 +8657,6 @@ main()
     $nvMaskHidesAll = Test-CudaMaskHidesNvidia
     if ($HasNvidiaSmi -and $NvidiaSmiExe -and -not $script:NvidiaSmiWedged -and -not $nvMaskHidesAll) {
         try {
-            # -StdoutOnly so stderr warnings cannot corrupt the CSV.
             $nvOut = Invoke-NvidiaSmiBounded $NvidiaSmiExe @('--query-gpu=name,compute_cap,driver_version', '--format=csv,noheader') -StdoutOnly
             $nvRows = @($nvOut -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             if ($nvRows.Count -gt 0) {
@@ -8907,14 +8872,14 @@ main()
         }
         # Wording only, never wheel selection. (?!0) stops "RX 570" matching "RX 5700".
         $unsupportedNameArchTable = @(
-            @{ P = "RX 4[78]0(?!0)|RX 5[789]0(?!0)|Radeon Pro WX 7100|Radeon Pro WX 5100"; A = "gfx803"  }  # Polaris 10/20/30
+            @{ P = "RX 4[78]0(?!0)|RX 5[789]0(?!0)|Radeon Pro WX 7100|Radeon Pro WX 5100"; A = "gfx803"  }
         )
         # -- Arch resolution: env-var override -> name inference --------------
         # Runs even without a confirmed runtime: repo.amd.com wheels bundle their own runtime,
         # so a mapped arch installs ROCm torch directly.
         if (-not $ROCmGfxArch) {
             if ($env:UNSLOTH_ROCM_GFX_ARCH) {
-                $ROCmGfxArch = ($env:UNSLOTH_ROCM_GFX_ARCH.Trim().ToLower() -split ':')[0]  # drop HIP feature suffixes (gfx1010:xnack-)
+                $ROCmGfxArch = ($env:UNSLOTH_ROCM_GFX_ARCH.Trim().ToLower() -split ':')[0]  # drop HIP suffixes (:xnack-)
                 $ROCmGpuLabel = "AMD ROCm ($ROCmGfxArch)"
                 substep "gfx arch from UNSLOTH_ROCM_GFX_ARCH env override: $ROCmGfxArch" "Cyan"
             }
@@ -9047,7 +9012,7 @@ main()
         "gfx1030" = "gfx103X-all"
         "gfx90a"  = "gfx90a";      "gfx908"  = "gfx908"
     }
-    # gfx1033 (miscomputes) and CDNA stay per-family; keep in sync with _WINDOWS_MULTIARCH_GFX (install_python_stack.py).
+    # gfx1033 (miscomputes) and CDNA stay per-family; must match _WINDOWS_MULTIARCH_GFX in install_python_stack.py.
     $multiArchGfx = @(
         "gfx1010", "gfx1011", "gfx1012",
         "gfx1030", "gfx1031", "gfx1032", "gfx1034", "gfx1035", "gfx1036",
@@ -9120,7 +9085,6 @@ main()
     $IntelGpuLabel = $null
     # Under `irm | iex`, $script: is the caller's session and may hold a stale $true.
     $script:IsIntelXpu = $false
-    # An AMD host headed for CPU torch lets Arc win.
     if (-not $HasNvidiaSmi -and -not $AmdHasGpuWheels) {
         try {
             $_gpuScan = Invoke-BoundedVideoControllerScan
@@ -9143,7 +9107,7 @@ main()
                 if ($xpuGpu) { $script:IsIntelXpu = $true }
             }
         } catch {}
-        # A rerun moved or deleted the old venv, so use its preserved verdict, not $VenvPython.
+        # A rerun moved or deleted the old venv, so use its preserved verdict.
         if ($script:StudioPreservedXpuVerdict) {
             $HasIntelGpu = $true
             $script:IsIntelXpu = $true
@@ -9428,7 +9392,7 @@ main()
         return $torchVer
     }
 
-    # Keep in step with _XFORMERS_WHEEL_VERSIONS in wheel_utils.py and tests/python/test_windows_xformers_wheel_match.py.
+    # Must match _XFORMERS_WHEEL_VERSIONS in wheel_utils.py and test_windows_xformers_wheel_match.py.
     $script:XformersWheelVersions = @{
         "2.7.1"  = @{ "cu126" = "0.0.31.post1"; "cu128" = "0.0.31.post1" }
         "2.8.0"  = @{ "cu126" = "0.0.32.post2"; "cu128" = "0.0.32.post2"; "cu129" = "0.0.32.post2" }
@@ -9441,7 +9405,7 @@ main()
         "2.14.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
     }
 
-    # Every torch above the floor, including later patch releases, uses the stable-ABI wheel; exact rows win.
+    # Torch above the floor, patches included, takes the stable-ABI wheel; exact rows win.
     $script:XformersStableAbiFloor = "2.10.0"
     $script:XformersStableAbiVersion = "0.0.35"
     $script:XformersStableAbiFamilies = @("cu126", "cu128", "cu130")
@@ -9910,7 +9874,6 @@ main()
         return $installed
     }
 
-    # The caller removes the returned file.
     function New-UnslothTorchOverridesFile {
         param([string]$PythonExe)
         if ($SkipTorch) { return $null }
@@ -9930,7 +9893,7 @@ main()
         $f = [System.IO.Path]::GetTempFileName()
         # Track at once: a throwing WriteAllText would leave credentials on disk.
         $script:TorchOverridesFile = $f
-        # May hold credentials, so drop the inherited ACL; twin of install.sh's chmod 600.
+        # May hold credentials: drop the inherited ACL, like install.sh's chmod 600.
         try {
             $_acl = Get-Acl -LiteralPath $f
             $_acl.SetAccessRuleProtection($true, $false)
@@ -9947,7 +9910,7 @@ main()
             $script:TorchOverridesFile = $null
             throw
         }
-        # uv splits --overrides on spaces (#10722); the 8.3 name keeps relative includes resolving.
+        # uv splits --overrides on spaces (#10722); 8.3 names keep relative includes resolving.
         if ($f.Contains(" ")) {
             $short = $null
             try { $short = (New-Object -ComObject Scripting.FileSystemObject).GetFile($f).ShortPath } catch { }
@@ -10129,7 +10092,7 @@ print(*pair)
         Write-TauriLog "STEP" "Installing unsloth"
         substep "upgrading unsloth in migrated environment..."
         if ($SkipTorch) {
-            # --no-deps skips unsloth's metadata: keep this zoo floor equal to pyproject.toml's (tests/test_installer_zoo_floor_parity.py).
+            # --no-deps skips unsloth's metadata: keep this zoo floor equal to pyproject.toml's.
             $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth (migrated no-torch)" { & $script:UvExe pip install --python $VenvPython --no-deps --reinstall-package unsloth --reinstall-package unsloth-zoo "$_unslothReleaseInstallSpec" "$_unslothZooInstallSpec" }
             if ($baseInstallExit -eq 0) {
                 $baseInstallExit = Invoke-InstallCommandRetry -Label "install pydantic" { & $script:UvExe pip install --python $VenvPython pydantic }
@@ -10263,7 +10226,7 @@ print(*pair)
                 # Under a ROCm pin $TorchIndexUrl is the mirror that failed.
                 $CpuFallbackIndexUrl = if ($env:UNSLOTH_PYTORCH_MIRROR) { "$($env:UNSLOTH_PYTORCH_MIRROR.TrimEnd('/'))/cpu" } else { "https://download.pytorch.org/whl/cpu" }
                 substep "ROCm PyTorch install failed (exit $torchInstallExit); using a CPU base, Unsloth setup retries ROCm." "Yellow"
-                # uv could keep a leftover ROCm torch that is within the CPU range without --force-reinstall.
+                # Without --force-reinstall, uv could keep a leftover in-range ROCm torch.
                 $torchInstallExit = Invoke-InstallCommandRetry -Label "install PyTorch (CPU fallback)" { & $script:UvExe pip install --python $VenvPython --force-reinstall "torch>=2.4,<2.12.0" "torchvision>=0.19,<0.27.0" "torchaudio>=2.4,<2.12.0" --default-index $CpuFallbackIndexUrl }
                 if ($torchInstallExit -ne 0) {
                     Write-StudioLine "[ERROR] Failed to install PyTorch (ROCm and CPU base both failed, exit code $torchInstallExit)" -ForegroundColor Red
@@ -10392,7 +10355,7 @@ print(*pair)
                             substep "windows on arm: $_woaCutoffName is not applied to the exact CUDA pin (the index carries no upload dates)."
                         }
                     }
-                    # The CUDA trio is only on NVIDIA's index, so UV_NO_INDEX yields for this command.
+                    # The CUDA trio is only on NVIDIA's index, so UV_NO_INDEX yields here.
                     $_woaNoIndexValue = [string][Environment]::GetEnvironmentVariable("UV_NO_INDEX")
                     if (Test-NoIndexRequested) {
                         $_woaCutoffSaved["UV_NO_INDEX"] = $_woaNoIndexValue
@@ -10653,7 +10616,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                     if ($_xfWheelName) {
                         $_xfWheelUrl = Join-UrlPath $_xfBase "$_xfCudaTag/$_xfWheelName"
                     } else {
-                        # Unknown filename shape: use the index rather than guess a wheel URL that would 404.
+                        # Unknown filename shape: don't guess a wheel URL that would 404.
                         $_xfIndexUrl = Join-UrlPath $_xfBase $_xfCudaTag
                     }
                 }
@@ -10745,7 +10708,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
         Write-StudioLine "        Re-run the installer to rebuild the environment." -ForegroundColor Yellow
         return (Exit-InstallFailure "managed Python is missing at $VenvPython")
     }
-    # `irm | iex` runs in the caller's shell, so save/restore every handoff variable.
+    # `irm | iex` runs in the caller's shell: save/restore handoff variables.
     $previousSkipStudioBase = $env:SKIP_STUDIO_BASE
     $hadPreviousSkipStudioBase = ($null -ne $previousSkipStudioBase)
     $previousUnslothStudioHome = $env:UNSLOTH_STUDIO_HOME
@@ -10804,7 +10767,6 @@ sys.exit(2 if conflict else (0 if installed else 1))
         } else {
             Remove-Item Env:UNSLOTH_WOA_SELECTED_TORCH_INDEX -ErrorAction SilentlyContinue
         }
-        # Read by install_python_stack.py.
         $_woaProvidedPairs = @()
         foreach ($_woaProvidedKey in @($script:WoaPyPIProvided.Keys | Sort-Object)) {
             foreach ($_woaProvidedVer in @($script:WoaPyPIProvided[$_woaProvidedKey] | Where-Object { $_ } | Select-Object -Unique)) {
@@ -10813,7 +10775,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
         }
         $env:UNSLOTH_WOA_PYPI_PROVIDED = ($_woaProvidedPairs -join " ")
         $env:SKIP_STUDIO_FRONTEND = if ($TauriMode) { "1" } else { "0" }
-        # Always set, so a previous --local run in this session cannot leak.
+        # Always set so an earlier --local run cannot leak.
         if ($StudioLocalInstall) {
             $env:STUDIO_LOCAL_INSTALL = "1"
             $env:STUDIO_LOCAL_REPO = $RepoRoot
@@ -11008,7 +10970,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $shimUpdated = $false
     try {
         if (Test-Path -LiteralPath $ShimExe) { Remove-Item -LiteralPath $ShimExe -Force -ErrorAction Stop }
-        # With Smart App Control on, add only unsloth.cmd: beside an .exe, typing "unsloth" would start the .exe.
+        # Under Smart App Control add only unsloth.cmd: an .exe beside it would win.
         if (-not (Test-SmartAppControlOn)) {
             try {
                 # New-Item HardLink has no -LiteralPath, so brackets in $ShimExe glob-expand.
