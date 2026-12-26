@@ -3183,34 +3183,66 @@ def _private_fp8_cache_dir():
     return directory
 
 
-def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
-    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """The model without weights, or None for remote code that cannot be resolved (from_pretrained reports why)."""
     from ._meta_init import init_empty_weights_no_alloc
     from ._utils import resolve_remote_code_model_class
-
-    try:
-        from transformers.quantizers.base import get_keys_to_not_convert
-    except ImportError:
-        from transformers.integrations import get_keys_to_not_convert
 
     # from_config cannot take a token or revision for remote code.
     is_remote, remote_class = resolve_remote_code_model_class(
         auto_model, config, model_name, trust_remote_code, **hub_kwargs
     )
     if is_remote and remote_class is None:
-        return None  # from_pretrained reports why
+        return None
     with init_empty_weights_no_alloc():
-        model = (
+        return (
             remote_class._from_config(config)
             if is_remote
             else auto_model.from_config(config, trust_remote_code = trust_remote_code)
         )
+
+
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    model = _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs)
+    if model is None:
+        return None
     odd = [
         name
         for name, module in model.named_modules()
         if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
     ]
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
+def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
+    """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
+    from ._utils import block_swap_takes_torchao
+
+    if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
+        return None
+    if not block_swap_takes_torchao():
+        return None
+    if isinstance(device_map, dict):
+        cards = [device_map[""]]
+    else:
+        cards = range(torch.cuda.device_count())
+    try:
+        model = _fp8_meta_model(*model_args, **hub_kwargs)
+        if model is None:
+            return None
+        need = sum(2 * p.numel() for p in model.parameters())
+    except Exception:
+        return None  # from_pretrained reports what is wrong with the model
+    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    if sum(free.values()) >= 1.15 * need:
+        return None
+    return max(free, key = free.get)
 
 
 def _fp8_copy_incomplete(folder):
@@ -3332,13 +3364,37 @@ def _offline_quantize_to_fp8(
             **({"modules_to_not_convert": skips} if skips else {}),
         )
         load_kwargs["quantization_config"] = qconfig
-        with sync_load_when_quantizing(qconfig, config):
+        card = _fp8_convert_in_host_ram(
+            device_map,
+            auto_model,
+            config,
+            model_name,
+            trust_remote_code,
+            revision = revision,
+            token = token,
+        )
+        to_host = contextlib.nullcontext()
+        if card is not None:
+            from ._utils import load_layers_to_host
+
+            print(
+                "Unsloth: this GPU has no room for the whole conversion, so converted layers wait in host RAM"
+            )
+            load_kwargs["device_map"] = {"": card}
+            text = config.get_text_config()
+            to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
+        with sync_load_when_quantizing(qconfig, config), to_host as held:
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
                 revision = revision,
                 token = token,
                 **load_kwargs,
+            )
+        if held is not None and held.disk:
+            raise RuntimeError(
+                "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
+                "Close other programs, or load a repository that is already in FP8."
             )
         tokenizer = auto_processor.from_pretrained(
             model_name,
