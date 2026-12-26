@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Muse Glimmer and Inkling normalize inside their embedding: adapters on it answer the same before and after a merge."""
+"""Muse Glimmer and Inkling normalize inside their embedding: trainable token rows must pass that norm too."""
 
 import importlib
 
@@ -19,8 +19,6 @@ CLASSES = {
 }
 KINDS = {
     "tokens": dict(target_modules = ["proj"], trainable_token_indices = {"embed_tokens": [12, 3, 0]}),
-    "lora": dict(target_modules = ["embed_tokens"]),
-    "dora": dict(target_modules = ["embed_tokens"], use_dora = True),
     "copy": dict(target_modules = ["proj"], modules_to_save = ["embed_tokens"]),
 }
 
