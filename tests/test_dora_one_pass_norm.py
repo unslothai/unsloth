@@ -106,6 +106,7 @@ def dora_mod(monkeypatch):
     path = ROOT / "unsloth" / "kernels" / "dora.py"
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_one_pass", path)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # its optimizer hook stays registered and must be importable
     spec.loader.exec_module(mod)
     return mod
 
