@@ -37,7 +37,7 @@ def _config():
     from transformers import AutoConfig
 
     config = AutoConfig.from_pretrained(TINY)
-    # Tiny widths (8) are below the fp8 GEMM minimum (dims % 16): nothing would convert.
+    # Widths of 8 are below the fp8 GEMM minimum (dims % 16), so nothing would convert.
     config.hidden_size, config.intermediate_size, config.head_dim = 64, 128, 16
     return config
 
@@ -83,7 +83,7 @@ def _float8_full():
 
 
 def _float8_subclass():
-    # torchao's own conversion (no Unsloth markers), then a renamed Float8Linear subclass.
+    # torchao's own conversion, so the model has no Unsloth markers.
     from torchao.float8 import Float8LinearConfig, convert_to_float8_training
     from torchao.float8.float8_linear import Float8Linear
 
@@ -154,7 +154,7 @@ def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
 
 
 def test_a_float8_request_that_converted_nothing_trains_in_16_bit_and_is_not_refused():
-    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing and training stays 16 bit.
+    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing.
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth.models import float8_training as f8
@@ -202,7 +202,6 @@ def test_models_without_a_low_precision_marker_keep_their_mode():
 
 @pytest.mark.parametrize("env", ["UNSLOTH_PP_SIZE"])
 def test_the_trainer_init_check_refuses_before_the_split(clean_env, env):
-    """models/_utils._parallel_capabilities_pre runs before the pp split and tp sharding."""
     from unsloth.models import _utils, tp_env
 
     class SFTTrainer:
