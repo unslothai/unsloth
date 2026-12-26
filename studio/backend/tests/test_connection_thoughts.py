@@ -38,6 +38,7 @@ def server(monkeypatch):
         return httpx.Response(state["status"], json = answer)
 
     monkeypatch.setattr(ep, "_kept_thoughts", {})
+    monkeypatch.setattr(ep, "_thought_pauses", {})
     monkeypatch.setattr(
         ep, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
     )
@@ -108,16 +109,29 @@ def test_the_answer_reaches_the_page(server):
     assert entry["reasoning"]["preserve_thinking_default"] is True
 
 
-def test_a_server_that_may_bill_or_is_busy_says_nothing(server):
+def test_a_server_that_may_bill_or_serves_two_models_is_not_asked(server):
     assert _ask("vllm", "https://vllm.example.com/v1", "key") == {}
     server["models"] = ["a", "b"]
     assert _ask("vllm") == {}
     assert server["asked"] == []
-    server.update(models = ["org/m"], status = 503)
-    with pytest.raises(httpx.HTTPStatusError):
-        _ask("vllm")
+
+
+@pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
+def test_a_server_that_fails_is_left_alone_for_a_while(server, kind):
+    def pause_over():
+        [(key, (_, pause))] = ep._thought_pauses.items()
+        ep._thought_pauses[key] = 0.0, pause
+        return pause
+
+    server["status"] = 503
+    for failures, pause in enumerate([60, 120, 240, 480, 900, 900], 1):
+        with pytest.raises(httpx.HTTPStatusError):
+            _ask(kind)
+        assert _ask(kind) == {} and len(server["asked"]) == failures
+        assert pause_over() == pause
     server["status"] = 200
-    assert _ask("vllm") == {"org/m": True}
+    assert _ask(kind) == {"org/m": True}
+    assert not ep._thought_pauses
 
 
 def _chat(turns, words, thought):

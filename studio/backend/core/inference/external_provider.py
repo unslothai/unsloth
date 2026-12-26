@@ -140,8 +140,10 @@ _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 # Whether a vLLM's chat template keeps the thoughts of earlier questions, asked once per model.
 _kept_thoughts: dict[tuple[str, str, str], bool] = {}
-# Questions still open: a slow server gets one, however often the page wants to know.
-_thought_questions: dict[tuple[str, str], asyncio.Task] = {}
+# Open questions: a slow server gets one, however often the page wants to know. After a failure it is
+# left alone until then, for this long: a minute, twice as long each time, at most 15.
+_thought_questions: dict[tuple[str, str, str], asyncio.Task] = {}
+_thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
 _THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
@@ -8695,11 +8697,21 @@ class ExternalProviderClient:
                 response.raise_for_status()
                 return response.json()
 
-            server = (self.base_url, self._credential_digest())
-            question = _thought_questions.get(server)
+            def answered(task) -> None:
+                _thought_questions.pop(asked, None)
+                if task.cancelled() or task.exception() is None:
+                    _thought_pauses.pop(asked, None)
+                else:
+                    pause = min(2 * _thought_pauses.get(asked, (0, 30.0))[1], 900.0)
+                    _thought_pauses[asked] = time.monotonic() + pause, pause
+
+            asked = key or (self.base_url, self._credential_digest(), "")
+            question = _thought_questions.get(asked)
             if question is None:
-                question = _thought_questions[server] = asyncio.create_task(ask())
-                question.add_done_callback(lambda _: _thought_questions.pop(server, None))
+                if time.monotonic() < _thought_pauses.get(asked, (0.0, 0.0))[0]:
+                    return []
+                question = _thought_questions[asked] = asyncio.create_task(ask())
+                question.add_done_callback(answered)
             answer = await asyncio.shield(question)
             if key is None:
                 # It counts with whatever is loaded; the quant behind the colon shares the template.
