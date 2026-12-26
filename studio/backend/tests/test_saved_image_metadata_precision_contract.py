@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recipe records the quant that ENGAGED, read from _LoadState, not the request's transformer_quant."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,9 +25,8 @@ from routes.inference import router as openai_router, studio_router
 
 _FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
-# Additive, never in image_gallery._REQUIRED_META: older PNGs lack them and would stop listing.
+# Never add to image_gallery._REQUIRED_META: older PNGs lack these and would stop listing.
 _BUILD_KEYS = ("model_kind", "gguf_filename", "transformer_quant", "baked_loras")
-# Generation-time build knobs; additive like _BUILD_KEYS.
 _RUNTIME_BUILD_KEYS = (
     "speed_mode",
     "attention_backend",
@@ -83,7 +80,7 @@ class _FakePipe:
     def enable_vae_slicing(self) -> None:
         pass
 
-    # Explicit signature (not just **kwargs) so generate()'s signature-gated guards fire.
+    # Explicit signature so generate()'s signature-gated guards fire.
     def __call__(
         self,
         *,
@@ -114,7 +111,7 @@ class _FakeTransformer:
 
 
 def _stub_package(name: str) -> types.ModuleType:
-    """A stub module needs a __path__, or submodule imports like torch.nn.functional fail to resolve."""
+    """A stub needs __path__, or submodule imports fail to resolve."""
     module = types.ModuleType(name)
     module.__path__ = []
     module.__spec__ = importlib.machinery.ModuleSpec(name, loader = None, is_package = True)
@@ -123,7 +120,6 @@ def _stub_package(name: str) -> types.ModuleType:
 
 @pytest.fixture
 def stub_runtime(monkeypatch):
-    """Stub torch and diffusers as real packages, so the load does not depend on prior imports."""
     torch = _stub_package("torch")
     torch.bfloat16 = _FakeDtype("bfloat16")
     torch.float16 = _FakeDtype("float16")
@@ -156,12 +152,12 @@ def stub_runtime(monkeypatch):
         ("diffusers.loaders", diffusers_loaders),
         ("diffusers.loaders.single_file_model", single_file_model),
     ):
-        # setitem restores the previous entry on teardown, leaving a real torch/diffusers untouched.
+        # setitem restores on teardown, leaving a real torch/diffusers untouched.
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
     _FakeTransformer.last = {}
     yield torch
-    # A committed load keeps its eager/arch patches until unload(); revert unconditionally.
+    # A committed load keeps eager/arch patches until unload(); revert unconditionally.
     try:
         from core.inference.diffusion_arch_patches import uninstall_arch_patches
         from core.inference.diffusion_eager_patches import uninstall_patches
@@ -170,7 +166,7 @@ def stub_runtime(monkeypatch):
         uninstall_arch_patches()
     except Exception:  # noqa: BLE001 - teardown must not mask the test's own failure
         pass
-    # Evict patch modules imported under the fakes, or their globals stay bound to the stubs.
+    # Evict patch modules imported under the fakes, or their globals stay bound to stubs.
     for cached in (
         "core.inference.diffusion_eager_patches",
         "core.inference.diffusion_arch_patches",
@@ -180,7 +176,7 @@ def stub_runtime(monkeypatch):
 
 @pytest.fixture
 def backend(stub_runtime):
-    """Unloads afterwards so a committed load's process-wide state can't outlive its test."""
+    """Unload so a committed load's process-wide state can't outlive its test."""
     instance = DiffusionBackend()
     try:
         yield instance
@@ -206,9 +202,7 @@ def _generate(backend):
 def test_a_declined_quant_request_is_not_reported_as_engaged(
     backend, stub_runtime, tmp_path, monkeypatch
 ):
-    """The user asked for fp8; the host has no dense source, so the GGUF loaded as-is.
-    The recipe must say "GGUF, no quant", not "fp8"."""
-    # A declined explicit precision refuses the load unless the fallback is opted into.
+    # A declined explicit precision refuses the load unless fallback is opted into.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
     monkeypatch.setattr(diffusion_module, "dense_transformer_supported", lambda target: False)
     status = _load(backend, tmp_path, monkeypatch, stub_runtime, transformer_quant = "fp8")
@@ -231,7 +225,6 @@ def test_a_declined_quant_request_is_not_reported_as_engaged(
 def test_generate_reports_the_engaged_scheme_when_it_differs_from_the_request(
     backend, stub_runtime, tmp_path, monkeypatch
 ):
-    """The recipe records the engaged scheme (int8), not the fp8 that was requested."""
     requested, engaged = "fp8", "int8"
 
     @classmethod
@@ -265,7 +258,7 @@ def test_generate_reports_the_engaged_scheme_when_it_differs_from_the_request(
 
 
 class _EngagedBackend:
-    """Accepts one precision, engages another; the route cannot pass by reading the request."""
+    """Engages a different precision, so the route cannot pass by reading the request."""
 
     requested = "fp8"
     engaged = "int8"
@@ -409,7 +402,7 @@ def test_the_persisted_recipe_records_the_engaged_build_not_the_load_request(eng
     assert meta["model_kind"] == "gguf"
     assert meta["gguf_filename"] == "z-image-Q4_K_M.gguf"
 
-    # the Recipe popover reads GalleryImage fields that FastAPI strips when undeclared.
+    # FastAPI strips undeclared GalleryImage fields.
     body = gen.json()["images"][0]
     for field, expected in (
         ("transformer_quant", _EngagedBackend.engaged),
@@ -476,13 +469,12 @@ def test_the_openai_route_persists_the_same_build(engaged_client):
 
 
 def test_the_stub_runtime_does_not_outlive_its_own_test(stub_runtime):
-    """Patch modules imported under the stubs must be evicted, or later tests run against a fake torch."""
     import core.inference.diffusion_eager_patches  # noqa: F401 — imported under the stubs
     assert sys.modules["torch"] is stub_runtime
 
 
 def test_the_patch_modules_are_not_left_cached_against_the_fakes():
-    """Runs outside the stub fixture: whatever the test above imported must be gone."""
+    """Runs outside the stub fixture, after the test above."""
     for cached in (
         "core.inference.diffusion_eager_patches",
         "core.inference.diffusion_arch_patches",
@@ -503,7 +495,6 @@ def tmp_gallery(monkeypatch, tmp_path):
 
 
 def _old_schema_meta() -> dict:
-    """A recipe as written before the build fields existed."""
     return {
         "prompt": "a sloth",
         "negative_prompt": None,
@@ -518,8 +509,6 @@ def _old_schema_meta() -> dict:
 
 
 def test_the_build_keys_are_never_required_to_list_a_png(tmp_gallery):
-    """``_REQUIRED_META`` is the "is this PNG ours" gate. Promoting a build key into it
-    would silently hide every image generated before that key existed."""
     for key in _BUILD_KEYS:
         assert key not in gallery._REQUIRED_META, (
             f"{key!r} became a required recipe key; every PNG written before it existed would "
@@ -591,8 +580,6 @@ def test_the_recipe_popover_renders_the_build_fields():
 
 @pytest.fixture
 def recipe_e2e_client(monkeypatch, tmp_path):
-    """Full HTTP path: generate -> gallery list -> PNG file bytes, with real image_gallery.save."""
-
     class _Backend(_EngagedBackend):
         def generate(
             self,
@@ -651,7 +638,6 @@ def recipe_e2e_client(monkeypatch, tmp_path):
 
 
 def test_recipe_e2e_generate_response_png_and_file_endpoint_agree(recipe_e2e_client):
-    """HTTP smoke: wire JSON, embedded PNG chunk, and gallery file download match."""
     pytest.importorskip("PIL")
     from PIL import Image
 

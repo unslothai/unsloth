@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Muse-Spark NVFP4: a layer's experts are one packed tensor (`experts.gate_up_proj` with `_weight_scale`,
-`_weight_scale_2`), the first layer's are 16-bit, and `modules_to_not_convert` names the Linears left in 16 bit."""
+"""Muse-Spark NVFP4 fused experts; the first layer's are 16-bit."""
 
 import json
 import os

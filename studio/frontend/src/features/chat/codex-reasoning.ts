@@ -109,9 +109,7 @@ export function codexReasoningForToolCalls(
   return undefined;
 }
 
-/** Which replay exchange each tool-call part lands in, by the serializer's rule: a changed round
- *  id starts a new exchange; a local pair with no round id is its own. The MCP image bound groups
- *  by this so a later round's picture cannot evict an earlier round's. */
+/** A changed round id, or a local pair without one, starts a new replay exchange. */
 export function localToolExchangeIndexes<TPart>(
   parts: readonly TPart[],
   roundIdOf: (part: TPart) => number | null,

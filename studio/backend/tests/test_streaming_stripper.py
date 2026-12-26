@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""StreamingMarkupStripper must match the non-incremental strip, and skip only text without sentinels."""
-
 import random
 import sys
 from pathlib import Path
@@ -30,8 +28,6 @@ ENABLED = {"get_weather", "search", "trunc", "broken"}
 
 
 def _reference_strip(text, enabled_tool_names = ENABLED):
-    """The pre-refactor streaming strip: full rescan, no caching."""
-
     def _seg(segment, is_last):
         return strip_segment(segment, seg_final = is_last, enabled_tool_names = enabled_tool_names)
 
@@ -48,7 +44,6 @@ def _sentinel_free(text):
 
 
 def test_sentinel_free_text_is_returned_unchanged(corpus):
-    """Claim 1 over the corpus."""
     checked = 0
     for text in corpus:
         if not _sentinel_free(text):
@@ -59,7 +54,6 @@ def test_sentinel_free_text_is_returned_unchanged(corpus):
 
 
 def test_sentinel_free_fuzz_is_returned_unchanged():
-    """Markup-alphabet fuzz catches near-miss text that a too-narrow sentinel list would let through."""
     rng = random.Random(20260811)
     alphabet = "<>|[]{}/:=_`~ \n\tabcTOOLCALSfunctionthinkARGSpython_tagcall"
     checked = 0
@@ -73,7 +67,6 @@ def test_sentinel_free_fuzz_is_returned_unchanged():
 
 
 def test_prefix_split_property(corpus):
-    """Claim 2: splitting at ``_safe_cut`` does not change the result."""
     for text in corpus:
         first = _first_sentinel(text, 0)
         cut = _safe_cut(text, first) if first >= 0 else len(text)
@@ -84,7 +77,6 @@ def test_prefix_split_property(corpus):
 
 
 def test_prefix_split_property_fuzz():
-    """Claim 2 on random near-miss markup, where an off-by-one cut would show up."""
     rng = random.Random(20260813)
     alphabet = "<>|[]{}/:=_-`~ \n\tabcTOOLCALSfunctionthinkARGSpython_tagcall\"'0129"
     for _ in range(20000):
@@ -97,7 +89,6 @@ def test_prefix_split_property_fuzz():
 
 
 def test_incremental_matches_reference_token_by_token(corpus):
-    """The acceptance test: replay each corpus entry one character at a time."""
     for text in corpus:
         stripper = StreamingMarkupStripper(ENABLED)
         for end in range(len(text) + 1):
@@ -108,7 +99,6 @@ def test_incremental_matches_reference_token_by_token(corpus):
 
 
 def test_incremental_matches_reference_for_random_chunkings(corpus):
-    """Same, but with realistic multi-character token boundaries."""
     rng = random.Random(20260812)
     for text in corpus:
         stripper = StreamingMarkupStripper(ENABLED)
@@ -122,7 +112,6 @@ def test_incremental_matches_reference_for_random_chunkings(corpus):
 
 
 def test_incremental_matches_reference_on_fuzz():
-    """Char-by-char replay on random near-miss markup, fences and newlines included."""
     rng = random.Random(20260814)
     alphabet = "<>|[]{}/:=_-`~ \n\tabcTOOLCALSfunctionthinkARGSpython_tagcall\"'0129"
     for _ in range(400):
@@ -136,7 +125,6 @@ def test_incremental_matches_reference_on_fuzz():
 
 
 def test_rewind_resets_cached_state():
-    """A caller that does not append monotonically still gets the right answer."""
     stripper = StreamingMarkupStripper(ENABLED)
     long_text = 'hello <tool_call>{"name": "search", "arguments": {}}</tool_call> world'
     assert stripper.strip(long_text) == _reference_strip(long_text)
@@ -151,7 +139,6 @@ def test_repeated_call_is_cached():
 
 
 def test_scan_is_amortized_not_quadratic(monkeypatch):
-    """Constant work per token as the scan resumes; count characters, a cheap strip skews time."""
     scanned = []
     real = tool_call_parser._first_sentinel
 
@@ -166,24 +153,20 @@ def test_scan_is_amortized_not_quadratic(monkeypatch):
         text += "word "
         assert stripper.strip(text) == text
     overlap = tool_call_parser._SENTINEL_MAX_LEN
-    # Rescanning from the start every token would read about len(text) ** 2 / 10 (3.6M).
     assert sum(scanned) <= len(text) + 1200 * overlap, sum(scanned)
 
 
-# Each case diverged from the reference strip before its guard was added.
 _MISSED_BY_THE_CORPUS = (
-    # ``_GEMMA_BARE_TC_RE`` is ``call\s*:``, so a space or newline before the colon is
-    # still a call. Sentinel completeness needs the literal ``call``, not ``call:``.
+    # The bare-call regex allows space before the colon, so sentinels need `call`, not `call:`.
     "call :get_weather{city:Paris}",
     "call\n:get_weather{city:Paris}",
     "The answer.\ncall : get_weather{city:Paris}",
-    # A JSON answer is data: its ``call:NAME{...}`` examples stay visible. That decision
-    # keys on the whole segment, so trimming the segment must not reach it.
+    # A JSON answer is data, judged on the whole segment, so trimming must not reach it.
     '{\n  "tool_syntax": "call:get_weather{city:Paris}",\n  "note": "example"\n}',
     '[\n  "call:search{q:1}"\n]',
-    # Earlier arms can make a segment whole JSON that the untrimmed one was not; same hazard.
+    # Earlier arms can make a segment whole JSON that the untrimmed one was not.
     'answer\n[TOOL_CALLS]search[ARGS]{"q":1}{\n  "k": "call:get_weather{c:P}"\n}',
-    # A reasoning closer with no opener makes offset 0 meaningful; trim nothing at the front.
+    # A closer with no opener makes offset 0 meaningful; trim nothing at the front.
     '\n[TOOL_CALLS]search[ARGS]{"q":1}[/THINK]<function=search>{}</function>',
     '[THINK]r[/THINK]<function name="s">{}</function>[/THINK]tail',
 )
@@ -202,12 +185,10 @@ def test_incremental_matches_reference_on_known_hard_cases(text, enabled):
 
 @pytest.mark.parametrize("text", _MISSED_BY_THE_CORPUS)
 def test_known_hard_cases_are_still_sentinel_reachable(text):
-    """Each hard case must carry a sentinel, or claim 1 is what is broken."""
     assert not _sentinel_free(text)
 
 
 def test_incremental_matches_reference_on_structured_fuzz():
-    """Fuzz splicing whole markup fragments, which reaches the arms that only fire on a complete call."""
     fragments = _MISSED_BY_THE_CORPUS + (
         "Hello world. ",
         "I will call the tool. ",
@@ -238,7 +219,6 @@ def test_incremental_matches_reference_on_structured_fuzz():
 
 
 def test_prose_containing_the_word_call_is_still_amortized(monkeypatch):
-    """Count characters, as wall-clock flaked; 'call' is English, so hits need confirming."""
     work = []
     real_scan = tool_call_parser._first_sentinel
     real_full = StreamingMarkupStripper._full_strip
@@ -266,7 +246,7 @@ def test_prose_containing_the_word_call_is_still_amortized(monkeypatch):
     short, _ = cost(300)
     long, length = cost(1200)
 
-    # Amortized work grows 4x for 4x tokens; a full strip per unconfirmed call makes it 16x.
+    # Amortized work grows 4x for 4x tokens; quadratic grows 16x.
     assert long < short * 8 and long <= 8 * length, (
         f"work grew {long / max(short, 1):.1f}x for 4x the tokens ({short} -> {long} characters "
         f"over a {length}-character buffer) on prose containing the word 'call'"
@@ -274,7 +254,6 @@ def test_prose_containing_the_word_call_is_still_amortized(monkeypatch):
 
 
 def test_a_real_bare_call_is_still_seen_as_a_sentinel():
-    """A real bare call must still be seen as a sentinel while partial, not skipped."""
     text = "Sure. call:get_weather{city:Paris}"
     for size in range(text.index("call") + len("call"), len(text) + 1):
         assert _first_sentinel(text[:size], 0) == text.index(
@@ -285,7 +264,6 @@ def test_a_real_bare_call_is_still_seen_as_a_sentinel():
 
 
 def test_the_bracket_scan_size_guard_survives_a_prefix_cut():
-    """A prefix cut must not drop the segment under _MAX_BRACKET_SCAN_CHARS, or a skipped arm re-enables."""
     prose = "word " * ((tool_healing._MAX_BRACKET_SCAN_CHARS // 5) + 1)
     text = prose + '\nsearch[ARGS]{"x": 1} tail'
     assert len(text) > tool_healing._MAX_BRACKET_SCAN_CHARS
@@ -297,7 +275,6 @@ def test_the_bracket_scan_size_guard_survives_a_prefix_cut():
 
 
 def test_a_prose_call_at_a_token_boundary_stays_amortized():
-    """A call at a token end is only a possible marker, so it must not commit the whole-buffer path."""
     import time
 
     def elapsed(tokens):
@@ -325,7 +302,7 @@ def test_a_real_call_arriving_a_character_at_a_time_is_still_caught():
 
 
 def test_the_caller_can_still_grow_its_buffer_in_place():
-    """The stripper must not keep a reference to the caller's buffer, or += copies it on every token."""
+    """The stripper must not keep the buffer, or += copies it every token."""
     import time
 
     def elapsed(count):
@@ -340,7 +317,6 @@ def test_the_caller_can_still_grow_its_buffer_in_place():
     short = elapsed(8000)
     long = elapsed(32000)
 
-    # 4x the tokens. Linear in place, ~16x if every append copies the answer so far.
     assert long < short * 8 + 0.05, (
         f"4x the tokens cost {long / max(short, 1e-9):.1f}x the time "
         f"({short:.3f}s -> {long:.3f}s); the buffer is being copied per token"
@@ -348,7 +324,6 @@ def test_the_caller_can_still_grow_its_buffer_in_place():
 
 
 def test_no_reference_to_the_buffer_is_retained():
-    """The property the timing above measures, asserted directly."""
     import gc
 
     stripper = StreamingMarkupStripper(ENABLED)
@@ -364,7 +339,7 @@ def test_no_reference_to_the_buffer_is_retained():
 
 
 def test_reset_clears_the_cached_prefix_for_a_new_buffer():
-    """reset() must clear the cached prefix, since _is_extension samples and may miss a new buffer."""
+    """_is_extension samples, so it may miss a new buffer without reset()."""
     stripper = StreamingMarkupStripper(ENABLED)
 
     first = "x" * 200 + '<tool_call>{"name": "search", "arguments": {}}</tool_call>' + "y" * 200
@@ -390,7 +365,7 @@ def test_reset_clears_the_cached_prefix_for_a_new_buffer():
     ],
 )
 def test_early_markup_is_not_slower_than_the_code_it_replaces(monkeypatch, prefix):
-    """Counts work instead of timing it: runner noise spans 0.89 to 1.09, too wide for a 10% margin."""
+    """Counts work, not time: runner noise is too wide."""
     work = {}
 
     def counting(name, fn):
@@ -454,7 +429,6 @@ def test_early_markup_is_not_slower_than_the_code_it_replaces(monkeypatch, prefi
 
 
 def test_an_open_reasoning_block_is_scanned_incrementally():
-    """An open reasoning block must be scanned incrementally, or each token rescans the whole body."""
     import time
 
     def elapsed(count):
@@ -469,7 +443,6 @@ def test_an_open_reasoning_block_is_scanned_incrementally():
     short = elapsed(2000)
     long = elapsed(8000)
 
-    # 4x the tokens. Linear resumes at ~4x; restarting at the opener is ~16x.
     assert long < short * 8 + 0.05, (
         f"4x the tokens cost {long / max(short, 1e-9):.1f}x the time "
         f"({short:.4f}s -> {long:.4f}s); the reasoning body is being rescanned"
@@ -488,7 +461,6 @@ def test_an_open_reasoning_block_is_scanned_incrementally():
     ],
 )
 def test_open_block_resume_does_not_change_the_result(text):
-    """The resume must not miss a closer or a sentinel arriving mid-body."""
     stripper = StreamingMarkupStripper(ENABLED)
     for size in range(1, len(text) + 1):
         assert stripper.strip(text[:size]) == _reference_strip(
@@ -497,7 +469,6 @@ def test_open_block_resume_does_not_change_the_result(text):
 
 
 def _reference_strip_non_final(text, enabled_tool_names = ENABLED):
-    """What the final-answer loop asks for: no end-of-turn arms."""
     from core.inference.tool_call_parser import strip_tool_markup
     return strip_tool_markup(text, final = False, enabled_tool_names = enabled_tool_names)
 
@@ -515,7 +486,6 @@ def _reference_strip_non_final(text, enabled_tool_names = ENABLED):
     ],
 )
 def test_non_final_stripper_matches_the_non_final_strip(text):
-    """final = False keeps end-of-turn arms off; the final-answer loop needs its own stripper."""
     stripper = StreamingMarkupStripper(ENABLED, seg_final = False)
     for size in range(1, len(text) + 1):
         assert stripper.strip(text[:size]) == _reference_strip_non_final(
@@ -524,7 +494,6 @@ def test_non_final_stripper_matches_the_non_final_strip(text):
 
 
 def test_the_final_answer_loop_is_not_quadratic():
-    """The final-answer loop must not run the whole strip over the growing buffer on every token."""
     import time
 
     def elapsed(fn, count):
@@ -545,9 +514,6 @@ def test_the_final_answer_loop_is_not_quadratic():
 
 
 def test_a_cut_never_crosses_an_open_parameter_block():
-    """``_strip_function_xml_calls`` treats a ``<function>`` opener inside an unclosed
-    ``<parameter>`` as a literal in an argument value, and decides that from the text
-    before it. Cutting there used to lose the context and leak the nested markup."""
     names = {"a"}
     for text in (
         "Visible <parameter=x>\n<function=a></function>TEXT</function>",
@@ -569,7 +535,6 @@ def test_a_cut_never_crosses_an_open_parameter_block():
 
 
 def test_a_replaced_middle_is_not_taken_for_a_continuation():
-    """Extension sampling must include the middle: head and tail alone missed a replaced middle."""
     sample = tool_call_parser._EXTENSION_SAMPLE
     names = {"a"}
     first = "A" * sample + "x" * 11 + "Z" * sample
@@ -583,7 +548,6 @@ def test_a_replaced_middle_is_not_taken_for_a_continuation():
 
 
 def test_an_append_only_stream_is_still_recognised_as_a_continuation():
-    """Control: an append-only stream must not fall to the slow path, the point of the class."""
     names = {"a"}
     text = "some prose " * 400
     stripper = StreamingMarkupStripper(names)
@@ -594,7 +558,6 @@ def test_an_append_only_stream_is_still_recognised_as_a_continuation():
 
 
 def test_a_bounded_scan_still_takes_the_eos_after_a_malformed_mistral_array():
-    """The bounded Mistral scan must still consume the trailing </s> after a malformed array."""
     text = 'See [1]. [TOOL_CALLS] [{"name": "get_weather", "ar}]</s> Done.'
 
     assert tool_call_parser.strip_tool_markup(text, final = True) == "See [1].  Done."
@@ -602,7 +565,6 @@ def test_a_bounded_scan_still_takes_the_eos_after_a_malformed_mistral_array():
 
 
 def test_openers_far_past_the_closer_do_not_reopen_the_quadratic_scan():
-    """Bound the scan at the last closer; a window after the first closer just moves the quadratic cliff."""
     import time
 
     def elapsed(n):
@@ -620,7 +582,6 @@ def test_openers_far_past_the_closer_do_not_reopen_the_quadratic_scan():
 
 
 def test_an_unterminated_blocked_body_is_not_rescanned_per_snapshot():
-    """Unterminated bodies must not rescan per snapshot; counted, not timed, so it can't flake."""
     from core import tool_healing
     from core.inference.tool_call_parser import StreamingMarkupStripper
 
@@ -644,12 +605,11 @@ def test_an_unterminated_blocked_body_is_not_rescanned_per_snapshot():
     finally:
         tool_healing._balanced_json_span = real
 
-    # Design is one scan per snapshot; two means eager body-end resolution, which is quadratic.
+    # Two scans per snapshot means eager body-end resolution, which is quadratic.
     assert calls["n"] < 1.5 * snapshots, f"{calls['n']} scans for {snapshots} snapshots"
 
 
 def test_a_body_scan_with_no_closing_brace_short_circuits():
-    """Without any }, no span can close, so the early return is exact and keeps rescans cheap."""
     from core.tool_healing import _balanced_json_span
 
     assert _balanced_json_span('{"command":"' + "A" * 4096, 0) is None

@@ -250,7 +250,7 @@ def test_a_radeon_that_shares_the_memory_takes_groups_only_when_asked(mapped, ri
     room = [True]
     monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: False)
     monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
-    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes: (room[0], ""))
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes, *_device: (room[0], ""))
     monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", MIB)
     assert fl.upload_mapped(tensors, "cpu") == {}
     got = fl.upload_mapped(tensors, "cpu", windows_igpu = True)
@@ -560,7 +560,7 @@ def test_the_h3_video_placement_takes_the_ring_on_a_radeon_that_shares_the_ram(
     module = _module(*mapped[1])
     monkeypatch.setattr(fl, "_mapped_only_ring", lambda device: False)
     monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
-    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes: (True, ""))
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes, *_device: (True, ""))
     monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (100_000, commit_mib))
     with fl.mapped_upload([module], "cuda") as staged:
         assert staged == 0  # the other loaders keep their copy

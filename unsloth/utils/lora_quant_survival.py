@@ -219,7 +219,10 @@ def _base_weight(base):
     weight = base.weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is not None:
+        if not hasattr(quant_state, "absmax"):
+            return None  # packed NVFP4, not a bitsandbytes weight
         from bitsandbytes.functional import dequantize_4bit
+
         dtype = getattr(quant_state, "dtype", torch.bfloat16)
         return dequantize_4bit(weight.data, quant_state).to(dtype)
     if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local CSV preview parses only the preview rows, and shows exactly what the default 10k-row chunk showed;
-its total is the file's exact record count, or None where the full load would fail."""
-
 from __future__ import annotations
 
 import sys
@@ -83,7 +80,7 @@ def test_csv_preview_parses_only_the_preview_rows(tmp_path, parsed_tables, load_
 
     assert [call.get("chunksize") for call in load_calls] == [PREVIEW]
     assert parsed_tables == [PREVIEW]
-    # The count is a separate bounded pandas scan, so the preview still parsed only PREVIEW rows.
+    # The count is a separate pandas scan, so the preview still parses only PREVIEW rows.
     assert len(preview) == PREVIEW and total == 500
 
 

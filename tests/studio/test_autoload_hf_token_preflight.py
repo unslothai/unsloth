@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Prepare the stored HF token before the GGUF preflight: a stale token gets 401 even on public repos."""
+"""A stale stored HF token gets 401 on the GGUF preflight, even on public repos."""
 
 import json
 import os
@@ -43,7 +43,7 @@ def _require_node():
 
 
 def _classification_slice() -> str:
-    """Slices from the isDiffusion declaration to effectiveGpuIds, so either token form is covered."""
+    """The slice accepts `let` or `const isDiffusion`."""
     src = ADAPTER.read_text(encoding = "utf-8")
     anchor = src.index("async function loadAutoLoadCandidate(")
     starts = [
@@ -162,7 +162,6 @@ def test_autoload_preflight_sends_the_prepared_token_not_the_stale_one():
 
 
 def test_autoload_preflight_is_skipped_without_a_remembered_gpu_pick():
-    """No remembered GPU selection means no preflight and no token use at all."""
     script = _SCRIPT % json.dumps(_STALE_TOKEN)
     script = script.replace("selectedGpuIds: [0]", "selectedGpuIds: null")
     out = _run(script, _harness())

@@ -77,7 +77,7 @@ export function withComparePaneReasoning<
   ) {
     return runtime;
   }
-  // A model that cannot turn thinking off (GPT-OSS) runs it whatever the pane last chose.
+  // A model that cannot turn thinking off runs it whatever the pane chose.
   const lockedOn =
     runtime.supportsReasoning === true &&
     (runtime.reasoningAlwaysOn === true ||

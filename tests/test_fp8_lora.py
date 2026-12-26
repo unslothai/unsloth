@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FP8 LoRA on a frozen 16-bit base (float8_training with LoRA, kernels/fp8_lora.py), on CPU: torch's CPU
-_scaled_mm runs the same fp8 GEMMs, so numerics, caching, the LoRA kernels' backward routing, refusals and
-torch.compile tracing are all checked without a GPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -207,8 +203,7 @@ def test_linear_fallback_counts_its_input_gradient_once():
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):
-    # The fused LoRA kernels call lora_first / dgrad_accum, not matmul / dgrad: a 16-bit fallback there must
-    # show in the engagement counters too, or a run that never touches fp8 reads as fp8 with no fallback.
+    # Fused LoRA kernels' 16-bit fallbacks must be counted too.
     W = _weight()
     state = FL.Fp8LoRABaseState(W)
     r = 8
@@ -596,8 +591,7 @@ def test_fp8_loss_route_preserves_installed_transformers_decorators(monkeypatch,
 
     model = _tiny_qwen3_peft()
     owner = model.get_base_model()
-    # After import unsloth, zoo's fused forward serves only models Unsloth loaded (unsloth-zoo #2768):
-    # mark this one as a real load does, and fail plainly if the marker is not enough.
+    # zoo's fused forward serves only Unsloth-loaded models (unsloth-zoo #2768), so mark this one.
     from unsloth.models._utils import _mark_unsloth_model
 
     _mark_unsloth_model(owner)

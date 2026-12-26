@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chromium reads an oklch() scrollbar-color back as oklab() once a transition has run on it, so the
-// next restyle sees a "changed" value and starts another one. Reduce motion (on by default) gives
-// every element a 0.01ms `all` transition, and `* { scrollbar-color }` covers every element, so in a
-// long chat each restyle started thousands of transitions (typing in Liquid Glass at 200 turns:
-// about 13,000 elements restyled instead of 1,300). Legacy rgb()/hex values round-trip unchanged.
+// Chromium reads oklch() scrollbar-color back as oklab() after a transition, restarting it.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";

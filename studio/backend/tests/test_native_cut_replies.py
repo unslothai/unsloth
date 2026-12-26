@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX and transformers: a reply that fills the window goes on where it stopped, as one reply."""
-
 import json
 
 import pytest
@@ -143,8 +141,6 @@ def _count(messages, tools = None):
 
 
 class _Writer:
-    """A model that means to give ``replies`` one after the other and stops where its window ends."""
-
     def __init__(
         self,
         replies,
@@ -242,8 +238,6 @@ class _Writer:
         reply = None,
         **kwargs,
     ):
-        """What the tools were given, and the texts and events of the run. ``reply`` stands for the
-        model's own, ``self.reply``."""
         ran = []
         if reply:
             self.engine.generate_chat_response = reply
@@ -283,7 +277,6 @@ def test_a_cut_call_runs_whole(monkeypatch, window, style, thought):
     said = {m["content"] for prompt in writer.prompts for m in prompt if m["role"] == "user"}
     assert said == {"Write page.html.", *([_GO_ON] if writer.asked else [])}
     assert bool(writer.asked) is bool(thought and window == 2048)
-    # The next prompt holds the call as an ordinary exchange, with room for a reply.
     assert [message["role"] for message in writer.prompts[-1]][-2:] == ["assistant", "tool"]
     assert _count(writer.prompts[-1], [_TOOL]) <= window * 3 // 4
 
@@ -306,7 +299,6 @@ def test_a_cut_call_runs_whole_however_its_text_is_spelled(monkeypatch, style, s
 
 @pytest.mark.parametrize("style", _WRITES)
 def test_only_a_format_that_keeps_line_breaks_shows_an_outline(monkeypatch, style):
-    """The copy of an outline is found by its lines."""
     writer = _Writer([_call(style, _LONG), "Finished."], 4096)
     writer.run(monkeypatch)
     assert ("lines\u2026]" in writer.prompts[1][-1]["content"]) is (style in (*_TAGGED, "gemma"))
@@ -353,7 +345,7 @@ def _words(text):
 @pytest.mark.parametrize("opens", ["opened", "prefilled", "closed"])
 @pytest.mark.parametrize("rest", ["The answer is 7.", _call("json", "short")], ids = ["said", "call"])
 def test_a_cut_thought_goes_on_from_the_models_notes(monkeypatch, drops, opens, rest):
-    """A native reasoning channel is ``closed`` at the end of every reply."""
+    """A native reasoning channel is "closed" at the end of every reply."""
     ideas = " ".join(f"idea{n}" for n in range(4000))
     writer = _Writer([f"<think>{ideas}</think>\n\n{rest}", "Finished."], 2048, drops_thoughts = drops)
 
@@ -367,7 +359,7 @@ def test_a_cut_thought_goes_on_from_the_models_notes(monkeypatch, drops, opens, 
     ran, shown = writer.run(monkeypatch, reply = reply, reasoning_prefilled = opens == "prefilled")
     called = rest != "The answer is 7."
     assert ran == [{"content": "short"}] * called and (shown.pop() if called else "Finished.")
-    # The user reads one reply: each event extends the one before it, and nothing is missing.
+    # The user reads one reply: each event extends the previous one, and nothing is missing.
     assert all(b.startswith(a) for a, b in zip(shown, shown[1:]))
     thought, _, said = shown[-1].rpartition("</think>")
     assert _words(thought) == _words(ideas) and (opens == "closed" or "</think>" not in thought)
@@ -812,7 +804,7 @@ def test_a_cut_call_beside_whole_ones_no_window_holds_ends_the_turn(monkeypatch)
 
 
 def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
-    """Newer notes take the place of older ones, whose last part of the thought goes first."""
+    """Newer notes replace older ones, whose last part of the thought goes first."""
     replies = [
         f"<think>{' '.join(f'idea{n}.{k}' for k in range(900))}</think>\n\n{_call('json', f'page {n}')}"
         for n in range(4)
@@ -830,7 +822,7 @@ def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
         assert prompt[0]["content"] == question
         whole = [m for m in prompt if "The last part of my reasoning" in str(m.get("content"))]
         assert len(whole) <= 1
-        # The question and the newest step stay whatever they take; everything older makes room.
+        # The question and newest step always stay; everything older makes room.
         assert len(prompt) <= 3 or _count(prompt, [_TOOL]) <= 4096 * 3 // 4 + 64
 
 
