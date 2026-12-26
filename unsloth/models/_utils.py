@@ -14140,6 +14140,8 @@ class _AutoCheckpointSkip:
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        # Still set when a measured layer raised: its next call must not end that measurement.
+        self.before = self.replay_state = None
         if (
             self.started is not None
             and self.kept is None
@@ -14187,7 +14189,6 @@ class _AutoCheckpointSkip:
                 hidden.device,
                 self._recompute_kept_bytes(hidden.device),
             )
-            self.replay_state = None
             # Only experts: a checkpoint inside the layer must see the recompute, or it offloads over the layer's input.
             if torch._C._current_graph_task_id() != -1 and self._has_experts(module):
                 self._measure_as_kept()

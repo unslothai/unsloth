@@ -663,6 +663,7 @@ def test_a_measured_layer_that_fails_leaves_the_checkpoint_state_alone(monkeypat
     model = _FakeModel([0], memory)
     model.model.layers = torch.nn.ModuleList(_PinsInReplay(1 << 30, memory) for _ in range(2))
     ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
     hidden = torch.zeros(1, 16, 4)
     model(hidden)
     with torch.no_grad():
@@ -676,8 +677,14 @@ def test_a_measured_layer_that_fails_leaves_the_checkpoint_state_alone(monkeypat
     state = zoo_gc._GC_RECOMPUTE_TLS
     assert not state.active and not getattr(state, "as_kept", False)
     model.model.layers[1].fail = False
-    model.model.layers[1](hidden)
-    assert not state.active
+    # The retried step's no-grad forward, then an evaluation: neither may end the failed measurement.
+    with torch.no_grad():
+        model.model.layers[1](hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].eval()(hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].train()(hidden)
+    assert not state.active and planner.measured == {1}
     monkeypatch.undo()
 
 
