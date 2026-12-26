@@ -6628,7 +6628,7 @@ def _offload_location(temporary_location, name_or_path):
 
 
 def map_through_disk(W, filename):
-    """Map `W` through a unique file beside `filename` (ranks and runs share its name); Windows keeps it until a sweep."""
+    """Ranks and runs share `filename`, so each map uses a unique file; Windows keeps it until a later sweep."""
     folder, name = os.path.split(filename)
     for old in os.listdir(folder or "."):
         if old.startswith(name + "."):

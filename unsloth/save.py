@@ -2233,7 +2233,7 @@ def unsloth_save_model(
     if IS_KAGGLE_ENVIRONMENT:
         temporary_location = os.path.join(KAGGLE_TMP, temporary_location)
 
-    # Other runs may use this folder now, so the save deletes only its own inside. Not beside it: it may be a mount.
+    # Scratch goes inside the folder, not beside it: the folder may be a mount on another disk.
     scratch_parent = os.path.abspath(temporary_location)
     os.makedirs(scratch_parent, exist_ok = True)
     scratch = tempfile.TemporaryDirectory(dir = scratch_parent)
