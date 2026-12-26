@@ -59085,8 +59085,10 @@ async def _remote_unsloth_image_generation(
 
     from core.inference import image_gallery, image_sources
 
+    records: list[dict] = []
+
     @image_sources.saving()
-    def _persist(pictures: list) -> list[dict]:
+    def _persist(pictures: list) -> None:
         kept_sources = _record_image_sources(body)
         created_at = time.time()
         items = []
@@ -59117,7 +59119,8 @@ async def _remote_unsloth_image_generation(
                     },
                 )
             )
-        return list(image_gallery.save_many(items))
+        for record in image_gallery.save_many(items):
+            records.append(record)
 
     owner = current_account_id()
     task = asyncio.create_task(run.run())
@@ -59131,15 +59134,18 @@ async def _remote_unsloth_image_generation(
             raise
         except remote_unsloth_images.RemoteImageError as exc:
             raise HTTPException(status_code = exc.status_code, detail = str(exc)) from None
-        records = []
         if outcome.pictures:
             try:
-                records = await asyncio.to_thread(_persist, outcome.pictures)
+                await asyncio.to_thread(_persist, outcome.pictures)
             except Exception as exc:
                 logger.error("diffusion.persist_failed: %s", exc)
+                run.discard(outcome.pictures[: len(records)])
+                made, left = len(outcome.pictures), len(outcome.pictures) - len(records)
+                what = "The image" if made == 1 else f"{left} of {made} images"
+                still = "It is" if left == 1 else "They are"
                 raise HTTPException(
                     status_code = 500,
-                    detail = f"The image could not be saved here. It is still in the gallery on {run.name}.",
+                    detail = f"{what} could not be saved here. {still} still in the gallery on {run.name}.",
                 ) from exc
         saved = [GalleryImage(**r) for r in records]
         # Last: whatever fails above leaves the pictures there.

@@ -312,6 +312,24 @@ def test_one_failed_copy_costs_only_that_picture(studios):
     assert _wait(lambda: len(_files(studios, True)) == 1)
 
 
+def test_a_disk_that_fills_up_leaves_only_the_unsaved_pictures_there(studios, monkeypatch):
+    real, saved = image_gallery.save, []
+
+    def save(image, meta):
+        if meta.get("provider_id"):
+            if len(saved) == 2:
+                raise OSError(28, "No space left on device")
+            saved.append(1)
+        return real(image, meta)
+
+    monkeypatch.setattr(image_gallery, "save", save)
+    response = _generate(studios, batch_size = 3)
+    assert response.status_code == 500
+    assert "1 of 3 images could not be saved here. It is still in" in response.json()["detail"]
+    assert len(_files(studios, False)) == 2
+    assert _wait(lambda: len(_files(studios, True)) == 1)
+
+
 def test_a_key_taken_back_while_it_draws_is_said_at_once(studios):
     async def revoked(request, response):
         if request.url.path.endswith("/images/queue") and request.method == "GET":
