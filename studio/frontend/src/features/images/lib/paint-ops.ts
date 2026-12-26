@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The painter keeps what was drawn, not pictures of it: undo replays the list, so history costs no canvas memory.
 
 export interface PaintPoint {
   x: number;
@@ -42,7 +41,6 @@ export function redoOp<B>({ done, undone }: PaintHistory<B>): PaintHistory<B> {
   return next ? { done: [...done, next], undone: undone.slice(0, -1) } : { done, undone };
 }
 
-// Array.findLastIndex is ES2023; the app builds for ES2022.
 function lastIndex<T>(items: readonly T[], match: (item: T) => boolean): number {
   for (let i = items.length - 1; i >= 0; i--) if (match(items[i])) return i;
   return -1;
@@ -53,7 +51,6 @@ export function visibleOps<B>(done: readonly PaintOp<B>[]): PaintOp<B>[] {
   return from < 0 ? [...done] : done.slice(done[from].kind === "clear" ? from + 1 : from);
 }
 
-/** `check`: the eraser was used on it, so only the pixels can tell. */
 export function paintState(done: readonly PaintOp[]): "blank" | "painted" | "check" {
   const ops = visibleOps(done);
   const adds = (op: PaintOp) =>
@@ -71,7 +68,6 @@ export function paintColors(done: readonly PaintOp[]): string[] {
   return [...new Set(used)];
 }
 
-/** Soft edges are skipped: only solid pixels carry a mark's color. */
 export function colorsInLayer(layer: Uint8ClampedArray, palette: readonly string[]): string[] {
   const left = new Map(palette.map((hex) => [Number.parseInt(hex.slice(1), 16), hex]));
   const found: string[] = [];

@@ -38,7 +38,6 @@ function connectedVisionModels(providers: readonly ExternalProviderConfig[]): De
         vision: providerModelSupportsVision(p.providerType, model),
       })),
     );
-  // null: a server of your own does not say, so its models come after the ones known to see.
   return [...rows.filter((m) => m.vision === true), ...rows.filter((m) => m.vision === null)];
 }
 

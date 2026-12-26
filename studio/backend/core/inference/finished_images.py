@@ -77,7 +77,6 @@ class FinishedImages:
 
 @contextmanager
 def ids_kept_in(ids: list[str]) -> Iterator[None]:
-    """A run that ends early inside this scope leaves the gallery ids it had saved in ``ids``."""
     token = _SAVED_IDS.set(ids)
     try:
         yield

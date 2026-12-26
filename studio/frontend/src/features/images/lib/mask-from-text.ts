@@ -82,7 +82,6 @@ export interface AppliedMask {
   marks?: boolean;
 }
 
-/** Marks go to a painter for marks, a mask to one for masks, and either only onto the picture it was made for. */
 export function maskBelongs(mask: AppliedMask, image: string, annotate: boolean): boolean {
   return mask.image === image && annotate === (mask.marks === true);
 }

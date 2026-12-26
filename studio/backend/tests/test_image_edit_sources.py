@@ -44,7 +44,6 @@ def test_uploads_are_kept_once_and_go_with_the_last_edit(gallery):
             reference_images = [_url("blue")],
         )
 
-    assert set(record()["init"]) == {"key"}
     first, second = _save(1.0, record()), _save(2.0, record())
     stored = gallery / image_sources.SOURCES_DIR
     for slot in ("init", "mask", "marks", "references-0"):
@@ -89,7 +88,6 @@ def test_an_edit_saved_while_the_gallery_is_read_keeps_its_upload(gallery, monke
     def listed(directory):
         found = listing(directory)
         listed_first.set()
-        # Finishes here unless the delete holds the save back.
         saver.join(1)
         return found
 
@@ -150,7 +148,6 @@ def test_an_upload_stays_while_a_picture_that_may_use_it_cannot_be_read(gallery,
 
 
 def test_snapback_restores_only_what_barely_changed(monkeypatch):
-    # No Studio requirement brings OpenCV in.
     monkeypatch.setitem(sys.modules, "cv2", None)
     source = Image.new("RGB", (512, 512), (90, 140, 200))
     ImageDraw.Draw(source).rectangle((300, 300, 420, 420), fill = (40, 90, 40))

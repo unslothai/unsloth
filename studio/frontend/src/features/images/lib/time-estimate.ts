@@ -12,7 +12,6 @@ export interface PlannedRun {
   workflow: string;
 }
 
-// Beyond this the fixed costs (text encoder, VAE) make a scaled time too wrong to show.
 const MAX_SCALE = 6;
 const RECENT = 5;
 

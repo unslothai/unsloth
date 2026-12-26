@@ -14,7 +14,6 @@ export interface StagePicture {
   read: () => Promise<string>;
 }
 
-/** The upload box, offering the picture on screen while it is empty. */
 export function SourceDropzone({
   stage,
   ...props

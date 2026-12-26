@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What an install without PyTorch (--no-torch) can load on the Images and Video pages."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -17,8 +15,6 @@ TORCH_REQUIRED_NO_GGUF_MSG = (
 
 
 class TorchRequiredError(ValueError):
-    """A pick only the PyTorch pipelines can run. A ValueError, so the load routes answer 400 with the message."""
-
     def __init__(self, message: str = TORCH_REQUIRED_MSG) -> None:
         super().__init__(message)
 
@@ -31,7 +27,7 @@ def _torch_spec() -> Any:
 
 
 def torch_absent() -> bool:
-    """A torch that is installed but fails to import counts as present: those hosts keep their own error."""
+    """Installed but broken counts as present: those hosts keep their own error."""
     return sys.modules.get("torch") is None and _torch_spec() is None
 
 
