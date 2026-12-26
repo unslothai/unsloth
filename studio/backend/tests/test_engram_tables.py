@@ -1331,18 +1331,18 @@ class TestSingleFileQuants:
         monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.05)
         monkeypatch.setattr(gv, "_reused_variant_gguf", stalled_lookup)
 
-        answer = self._answer(downloaded=True, lookup_table_bytes=0)
+        answer = self._answer(downloaded = True, lookup_table_bytes = 0)
 
         async def run():
             return await asyncio.wait_for(
                 gv._with_single_file_engram(
                     answer,
                     SINGLE_REPO,
-                    hf_token=None,
-                    offline=True,
-                    prefer_local_cache=False,
+                    hf_token = None,
+                    offline = True,
+                    prefer_local_cache = False,
                 ),
-                timeout=1.0,
+                timeout = 1.0,
             )
 
         try:

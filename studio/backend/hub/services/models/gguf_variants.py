@@ -2079,14 +2079,20 @@ async def _with_single_file_engram(
                             True, _reused_variant_gguf, answer, repo_id, v, local_path
                         )
                         if path:
-                            found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                            found[index] = (
+                                await listing_thread(True, local_lookup_info, path, "auto")
+                            )[1]
                             continue
                     if int(v.lookup_table_bytes or 0) > 0:
                         found[index] = int(v.lookup_table_bytes)
                         continue
-                    path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+                    path = await listing_thread(
+                        True, _local_variant_gguf, answer, repo_id, v, local_path
+                    )
                     if path:
-                        found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                        found[index] = (
+                            await listing_thread(True, local_lookup_info, path, "auto")
+                        )[1]
                         if found[index]:
                             continue
                     remote.append((index, v))

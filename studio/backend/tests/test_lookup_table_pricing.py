@@ -1602,6 +1602,7 @@ def test_a_load_records_the_ram_it_read_for_the_paging_preview(monkeypatch, tmp_
     assert loaded is True
     assert reading[0] == 12345
 
+
 def test_stalled_local_lookup_does_not_block_listing(monkeypatch):
     release = threading.Event()
     started = threading.Event()
@@ -1616,12 +1617,12 @@ def test_stalled_local_lookup_does_not_block_listing(monkeypatch):
     monkeypatch.setattr(gv, "_listing_lazy_mode", lambda: "auto")
     monkeypatch.setattr(gv, "_lookup_remote_enabled", lambda: False)
 
-    answer = _answer([_row(downloaded=True)])
+    answer = _answer([_row(downloaded = True)])
 
     async def run():
         return await asyncio.wait_for(
             _listing(answer, "o/stalled-local"),
-            timeout=1.0,
+            timeout = 1.0,
         )
 
     try:
@@ -1632,6 +1633,7 @@ def test_stalled_local_lookup_does_not_block_listing(monkeypatch):
         assert len(result.response.variants) == 1
     finally:
         release.set()
+
 
 def test_local_lookup_timeout_preserves_completed_metadata(monkeypatch):
     release = threading.Event()
@@ -1652,13 +1654,15 @@ def test_local_lookup_timeout_preserves_completed_metadata(monkeypatch):
         lambda *args: ("qwen4exp", 1024),
     )
 
-    answer = _answer([
-        _row(filename="first.gguf", quant="Q4"),
-        _row(filename="second.gguf", quant="Q8"),
-    ])
+    answer = _answer(
+        [
+            _row(filename = "first.gguf", quant = "Q4"),
+            _row(filename = "second.gguf", quant = "Q8"),
+        ]
+    )
 
     try:
-        result = _list(answer, "o/partial-lookup", offline=True)
+        result = _list(answer, "o/partial-lookup", offline = True)
 
         assert len(result.response.variants) == 2
         assert result.response.variants[0].lookup_table_bytes == 1024
