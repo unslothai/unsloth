@@ -93,6 +93,7 @@ from hub.utils.gguf_plan import (
     is_main_gguf_variant_path,
     plan_from_expected_files,
     precision_folder_plans,
+    separate_drafter_kinds,
     sibling_sha256,
 )
 from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
@@ -3221,6 +3222,16 @@ async def get_gguf_variants_answer(
             (),
         )
         repo_tables = engram_tables((f.path, int(f.size or 0)) for f in engram_files)
+
+        def _drafter_kinds() -> Optional[list[str]]:
+            if siblings is None:
+                return None
+            published = [name for s in siblings if (name := getattr(s, "rfilename", None))]
+            found: set[str] = set()
+            for names in (published, *(list(by_filename) for by_filename, _ in cached_snapshots)):
+                found.update(separate_drafter_kinds(names, repo_id))
+            return sorted(found)
+
         if repo_tables and siblings is not None and _is_valid_repo_id(repo_id):
             remember_listing(
                 repo_id,
@@ -3233,6 +3244,7 @@ async def get_gguf_variants_answer(
             has_vision = has_vision,
             default_variant = default_variant,
             dependencies_resolved = siblings is not None,
+            drafter_kinds = _drafter_kinds(),
             engram_tables = [
                 EngramTableDetail(
                     precision = table.precision,

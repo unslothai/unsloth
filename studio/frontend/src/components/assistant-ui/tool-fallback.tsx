@@ -35,6 +35,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
+  editedSandboxReceiptPath,
   type SandboxFile,
   folderSession,
   isSandboxToolResult,
@@ -45,6 +46,7 @@ import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
 import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
 import { viewsPictureBelowCard } from "@/components/assistant-ui/tool-pictures";
 import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
+import { useSideSession } from "@/components/assistant-ui/use-side-session";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
 import { withTypeExtension } from "@/features/browser/download-safety";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
@@ -624,6 +626,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as typeof result & { files?: SandboxFile[] })
       : null;
+  const sessionId = useSideSession(created ? folderSession(created) : "");
   const shown = created
     ? created.text
     : widget?.images?.length
@@ -709,8 +712,9 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       {created && (
         <SandboxFiles
           className="ml-5"
-          sessionId={folderSession(created)}
+          sessionId={sessionId}
           files={created.files ?? []}
+          edited={editedSandboxReceiptPath(toolName, created.text) !== undefined}
         />
       )}
     </ToolFallbackRoot>

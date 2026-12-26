@@ -242,6 +242,7 @@ export function MediaViewer({
   moreItems,
   compact = false,
   onKeyDown,
+  focusDialog = false,
   flush = false,
   redactFromReload = false,
   variant = "card",
@@ -265,6 +266,8 @@ export function MediaViewer({
   moreItems?: ReactNode;
   compact?: boolean;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  // Opens with no control focused, for a body that takes the focus once it has loaded.
+  focusDialog?: boolean;
   flush?: boolean;
   redactFromReload?: boolean;
   variant?: "card" | "lightbox";
@@ -528,7 +531,7 @@ export function MediaViewer({
             active instanceof HTMLElement && active !== document.body
               ? { element: active, ring: active.matches(":focus-visible") }
               : null;
-          if (editing) {
+          if (editing || focusDialog) {
             event.preventDefault();
             (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
           }

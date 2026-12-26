@@ -59,7 +59,6 @@ jobs:
           python-version: '3.12'
 
       - name: Install bubblewrap and the AppArmor bwrap profile
-        # Same steps as studio-backend-ci.yml.
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
@@ -110,7 +109,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # xcode-27 is the macOS 27 preview image.
         os: [macos-15, macos-26, macos-15-intel, macos-26-intel, xcode-27]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -152,8 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Image names, not aliases: windows-latest and windows-2025 are now this same Server 2025 image
-        # and windows-11-arm is this same ARM one, so each alias repeated a leg (up to 9 minutes).
+        # Image names, not aliases: aliases would repeat these legs.
         os: [windows-2025-vs2026, windows-11-vs2026-arm]
         unavailable: ['']
         include:
@@ -218,9 +215,7 @@ jobs:
           shopt -s nullglob
           files=(tests/test_install_mxc_prebuilt.py tests/test_sandbox_setup_plan.py tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
             tests/test_mxc_ffi_backend.py tests/test_mxc_native_escape.py tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
-          # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
-          # "did not complete cleanly" instead of their expected reasons; every other native test runs.
-          # Node ids are relative to the repository root (pytest's rootdir), not this working directory.
+          # On hosted images two probes "did not complete cleanly"; node ids are relative to the repo root.
           python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
             --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_mxc_powershell_variants_pass_live_terminal_controls[powershell.exe]" \
             --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_git_bash_is_named_and_not_reprobed" \
@@ -253,7 +248,6 @@ jobs:
           python-version: '3.12'
 
       - name: Import a fresh Ubuntu 24.04 WSL2 distro
-        # Same pinned rootfs as the wsl job in clean-machine-install-ci.yml.
         shell: pwsh
         run: |
           wsl --set-default-version 2

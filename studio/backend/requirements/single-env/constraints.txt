@@ -19,6 +19,9 @@ datasets==4.3.0
 pyarrow==23.0.1; sys_platform != "win32" or platform_machine != "ARM64"
 pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
+# data-designer-engine's cap: Data Recipes is added to a running Studio, which must not lose the fsspec it has loaded.
+fsspec<2026
+
 # FastMCP compat
 fastmcp>=4.1.5,<5
 mcp>=2.3,<3; sys_platform != "win32"
@@ -90,6 +93,7 @@ lxml==6.2.1; sys_platform == "win32" and python_version >= "3.12"
 markupsafe>=3.0.3,<=3.0.4; sys_platform == "win32" and python_version >= "3.12"
 multidict==7.3.0; sys_platform == "win32" and python_version >= "3.12"
 numpy==2.5.5; sys_platform == "win32" and python_version >= "3.12"
+numpy<2.6; sys_platform != "win32"  # Numba, which Studio installs on demand, needs it
 pillow==13.0.0; sys_platform == "win32" and python_version >= "3.12"
 propcache==0.5.4; sys_platform == "win32" and python_version >= "3.12"
 protobuf==7.37.1; sys_platform == "win32" and python_version >= "3.12"
