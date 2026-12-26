@@ -4271,6 +4271,24 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
 
+_SLOT_CAP_LINE_RE = re.compile(
+    r"load_model: (?:capping per-slot context|the slot context) \((\d+)\) "
+    r"(?:to --kv-unified-per-slot|exceeds the training context of the model) \((\d+)\)"
+)
+
+
+def _shared_kv_context(lines: list[str], window: int) -> int:
+    """Cells of a K/V that all slots share. /props has only the ``window`` of one slot, which
+    --kv-unified-per-slot or the training length can cap; llama-server logs the size before each cap."""
+    total = capped = window
+    for line in lines:
+        if match := _SLOT_CAP_LINE_RE.search(line):
+            before, after = int(match[1]), int(match[2])
+            total = total if before == capped else before
+            capped = after
+    return max(total, window) if capped == window else window
+
+
 def _slot_rope_regime(lines: list[str]) -> Optional[bool]:
     """llama.cpp chooses rotary factors using n_ctx_seq, before the server caps its slot size."""
     # Trust only unambiguous startup values; drafts log sizes too, older builds may omit them.
@@ -67857,8 +67875,11 @@ class LlamaCppBackend:
         actual_n_ctx = self._query_server_n_ctx()
         if not actual_n_ctx or actual_n_ctx <= 0:
             return
-        slots = 1 if self._kv_cache_unified else self.effective_parallel_slots
-        self._kv_cache_context_total = actual_n_ctx * slots
+        self._kv_cache_context_total = (
+            _shared_kv_context(self._stdout_lines, actual_n_ctx)
+            if self._kv_cache_unified
+            else actual_n_ctx * self.effective_parallel_slots
+        )
         effective_n_ctx = self._effective_context_length
         if not effective_n_ctx:
             # Same ceiling as the raise below, or a missing seed advertises past the request.
