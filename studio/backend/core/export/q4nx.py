@@ -66,7 +66,6 @@ def require_converter_deps() -> None:
         )
 
 
-# Header scans: gguf.GGUFReader parses every vocab array.
 def _gguf_architecture(gguf_path: str) -> str:
     from utils.models.gguf_metadata import read_gguf_architecture
     return read_gguf_architecture(str(gguf_path)) or ""
@@ -84,7 +83,7 @@ def _has_merged_linear_attention(gguf_path: str) -> bool:
 
 
 class SourceMismatch(RuntimeError):
-    """The GGUF holds blocks the converter would pack in a layout the model does not read."""
+    """The converter would pack some GGUF blocks in a layout the model does not read."""
 
 
 _MISMATCH_EXIT = 3

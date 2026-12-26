@@ -1207,3 +1207,33 @@ def test_a_fact_added_in_the_manager_reaches_every_reader(tmp_path, monkeypatch)
     )
     assert "Uses pytest." in chat_memory.context("t")["text"]
     studio_db.close_settings_readers()
+
+
+@pytest.mark.parametrize("scope, admitted", [("inference", 0), ("full", 1)])
+def test_an_inference_only_caller_never_starts_capture(tmp_path, monkeypatch, scope, admitted):
+    # Upstream keeps saved memory from these callers; capture writes to it.
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from storage import studio_db
+    from utils import keyless_api_access
+    from utils.account_context import OWNER, as_api_caller, run_as
+
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    monkeypatch.setattr(keyless_api_access, "get_keyless_api_access_scope", lambda: scope)
+    studio_db.upsert_app_settings({"learned_memory_enabled": True, "memory_auto_capture": True})
+    studio_db.upsert_chat_thread(
+        dict(id = "t", title = "t", modelType = "base", modelId = "m", createdAt = 1)
+    )
+    text = "Remember that I use Emacs."
+    studio_db.sync_chat_messages(
+        "t", [dict(id = "u", role = "user", content = [dict(type = "text", text = text)], createdAt = 2)]
+    )
+    payload = ChatCompletionRequest(
+        messages = [dict(role = "user", content = text)], thread_id = "t", user_message_id = "u"
+    )
+    run_as(as_api_caller(OWNER), chat_memory.apply_to_request, payload)
+    with studio_db.connection() as conn:
+        rows = conn.execute("SELECT ready FROM memory_pending WHERE message_id='u'").fetchall()
+    assert [row["ready"] for row in rows] == [admitted]
+    studio_db.close_settings_readers()

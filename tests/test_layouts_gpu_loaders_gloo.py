@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Every layout and pair through the GPU loaders' wrappers; a CPU load has its own, so other gloo tests never run these."""
+"""Other gloo tests never run the GPU loaders' wrappers."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_matches_one_process(work, layout):
     for r in ranks:
         assert r["wrapped"] == ["tp" in size and "pp" not in size, "ep" in size]
         assert r["stages"] == size.get("pp", 1) and r["fsdp"] == ("fsdp" in size)
-        if "pp" not in size:  # a later stage does not hold the first layer
+        if "pp" not in size:  # a later stage lacks the first layer
             assert r["tokens"] == [12 // size.get("cp", 1)]
         assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
         assert r["norm"] == pytest.approx(one["norm"], rel = 1e-3)

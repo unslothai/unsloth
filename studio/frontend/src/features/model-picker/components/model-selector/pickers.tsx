@@ -102,7 +102,10 @@ import {
   useScanFolderList,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
-import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
+import {
+  INVENTORY_FRESHNESS_WINDOW_MS,
+  rereadPendingExtras,
+} from "@/features/hub/inventory";
 import { pickNativeModelFolder } from "@/features/native-intents";
 import {
   type NpuCatalog,
@@ -243,6 +246,8 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  ggufFirst,
+  isSmallSharedGpu,
   pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
@@ -2849,27 +2854,37 @@ function GgufVariantExpander({
       setVariantsAreGguf(res?.variant_format !== "mlx");
     };
 
-    loadPickerGgufVariants(
-      (localOnly) =>
-        listGgufVariants(repoId, hfToken, {
-          ...(localSource ? { localPath: localSource } : {}),
-          localOnly,
-          includeCacheLocations: !mediaPageForTask(pipelineTag),
+    const read = (
+      onCached: (res: Awaited<ReturnType<typeof listGgufVariants>>) => void,
+    ) =>
+      loadPickerGgufVariants(
+        (localOnly) =>
+          listGgufVariants(repoId, hfToken, {
+            ...(localSource ? { localPath: localSource } : {}),
+            localOnly,
+            includeCacheLocations: !mediaPageForTask(pipelineTag),
+            signal: controller.signal,
+          }),
+        {
+          onDevice,
+          canDiscoverRemote: () => !isHuggingFaceOffline(),
           signal: controller.signal,
-        }),
-      {
-        onDevice,
-        canDiscoverRemote: () => !isHuggingFaceOffline(),
-        signal: controller.signal,
-      },
-      (res) => {
-        cachedResponse = res;
-        applyResponse(res);
-        if (!canceled) setLoading(false);
-      },
-    )
+        },
+        onCached,
+      );
+    read((res) => {
+      cachedResponse = res;
+      applyResponse(res);
+      if (!canceled) setLoading(false);
+    })
       .then((res) => {
         if (res !== cachedResponse) applyResponse(res);
+        void rereadPendingExtras(
+          res,
+          () => read(() => {}),
+          applyResponse,
+          controller.signal,
+        );
       })
       .catch((err) => {
         if (canceled) return;
@@ -2943,6 +2958,9 @@ function GgufVariantExpander({
 
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const anyBudgetGb = (gpuGb ?? 0) > 0 || (systemRamGb ?? 0) > 0;
+  const mediaGgufMaxGb = useGpuInfo().mediaGgufMaxGb;
+  // The server sizes the shared GPU only, not a card picked beside it.
+  const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
@@ -2953,6 +2971,7 @@ function GgufVariantExpander({
           sizeBytes,
           gpuGb ?? 0,
           mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory),
+          largestMediaGb,
         );
       }
       return classifyGgufFit(sizeBytes, {
@@ -2972,6 +2991,7 @@ function GgufVariantExpander({
       unifiedLoadBudgetGb,
       diffusionLoad,
       hostPooledMemory,
+      largestMediaGb,
       gpuCount,
     ],
   );
@@ -4564,6 +4584,7 @@ export function HubModelPicker({
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   const hostClass = useHostClass(mediaCard);
+  const smallSharedGpu = isSmallSharedGpu(gpu);
   const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
   const slowRows = useSlowMediaRows(mediaCard);
 
@@ -4867,9 +4888,9 @@ export function HubModelPicker({
           }))
       );
     };
-    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
     const unslothRows = orderRecommendedRows({
-      seeds: catalogSeedRows,
+      seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
       results: recommendedSearch.results,
       keep,
       deviceFiltered,
@@ -4924,6 +4945,7 @@ export function HubModelPicker({
     runsCheckpointQuant,
     chatSupportedCheckpointQuant,
     hostClass,
+    smallSharedGpu,
     denseQuantSchemes,
   ]);
 
@@ -5011,6 +5033,7 @@ export function HubModelPicker({
               budget.systemRamAvailableGb,
               gpu.loadDeviceSharesHostMemory,
             ),
+            gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined,
           )
         : classifyGgufFit(sizeBytes, {
             gpuGb: budget.memoryTotalGb,

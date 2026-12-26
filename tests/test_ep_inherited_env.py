@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL="ep=N" with inherited legacy variables (UNSLOTH_FSDP2 / TP / PP / CP), and native FSDP2
-taking an expert parallel model, without a process group."""
-
 import pytest
 import torch.nn as nn
 

@@ -93,9 +93,7 @@ def rows(tokenizer, count):
 
 
 def head_parity(model, batch, amp):
-    # Each head is scored against the per-record fp32 oracle with autocast off, since under bf16
-    # autocast both round their matmuls; batched passes if its error is at most 1.5x per-record plus
-    # one bf16 rounding step
+    # Heads are scored against an fp32 oracle with autocast off; bf16 autocast would round the oracle's matmul too.
     backbone = model._backbone()
     text_model = getattr(backbone.model, "language_model", backbone.model)
     with torch.no_grad():

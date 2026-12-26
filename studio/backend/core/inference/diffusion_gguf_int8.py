@@ -29,7 +29,6 @@ FAMILIES = frozenset(
 )
 # These families' INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates the layers it takes.
 ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit"})
-# Members of these families whose pictures were not compared.
 NOT_COMPARED = frozenset(
     {
         "black-forest-labs/FLUX.2-klein-base-9B",
@@ -69,8 +68,7 @@ def takes(
     base_repo: Optional[str],
     *names: Optional[str],
 ) -> bool:
-    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV file is the stock 9B, and its
-    pictures were not compared."""
+    """A klein 9B KV file has the stock 9B as base_repo, so names must carry its own repo and base."""
     import torch
 
     from .diffusion_families import family_pipeline_class, named_variant_base
@@ -93,7 +91,6 @@ def takes(
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
-    """The first of ``names`` that spells the model decides."""
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
@@ -107,14 +104,12 @@ def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
 
 
 def _rotated(family: Optional[str]) -> bool:
-    """Unrotated INT8 costs accuracy."""
     from .diffusion_transformer_quant import (
         INT8_CONVROT_ENV,
         TQ_INT8,
         convrot_spec_for_scheme,
         int8_convrot_enabled,
     )
-
     if family in ROTATED_BY_THE_ROUTE:
         switch = (os.environ.get(INT8_CONVROT_ENV) or "").strip().lower()
         return switch not in ("0", "off", "false", "no")

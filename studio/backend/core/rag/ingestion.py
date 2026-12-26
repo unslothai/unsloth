@@ -26,6 +26,7 @@ from contextlib import closing, contextmanager
 from core.rag import account_db as rag_db
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
+from .page_text import merge_page_text
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ _vision_turns = _VisionTurns()
 
 
 def _abort_if_document_deleted(conn, job_id: str, document_id: str) -> bool:
-    """Opens the write transaction first so a delete cannot slip between the check and the write."""
+    """Begins the write transaction first, so no delete slips between check and write."""
     conn.execute("BEGIN IMMEDIATE")
     if not account_is_retired() and store.get_document(conn, document_id) is not None:
         return False
@@ -492,8 +493,7 @@ def _ocr_scanned_pages(
     for page in pages:
         text = texts.get(page.page_number)
         if text:
-            original = (page.text or "").strip()
-            merged = text if not original or original in text else f"{original}\n\n{text}"
+            merged = merge_page_text((page.text or "").strip(), text)
             out.append(Page(text = merged, page_number = page.page_number, char_count = len(merged)))
             ocred.add(page.page_number)
         else:
@@ -1261,7 +1261,7 @@ def job_events(job_id: str):
 
 
 def get_job_status(job_id: str) -> dict | None:
-    """Includes num_chunks, since the poll path cannot get the count from SSE."""
+    """Includes num_chunks: the poll path cannot get it from SSE."""
     conn = rag_db.get_connection()
     try:
         row = conn.execute(

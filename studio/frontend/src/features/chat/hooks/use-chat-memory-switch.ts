@@ -21,22 +21,25 @@ export function useChatMemorySwitch(
   const t = useT();
   const incognito = useChatRuntimeStore((state) => state.incognito) || Boolean(temporary);
   const projectId = useChatRuntimeStore((state) => state.activeProjectId);
-  const [memory, setMemory] = useState<LearnedMemory | null>(null);
+  const waitsOff = useChatRuntimeStore((state) => state.draftMemoryOff.includes(pairId ?? ""));
+  const [loaded, setLoaded] = useState<LearnedMemory | null>(null);
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey and revision only read again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey, revision and waitsOff only read again
   useEffect(() => {
     if (incognito) return;
     let cancelled = false;
     void loadChatMemory({ threadId, pairId }, projectId)
       .then((result) => {
-        if (!cancelled) setMemory(result);
+        if (!cancelled) setLoaded(result);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [threadId, pairId, projectId, incognito, refreshKey, revision]);
+  }, [threadId, pairId, projectId, incognito, refreshKey, revision, waitsOff]);
+  // An unsent chat is sent with the store's choice, which its draft can bring back at any time.
+  const memory = loaded && !threadId && !pairId ? { ...loaded, thread_enabled: !waitsOff } : loaded;
   const projectOff = memory?.project_mode === "off";
   const on = !incognito && !projectOff && Boolean(memory?.enabled && memory.thread_enabled);
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, Optional, Tuple
 
 from loggers import get_logger
+from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
 
@@ -73,15 +74,12 @@ _SPLIT_COUNT_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 def _cache_key(path: str) -> Optional[_CacheKey]:
     try:
-        st = os.stat(path)
+        st = scan_stat(path)
     except OSError:
         return None
-    try:
-        resolved = str(Path(path).resolve())
-    except OSError:
-        resolved = str(path)
+    # Not resolved: that walks every path part; the inode already names the linked file.
     return (
-        resolved,
+        os.path.abspath(path),
         st.st_mtime_ns,
         st.st_size,
         int(getattr(st, "st_ctime_ns", 0)),
@@ -1350,26 +1348,31 @@ def _weight_url_looks_like_derivative_of_projector(weight_url: str, projector_ur
 
 # Finetunes inherit the vision tower, so these pair by projector type + width, not branding.
 _FUNCTIONAL_PROJECTOR_TYPES = {
-    "gemma4": "gemma4v",
-    "qwen35": "qwen3vl_merger",
-    "qwen35moe": "qwen3vl_merger",
+    "gemma4": ("gemma4v", "gemma4uv"),
+    "qwen3vl": ("qwen3vl_merger",),
+    "qwen3vlmoe": ("qwen3vl_merger",),
+    "qwen35": ("qwen3vl_merger",),
+    "qwen35moe": ("qwen3vl_merger",),
 }
 
 
 def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optional[bool], str]:
     """None means unknown."""
-    arch = read_gguf_architecture(weight_path)
-    expected_type = _FUNCTIONAL_PROJECTOR_TYPES.get(arch or "")
-    if expected_type is None:
-        return None, ""
+    arch = read_gguf_architecture(weight_path) or ""
     projector_type = read_mmproj_vision_projector_type(mmproj_path)
-    if projector_type != expected_type:
+    if projector_type not in _FUNCTIONAL_PROJECTOR_TYPES.get(arch, ()):
         return None, ""
-    if expected_type == "qwen3vl_merger" and _read_gguf_bool(
-        mmproj_path, "clip.vision.is_deepstack_layers"
-    ):
-        # Qwen3-VL shares type and width, but llama-server refuses its wider deepstack output.
-        return False, "Qwen3-VL deepstack projector"
+    if projector_type == "qwen3vl_merger":
+        # Qwen3-VL and later Qwens share type and width; llama-server rejects deepstack mismatches.
+        deepstack = _read_gguf_bool(mmproj_path, "clip.vision.is_deepstack_layers")
+        needs_deepstack = arch.startswith("qwen3vl")
+        if deepstack is None and needs_deepstack:
+            return None, ""
+        if bool(deepstack) != needs_deepstack:
+            return (
+                False,
+                f"Qwen3-VL deepstack projector: {bool(deepstack)}, needed: {needs_deepstack}",
+            )
     embedding_length = read_gguf_embedding_length(weight_path)
     dims = _parse_gguf_arch_uints(mmproj_path, frozenset({"vision.projection_dim"})) or {}
     projection_dim = dims.get("vision.projection_dim")

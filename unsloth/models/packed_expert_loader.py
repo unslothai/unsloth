@@ -1052,6 +1052,62 @@ def _fp8_experts_keep_16bit_reason(pe, model):
     return None
 
 
+def _packed_by_4bit(module):
+    """Whether load_in_4bit packs these fused experts: unsloth_zoo's own test, without its class patching."""
+    cls = type(module)
+    if cls.__name__ in ("GptOssExperts", "Llama4TextExperts"):
+        return True  # loaded as one Linear4bit per expert
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils_bnb4bit as bnb4
+        from unsloth_zoo.temporary_patches.common import (
+            is_transformers_v5_moe_quantization_available,
+        )
+        from unsloth_zoo.temporary_patches.moe_experts_interface import expert_forward_is_handled
+
+        if not (is_transformers_v5_moe_quantization_available() and bnb4._is_expert_module(module)):
+            return False
+        return (
+            getattr(cls, "_unsloth_bnb4bit_routed", False)
+            or expert_forward_is_handled(module)
+            or (
+                bnb4._is_generic_transformers_experts_forward(cls.__dict__.get("forward"))
+                and bnb4._experts_layout_is_standard(module)
+            )
+        )
+    except (ImportError, AttributeError):
+        return False
+
+
+def experts_in_16bit_note(
+    model,
+    flag,
+    reason = "",
+    setting = "",
+):
+    """The line to print when `flag` left fused MoE expert stacks in 16 bit, else None."""
+    import torch
+
+    size, seen, packs = 0, set(), False
+    for name, module in model.named_modules():
+        if "expert" not in name.lower() and "expert" not in type(module).__name__.lower():
+            continue
+        for p in module._parameters.values():
+            # Packed stacks are subclasses of Parameter.
+            if type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point():
+                if p.element_size() >= 2 and id(p) not in seen:
+                    seen.add(id(p))
+                    size += p.numel() * p.element_size()
+                    packs = packs or _packed_by_4bit(module)
+    if not size:
+        return None
+    note = f"Unsloth: {flag} keeps the routed experts in 16 bit ({size / 2**30:.1f} GiB{reason})."
+    if packs:
+        note += " load_in_4bit = True packs them too and needs the least memory."
+    if setting:
+        note += f" {'Or set' if packs else 'Set'} {setting}"
+    return note
+
+
 def quantize_moe_experts_if_requested(
     model,
     full_finetuning = False,
@@ -1076,11 +1132,15 @@ def quantize_moe_experts_if_requested(
         ):
             reason = _fp8_experts_keep_16bit_reason(pe, model)
             if reason is not None:
-                print(
-                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
-                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
-                    "memory. Larger MoE steps measured faster, small ones slower."
+                note = experts_in_16bit_note(
+                    model,
+                    "load_in_fp8",
+                    f"; {reason}",
+                    "UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory. Larger MoE steps measured faster, small ones slower.",
                 )
+                if note is not None:
+                    print(note)
                 return 0
     else:
         fmt = pe.experts_quantize_format()
@@ -1107,6 +1167,11 @@ def quantize_moe_experts_if_requested(
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
+    if fp8_default and not count:
+        note = experts_in_16bit_note(model, "load_in_fp8")
+        if note is not None:
+            print(note)
+        return count
     for line in _quantize_summary_lines(fmt, count, summary):
         print(line)
     return count

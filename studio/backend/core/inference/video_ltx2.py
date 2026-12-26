@@ -18,6 +18,7 @@ from loggers import get_logger
 from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,7 @@ LTX23_EXTRAS_REPO = "unsloth/LTX-2.3-GGUF"
 
 
 def _live_cache_dir() -> str:
-    """Read from utils: importing diffusion.hub_cache_dir would be circular."""
+    """Importing diffusion.hub_cache_dir would be circular."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -805,8 +806,7 @@ def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) 
 
 
 def ltx2_dev_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
-    """Dev LTX-2.x keeps the pipeline's guidance recipe, whose own audio CFG (7) would still run the negative row at
-    Guidance <= 1. CFG off means off for the sound too, as the memory plan counts it."""
+    """At Guidance <= 1 turn audio CFG off too, or dev LTX-2.x's own (7) still runs the negative row."""
     if guidance is not None and float(guidance) <= 1.0 and "audio_guidance_scale" in call_params:
         return {"audio_guidance_scale": 1.0}
     return {}
@@ -1080,6 +1080,7 @@ def load_ltx23_prequant_transformer(
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
@@ -1509,7 +1510,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _module_devices(module: Any) -> set:
-    """All devices the submodules are on; a move that failed partway leaves more than one."""
+    """Submodule devices; a move that failed partway leaves more than one."""
     devices = set()
     for sub in module.modules():
         own = next(iter(sub.parameters(recurse = False)), None)

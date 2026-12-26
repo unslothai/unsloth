@@ -31,16 +31,12 @@ import {
 } from "./model-catalog";
 import { learnModelDisplayNames } from "./model-display-names";
 import {
-  normalizeAutoCompactPercent,
-  normalizeAutoCompactPercentByModel,
-  normalizeCompactionMode,
-} from "./utils/auto-compaction";
-import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_BACKEND_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
-  connectionApiFields,
+  parseServerTime,
+  savedConnectionFields,
   type ExternalProviderConfig,
   extraHeadersFromSaved,
   getExternalProviderApiKey,
@@ -145,7 +141,7 @@ export function resolveUiProviderTypeFromConfig(
   if (matchingCustomPreset) {
     return matchingCustomPreset.providerType;
   }
-  // A non-OpenAI host may proxy OpenAI: never infer custom without a legacy label.
+  // Non-OpenAI hosts may proxy OpenAI: infer custom only from a legacy label.
   return configProviderType;
 }
 
@@ -272,7 +268,7 @@ export async function syncExternalProvidersFromBackend(
   ]);
 
   for (const entry of registryRows) {
-    // Self-hosted ids are user-supplied, so studio_tools is parked under the wildcard.
+    // Self-hosted ids are user-supplied: studio_tools sits under the wildcard.
     const capabilities = mergeLearnedModelCapabilities(
       getProviderModelCapabilities(entry.provider_type),
       entry.model_capabilities,
@@ -324,12 +320,6 @@ export async function syncExternalProvidersFromBackend(
         registryRows,
         existing?.providerType,
       );
-      const createdAt = Number.isFinite(Date.parse(config.created_at))
-        ? Date.parse(config.created_at)
-        : Date.now();
-      const updatedAt = Number.isFinite(Date.parse(config.updated_at))
-        ? Date.parse(config.updated_at)
-        : Date.now();
       const registryEntry =
         registryRows.find((entry) => entry.provider_type === uiProviderType) ??
         registryRows.find((entry) => entry.provider_type === config.provider_type);
@@ -384,36 +374,17 @@ export async function syncExternalProvidersFromBackend(
       const synced: ExternalProviderConfig = {
         id: config.id,
         providerType: uiProviderType,
-        // Only the stored type decides what the backend accepts.
-        backendProviderType: config.provider_type,
-        name: config.display_name,
-        baseUrl: config.base_url ?? "",
-        ...connectionApiFields(config.api_type),
+        ...savedConnectionFields(config),
         models: resolvedModels,
         availableModels: resolvedAvailableModels,
         manualModels: config.manual_models ?? [],
-        maxOutputTokens: config.max_output_tokens ?? undefined,
-        autoCompactTokens: config.auto_compact_tokens ?? undefined,
-        firstTokenTimeoutMinutes: config.first_token_timeout_minutes ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          config.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(config.compaction_mode),
         extraHeaders: extraHeadersFromSaved(config.extra_headers),
         reasoningConfig:
           config.provider_type === "custom" &&
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
-        requestUsage:
-          config.provider_type === "custom" ? config.request_usage === true : undefined,
-        remoteToolsOnly: config.remote_tools_only === true,
-
-        hasApiKey: config.has_api_key,
-        shared: config.shared === true,
         sharedByOwner: config.shared_by_owner === true,
-
         authKind: config.auth_kind,
         authStatus: config.auth_status,
         enablePromptCaching: supportsProviderPromptCaching(uiProviderType)
@@ -422,8 +393,7 @@ export async function syncExternalProvidersFromBackend(
         isReasoningModel: supportsProviderReasoningToggle(uiProviderType)
           ? existing?.isReasoningModel === true
           : undefined,
-        createdAt: existing?.createdAt ?? createdAt,
-        updatedAt,
+        createdAt: existing?.createdAt ?? parseServerTime(config.created_at),
       };
       return mergeLocalProviderOptions(existing, synced);
     });
@@ -449,7 +419,7 @@ export const suggestedBaselines = new Set<string>();
 
 type NewlyListed = { models: string[]; availableModels: string[]; added: string[] };
 
-/** null = no change; ids listed before and unticked since stay unticked. */
+/** null = no change; unticked ids stay unticked. */
 export function withNewlyListedModels(
   savedModels: string[],
   previouslyListed: string[],
@@ -708,7 +678,7 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
-  // Outside the loop, where an unreachable server would stall the rest until timeout.
+  // Outside the loop, or an unreachable server stalls the rest.
   const served = Promise.all(
     providers
       .filter(reportsServedControls)
@@ -729,7 +699,7 @@ export async function refreshProviderModelCatalogs(
       if (isCurrent && !isCurrent()) return;
       if (models.length > 0) setProviderModelCatalog(catalogKey, models);
     } catch {
-      // Offline or unauthorized: the built-in tables answer until the next sync.
+      // Built-in tables answer until the next sync.
     }
   }
   await served;

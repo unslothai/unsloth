@@ -85,11 +85,23 @@ export function Waveform({
     durationS && durationS > 0 ? durationS : (mediaDuration ?? 0);
   const fraction = duration > 0 ? Math.min(1, position / duration) : 0;
 
+  // Signed links last an hour; a new token on the same path resumes here.
+  const failed = useRef<{ path: string; at: number; play: boolean } | null>(null);
   useEffect(() => {
+    const audio = audioRef.current;
     setPlaying(false);
-    setPosition(0);
     setMediaDuration(null);
-    if (src === null) audioRef.current?.pause();
+    setPosition(0);
+    if (src === null) {
+      audio?.pause();
+      return;
+    }
+    const from = failed.current;
+    failed.current = null;
+    if (!(audio && from && from.at > 0 && from.path === src.split("?")[0])) return;
+    audio.currentTime = from.at;
+    setPosition(from.at);
+    if (from.play) audio.play().catch(() => setPlaying(false));
   }, [src]);
 
   const toggle = useCallback(() => {
@@ -221,7 +233,10 @@ export function Waveform({
           className="hidden"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onError={onError}
+          onError={() => {
+            failed.current = { path: src.split("?")[0], at: position, play: playing };
+            onError?.();
+          }}
           onEnded={() => {
             setPlaying(false);
             setPosition(0);
@@ -306,7 +321,6 @@ export function WaveformBars({
   );
 }
 
-/** Reserves "duration / duration" width so playback never narrows the bars. */
 export function PlaybackTime({
   position,
   duration,
@@ -349,7 +363,7 @@ export function WaveformBarGlyphs({
   barWidth = 2,
 }: {
   peaks: readonly number[] | null;
-  /** `at` is the bar's centre as a 0..1 fraction of the track. */
+  /** `at`: bar centre, 0..1 of the track. */
   isPlayed: (at: number) => boolean;
   isHovered?: (at: number) => boolean;
   barWidth?: number;

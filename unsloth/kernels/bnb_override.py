@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
-fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
-only on sm100/sm120; UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
+"""NF4 forward; bnb>=0.50: sm100/120 only. UNSLOTH_BNB_NF4_LINEAR=1/0 forces, UNSLOTH_BNB_TRITON=0 disables."""
 
 import os
 
@@ -63,7 +61,7 @@ class _NF4Linear(torch.autograd.Function):
     def backward(ctx, dY):
         weight, quant_state = ctx.unsloth_nf4
         W = _U.fast_dequantize(weight, quant_state, dtype = dY.dtype)
-        # bitsandbytes MatMul4Bit.backward: matmul(dY, dequantize_4bit(B).to(dY.dtype)).
+        # Matches bitsandbytes MatMul4Bit.backward.
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
@@ -113,7 +111,7 @@ def _linear(x, weight, quant_state, bias):
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
     if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
-        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        # The bitsandbytes stand-in has no fused small batch GEMM.
         out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state, bias)
         if out is not None:
             return out.reshape(*x.shape[:-1], quant_state.shape[0])
@@ -129,7 +127,7 @@ def _bnb_ops_traceable():
 
 
 _BNB_OPS = False
-# bitsandbytes >= 0.50 fused 4-bit GEMM row cap (backends/cuda/ops.py _gemm_4bit_custom_max_m).
+# Row cap of bitsandbytes >= 0.50 fused 4-bit GEMM (_gemm_4bit_custom_max_m).
 _BNB_FUSED = False
 _BNB_FUSED_MAX_ROWS = 1536
 _BNB_PICK = None
@@ -143,7 +141,7 @@ def _bnb_has_fused_gemm():
 
 
 def _bnb_fused_heuristic():
-    # bitsandbytes' own fused-vs-dequantize choice for gemm_4bit (backends/cuda/ops.py, 0.50).
+    # bitsandbytes' own fused-vs-dequantize choice (backends/cuda/ops.py, 0.50).
     try:
         from bitsandbytes.backends.cuda import ops
 
@@ -155,8 +153,7 @@ def _bnb_fused_heuristic():
 
 
 def _default_on(capabilities, has_fused_gemm, hip):
-    """On where measured faster with no regressed shape: every CUDA GPU sm75+ before bitsandbytes
-    0.50; from 0.50 (its fused small-batch GEMM) only when every GPU is sm100 or sm120. Off on ROCm."""
+    """On only for GPUs where no shape measured slower than bitsandbytes."""
     if hip or not capabilities or not all(cap >= (7, 5) for cap in capabilities):
         return False
     if not has_fused_gemm:
@@ -179,7 +176,6 @@ def _wanted():
 
 
 def _eligible(self, x, weight, quant_state):
-    """Every condition under which the replacement equals the forward it replaces."""
     if (
         quant_state is None
         or type(quant_state) is list
@@ -223,9 +219,6 @@ def _eligible(self, x, weight, quant_state):
 
 
 def _bnb_fused_takes(self, x, quant_state):
-    """Keeps bitsandbytes >= 0.50 fused 4-bit GEMM where it runs (2..1536 rows, per its per-GPU
-    heuristic); otherwise Triton dequantize + F.linear, bit for bit; eager answers are cached per
-    layer and element count since this runs every decode call."""
     K = x.shape[-1]
     n = x.numel()
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
@@ -248,9 +241,7 @@ def _bnb_fused_takes(self, x, quant_state):
 
 
 def _float_packed_as_uint8(weight):
-    """FSDP2 QLoRA stores the packed NF4 bytes as the compute dtype (`bnb_4bit_quant_storage`) so they
-    can be sharded; the all-gathered weight is those bytes as a contiguous (N, 1) float buffer. Return
-    the uint8 view the kernels read, else the weight unchanged (bitsandbytes then handles it)."""
+    """FSDP2 QLoRA stores packed NF4 bytes as floats; the kernels read uint8."""
     if (
         weight.dtype in _FLOAT_PACKED
         and weight.dim() == 2
@@ -268,8 +259,7 @@ def _forward(self, x):
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     if weight.dtype is not torch.uint8:
-        # FSDP2 QLoRA packs NF4 bytes as floats; gated on the weight itself (a process-global flag would
-        # become a Dynamo guard). A uint8 weight, the default, never reaches the check.
+        # Gated on the weight itself: a process-global flag would become a Dynamo guard.
         weight = _float_packed_as_uint8(weight)
     if (
         _BNB_FUSED
@@ -285,7 +275,7 @@ def _forward(self, x):
         # bitsandbytes >= 0.50 runs fp32 below 8 rows on its own, more accurate kernel.
         return _FALLBACK["forward"](self, x)
     if dtype is torch.bfloat16 and not _TRACE_BF16 and torch.compiler.is_compiling():
-        # sm75 cannot re-emit bf16 user Triton: keep bitsandbytes' (traceable) forward.
+        # sm75 cannot re-emit bf16 user Triton.
         if _BNB_OPS:
             return _FALLBACK["forward"](self, x)
         return _forward_opaque(self, x)
@@ -300,9 +290,12 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
+# Below this, bitsandbytes' faster fused GEMM is kept, although it rounds before the LoRA term is added.
+_LORA_ADD_MIN_ROWS = 128
+
+
 def _nf4_lora_add(self, x):
-    """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-    once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+    """Returns add(delta): delta + this layer's output without its bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     compiling = torch.compiler.is_compiling()
@@ -312,7 +305,12 @@ def _nf4_lora_add(self, x):
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state)
         or quant_state.dtype is not x.dtype
-        or (_BNB_FUSED and _bnb_fused_takes(self, x, quant_state))
+        or (
+            _BNB_FUSED
+            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
+            and x.shape[0] < _LORA_ADD_MIN_ROWS
+            and _bnb_fused_takes(self, x, quant_state)
+        )
         or (compiling and x.dtype is torch.bfloat16 and not _TRACE_BF16)
     ):
         return None
@@ -343,27 +341,39 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+def _lora_add_wanted():
+    if _LINEAR == "0" or _ROCM:
+        return False
+    n = torch.cuda.device_count()
+    return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
+
+
 def install_bnb_nf4_override():
-    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
+    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
     if not _ENABLED:
         return False
     try:
         import bitsandbytes as bnb
+
         Linear4bit = bnb.nn.Linear4bit
-        if not _U._USE_NF4_KERNELS or not _wanted():
+        if not _U._USE_NF4_KERNELS:
             return False
+        wanted = _wanted()
+        lora_add = wanted or _lora_add_wanted()
     except Exception:
         return False
     current = Linear4bit.forward
     if getattr(current, _MARK, False):
         return True
-    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
-    _BNB_OPS = _bnb_ops_traceable()
-    _BNB_FUSED = _bnb_has_fused_gemm()
-    _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+    if lora_add:
+        _BNB_OPS = _bnb_ops_traceable()
+        _BNB_FUSED = _bnb_has_fused_gemm()
+        _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+        Linear4bit._unsloth_lora_add = _nf4_lora_add
+    if not wanted:
+        return False
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
-    Linear4bit._unsloth_lora_add = _nf4_lora_add
     if _U._SHIM_ROWS:
         _U.shim_rows_prepare()
     return True
@@ -376,5 +386,5 @@ def uninstall_bnb_nf4_override():
         return
     if getattr(bnb.nn.Linear4bit.forward, _MARK, False) and "forward" in _FALLBACK:
         bnb.nn.Linear4bit.forward = _FALLBACK["forward"]
-        if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
-            del bnb.nn.Linear4bit._unsloth_lora_add
+    if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
+        del bnb.nn.Linear4bit._unsloth_lora_add

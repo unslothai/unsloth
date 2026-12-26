@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Collects Kaggle kernels the GPU workflows dispatched (they push and exit) and posts a
-# `kaggle-t4-notebook` / `kaggle-studio-gpu` commit status against the sha in the kernel slug.
-# Neither can be a required check: sampled commits get no status. One job per account, one token each.
+# The kaggle-t4-notebook and kaggle-studio-gpu statuses can't be required checks: sampled commits get none.
 name: Kaggle collect
 
 on:
@@ -22,8 +20,6 @@ on:
 permissions:
   contents: read
 
-# Not serialised against the GPU jobs' own collection; collect.py is safe under races (worst case
-# a duplicate verdict). Not cancel-in-progress: a pass mid-download must finish.
 concurrency:
   group: kaggle-collect
   cancel-in-progress: false
@@ -32,7 +28,7 @@ jobs:
   collect:
     name: Collect
     runs-on: ubuntu-latest
-    # collect.py's BUDGET_SEC (900s) + RELEASE_BUDGET_SEC (600s) + setup, so the script stops first.
+    # Must exceed collect.py's BUDGET_SEC + RELEASE_BUDGET_SEC + setup.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -53,7 +49,6 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # Only the posting step gets GH_TOKEN; checkout would persist the job token into .git.
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -61,19 +56,17 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Kaggle client
-        # kaggle 1.7.4.5's authenticate() cannot read KAGGLE_API_TOKEN.
-        # kaggle imports six without declaring it; python-dateutil 4.0 stopped pulling it in.
+        # kaggle 1.7.4.5 cannot read KAGGLE_API_TOKEN; kaggle imports six without declaring it.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
       - name: Collect this account's kernels
         id: collect
         env:
-          # Index by name: a ternary would hand over the other account's token when this one is empty.
+          # A ternary would pass the other account's token if this is empty.
           KAGGLE_API_TOKEN: ${{ secrets[matrix.secret_name] }}
-          # Through env, never ${{ }} in the script: the dispatch input is free text beside the token.
+          # Through env: the dispatch input is free text.
           MAX_AGE_HOURS: ${{ inputs.max_age_hours || '3' }}
         # --require-auth: a broken token here must be red; an EMPTY token (single-account repo) only warns.
-        # --no-delete: the last step releases kernels after statuses post.
         run: |
           if ! printf '%s' "$MAX_AGE_HOURS" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then
             echo "::error::max_age_hours must be a number of hours, got '$MAX_AGE_HOURS'"
@@ -86,7 +79,7 @@ jobs:
             --max-age-hours "$MAX_AGE_HOURS" \
             --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-      # Post first, delete second, so a failed post leaves the kernel for the next pass.
+      # Post before deleting, so a failed post can retry.
       - name: Post the commit statuses
         id: post
         if: always() && hashFiles('kaggle_collected/collect_result.json') != ''
@@ -107,7 +100,7 @@ jobs:
             --delete-collected kaggle_collected/collect_result.json \
             --posted kaggle_collected/posted.json
 
-      # One kernel per call: chunks from two kernels would be spliced together.
+      # One kernel per call, or chunks from two kernels get spliced.
       - name: Unpack the Playwright evidence
         if: always() && hashFiles('kaggle_collected/**/*_output.ipynb') != ''
         continue-on-error: true
@@ -119,7 +112,7 @@ jobs:
               --outdir "studio_evidence/$(basename "$dir")"
           done
 
-      # continue-on-error: statuses are already posted; an artifact outage is not a collection failure.
+      # an artifact outage is not a collection failure
       - name: Upload evidence
         if: always() && hashFiles('kaggle_collected/**') != ''
         continue-on-error: true

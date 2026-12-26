@@ -27,7 +27,7 @@ export type BrowserEntry =
       url: string;
       method?: "GET" | "POST";
       body?: string;
-      /** source page for link, form, script, or refresh; files reached here download on its behalf. */
+      /** source page for link, form, script or refresh; files reached here download on its behalf. */
       from?: string;
       temporary?: true;
     }
@@ -258,7 +258,7 @@ function dropClosedSessions(closed: readonly ClosedTab[]): void {
   }
 }
 
-// A copy of each entry, so the copy keeps its own cached pages and native view.
+// Own entry copies keep cached pages and native views separate.
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
   return {
     ...createTab({ kind: "newtab" }),
@@ -816,7 +816,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes can still bring a diff the open tab lacks.
             if (entry.diff && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({

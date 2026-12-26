@@ -104,8 +104,9 @@ export function ggufVariantFromStorageKey(key: string): string | null {
   return separator >= 0 ? key.slice(separator + 2) : null;
 }
 
-// Mirrors split_quant_suffix in openai_auto_switch_settings.py and GGUF_QUANT_RE in gguf_names.py.
+// Mirrors split_quant_suffix in openai_auto_switch_settings.py.
 const BPW_SUFFIX = /-[0-9]+(?:\.[0-9]+)?bpw$/i;
+// Mirrors GGUF_QUANT_RE in utils/gguf_names.py.
 const QUANT_TOKEN_SOURCE =
   "(UD-)?(MXFP[0-9]+(?:_[A-Z0-9]+)*|NVFP[0-9]+(?:_[A-Z0-9]+)*(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?|P?TQ[0-9]+_[0-9]+|Q[0-9]+_K_[A-Z]+|P?Q[0-9]+_(?:[0-9]+(?:_G[0-9]+)?|G[0-9]+)|Q[0-9]+_K|BF16|F16|F32)";
 const KNOWN_QUANT = new RegExp(`^${QUANT_TOKEN_SOURCE}$`, "i");
@@ -120,14 +121,12 @@ const FLOAT_PRECISION_QUANTS: ReadonlySet<string> = new Set([
   "F32",
 ]);
 
-// Mirrors _gguf_stem in hub/utils/gguf.py.
 function ggufStem(filename: string): string {
   const dot = filename.lastIndexOf(".");
   const withoutExtension = dot >= 0 ? filename.slice(0, dot) : filename;
   return withoutExtension.replace(GGUF_SPLIT_SUFFIX, "").trim();
 }
 
-// Mirrors extract_quant_label in hub/utils/gguf.py.
 export function ggufQuantLabel(filename: string): string {
   const stem = ggufStem(filename);
   let fallback: RegExpExecArray | null = null;
@@ -163,7 +162,6 @@ export function splitQuantSuffix(value: string): [string, string] | null {
   if (!head.toLowerCase().endsWith(".gguf")) {
     return null;
   }
-  // POSIX filenames may contain colons, so only the exact quant label counts as a variant.
   const filename = head.replace(BACKSLASHES, "/").split("/").pop() ?? head;
   return tail.toLowerCase() === ggufQuantLabel(filename).toLowerCase()
     ? [head, tail]

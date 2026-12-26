@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 
 import { blurInsideClosingDialog } from "../src/lib/closing-dialog-focus.ts";
@@ -9,6 +11,8 @@ import {
   PINNED_POINTER_EVENTS,
   pinPointerListenerRegions,
 } from "../src/lib/pointer-listener-pin.ts";
+import { relayoutUnderScrollbar, scrollbarRelayoutRef } from "../src/lib/scrollbar-relayout.ts";
+import { dropViewportStyle, selectViewportStyle, VIEWPORT_CSS } from "../vite-plugin-select-style.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
 
 function rule(css: string, selector: string): string {
@@ -155,4 +159,41 @@ test("pointer-events-auto restorations go inert in a lower modal layer, not in t
   for (const [file, re] of live) assert.match(readSrc(file), re, file);
   assert.equal(readSrc("app/provider.tsx").match(/data-testid="overlay-rail"\s+data-overlay-rail=""/g)?.length, 2);
   assert.equal(readSrc("components/tauri/window-titlebar.tsx").match(/"pointer-events-auto fixed /g), null);
+});
+
+test("the select viewport's stylesheet is static, not mounted and removed with every menu", () => {
+  const path = createRequire(import.meta.url).resolve("@radix-ui/react-select").replace(/index\.js$/, "index.mjs");
+  const library = readFileSync(path, "utf8");
+  const code = dropViewportStyle(library);
+  assert.ok(code, "Radix Select changed its <style>: update vite-plugin-select-style.ts and index.css");
+  assert.doesNotMatch(code, /"style",\s*\{/);
+  assert.match(code, /"data-radix-select-viewport": ""/);
+  // A library that differs in any way keeps its own <style>.
+  assert.equal(dropViewportStyle(code), null);
+  assert.equal(dropViewportStyle(library.replace("scrollbar-width:none", "scrollbar-width:thin")), null);
+  assert.equal(dropViewportStyle(library + library), null);
+  const flat = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+|;(?=\s*\})/g, "");
+  assert.ok(flat(readSrc("index.css")).includes(flat(VIEWPORT_CSS)), "index.css lost the rules Radix Select had");
+  const { filter } = selectViewportStyle().transform as { filter: { id: RegExp } };
+  for (const id of [path, path.replaceAll("/", "\\"), `${path}?v=1`]) assert.match(id, filter.id);
+  assert.equal(readText("../vite.config.ts").match(/selectViewportStyle\(\)/g)?.length, 2);
+});
+
+test("select rows that WebKit left under a new scrollbar are laid out again, and no others", () => {
+  const scroller = ([offsetWidth, clientWidth, scrollWidth]: readonly number[]) => {
+    const writes: string[] = [];
+    const style = { set paddingRight(value: string) { writes.push(value); } };
+    return { writes, element: { offsetWidth, clientWidth, scrollWidth, style } as unknown as HTMLElement };
+  };
+  for (const [sizes, writes] of [
+    [[241, 233, 241], ["1px", ""]],
+    [[241, 233, 233], []],
+    [[241, 241, 300], []],
+  ] as const) {
+    const { element, writes: made } = scroller(sizes);
+    relayoutUnderScrollbar(element);
+    assert.deepEqual(made, writes, sizes.join());
+  }
+  assert.equal(scrollbarRelayoutRef(null), undefined);
+  assert.match(readSrc("components/ui/select.tsx"), /<SelectPrimitive\.Viewport\s+ref=\{scrollbarRelayoutRef\}/);
 });

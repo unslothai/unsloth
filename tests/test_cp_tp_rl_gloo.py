@@ -63,8 +63,8 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
 
 
 def _more_compiling(used, alone, kept_eager):
-    """An eager-kept MoE block compiles alone with edge breaks, so graphs and recompiles count together."""
-    # CPU packed rows share a length tensor with its device copy, causing one retrace; CUDA doesn't.
+    """Eager MoE blocks compile alone: count graphs and recompiles together."""
+    # CPU packed rows retrace once; CUDA doesn't.
     same = sum("Duplicate tensors" in reason for reason in used["recompile_reasons"])
     breaks = min(same, used["graph_breaks"] - alone["graph_breaks"]) if same else 0
     used = dict(
@@ -85,7 +85,7 @@ def _close(
     what,
     near_zero = False,
 ):
-    # Adam amplifies CPU rounding on near-zero gradients, so compare whole tensors and looser later losses.
+    # Adam amplifies CPU rounding on near-zero gradients.
     assert got["losses"][0] == pytest.approx(want["losses"][0], rel = 1e-4, abs = 2e-6), what
     later = 2e-3 if near_zero else 1e-4
     assert got["losses"] == pytest.approx(want["losses"], rel = later, abs = 2e-6), what
@@ -127,7 +127,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         24,
     ):
         pytest.skip(reason = "GRPO context parallelism needs TRL >= 0.24 and is refused below it")
-    batch = 4
+    batch = run.pop("batch", 4)
     compiled = run.pop("compile", False)
     tmp, one = reference(kind, arch, batch * dp, **run)
     assert max(one["seen"]) > 0 and one["cp_group"] is None and one["exchanges"] == 0
@@ -149,7 +149,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         assert res["cp_group"] == [first + tp * i for i in range(cp)], (rank, res["cp_group"])
         assert res["exchanges"] >= LAYERS * 2, (rank, res["exchanges"])
         assert res["total_batch"] == batch * dp
-        # The adapter layer and its base layer are both Linear4bit.
+        # Adapter and base layer are both Linear4bit.
         assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)
@@ -165,19 +165,18 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
                 # Context parallel cuts packed rows as one long row.
                 assert 0 < max(res["seen"]) < batch * max(one["seen"]) // cp
             elif dp == 1:
-                # DeepSeek-V4.1 pools token pairs, so a shard holds whole pairs.
+                # DeepSeek-V4.1 shards hold whole token pairs.
                 align = 2 if arch == "deepseek_v41" else 1
                 shards = {-(-n // (cp * align)) * align for n in one["seen"]}
                 assert res["seen"] == sorted(shards), (rank, res["seen"])
         else:
-            assert res["seen"] and max(res["seen"]) <= 6, (
-                rank,
-                res["seen"],
-            )  # half of 3 + 8 tokens
+            # Half of 3 + 8 tokens.
+            assert res["seen"] and max(res["seen"]) <= 6, (rank, res["seen"])
             assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])
         _close(res, one, (layout, rank), near_zero = arch == "deepseek_v41")
-    if kind == "grpo":
+    # In one process TRL counts the padding of packed rows.
+    if not run.get("args", {}).get("packing"):
         assert results[0]["metrics"] == pytest.approx(one["metrics"], rel = 1e-5)
 
 
@@ -187,8 +186,10 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
     [
         (2, "cp=2", 2, 1, 1),
         (4, "dp=2,cp=2", 2, 1, 2),
+        (4, "tp=2,cp=2", 2, 2, 1),
+        (8, "dp=2,tp=2,cp=2", 2, 2, 2),
     ],
-    ids = ["cp2", "dp2_cp2"],
+    ids = ["cp2", "dp2_cp2", "cp2_tp2", "dp2_cp2_tp2"],
 )
 def test_rl_layouts_match_one_process(reference, kind, world, layout, cp, tp, dp):
     _check(reference, kind, "Qwen3", world, layout, cp, tp, dp)
@@ -243,12 +244,12 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         "mm:qwen3_5": "Qwen3_5Config",
         "mm:qwen4_moe": "Qwen4MoeConfig",
         "mm:qwen4_exp": "Qwen4ExpConfig",
-        "Qwen3Moe": "Gemma4Config",  # stacked experts: transformers 5.x
+        "Qwen3Moe": "Gemma4Config",  # transformers 5.x
     }.get(arch)
     if needs and not hasattr(transformers, needs):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if arch == "mm:gemma3" and kind != "grpo" and not hasattr(transformers, "Gemma4Config"):
-        # transformers 4.x refuses SFT here, and its TRL's DPO wants images in every row.
+        # transformers 4.x refuses SFT; its TRL's DPO needs images in every row.
         pytest.skip(reason = "Gemma 3 text rows through the vision model need transformers 5")
     if "packed" in run and (
         kind != "sft" or arch in ("mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
@@ -263,3 +264,32 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
     ):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])
+
+
+@pytest.mark.parametrize("layout, tp", [("cp=2", 1), ("tp=2,cp=2", 2)], ids = ["cp2", "cp2_tp2"])
+def test_dpo_counts_every_token_of_a_last_batch_of_one_row(reference, layout, tp):
+    # 16 rows by 5: accelerate keeps one entry of the last batch.
+    run = dict(batch = 5, args = dict(max_steps = 4))
+    _check(reference, "dpo", "Qwen3", 2 * tp, layout, 2, tp, 1, **run)
+
+
+_RUNS = {
+    "lora-block": dict(compile = True),
+    "qlora-block-unsloth_gc": dict(four = True, compile = True, gc = "unsloth"),
+    "qlora-eager": dict(four = True),
+    "qlora-eager-packed": dict(four = True, args = dict(packing = True)),
+    "qlora-block-packed": dict(four = True, compile = True, args = dict(packing = True)),
+    "full-block": dict(full = True, compile = True),
+    "full-eager-unsloth_gc": dict(full = True, gc = "unsloth"),
+}
+
+
+@pytest.mark.parametrize("run", list(_RUNS))
+@pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
+def test_cp_x_tp_training_modes_match_one_process(reference, kind, run):
+    if run.endswith("packed") and kind != "sft":
+        pytest.skip(reason = "TRL packs rows in SFTTrainer only")
+    run = _RUNS[run]
+    if run.get("four"):
+        pytest.importorskip("bitsandbytes")
+    _check(reference, kind, "Qwen3", 4, "tp=2,cp=2", 2, 2, 1, **run)

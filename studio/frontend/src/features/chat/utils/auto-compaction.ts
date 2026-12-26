@@ -11,7 +11,7 @@ export function ggufCompactionRequestFields(options: {
   isTransformers?: boolean;
   autoCompactEnabled: boolean;
   compactNow?: boolean;
-  // Character chats roll: a checkpoint would turn old roleplay into standing instructions.
+  // Character chats roll: checkpoints turn old roleplay into standing instructions.
   rolling?: boolean;
   percent?: number;
 }): {
@@ -35,13 +35,13 @@ export function ggufCompactionRequestFields(options: {
     return { context_overflow: "truncate_oldest", compact_context: true, ...share };
   }
   if (!options.autoCompactEnabled) {
-    // explicit error avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact
+    // "error" avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact.
     return { context_overflow: "error" };
   }
   if (options.rolling) {
     return { context_overflow: "truncate_oldest", context_policy: "rolling", ...share };
   }
-  // omit context_policy so the server applies UNSLOTH_CONTEXT_POLICY
+  // Omit context_policy so UNSLOTH_CONTEXT_POLICY applies.
   return { context_overflow: "truncate_oldest", ...share };
 }
 
@@ -245,7 +245,6 @@ function requestedCompactionThreshold(
   const window = contextLength && contextLength > 0 ? contextLength : null;
   const percent = normalizeAutoCompactPercent(autoCompactPercent);
   if (percent !== undefined) {
-    // No catalogued window: the backend applies compaction_percent to the served one.
     return window
       ? { threshold: promptTriggerTokens(window, percent), uncapped: true }
       : null;
@@ -298,7 +297,7 @@ export function apiCompactionRequestFields(options: {
   const mode = options.compactionMode;
   const evict =
     mode === "rolling" || mode === "checkpoint" ? { compaction_mode: mode } : {};
-  // Sent with auto-compact off: the backend replays a /compact epoch only for "checkpoint".
+  // Sent with auto-compact off: /compact epochs replay only for "checkpoint".
   if (!autoCompactEnabled && !compactNow) return evict;
   const requested = requestedCompactionThreshold(
     contextLength,

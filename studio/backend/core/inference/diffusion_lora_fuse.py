@@ -105,7 +105,6 @@ def _lora_layers(module: Any) -> list:
 
 
 def _plan(denoisers: list) -> Optional[list]:
-    """None when any layer cannot fold exactly."""
     import torch
 
     plan = []

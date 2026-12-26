@@ -20,7 +20,6 @@ const MAX_LITERAL_KEY = 500;
 const MAX_SCAN_CHARS = 16_000;
 // Per-prompt regex NFA steps (threads x chars).
 const MAX_REGEX_STEPS = 6_000_000;
-// Literal-key scan budget per prompt, in chars.
 const MAX_LITERAL_CHARS = 400_000_000;
 const MAX_RECURSION = 3;
 const MAX_CACHED_MATCHERS = 4096;

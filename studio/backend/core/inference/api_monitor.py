@@ -373,10 +373,6 @@ class ApiMonitor:
     def enabled(self) -> bool:
         return self._enabled
 
-    def set_terminal_callback(self, callback: Optional[TerminalCallback]) -> None:
-        with self._lock:
-            self._terminal_callback = callback
-
     def acquire_terminal_callback(self, callback: TerminalCallback) -> str:
         """Only the newest live lease is notified, so overlapping lifespans don't write duplicate receipts."""
         lease = uuid.uuid4().hex

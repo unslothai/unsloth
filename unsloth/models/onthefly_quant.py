@@ -366,6 +366,15 @@ def _bnb8_unavailable_reason():
     return None
 
 
+def _stand_in_runs_int8():
+    """The stand-in's own LLM.int8 layers (the Windows default) load any model on any GPU: no fp8 in their place."""
+    try:
+        from .. import bnb_shim
+        return bnb_shim.is_shim() and bnb_shim.int8_layers_enabled()
+    except Exception:
+        return False
+
+
 def _auto_8bit_common_reason(arguments, extra):
     """Why load_in_8bit = True must stay bitsandbytes whatever the GPU: not LoRA on a 16-bit load."""
     if not _truthy_env(AUTO_8BIT_ENV):
@@ -522,7 +531,11 @@ def resolve_int8_8bit(
         why = _int8_auto_reason(arguments, extra)
         if why is not None:
             missing = _bnb8_unavailable_reason()
-            if missing is None or _auto_8bit_common_reason(arguments, extra) is not None:
+            if (
+                missing is None
+                or _stand_in_runs_int8()
+                or _auto_8bit_common_reason(arguments, extra) is not None
+            ):
                 return "bnb"
             return _bnb8_missing_fallback(arguments, extra, missing, why)
     arguments["load_in_8bit"] = False
@@ -564,6 +577,18 @@ def _bnb8_missing_fallback(arguments, extra, missing, int8_why):
     return decision
 
 
+def _note_16bit_experts(loaded, load_in_8bit):
+    """8-bit bases convert Linear layers only: say so when a MoE model keeps its fused experts in 16 bit."""
+    model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
+    if not isinstance(model, torch.nn.Module):
+        return
+    from .packed_expert_loader import experts_in_16bit_note
+
+    note = experts_in_16bit_note(model, f"load_in_8bit = {load_in_8bit!r}")
+    if note is not None:
+        print(note)
+
+
 def onthefly_lowbit_load(fn):
     try:
         signature = inspect.signature(fn)
@@ -599,12 +624,19 @@ def onthefly_lowbit_load(fn):
             if decision in ("int8", "fp8"):
                 args, kwargs = bound.args, bound.kwargs
         if not (keep_bnb or decision == "bnb"):
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
+            if decision == "int8":
+                _note_16bit_experts(out, l8)
+            return out
+        nested = _BNB8_KEPT.get()
         token = _BNB8_KEPT.set(True)
         try:
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
         finally:
             _BNB8_KEPT.reset(token)
+        if not nested and not arguments.get("full_finetuning", False):
+            _note_16bit_experts(out, l8)
+        return out
 
     def _load(
         args,
@@ -1374,7 +1406,7 @@ def _finalize(model, fmt):
         module.__dict__.pop("_unsloth_onthefly_name", None)
         module.__dict__.pop("_unsloth_fp4_cache", None)
         module.__class__ = _UnslothNVFP4Linear
-        module.forward = _forward.__get__(module)
+        module.__dict__.pop("forward", None)
         # No compressed-tensors scheme here: PEFT merges / SVD inits decode with Unsloth's own kernels.
         module.dequantize_ = _dequantize_onthefly_.__get__(module)
         module._unsloth_onthefly_fp4 = True

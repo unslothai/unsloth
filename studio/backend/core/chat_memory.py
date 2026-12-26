@@ -54,9 +54,28 @@ def enabled():
         return False
 
 
+def _caller_may_use():
+    """An inference only API key, or keyless inference access, never reaches saved memory."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from utils.account_context import current_account
+
+    account = current_account()
+    if not account.via_api_key:
+        return True
+    if current_load_policy() is LoadPolicy.NEVER:
+        return False
+    if account.credential_gen is not None:
+        return True
+    from utils.keyless_api_access import KEYLESS_SCOPE_FULL, get_keyless_api_access_scope
+
+    return get_keyless_api_access_scope() == KEYLESS_SCOPE_FULL
+
+
 def _memory_status(thread_id, *, scheduled = None):
     if not thread_id and scheduled is None:
         return "missing_thread", None
+    if scheduled is None and not _caller_may_use():
+        return "settings_disabled", None
     if not enabled():
         return "settings_disabled", None
     thread = studio_db.get_chat_thread(thread_id) if thread_id else scheduled
@@ -758,7 +777,7 @@ def apply_to_request(payload, resident_context_length = None):
                 query = message.content
                 break
     thread_id = getattr(payload, "thread_id", None)
-    if scheduled is None:
+    if scheduled is None and _caller_may_use():
         dreaming.admit_turn(thread_id, getattr(payload, "user_message_id", None))
     try:
         block = context(thread_id, limit, scheduled, query = query)

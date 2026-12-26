@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import importlib.util
+import inspect
 import os
 import sys
 import types
@@ -44,12 +45,12 @@ def ga(monkeypatch):
     assert mod.run_layer_major is engine.run_layer_major
     # Loading by path breaks a relative import; windows must not be sized against the host's GPU.
     monkeypatch.setattr(mod, "_usable_cuda_bytes", lambda device: 1 << 40)
-    # Patch transformers.Trainer itself, as Unsloth does; monkeypatch restores the originals.
-    monkeypatch.setattr(transformers.Trainer, "training_step", transformers.Trainer.training_step)
-    monkeypatch.setattr(
-        transformers.Trainer, "get_batch_samples", transformers.Trainer.get_batch_samples
-    )
-    monkeypatch.setattr(transformers.Trainer, "train", transformers.Trainer.train)
+    # From plain methods: an already patched Trainer would skip `mod`.
+    for name in ("__init__", "training_step", "get_batch_samples", "train"):
+        plain = inspect.unwrap(getattr(transformers.Trainer, name))
+        if plain.__name__ == "_unsloth_get_batch_samples":
+            plain = inspect.getclosurevars(plain).nonlocals["original"]
+        monkeypatch.setattr(transformers.Trainer, name, plain)
     mod.patch_layer_major_gradient_accumulation(transformers.Trainer)
     assert getattr(transformers.Trainer.training_step, "_unsloth_layer_major", False)
     torch.set_num_threads(min(4, torch.get_num_threads()))

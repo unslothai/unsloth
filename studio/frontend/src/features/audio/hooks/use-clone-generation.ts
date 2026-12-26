@@ -1,30 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AudioApiError,
-  type AudioRunResponse,
-  fetchAudioBlob,
-  runAudio,
-} from "../api";
-import { reportAudioFailure } from "../audio-failure-actions";
+import { AudioApiError, runAudio } from "../api";
 import {
   type AudioOptionValues,
-  audioOptionLabel,
   audioOptionSpecsFor,
   audioOptionsForRequest,
-  ignoredOptionsWarning,
-  missingRequiredAudioOptions,
 } from "../audio-options";
-import { persistedClipForGeneration } from "../audio-page-policy";
 import {
   type AudioSourceSelection,
   selectionExpired,
   sourceRefOf,
 } from "../audio-run-request";
-import { audioModelLabel } from "../audio-workspace-utils";
 import {
   cloneBlocker,
   referenceTextField,
@@ -44,130 +32,30 @@ import {
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
 import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
-import type { AudioGallery } from "./use-audio-gallery";
-import { galleryCache } from "./use-audio-gallery";
-import type { AudioModelSlot } from "./use-audio-model-slot";
+import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
 export const CLONE_TEXT_FIELD_ID = "clone-text";
 export const CLONE_REFERENCE_TEXT_FIELD_ID = "clone-reference-text";
-
-export function warnIgnoredOptions(
-  names: readonly string[] | undefined,
-  model: string | null | undefined,
-): void {
-  const message = ignoredOptionsWarning(
-    names ?? [],
-    model ? audioModelLabel(model) : "This model",
-  );
-  if (message) toast.warning(message);
-}
-
-export async function showRunResult({
-  response,
-  text,
-  workflow,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-}: {
-  response: AudioRunResponse;
-  text: string;
-  workflow: "speak" | "clone" | "edit" | "convert" | "music" | "separate";
-} & Pick<
-  AudioGallery,
-  "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
->): Promise<void> {
-  warnIgnoredOptions(response.ignored_options, response.model);
-  // An unsaved edit returns only its source clip, so play the inline audio.
-  const clip =
-    response.clips.find((item) => item.role === "output") ??
-    (workflow === "edit" ? undefined : response.clips[0]);
-  const refreshed = await refreshGallery();
-  if (clip) {
-    const listed = persistedClipForGeneration(clip.id, refreshed);
-    if (listed) {
-      setFallbackClip(null);
-      selectClip(listed.id);
-      return;
-    }
-    // Saved but missed by this refresh: play the saved file.
-    try {
-      const blob = await fetchAudioBlob(clip.url);
-      setFallbackClip({
-        url: URL.createObjectURL(blob),
-        blob,
-        prompt: text,
-        model: response.model,
-        saved: true,
-        workflow,
-      });
-    } catch {}
-    selectClip(clip.id, true);
-    return;
-  }
-  if (response.audio) {
-    galleryCache.selectedId = null;
-    setSelectedId(null);
-    setFallbackClip({
-      url: `data:audio/${response.audio.format || "wav"};base64,${response.audio.data}`,
-      prompt: text,
-      model: response.model,
-      saved: false,
-      workflow,
-    });
-  }
-}
 
 export function useCloneGeneration({
   status,
   busy,
   busyRef,
   setBusy,
-  updateGenerationPhase,
-  generateAbort,
-  setMode,
-  setAdvancedOpen,
-  refreshStatus,
-  activeRef,
-  modeRef,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-  pendingTranscribeRelease,
-  replayQueuedTtsPick,
+  runGeneration,
   audioOptionValues,
   sttRepo,
   sttReady,
   onClonePage,
-}: Pick<
-  AudioHostState,
-  | "status"
-  | "busy"
-  | "busyRef"
-  | "setBusy"
-  | "updateGenerationPhase"
-  | "generateAbort"
-  | "setMode"
-  | "setAdvancedOpen"
-  | "refreshStatus"
-  | "activeRef"
-  | "modeRef"
-> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
-  > &
-  Pick<AudioModelSlot, "pendingTranscribeRelease" | "replayQueuedTtsPick"> & {
-    audioOptionValues: AudioOptionValues;
-    sttRepo: string | null;
-    /** The STT model is on disk, so transcribing never starts a download. */
-    sttReady: boolean;
-    /** True only while Audio is the visible tab and Clone its page; auto-transcribe runs only then. */
-    onClonePage: boolean;
-  }) {
+}: Pick<AudioHostState, "status" | "busy" | "busyRef" | "setBusy"> & {
+  runGeneration: RunGeneration;
+  audioOptionValues: AudioOptionValues;
+  sttRepo: string | null;
+  /** The STT model is on disk, so transcribing never starts a download. */
+  sttReady: boolean;
+  onClonePage: boolean;
+}) {
   const reference = useAudioCloneStore((state) => state.reference);
   const referenceText = useAudioCloneStore((state) => state.referenceText);
   const text = useAudioCloneStore((state) => state.text);
@@ -367,125 +255,63 @@ export function useCloneGeneration({
   const handleGenerate = useCallback(async () => {
     const state = useAudioCloneStore.getState();
     const draftText = state.text.trim();
-    if (!(draftText && state.reference) || inputBlocker) return;
-    if (busyRef.current) return;
-    busyRef.current = "generating";
-    setBusy("generating");
-    updateGenerationPhase("preparing");
-    const finishEarly = () => {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-    };
-    const releaseInFlight = pendingTranscribeRelease.current;
-    if (releaseInFlight && !(await releaseInFlight)) {
-      finishEarly();
-      setMode("transcribe");
-      return;
-    }
-    const missingOptions = missingRequiredAudioOptions(
-      advancedOptionSpecs,
-      audioOptionValues,
-    );
-    if (missingOptions.length > 0) {
-      finishEarly();
-      setAdvancedOpen(true);
-      toast.error(
-        `Set ${missingOptions.map((spec) => audioOptionLabel(spec.name)).join(", ")} in Advanced before generating.`,
-      );
-      return;
-    }
+    const spoken = state.reference;
+    if (!(draftText && spoken) || inputBlocker) return;
     const patch = toolRequest.patch;
-    const controller = new AbortController();
-    generateAbort.current = controller;
-    updateGenerationPhase("generating");
-    try {
-      const response = await runAudio(
-        {
-          workflow: "clone",
-          text: draftText,
-          language: languageShown ? state.language || null : null,
-          instructions: patch.instructions ?? null,
-          inputs: {
-            reference: sourceRefOf(state.reference),
-            reference_text:
-              transcriptField === "hidden" ? null : state.referenceText,
-            emotion: patch.inputs?.emotion ?? null,
+    await runGeneration({
+      requiredOptions: {
+        specs: advancedOptionSpecs,
+        values: audioOptionValues,
+        before: "generating",
+      },
+      run: async ({ signal, finishing, show }) => {
+        const response = await runAudio(
+          {
+            workflow: "clone",
+            text: draftText,
+            language: languageShown ? state.language || null : null,
+            instructions: patch.instructions ?? null,
+            inputs: {
+              reference: sourceRefOf(spoken),
+              reference_text:
+                transcriptField === "hidden" ? null : state.referenceText,
+              emotion: patch.inputs?.emotion ?? null,
+            },
+            options: {
+              ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
+              ...patch.options,
+            },
+            speed: patch.speed ?? null,
           },
-          options: {
-            ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
-            ...patch.options,
-          },
-          speed: patch.speed ?? null,
-        },
-        controller.signal,
-      );
-      updateGenerationPhase("finishing");
-      await showRunResult({
-        response,
-        text: draftText,
-        workflow: "clone",
-        refreshGallery,
-        selectClip,
-        setFallbackClip,
-        setSelectedId,
-      });
-      // The run can restart audio.cpp under another task.
-      await refreshStatus();
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        updateGenerationPhase("finishing");
-        reportAudioFailure(error);
-        const expired =
+          signal,
+        );
+        finishing();
+        await show({ response, text: draftText, workflow: "clone" });
+      },
+      refreshAfter: ["success", "stop"],
+      failed: "Voice cloning failed.",
+      expired: (error) => {
+        const gone =
           error instanceof AudioApiError &&
           error.status === 404 &&
-          state.reference.kind === "input" &&
+          spoken.kind === "input" &&
           // With an emotion clip, the 404 may be for that clip.
           !patch.inputs?.emotion;
-        if (expired) {
-          setExpiredReferenceId(state.reference.id);
-          referenceHandle.current?.markExpired();
-        }
-        const message = expired
-          ? REFERENCE_EXPIRED_MESSAGE
-          : error instanceof Error
-            ? error.message
-            : "Voice cloning failed.";
-        setGenerationError(message);
-        if (!expired) toast.error(message);
-      }
-      // After Stop too: the run may already have restarted audio.cpp.
-      await refreshStatus();
-    } finally {
-      generateAbort.current = null;
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      if (activeRef.current && modeRef.current === "speak")
-        replayQueuedTtsPick();
-    }
+        if (!gone) return null;
+        setExpiredReferenceId(spoken.id);
+        referenceHandle.current?.markExpired();
+        return REFERENCE_EXPIRED_MESSAGE;
+      },
+      setError: setGenerationError,
+    });
   }, [
     inputBlocker,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    pendingTranscribeRelease,
-    setMode,
+    runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
-    setAdvancedOpen,
     toolRequest,
-    generateAbort,
     transcriptField,
     languageShown,
-    refreshGallery,
-    selectClip,
-    setFallbackClip,
-    setSelectedId,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    replayQueuedTtsPick,
   ]);
 
   useEffect(() => {

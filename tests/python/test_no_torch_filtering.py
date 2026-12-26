@@ -257,7 +257,7 @@ class TestRealRequirementsFiltering:
         result = self._filter(EXTRAS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered_text = Path(result).read_text(encoding = "utf-8").lower()
 
-        must_survive = ["scikit-learn", "loguru", "tiktoken", "einops", "tabulate"]
+        must_survive = ["loguru", "tiktoken", "einops", "tabulate"]
         for pkg in must_survive:
             if pkg in EXTRAS_TXT.read_text(encoding = "utf-8").lower():
                 assert pkg in filtered_text, f"{pkg} should survive NO_TORCH filtering"

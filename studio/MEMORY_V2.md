@@ -542,6 +542,7 @@ Memory code lives in its own files. Upstream files hold only these hooks:
 | `backend/core/rag/embeddings.py` | `encode_resident_local`, which needs that module's private locks |
 | `backend/routes/accounts.py`, `core/training/account_jobs.py` | start or stop the account's worker |
 | `backend/core/inference/chat_generation_runs.py` | passes the saved user turn's ID to the completion |
+| `backend/tests/test_inference_key_saved_memory.py` | asks about the fact, since ranked recall leaves out unrelated ones |
 | `frontend/.../personalization-tab.tsx`, `chat-memory-section.tsx`, `settings-search.ts` | mounts and indexes the manager |
 
 `backend/main.py` needs no change: FastAPI runs the router's lifespan with the
@@ -574,6 +575,8 @@ change behaviour that memory relies on. Then:
    resolution but leaves the file unstaged for review.
 2. `git merge origin/main`. Resolve by intent and read `git diff` before staging. If
    both sides changed the logic of `chat_memory.py`, ask its upstream author.
+   A new access rule there must also cover `admit_turn`, which starts capture:
+   upstream has no such path, so keeping both sides (#26991) would have left it open.
 3. Confirm that the hooks above are the only differences:
    `git diff --stat origin/main -- studio/backend studio/frontend/src`.
 4. Run the tests in [Verification](#verification) and push without force.

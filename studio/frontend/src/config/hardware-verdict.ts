@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Keep import-free for tests.
-
 export type HealthVerdict = {
   chat_only?: boolean;
   chat_only_reason?: string | null;
@@ -56,7 +54,7 @@ export function videoNavHint(
   return undefined;
 }
 
-/** A provisional chat_only would tell a GPU host it has none. */
+/** Provisional chat_only can mislabel GPU hosts. */
 export function resolveVerdict(
   data: HealthVerdict,
   previous: ResolvedVerdict,

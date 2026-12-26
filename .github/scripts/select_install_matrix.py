@@ -27,7 +27,6 @@ import yaml
 
 
 def select(legs_by_job: dict, event_name: str) -> dict[str, dict]:
-    """The `{"include": [...]}` mapping per job, `pr` stripped, for one event."""
     subset = event_name == "pull_request"
     picked: dict[str, dict] = {}
     for job, legs in legs_by_job.items():
@@ -53,7 +52,6 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(legs_by_job, dict):
         raise SystemExit(f"{args.file}: expected a mapping of job -> legs")
     for job, matrix in select(legs_by_job, args.event).items():
-        # One line per output: a newline inside the JSON would end the value early.
         print(f"{job}={json.dumps(matrix, separators = (',', ':'))}")
         print(f"{job}_count={len(matrix['include'])}")
     return 0

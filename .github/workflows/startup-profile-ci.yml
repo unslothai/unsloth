@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Budget: 2x median rounded up to 0.5s, floored at 1.4x slowest median: luck can't fail PRs,
-# torch-sized regressions do; raise it in its PR; path-filtered skips never report, so not required.
+# Budget: 2x median up to next 0.5s, min 1.4x slowest median; raise in the PR needing it. Not a required check.
 
 name: Startup profile
 
@@ -56,7 +55,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Slowest medians (1.4x floor source): ubuntu 3.52s, macos 5.52s, windows 5.55s.
         include:
           - os: ubuntu-latest
             max_healthz_seconds: '6.5'
@@ -75,7 +73,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Restore only: no push/schedule trigger, so a main-gated save fires only on manual dispatch.
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -123,7 +120,6 @@ jobs:
           BIN="$UNSLOTH_STUDIO_HOME/unsloth_studio/bin/unsloth"
           [ -x "$BIN" ] || BIN="$UNSLOTH_STUDIO_HOME/unsloth_studio/Scripts/unsloth.exe"
           [ -x "$BIN" ] || BIN=""
-          # Profile with the installed venv interpreter, which is what launches.
           PY="$UNSLOTH_STUDIO_HOME/unsloth_studio/bin/python"
           [ -x "$PY" ] || PY="$UNSLOTH_STUDIO_HOME/unsloth_studio/Scripts/python.exe"
           [ -x "$PY" ] || PY="$(command -v python3 || command -v python)"

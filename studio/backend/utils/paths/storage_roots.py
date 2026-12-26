@@ -20,7 +20,12 @@ import tempfile
 
 from loggers import get_logger
 from utils.account_context import current_account, is_owner_context
-from utils.paths.path_utils import drop_appledouble_metadata, host_normalize_path
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    host_normalize_path,
+    is_network_or_device_path,
+    is_path_within,
+)
 from utils.paths.private_tmp import private_tmp_dir, private_tmp_path
 from utils.scan_memo import memoized
 
@@ -232,7 +237,6 @@ def llama_slot_cache_root() -> Path:
 
 
 def vulkan_kernel_cache_root() -> Path:
-    """Dir llama-server keeps its translated Vulkan shaders in, for the next start."""
     return cache_root() / "vulkan-kernels"
 
 
@@ -504,7 +508,6 @@ def _existing_dirs(candidates: Iterable[str | Path], *, resolve: bool) -> list[P
 
 
 def _lmstudio_downloads_folder() -> str:
-    """LM Studio may write a BOM."""
     settings_path = Path.home() / ".lmstudio" / "settings.json"
     if not settings_path.is_file():
         return ""
@@ -820,7 +823,7 @@ def _torch_version_fields() -> dict[str, str]:
 
 
 def _torch_accelerator_tag(fields: dict[str, str]) -> str:
-    """Unlike cpp_extension's 'cpu' when version.cuda is unset, tags ROCm/XPU; hip first, as torch main does."""
+    """Tags ROCm/XPU too, unlike cpp_extension; hip first, as torch main does."""
     for field, prefix in (("hip", "rocm"), ("cuda", "cu"), ("xpu", "xpu")):
         value = fields.get(field)
         if not value or value == "None":
@@ -993,7 +996,7 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 
 
 def _use_studio_uv_tools() -> None:
-    """Keyed on installer-made uv/ and python/; default root gets python/ only if uv's Python dir was unwritable (#22156)."""
+    """Keyed on installer-made uv/ and python/; default root has python/ only if uv's Python dir was unwritable (#22156)."""
     root = studio_root()
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
@@ -1031,9 +1034,8 @@ def _setup_cache_env() -> None:
     for key, value in defaults.items():
         # Blank counts as unset: KEY= would put an empty entry on sys.path.
         inherited = (os.environ.get(key) or "").strip()
-        # Inherited values win unless C++ builders can't parse them; refused at use time, as Windows persists stale ones.
+        # Inherited values win unless C++ builders can't parse them; checked at use, as Windows persists stale ones.
         if inherited and _toolchain_unsafe(key, inherited):
-            # Seeded from the default so healed and clean installs share one directory.
             fallback = parseable_cache_fallback(key, value)
             logger.debug(
                 "refusing inherited %s=%s: the C++ builders cannot paste it into a command line "
@@ -1078,7 +1080,7 @@ def _setup_cache_env() -> None:
                 except FileExistsError:
                     created = False
                 if key == "UNSLOTH_COMPILE_LOCATION" and created:
-                    # The marker licenses cleanup rmtree, so write it only when this call made the dir.
+                    # The marker licenses cleanup rmtree: write it only if this call made the dir.
                     from utils.cache_cleanup import CACHE_MARKER
                     (Path(value) / CACHE_MARKER).touch(exist_ok = True)
             except (OSError, ImportError):
@@ -1140,7 +1142,21 @@ def _is_absolute_user_path(path: Path) -> bool:
     return path.is_absolute() and PurePosixPath(expanded).is_absolute()
 
 
+def share_outside_account(path, *also_allowed) -> bool:
+    """Judged by text: realpath() alone makes Windows sign in to the share's host (NTLM)."""
+    if is_owner_context() or not is_network_or_device_path(path):
+        return False
+    roots = (workspace_root(), project_workspaces_root(), tmp_root(), *also_allowed)
+    return not any(
+        is_path_within(path, spelling, allow_root = True, pathmod = os.path)
+        for root in roots
+        for spelling in (root, os.path.realpath(root))
+    )
+
+
 def _assert_contained(resolved: Path, root: Path) -> None:
+    if share_outside_account(resolved):
+        raise ValueError(f"path escapes the account workspace: {resolved!s}")
     try:
         resolved_real = Path(os.path.realpath(resolved))
         root_real = Path(os.path.realpath(root))
@@ -1157,6 +1173,8 @@ def _assert_contained(resolved: Path, root: Path) -> None:
 def within_account(path: Path) -> bool:
     if is_owner_context():
         return True
+    if share_outside_account(path):
+        return False
     try:
         real = Path(os.path.realpath(path))
     except OSError:
@@ -1209,7 +1227,7 @@ def resolve_under_root(
 
 
 def default_run_dir_name(model_name: str) -> str:
-    # Local paths collapse to their last component so a source cannot escape outputs_root.
+    # Local paths keep only their last component, so none escapes outputs_root.
     raw = str(model_name or "").strip()
     is_path = (
         "\\" in raw
@@ -1239,7 +1257,7 @@ def resolve_export_dir(path_value: str | None = None) -> Path:
 
 
 def resolve_export_write_dir(path_value: str | None = None) -> Path:
-    """An absolute path passes unchanged so a save can target another drive."""
+    """An absolute path passes unchanged, to save to another drive."""
     if not path_value or not str(path_value).strip():
         return exports_root()
     raw = str(path_value).strip()

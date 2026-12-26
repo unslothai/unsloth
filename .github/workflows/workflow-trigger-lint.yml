@@ -1,7 +1,4 @@
-# Refuses `pull_request_target` (fork YAML runs with base-repo secrets) and cache keys
-# shared between PR workflows and publish (a fork PR can poison what publish restores).
-# Its pull_request trigger must NEVER gain a paths filter (enforced by
-# scripts/lint_workflow_triggers.py). Fail-closed.
+# Fork-poisoning lint: no pull_request_target or PR/publish shared cache keys. Never add a paths filter.
 
 name: Workflow trigger lint
 
@@ -22,7 +19,6 @@ jobs:
   workflow-trigger-lint:
     name: workflow-trigger lint (pull_request_target / cache-poisoning)
     runs-on: ubuntu-latest
-    # ~2 min at -n 4; headroom for slow runners.
     timeout-minutes: 15
     steps:
       - name: Harden runner (egress block)
@@ -61,15 +57,10 @@ jobs:
       - name: Lint workflow triggers + cache keys
         run: python3 scripts/lint_workflow_triggers.py
 
-      # Vermin static check (syntax, stdlib symbols); PRs only run the newest interpreter.
       - name: Backend still runs on the oldest interpreter the matrix claims
         run: python3 scripts/lint_backend_python_floor.py
 
-      # One pytest invocation for the guards: -n 4 fixed, not auto; tests/security rides along.
-      # shellcheck from apt, so its harden-runner has to permit escalation and an apt
-      # mirror; a security gate there would run under a weaker harden-runner policy.
-      # Every module here reads a workflow file, so it belongs in this unfiltered job
-      # (tests/studio/test_workflow_guards_run_unfiltered.py).
+      # No security gates here: apt shellcheck needs a weaker harden-runner policy.
       - name: Workflow guard suites
         run: |
           PYTHONPATH=tests/_shared python3 -m pytest -q -n 4 -p libyaml_safe_load \
@@ -161,8 +152,7 @@ jobs:
             --ignore=tests/security/test_inherited_custom_dtype_is_neutralized.py
 
 
-  # Runs the four security suites the job above must --ignore (they import torch and transformers)
-  # per tests/studio/test_short_job_absorption.py; CPU torch is enough, they never touch a device.
+  # Suites that import torch; --ignore them above.
   security-regression-suites:
     name: security suites (torch-dependent)
     runs-on: ubuntu-latest
@@ -173,7 +163,6 @@ jobs:
         with:
           egress-policy: block
           disable-sudo: true
-          # Tests are network-free: tests/security/conftest.py blocks sockets.
           allowed-endpoints: >
             api.github.com:443
             github.com:443
@@ -199,13 +188,8 @@ jobs:
             --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple \
             torch
-          # unsloth-zoo: `unsloth/__init__.py` raises without it. triton: imported at module scope
-          # and not supplied by the CPU torch wheel.
           python -m pip install --quiet transformers peft pytest unsloth-zoo triton
 
-      # Named one by one: testpaths is tests/security, so a bare pytest would widen silently.
-      # UNSLOTH_ALLOW_CPU=1 allows importing without a device; UNSLOTH_ZOO_DISABLE_GPU_INIT is not a
-      # substitute (it skips binding DEVICE_TYPE, so compiler.py fails to import).
       - name: Run the torch-dependent security suites
         env:
           UNSLOTH_ALLOW_CPU: '1'

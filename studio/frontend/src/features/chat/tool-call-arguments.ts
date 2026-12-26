@@ -15,55 +15,7 @@ export function splitTopLevelJsonObjects(text: string): {
   complete: string[];
   tail: string;
 } {
-  const unsplit = { complete: [] as string[], tail: text };
-  const complete: string[] = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (depth === 0) {
-      if (ch === "{") {
-        depth = 1;
-        start = i;
-        continue;
-      }
-      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") continue;
-      return unsplit;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        const segment = text.slice(start, i + 1);
-        try {
-          JSON.parse(segment);
-        } catch {
-          // Balanced but invalid: cutting here would invent a call.
-          return unsplit;
-        }
-        complete.push(segment);
-        start = -1;
-      }
-    }
-  }
-
-  return {
-    complete,
-    tail: start === -1 ? "" : text.slice(start),
-  };
+  return createBoundaryScan().feed(text);
 }
 
 export function createBoundaryScan(): {
@@ -110,6 +62,7 @@ export function createBoundaryScan(): {
             try {
               JSON.parse(segment);
             } catch {
+              // Balanced but invalid: cutting here would invent a call.
               unsplittable = true;
               return { complete: [], tail: text };
             }
@@ -127,7 +80,7 @@ export function createBoundaryScan(): {
   };
 }
 
-/** Prefer byte-exact argsText; if unparsable, use args, as strict templates reject the whole request. */
+/** Prefer exact argsText, else args: strict templates reject the whole request on unparsable JSON. */
 export function toolCallReplayArguments(
   argsText: string | undefined,
   args: unknown,
@@ -159,7 +112,7 @@ export function toolCallReplayArguments(
   return serialized;
 }
 
-/** Prefer backend text: JSON.parse rounds ints past 2**53. */
+/** Backend text keeps ints past 2**53 exact. */
 export function toolCallArgumentsText(
   exactText: unknown,
   args: unknown,
@@ -346,7 +299,7 @@ function mergeJsonNode(node: JsonTextNode, current: unknown): string {
   return stringifyJson(current);
 }
 
-/** Unchanged values keep their lexemes, so big ints stay exact. */
+/** Keeps unchanged big ints exact. */
 export function mergedToolCallArgumentsText(
   previousText: unknown,
   mergedArgs: unknown,

@@ -6,6 +6,7 @@ import type {
   ProviderApiType,
   ProviderAuthKind,
   ProviderAuthStatus,
+  ProviderConfig,
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
@@ -155,6 +156,36 @@ export function connectionApiFields(
     apiType: apiType === "responses" ? "responses" : "chat_completions",
     decisionsOnly: apiType === "systemone",
   };
+}
+
+export function parseServerTime(value: string): number {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : Date.now();
+}
+
+/** Models, headers, reasoning and browser-only options stay with the caller: they differ by add, edit and sync. */
+export function savedConnectionFields(row: ProviderConfig) {
+  return {
+    // Only the stored type decides what the backend accepts (legacy rows differ from the UI type).
+    backendProviderType: row.provider_type,
+    name: row.display_name,
+    baseUrl: row.base_url ?? "",
+    ...connectionApiFields(row.api_type),
+    maxOutputTokens: row.max_output_tokens ?? undefined,
+    autoCompactTokens: row.auto_compact_tokens ?? undefined,
+    firstTokenTimeoutMinutes: row.first_token_timeout_minutes ?? undefined,
+    autoCompactPercent: normalizeAutoCompactPercent(row.auto_compact_percent),
+    autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
+      row.auto_compact_percent_by_model,
+    ),
+    compactionMode: normalizeCompactionMode(row.compaction_mode),
+    requestUsage:
+      row.provider_type === "custom" ? row.request_usage === true : undefined,
+    remoteToolsOnly: row.remote_tools_only === true,
+    hasApiKey: row.has_api_key,
+    shared: row.shared === true,
+    updatedAt: parseServerTime(row.updated_at),
+  } satisfies Partial<ExternalProviderConfig>;
 }
 
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
