@@ -8455,8 +8455,50 @@ def video_offload_shortfall_message(
     measured_extra_mib: Optional[int] = None,
     decode_mib: Optional[int] = None,
     denoise_mib: Optional[int] = None,
+    shorter_frames: Sequence[int] = (),
 ) -> Optional[str]:
-    """Denoise and VAE decode are separate phases: the clip share is never held beside the streamed DiT."""
+    """shorter_frames: the shorter clips of the model, longest first; the advice names only what then fits."""
+    prices = dict(
+        decode_floor_mib = decode_floor_mib,
+        measured_extra_mib = measured_extra_mib,
+        decode_mib = decode_mib,
+        denoise_mib = denoise_mib,
+    )
+    needs = lambda floor, n = frames, **kw: sum(  # noqa: E731
+        _video_offload_need(int(floor), width, height, n, **{**prices, **kw})
+    )
+    floor, headroom = _video_offload_need(int(floor_mib), width, height, frames, **prices)
+    required = floor + headroom
+    if int(available_mib) >= required:
+        return None
+    advice = ["Free VRAM held by other processes"]
+    fit = next((n for n in shorter_frames if needs(floor_mib, n) <= int(available_mib)), None)
+    if fit is not None:
+        advice.append(f"make the clip shorter (up to {fit} frames)")
+    # half the weights; the decode holds the VAE, which no precision setting changes
+    if needs(max(int(floor_mib) // 2, int(decode_floor_mib or 0))) <= int(available_mib):
+        advice.append("set the text encoder or DiT precision lower")
+    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
+    return (
+        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
+        f"placement ({placement}: {floor / 1024:.1f} GiB of weights on the GPU at once plus "
+        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
+        f"available. {', '.join(advice)}, or pick a smaller model."
+    )
+
+
+def _video_offload_need(
+    floor_mib: int,
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    *,
+    decode_floor_mib: Optional[int],
+    measured_extra_mib: Optional[int],
+    decode_mib: Optional[int],
+    denoise_mib: Optional[int],
+) -> tuple[int, int]:
+    """(weights, activations) MiB; denoise and VAE decode are separate phases, never held together."""
     base = DEFAULT_BASE_OVERHEAD_MIB
     headroom = base if denoise_mib is None else max(0, int(denoise_mib))
     full_floor_mib = int(floor_mib)
@@ -8486,16 +8528,7 @@ def video_offload_shortfall_message(
         if measured_floor + measured_headroom < required:
             floor_mib, headroom = measured_floor, measured_headroom
             required = measured_floor + measured_headroom
-    if int(available_mib) >= required:
-        return None
-    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
-    return (
-        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
-        f"placement ({placement}: {floor_mib / 1024:.1f} GiB of weights on the GPU at once plus "
-        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
-        "available. Free VRAM held by other processes, set the text encoder or DiT precision lower, "
-        "or pick a smaller model."
-    )
+    return floor_mib, headroom
 
 
 def _ltx25_fused_budget(
@@ -20831,6 +20864,11 @@ class VideoBackend:
                             measured_extra_mib = request_measured_mib,
                             decode_mib = decode_mib,
                             denoise_mib = request_denoise_mib,
+                            shorter_frames = range(
+                                int(frames) - int(fam.frame_step),
+                                max(int(fam.frame_offset), int(fam.min_num_frames)) - 1,
+                                -int(fam.frame_step),
+                            ),
                         )
 
                     def _reading() -> tuple:
