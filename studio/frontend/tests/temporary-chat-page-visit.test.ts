@@ -20,7 +20,7 @@ const shown = stripTypeScriptTypes(
   [
     between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
     `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
-    `useEffect(() => {\n    ${between("if (!active || !search.live", "// The tour hold is never persisted")}`,
+    `useEffect(() => {\n    ${between("if (!active || !search.live", "const showSidebarForTour")}`,
   ].join("\n"),
 );
 const root = readSrc("app/routes/__root.tsx");
