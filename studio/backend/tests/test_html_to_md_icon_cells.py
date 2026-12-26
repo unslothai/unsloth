@@ -144,3 +144,23 @@ def test_table_buttons_that_are_not_a_heading_stay_out(price, main_content):
     )
     out = html_to_markdown(html, main_content = main_content)
     assert "|  | Price | Weight |\n| --- | --- | --- |\n| Bolt | 4 |  |" in out
+
+
+@pytest.mark.parametrize(
+    ("cell", "name"),
+    [
+        ('<img src="w.svg" alt="Weight"><button>Sort</button>', "Weight Sort"),
+        ('<button>Sort</button><svg aria-label="Weight"></svg>', "Sort Weight"),
+        ("<svg><title>Weight</title></svg><button>Sort</button>", "Weight Sort"),
+        ('<button>Weight<img src="up.svg" alt="ascending"></button>', "Weight"),
+        ('<button>Weight<svg aria-label="ascending"></svg></button>', "Weight"),
+        ('<img src="dot.svg" alt=""><button>Weight</button>', "Weight"),
+        ("<svg></svg><button>Weight</button>", "Weight"),
+        ("<svg></svg>Weight", "Weight"),
+    ],
+)
+@pytest.mark.parametrize("main_content", [True, False])
+def test_a_column_named_by_an_icon_keeps_its_name_beside_a_button(cell, name, main_content):
+    html = _parts_table(f"<th>Name</th><th>{cell}</th><th>Stock</th>")
+    out = html_to_markdown(html, main_content = main_content)
+    assert f"| Name | {name} | Stock |\n" in out

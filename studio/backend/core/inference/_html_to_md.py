@@ -1230,7 +1230,8 @@ class _MarkdownRenderer(HTMLParser):
         self._row_link: str | None = None
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
-        self._cell_icons: list[list[str]] = []
+        # None stands for a kept button, so that its text and the icons join in the order of the page
+        self._cell_icons: list[list[str] | None] = []
         self._cell_marks: int = 0
         self._svg_title: list[str] | None = None
         self._in_cell: bool = False
@@ -1488,10 +1489,16 @@ class _MarkdownRenderer(HTMLParser):
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
         # an empty <i role="img"> leaves only its emphasis markers; keep any literal * footnote
-        if self._cell_icons and not cell_text.strip("*"):
-            labels = (_COLLAPSIBLE_RUN.sub(" ", "".join(icon)).strip() for icon in self._cell_icons)
+        named_by_button = None in self._cell_icons
+        if self._cell_icons and (named_by_button or not cell_text.strip("*")):
+            labels = (
+                cell_text if icon is None else _COLLAPSIBLE_RUN.sub(" ", "".join(icon)).strip()
+                for icon in self._cell_icons
+            )
             label = " ".join(filter(None, labels))
-            if label:
+            if named_by_button:
+                cell_text = label
+            elif label:
                 cell_text = label + "*" * max(0, len(cell_text) - self._cell_marks)
         if not self._table_stack:
             cell_text = cell_text.replace("|", "\\|")
@@ -2148,6 +2155,7 @@ class _MarkdownRenderer(HTMLParser):
             if (
                 tag == "svg"
                 and self._in_cell
+                and not self._open_at.get("button")
                 and not self._text_suppressed()
                 and not _is_hidden_element(attr_dict)
             ):
@@ -2222,7 +2230,13 @@ class _MarkdownRenderer(HTMLParser):
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
 
-        if self._in_cell and (tag == "img" or _has_role(attr_dict, "img")):
+        if self._in_cell and title_button:
+            self._cell_icons.append(None)
+        elif (
+            self._in_cell
+            and (tag == "img" or _has_role(attr_dict, "img"))
+            and not self._open_at.get("button")
+        ):
             self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
 
         anchor_href = None
