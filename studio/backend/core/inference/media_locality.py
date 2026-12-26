@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from typing import Any, Callable, Optional
 # Shared so every resolve_auto_cuda_ordinal caller sees the pin.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
 from core.inference.gpu_arbiter import DIFFUSION, VIDEO
-from core.inference.media_model_index import MediaModelPick
+from core.inference.media_model_index import MediaModelPick, _hf_cache_epoch
 from core.inference.media_switch_backends import backend_for
 from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
@@ -379,6 +380,33 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
         return None
 
 
+def _main_snapshot_repo(path: Any) -> Optional[str]:
+    """Repo id of the HF cache snapshot refs/main points at, else None."""
+    try:
+        snapshot = Path(path)
+        repo_dir = snapshot.parent.parent
+        if snapshot.parent.name != "snapshots" or not repo_dir.name.startswith("models--"):
+            return None
+        if (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip() != snapshot.name:
+            return None
+    except (OSError, ValueError):
+        return None
+    owner, _, name = repo_dir.name[len("models--") :].partition("--")
+    return f"{owner}/{name}" if owner and name else None
+
+
+def snapshot_load_repo(owner: str, pick: MediaModelPick) -> Optional[str]:
+    """Scoped downloads can store the denoiser or encoder in another repo."""
+    path = pick.model_path
+    if owner == DIFFUSION:
+        repo = flux3_seeded_cache_repo(path)
+        if repo is not None:
+            return repo
+    if _pipeline_components_present(Path(path), display_repo_id = pick.model_id):
+        return None
+    return _main_snapshot_repo(path)
+
+
 def seeded_family_override(local_path: Any, repo_id: str) -> Optional[str]:
     """The family a seeded snapshot declares when its repo id does not name it, else None."""
     from core.inference.diffusion_families import detect_family_for_pick
@@ -508,6 +536,8 @@ def missing_download_bytes(
     owner: str,
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
 ) -> Optional[int]:
     """None when locality is unproven; zero bytes alone is not proof of a complete cache."""
     target = normalized_pick(pick)
@@ -516,10 +546,11 @@ def missing_download_bytes(
     if local_pipeline and not _pipeline_components_present(
         Path(target.model_path), display_repo_id = target.model_id
     ):
-        repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
+        repo = snapshot_load_repo(owner, target)
         if repo is None:
             return UNSIZED_MISSING
-        family_override = seeded_family_override(target.model_path, repo)
+        if owner == DIFFUSION:
+            family_override = seeded_family_override(target.model_path, repo)
         target = replace(target, model_path = repo)
         local_pipeline = False
     if owner == DIFFUSION:
@@ -541,12 +572,14 @@ def missing_download_bytes(
                 # Verdict only, not the probe: must count the same files the load will fetch
                 memory_verdict = False,
                 **({"family_override": family_override} if family_override else {}),
+                **({"transformer_quant": transformer_quant} if transformer_quant else {}),
+                **({"text_encoder_quant": text_encoder_quant} if text_encoder_quant else {}),
             )
             or {}
             for planner in planners_for(owner, target)
         ]
     except Exception as exc:  # noqa: BLE001 -- see the docstring
-        logger.debug("media auto-switch: download plan for %s failed: %s", pick.model_id, exc)
+        logger.warning("media auto-switch: download plan for %s failed: %s", pick.model_id, exc)
         return None
     if any(plan.get("plan_failed") for plan in plans):
         return None
@@ -562,13 +595,84 @@ def missing_download_bytes(
     return missing
 
 
+# Explicit builds a user can load from the Images / Video page, quantized first.
+_CACHED_BUILD_AXES = (
+    ("transformer_quant", ("fp8", "int8", "mxfp8", "nvfp4", "none")),
+    ("text_encoder_quant", ("int8", "fp8", "nvfp4", "none")),
+)
+
+
+def _shortfall(missing: Optional[int]) -> float:
+    """Orders plans: zero first, then fewest bytes; unsized or unanswered last."""
+    return float("inf") if missing is None or missing < 0 else float(missing)
+
+
+# Last search per pick: (time, HF cache epoch, planned card, auto shortfall, overrides or None).
+_SEARCHES: dict[tuple[str, MediaModelPick], tuple[float, Any, Any, int, Optional[dict]]] = {}
+_SEARCH_TTL_S = 300.0
+
+
+def cached_build(
+    owner: str,
+    pick: MediaModelPick,
+    hf_token: Optional[str] = None,
+    *,
+    reuse_miss: bool = False,
+) -> tuple[Optional[int], dict]:
+    """(missing bytes, load overrides): the auto build, else an explicit build already downloaded.
+
+    18 plans at most. ``reuse_miss`` lets the catalog refresh skip repeating a search that found nothing."""
+    token = {"hf_token": hf_token} if hf_token else {}
+    missing = missing_download_bytes(owner, pick, **token)
+    # None: the planner did not answer, and each candidate would wait on it again.
+    if not missing or normalized_pick(pick).gguf_filename:
+        return missing, {}
+
+    now = time.monotonic()
+    state = (_hf_cache_epoch(), _PLANNED_ORDINAL.get(), missing)
+    last = _SEARCHES.get((owner, pick))
+    if last is not None:
+        found = last[-1]
+        if found is not None:
+            if missing_download_bytes(owner, pick, **found, **token) == 0:
+                return 0, dict(found)
+        elif reuse_miss and last[1:4] == state and now - last[0] < _SEARCH_TTL_S:
+            return missing, {}
+    found = _search_cached_build(owner, pick, missing, token)
+    _SEARCHES[(owner, pick)] = (now, *state, found)
+    return (missing, {}) if found is None else (0, dict(found))
+
+
+def _search_cached_build(
+    owner: str, pick: MediaModelPick, missing: int, token: dict
+) -> Optional[dict]:
+    (dit_axis, dit_values), (te_axis, te_values) = _CACHED_BUILD_AXES
+    closer = []
+    for value in dit_values:
+        trial = {dit_axis: value}
+        got = missing_download_bytes(owner, pick, **trial, **token)
+        if got == 0:
+            return trial
+        if _shortfall(got) < _shortfall(missing):
+            closer.append((_shortfall(got), trial))
+    # A DiT pick can shrink the shortfall by luck, so the encoder axis is tried on more than one.
+    for base in [trial for _gap, trial in sorted(closer, key = lambda c: c[0])[:2]] + [{}]:
+        for value in te_values:
+            trial = {**base, te_axis: value}
+            if missing_download_bytes(owner, pick, **trial, **token) == 0:
+                return trial
+    return None
+
+
 __all__ = [
+    "cached_build",
     "detected_image_family",
     "encoder_repo_complete",
     "hidden_ltx23_extras",
     "is_edit_only",
     "flux3_seeded_cache_repo",
     "seeded_family_override",
+    "snapshot_load_repo",
     "missing_download_bytes",
     "normalized_pick",
     "pin_planned_gpu_ordinal",
