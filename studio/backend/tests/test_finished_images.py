@@ -417,6 +417,25 @@ def test_the_native_engine_hands_over_each_image_while_the_rest_still_render(mon
     assert {name for _, _, name in saved} == {result["gguf_filename"]}
 
 
+def test_the_native_engine_records_the_chosen_sampler_on_each_image_it_hands_over(monkeypatch):
+    backend, server = _native_backend(monkeypatch)
+    saved = []
+
+    def save(result, indices, _seconds):
+        saved.extend((result["sampler"], result["schedule_type"]) for _ in indices)
+        return [{"id": f"image-{index}"} for index in indices]
+
+    finished = fi.FinishedImages(save, None)
+    result = _generate_native(
+        backend, finished, batch_size = 3, sampler = "euler_a", schedule_type = "karras"
+    )
+    finished.wait()
+    assert saved == [("euler_a", "karras")] * 2
+    assert (result["sampler"], result["schedule_type"]) == ("euler_a", "karras")
+    sampled = [p["sample_params"] for p in server.payloads]
+    assert [(p["sample_method"], p["scheduler"]) for p in sampled] == [("euler_a", "karras")] * 3
+
+
 def test_a_stop_on_the_native_engine_keeps_the_images_that_were_done(monkeypatch):
     backend, server = _native_backend(monkeypatch)
     saved = []

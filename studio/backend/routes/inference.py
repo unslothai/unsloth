@@ -58419,7 +58419,7 @@ def _sampler_kwargs(generate: Any, sampler: Optional[str], schedule_type: Option
     except (TypeError, ValueError):
         pass
     if sampler not in (None, "default") or schedule_type not in (None, "automatic"):
-        raise ValueError("Choosing a sampler is supported on the diffusers engine only.")
+        raise ValueError("Choosing a sampler is not supported on the loaded engine.")
     return {}
 
 

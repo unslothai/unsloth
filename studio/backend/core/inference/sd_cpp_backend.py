@@ -89,7 +89,9 @@ from core.inference.sd_cpp_args import (
     device_backend_flags,
     is_ggml_unsupported_op_abort,
     offload_flags,
+    resolve_sd_cpp_sampling,
     sd_cli_output_paths,
+    sd_cpp_sampler_options,
     set_request_vae_tile,
     without_device_backend_flags,
 )
@@ -5512,7 +5514,14 @@ class SdCppDiffusionBackend:
         expected_load_loras: Optional[tuple] = None,
         allow_oversized: bool = False,
         hires: Any = None,
+        sampler: Optional[str] = None,
+        schedule_type: Optional[str] = None,
     ) -> dict[str, Any]:
+        """Render a native image batch with request-local public sampler/schedule choices.
+
+        Unset choices preserve the loaded model's defaults. Both transports receive the resolved
+        native settings without modifying resident state; the result records the public choices.
+        """
         import tempfile
 
         from PIL import Image
@@ -5601,8 +5610,13 @@ class SdCppDiffusionBackend:
                 # Publish step 0 before slow setup so a reload probe does not read idle.
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
+                sampling_method, scheduler, resolved_schedule = resolve_sd_cpp_sampling(
+                    sampler, schedule_type
+                )
                 if server_gone:
                     state = self._restart_after_stop(state, cancel)
+                if sampling_method is None:
+                    sampling_method = state.sampling_method
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
                 if edit_only and not conditioned:
@@ -5735,6 +5749,8 @@ class SdCppDiffusionBackend:
                         "localized_edit": getattr(localized_edit, "mode", None)
                         if conditioned
                         else None,
+                        "sampler": sampler or "default",
+                        "schedule_type": resolved_schedule,
                     }
 
                 text = _qwen_nfc_prompt(state, prompt)
@@ -5769,6 +5785,8 @@ class SdCppDiffusionBackend:
                             ref_pngs = ref_pngs,
                             layers = layers,
                             hires_plan = hires_plan,
+                            sampling_method = sampling_method,
+                            scheduler = scheduler,
                             on_images = hand_over if finished is not None else None,
                         )
                     else:
@@ -5787,6 +5805,8 @@ class SdCppDiffusionBackend:
                             cancel = cancel,
                             ref_pngs = ref_pngs,
                             layers = layers,
+                            sampling_method = sampling_method,
+                            scheduler = scheduler,
                             on_images = hand_over if finished is not None else None,
                         )
                 except RuntimeError as exc:
@@ -5892,6 +5912,8 @@ class SdCppDiffusionBackend:
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
         hires_plan: Any = None,
+        sampling_method: Optional[str] = None,
+        scheduler: Optional[str] = None,
         on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         """The sdcpp API ignores LoRA tags in the prompt, so LoRAs go in the structured lora field."""
@@ -6037,12 +6059,14 @@ class SdCppDiffusionBackend:
                     steps = int(steps),
                     seed = chunk_seed,
                     batch_count = count,
-                    sample_method = state.sampling_method,
-                    scheduler = _request_scheduler(state),
+                    sample_method = sampling_method
+                    if sampling_method is not None
+                    else state.sampling_method,
+                    scheduler = scheduler if scheduler is not None else _request_scheduler(state),
                     flow_shift = _request_flow_shift(state, int(width), int(height)),
                     custom_sigmas = (
                         sd_cpp_sample_sigmas(state.sample_sigmas, int(steps))
-                        if state.sample_sigmas
+                        if state.sample_sigmas and scheduler is None
                         else None
                     ),
                     cfg_scale = cfg_scale,
@@ -6469,6 +6493,8 @@ class SdCppDiffusionBackend:
         cancel: threading.Event,
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
+        sampling_method: Optional[str] = None,
+        scheduler: Optional[str] = None,
         on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         import tempfile
@@ -6484,7 +6510,8 @@ class SdCppDiffusionBackend:
         flow_shift = _request_flow_shift(state, int(width), int(height))
         if flow_shift is not None:
             extra_args += ["--flow-shift", repr(float(flow_shift))]
-        if state.sample_sigmas:
+        # Preset sigmas would override an explicitly requested schedule.
+        if state.sample_sigmas and scheduler is None:
             sigmas = sd_cpp_sample_sigmas(state.sample_sigmas, int(steps))
             extra_args += ["--sigmas", ",".join(repr(float(x)) for x in sigmas)]
         extra_sample_args = _request_extra_sample_args(state)
@@ -6530,8 +6557,10 @@ class SdCppDiffusionBackend:
                     cfg_scale = cfg_scale,
                     guidance = flux_guidance,
                     seed = seed_i,
-                    sampling_method = state.sampling_method,
-                    scheduler = _request_scheduler(state),
+                    sampling_method = sampling_method
+                    if sampling_method is not None
+                    else state.sampling_method,
+                    scheduler = scheduler if scheduler is not None else _request_scheduler(state),
                     batch_count = 1,
                     lora_dir = lora_dir,
                     lora_apply_mode = "auto" if lora_dir else None,
@@ -6838,6 +6867,7 @@ class SdCppDiffusionBackend:
         return {"metal_vae_conv_direct": {"enabled": on, "reason": reason}}
 
     def status(self) -> dict[str, Any]:
+        """Return native load/progress state and the image controls available on a live load."""
         state = self._state
         # A resident sd-server can exit after load; drop stale state so clients reload.
         if (
@@ -6954,6 +6984,7 @@ class SdCppDiffusionBackend:
             **self._metal_vae_conv_status(state),
             "resolved": state.resolved,
             "engine": "sd_cpp",
+            "samplers": sd_cpp_sampler_options(),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
