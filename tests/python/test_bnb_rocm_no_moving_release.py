@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""bitsandbytes for ROCm / XPU comes from PyPI, never from bnb's continuous-release_main.
-
-That release is deleted and re-uploaded under the same file names on every push to bnb main,
-so installing from it ran whatever bnb main last built.
-"""
+"""bitsandbytes for ROCm / XPU comes from PyPI; bnb's continuous-release_main is re-uploaded on every push."""
 
 import ast
 import os
@@ -65,7 +61,6 @@ def test_rocm_bnb_falls_back_to_the_pypi_release_with_the_fix():
     ],
 )
 def test_install_sh_forces_a_reinstall_only_over_the_moving_release(tmp_path, direct_url, forced):
-    """Without --force-reinstall pip keeps an installed build that meets the floor."""
     env_dir = tmp_path / "venv"
     venv.create(env_dir, with_pip = False)
     if direct_url != "absent":
@@ -77,7 +72,6 @@ def test_install_sh_forces_a_reinstall_only_over_the_moving_release(tmp_path, di
         )
         if direct_url:
             (info / "direct_url.json").write_text('{"url": "%s"}' % direct_url)
-    # Real interpreter for the probe; `-m pip` is only logged.
     log = tmp_path / "pip.log"
     shim = tmp_path / "python"
     shim.write_text(

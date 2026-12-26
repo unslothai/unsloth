@@ -125,8 +125,6 @@ def test_spec_is_a_pinned_commit_archive():
 
 
 def test_archive_digest_is_pinned_in_the_url():
-    # pip and uv check a #sha256= fragment before any setup.py runs; without it the archive bytes are
-    # whatever the download host returns.
     import re
     assert re.search(r"#sha256=[0-9a-f]{64}$", rfa.FLASH_ATTN_TRITON_AMD_URL)
 

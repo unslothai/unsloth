@@ -783,7 +783,6 @@ def _no_bnb_on_the_test_host(monkeypatch):
 
 
 def _bnb_split(pip: MagicMock):
-    """A pip_install stand-in that records bitsandbytes installs on pip.bnb, so pip sees only torch."""
     pip.bnb = MagicMock()
 
     def route(*args, **kwargs):
@@ -1063,7 +1062,6 @@ class TestEnsureRocmTorch:
         )
         assert mock_pip.call_count == 1
         assert "rocm7.1" in str(mock_pip.call_args_list[0])
-        # bnb comes from PyPI: continuous-release_main is rebuilt under fixed names.
         assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.bnb.call_args.args
 
     def test_rocm_63_selects_correct_tag(self):
@@ -4872,13 +4870,11 @@ class TestInstallBnbWindowsRocm:
             lambda version: True,
         )
 
-    # A pinned stand-in: the real table is empty since continuous-release_main moves.
     PINNED_URL = (
         "https://example.invalid/bitsandbytes-0.50.2-py3-none-win_amd64.whl#sha256=" + "0" * 64
     )
 
     def test_installs_the_pypi_floor_not_a_release_url(self):
-        """bnb's continuous-release_main is rebuilt per commit."""
         with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
             stack_mod._install_bnb_windows_rocm()
         assert mock_pip.call_count == 1
@@ -4886,7 +4882,6 @@ class TestInstallBnbWindowsRocm:
         assert "continuous-release" not in str(mock_pip.call_args)
 
     def test_a_listed_wheel_is_installed_with_plain_pip(self):
-        """A wheel listed for win_amd64 goes through plain pip, never uv."""
         with patch.dict(stack_mod._BNB_ROCM_PRERELEASE_URLS, {"win_amd64": self.PINNED_URL}):
             with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
                 stack_mod._install_bnb_windows_rocm()
@@ -4924,8 +4919,6 @@ class TestInstallBnbWindowsRocm:
         assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args.args
 
     def test_falls_back_to_pypi_when_prerelease_install_fails(self):
-        """A blocked GitHub pre-release URL must fall through to the PyPI floor rather
-        than leaving Windows ROCm with no working bitsandbytes."""
         with (
             patch.dict(stack_mod._BNB_ROCM_PRERELEASE_URLS, {"win_amd64": self.PINNED_URL}),
             patch.object(stack_mod, "pip_install_try", side_effect = [False, True]) as mock_pip,
@@ -7415,7 +7408,6 @@ class TestBnbRocmProvenance:
     def test_pypi_replaces_only_the_moving_release_and_builds_below_the_floor(
         self, monkeypatch, version, direct_url, kept, recorded
     ):
-        """With or without evidence of an earlier pass, which every Studio release discards."""
         self._installed(monkeypatch, version, direct_url)
         monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
         evidence = f"url:{self.MOVING}" if recorded == "url" else recorded

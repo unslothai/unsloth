@@ -1461,12 +1461,9 @@ _GFX_TO_AMD_INDEX_ARCH: dict[str, str] = {
 # These arches install ROCm wheels but compute wrong answers, so stay on CPU torch (as install.sh).
 _ROCM_MISCOMPUTING_GFX: "frozenset[str]" = frozenset({"gfx1033"})
 
-# Empty on purpose: ROCm installs take PyPI. bnb rebuilds continuous-release_main on every commit under
-# the same file names, so a wheel listed here must be an immutable copy pinned with #sha256=.
+# Empty on purpose: ROCm takes PyPI; any entry must be an immutable wheel pinned with #sha256=.
 _BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {}
 _BNB_MOVING_RELEASE = "/releases/download/continuous-release"
-# bnb <= 0.49.2 NaNs on AMD 4-bit; 0.50.2 is the first with the rocm715 library. Keep in step with the
-# amd extra in pyproject.toml, install.sh and docker/Dockerfile.rocm.
 _BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.2"
 
 
@@ -1559,7 +1556,6 @@ def _bnb_rocm_install_is_current(url: "str | None") -> bool:
     if provenance is None:
         return _refuse_bnb("no usable bitsandbytes on disk")
     if url is None and not _full_deps_requested():
-        # From PyPI any build at the floor will do, the user's own too; only the moving release goes.
         if _BNB_MOVING_RELEASE in provenance:
             return _refuse_bnb("it came from bnb's moving release")
         installed = _installed_distribution_version("bitsandbytes") or ""

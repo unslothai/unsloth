@@ -463,7 +463,6 @@ _gfx906_bnb_prune() {
 }
 
 # bnb <= 0.49.2 NaNs on AMD 4-bit (bnb #1887); 0.50.2 is the first with the rocm715 library.
-# Sync with pyproject.toml, studio/install_python_stack.py, docker/Dockerfile.rocm.
 _BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=0.50.2"
 # Intel XPU: 0.50.0 is the first with xpu libs; studio/setup.ps1 uses the same floor.
 _BNB_XPU_SPEC="bitsandbytes>=0.50.0"
@@ -487,8 +486,7 @@ _install_bnb_rocm() {
                 substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
         fi
     fi
-    # A migrated venv keeps a bnb that meets the floor, except one from bnb's continuous-release_main,
-    # which is rebuilt on every bnb commit under the same file names.
+    # A migrated venv keeps a bnb that meets the floor, except bnb's continuous-release_main (rebuilt per commit).
     _bnb_force=""
     if "$_venv_py" -I -c "
 import sys
