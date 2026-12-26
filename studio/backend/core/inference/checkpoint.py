@@ -8,6 +8,7 @@ from __future__ import annotations
 import calendar
 import json
 import logging
+import math
 import os
 import re
 from bisect import bisect_left
@@ -794,7 +795,7 @@ def _with_block(
 
 # Two lines at the end of the block: the files the user attached, and the rules of a message too long to carry.
 _FILES, _PARTS = "- The user attached these files: ", "- Parts of a longer message of the user: "
-_MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 100, 250
+_MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 100, 200
 _NAME_CHARS, _SENTENCE_CHARS = 60, 240
 _OLDER_FILES = re.compile(r" and (\d+) older$")
 # One line of each marker the composer writes; the lengths are bounded, so a long line costs one pass.
@@ -812,7 +813,14 @@ _SENTENCE_END = re.compile(r"\n+|(?<=[.!?؟।])(?<!\b\d\.)(?<!\b\d\d\.)\s+|(?<=
 _PIECE = re.compile(
     rf"[a-z]{{1,6}}|[A-Z]{{1,3}}|[{UNSPACED}]|[^\W\d_a-zA-Z{UNSPACED}]{{1,2}}|\d|[^\w\s]|_"
 )
-_LIST_MARK = re.compile(r"(?:[-*+•·–#]+|\(?(?:\d{1,3}|\w)[.)、:])\s*")
+# Words that speak to the reader or ask for something, as a rule does and a report seldom does.
+_ADDRESSED = re.compile(
+    r"\b(?:you|your|please|should|shall|(?:have|has|need|needs) to|make sure|du|dein\w*|bitte|soll\w*|"
+    r"vous|votre|vos|veuillez|doi(?:t|vent)|devez|usted|ustedes|por favor|deben?|debes|você|vocês|dev(?:e|em|i|ono)|"
+    r"jij|jouw|moet\w*|ты|вы|ваш\w*|пожалуйста|нужно|должн\w*)\b|[你您请請]|ください|세요",
+    re.IGNORECASE,
+)
+_LIST_MARK = re.compile(r"^(?:[-*+•·–#]+|\(?(?:\d{1,3}|\w)[.)、:])\s*")
 
 
 def _quote(text: str) -> str:
@@ -849,12 +857,20 @@ def _parts(text: str, limit: int) -> str:
     sentences = [part.strip() for part in _SENTENCE_END.split(text)]
     sentences = [part for part in dict.fromkeys(sentences) if _WORD.search(part)]
 
+    signs = [
+        {
+            index
+            for index, part in enumerate(sentences)
+            if sign.search(part) and not _ASKS.search(part)
+        }
+        for sign in (_CUMULATIVE_RULE, _ADDRESSED, _LIST_MARK)
+    ]
+    signs.append({1, len(sentences) - 2})
+
     def rank(index: int) -> tuple:
-        part, edge = sentences[index], min(index, len(sentences) - 1 - index)
-        rule = bool(_CUMULATIVE_RULE.search(part)) and not _ASKS.search(part)
-        marked = bool(_LIST_MARK.match(part))
-        order = (edge == 0, rule and marked, edge == 1, rule, marked, True)
-        return order.index(True), len(part), index
+        # A sign that few sentences of this message carry says more.
+        found = sum(math.log(1 + len(sentences) / len(sign)) for sign in signs if index in sign)
+        return index not in (0, len(sentences) - 1), -found, len(sentences[index]), index
 
     chosen, left = {}, limit - _tokens(_PARTS)
     for index in sorted(range(len(sentences)), key = rank):
