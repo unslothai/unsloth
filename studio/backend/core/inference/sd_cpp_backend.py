@@ -3511,15 +3511,46 @@ def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
 _RAM_SETTLE_S = 2.0
 
 
-def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+def _settled_host_spare_mib(
+    files: Any,
+    cancel_event: threading.Event,
+    need_mib: int = 0,
+) -> Optional[int]:
     """Re-read while short: an evicted model's memory is still being returned."""
     spare = _offload_host_spare_mib(files)
     deadline = time.monotonic() + _RAM_SETTLE_S
-    while spare is not None and spare < 0 and time.monotonic() < deadline:
+    while spare is not None and spare < need_mib and time.monotonic() < deadline:
         if cancel_event.wait(0.25):
             break
         spare = _offload_host_spare_mib(files)
     return spare
+
+
+# What sd.cpp computes in beside the weights.
+_SHARED_GPU_COMPUTE_MIB = 2048
+
+
+def _shared_gpu_flags(
+    files: Any, binary: Optional[str], device: Optional[str], cancel_event: threading.Event
+) -> tuple[str, ...]:
+    """A Radeon that shares the RAM: sd.cpp's auto-fit counts its memory and the RAM apart and fills both. When they do
+    not hold everything, the text encoder runs on the processor straight from its file, whose pages can be dropped."""
+    from core.inference.host_pinning import rocm_is_integrated
+
+    if device != "cuda" or not rocm_is_integrated():
+        return ()
+    flags = ("--clip-on-cpu", "--mmap")
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+        return ()
+    spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
+    if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
+        return ()
+    logger.info(
+        "sd_cpp.placement: the GPU shares the RAM and %s MiB are missing for all weights; the text encoder runs on "
+        "the processor from its file",
+        _SHARED_GPU_COMPUTE_MIB - spare,
+    )
+    return flags
 
 
 def _with_mmap_when_ram_short(
@@ -3531,6 +3562,8 @@ def _with_mmap_when_ram_short(
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
     flags = tuple(offload or ())
+    if not flags:
+        return _shared_gpu_flags(files, binary, device, cancel_event)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):

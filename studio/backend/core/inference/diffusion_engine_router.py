@@ -876,7 +876,7 @@ def select_and_activate_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
-    outgrows_mac: bool = False,
+    outgrows_torch: bool = False,
 ) -> Any:
     """Refusals raise, and fallbacks are decided, before the resident model is unloaded."""
     requested = _requested_engine(engine)
@@ -929,7 +929,8 @@ def select_and_activate_engine(
         # A card torch cannot see is only reachable natively, and torch's ordinals name other cards.
         prefer_native = True
         gpu_ordinal = None
-    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    mps_native = backend == "mps" and mps_enabled
+    prefer_native = prefer_native or outgrows_torch
     policy_eligible = backend == "cpu" or mps_native or prefer_native
     fam_ok = family_sd_cpp_supported(fam)
 
@@ -1042,9 +1043,9 @@ def select_and_activate_engine(
     )
     if choice == ENGINE_SD_CPP:
         lora_guard(choice)
-        if outgrows_mac and not mps_enabled and not prefer_native:
+        if outgrows_torch:
             logger.info(
-                "%s is too large for PyTorch on this Mac; using the native engine (Engine: Diffusers keeps PyTorch)",
+                "%s is too large for PyTorch here; using the native engine (Engine: Diffusers keeps PyTorch)",
                 gguf_filename,
             )
         return _activate(ENGINE_SD_CPP, None)
@@ -1289,7 +1290,7 @@ def predict_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
-    outgrows_mac: bool = False,
+    outgrows_torch: bool = False,
 ) -> str:
     """Must match selection: the engines need different files (sd.cpp a single-file VAE and text encoders)."""
     requested = _requested_engine(engine)
@@ -1330,7 +1331,8 @@ def predict_engine(
     if off_torch_sd_cpp_device(backend) is not None:
         prefer_native = True
         gpu_ordinal = None
-    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    mps_native = backend == "mps" and mps_enabled
+    prefer_native = prefer_native or outgrows_torch
     policy_eligible = backend == "cpu" or mps_native or prefer_native
     if not (policy_eligible and family_sd_cpp_supported(fam)):
         lora_guard(ENGINE_DIFFUSERS)

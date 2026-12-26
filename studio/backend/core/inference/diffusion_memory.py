@@ -1626,17 +1626,35 @@ def _mac_memory(
 
 
 # The least macOS and Studio hold: a load that fits with more in use than this keeps PyTorch.
-MAC_OTHER_USE_MIB = 4096
+OTHER_USE_MIB = 4096
 
 
 def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
-    """What a load finds with only ``MAC_OTHER_USE_MIB`` in use: fixed per Mac, unlike a live reading."""
+    """What a load finds with only ``OTHER_USE_MIB`` in use: fixed per Mac, unlike a live reading."""
     total, _free = _system_memory_mib()
     if total is None:
         return None
     working_set, _in_use = _metal_working_set_mib()
-    free = max(0, int(total) - MAC_OTHER_USE_MIB)
+    free = max(0, int(total) - OTHER_USE_MIB)
     return _mac_memory(target.backend, target.device, free, total, working_set, 0)
+
+
+def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
+    """``mac_memory_at_best`` for a Radeon that shares the RAM: (the GPU's pool, the RAM a load finds)."""
+    total, _free = _system_memory_mib()
+    _pool_free, pool, kind, _basis = _cuda_memory_reading(target.backend)
+    if total is None or pool is None or kind != "unified_memory":
+        return None
+    if sys.platform == "win32":
+        # The engine takes Vulkan there, so all of the shared part, not only what HIP can use of it.
+        share = windows_apu_share_mib(whole = True)
+        if share is None:
+            return None
+        pool = min(pool, share[1])
+    ram = max(0, int(total) - OTHER_USE_MIB)
+    return DeviceMemory(
+        target.backend, target.device, "unified_memory", min(ram, int(pool)), int(pool)
+    ), ram
 
 
 def _metal_working_set_mib() -> tuple[Optional[int], int]:
@@ -1921,7 +1939,9 @@ def _cuda_memory_reading(
         return None, None, "discrete_vram", None
 
 
-def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
+def windows_apu_share_mib(
+    ordinal: Optional[int] = None, whole: bool = False
+) -> Optional[tuple[int, int]]:
     """(free, usable size) in MiB of the memory a Radeon that shares the RAM can really use under Windows. The driver
     names more: past this limit it hands memory out, and the first use of it ends the process (#24653). None elsewhere."""
     if sys.platform != "win32":
@@ -1931,7 +1951,9 @@ def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, 
         from utils.hardware import rocm_windows_apu_card_bytes, rocm_windows_apu_own_memory
 
         device = None if ordinal is None else f"cuda:{ordinal}"
-        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), device)
+        card = rocm_windows_apu_card_bytes(
+            1.0 if whole else _windows_hip_shared_cap_share(), device
+        )
         own = rocm_windows_apu_own_memory(device)
         if card is not None and own is not None:
             card = (min(card[0], own[0]), min(card[1], own[1]))
@@ -3883,8 +3905,13 @@ def _server_ram_mib() -> int:
     return max(0, _process_rss_mib() - torch.cuda.memory_reserved() // (1024 * 1024))
 
 
-def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not.
+def apu_pool_offload_fits(
+    plan: Any,
+    family: Optional[str] = None,
+    ram_mib: Optional[int] = None,
+) -> bool:
+    """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not. ``ram_mib``: judge by this much RAM
+    (``apu_memory_at_best``) instead of what is free now.
 
     The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
     memory does not count against that pool, so weights kept there free room for the GPU, as on a discrete card."""
@@ -3899,7 +3926,9 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         # free unset: the check before a download, which asks what the PC can hold, not what is free now.
         before_download = memory.free_mib is None
         on_windows = windows_apu_share_mib() is not None
-        if not before_download:
+        if ram_mib is not None:
+            ram = ram_mib
+        elif not before_download:
             ram = _available_system_memory_mib()
         elif on_windows:
             ram = _windows_ram_for_download_mib()
@@ -3922,11 +3951,13 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         )
         # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
         overhead = int(plan.estimates.get("base_overhead_mib") or 0)
-        if not (before_download and on_windows):  # that reading counts it as free
+        if ram_mib is not None:
+            overhead = 0  # OTHER_USE_MIB counts the server
+        elif not (before_download and on_windows):  # that reading counts it as free
             overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
         if (
-            on_windows
+            on_windows and ram_mib is None
         ):  # a page file too small for the weights fails the load, however much RAM is free
             commit = _windows_commit_headroom_mib()
             if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):

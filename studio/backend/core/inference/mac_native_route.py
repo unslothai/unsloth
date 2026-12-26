@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routes GGUF image picks PyTorch cannot hold on this Mac to the native engine."""
+"""Routes GGUF image picks PyTorch cannot hold on this Mac or Ryzen PC to the native engine."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from core.inference.diffusion_families import (
 logger = logging.getLogger(__name__)
 
 MAC_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT"
+APU_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT"
 
 # Mirrors sd.cpp's auto-fit (src/core/backend_fit.cpp).
 _ENGINE_COMPUTE_MIB = 2048
@@ -71,7 +72,10 @@ def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network:
 def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> bool:
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
     from core.inference.diffusion_memory import (
+        apu_memory_at_best,
+        apu_pool_offload_fits,
         estimate_gguf_resident_mib,
+        estimate_image_runtime_mib,
         mac_memory_at_best,
         plan_diffusion_memory,
         unified_memory_shortfall,
@@ -80,7 +84,12 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
     from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
 
     table = family_bf16_components_gb(fam, base)
-    memory = mac_memory_at_best(target)
+    ram = headroom = None
+    if target.backend == "mps":
+        memory = mac_memory_at_best(target)
+    else:
+        memory, ram = apu_memory_at_best(target) or (None, None)
+        headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if table is None or memory is None:
         return False
     mode, _auto = resolve_te_quant_request(None, getattr(fam, "te_quant_auto", None))
@@ -95,19 +104,25 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
         device_memory = memory,
         model_dense_mib = estimate_gguf_resident_mib(gguf_bytes // 1024**2) + companions,
         companion_dense_mib = companions,
-        runtime_headroom_mib = None,
+        runtime_headroom_mib = headroom,
     )
-    return unified_memory_shortfall(plan)
+    if not unified_memory_shortfall(plan):
+        return False
+    return ram is None or not apu_pool_offload_fits(plan, fam.name, ram_mib = ram)
 
 
-def _native_holds(gguf_bytes: int) -> bool:
+def _native_holds(gguf_bytes: int, target: Any) -> bool:
     from core.inference import diffusion_memory as dm
 
+    if target.backend != "mps":
+        best = dm.apu_memory_at_best(target)
+        room = 0 if best is None else int(best[0].free_mib) - _ENGINE_GPU_MARGIN_MIB
+        return gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB <= room
     total, _free = dm._system_memory_mib()
     if total is None:
         return False
     working_set, _in_use = dm._metal_working_set_mib()
-    room = int(total) - dm.MAC_OTHER_USE_MIB
+    room = int(total) - dm.OTHER_USE_MIB
     if working_set is not None:
         room = min(room, int(working_set) - _ENGINE_GPU_MARGIN_MIB)
     return gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB <= room
@@ -120,7 +135,7 @@ def _published_base(fam: DiffusionFamily, base_repo: str) -> bool:
     return base in {k.lower() for k in known}
 
 
-def gguf_outgrows_mac(
+def gguf_outgrows_torch(
     fam: Optional[DiffusionFamily],
     repo_id: str,
     gguf_filename: Optional[str],
@@ -136,19 +151,18 @@ def gguf_outgrows_mac(
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env
 
-    off = os.environ.get(MAC_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    if off or fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
+    if fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
         return False
     if allow_oversized or _unified_oversize_env():
         return False
     try:
         target = resolve_diffusion_device_target()
-        if target.backend != "mps" or not family_sd_cpp_supported(fam):
+        switch = {"mps": MAC_NATIVE_WHEN_SHORT_ENV, "rocm": APU_NATIVE_WHEN_SHORT_ENV}.get(
+            target.backend
+        )
+        if switch is None or not family_sd_cpp_supported(fam):
+            return False
+        if os.environ.get(switch, "").strip().lower() in ("0", "false", "no", "off"):
             return False
         if getattr(fam, "single_file_is_pipeline", False):
             return False
@@ -162,7 +176,7 @@ def gguf_outgrows_mac(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
-        return bool(size) and _native_holds(size) and _outgrows(fam, base, size, target)
+        return bool(size) and _native_holds(size, target) and _outgrows(fam, base, size, target)
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine
-        logger.debug("mac native route: could not size %s: %s", repo_id, exc)
+        logger.debug("native route: could not size %s: %s", repo_id, exc)
         return False

@@ -1150,16 +1150,35 @@ function curatedPerfSuffix(
   );
 }
 
-const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
+/** PCs without a graphics card, and those whose GPU shares 16 GB of RAM. */
+const SMALL_PC_PINNED_IMAGE_GROUPS: readonly string[] = [
   "unsloth/FLUX.2-klein-4B",
   "unsloth/Z-Image-Turbo",
   "Qwen/Qwen-Image-2.1-Turbo",
   "black-forest-labs/flux-3-image-klein",
 ];
 
-export function pinnedGroupsFor(catalog: readonly CatalogGroup[], host: HostClass): CatalogGroup[] {
-  if (host === "cpu-only") {
-    const lead = CPU_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
+/** The GPU's part of 16 GB of RAM is at most half; Macs report about two thirds and 32 GB PCs 12 GB or more. */
+const SMALL_SHARED_GPU_GB = 9;
+
+export function isSmallSharedGpu(gpu: {
+  loadDeviceSharesHostMemory?: boolean;
+  memoryTotalGb: number;
+}): boolean {
+  return (
+    gpu.loadDeviceSharesHostMemory === true &&
+    gpu.memoryTotalGb > 0 &&
+    gpu.memoryTotalGb <= SMALL_SHARED_GPU_GB
+  );
+}
+
+export function pinnedGroupsFor(
+  catalog: readonly CatalogGroup[],
+  host: HostClass,
+  smallSharedGpu = false,
+): CatalogGroup[] {
+  if (host === "cpu-only" || smallSharedGpu) {
+    const lead = SMALL_PC_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
     if (lead.length) return lead;
   }
   return catalog.filter((g) => g.pinToTop);
