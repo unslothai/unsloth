@@ -52,9 +52,10 @@ def ryzen(monkeypatch):
         ram_gib,
         windows = False,
         integrated = True,
+        pool = None,
     ):
         # The GPU's part: half of the RAM; HIP under Windows names three quarters of that.
-        pool = ram_gib * (0.375 if windows else 0.5)
+        pool = pool or ram_gib * (0.375 if windows else 0.5)
         _pc(
             monkeypatch,
             ram_gib = ram_gib,
@@ -71,6 +72,7 @@ def ryzen(monkeypatch):
             "core.inference.host_pinning.rocm_is_integrated", lambda *_a: integrated
         )
         monkeypatch.setattr(route, "_LARGEST", {})
+        monkeypatch.setattr(dm, "_apu_dedicated_mib", 0)
         monkeypatch.delenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", raising = False)
         monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda _torch: True))
         target = DiffusionDeviceTarget(
@@ -282,3 +284,14 @@ def test_cards_and_picked_memory_modes_are_unchanged(engine_host):
     assert engine_host(11000, device = "cpu") == ()
     assert engine_host(11000, device = "vulkan") == ()
     assert engine_host(60000, offload = ("--offload-to-cpu",)) == ("--offload-to-cpu",)
+
+
+def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypatch):
+    # 16 GB with 4 GB set aside: Windows reports 12.
+    ryzen(12, pool = 9, windows = True)
+    assert _outgrows(KLEIN) is False
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 4096)
+    assert _outgrows(KLEIN) is True
+    assert dm.small_windows_radeon_pc() is True
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 16 * 1024)  # half of a 32 GB PC
+    assert dm.small_windows_radeon_pc() is False

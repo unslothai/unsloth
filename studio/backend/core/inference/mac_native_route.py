@@ -166,7 +166,8 @@ def _native_holds(
         need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
         if sys.platform == "win32":
             encoder = _windows_encoder_mib(fam, base)
-            if encoder is None or need + encoder + dm.SHARED_GPU_KEEP_FREE_MIB > best[1]:
+            room = best[1] + dm.windows_apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
+            if encoder is None or need + encoder > room:
                 return False
         return need <= int(best[0].free_mib) - _ENGINE_GPU_MARGIN_MIB
     total, _free = dm._system_memory_mib()

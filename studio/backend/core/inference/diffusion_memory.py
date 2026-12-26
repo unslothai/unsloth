@@ -1580,6 +1580,23 @@ SHARED_GPU_KEEP_FREE_MIB = 1536
 _SMALL_WINDOWS_PC_MIB = 20480
 
 
+_apu_dedicated_mib: Optional[int] = None
+
+
+def windows_apu_dedicated_mib() -> int:
+    """What the firmware gives a Radeon alone; the RAM Windows reports is without it."""
+    global _apu_dedicated_mib
+    if _apu_dedicated_mib is None and sys.platform == "win32":
+        try:
+            from utils.hardware import rocm_windows_apu_card_bytes
+            card = rocm_windows_apu_card_bytes(0.0)
+        except Exception:  # noqa: BLE001 - an optional reading
+            card = None
+        if card is not None:
+            _apu_dedicated_mib = card[1] >> 20
+    return _apu_dedicated_mib or 0
+
+
 def small_windows_radeon_pc() -> bool:
     """A Windows PC with 16 GB of RAM shared with a Radeon. False before PyTorch is loaded, which polled routes avoid."""
     if sys.platform != "win32" or "torch" not in sys.modules:
@@ -1587,7 +1604,9 @@ def small_windows_radeon_pc() -> bool:
     from core.inference.host_pinning import rocm_is_integrated
 
     total, _free = _system_memory_mib()
-    return total is not None and total <= _SMALL_WINDOWS_PC_MIB and rocm_is_integrated()
+    if total is None or total > _SMALL_WINDOWS_PC_MIB or not rocm_is_integrated():
+        return False
+    return total + windows_apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
 
 
 def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
@@ -1599,7 +1618,7 @@ def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
     ram -= SHARED_GPU_KEEP_FREE_MIB
     if sys.platform == "win32":
         free = min(free, (windows_apu_share_mib(whole = True) or (free, 0))[0])
-        ram -= encoder_mib
+        ram += windows_apu_dedicated_mib() - encoder_mib
     return max(0, min(int(free), int(ram)) - resident_mib)
 
 
