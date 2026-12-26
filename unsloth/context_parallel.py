@@ -1616,6 +1616,23 @@ def _gather_cp_shard_scalars(accelerator, size: int) -> None:
     accelerator._unsloth_cp_shard_scalars = True
 
 
+def _gather_shared_row_scalars(accelerator, copies: int) -> None:
+    """DPO peers hold the same whole rows: keep one scalar per data parallel rank, so token counts are not repeated."""
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if not isinstance(input_data, torch.Tensor) or input_data.ndim or args or kwargs:
+            return gather_metrics(input_data, *args, **kwargs)
+        gathered = accelerator.gather(input_data)[::copies]
+        state = accelerator.gradient_state
+        if state.end_of_dataloader and state.remainder > 0:
+            gathered = gathered[: state.remainder]
+        return gathered
+
+    accelerator.gather_for_metrics = gather_for_metrics
+
+
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     return distributed_type == "FSDP" and getattr(plugin, "fsdp_version", 1) == 2
@@ -3816,6 +3833,8 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
                 _unsloth_grpo_collective_notice(self.model, "context parallel")
             except Exception:
                 pass
+        else:
+            _gather_shared_row_scalars(self.accelerator, _row_copies(manager))
         if isinstance(ref_model, torch.nn.Module):
             attach_rl_hooks(manager, ref_model)
         print(f"Unsloth: Context parallelism enabled with size = {size} (ulysses, {kind}).")
@@ -3836,16 +3855,9 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
                 )
             # Backward and its checkpoint recompute run Ulysses attention too, so the scope spans them.
             manager._clear_real_tokens()
-            counted = getattr(self, "_total_train_tokens", None) if kind == "dpo_trainer" else None
             try:
                 with _manager_scope(manager if activate_at_step else None):
-                    result = original(self, *args, **kwargs)
-                if counted is not None and self._total_train_tokens != counted:
-                    # Every CP peer holds the whole rows, so TRL's gather counts their tokens size times.
-                    counted += (self._total_train_tokens - counted) // manager.size
-                    self._total_train_tokens = counted
-                    self._metrics["train"]["num_tokens"] = [counted]
-                return result
+                    return original(self, *args, **kwargs)
             finally:
                 manager._clear_real_tokens()
 
