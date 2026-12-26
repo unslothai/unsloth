@@ -4,7 +4,7 @@
 import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import type { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { castOf } from "./prompt/round";
-import { routeSpeakerModel, speakerModelOf } from "./speaker-model";
+import { routeSpeakerModel, speakerModelOf, speakerModelValue } from "./speaker-model";
 import { useCharactersStore } from "./store";
 import type { Character, CharacterModel } from "./types";
 
@@ -17,6 +17,7 @@ type ChatRuntime = Pick<
 export function ownAnsweringModel(
   character: Pick<Character, "model" | "assistant">,
   chat: Omit<Parameters<typeof routeSpeakerModel>[1], "externalAvailable">,
+  failed?: ReadonlySet<string>,
 ): CharacterModel | null {
   const own = speakerModelOf(character);
   if (!own) return null;
@@ -24,7 +25,8 @@ export function ownAnsweringModel(
     ...chat,
     externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
   });
-  return kind === "local" || kind === "external" || (kind === "load" && !own.preferred) ? own.model : null;
+  if (kind === "load" && (own.preferred || failed?.has(speakerModelValue(own.model) ?? ""))) return null;
+  return kind === "local" || kind === "external" || kind === "load" ? own.model : null;
 }
 
 export function characterModelAnswers(runtime: ChatRuntime): boolean {

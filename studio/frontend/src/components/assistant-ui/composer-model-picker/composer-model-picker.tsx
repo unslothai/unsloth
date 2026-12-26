@@ -39,6 +39,7 @@ import {
 } from "@/features/chat";
 import { ownAnsweringModel } from "@/features/characters/answering-model";
 import { useCharacterChat } from "@/features/characters/chat/character-chat-context";
+import { useFailedSpeakerModels } from "@/features/characters/speaker-model";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 import {
   isExternalModelId,
@@ -3247,6 +3248,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const chosen = findChosenRow(rows, checkpoint);
   // In a 1:1 character chat the chip names the character's own model; the panel still targets Chat's.
   const characterChat = useCharacterChat();
+  const failedModels = useFailedSpeakerModels((s) => s.failed);
   const ownModel =
     pane || browseOnly || !characterChat || characterChat.isGroup
       ? null
@@ -3254,7 +3256,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           chatCheckpoint: checkpoint,
           chatVariant: activeVariant ?? null,
           loadedModels,
-        });
+        }, failedModels);
   const ownRow = ownModel ? findChosenRow(rows, ownModel.id) : undefined;
   const chosenId = chosen?.id;
   // A pick names the chip at once; the checkpoint follows only once its load lands.

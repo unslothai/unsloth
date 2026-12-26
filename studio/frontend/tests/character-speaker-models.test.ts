@@ -205,6 +205,15 @@ test("a speaker model that cannot be loaded falls back to the chat's model with 
   assert.equal(run.runtime, runtime);
   assert.equal(run.chatModel, undefined);
   assert.deepEqual(run.meta, { model: "Qwen3-0.6B-GGUF (Q4_K_M)", modelFallback: true });
+  const { failed } = speakerModel.useFailedSpeakerModels.getState();
+  assert.deepEqual([...failed], [`${GEMMA}:Q8_0`]);
+  onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  await speakerModelRun(turn, runtime, signal);
+  assert.equal(speakerModel.useFailedSpeakerModels.getState().failed.size, 0);
+  serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
+  onLoad = () => {
+    throw new Error("not on disk");
+  };
   assert.equal(toastCalls.length, before + 1);
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
@@ -357,6 +366,12 @@ test("a 1:1 chat's composer names the model that answers, not the chat's pick", 
     assert.deepEqual(answers({ id: GEMMA, variant }, cloudB), { id: GEMMA, variant });
   }
   assert.equal(answers(null, cloudB, "org/not-loaded"), null);
+
+  const unloadable = { model: { id: GEMMA, variant: "Q8_0" }, assistant: null };
+  const failed = new Set([`${GEMMA}:Q8_0`]);
+  const chat = { ...context(), chatCheckpoint: QWEN };
+  assert.equal(ownAnsweringModel(unloadable, { ...chat, loadedModels: [] }, failed), null);
+  assert.deepEqual(ownAnsweringModel(unloadable, chat, failed), unloadable.model);
 });
 
 test("a chat whose character has its own model leaves the attachment check to the send", async () => {
