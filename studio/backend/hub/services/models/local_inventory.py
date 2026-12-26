@@ -153,7 +153,6 @@ def _has_immediate_model_weight(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
-        # Not folder_entries(): a folder that is no model can be huge.
         with os.scandir(path) as entries:
             for entry in map(ScanEntry, islice(entries, probe_limit)):
                 try:
@@ -258,7 +257,6 @@ _PAYLOAD_SUFFIXES = (".safetensors", ".gguf", *model_common._LOCAL_CHECKPOINT_EX
 
 
 def _payload_evidence(scan_path: Path) -> tuple[bool, bool]:
-    """Returns (weights could be torn, quants could be torn)."""
     weights = quants = False
     for entry in tree_entries(scan_path):
         name = entry.name.lower()

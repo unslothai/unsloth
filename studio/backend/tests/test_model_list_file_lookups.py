@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Listing the models on this computer asks the disk once per file, and still sees every change."""
-
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +48,7 @@ def _repo(
         blob.write_bytes(data)
         try:
             target.symlink_to(os.path.relpath(blob, target.parent))
-        except OSError:  # Windows without the right to make links
+        except OSError:
             blob.replace(target)
     return snapshot
 
@@ -125,7 +123,6 @@ def test_each_weight_file_is_looked_up_once_or_twice(folders, tmp_path, monkeypa
         if Path(key[1]).suffix in (".gguf", ".safetensors")
     }
     assert weights and max(weights.values()) <= 2, Counter(weights).most_common(3)
-    # None is resolved: on POSIX that is an lstat for each part of its path.
     assert not [key for key in weights if key[0] == "lstat"]
 
 
@@ -149,7 +146,6 @@ def test_changes_between_two_requests_show_at_once(folders, tmp_path):
     assert not after["Local"]["partial"]
     assert "models--org--Added-GGUF" in after
 
-    # Same size and time, other model: the header is read again.
     file = local.parent / "loose-Q4_0.gguf"
     file.write_bytes(_gguf(b"qwen3"))
     stamp = file.stat()
@@ -165,7 +161,6 @@ def test_changes_between_two_requests_show_at_once(folders, tmp_path):
 def test_a_download_that_ends_during_a_scan_is_whole_on_the_next_one(
     folders, tmp_path, monkeypatch
 ):
-    """The scan may answer from its older listing, but may not keep that answer for the newer files."""
     hub, custom = folders
     monkeypatch.setattr(partial_verdict_cache, "_RACY_NS", 5_000_000)
     snapshot = _repo(hub, "Shards", _sharded((0, 1, 2)))
@@ -181,12 +176,12 @@ def test_a_download_that_ends_during_a_scan_is_whole_on_the_next_one(
     real_judge = local_inventory._apply_payload_partial
     done = []
 
-    def finish_download(*args, **kwargs):  # the repo's blobs were just listed
+    def finish_download(*args, **kwargs):
         if waiting.exists():
             waiting.unlink()
         return real_index(*args, **kwargs)
 
-    def finish_copy(path, rows):  # the size of the last shard was just read
+    def finish_copy(path, rows):
         if path == local and not done:
             done.append(path)
             last.write_bytes(b"weights")
@@ -264,7 +259,7 @@ def test_an_index_rewritten_with_equal_size_and_time_is_read_again(folders, tmp_
 def _link_folder(link: Path, target: Path) -> None:
     try:
         link.symlink_to(target, target_is_directory = True)
-    except OSError:  # Windows without the right to make links
+    except OSError:
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
 
@@ -340,7 +335,6 @@ def test_listing_helpers_answer_like_pathlib(tmp_path):
         found = list(tmp_path.rglob("*"))
         assert listed == found if sys.version_info >= (3, 13) else sorted(listed) == sorted(found)
         (tmp_path / "gone").write_bytes(b"1")
-    # Nothing outlives the scan.
     assert scan_is_file(tmp_path / "gone")
     assert "gone" in {entry.name for entry in folder_entries(tmp_path)}
 

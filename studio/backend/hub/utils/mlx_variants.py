@@ -161,7 +161,6 @@ def stranded_root_snapshot(repo_id: str, repo_dir: Path) -> Optional[Path]:
     """Newest complete root checkpoint off refs/main, after a folder download moved refs/main."""
     from hub.utils.hf_cache_state import ref_snapshot_dir, snapshot_selection_key
 
-    # Most repos have no such folder; that answer needs no resolved ref.
     if not any(_holds_precision_folders(snapshot) for snapshot in _snapshots(repo_dir)):
         return None
     main = ref_snapshot_dir(repo_dir)

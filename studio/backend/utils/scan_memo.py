@@ -47,7 +47,6 @@ def scan_memo_active() -> bool:
 
 
 def scan_started_ns() -> Optional[int]:
-    """What this scan remembers can be as old as this."""
     memo = _scope.get()
     return None if memo is None or _CLOSED in memo else memo[_STARTED]
 
