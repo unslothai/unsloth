@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type * as DraftFilesHook from "../src/features/chat/hooks/use-draft-files.ts";
 import * as store from "../src/features/chat/utils/draft-files.ts";
+import { saveDraftFiles } from "../src/features/chat/utils/composer-draft.ts";
 import { draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-transition.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -80,7 +81,7 @@ test("files the composer refuses when two messages are put back stay in the draf
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
     "../utils/draft-files": store,
-    "../utils/composer-draft": { saveDraftFiles: (key: string, files: File[], save = store.keepDraftFiles) => save(key, files) },
+    "../utils/composer-draft": { saveDraftFiles },
     "../utils/pasted-text": { draftPasteOf },
   });
   const render = (key: string | null) => {
@@ -120,7 +121,7 @@ for (const key of ["gated chat", null]) {
       "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
       react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
       "../utils/draft-files": store,
-      "../utils/composer-draft": { saveDraftFiles: (key: string, files: File[], save = store.keepDraftFiles) => save(key, files) },
+      "../utils/composer-draft": { saveDraftFiles },
       "../utils/pasted-text": { draftPasteOf },
     });
     const events: (boolean | "stop")[] = [];

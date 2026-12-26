@@ -21,7 +21,7 @@ const calls = callsIn(composer);
 const compareCalls = callsIn(readSrc("features/chat/shared-composer.tsx"));
 const between = (from: string, to: string) => composer.slice(composer.indexOf(from), composer.indexOf(to, composer.indexOf(from)));
 const failedSend = ts.transpileModule(
-  `return ${between("(\n    { text: unsentText", ", [aui, composerIdentity")}`,
+  `return (${between("  const captureUnsent = useCallback(", "  }, [aui, composerIdentity, restoreDraftFiles").slice("  const captureUnsent = useCallback(".length)}  })();`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 const later = setTimeout;
@@ -60,6 +60,12 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   };
   // A side chat's message box, which has no draft slot.
   let sideChat = false;
+  let compareOverlay = false;
+  const Compare = () => {
+    const scope = { ...hooks, draftScope: key(), text: box.composerText };
+    new Function(...Object.keys(scope), compareCalls)(...Object.values(scope));
+    return null;
+  };
   const Side = () => {
     const scope = { ...hooks, ...box, incognito: true, shareDraft: shares(), draftKey: key(), composerText: "", composerAttachmentSignature: "" };
     new Function(...Object.keys(scope), calls)(...Object.values(scope));
@@ -69,6 +75,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   const view = open(() => [
     { type: Box, props: {}, key: compare ? "compare" : mounted },
     ...(sideChat ? [{ type: Side, props: {}, key: "side" }] : []),
+    ...(compareOverlay ? [{ type: Compare, props: {}, key: "overlay" }] : []),
   ]);
   const settle = async () => {
     await view.settle();
@@ -98,6 +105,10 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   await show(start);
   return {
     show,
+    openCompare: async () => {
+      compareOverlay = true;
+      await settle();
+    },
     openSideChat: async (opened: boolean) => {
       sideChat = opened;
       await settle();
@@ -152,7 +163,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
         justSentRef: {},
         stillOnScreen: () => false,
       };
-      return new Function(...Object.keys(scope), failedSend)(...Object.values(scope))() as () => void;
+      return new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
     },
     fillSlot: async (link: string, text: string) => drafts.writeComposerDraft(drafts.composerDraftKey(link), text),
     shareWords: async (text: string) => {
@@ -420,6 +431,19 @@ for (const sentFrom of [{ thread: "another chat" }, { comparing: true }]) {
     }
   });
 }
+
+test("sending a shared draft in Compare resets the composer behind it", async () => {
+  const tab = await openTab({ share: true });
+  await tab.switchMemory(true);
+  await tab.write({ text: "Private question" });
+  const restored = await openTab({ share: true });
+  assert.equal(restored.isOff(), true);
+  await restored.openCompare();
+  await restored.write({});
+  await restored.write({ text: "Next question" });
+  assert.equal(restored.isOff(), false);
+  assert.equal((await openTab({ share: true })).isOff(), false);
+});
 
 test("a shared draft keeps its choice in a saved chat and Compare while any of it waits", async () => {
   for (const waiting of [{ paste: "A private page" }, { file: "lease.pdf" }] satisfies Waiting[]) {
@@ -695,6 +719,9 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   first.keepDraftMemoryOff(key, true);
   await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
   assert.equal(await switchOn(old), false, "the first tab has another file since");
+  await first.keepDraftFiles(key, [new File(["y"], "recipe.pdf", { lastModified: 1 })]);
+  assert.equal(await switchOn(old), false, "matching file metadata does not give an older tab ownership");
+  await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
   broken = true;
   Object.assign(globalThis, { indexedDB: {} });
   assert.equal(await switchOn(old), false, "what is saved cannot be read");
@@ -731,6 +758,7 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
     aui: { composer: () => ({ getState: () => ({ text: "", attachments: [{ file: new File(["x"], "sent.pdf", { lastModified: 1 }) }] }) }) },
     composerIdentity: "sent",
     draftKeyRef: { current: key },
+    draftThreadIdRef: { current: "__new__" },
     pasteDraftKeyRef: { current: "pastes" },
     draftScopeRef: { current: key },
     INCOGNITO_DRAFT_SCOPE: "temporary",
@@ -739,7 +767,7 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
     draftPasteOf: () => undefined,
     returnDraftMemoryOff: (slot: string) => first.keepDraftMemoryOff(slot, true),
   };
-  const fail = new Function(...Object.keys(scope), failedSend)(...Object.values(scope))() as () => void;
+  const fail = new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
   for (const tab of [first, old]) await tab.keepDraftFiles(key, []);
   saving = new Promise((done) => (saved = done));
   fail();
@@ -842,6 +870,24 @@ test("with no file left, Memory goes back on after the read unless it was switch
     await tab.settle();
     assert.equal(tab.isOff(), chosen);
     await tab.switchMemory(false);
+  }
+});
+
+test("checking Memory does not claim another tab's draft when starting Temporary chat", async () => {
+  for (const paste of [false, true]) {
+    const tab = (await import(`${CHAT}utils/composer-draft.ts?ownership=${paste}`)) as Drafts;
+    const key = tab.composerDraftKey("__new__");
+    const pastes = tab.composerPasteDraftKey("__new__");
+    tab.writeComposerDraft(key, "mine");
+    tab.writePasteDraft(pastes, ["mine"]);
+    const changed = paste ? pastes : key;
+    const other = paste ? '["other"]' : "other";
+    localStorage.setItem(changed, other);
+    tab.keepDraftMemoryOff(key, true);
+    tab.keepDraftMemoryOff(key, false);
+    await new Promise((done) => later(done, 5));
+    tab.takeDraftIntoMemory("new-chat");
+    assert.equal(localStorage.getItem(changed), other);
   }
 });
 

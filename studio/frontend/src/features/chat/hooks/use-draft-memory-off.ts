@@ -13,10 +13,13 @@ const slotsShown = new Set<{ key: string }>();
 /** The read of an opened chat's files. It counts only if nothing was chosen, or added with Memory off, meanwhile. */
 type Reading = { before: boolean; choices: readonly string[]; added: boolean };
 
-/** For a draft that returns to its slot, which another new chat may show by now. */
+function syncDraftMemoryOff(key: string, off: boolean): void {
+  keepDraftMemoryOff(key, off);
+  if ([...slotsShown].some((slot) => slot.key === key)) useChatRuntimeStore.getState().setDraftMemoryOff(off);
+}
+
 export function returnDraftMemoryOff(key: string): void {
-  keepDraftMemoryOff(key, true);
-  if ([...slotsShown].some((slot) => slot.key === key)) useChatRuntimeStore.getState().setDraftMemoryOff(true);
+  syncDraftMemoryOff(key, true);
 }
 
 /** The box keeps its files when its draft slot changes, so Memory off goes with them, unless opening another chat takes them out. */
@@ -104,7 +107,7 @@ export function useSentDraftMemoryOff(key: string | null, content: string): void
     // Later: an answer to a question empties the box just before the draft returns to it.
     const timer = setTimeout(async () => {
       const files = await draftFiles(key);
-      if (current && files.length === 0 && !draftTextWaits(key)) keepDraftMemoryOff(key, false);
+      if (current && files.length === 0 && !draftTextWaits(key)) syncDraftMemoryOff(key, false);
     }, 0);
     return () => {
       current = false;

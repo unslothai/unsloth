@@ -106,6 +106,10 @@ async function harness(
       ];
       dirty = true;
     },
+    async clearAttachments() {
+      props.attachments = [];
+      dirty = true;
+    },
     attachment: ({ id }: { id: string }) => ({
       async remove() {
         props.attachments = props.attachments.filter((a) => a.id !== id);
