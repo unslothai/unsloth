@@ -9,6 +9,7 @@ import sys
 import threading
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 from core.inference import engine_install as install
 
@@ -84,7 +85,7 @@ def test_atomic_json_permanent_denial_is_bounded_and_preserves_previous(tmp_path
     path = tmp_path / "vllm.job.json"
     path.write_text('{"state":"queued"}')
     clock = iter([0, 0.25, 0.5, 0.75, 1.0])
-    monkeypatch.setattr(install.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, install.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(install.time, "sleep", lambda _: None)
     calls = []
     error = _windows_error(5)

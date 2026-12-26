@@ -36,7 +36,7 @@ BOUND_NAMES = {
     "checkpoint",
     "loadedContextLength",
     "initialThreadId",
-    "incognito",
+    "temporary",
     "isLoading",
     "mainThreadId",
     "modelLoading",
@@ -481,7 +481,7 @@ function renderThreadNewChatSwitch(props: any): void {
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
   // The stale-switch correction subscribes to it, exactly as ThreadAutoSwitch does.
   const mainThreadId = world.mainThreadId;
-  const incognito = state.incognito;
+  const temporary = state.incognito;
   const scope: any = {
     aui,
     isLoading,
@@ -494,7 +494,7 @@ function renderThreadNewChatSwitch(props: any): void {
     loadedContextLength,
     modelLoading,
     runActive,
-    incognito,
+    temporary,
   };
   const effects: any[] = [
 __NEW_CHAT_EFFECTS__

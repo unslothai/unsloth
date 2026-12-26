@@ -479,6 +479,20 @@ def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_the_currency_sign_on_fractions(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for amount in ("-$1,000/2,", "−€1000 / 2", r"-$\frac{1,000}{2}"):
+        assert _score(
+            spec, [_chat(amount), amount, "-500", "500"], ["-500", "500", amount, amount]
+        ) == [1, 0, 1, 0]
+    assert _score(
+        spec,
+        ["- $1/2", "$3-$1/2", "$3 -$1/2", "$-1/2", "-$1/0"],
+        ["0.5", "0.5", "0.5", "-0.5", "0"],
+    ) == [1, 1, 1, 1, 0]
+
+
 def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     spec = {"type": "numeric_match"}
     completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
@@ -1962,6 +1976,13 @@ def test_nested_ground_truth_is_the_last_choice():
         ({"ground_truth": "[0, 1]", "style": "rule"}, "[0, 1]"),
         ({"value": "first", "ground_truth": "4"}, "first"),
         ({"text": ["first"], "answer": "4"}, "first"),
+        ({"content": None, "value": "4", "text": "6"}, "4"),
+        ({"value": None, "text": "6"}, "6"),
+        ({"value": None, "text": "6", "ground_truth": "8"}, "6"),
+        ({"value": 0, "text": "6"}, "0"),
+        ({"value": False, "text": "6"}, "False"),
+        ({"value": "", "text": "6"}, ""),
+        ({"content": None, "value": None, "text": None, "target": "4"}, "4"),
     ],
 )
 def test_a_dict_answer_gives_its_answer_field(cell, answer):

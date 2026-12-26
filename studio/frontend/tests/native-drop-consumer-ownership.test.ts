@@ -154,7 +154,7 @@ function harness(
     | "adapter add"
     | "destination refused"
     | "no delay" = "native read",
-  { disabled = false, names = [undefined] as Array<string | undefined> } = {},
+  { disabled = false, temporary = false, names = [undefined] as Array<string | undefined> } = {},
 ) {
   const { useNativeIntentStore: store } = loadWithStubs<
     typeof import("../src/features/native-intents/store.ts")
@@ -181,7 +181,10 @@ function harness(
   const errors: string[] = [];
   const cancelled: string[] = [];
   const cancelledAdds = new WeakSet<File>();
+  let incognito = temporary;
+  let saved = false;
   const aui = {
+    threadListItem: () => ({ getState: () => ({ remoteId: temporary ? "thread" : undefined }) }),
     composer: () => ({
       addAttachment: async (file: File) => {
         cancelledAdds.delete(file);
@@ -203,7 +206,7 @@ function harness(
           firstAdd = false;
           blocked();
           await readGate;
-          if (ownerFor(destination) !== owner) {
+          if (ownerFor(destination) !== owner || incognito !== temporary) {
             cancelledAdds.add(file);
             return;
           }
@@ -233,6 +236,8 @@ function harness(
       "@/features/chat/draft-attachment-adapter": {
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
+      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito }) } },
+      "@/features/chat/utils/chat-history-storage": { isThreadIncognito: () => !saved },
       "@/features/chat/utils/image-input-support": {
         ImageInputUnavailableError,
       },
@@ -308,6 +313,13 @@ function harness(
       return reads;
     },
     mount,
+    turnTemporaryOff() {
+      incognito = false;
+    },
+    saveToHistory() {
+      saved = true;
+      incognito = false;
+    },
     enable() {
       gated = false;
       render();
@@ -537,3 +549,30 @@ test("OpenDocument: an image the chat cannot take does not lose a later document
     h.cleanup();
   }
 });
+
+for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
+  test(`${kind} finishes importing when the same temporary chat is saved to history`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      await h.finishRead();
+      assert.deepEqual([h.attached.map(({ key }) => key), h.cancelled], [[original.key], []]);
+    } finally {
+      h.cleanup();
+    }
+  });
+  for (const stage of ["native read", "adapter add"] as const)
+    test(`${kind} dropped on a temporary chat does not land in the ordinary one that follows during ${stage}`, async () => {
+      const h = harness(kind, stage, { temporary: true, names: ["first", "second"] });
+      try {
+        await h.suspended;
+        h.turnTemporaryOff();
+        await h.finishRead();
+        assert.deepEqual([h.attached, h.pending(original.key), h.cancelled], [[], [], [original.key]]);
+        assert.equal(h.reads, 1);
+      } finally {
+        h.cleanup();
+      }
+    });
+}

@@ -1574,6 +1574,38 @@ def _has_expert_lora(model):
     return False
 
 
+def _gpt_oss_mxfp4_method(
+    model,
+    save_method,
+    token = None,
+):
+    """`save_method = "mxfp4"` of a trained GPT-OSS adapter is the model's own format, not llm-compressor's MXFP4: the LoRA
+    merged into the packed base, whose experts stay as they are. Returns "mxfp4" for that merge, "merged_16bit" where it
+    cannot be (a LoRA on the experts, a base in 16 bits only), and None for every other save."""
+    method = str(save_method).lower().strip().replace("-", "_").replace(" ", "_")
+    if method != "mxfp4" or not _is_gpt_oss(model) or not isinstance(model, PeftModel):
+        return None
+    if _has_expert_lora(model):
+        why = "it keeps the experts of the base model, and this LoRA changes them"
+    else:
+        name = getattr(model.config, "_name_or_path", None)
+        try:
+            from unsloth_zoo.saving_utils import determine_base_model_source
+
+            name = _merge_base_model_name(name, load_in_4bit = False)
+            # The merge finds the packed base beside a "-BF16" one by itself.
+            *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
+            if quantized and kind == "mxfp4":
+                return "mxfp4"
+            why = f"the base model {name} is not in it"
+        except Exception as e:
+            why = f"the base model {name} could not be read ({type(e).__name__}: {e})"
+    logger.warning_once(
+        f"Unsloth: GPT-OSS's own MXFP4 format cannot be written: {why}. Saving in 16 bits instead."
+    )
+    return "merged_16bit"
+
+
 def _is_vlm(model):
     config = getattr(model, "config", None)
     if config is None:
@@ -9453,12 +9485,22 @@ def unsloth_generic_save(
                 if in_place or _gguf_resolver is not None
                 else lora_relative_to_original_base(model)
             )
+            # Merge into the temporary 16-bit copy itself, then move it: a second full copy needs twice the disk.
+            reuse_gguf = (
+                _gguf_resolver is not None
+                and save_method == "merged_16bit"
+                and dtype is None
+                and not push_to_hub
+                and not os.path.lexists(save_directory)
+                and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
+            )
+            merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
-                    save_directory = save_directory,
+                    save_directory = merge_directory,
                     push_to_hub = push_to_hub,
                     private = private,
                     token = token,
@@ -9467,6 +9509,14 @@ def unsloth_generic_save(
                     low_disk_space_usage = True,
                     use_temp_file = False,
                 )
+            if reuse_gguf:
+                # A new folder, as the temporary one is readable by its owner only.
+                os.makedirs(save_directory, exist_ok = True)
+                for name in os.listdir(merge_directory):
+                    _place_gguf_output(
+                        os.path.join(merge_directory, name), os.path.join(save_directory, name)
+                    )
+                print(f"Unsloth: Saved the merged model to `{save_directory}`")
         finally:
             _merge_stack.close()
         # Pushes with an attached head were rerouted to a local save above.
@@ -9770,6 +9820,7 @@ def unsloth_generic_save_pretrained_merged(
         `fp8` (dynamic W8A8), `mxfp4`, `nvfp4` (W4A4), `mxfp8`. The LoRA is merged to 16bit at
         `save_directory`, then a quantized checkpoint is written to `save_directory + "-<fmt>"`.
         `nvfp4` needs calibration data (defaults to ultrachat; override with `calibration_dataset`).
+        For GPT-OSS `mxfp4` is its own format instead: the LoRA merged into the packed base, in `save_directory`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
     `dtype` (merged_16bit only): None keeps the base checkpoint's dtype (bfloat16 / float16).
@@ -9809,21 +9860,24 @@ def unsloth_generic_save_pretrained_merged(
             "You can do it separately via `tokenizer.save_pretrained(...)`"
         )
 
-    # Relative paths under /kaggle/working that do not fit its ~20GB disk move to /tmp.
-    save_directory = _preflight_merge_disk(
-        self,
-        save_directory,
-        save_method,
-        push_to_hub = push_to_hub,
-        state_dict = state_dict,
-        # Without an adapter, unsloth_generic_save writes a supplied state_dict, not the resident model.
-        forwards_state_dict = True,
-        # With an adapter, unsloth_generic_save runs merge_and_overwrite_lora.
-        writer_runs_merge_guard = True,
-        widen_to_float32 = _requests_float32(dtype),
-    )
+    _gpt_oss_method = _gpt_oss_mxfp4_method(self, save_method, token)
+    save_method = _gpt_oss_method or save_method
+    if _gpt_oss_method != "mxfp4":
+        # Relative paths under /kaggle/working that do not fit its ~20GB disk move to /tmp.
+        save_directory = _preflight_merge_disk(
+            self,
+            save_directory,
+            save_method,
+            push_to_hub = push_to_hub,
+            state_dict = state_dict,
+            # Without an adapter, unsloth_generic_save writes a supplied state_dict, not the resident model.
+            forwards_state_dict = True,
+            # With an adapter, unsloth_generic_save runs merge_and_overwrite_lora.
+            writer_runs_merge_guard = True,
+            widen_to_float32 = _requests_float32(dtype),
+        )
 
-    _compressed = _normalize_compressed_method(save_method)
+    _compressed = None if _gpt_oss_method else _normalize_compressed_method(save_method)
     if _compressed is not None:
         scheme, needs_calibration, suffix = _compressed
         _unsloth_save_compressed_tensors(
@@ -9884,6 +9938,7 @@ def unsloth_generic_save_pretrained_merged(
     arguments["model"] = self
     del arguments["self"]
     del arguments["_compressed"]
+    del arguments["_gpt_oss_method"]
     del arguments["_torchao"]
     del arguments["calibration_dataset"]
     del arguments["num_calibration_samples"]
@@ -9940,6 +9995,7 @@ def unsloth_generic_push_to_hub_merged(
         methods do. Useful for HF inference.
         `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
+        For GPT-OSS `mxfp4` is its own format instead: the LoRA merged into the packed base.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
     `dtype` (merged_16bit only): None keeps the base checkpoint's dtype (bfloat16 / float16).
@@ -9982,7 +10038,9 @@ def unsloth_generic_push_to_hub_merged(
             "You can do it separately via `tokenizer.push_to_hub(...)`"
         )
 
-    _compressed = _normalize_compressed_method(save_method)
+    _gpt_oss_method = _gpt_oss_mxfp4_method(self, save_method, token)
+    save_method = _gpt_oss_method or save_method
+    _compressed = None if _gpt_oss_method else _normalize_compressed_method(save_method)
     if _compressed is not None:
         scheme, needs_calibration, suffix = _compressed
         _unsloth_save_compressed_tensors(
@@ -10049,6 +10107,7 @@ def unsloth_generic_push_to_hub_merged(
     del arguments["self"]
     del arguments["repo_id"]
     del arguments["_compressed"]
+    del arguments["_gpt_oss_method"]
     del arguments["_torchao"]
     del arguments["calibration_dataset"]
     del arguments["num_calibration_samples"]

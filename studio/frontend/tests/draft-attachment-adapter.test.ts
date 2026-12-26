@@ -165,7 +165,7 @@ test("send and explicit removal preserve the delegate contract", async () => {
 });
 
 
-function runtimeScope(detached = false) {
+function runtimeScope() {
   const source = ts.createSourceFile(
     "runtime-provider.tsx",
     readFileSync(new URL("../src/features/chat/runtime-provider.tsx", import.meta.url), "utf8"),
@@ -174,6 +174,7 @@ function runtimeScope(detached = false) {
   let capture: ts.Expression | undefined;
   let dbFactory: ts.FunctionDeclaration | undefined;
   let draftHelper: ts.FunctionDeclaration | undefined;
+  let temporaryEnds: ts.FunctionDeclaration | undefined;
   const visit = (node: ts.Node) => {
     if (ts.isNewExpression(node) && node.expression.getText(source) === "DraftScopedAttachmentAdapter") {
       capture = node.arguments?.[1];
@@ -184,13 +185,17 @@ function runtimeScope(detached = false) {
     if (ts.isFunctionDeclaration(node) && node.name?.text === "getAttachmentDraft") {
       draftHelper = node;
     }
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "useTemporaryEnds") {
+      temporaryEnds = node;
+    }
     ts.forEachChild(node, visit);
   };
   visit(source);
   assert.ok(capture);
   assert.ok(dbFactory);
   const helperCode = draftHelper?.getText(source) ?? "";
-  const code = ts.transpileModule(`${helperCode}\nreturn (${capture.getText(source)});`, {
+  const endsCode = temporaryEnds ? `${temporaryEnds.getText(source)}\nconst temporaryEnds = useTemporaryEnds(aui);` : "";
+  const code = ts.transpileModule(`${helperCode}\n${endsCode}\nreturn (${capture.getText(source)});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   let current: { id: string; remoteId?: string } = { id: "local" };
@@ -212,10 +217,17 @@ function runtimeScope(detached = false) {
     if (deleted) throw new Error("Thread removed");
     return current;
   } }) };
-  const chat = { incognito: false, draftEpoch: 0 };
+  let flag = { incognito: false };
+  const temporaryThreads = new Set<string>();
+  const listeners: ((state: object, prev: object) => void)[] = [];
+  const store = { getState: () => flag, subscribe: (listener: (typeof listeners)[number]) => void listeners.push(listener) };
   const captureCurrent = new Function(
-    "aui", "newThreadSwitchStateRef", "isChatThreadDeleted", "useChatRuntimeStore", "detached", code,
-  )(aui, switchRef, () => tombstoned, { getState: () => chat }, detached) as () => () => boolean;
+    "aui", "newThreadSwitchStateRef", "isChatThreadDeleted",
+    "detached", "useChatRuntimeStore", "isThreadIncognito", "useRef", "useEffect", code,
+  )(
+    aui, switchRef, () => tombstoned,
+    false, store, (id: string) => temporaryThreads.has(id), (current: unknown) => ({ current }), (effect: () => void) => effect(),
+  ) as () => () => boolean;
   const factoryCode = ts.transpileModule(`${helperCode}\n${dbFactory.getText(source)}\nreturn createStudioDbAdapter;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
@@ -233,11 +245,13 @@ function runtimeScope(detached = false) {
   };
   return {
     captureCurrent,
-    pickProject() { switchRef.current.attempt += 1; },
-    temporary(on: boolean) {
-      if (chat.incognito && !on) chat.draftEpoch += 1;
-      chat.incognito = on;
+    temporaryThreads,
+    setTemporary(incognito: boolean) {
+      const prev = flag;
+      flag = { incognito };
+      for (const listener of listeners) listener(flag, prev);
     },
+    pickProject() { switchRef.current.attempt += 1; },
     switchDraft() {
       switchRef.current.attempt += 1;
       switchRef.current.draftAttempt = switchRef.current.attempt;
@@ -272,36 +286,6 @@ test("a project picked for the draft keeps a file still being read, before and a
   await h.initialize();
   h.switchDraft();
   assert.equal(valid(), true, "sent with the draft that picked it");
-});
-
-test("a temporary chat's file still being read stays out of the next chat on the same thread", async () => {
-  for (const next of ["ordinary", "temporary"]) {
-    const h = runtimeScope();
-    h.temporary(true);
-    const valid = h.captureCurrent();
-    assert.equal(valid(), true);
-    h.temporary(false);
-    if (next === "temporary") h.temporary(true);
-    assert.equal(valid(), false, next);
-  }
-});
-
-test("an ordinary, a side or a saved temporary chat keeps its read when temporary chat is switched", async () => {
-  const ordinary = runtimeScope();
-  const ordinaryValid = ordinary.captureCurrent();
-  ordinary.temporary(true);
-  assert.equal(ordinaryValid(), true);
-  const side = runtimeScope(true);
-  side.temporary(true);
-  const sideValid = side.captureCurrent();
-  side.temporary(false);
-  assert.equal(sideValid(), true);
-  const saved = runtimeScope();
-  saved.temporary(true);
-  const savedValid = saved.captureCurrent();
-  await saved.initialize();
-  saved.temporary(false);
-  assert.equal(savedValid(), true);
 });
 
 test("initialization started before navigation retains the original pending add", async () => {
@@ -429,4 +413,40 @@ test("a generator that finishes without another yield after a switch still cance
   assert.equal((await pending).length, 1);
   assert.equal(wasAttachmentAddCancelled(file), true);
   assert.deepEqual(h.removed, ["test-attachment"]);
+});
+
+test("a photo still being added when its chat stops being temporary never lands in what follows", async () => {
+  for (const follows of ["another page", "sent as an ordinary chat", "temporary again"]) {
+    const h = runtimeScope();
+    const file = new File(["photo"], "private.jpg");
+    const settings = deferred<PendingAttachment>();
+    const delegate = { accept: "*", add: () => settings.promise, remove: async () => {}, send: async () => assert.fail("sent") };
+    h.setTemporary(true);
+    const added = collect(new DraftScopedAttachmentAdapter(delegate, h.captureCurrent).add({ file }));
+    h.setTemporary(false);
+    const after = h.captureCurrent();
+    if (follows === "sent as an ordinary chat") await h.initialize();
+    if (follows === "temporary again") h.setTemporary(true);
+    settings.resolve(attachment(file));
+    assert.deepEqual(await added, [], follows);
+    assert.equal(after(), true, "a file added since does");
+  }
+});
+
+test("a file keeps its place when Temporary is turned on, and when a temporary chat is saved to history", async () => {
+  const h = runtimeScope();
+  const ordinary = h.captureCurrent();
+  h.setTemporary(true);
+  assert.equal(ordinary(), true);
+  const followUp = h.captureCurrent();
+  await h.initialize();
+  h.temporaryThreads.add("local");
+  h.setTemporary(false);
+  assert.equal(followUp(), false, "left, a sent one is still temporary");
+  assert.equal(ordinary(), true);
+  h.setTemporary(true);
+  const saved = h.captureCurrent();
+  h.temporaryThreads.delete("local");
+  h.setTemporary(false);
+  assert.equal(saved(), true);
 });

@@ -377,6 +377,10 @@ def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, ex
     """TRL refuses an evaluation batch that cuts a group, and Unsloth's default of 4 did for its 8 answers."""
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
+    else:
+        import trl
+        if "num_generations" not in trl.RLOOConfig.__dataclass_fields__:
+            pytest.skip("the RLOOTrainer of this TRL takes policies and has no groups of answers")
     trainer = _group_trainer(algo, tmp_path, **config)
     assert trainer.args.per_device_eval_batch_size == expected
     assert ("Evaluation compares all" in capsys.readouterr().out) == (expected != 4)

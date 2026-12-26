@@ -379,6 +379,7 @@ function newChatSwitch(
     endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    isCarriedDraftChat: () => false,
     isQueryDraftId: () => false,
     awaitsTemporaryCharacterChat: () => false,
     NEW_CHAT_DRAFT_ID: "__new__",
@@ -403,7 +404,7 @@ function newChatSwitch(
 for (const from of ["n1", null]) {
   test(`New Chat from an edited temporary draft at ${from ? "/chat?new=" : "/chat"} starts the next one on the defaults`, async () => {
     const chat = await open(`temporary-new-chat-${from}`);
-    const store = Object.assign((select: (state: unknown) => unknown) => select(chat.state()), { getState: chat.state });
+    const store = Object.assign(() => undefined, { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
     if (from) {

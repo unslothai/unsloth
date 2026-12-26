@@ -98,8 +98,10 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
@@ -265,7 +267,7 @@ def _trailing_power_of_ten(text: str):
     return None
 
 
-def _trailing_fraction(text: str, number_end: int):
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
@@ -274,10 +276,10 @@ def _trailing_fraction(text: str, number_end: int):
             top, bottom = latex_top, latex_bottom
         try:
             value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
-            return -value if sign == "-" else value
+            return match.start(), -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
-            return None
-    return False
+            return match.start(), None
+    return None
 
 
 # Matched against a whole factor, so a subexpression never replaces a sum.
@@ -382,8 +384,10 @@ def parse_number(value: Any) -> Optional[float]:
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
-        if fraction is not False:
-            return fraction
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
     if number is None:
         try:
             number = float(last.group().replace(",", ""))
@@ -1100,7 +1104,8 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:

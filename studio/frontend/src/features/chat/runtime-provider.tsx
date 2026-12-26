@@ -155,6 +155,8 @@ import {
   isOpenDocumentAttachmentName,
   isRtfAttachmentName,
   isToolOnlyAttachmentName,
+  markToolOnlyFile,
+  temporaryChatRefusal,
 } from "./open-document-accept";
 import {
   providerHostsCodeExecution,
@@ -193,7 +195,7 @@ import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
 import { endLeftTemporaryChats, endTemporaryChat, keepTemporaryChat } from "./utils/temporary-chat-end";
-import { takeCarriedDraft } from "./utils/draft-project-pick";
+import { isCarriedDraftChat, takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
   claimUntitledRunTitle,
@@ -718,6 +720,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     }
     yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
       const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      if (!text) markToolOnlyFile(file);
       return {
         text,
         refused: refused && (unread ?? refused),
@@ -942,6 +945,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
             (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
         pythonToolOpensAttachments()
       ) {
+        markToolOnlyFile(file);
         return null;
       }
       throw cause;
@@ -1141,8 +1145,12 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   >();
   private readonly uploadedAt = new Map<string, number>();
 
+  private get temporary(): boolean {
+    return this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+  }
+
   private upload(file: File): Promise<ChatAttachmentOriginal | null> {
-    return uploadChatAttachmentOriginal(file).catch(() => null);
+    return this.temporary ? Promise.resolve(null) : uploadChatAttachmentOriginal(file).catch(() => null);
   }
 
   async *add({
@@ -1152,8 +1160,8 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const refusal = !pythonToolRunsInStudio()
       ? `Turn on Tools with a model that runs the python tool to attach ${file.name}.`
-      : this.alwaysTemporary || useChatRuntimeStore.getState().incognito
-        ? `Temporary chats save no files, so the python tool cannot open ${file.name}.`
+      : this.temporary
+        ? temporaryChatRefusal(file.name)
         : file.size > MAX_TOOL_ONLY_ATTACHMENT_BYTES
           ? `File is too large: ${file.name}`
           : null;
@@ -1161,6 +1169,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
       toast.error(refusal);
       throw new Error(refusal);
     }
+    markToolOnlyFile(file);
     const attachment = {
       id: crypto.randomUUID(),
       type: "document",
@@ -1190,7 +1199,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const original =
-      (reuseStagedUpload(this.uploadedAt.get(attachment.id))
+      (!this.temporary && reuseStagedUpload(this.uploadedAt.get(attachment.id))
         ? await this.uploads.get(attachment.id)
         : null) ?? (await this.upload(attachment.file));
     this.uploads.delete(attachment.id);
@@ -2594,6 +2603,24 @@ function createPersistedRunAdapter(
   };
 }
 
+function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: number } {
+  const ends = useRef(0);
+  useEffect(
+    () =>
+      useChatRuntimeStore.subscribe((state, prev) => {
+        if (!prev.incognito || state.incognito) return;
+        try {
+          const { remoteId } = aui.threadListItem().getState();
+          if (remoteId && !isThreadIncognito(remoteId)) return;
+        } catch {
+        }
+        ends.current += 1;
+      }),
+    [aui],
+  );
+  return ends;
+}
+
 function useStudioRuntimeAdapters(
   modelType: ModelType,
   pairId?: string,
@@ -3275,6 +3302,7 @@ function useStudioRuntimeAdapters(
   );
 
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
@@ -3317,11 +3345,12 @@ function useStudioRuntimeAdapters(
         const { id, remoteId } = aui.threadListItem().getState();
         const switchState = newThreadSwitchStateRef?.current;
         const draftAttempt = switchState?.draftAttempt;
-        const { incognito, draftEpoch } = useChatRuntimeStore.getState();
-        const temporary = incognito && !detached;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
+        const temporary = !detached && useChatRuntimeStore.getState().incognito;
+        const endsAtStart = temporaryEnds.current;
         return () => {
+          if (temporary && temporaryEnds.current !== endsAtStart) return false;
           let current: ReturnType<ReturnType<typeof aui.threadListItem>["getState"]>;
           try {
             current = aui.threadListItem().getState();
@@ -3332,14 +3361,13 @@ function useStudioRuntimeAdapters(
           if (isChatThreadDeleted(current.remoteId ?? id)) return false;
           if (remoteId) return true;
           const latest = newThreadSwitchStateRef?.current;
-          const kept = !temporary || useChatRuntimeStore.getState().draftEpoch === draftEpoch;
-          if (kept && latest?.draftAttempt === draftAttempt) return true;
+          if (latest?.draftAttempt === draftAttempt) return true;
           // Only this add's own draft saving qualifies, not a later draft reusing the runtime.
           return Boolean(current.remoteId && draft?.initialized);
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached]);
+  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
@@ -3607,9 +3635,11 @@ function ThreadNewChatSwitch({
   const runActive = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
   );
-  const incognito = useChatRuntimeStore((s) => s.incognito);
+  const temporary = useChatRuntimeStore((s) => s.incognito);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: temporary runs it again; Back changes it before the next render
   useEffect(() => {
     const switchState = newThreadSwitchStateRef.current;
+    const { incognito } = useChatRuntimeStore.getState();
     // Compare over a temporary chat turns that off, too.
     if (isLoading || (paused && switchState.activeNonce !== nonce)) {
       return;
@@ -3618,11 +3648,12 @@ function ThreadNewChatSwitch({
     const plainDraft = () => (savesFiles ? useChatRuntimeStore.getState().draftEpoch : null);
     const sameProject = (projectId || null) === (switchState.draftProject || null);
     if (switchState.activeNonce === nonce) {
-      // A folder can be chosen for it. A temporary chat turned off brings the saved files back, but not a project's.
+      // After a temporary chat the saved files come back, but not a project's.
       if (savesFiles && switchState.plainDraft === null && !sameProject) {
         void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
       }
-      if (savesFiles) switchState.draftProject = projectId;
+      // A folder is chosen for it, or turning Temporary on takes it out of its project.
+      if (savesFiles || isCarriedDraftChat(`single:${nonce}`)) switchState.draftProject = projectId;
       switchState.plainDraft = plainDraft();
       return;
     }
@@ -3761,7 +3792,7 @@ function ThreadNewChatSwitch({
       },
     );
     useChatRuntimeStore.getState().setActiveThreadId(null);
-  }, [aui, incognito, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
+  }, [aui, temporary, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
 
   useEffect(() => {
     if (isLoading || paused) {

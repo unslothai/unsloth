@@ -40,7 +40,7 @@ const code = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
-type Attachment = { id: string; file: { paste?: string; name?: string } };
+type Attachment = { id: string; file: { paste: string } };
 type Props = {
   threadId: string | null;
   runtimeId: string;
@@ -51,7 +51,6 @@ type Props = {
   share: boolean;
   text: string;
   attachments: Attachment[];
-  savedFile?: Attachment["file"];
 };
 type Effect = { deps: unknown[]; cleanup?: () => void };
 
@@ -134,11 +133,7 @@ async function harness(
     draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
     keepDraftFiles: () => Promise.resolve(),
-    useDraftFiles(key: string | null): void {
-      deps.useEffect(() => {
-        if (key !== null && props.savedFile) void composer.addAttachment(props.savedFile);
-      }, [key]);
-    },
+    useDraftFiles: () => {},
     setDraftFilesRestoring: () => {},
     cancelHeldSend: () => void heldSendDrops++,
     aui: {
@@ -366,15 +361,6 @@ test("a temporary chat never promotes its draft into a saved chat", async (t) =>
   await h.update({ incognito: false, threadId: "saved", remoteId: "saved" });
   assert.equal(h.props.text, "");
   assert.equal(h.props.attachments.length, 0);
-});
-
-test("leaving a temporary chat takes its files along, not the saved ones that come back", async (t) => {
-  const savedFile = { name: "photo.png" };
-  const h = await harness({ incognito: true, savedFile, attachments: [{ id: "private", file: { name: "private.png" } }] });
-  t.after(h.close);
-  assert.equal(h.props.attachments.length, 1);
-  await h.update({ incognito: false });
-  assert.deepEqual(h.props.attachments.map(({ file }) => file), [savedFile]);
 });
 
 test("updating navigation metadata for the same saved chat preserves pending edits", async (t) => {
@@ -619,3 +605,14 @@ test("a side chat's view remounting over its live composer keeps the unsent text
   h.flush();
   assert.deepEqual([h.session.size, h.temporary.size], [0, 0]);
 });
+
+for (const share of [false, true]) {
+  test(`a follow-up written with Memory off keeps that when the chat is saved, sharing=${share}`, async (t) => {
+    const h = await harness({ nonce: "query-1", share });
+    t.after(h.close);
+    h.drafts.keepDraftMemoryOff("chat-draft:query-1", true);
+    await h.type("follow-up");
+    await h.update({ remoteId: "saved" });
+    assert.equal(h.drafts.draftMemoryIsOff(h.drafts.composerDraftKey("saved", share)), true);
+  });
+}

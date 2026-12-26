@@ -857,7 +857,7 @@ if DEVICE_TYPE == "cuda":
         import bitsandbytes.functional as bnb_functional
     except:
         print(
-            "Unsloth: `bitsandbytes` is not installed - 4bit QLoRA unallowed, but 16bit and full finetuning works!"
+            "Unsloth: `bitsandbytes` is not installed (`pip install bitsandbytes`) - 4bit QLoRA unallowed, but 16bit and full finetuning works!"
         )
         bnb = None
         bnb_functional = None
@@ -934,7 +934,7 @@ elif DEVICE_TYPE == "xpu":
         import bitsandbytes as bnb
     except Exception:
         print(
-            "Unsloth: `bitsandbytes` is not installed - 4bit QLoRA unallowed, but 16bit and full finetuning works!"
+            "Unsloth: `bitsandbytes` is not installed (`pip install bitsandbytes`) - 4bit QLoRA unallowed, but 16bit and full finetuning works!"
         )
         bnb = None
 

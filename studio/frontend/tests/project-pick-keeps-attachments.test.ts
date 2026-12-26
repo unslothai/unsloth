@@ -33,18 +33,17 @@ function chat(search: Search, detached = false) {
   let saved: readonly unknown[] = ["kept"];
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
-  const chatState = () => ({
-    params: {},
-    runningByThreadId: {},
-    activeThreadId: "local",
-    incognito,
-    draftEpoch,
-    giveUpDraft: () => void (draftEpoch += 1),
-    setActiveThreadId() {},
-    setActiveProjectId: (id: string | null) => void (activeProject = id),
-    resetDraftChatSettings() {},
+  const store = Object.assign(() => undefined, {
+    getState: () => ({
+      activeThreadId: "local",
+      incognito,
+      draftEpoch,
+      giveUpDraft: () => void (draftEpoch += 1),
+      setActiveThreadId() {},
+      setActiveProjectId: (id: string | null) => void (activeProject = id),
+      resetDraftChatSettings() {},
+    }),
   });
-  const store = Object.assign((select: (state: object) => unknown) => select(chatState()), { getState: chatState });
   const threads = { isLoading: false, mainThreadId: "local" };
   const aui = {
     composer: () => ({ clearAttachments: async () => void (files = 0) }),
@@ -59,6 +58,7 @@ function chat(search: Search, detached = false) {
     "endTemporaryChat",
     "isChatThreadDeleted",
     "takeCarriedDraft",
+    "isCarriedDraftChat",
     "isQueryDraftId",
     "awaitsTemporaryCharacterChat",
     "NEW_CHAT_DRAFT_ID",
@@ -75,6 +75,7 @@ function chat(search: Search, detached = false) {
     () => {},
     () => false,
     draftPick.takeCarriedDraft,
+    draftPick.isCarriedDraftChat,
     isQueryDraftId,
     (nonce: string) => nonce === "character",
     NEW_CHAT_DRAFT_ID,
@@ -327,6 +328,19 @@ test("the files a temporary chat gives back stay when New chat is opened, unless
       }
     }
   }
+});
+
+test("Temporary turned on and off in a chat whose folder was chosen gives its files back", async () => {
+  const c = chat({ new: "draft" });
+  await c.open({ new: "first", project: "p1" });
+  c.save();
+  c.temporary(true);
+  draftPick.carryDraftToNewChat("first");
+  await c.open({ new: "first" });
+  await c.endTemporary();
+  assert.equal(c.saved(), 1);
+  await c.open({ new: "second" });
+  assert.deepEqual([c.files(), c.saved()], [1, 1], "it is in no project now, so New chat keeps them");
 });
 
 test("a draft is given up with its files, and only then", async () => {
