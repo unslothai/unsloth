@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The eight colours of drawings and pages: one set for the page as it is now, one for white, one for
-// something dark on a light page.
-
 import { softwareCompositing } from "../../chat-background/software-compositing.ts";
 import { COLOR_THEMES, isColorThemeId } from "../../settings/lib/color-themes.ts";
 import { readColors } from "../../settings/lib/element-outline-default.ts";
@@ -22,7 +19,6 @@ export type LiveColors = {
   page: LiveColorSet;
   white: LiveColorSet;
   dark: LiveColorSet;
-  /** Nothing should start to move by itself: the system asks for less motion, or there's no graphics card. */
   still: boolean;
 };
 
@@ -34,7 +30,6 @@ const MEANINGS = {
   dark: { good: "#4fbf5f", bad: "#f28b82", flow: "#6aa9f0" },
 } as const;
 
-/** The colour, mixed toward another one until it stands out from the page. */
 function legible(color: string, toward: string, page: string, contrast = LINE_CONTRAST): string {
   const behind = hexLuminance(page);
   for (let step = 0; step < MIX_STEPS; step += 1) {
@@ -66,7 +61,6 @@ export function colorsOnPage({ background, ...base }: PageTokens, scheme: LiveCo
   return withMeanings(base, background, scheme);
 }
 
-/** For the light card, downloads and pages with colours of their own, whatever the theme is. */
 export function colorsOnWhite(text: string, accent: string): LiveColorSet {
   const ink = legible(text, "#000000", WHITE, TEXT_CONTRAST);
   return withMeanings(
@@ -93,7 +87,6 @@ function readPage(scheme: LiveColors["scheme"]): PageTokens {
   const hex = (channels: readonly number[]) =>
     `#${channels.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
   const behind = read[0].slice(0, 3);
-  // A colour that lets the page through is mixed with it.
   const [page, ink, muted, surface, control] = read.map((color) =>
     hex(color.slice(0, 3).map((value, i) => value * color[3] + behind[i] * (1 - color[3]))),
   );
@@ -131,7 +124,6 @@ function same<T>(old: T | undefined, next: T): T {
   return JSON.stringify(old) === JSON.stringify(next) ? (old as T) : next;
 }
 
-/** Whatever is as before keeps its object, so nothing is drawn again for it. */
 function refresh(): boolean {
   const next = readLiveColors();
   const page = same(current?.page, next.page);
@@ -146,18 +138,14 @@ function update(): void {
   if (refresh()) for (const listener of [...listeners]) listener();
 }
 
-/** The colours as they are now. The same object until one of them changes. */
 export function liveColors(): LiveColors {
-  // Nobody watches without a listener, so what was read before may be old.
   if (listeners.size === 0 || !current) refresh();
   return current as LiveColors;
 }
 
-/** One observer for every drawing and page. */
 export function subscribeLiveColors(listener: () => void): () => void {
   listeners.add(listener);
   if (!stop) {
-    // Something may have changed since the drawing was rendered, when nobody watched yet.
     refresh();
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, {

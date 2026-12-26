@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The saved rows of the pages in replies, chat by chat. Apart from the page manager, so a chat can
-// read them before its first picture while the manager loads later.
-
 import type { LivePageChanges, LivePageRow, LivePageSaveFailure } from "../api/live-pages-api";
 
 export type LivePageId = { chatId: string; messageId: string; pageKey: string };
 export type LivePageSaveAnswer = LivePageRow | LivePageSaveFailure;
 
 export interface LivePagesStoreDeps {
-  /** Runs once, before the first read. May `hold` chats. */
   prepare: () => Promise<void>;
-  /** Null counts as no answer. */
   read: (chatId: string, signal: AbortSignal) => Promise<LivePageRow[] | null>;
   save: (
     chatId: string,
@@ -21,20 +16,17 @@ export interface LivePagesStoreDeps {
     changes: LivePageChanges,
     options: { signal?: AbortSignal; keepalive?: boolean },
   ) => Promise<LivePageSaveAnswer>;
-  /** Temporary and side chats are never saved, so their pages live only here. */
   isLocal: (chatId: string) => boolean;
   setTimeout: (run: () => void, ms: number) => number;
   clearTimeout: (timer: number) => void;
 }
 
-/** Pages start one at a time, so one request without an end would hold up all the others. */
 const ANSWER_LIMIT_MS = 5000;
 
 type Chat = {
   rows: Map<string, LivePageRow>;
   read: boolean;
   reading: Promise<boolean> | null;
-  /** What changed while the rows are read. It is newer than the answer. */
   meanwhile: [LivePageId, LivePageChanges][];
 };
 type Waiting = {
@@ -77,7 +69,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     return row;
   };
 
-  /** Without an answer in time a request counts as failed. */
   const limited = async <T, F>(request: (signal: AbortSignal) => Promise<T>, failed: F): Promise<T | F> => {
     const stop = new AbortController();
     let timer = 0;
@@ -99,7 +90,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   const readRows = async (chatId: string, chat: Chat): Promise<boolean> => {
     prepared ??= prepare();
     await prepared;
-    // Leaving a chat and coming straight back would read the old rows otherwise.
     for (let open = savesOf(chatId); open.length > 0; open = savesOf(chatId)) {
       await Promise.all(open.map(({ done }) => done));
     }
@@ -113,7 +103,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     return chat.read;
   };
 
-  /** One save per page at a time. What comes meanwhile goes together in the next one. */
   const send = (key: string, id: LivePageId, changes: LivePageChanges): Promise<LivePageSaveAnswer> => {
     const { chatId, messageId, pageKey } = id;
     const request = (signal: AbortSignal) => save(chatId, messageId, pageKey, changes, { signal });
@@ -135,7 +124,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   const store = {
     isLocal,
 
-    /** Reads the rows of a chat, again if they are here. False if there is no answer. */
     read(chatId: string): Promise<boolean> {
       if (isLocal(chatId)) return Promise.resolve(true);
       const chat = chatOf(chatId);
@@ -145,7 +133,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       return chat.reading;
     },
 
-    /** Whether the rows are here. The ones from before may be old while they are read again. */
     isRead(chatId: string): boolean {
       const chat = chats.get(chatId);
       return isLocal(chatId) || Boolean(chat?.read && !chat.reading);
@@ -165,7 +152,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       const key = `${chatId} ${rowKey(id)}`;
       const running = saves.get(key);
       if (closing) {
-        // The window is gone before an answer comes, so this one doesn't wait for the save on its way.
         const next = running?.next;
         if (running) running.next = null;
         const sent = save(chatId, messageId, pageKey, { ...next?.changes, ...changes }, { keepalive: true });
@@ -184,12 +170,10 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       return running.next.answer;
     },
 
-    /** The window closes: what still waits for another save goes out now. */
     flush(): void {
       for (const { id, next } of [...saves.values()]) if (next) void store.save(id, {}, true);
     },
 
-    /** A temporary chat was saved, and now its pages are too. */
     keep(chatId: string): void {
       const chat = chatOf(chatId);
       chat.read = true;
@@ -199,7 +183,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       }
     },
 
-    /** From now on the pages of this chat wait for a click, or without an id those of every chat. */
     hold(chatId?: string): void {
       if (chatId === undefined) allHeld = true;
       else held.add(chatId);

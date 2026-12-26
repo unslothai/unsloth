@@ -13771,6 +13771,40 @@ def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
     return "/".join(parts)
 
 
+_PAGE_SUFFIXES = (".html", ".htm")
+
+
+def _is_page(name: str) -> bool:
+    return name.lower().endswith(_PAGE_SUFFIXES)
+
+
+def _page_version(workdir: "str | None", name: str) -> "str | None":
+    """Hash of the stored copy of a page; None without history, so the entry keeps name and size."""
+    if not workdir or file_history.current_turn() is None:
+        return None
+    try:
+        return file_history.store().stored_version(workdir, name)
+    except Exception:
+        logger.warning("file history: could not read a page's version", exc_info = True)
+        return None
+
+
+def _file_entry(
+    workdir: "str | None",
+    name: str,
+    size: "int | None",
+    edited: bool = False,
+) -> dict:
+    """One row of the file list; a page also carries its version when history has one."""
+    entry = {"name": name, "size": size}
+    version = _page_version(workdir, name) if _is_page(name) else None
+    if version is not None:
+        entry["version"] = version
+    if edited:
+        entry["edited"] = True
+    return entry
+
+
 def _edit_file_created_sentinel(target: str, workdir: str) -> str:
     name = _edit_file_downloadable_name(target, workdir)
     if name is None:
@@ -13779,7 +13813,19 @@ def _edit_file_created_sentinel(target: str, workdir: str) -> str:
         size = os.stat(target).st_size
     except OSError:
         return ""
-    return "\n__FILES__:" + json.dumps([{"name": name, "size": size}])
+    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size)])
+
+
+def _edit_file_edited_sentinel(target: str, workdir: str) -> str:
+    """Only a page is listed after an edit, so a reply shows the version the edit left."""
+    name = _edit_file_downloadable_name(target, workdir)
+    if name is None or not _is_page(name):
+        return ""
+    try:
+        size = os.stat(target).st_size
+    except OSError:
+        return ""
+    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size, edited = True)])
 
 
 def _edit_file_parent(
@@ -14050,17 +14096,26 @@ def _edit_file(
 ) -> str:
     """Receipt can echo a model-chosen name, so it is defused before a created file is listed."""
     created: "list[str]" = []
+    edited: "list[str]" = []
     history: dict = {}
     try:
         text = _defuse_sentinels(
             _edit_file_apply(
-                arguments, session_id, disable_sandbox, created, history, edit_version = edit_version
+                arguments,
+                session_id,
+                disable_sandbox,
+                created,
+                history,
+                edit_version = edit_version,
+                edited = edited,
             )
         )
     finally:
         _history_end_file(history)
     if session_id and created:
         text += _edit_file_created_sentinel(created[0], _get_workdir(session_id))
+    elif session_id and edited:
+        text += _edit_file_edited_sentinel(edited[0], _get_workdir(session_id))
     return text
 
 
@@ -14072,6 +14127,7 @@ def _edit_file_apply(
     history: "dict | None" = None,
     *,
     edit_version = None,
+    edited: "list[str] | None" = None,
 ) -> str:
     # Receipt echoes file text, so an edit is a read; Bypass Permissions lifts containment.
     if _references_studio_credential(str(arguments.get("path") or "")):
@@ -14163,6 +14219,8 @@ def _edit_file_apply(
     )
     if error:
         return error
+    if edited is not None:
+        edited.append(target)
     if session_id:
         relative = _edit_file_downloadable_name(target, _get_workdir(session_id))
         if relative is not None:
@@ -26999,7 +27057,11 @@ def _snapshot_differs(before: tuple, after: tuple) -> bool:
     return before[2] is not None and after[2] is not None and before[2] != after[2]
 
 
-def _read_changed_file(workdir: str, name: str) -> bytes:
+def _read_changed_file(
+    workdir: str,
+    name: str,
+    limit = _SYNTAX_CHECK_MAX_BYTES,
+) -> bytes:
     """A file a call left in its workdir; no link is followed, and a pipe cannot block."""
     dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
     try:
@@ -27009,7 +27071,7 @@ def _read_changed_file(workdir: str, name: str) -> bytes:
         fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
         with os.fdopen(fd, "rb") as fh:
             regular = S_ISREG(os.fstat(fd).st_mode)
-            return fh.read(_SYNTAX_CHECK_MAX_BYTES + 1) if regular else b""
+            return fh.read(limit + 1) if regular else b""
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
@@ -27059,6 +27121,8 @@ def _created_file_sentinels(
     )
     if not changed:
         return ""
+    # Stable sort: pages go first, so the cut below never drops them.
+    changed.sort(key = lambda name: not _is_page(name))
 
     import json as _json
 
@@ -27071,7 +27135,7 @@ def _created_file_sentinels(
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:
             size = None
-        entries.append({"name": name, "size": size})
+        entries.append(_file_entry(workdir, name, size))
 
     # __IMAGES__ stays last: older clients slice from it to the end.
     out = f"\n__FILES__:{_json.dumps(entries)}"

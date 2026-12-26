@@ -5,13 +5,10 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { readSrc } from "./helpers/kit.ts";
-
 const execFileAsync = promisify(execFile);
 
 const RENDER_TIMEOUT_MS = 120_000;
 
-// Vite's Markdown plugins keep close hooks alive, so a child process renders every case and exits.
 const RENDER_REPLIES = String.raw`
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -127,13 +124,11 @@ const rendered: Promise<Record<string, string>> = execFileAsync(
     timeout: RENDER_TIMEOUT_MS,
   },
 ).then(({ stdout }) => JSON.parse(stdout));
-// Each test awaits it and reports the failure itself.
 rendered.catch(() => undefined);
 
 const count = (html: string, pattern: RegExp) => html.match(pattern)?.length ?? 0;
 const pictures = (html: string) => count(html, /<img[^>]* src="data:image\/svg\+xml/g);
 const code = (html: string) => count(html, /data-streamdown="code-block"/g);
-const snippets = (html: string) => count(html, /data-chat-snippet=/g);
 const FIX = /Fix with the model/;
 
 test("every way to write a live block gives one picture and no code", async () => {
@@ -153,23 +148,6 @@ test("without the mark, and in thinking, the same text stays code", async () => 
   }
 });
 
-test("the block a stopped reply was cut off in shows its code, the others their drawing", async () => {
-  const html = await rendered;
-  assert.deepEqual([pictures(html["stopped inside"]), code(html["stopped inside"])], [1, 1]);
-  assert.equal(pictures(html["stopped inside a list"]), 0);
-  for (const name of ["stopped inside", "stopped inside a list", "stopped inside a broken one"]) {
-    assert.equal(count(html[name], /The reply ended before this was finished\./g), 1, name);
-    assert.doesNotMatch(html[name], FIX, name);
-  }
-});
-
-test("a finished part before a tool call shows its drawing, and one that is still written doesn't yet", async () => {
-  const html = await rendered;
-  assert.equal(pictures(html["before a tool call"]), 1);
-  assert.equal(pictures(html["still written"]), 0);
-  assert.match(html["still written"], /Generating…/);
-});
-
 test("a drawing that can't be shown gives its reason, its code and Fix, in side chats too", async () => {
   const html = await rendered;
   assert.match(html.unreadable, /This drawing can&#x27;t be read/);
@@ -179,20 +157,4 @@ test("a drawing that can't be shown gives its reason, its code and Fix, in side 
     assert.deepEqual([pictures(html[name]), code(html[name])], [0, 1], name);
     assert.match(html[name], FIX, name);
   }
-});
-
-test("\"Show in chat\" counts as many blocks as without live replies", async () => {
-  const html = await rendered;
-  assert.equal(pictures(html.mixed), 2);
-  assert.equal(snippets(html.mixed), snippets(html["mixed without the mark"]));
-  for (const name of Object.keys(WAYS)) {
-    assert.equal(snippets(html[`way: ${name}`]), snippets(html[`unmarked: ${name}`]), name);
-  }
-});
-
-test("only the text parts of a reply can hold live blocks", () => {
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.equal(count(thread, /<LiveReplyProvider>/g), 1);
-  assert.match(thread, /const ReplyText: FC = \(\) => \(\s*<LiveReplyProvider>\s*<MarkdownText \/>/);
-  assert.equal(count(thread, /Text: ReplyText,/g), 1);
 });

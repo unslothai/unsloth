@@ -242,6 +242,13 @@ def test_auto_compact_settings_round_trip():
     }
 
 
+def test_live_replies_round_trip_and_refuse_a_non_boolean():
+    payload = ChatSettingsPayload.model_validate({"liveRepliesEnabled": True})
+    assert payload.model_dump(exclude_unset = True) == {"liveRepliesEnabled": True}
+    with pytest.raises(ValidationError):
+        ChatSettingsPayload.model_validate({"liveRepliesEnabled": "sometimes"})
+
+
 def test_keep_running_when_tab_closed_round_trips_and_refuses_a_non_boolean():
     payload = ChatSettingsPayload.model_validate({"keepRunningWhenTabClosed": False})
     assert payload.model_dump(exclude_unset = True) == {"keepRunningWhenTabClosed": False}

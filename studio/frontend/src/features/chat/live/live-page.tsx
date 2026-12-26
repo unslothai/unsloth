@@ -42,7 +42,6 @@ function hostList(hosts: readonly string[]): string {
   return hosts.slice(0, HOSTS_SHOWN).join(", ") + (hosts.length > HOSTS_SHOWN ? "…" : "");
 }
 
-/** Why there is no page, for the line on its card. */
 function useLineText(): (line: PageLine | { fault: PageFault; name: string }) => string {
   const t = useT();
   return (line) => {
@@ -57,7 +56,6 @@ function useLineText(): (line: PageLine | { fault: PageFault; name: string }) =>
   };
 }
 
-/** Stands where the page will run, or ran. */
 function PageCard({
   title,
   note,
@@ -104,7 +102,6 @@ function Note({ text, children }: { text: ReactNode; children: ReactNode }) {
   );
 }
 
-/** What went wrong in a page that runs, and what to do about it. */
 function PageNotes({
   view: { frame, built, errors, hosts, sites },
   onFix,
@@ -123,7 +120,6 @@ function PageNotes({
     : error.column
       ? t("settings.chat.artifacts.errorLocation", { line: error.line, column: error.column })
       : t("settings.chat.artifacts.errorLine", { line: error.line });
-  // With network access nothing of the first two is missing.
   const library = built?.missing.map(({ name }) => name).join(", ");
   const needs = library
     ? t("liveReplies.page.missingLibrary", { library })
@@ -173,16 +169,13 @@ function PageNotes({
   );
 }
 
-/** A page of a reply. It starts once the reply is finished. */
 export default function LivePage({
   fence,
   code: codeOf,
   counted,
 }: {
   fence: LiveFence;
-  /** A text as ordinary code, the way this block would show it. */
   code: (source: string) => ReactNode;
-  /** An element around it already has the attribute that "Show in chat" counts. */
   counted?: boolean;
 }) {
   const t = useT();
@@ -207,13 +200,11 @@ export default function LivePage({
 
   const askModel = useCallback(
     (text: string) => {
-      // The message box lies under an expanded page.
       close();
       addToMessageBox(text);
     },
     [close, addToMessageBox],
   );
-  /** The button goes away with the page, so the keyboard needs a place to stay. */
   const keepFocus = () => place.current?.focus({ preventScroll: true });
   const run = () => {
     if (fault) loadAgain();
@@ -231,7 +222,6 @@ export default function LivePage({
   const openBeside = () => {
     const key = `live:${page?.id.pageKey}:${messageId}`;
     const name = file ? fileNameOf(file.file) : `${title}.html`;
-    // The panel puts the pictures of a saved page in itself.
     const sandbox = file ? { sessionId: file.sessionId, file: file.file } : undefined;
     standalone(source).then(
       (code) => openHtmlInBrowser({ key, name, code, sandbox }),

@@ -4371,6 +4371,7 @@ export const es419 = {
       },
       menu: {
         createImage: "Crear imagen",
+        liveReplies: "Respuestas interactivas",
         library: "Agregar archivos de la biblioteca",
         keys: {
           title: "Atajos de teclado",
@@ -4432,6 +4433,10 @@ export const es419 = {
         "notificación avisar alerta terminado completado listo respuesta segundo plano minimizado escritorio sonido notify notification alert done finished complete ready response reply background minimized desktop sound",
       showLinkPreviews: "Vistas previas de enlaces",
       showLinkPreviewsDescription: "Mostrar vistas previas al pasar el cursor sobre los enlaces a fuentes.",
+      replyShapes: {
+        label: "Cifras, líneas de tiempo y galerías",
+        description: "En las respuestas interactivas, muestra las tablas cortas como números grandes, las listas con fechas como líneas de tiempo y los grupos de imágenes como una cuadrícula.",
+      },
       showResponseModel: "Modelo de la respuesta",
       showResponseModelDescription:
         "Muestra los detalles del modelo en las respuestas del asistente.",
@@ -4586,8 +4591,7 @@ export const es419 = {
         collapseHtmlBlocksDescription:
           "Muestra los documentos HTML completos del chat como una tarjeta que se abre en el navegador, en lugar de como código.",
         allowNetworkAccess: "Permitir acceso a la red a las páginas HTML",
-        allowNetworkAccessDescription:
-          "Permite que las páginas HTML del chat carguen scripts, estilos, fuentes y contenido multimedia externos. Desactívalo para vistas previas sin conexión.",
+        allowNetworkAccessDescription: "Permite que las páginas HTML del chat, incluidas las que están dentro de las respuestas, carguen archivos de otros sitios e intercambien datos con ellos. Las páginas dentro de las respuestas lo hacen sin un clic. Desactívalo para vistas previas sin conexión.",
         blockedBanner: "Se bloqueó {count} recurso externo de {hosts}.",
         blockedBannerPlural:
           "Se bloquearon {count} recursos externos de {hosts}.",
@@ -8841,6 +8845,55 @@ export const es419 = {
       noContent: "No hay contenido que guardar.",
       notInProject: "Este chat no está en ningún proyecto.",
     },
+  },
+  liveReplies: {
+    turnOff: "Desactivar las respuestas interactivas",
+    needsPrompt: "Agrega un prompt del sistema para usar respuestas interactivas aquí. Studio no puede leer aquí el prompt propio del modelo y no lo reemplazará.",
+    unsupported: "Este modelo no acepta un prompt del sistema, así que las respuestas interactivas no funcionan con él.",
+    names: {
+      drawing: "Dibujo",
+      page: "Página",
+    },
+    showDrawing: "Mostrar dibujo",
+    endedEarly: "La respuesta terminó antes de completar esto.",
+    failed: "No se pudo mostrar esto.",
+    unreadable: "No se puede leer este dibujo, así que aquí está su código.",
+    hiddenPart: "Una parte de este dibujo no se vería, así que aquí está su código.",
+    saveFailed: "No se pudo guardar el archivo.",
+    page: {
+      show: "Mostrar página",
+      pressRun: "Presiona Ejecutar para iniciar esta página.",
+      stoppedBefore: "La última vez, esta página se detuvo o quizá se bloqueó. Presiona Ejecutar para iniciarla.",
+      noAnswer: "Esta página no respondió durante 20 segundos, así que se detuvo.",
+      cantStart: "Esta página todavía no puede iniciarse. Si sigue así, vuelve a cargar Studio.",
+      threeRunning: "Ya hay tres páginas en ejecución. Ejecutar detiene la que se inició primero.",
+      leftAddress: "Esta página intentó abrir {address}, así que se detuvo.",
+      needsNetwork: "Esta página necesita la red: {hosts}.",
+      missingLibrary: "Esta página necesita {library}, que Studio no incluye.",
+      otherSite: "Esta página muestra otro sitio web, {hosts}, que solo funciona junto al chat.",
+      usesPrompt: "Esta página hace una pregunta con prompt(), que no funciona aquí.",
+      fileMissing: "No se encontró {name} en los archivos de este chat.",
+      fileTooLarge: "{name} es demasiado grande para mostrarlo aquí. Ábrelo desde su tarjeta.",
+      openBeside: "Abrir junto al chat",
+      startOver: "Empezar de nuevo",
+    },
+    details: {
+      title: "Respuestas interactivas",
+      allowed: "Permitido",
+      drawings: "Dibujos",
+      drawingsAndPages: "Dibujos y páginas",
+      shown: "Mostrado",
+      failed: "No se pudo dibujar",
+      endedEarly: "La respuesta terminó antes de tiempo",
+      running: "En ejecución",
+      stopped: "Detenida",
+      notStarted: "No iniciada",
+    },
+  },
+  replyShapes: {
+    asWritten: "Mostrar como se escribió",
+    showChart: "Mostrar gráfico",
+    chartFailed: "No se pudo cargar el gráfico. Inténtalo de nuevo.",
   },
   chatPage: {
     newChat: "Nuevo chat",

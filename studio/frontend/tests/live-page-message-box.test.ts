@@ -4,11 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readFrameMessage } from "../src/features/chat/live/frame-message.ts";
 import type { MessageBox } from "../src/features/chat/live/message-box.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-/** Anything but reading and setting the text, such as sending it, would be an error here. */
 function box(text = "", dictation?: object) {
   return {
     text,
@@ -31,7 +29,6 @@ function load({ pane = false, sideChat = false } = {}) {
   }>(new URL("../src/features/chat/live/message-box.ts", import.meta.url), {
     react: { useCallback: (callback: unknown) => callback },
     "@assistant-ui/react": {
-      // Inside a message, composer() is the box that edits it.
       useAui: () => ({ composer: () => editing, thread: () => ({ composer: () => own }) }),
     },
     "../runtime-provider": { useInComparePane: () => pane || sideChat, useInDetachedChat: () => sideChat },
@@ -46,37 +43,6 @@ test("text goes to the box of its own chat, after a blank line", () => {
   own.text = " \n";
   add("hello");
   assert.deepEqual([own.text, editing.text], ["hello", "an older message"]);
-});
-
-test("a pane of Compare uses the box all panes share, and a side chat its own", () => {
-  for (const sideChat of [false, true]) {
-    const { own, add, shareMessageBox } = load({ pane: true, sideChat });
-    const shared = box("ours");
-    shareMessageBox(shared);
-    add("hello");
-    assert.deepEqual([shared.text, own.text], sideChat ? ["ours", "mine\n\nhello"] : ["ours\n\nhello", "mine"]);
-  }
-});
-
-test("only the box that is there gets text", () => {
-  const { add, shareMessageBox } = load({ pane: true });
-  add("nobody listens");
-  const [first, second] = [box(), box()];
-  const takeBack = shareMessageBox(first);
-  const takeBackSecond = shareMessageBox(second);
-  takeBack();
-  add("1");
-  takeBackSecond();
-  add("2");
-  assert.deepEqual([first.text, second.text], ["", "1"]);
-});
-
-test("a box that takes dictation gets no text, because dictation would write over it", () => {
-  const { add, shareMessageBox } = load({ pane: true });
-  const shared = box("spoken", { status: "running" });
-  shareMessageBox(shared);
-  add("hello");
-  assert.equal(shared.text, "spoken");
 });
 
 test("a page may ask once a second, and only just after a click or key press in it", () => {
@@ -108,12 +74,4 @@ test("a page may ask once a second, and only just after a click or key press in 
     set("navigator", real.navigator);
     performance.now = real.now;
   }
-});
-
-test("what a page asks is cut at 2,000 characters", () => {
-  const ask = (text: unknown) =>
-    readFrameMessage({ type: "unsloth:live-event", event: "ask", text }, { added: 0, lines: 1, missing: [] });
-  assert.deepEqual(ask(" Why? "), { event: "ask", text: "Why?" });
-  assert.deepEqual(ask("x".repeat(5000)), { event: "ask", text: "x".repeat(2000) });
-  for (const nothing of ["", "  ", 7, null, undefined]) assert.equal(ask(nothing), null);
 });

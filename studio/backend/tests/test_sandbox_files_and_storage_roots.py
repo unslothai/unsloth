@@ -599,6 +599,61 @@ def test_a_tool_printing_the_files_marker_keeps_its_output():
     assert strip_result_for_model(real) == "output"
 
 
+def _page_client(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from core.inference import file_history
+    from routes import inference
+
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    history = file_history.FileHistory(str(tmp_path / "file_history"))
+    monkeypatch.setattr(file_history, "store", lambda: history)
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", _noop_async)
+
+    async def no_remote(*args, **kwargs):
+        raise AssertionError("a connected machine was asked")
+
+    monkeypatch.setattr(inference.remote_unsloth, "fetch_remote_sandbox_file", no_remote)
+    app = FastAPI()
+    app.include_router(inference.studio_router)
+    return tools, TestClient(app)
+
+
+def test_only_pages_inside_the_folder_and_up_to_8_mb_come_from_the_page_route(
+    tmp_path, monkeypatch
+):
+    tools, client = _page_client(tmp_path, monkeypatch)
+    session = "__LOCALID_pagelimits"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    (tmp_path / "secret.html").write_text("TOPSECRET")
+    (workdir / "data.csv").write_text("a,b")
+    (workdir / "folder.html").mkdir()
+    limit = 8 * 1024 * 1024
+    (workdir / "fits.HTM").write_bytes(b"x" * limit)
+    (workdir / "large.html").write_bytes(b"x" * (limit + 1))
+
+    def status(filename, version = None):
+        params = {"session_id": session, "filename": filename}
+        response = client.get(
+            "/sandbox-page", params = params | ({"version": version} if version else {})
+        )
+        assert "TOPSECRET" not in response.text
+        return response.status_code
+
+    assert status("fits.HTM") == 200
+    assert status("large.html") == status("large.html", "0" * 64) == 413
+    outside = os.path.relpath(tmp_path / "secret.html", workdir)
+    for name in ("data.csv", "folder.html", "missing.html", outside, str(tmp_path / "secret.html")):
+        assert status(name) == 404, name
+    try:
+        (workdir / "link.html").symlink_to(tmp_path / "secret.html")
+        (workdir / "inner.html").symlink_to(workdir / "fits.HTM")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable (Windows without developer mode)")
+    assert (status("link.html"), status("inner.html")) == (403, 404)
+
+
 def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
     """The UI's "Clear all chats" is the common bulk delete."""
     tools = _shared_setup_1(monkeypatch, tmp_path)

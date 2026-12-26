@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The finished page of a live block: the model's code, with Studio's script, plain styles and the
-// libraries it asks for in front of it. The model's JavaScript stays as written, only JSX is translated.
-
 import type { DefaultTreeAdapterMap } from "parse5";
 import {
   compileErrorScript,
@@ -21,16 +18,13 @@ import { pageScript } from "./page-script.ts";
 
 export interface PageTools {
   runtime: RuntimeLoader;
-  /** For scripts written in JSX inside a page. */
   compile: (source: string, lang: "tsx", signal?: AbortSignal) => Promise<CompileResult>;
-  /** For a whole jsx or tsx block. */
   compileReact: (block: {
     source: string;
     lang: "jsx" | "tsx";
     title: string;
     signal?: AbortSignal;
   }) => Promise<PreparedReactPreview>;
-  /** In WebKit an error in a script without an address says only "Script error.". */
   addressScripts?: boolean;
 }
 
@@ -42,13 +36,10 @@ export interface PageBlock {
 
 export interface LivePageOptions {
   scheme: "light" | "dark";
-  /** The colours on Studio's page as it is now, and those for a white page. */
   page: LiveColorSet;
   white: LiveColorSet;
   data: Record<string, string>;
-  /** The app's word for Close. */
   close: string;
-  /** The chat's typeface, with its file if the page has to bring it. */
   font?: PageFont;
   network: boolean;
   signal?: AbortSignal;
@@ -61,17 +52,13 @@ export interface PageFont {
 
 export interface MissingLibrary {
   name: string;
-  /** As the page writes it. */
   address: string;
 }
 
 export interface BuiltPage {
   html: string;
-  /** Its colours were chosen for a white page, so it stands on one. */
   light: boolean;
-  /** Libraries Studio has no copy of, in a page that can't load them. */
   missing: MissingLibrary[];
-  /** Lines in front of the model's code, and how many that code has. None if every line was translated. */
   added: number;
   lines: number;
 }
@@ -87,10 +74,7 @@ type Library =
   | { kind: "needless" }
   | { kind: "other"; name: string };
 
-/* ---- Which library a name or an address means ---- */
-
 const TAILWIND = "@tailwindcss/browser";
-/** Studio's copies bring what these are for. */
 const NEEDLESS = ["@babel/standalone", "prop-types", "react-is"];
 const ALIASES: Record<string, string> = {
   "three.js": "three",
@@ -109,7 +93,6 @@ const packageName = (specifier: string) =>
     .slice(0, specifier.startsWith("@") ? 2 : 1)
     .join("/");
 const withoutVersion = (part: string) => part.replace(/^(?:npm:|\*)+/, "").replace(/(?!^)@.*$/, "");
-/** "umd/react.production.min.js" as "react". */
 const fileName = (path: string) =>
   (path.split("/").pop() ?? "").replace(/\.(?:[cm]?js|[jt]sx?|css)$/i, "").replace(QUALIFIER_RE, "");
 
@@ -121,7 +104,6 @@ function urlOf(specifier: string): URL | null {
   }
 }
 
-/** The same library has another address at every CDN, but its name is always a part of the path. */
 export function libraryOf(specifier: string, available: readonly string[]): Library {
   const url = urlOf(specifier);
   if (url?.hostname === "cdn.tailwindcss.com") return { kind: "tailwind" };
@@ -148,7 +130,6 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
     return { kind: "other", name: /^(?:examples|addons)\//.test(path) ? file : `${name}/${sub}` };
   }
   if (!url) return { kind: "other", name: packageName(specifier) };
-  // Not one of ours, so this is only for the reader: the package, or the file.
   const versioned = parts.findIndex((part) => /[^@]@/.test(part));
   const folder = parts.findIndex((part) => part === "npm" || part === "libs") + 1;
   const first = /^(?:www\.)?(?:unpkg\.com|esm\.sh|esm\.run|cdn\.skypack\.dev)$/.test(url.hostname) ? 0 : -1;
@@ -158,8 +139,6 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
   if (own && parts[at - 1]?.startsWith("@")) return { kind: "other", name: `${parts[at - 1]}/${own}` };
   return { kind: "other", name: own || fileName(url.pathname) || url.hostname };
 }
-
-/* ---- What a script imports ---- */
 
 const NAMED = String.raw`(?:[\w$]+|\{[^{}]*\}|\*\s*as\s+[\w$]+)`;
 /** With only one way to read each comment, or a row of them would take ages. */
@@ -179,7 +158,6 @@ const TOKEN_RE = new RegExp(
 const VALUE_END_RE = /[\w$)\]}"'`]$/;
 const KEYWORD_RE = /^(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield)$/;
 
-/** Finds imports in JavaScript or JSX. What stands in a comment or a string isn't one. */
 export function findImports(code: string): { names: string[]; calls: number[] } {
   const names = new Set<string>();
   const calls: number[] = [];
@@ -189,7 +167,6 @@ export function findImports(code: string): { names: string[]; calls: number[] } 
     const [text, space, , fixed, , passed, call, , called, pattern] = token;
     if (space) continue;
     if (pattern && VALUE_END_RE.test(before) && !KEYWORD_RE.test(before)) {
-      // After a value this is a division.
       TOKEN_RE.lastIndex = token.index + 1;
       before = "/";
       continue;
@@ -202,30 +179,23 @@ export function findImports(code: string): { names: string[]; calls: number[] } 
   return { names: [...names], calls };
 }
 
-/* ---- Text for the page ---- */
-
 const FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif';
 const mix = (color: string, share: number, base = "transparent") => `color-mix(in srgb,${color} ${share}%,${base})`;
 const RING = "box-shadow:inset 0 0 0 1px var(--live-edge)";
-/** Text inputs, but not the ones that draw themselves. */
 const FIELDS = "input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=image],[type=button],[type=submit],[type=reset])";
 const BASE_STYLES = [
   `:root{--live-edge:${mix("var(--ink)", 14)};--live-fill:${mix("var(--ink)", 8, "var(--surface)")};` +
-    // Names that models use without setting them.
     "--bg:var(--surface);--background:var(--surface);--card:var(--surface);--border:var(--live-edge);" +
     "--text:var(--ink);--fg:var(--ink);--foreground:var(--ink);--primary:var(--accent)}",
-  // The accent a little darker, or Chromium gives a slider a black track.
   `body{box-sizing:border-box;margin:0 3px;color:var(--ink);accent-color:${mix("var(--accent)", 92, "#000")};` +
     `font:15px/1.6 var(--live-font,${FONT});-webkit-font-smoothing:antialiased;overflow-wrap:break-word}`,
   "body>svg,canvas{display:block;max-width:100%}canvas{border-radius:12px}",
-  // Without a fill, shapes and text are black.
   "svg:not([fill]){fill:currentColor}",
   "h1,h2,h3,h4,h5,h6{margin:1.2em 0 .5em;font-weight:600;line-height:1.3;letter-spacing:-.01em;text-wrap:balance}",
   "h1{font-size:1.35em}h2{font-size:1.15em}h3,h4,h5,h6{font-size:1em}",
   "p,ul,ol,table,figure{margin:.75em 0}p,li,figcaption{text-wrap:pretty}",
   "body>:first-child{margin-top:0}body>:last-child{margin-bottom:0}",
   "a{color:var(--accent)}small,figcaption,th,legend{color:var(--muted);font-size:.87em}",
-  // Both colours, so a page with its own text colour doesn't make them unreadable.
   `button,${FIELDS},select,textarea{box-sizing:border-box;max-width:100%;min-height:40px;margin:0;border:0;` +
     "color:var(--ink);font:inherit}",
   `${FIELDS},select,textarea{padding:8px 12px;border-radius:10px;background:var(--surface);${RING}}`,
@@ -235,7 +205,6 @@ const BASE_STYLES = [
   "button[aria-pressed=true]{background:var(--ink);color:var(--surface)}",
   "button:disabled{cursor:default}button:disabled:not(.good,.bad){opacity:.5}",
   ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}",
-  // A label with its value on the right and the slider below.
   "input[type=range]{width:100%;height:24px;margin:0;cursor:pointer}output{font-weight:600}",
   "label:has(>output){display:grid;grid-template-columns:1fr auto;gap:2px 12px}label>output~input{grid-column:1/-1}",
   `progress{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;overflow:hidden;background:var(--live-fill)}`,
@@ -247,7 +216,6 @@ const BASE_STYLES = [
   "fieldset{margin:0;padding:0;border:0}hr{border:0;border-top:1px solid var(--live-edge)}",
   "code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}",
   "pre{overflow:auto;padding:12px 16px;border-radius:12px;background:var(--live-fill)}",
-  // Recharts writes its greys on the elements.
   ".recharts-text{fill:var(--muted)}.recharts-cartesian-grid line{stroke:var(--live-edge)}" +
     ".recharts-default-tooltip{border:0!important;border-radius:10px;background:var(--surface)!important;" +
     "box-shadow:0 0 0 1px var(--live-edge),0 4px 12px rgb(0 0 0/.12)}",
@@ -276,13 +244,11 @@ const CLASSES: Record<string, string> = {
   good: `.good{color:var(--good)}${stated("good")}`,
   bad: `.bad{color:var(--bad)}${stated("bad")}`,
 };
-/** On the body, so a page that paints its own still covers everything. */
 const WHITE_PAGE = "body{margin:20px;background:#fff}";
 
 const style = (css: string) => `<style>@layer unsloth{${css}}</style>`;
 const script = (code: string) => `<script>${escapeInlineScript(code)}</script>`;
 
-/** `css`: the page's own. The colours come last, right in front of Studio's script, which changes them with the theme. */
 function styles(
   scheme: "light" | "dark",
   colors: LiveColorSet,
@@ -319,7 +285,6 @@ function connectLibraries(names: Record<string, string>, own: ImportMap, globals
     const createRoot = (container: object, options?: object) => create(container, { ...hooks, ...options });
     const hydrateRoot = (container: object, content: unknown, options?: object) =>
       hydrate(container, content, { ...hooks, ...options });
-    // React 19 has neither of these, and older pages use them.
     const roots = new WeakMap<object, { render: (content: unknown) => void; unmount: () => void }>();
     const render = (content: unknown, container: object, done?: () => void) => {
       const root = roots.get(container) ?? createRoot(container);
@@ -361,7 +326,6 @@ function connectLibraries(names: Record<string, string>, own: ImportMap, globals
   for (const name of globals) (window as unknown as Record<string, unknown>)[name] = objects[name]();
 }
 
-/** The name a library has for scripts that aren't modules. */
 const GLOBALS: Record<string, string> = {
   react: "React",
   "react-dom": "ReactDOM",
@@ -372,20 +336,15 @@ const GLOBALS: Record<string, string> = {
   three: "THREE",
 };
 
-/* ---- Colours that were chosen for a white page ---- */
-
 const COLOR_ATTRIBUTES = { fill: "fill", stroke: "stroke", "stop-color": "stop-color", color: "color", bgcolor: "background" };
-/** With what they stand for if the page doesn't set them. */
 const KNOWN_NAME_RE = /var\(\s*--(?:bg|background|card|border|text|fg|foreground|primary)\s*,(?:[^()]|\([^()]*\))*\)/g;
 
 const needsWhite = (css: string) =>
   cssNeedsWhite(css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ").replace(KNOWN_NAME_RE, " "));
 
-/** In JSX a style sheet is a text. */
 const jsxSheets = (source: string): string =>
   Array.from(source.matchAll(/<style\b[^<>]*>([\s\S]*?)(?:<\/style>|$)/g), ([, body]) => body).join("\n");
 
-/** And a style an object. */
 function jsxNeedsWhite(source: string): boolean {
   const objects = Array.from(source.matchAll(/\bstyle\s*=\s*\{\{([\s\S]*?)(?:\}\}|$)/g), ([, body]) =>
     body.replace(/([a-z])([A-Z])/g, "$1-$2").replace(/,(?![^(]*\))/g, ";"),
@@ -393,11 +352,8 @@ function jsxNeedsWhite(source: string): boolean {
   return [...objects, jsxSheets(source)].some(needsWhite);
 }
 
-/* ---- Reading a page ---- */
-
 const LINE_RE = /\r\n|\r|\n/g;
 const breaksIn = (text: string) => text.match(LINE_RE)?.length ?? 0;
-/** The lines above a place, and the characters in front of it on its own. */
 function placeOf(text: string, offset: number): { line: number; column: number } {
   const before = text.slice(0, offset);
   const start = Math.max(before.lastIndexOf("\n"), before.lastIndexOf("\r")) + 1;
@@ -427,7 +383,6 @@ function readImportMap(text: string): ImportMap {
   }
 }
 
-/** Where an import map points a name. The longest folder wins, as in browsers. */
 function mapped(name: string, { imports }: ImportMap): string {
   if (typeof imports[name] === "string") return imports[name];
   const folder = Object.keys(imports)
@@ -436,7 +391,6 @@ function mapped(name: string, { imports }: ImportMap): string {
   return folder ? imports[folder] + name.slice(folder.length) : name;
 }
 
-/** Otherwise the library brings a second React, and its hooks fail. */
 function withOurReact(address: string): string {
   if (!/^https:\/\/esm\.sh\//.test(address) || /[?&]external=/.test(address)) return address;
   return `${address}${address.includes("?") ? "&" : "?"}external=react,react-dom`;
@@ -444,7 +398,6 @@ function withOurReact(address: string): string {
 
 const LABEL_RE = /<label\b[^>]*\stext\s*=/i;
 
-/** Names the parts of a picture as in a drawing. Pictures that a script writes stay as they are. */
 function placeLabels(source: string): string {
   if (!LABEL_RE.test(source) || typeof DOMParser === "undefined") return source;
   return source
@@ -466,20 +419,17 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
   const { available } = runtime;
   const reactNames = available.filter((name) => /^react(?:-dom)?(?:\/|$)/.test(name));
 
-  /** The library files in load order. All but three.js need React in front of them. */
   const loadLibraries = async (ids: readonly string[]): Promise<string> => {
     const { names } = runtime.resolve(ids);
     const files = ids.every((id) => packageName(id) === "three") ? names.filter((name) => name !== "react") : names;
     return (await Promise.all(files.map(runtime.load))).map(script).join("");
   };
 
-  /** What goes before the model's code, once it is known whether it needs white and what its own CSS is. */
   type Front = (light: boolean, css: string) => string;
 
   interface How {
     front: Front;
     network: boolean;
-    /** Give the model's scripts an address. */
     address: boolean;
     signal?: AbortSignal;
   }
@@ -517,7 +467,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         if (attribute(element, "type") === "text/tailwindcss") tailwind = true;
       }
       if (network && element.tagName === "link" && /\bstylesheet\b/i.test(attribute(element, "rel") ?? "")) {
-        // What it says is unknown, but only one for a font names no colour.
         if (!/font/i.test(attribute(element, "href") ?? "")) light = true;
       }
       if (element.tagName !== "script") continue;
@@ -541,7 +490,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         cut(element);
       } else if (/^$|^module$|(?:java|ecma)script$/.test(type)) {
         for (const name of findImports(textOf(element)).names) imported.add(name);
-        // With an address, the others would start to count.
         const counts = ["src", "async", "defer", "integrity"].some((name) => attribute(element, name) !== undefined);
         if (addressed && type !== "module" && !counts) plain.push(element);
       }
@@ -549,7 +497,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
 
     let end = "";
     if (translate.length > 0) {
-      // On the page's own lines, so a compile error names the right one.
       let code = "";
       for (const element of translate) {
         const location = element.sourceCodeLocation;
@@ -564,7 +511,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       // The compiler takes no import(), so for it the browser's own goes by another name.
       const { calls } = findImports(code);
       for (const at of [...calls].reverse()) code = `${code.slice(0, at)}_load_${code.slice(at + "import".length)}`;
-      // JSX is a part of TSX, and some of these scripts have types.
       const result = await compile(code, "tsx", signal);
       if (result.status === "unavailable") return { reason: result.reason };
       if (result.status === "error") {
@@ -577,7 +523,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       }
     }
 
-    // Names in the map for what the page loads itself, and those it asks us for.
     const others: string[] = [];
     for (const name of imported) {
       const address = mapped(name, own);
@@ -592,7 +537,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       missing.push({ name: library.kind === "other" ? library.name : packageName(name), address });
     }
     if (network && others.length > 0) {
-      // What the page loads may import these by the names the page's map gives them.
       for (const [name, address] of Object.entries(own.imports)) {
         const library = [address, name].map((entry) => libraryOf(entry, available)).find(({ kind }) => kind === "shipped");
         if (library?.kind === "shipped" && !name.endsWith("/")) wanted.set(name, library.id);
@@ -608,7 +552,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
 
     let libraries = "";
     if (tailwind) {
-      // Pages set colours on it. They aren't applied, but the script goes on.
       libraries += script("window.tailwind={}") + script(await runtime.load(runtime.tailwind));
     }
     if (wanted.size > 0) libraries += await loadLibraries([...new Set(wanted.values())]);
@@ -617,11 +560,9 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       libraries += script(`(${connectLibraries.toString()})(${settings.join(",").replace(/</g, "\\u003c")});`);
     }
 
-    // Without a doctype, or with a very old one, the height could never shrink.
     const doctype = page.childNodes.find((node) => node.nodeName === "#documentType")?.sourceCodeLocation;
     const at = doctype?.endOffset ?? 0;
     light ||= tailwind;
-    // Lines and columns after it stay the page's own.
     const inFront = `${front(light, css)}${libraries}\n${" ".repeat(placeOf(source, at).column)}`;
     const added = breaksIn(inFront) - breaksIn(source.slice(doctype?.startOffset ?? 0, at));
 
@@ -633,7 +574,6 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       const tag = element.sourceCodeLocation?.startTag;
       if (!tag) continue;
       const { line, column } = placeOf(source, tag.endOffset);
-      // On the page's own lines too, and without halves of a character, which have no address.
       const code = "\n".repeat(added + line) + " ".repeat(column) + textOf(element).replace(/\p{Cs}/gu, "\ufffd");
       const offset = tag.startOffset + "<script".length;
       const text = ` src="data:text/javascript;charset=utf-8,${encodeURIComponent(code)}"`;
@@ -677,20 +617,17 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       return page;
     } catch (error) {
       if (how.signal?.aborted) throw error;
-      // A library file that didn't load, or a compiler that failed.
       return { reason: "failed" } satisfies NoPage;
     }
   };
 
   return {
-    /** For the frame in a reply. */
     livePage: (block: PageBlock, { scheme, page, white, data, close, font, network, signal }: LivePageOptions) => {
       const front: Front = (light, css) =>
         styles(light ? "light" : scheme, light ? white : page, { light, css, font }) +
         script(pageScript({ data, close, network }));
       return build(block, { front, network, address: addressScripts, signal });
     },
-    /** For the side panel and for a file: light, with nothing of Studio in it. */
     standalonePage: (block: PageBlock, { white, signal }: Pick<LivePageOptions, "white" | "signal">) => {
       const front: Front = (_, css) => styles("light", white, { light: true, css }) + script("window.ask=()=>{}");
       return build(block, { front, network: true, address: false, signal });

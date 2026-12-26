@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
 import ts from "./helpers/typescript.mjs";
 
+import { fenceLanguage } from "../src/features/chat/artifacts/html-fences.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const MARKDOWN_TEXT = readSrc("components/assistant-ui/markdown-text.tsx");
@@ -39,6 +40,8 @@ function chatPre(): Components["pre"] {
     exports: {} as { render: Components["pre"] },
     React,
     cloneElement: React.cloneElement,
+    fenceLanguage,
+    useLiveReply: () => null,
     isValidElement: React.isValidElement,
     useIsCodeFenceIncomplete,
     trimTrailingNewlines: (text: string) => text.replace(/\n+$/, ""),

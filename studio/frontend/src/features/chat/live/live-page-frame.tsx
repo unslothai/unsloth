@@ -13,7 +13,6 @@ import { liveColors, subscribeLiveColors } from "./live-colors";
 import { mayAsk } from "./message-box";
 import type { ManagedPage, PageView } from "./page-manager";
 
-/** The outer frame of a page. Its key is the id of the start, because every start needs a new frame. */
 export function LivePageFrame({
   page,
   frame,
@@ -36,7 +35,6 @@ export function LivePageFrame({
   const element = useRef<HTMLIFrameElement>(null);
   const colors = useSyncExternalStore(subscribeLiveColors, liveColors, liveColors);
   const light = built?.light === true;
-  // A page with a background of its own is as dark or light as that, whatever the theme is.
   const scheme = ground ? (hexLuminance(ground) < 0.2 ? "dark" : "light") : light ? "light" : colors.scheme;
   const inTheme = scheme === colors.scheme && (scheme === "dark" || !light);
   const theme = inTheme ? colors.page : scheme === "dark" ? colors.dark : colors.white;

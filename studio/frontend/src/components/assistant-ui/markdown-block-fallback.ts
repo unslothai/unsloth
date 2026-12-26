@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { fenceLanguage } from "../../features/chat/artifacts/html-fences.ts";
+
 /** What a Markdown block shows when it cannot render: its own source, fence scaffolding removed. */
 
 export type MarkdownBlockFallback = {
   text: string;
   language: string | null;
+  info: string;
   fenced: boolean;
 };
 
@@ -92,15 +95,20 @@ function closesFenceAt(
 export function markdownBlockFallback(content: string): MarkdownBlockFallback {
   const open = openingFence(content);
   if (!open) {
-    return { text: content, language: null, fenced: false };
+    return { text: content, language: null, info: "", fenced: false };
   }
   const body = fenceBody(open.body, open.marker);
   // The fence closed before the block ended, so the block's own source is the readable form.
   if (body === null) {
-    return { text: content, language: null, fenced: false };
+    return { text: content, language: null, info: "", fenced: false };
   }
-  const language = open.info.trim().split(/\s+/)[0] || null;
-  return { text: stripIndent(body, open.indent), language, fenced: true };
+  const language = fenceLanguage(open.info) || null;
+  return {
+    text: stripIndent(body, open.indent),
+    language,
+    info: open.info,
+    fenced: true,
+  };
 }
 
 /**

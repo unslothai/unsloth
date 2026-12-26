@@ -3,6 +3,7 @@
 
 import type { useAui } from "@assistant-ui/react";
 import { withSavedAttachmentOriginals } from "../attachment-originals";
+import { livePages } from "../live/live-pages";
 import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { isThreadIncognito } from "./chat-history-storage";
@@ -16,6 +17,7 @@ export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise
     modelType: "base",
     messages: aui.thread().export().messages,
   });
+  livePages.keep(threadId);
   if (aui.threadListItem().getState().remoteId !== threadId) return;
   // Patch the current thread rather than import the earlier export, which would undo later edits.
   const thread = aui.thread();

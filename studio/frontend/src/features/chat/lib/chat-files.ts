@@ -23,8 +23,17 @@ import {
   matchesSearch,
   searchTerms,
 } from "../../../lib/search-match.ts";
-import { isRenderableRenderHtmlToolPart } from "../artifacts/html-fences.ts";
+import {
+  fenceLanguage,
+  isRenderableRenderHtmlToolPart,
+  type LiveFence,
+  liveFence,
+} from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
+import { cutOffLiveSource, liveFenceOf, liveSource } from "../live/live-fences.ts";
+import { liveMarkOf } from "../live/live-replies.ts";
+import { type LiveNames, liveTitle, pageFileName } from "../live/live-text.ts";
+import { endedEarlyInPart } from "../utils/continuation.ts";
 import { userPromptText } from "../utils/rewind.ts";
 
 export type ChatFileKind = "code" | "html" | "image" | "file";
@@ -44,6 +53,7 @@ export type ChatFile = {
   location?: FileLocation;
   prompt: FilePrompt | null;
   text?: string;
+  live?: LiveFence & { cutOff: boolean };
   dataUrl?: string;
   sizeBytes?: number;
   sandbox?: { sessionId: string; name: string };
@@ -91,7 +101,11 @@ type MessageLike = {
   id: string;
   role: string;
   content: readonly unknown[];
+  status?: { type: string };
+  metadata?: unknown;
 };
+
+export type LiveListing = { names: LiveNames; pages: boolean };
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;
@@ -102,7 +116,7 @@ const SNIPPET_MARKDOWN_OPTIONS = {
   mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
 };
 
-type CodeBlock = { language: string | null; source: string };
+type CodeBlock = { language: string | null; source: string; meta?: string };
 
 // Reopened chats re-import messages as new objects, so cache by text (LRU, bounded by entries and chars).
 export const FENCE_CACHE_MAX_ENTRIES = 1024;
@@ -132,7 +146,8 @@ function cachedCodeFences(markdown: string): readonly CodeBlock[] {
   }
   const blocks = parseCodeFences(markdown);
   const chars = blocks.reduce(
-    (sum, block) => sum + block.source.length + (block.language?.length ?? 0),
+    (sum, block) =>
+      sum + block.source.length + (block.language?.length ?? 0) + (block.meta?.length ?? 0),
     markdown.length,
   );
   if (chars > FENCE_CACHE_MAX_CHARS) {
@@ -193,7 +208,8 @@ function parseCodeFences(markdown: string): CodeBlock[] {
         const note = footnotes.get(node.identifier);
         if (note) sections.add(note);
       } else if (node.value.trim()) {
-        blocks.push({ language: node.lang ?? null, source: node.value });
+        const meta = node.meta && liveFenceOf(node, true) ? { meta: node.meta } : {};
+        blocks.push({ language: node.lang ?? null, source: node.value, ...meta });
       }
     }
   }
@@ -249,7 +265,7 @@ function receiptDiff(text: unknown): string | undefined {
   return receipt.includes("\n") && body.trim() ? body : undefined;
 }
 
-const messageCache = new WeakMap<object, (Found | EditReceipt)[]>();
+const messageCache = new WeakMap<object, { files: (Found | EditReceipt)[]; listing: string }>();
 const promptCache = new WeakMap<MessageLike, FilePrompt>();
 
 function filePrompt(message: MessageLike): FilePrompt {
@@ -316,26 +332,59 @@ function sessionFromTurn(message: MessageLike): string | null | undefined {
   return session;
 }
 
-function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
+function textPartFiles(
+  message: MessageLike,
+  partIndex: number,
+  text: string,
+  live: LiveListing | undefined,
+): Found[] {
+  const blocks = extractCodeFences(text);
+  const reply = { ...message, parts: message.content as { type: string }[] };
+  const cutOff = live && endedEarlyInPart(reply, partIndex) ? cutOffLiveSource(text, live.pages) : null;
+  return blocks.flatMap((block, blockIndex): Found[] => {
+    const file = {
+      id: `${message.id}:${partIndex}:${blockIndex}`,
+      messageId: message.id,
+      location: { partIndex, blockIndex, blockCount: blocks.length },
+      text: block.source,
+    };
+    const firstLine = [block.language, block.meta].filter(Boolean).join(" ");
+    const fence = live ? liveFence(firstLine, block.source, live.pages) : null;
+    if (live && fence) {
+      const page = fence.kind === "page";
+      if (page && pageFileName(fence.source)) return [];
+      return [
+        {
+          ...file,
+          name: getArtifactFilename({ title: liveTitle(fence, live.names) }, page ? "html" : "svg"),
+          kind: page ? "html" : "image",
+          live: { ...fence, cutOff: cutOff === liveSource(fence.source) },
+        },
+      ];
+    }
+    const language = fenceLanguage(block.language ?? "");
+    const isHtml = language.toLowerCase() === "html";
+    return [
+      {
+        ...file,
+        name: isHtml ? "snippet.html" : getCodeFilename(language),
+        kind: isHtml ? "html" : "code",
+      },
+    ];
+  });
+}
+
+function collectMessageFiles(message: MessageLike, listing?: LiveListing): (Found | EditReceipt)[] {
+  const live = listing && liveMarkOf(message.metadata) ? listing : undefined;
+  const key = live ? [live.names.drawing, live.names.page, live.pages].join("\0") : "";
   const cached = messageCache.get(message);
-  if (cached) return cached;
+  if (cached?.listing === key) return cached.files;
   const found: (Found | EditReceipt)[] = [];
   message.content.forEach((raw, partIndex) => {
     const part = raw as PartLike;
     const base = `${message.id}:${partIndex}`;
     if (part.type === "text" && typeof part.text === "string") {
-      const blocks = extractCodeFences(part.text);
-      blocks.forEach((block, blockIndex) => {
-        const isHtml = block.language?.toLowerCase() === "html";
-        found.push({
-          id: `${base}:${blockIndex}`,
-          name: isHtml ? "snippet.html" : getCodeFilename(block.language),
-          kind: isHtml ? "html" : "code",
-          messageId: message.id,
-          location: { partIndex, blockIndex, blockCount: blocks.length },
-          text: block.source,
-        });
-      });
+      found.push(...textPartFiles(message, partIndex, part.text, live));
       return;
     }
     // Data URLs only: a remote URL's download link can navigate Studio away instead of saving.
@@ -436,11 +485,15 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       });
     }
   });
-  messageCache.set(message, found);
+  messageCache.set(message, { files: found, listing: key });
   return found;
 }
 
-function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly ChatFolder[]) {
+function sessionsByFilePath(
+  messages: readonly MessageLike[],
+  folders: readonly ChatFolder[],
+  live: LiveListing | undefined,
+) {
   const paths = new Map<string, Set<string>>();
   function remember(path: string, session: string) {
     const sessions = paths.get(path);
@@ -452,7 +505,7 @@ function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly 
   }
   for (const message of messages) {
     if (message.role !== "assistant") continue;
-    for (const file of collectMessageFiles(message)) {
+    for (const file of collectMessageFiles(message, live)) {
       if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, file.sandbox.sessionId);
     }
   }
@@ -466,6 +519,7 @@ function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly 
 export function collectChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[] = [],
+  live?: LiveListing,
 ): ChatFile[] {
   const files = new Map<string, ChatFile>();
   const used = new Set<string>();
@@ -504,7 +558,7 @@ export function collectChatFiles(
     if (message.role === "user") {
       user = message;
     } else if (message.role === "assistant") {
-      const found = collectMessageFiles(message);
+      const found = collectMessageFiles(message, live);
       if (found.length) {
         const prompt = user ? filePrompt(user) : null;
         const turnSession = found.some((file) => "editPath" in file && !file.sessionId)
@@ -512,7 +566,7 @@ export function collectChatFiles(
           : undefined;
         for (const file of found) {
           if ("editPath" in file) {
-            editPaths ??= sessionsByFilePath(messages, folders);
+            editPaths ??= sessionsByFilePath(messages, folders, live);
             const sessions = editPaths.get(file.editPath);
             // Older receipts did not record a session. Never guess between two folders.
             const recorded = file.sessionId ?? turnSession;
@@ -673,9 +727,10 @@ export function scheduleChatFiles(
   folders: readonly ChatFolder[],
   done: (files: ChatFile[]) => void,
   {
+    live,
     sliceMs = 8,
     schedule = idleSchedule,
-  }: { sliceMs?: number; schedule?: Schedule } = {},
+  }: { live?: LiveListing; sliceMs?: number; schedule?: Schedule } = {},
 ): () => void {
   let cancelled = false;
   let next = 0;
@@ -684,11 +739,11 @@ export function scheduleChatFiles(
     const end = performance.now() + sliceMs;
     do {
       const message = messages[next];
-      if (message && message.role === "assistant") collectMessageFiles(message);
+      if (message && message.role === "assistant") collectMessageFiles(message, live);
       next += 1;
     } while (next < messages.length && performance.now() < end);
     if (next < messages.length) schedule(step);
-    else done(collectChatFiles(messages, folders));
+    else done(collectChatFiles(messages, folders, live));
   };
   schedule(step);
   return () => {

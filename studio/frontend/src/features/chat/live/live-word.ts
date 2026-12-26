@@ -5,7 +5,6 @@
 
 const LIVE_WORD_RE = /(?:```|~~~)[\t ]*(?:svg|html|xml|jsx|tsx)(?:[\t ]+|[-:])live(?!\S)/i;
 
-/** A quick search: might this text hold a live block? */
 export function mayHoldLive(text: string): boolean {
   return LIVE_WORD_RE.test(text);
 }

@@ -12,9 +12,6 @@ import {
 } from "../../lib/written-numbers.ts";
 import { sandboxFileForSrc } from "./sandbox-files.ts";
 
-/** Which ordinary Markdown has a richer form, read from the tree that Streamdown draws. */
-
-// Stands for what has no text, such as an image or a formula, so that no number is read around it.
 const NO_TEXT = "\uFFFC";
 const RAISED = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 const LOWERED = "₀₁₂₃₄₅₆₇₈₉";
@@ -28,7 +25,6 @@ function find(node: Element, tag: string): Element | undefined {
   return undefined;
 }
 
-/** The TeX of a formula if it is plain text, such as "5.4". */
 function formulaText(node: Element): string {
   const [tex] = find(node, "annotation")?.children ?? [];
   return tex?.type === "text" && !/[\\{}^_&]/.test(tex.value) ? tex.value : NO_TEXT;
@@ -38,7 +34,6 @@ function digits(text: string, of: string): string {
   return text.replace(/[0-9]/g, (digit) => of[Number(digit)] ?? digit);
 }
 
-/** The text a reader sees. Raised and lowered digits stay apart from the number beside them. */
 export function textOf(node: ElementContent): string {
   if (node.type === "text") return node.value;
   if (node.type !== "element") return "";
@@ -59,7 +54,6 @@ function elements(node: Element, ...tags: string[]): Element[] {
 
 export type TableCells = { headers: Element[]; rows: Element[][] };
 
-/** The cells of a table with one header row and no merged cells. */
 export function cellsOf(table: Element): TableCells | null {
   const rows = elements(table, "thead", "tbody", "tfoot").flatMap((section) =>
     elements(section, "tr").map((row) => ({
@@ -77,7 +71,6 @@ export function cellsOf(table: Element): TableCells | null {
   return { headers: first.cells, rows: rest.map((row) => row.cells) };
 }
 
-/** How many figures a table shows: one row of 2 to 6 short cells, at least one of them a number. Otherwise 0. */
 export function figuresIn(table: Element): number {
   const cells = cellsOf(table);
   if (cells?.rows.length !== 1) return 0;
@@ -97,37 +90,31 @@ export function figuresIn(table: Element): number {
 export type ChartSeries = {
   name: string;
   values: number[];
-  /** The numbers as the cells write them. */
   texts: string[];
 };
 
-/** What is drawn on one scale: up to four columns with one unit. */
 export type ChartPanel = { unit: string; series: ChartSeries[] };
 
 export type TableNumbers = {
   labels: string[];
   panels: ChartPanel[];
-  /** Where the labels stand along a line: at their own numbers, or one after the other from the oldest date. */
   readonly positions: number[];
   readonly kind: "bars" | "line";
 };
 
 const NUMBER_HEADER = /(?:^|[\s_-])(?:ids?|uuid|no\.|nr\.?|n[°º]\.?)$|[#№]$|^(?:编号|編號|序号|序號|番号|번호)$/i;
 const CAMEL_CASE_ID = /[a-z]I[dD]$/;
-/** Digits that begin with a zero, or 9 and more in a row. */
 const ID_DIGITS = /(?<![\d.,'’\u066B\u066C\s])(?:0\d|\d{9})/;
 const PANEL_SERIES = 4;
 const PANEL_RANGE = 10;
 
 const largest = (values: number[]) => values.reduce((top, value) => Math.max(top, Math.abs(value)), 0);
 
-/** Whether a column still shows on the scale of a panel. */
 function fitsScale({ series }: ChartPanel, values: number[]): boolean {
   const tops = [...series.map((other) => largest(other.values)), largest(values)].filter((top) => top > 0);
   return tops.length === 0 || Math.max(...tops) <= PANEL_RANGE * Math.min(...tops);
 }
 
-/** The numbers of a table as a chart, or null for a table without any that can be drawn. */
 export function chartOf(table: Element, locale: string): TableNumbers | null {
   const cells = cellsOf(table);
   if (!cells || cells.rows.length < 2) return null;
@@ -144,7 +131,6 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
     numbers[at]?.values.every((value) => isYearNumber(value, locale)) === true;
   const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at);
 
-  // A first column that only counts the rows leaves the labels to names beside it.
   const counts = columns[0].every((text, row) => asciiDigits(text).replace(/^#|[.)]$/g, "") === String(row + 1));
   const labelled = counts && names.length > 1 && !areValues(1) ? 1 : 0;
   const panels: ChartPanel[] = [];
@@ -169,7 +155,6 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   return {
     labels,
     panels,
-    // Both are read when the chart is drawn. The first date ever read takes some 50 ms.
     get positions() {
       if (own) return own;
       const backwards = this.kind === "line" && runsBackwards(labels);
@@ -181,13 +166,11 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   };
 }
 
-/** Where an element stands in its block. Streamdown's blocks compare places too, not elements. */
 export function placeOf(node: Element | undefined): string {
   const start = node?.position?.start;
   return start ? `${start.line}:${start.column}` : "";
 }
 
-/** The bold text that an item begins with. Around its text can be a paragraph, or a span for its direction. */
 function boldStart(item: Element): string | null {
   const first = item.children.find((child) => child.type !== "text" || child.value.trim() !== "");
   if (first?.type !== "element") return null;
@@ -196,17 +179,13 @@ function boldStart(item: Element): string | null {
 }
 
 export type DatedList = {
-  /** The places of its items, in their order. */
   items: readonly string[];
-  /** A date is too long for one line beside its text. */
   long: boolean;
 };
 
-/** A list of 3 or more items that each start with a bold date or time. */
 export function datedListOf(list: Element): DatedList | null {
   const items = elements(list, "li");
   if (items.length < 3) return null;
-  // "1969:" and "1969 –" are dates too.
   const dates = items.map((item) => boldStart(item)?.replace(/[\s:：–—-]+$/, ""));
   if (!dates.every(Boolean) || !dates.every((date = "") => isWrittenDate(date))) return null;
   const places = items.map(placeOf);
@@ -216,7 +195,6 @@ export function datedListOf(list: Element): DatedList | null {
 
 export type GalleryPicture = { src: string; alt: string };
 
-/** An image from Studio's gallery, or the still picture of a gallery video. */
 const STUDIO_PICTURE = /\/(?:images\/gallery\/[^/?#]+\/file(?:-signed)?|video\/gallery\/[^/?#]+\/frame)(?:[?#]|$)/;
 
 function isStored(src: string): boolean {
@@ -227,7 +205,6 @@ function isStored(src: string): boolean {
   );
 }
 
-/** The pictures of a paragraph of 2 or more stored images and nothing else. */
 export function galleryOf(paragraph: Element): GalleryPicture[] | null {
   const pictures: GalleryPicture[] = [];
   for (const child of paragraph.children) {

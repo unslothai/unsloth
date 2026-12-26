@@ -28,14 +28,11 @@ import { type ManagedPage, type PageManager, createPageManager, newView } from "
 import { type LoadedPage, type PageFault, type SavedPage, loadSavedPage, savedPageKey, withPictures } from "./python-page";
 
 const MIN_HEIGHT = 40;
-/** Until a page says how high it is. As high as a preview. */
 const FIRST_HEIGHT = 400;
-/** How much of the chat's height a page may take. */
 const CHAT_SHARE = 0.8;
 
 let manager: PageManager | null = null;
 
-/** One for all chat panes of this window. */
 function pageManager(): PageManager {
   if (manager) return manager;
   const created = createPageManager({
@@ -70,18 +67,15 @@ function pageManager(): PageManager {
   return created;
 }
 
-/** A page that is on Studio's page now. */
 export function findLivePage(...page: Parameters<PageManager["find"]>): ManagedPage | undefined {
   return manager?.find(...page);
 }
 
-/** The height a page may have in this chat. */
 function useHeightLimit(place: RefObject<HTMLElement | null>): number {
   const [limit, setLimit] = useState(Number.POSITIVE_INFINITY);
   useLayoutEffect(() => {
     const chat = place.current?.closest(".aui-thread-viewport") ?? document.documentElement;
     const measure = () => {
-      // A hidden chat has no height, and its pages keep theirs.
       if (chat.clientHeight > 0) setLimit(Math.round(chat.clientHeight * CHAT_SHARE));
     };
     measure();
@@ -92,13 +86,11 @@ function useHeightLimit(place: RefObject<HTMLElement | null>): number {
   return limit;
 }
 
-/** A page without a title goes by the name of its file. */
 function titleOf(fence: LiveFence, file: LoadedPage | null, names: LiveNames): string {
   if (!file) return liveTitle(fence, names);
   return liveTitle({ kind: "page", lang: "html", source: file.source }, { ...names, page: fileNameOf(file.file) });
 }
 
-/** The file that a block names, loaded once somebody can see its place. */
 function usePageFile(saved: readonly SavedPage[] | null, wanted: boolean) {
   const [answer, setAnswer] = useState<{ saved: typeof saved; found: LoadedPage | PageFault } | null>(null);
   const found = answer?.saved === saved ? answer.found : null;
@@ -116,10 +108,8 @@ function usePageFile(saved: readonly SavedPage[] | null, wanted: boolean) {
   return { file, fault, loadAgain: () => setAnswer(null) };
 }
 
-/** Connects a page of a finished reply to the manager. Without `page`, nobody has decided about it yet. */
 export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | null>, expanded: boolean) {
   const { messageId = "", mark = null, running = true } = useLiveReply() ?? {};
-  // A chat without a saved id has no rows either, and its pages wait for a click.
   const chatId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
 
   const chatActive = useChatActive();
@@ -136,13 +126,11 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
     observer.observe(place.current);
     return () => observer.disconnect();
   }, [place]);
-  // A raised page has left the scrolling chat, but nothing covers it.
   const inChat = expanded || (visible && chatActive);
 
   const { source: written, lang: writtenLang, kind } = fence;
   const saved = useSavedPages(written);
   const { file, fault, loadAgain } = usePageFile(saved, seen && !running);
-  // Null until the file is there.
   const source = saved ? (file?.source ?? null) : written;
   const lang = saved ? "html" : writtenLang;
   const savedKey = saved && savedPageKey(file ?? saved[0]);
@@ -154,7 +142,6 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
   );
 
   const [page, setPage] = useState<ManagedPage | null>(null);
-  // The saved height counts from the first picture on, or the chat would jump.
   const first = useMemo(
     () => newView(hash === null ? null : (livePages.row({ chatId, messageId, pageKey: hash })?.height ?? null)),
     [chatId, messageId, hash],
@@ -184,8 +171,6 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
     () => first,
   );
   const height = Math.max(MIN_HEIGHT, Math.min(view.height ?? FIRST_HEIGHT, useHeightLimit(place)));
-  // The height of a file without a hash isn't known until it is loaded. It takes no more space than its
-  // card if it will wait for a click.
   const starts = mark === "pages" && !livePages.isLocal(chatId);
   const hasPlace = view.height !== null || (saved !== null && savedPageKey(saved[0]) === null && starts);
   return {
@@ -193,10 +178,8 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
     view,
     onScreen: inChat && !covered,
     height,
-    /** The height of its place before it runs, if that is known. */
     placeHeight: hasPlace && !running && !fault && view.state === "loading" ? height : undefined,
     title,
-    /** What Code and Copy give: the page, or only its name as long as its file isn't there. */
     source: source ?? written,
     lang,
     file,

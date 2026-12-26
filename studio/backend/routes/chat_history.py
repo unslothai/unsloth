@@ -11,7 +11,17 @@ import re
 import sqlite3
 from typing import Annotated, Any, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
@@ -98,7 +108,11 @@ from storage.studio_db import (
     list_chat_messages_for_threads,
     count_chat_messages_for_threads,
     list_chat_threads,
+    LIVE_PAGE_DATA_MAX_BYTES,
+    encode_live_page_data,
+    list_live_pages,
     remap_chat_thread_document_ids,
+    save_live_page,
     set_chat_project_working_folder,
     project_working_folder_status,
     ProjectWorkingFolderConflictError,
@@ -603,6 +617,27 @@ class ChatMessageListResponse(BaseModel):
     messages: list[ChatMessage]
 
 
+class LivePageChanges(BaseModel):
+    # Only the fields the client sent are saved: a missing key and a null value differ.
+    model_config = ConfigDict(extra = "forbid")
+    startMark: bool = False
+    height: Optional[int] = Field(default = None, ge = 0, le = 100_000)
+    data: Optional[dict[str, str]] = None
+
+
+class ChatLivePage(BaseModel):
+    messageId: str
+    pageKey: str
+    startMark: bool
+    height: Optional[int] = None
+    data: Optional[dict[str, str]] = None
+    updatedAt: int
+
+
+class ChatLivePagesResponse(BaseModel):
+    pages: list[ChatLivePage]
+
+
 class ChatMessageSyncRequest(BaseModel):
     messages: list[ChatMessage]
     pruneMissing: bool = False
@@ -803,6 +838,7 @@ class ChatSettingsPayload(BaseModel):
             Annotated[int, Field(ge = 0, le = 100)],
         ]
     ] = None
+    liveRepliesEnabled: Optional[bool] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
     keepRunningWhenTabClosed: Optional[bool] = None
     contextPolicy: Optional[Literal["inherit", "checkpoint", "rolling"]] = None
@@ -2564,6 +2600,42 @@ def save_thread_message(
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessage(**saved)
+
+
+@router.get("/threads/{thread_id}/live-pages", response_model = ChatLivePagesResponse)
+def get_thread_live_pages(thread_id: str, current_subject: str = Depends(get_current_subject)):
+    pages = list_live_pages(thread_id)
+    if pages is None:
+        raise _missing_thread_error(thread_id)
+    return ChatLivePagesResponse(pages = [ChatLivePage(**page) for page in pages])
+
+
+@router.put(
+    "/threads/{thread_id}/messages/{message_id}/live-pages/{page_key}",
+    response_model = ChatLivePage,
+)
+def save_thread_live_page(
+    thread_id: str,
+    message_id: str,
+    page_key: Annotated[str, Path(pattern = r"^[0-9a-z-]{1,32}$")],
+    payload: LivePageChanges,
+    current_subject: str = Depends(get_current_subject),
+):
+    if get_chat_thread(thread_id) is None:
+        raise _missing_thread_error(thread_id)
+    if payload.data is not None:
+        try:
+            size = len(encode_live_page_data(payload.data).encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise HTTPException(
+                status_code = 422, detail = "Live page data contains unpaired surrogate characters"
+            ) from exc
+        if size > LIVE_PAGE_DATA_MAX_BYTES:
+            raise HTTPException(status_code = 413, detail = "Live page data is too large")
+    saved = save_live_page(thread_id, message_id, page_key, payload.model_dump(exclude_unset = True))
+    if saved is None:
+        raise HTTPException(status_code = 404, detail = f"Message {message_id} not found")
+    return ChatLivePage(**saved)
 
 
 # json.decoder.WHITESPACE: the only characters the decoder skips between tokens.

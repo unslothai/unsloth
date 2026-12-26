@@ -15,21 +15,17 @@ export type LiveReply = {
   messageId: string;
   partIndex: number;
   mark: LiveMark;
-  /** This text part is still being written. The reply can go on after it, for example with a tool call. */
   writing: boolean;
   running: boolean;
-  /** The source of the block that a stopped reply was cut off in. */
   cutOff: string | null;
 };
 
-// Empty by default, so thinking, the user's messages and file previews show code.
 const LiveReplyContext = createContext<LiveReply | null>(null);
 
 export function useLiveReply(): LiveReply | null {
   return useContext(LiveReplyContext);
 }
 
-/** The files that a block may mean if it only names a page, looked for once the reply has ended. */
 export function useSavedPages(source: string): SavedPage[] | null {
   const aui = useAui();
   const { messageId = "", partIndex = 0, running = true } = useLiveReply() ?? {};
@@ -39,7 +35,6 @@ export function useSavedPages(source: string): SavedPage[] | null {
   );
 }
 
-/** Around one text part of a reply. Does nothing for a reply without the live mark. */
 export function LiveReplyProvider({ children }: { children: ReactNode }) {
   const aui = useAui();
   const partIndex =

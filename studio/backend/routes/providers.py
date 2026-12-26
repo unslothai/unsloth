@@ -1827,11 +1827,14 @@ async def load_served_window(
         return {"context_length": None}
 
 
-async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+async def saved_chat_client(
+    provider_id: str, model: str, thread_id: str, request: Request, provider_types: frozenset[str]
+) -> Optional[ExternalProviderClient]:
+    """The client a chat over this connection uses, or None for another kind of connection."""
     from routes.inference import _request_may_use_saved_provider_key
 
     row = await asyncio.to_thread(providers_db.get_provider, provider_id)
-    if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+    if row is None or row["provider_type"] not in provider_types:
         return None
     api_key, headers = "", None
     if _request_may_use_saved_provider_key(request):
@@ -1839,7 +1842,7 @@ async def chat_served_window(provider_id: str, model: str, thread_id: str, reque
             row["id"], shared_by_owner = bool(row.get("shared_by_owner"))
         ):
             row = await asyncio.to_thread(providers_db.get_provider, provider_id)
-            if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+            if row is None or row["provider_type"] not in provider_types:
                 return None
             api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
         headers = row.get("extra_headers")
@@ -1856,7 +1859,14 @@ async def chat_served_window(provider_id: str, model: str, thread_id: str, reque
         return None
     if headers:
         client.set_header_context(thread_id, model)
-    return await client.served_context_window(model)
+    return client
+
+
+async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+    client = await saved_chat_client(
+        provider_id, model, thread_id, request, frozenset(_SERVED_WINDOW_PROVIDERS)
+    )
+    return None if client is None else await client.served_context_window(model)
 
 
 def _listed_display_name(model: dict) -> str:

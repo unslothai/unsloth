@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Called by tests/studio/playwright_live_pages.py. Reads {name: {source, options}} from stdin and
-// prints the pages that the real builder makes of them, with the real libraries.
-
 import path from "node:path";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";

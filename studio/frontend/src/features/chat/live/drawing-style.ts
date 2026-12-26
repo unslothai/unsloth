@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// What Studio writes into a repaired drawing. An image can't see the app's styles.
-
 import { type Rect, runsThrough, shared, startMeasuring, textWidth } from "./drawing-layout.ts";
 import { type Drawing, elementsIn, SVG_NS } from "./drawing-svg.ts";
 
 export const COLOR_NAMES = ["ink", "muted", "line", "surface", "accent", "good", "bad", "flow"] as const;
 export type LiveColorSet = Record<(typeof COLOR_NAMES)[number], string>;
 
-/** The still picture shows a drawing as it looks after this many seconds. */
 const STILL_AT = 5;
-/** Dots for class="flow", in a drawing 640 wide. */
 const DOT = 7;
 const DOT_GAP = 28;
 
@@ -23,25 +19,31 @@ const COLOR_VALUE_RE = /#([0-9a-f]{3,8})\b|\b(rgb|hsl|(?:ok)?l(?:ab|ch))a?\(([^(
 const DARK_NAME_RE = /^(?:black|navy|indigo|maroon|midnightblue|dark(?:blue|green|red|slate.+|olivegreen))$/i;
 const LIGHT_NAME_RE =
   /^(?:light.+|.*white|snow|ivory|azure|beige|linen|seashell|honeydew|mintcream|cornsilk|gainsboro|aliceblue|lavender.*|mistyrose|oldlace|papayawhip|blanchedalmond|bisque)$/i;
-/** Luminance: darker can't be read on a dark page, and on lighter a dark page's text can't. */
 const DARK = 0.1;
 const LIGHT = 0.5;
 const NO_COLOR_RE =
   /^(?:none|transparent|currentcolor|inherit|initial|unset|revert|revert-layer|context-fill|context-stroke)$/i;
 const FLOW_RE = /(?:^|\s)flow(?:\s|$)/;
 const CSS_ANIMATION_RE = /(?:^|[\s;{])animation(?:-name)?\s*:(?!\s*none\b)/i;
-/** What one more element in front would change the meaning of. */
 const COUNTED_RE = /:(?:nth|first|only)-(?:child|of-type)/i;
 const SMIL = new Set(["animate", "animateTransform", "animateMotion", "animateColor", "set"]);
 const DOTTED = new Set(["path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "use"]);
 
 type Rule = { selector: string; style: CSSStyleDeclaration; wrap: (css: string) => string };
 
-function isIn(element: Element, names: readonly string[]): boolean {
-  for (let node = element as Element | null; node; node = node.parentNode as Element | null) {
-    if (names.includes(node.localName)) return true;
-  }
-  return false;
+function lineage(element: Element): Element[] {
+  const all: Element[] = [];
+  for (let node = element as Element | null; node?.localName; node = node.parentNode as Element | null) all.push(node);
+  return all;
+}
+
+const isIn = (element: Element, names: readonly string[]) =>
+  lineage(element).some(({ localName }) => names.includes(localName));
+
+function make(svg: Element, name: string, attributes: Record<string, string>): Element {
+  const element = (svg.ownerDocument as Document).createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
 }
 
 function styleSheets(svg: Element): Element[] {
@@ -55,7 +57,6 @@ function styleText(svg: Element): string {
     .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ");
 }
 
-/** The model's own style rules, read by the browser. None where it can't, as in tests. */
 function styleRules(css: string): Rule[] {
   const rules: Rule[] = [];
   const visit = (list: CSSRuleList, wrap: Rule["wrap"]): void => {
@@ -76,7 +77,6 @@ function styleRules(css: string): Rule[] {
   return rules;
 }
 
-/** What an element itself says about a property: in its style, a style sheet or an attribute. */
 function named(element: Element, property: string, rules: readonly Rule[]): string | null {
   const inline = new RegExp(`(?:^|;)\\s*${property}\\s*:([^;]+)`, "i").exec(element.getAttribute("style") ?? "");
   if (inline) return inline[1].trim();
@@ -98,16 +98,11 @@ function setDefaults(element: Element, defaults: Record<string, string>): void {
   }
 }
 
-/**
- * As attributes, so whatever the model's own styles say about the same element wins. What a group
- * says would lose to them, so that is asked first.
- */
 function addDefaults(svg: Element, rules: readonly Rule[], fontFamily: string): void {
   const around = (element: Element, property: string): boolean => {
     for (let node = element; node !== svg; node = node.parentNode as Element) {
       if (named(node, property, rules) !== null) return true;
     }
-    // fill="none" on the whole drawing is meant for its shapes.
     return property === "fill" && !/^(?:none)?$/.test(named(svg, "fill", rules) ?? "");
   };
   const offer = (element: Element, fill: string): void => {
@@ -136,16 +131,14 @@ function addDefaults(svg: Element, rules: readonly Rule[], fontFamily: string): 
   });
 }
 
-/** What it or a group around it says about a property. */
 function inherited(element: Element, property: string, rules: readonly Rule[]): string | null {
-  for (let node = element as Element | null; node?.localName; node = node.parentNode as Element | null) {
+  for (const node of lineage(element)) {
     const value = named(node, property, rules);
     if (value) return value;
   }
   return null;
 }
 
-/** Whether it stands where its own numbers say, now and later. */
 function staysPut(element: Element, rules: readonly Rule[]): boolean {
   if (Array.from(element.childNodes).some((node) => SMIL.has((node as Element).localName))) return false;
   return ["transform", "animation", "animation-name", "translate", "offset-path"].every((property) => !inherited(element, property, rules));
@@ -153,7 +146,6 @@ function staysPut(element: Element, rules: readonly Rule[]): boolean {
 
 const numberOf = (element: Element, name: string) => Number.parseFloat(element.getAttribute(name) ?? "") || 0;
 
-/** The room that a text takes up. */
 function roomOf(text: Element, size: number, rules: readonly Rule[]): Rect {
   const lines: { x: number; y: number; words: string }[] = [{ x: numberOf(text, "x"), y: numberOf(text, "y"), words: "" }];
   for (const node of Array.from(text.childNodes)) {
@@ -176,7 +168,6 @@ function roomOf(text: Element, size: number, rules: readonly Rule[]): Rect {
   return { x, y, w: Math.max(...rooms.map((room) => room.x + room.w)) - x, h: Math.max(...rooms.map((room) => room.y + room.h)) - y };
 }
 
-/** The nearest place, not far away, where it covers none of the others. */
 function freePlace(room: Rect, others: readonly Rect[], within: Rect): Rect {
   const covers = (place: Rect) => others.filter((other) => shared(place, other) > 0);
   const hit = covers(room);
@@ -194,13 +185,8 @@ function freePlace(room: Rect, others: readonly Rect[], within: Rect): Rect {
   return places[0]?.place ?? room;
 }
 
-/**
- * Helps the words that a model placed itself. Those past the edge or on other words move, those too
- * long for their box get smaller, and a line that runs through words has a gap there.
- */
 function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"], rules: readonly Rule[], counted: boolean): void {
   startMeasuring();
-  // The numbers in a picture inside a box count from the corner of that picture.
   const pictures = elementsIn(svg).filter((element) => element.localName === "svg").flatMap(elementsIn);
   const parts = elementsIn(svg).filter(
     (element) => !isIn(element, ["defs", "mask", "clipPath", "marker", "symbol", "pattern"]) && !pictures.includes(element),
@@ -234,7 +220,6 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
     }
     rooms.push({ x: room.x - 4, y: room.y - 2, w: room.w + 8, h: room.h + 4 });
   }
-  // One more element would change what the model's rules count.
   if (rooms.length === 0 || counted) return;
   const struck = parts.filter((element) => {
     const d =
@@ -247,28 +232,27 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
             : null;
     if (!d || !/^(?:none)?$/.test(inherited(element, "fill", rules) ?? "") || inherited(element, "mask", rules)) return false;
     const thick = Number.parseFloat(inherited(element, "stroke-width", rules) ?? "") || 2.5;
-    // A wide one is a pipe or a road, on which words may stand.
     return thick < 10 && staysPut(element, rules) && rooms.some((room) => runsThrough(d, thick, room));
   });
   if (struck.length === 0) return;
-  const mask = (svg.ownerDocument as Document).createElementNS(SVG_NS, "mask");
-  const rect = (room: Rect, fill: string) => {
-    const element = (svg.ownerDocument as Document).createElementNS(SVG_NS, "rect");
-    for (const [name, value] of Object.entries({ x: room.x, y: room.y, width: room.w, height: room.h })) element.setAttribute(name, value.toFixed(1));
-    element.setAttribute("fill", fill);
-    mask.appendChild(element);
+  const mask = make(svg, "mask", {
+    id: "live-words",
+    maskUnits: "userSpaceOnUse",
+    x: String(left - 50),
+    y: String(top - 50),
+    width: String(width + 100),
+    height: String(height + 100),
+  });
+  const rect = ({ x, y, w, h }: Rect, fill: string) => {
+    const [atX, atY, wide, high] = [x, y, w, h].map((value) => value.toFixed(1));
+    mask.appendChild(make(svg, "rect", { x: atX, y: atY, width: wide, height: high, fill }));
   };
-  const whole = { x: left - 50, y: top - 50, w: width + 100, h: height + 100 };
-  for (const [name, value] of Object.entries({ id: "live-words", maskUnits: "userSpaceOnUse", x: whole.x, y: whole.y, width: whole.w, height: whole.h })) {
-    mask.setAttribute(name, String(value));
-  }
-  rect(whole, "#fff");
+  rect({ x: left - 50, y: top - 50, w: width + 100, h: height + 100 }, "#fff");
   for (const room of rooms) rect(room, "#000");
   svg.appendChild(mask);
   for (const element of struck) element.setAttribute("mask", "url(#live-words)");
 }
 
-/** Whether the model's own style sheet animates class="flow". */
 function animatesFlow(css: string): boolean {
   return css.split("}").some((part) => {
     const at = part.search(/\.flow(?![\w-])/);
@@ -277,18 +261,15 @@ function animatesFlow(css: string): boolean {
   });
 }
 
-/** Lays moving dots over each class="flow" line. Returns whether there are any. */
 function addDots(svg: Element, scale: number): boolean {
   if (animatesFlow(styleText(svg))) return false;
-  const lines = elementsIn(svg).filter((element) => {
-    if (!DOTTED.has(element.localName) || isIn(element, ["mask", "clipPath", "marker"])) return false;
-    for (let node = element as Element | null; node; node = node.parentNode as Element | null) {
-      if (FLOW_RE.test(node.getAttribute?.("class") ?? "")) return true;
-    }
-    return false;
-  });
+  const lines = elementsIn(svg).filter(
+    (element) =>
+      DOTTED.has(element.localName) &&
+      !isIn(element, ["mask", "clipPath", "marker"]) &&
+      lineage(element).some((node) => FLOW_RE.test(node.getAttribute("class") ?? "")),
+  );
   for (const line of lines) {
-    // With its id, so that rules by id reach the dots as well. A reference finds the first, the line.
     const dots = line.cloneNode(true) as Element;
     for (const name of ["marker-start", "marker-mid", "marker-end", "pathLength"]) dots.removeAttribute(name);
     const moving =
@@ -301,7 +282,6 @@ function addDots(svg: Element, scale: number): boolean {
   return lines.length > 0;
 }
 
-/** In --t, a plain number means seconds. */
 function withSeconds(css: string): string {
   return css.replace(/(--t\s*:\s*)(\d+(?:\.\d+)?|\.\d+)(?=\s*(?:[;}!]|$))/g, "$1$2s");
 }
@@ -328,16 +308,13 @@ function toneOf(hex: string | undefined, kind: string | undefined, list: string)
       Number.parseFloat(parts[at] ?? "") / (parts[at]?.endsWith("%") ? 100 : whole);
     if (kind === "rgb") luminance = bright([0, 1, 2].map((at) => number(at, 255)));
     else if (kind === "hsl") luminance = linear(number(2, 100));
-    // Their lightness is close to the cube root.
     else luminance = number(0, kind?.startsWith("ok") ? 1 : 100) ** 3;
     if (parts.length > 3) alpha = number(3, 1);
   }
-  // Mostly what is behind it.
   if (alpha < 0.5) return "mid";
   return luminance < DARK ? "dark" : luminance > LIGHT ? "light" : "mid";
 }
 
-/** How dark or light the colours in a value are. Ours aren't among them. */
 function tonesIn(value: string): Tone[] {
   const plain = value.replace(/url\([^)]*(?:\)|$)/gi, " ").replace(OUR_COLOR_RE, " ");
   const tones = Array.from(plain.matchAll(COLOR_VALUE_RE), ([, hex, kind, list]) => toneOf(hex, kind?.toLowerCase(), list));
@@ -347,10 +324,6 @@ function tonesIn(value: string): Tone[] {
   return tones;
 }
 
-/**
- * Whether CSS, a style sheet or a style attribute, can only be read on a white page: dark text or
- * shapes, or something light behind text in the page's colour. A rule that sets both is fine anywhere.
- */
 export function cssNeedsWhite(css: string): boolean {
   return css.split(/[{}]/).some((block) => {
     const text: Tone[] = [];
@@ -361,41 +334,28 @@ export function cssNeedsWhite(css: string): boolean {
       if (/^color$/i.test(property)) text.push(...tonesIn(value));
       else if (/^background(?:-color|-image)?$/i.test(property)) ground.push(...tonesIn(value));
       else if (/^(?:fill|stroke|stop-color)$/i.test(property) && tonesIn(value).includes("dark")) return true;
-      // It can be for either.
       else if (property.startsWith("--") && tonesIn(value).some((tone) => tone !== "mid")) return true;
     }
     return ground.length === 0 ? text.includes("dark") : text.length === 0 && ground.includes("light");
   });
 }
 
-/** Whether text that starts there stands on the shape. Only for shapes with plain numbers. */
 function isUnder(shape: Element, text: Element): boolean {
-  const number = (element: Element, name: string) => Number.parseFloat(element.getAttribute(name) ?? "") || 0;
-  const [x, y] = [number(text, "x"), number(text, "y")];
+  const [x, y] = [numberOf(text, "x"), numberOf(text, "y")];
   if (shape.localName === "rect") {
-    const [left, top] = [x - number(shape, "x"), y - number(shape, "y")];
-    return left >= 0 && top >= 0 && left <= number(shape, "width") && top <= number(shape, "height");
+    const [left, top] = [x - numberOf(shape, "x"), y - numberOf(shape, "y")];
+    return left >= 0 && top >= 0 && left <= numberOf(shape, "width") && top <= numberOf(shape, "height");
   }
-  const [rx, ry] = ["rx", "ry"].map((name) => number(shape, name) || number(shape, "r"));
-  return rx > 0 && ry > 0 && ((x - number(shape, "cx")) / rx) ** 2 + ((y - number(shape, "cy")) / ry) ** 2 <= 1;
+  const [rx, ry] = ["rx", "ry"].map((name) => numberOf(shape, name) || numberOf(shape, "r"));
+  return rx > 0 && ry > 0 && ((x - numberOf(shape, "cx")) / rx) ** 2 + ((y - numberOf(shape, "cy")) / ry) ** 2 <= 1;
 }
 
-/**
- * Whether a drawing can only be read on a white page. Dark parts of a picture are fine on any page,
- * because they stand on its other colours, and light shapes are too, unless they are behind text in
- * the page's colour.
- */
 export function needsWhite({ svg }: Drawing): boolean {
   const rules = styleRules(styleText(svg));
   const tonesOf = (element: Element, property: string): Tone[] => {
-    for (let node = element as Element | null; node?.localName; node = node.parentNode as Element | null) {
-      const value = named(node, property, rules);
-      if (value) return /url\(/i.test(value) ? ["mid"] : tonesIn(value);
-      if (node === svg) break;
-    }
-    return [];
+    const value = inherited(element, property, rules) ?? "";
+    return /url\(/i.test(value) ? ["mid"] : tonesIn(value);
   };
-  // In a mask, white and black say what to show.
   const parts = elementsIn(svg).filter((element) => !isIn(element, ["mask", "clipPath", "marker"]));
   const shapes = parts.filter(({ localName }) => DOTTED.has(localName));
   const texts = parts.filter(({ localName }) => localName === "text");
@@ -412,7 +372,6 @@ export function needsWhite({ svg }: Drawing): boolean {
   );
 }
 
-/** Whether anything in it moves by itself. */
 export function drawingMoves({ svg }: Drawing): boolean {
   return (
     CSS_ANIMATION_RE.test(styleText(svg)) ||
@@ -425,13 +384,10 @@ export function drawingMoves({ svg }: Drawing): boolean {
   );
 }
 
-/* ---- The still version: the source is changed to have started five seconds earlier. ---- */
-
 function earlier(style: CSSStyleDeclaration): string | null {
   const delay = style.getPropertyValue("animation-delay");
   const short = style.getPropertyValue("animation");
   if (!delay && !short) return null;
-  // The short form with a var() in it can't be read, so its delay counts as zero.
   const shifted = delay
     ? delay.split(/,(?![^()]*\))/).map((value) => `calc(${value} - ${STILL_AT}s)`).join(",")
     : `-${STILL_AT}s`;
@@ -458,7 +414,6 @@ type Timed = {
   starts: Start[];
   length: number;
   limit: number;
-  /** The latest run, up to the moment the still picture shows. */
   from: number | null;
   to: number;
   run: number;
@@ -467,7 +422,6 @@ type Timed = {
 const CLOCK_RE = /^(?:(?:(\d+):)?(\d{1,2}):)?(\d+(?:\.\d+)?|\.\d+)(h|min|s|ms)?$/;
 const CLOCK_UNIT: Record<string, number> = { h: 3600, min: 60, s: 1, ms: 0.001 };
 
-/** Seconds, or null for a word such as "indefinite". */
 function clock(text: string | null | undefined): number | null {
   const [, hours = 0, minutes = 0, amount, unit = "s"] = CLOCK_RE.exec(text?.trim() ?? "") ?? [];
   return amount === undefined
@@ -475,7 +429,6 @@ function clock(text: string | null | undefined): number | null {
     : Number(hours) * 3600 + Number(minutes) * 60 + Number(amount) * CLOCK_UNIT[unit];
 }
 
-/** When an animation starts. A start by a click is left out, because an image gets none. */
 function startsOf(begin: string | null): Start[] {
   return (begin ?? "0s").split(";").flatMap((part): Start[] => {
     const [, of, event, sign, amount] =
@@ -506,7 +459,6 @@ function timedOf(element: Element): Timed {
   };
 }
 
-/** Plays the animations' start and end times, because one can wait for another. */
 function play(all: readonly Timed[]): void {
   type Moment = { time: number; timed: Timed; run?: number };
   const moments: Moment[] = [];
@@ -521,7 +473,6 @@ function play(all: readonly Timed[]): void {
   for (const timed of all) {
     for (const start of timed.starts) if (!start.of) moments.push({ time: start.offset, timed });
   }
-  // The cap is for animations that restart each other without taking any time.
   for (let left = 2000; left > 0 && moments.length > 0; left -= 1) {
     moments.sort((a, b) => a.time - b.time);
     const { time, timed, run } = moments.shift() as Moment;
@@ -554,7 +505,6 @@ function holdSvg(svg: Element): void {
   play(all);
   const seconds = (time: number) => `${Number(time.toFixed(4))}s`;
   const settled = new Map<Node | null, Set<string>>();
-  // The latest one first: it covers what earlier ones left on the same attribute.
   const latestFirst = all
     .map((timed, index) => ({ timed, index }))
     .sort((a, b) => (b.timed.from ?? 0) - (a.timed.from ?? 0) || b.index - a.index);
@@ -582,7 +532,6 @@ function holdSvg(svg: Element): void {
   }
 }
 
-/** What stands behind a drawing in a file: a white page, unless the drawing has a background of its own. */
 function addPage(
   svg: Element,
   [x, y, width, height]: Drawing["viewBox"],
@@ -594,22 +543,17 @@ function addPage(
     .find((value) => value && !NO_COLOR_RE.test(value));
   const color = own ?? "#fff";
   if (counted || (own && !isColor(own))) {
-    // Only browsers show a background, but it can be a gradient and it isn't one more element.
     svg.setAttribute("style", `background:${color};${svg.getAttribute("style") ?? ""}`);
     return;
   }
-  const page = (svg.ownerDocument as Document).createElementNS(SVG_NS, "polygon");
   const [right, bottom] = [x + width, y + height];
-  page.setAttribute("points", `${x},${y} ${right},${y} ${right},${bottom} ${x},${bottom}`);
-  // The model's rules can be for every element.
-  page.setAttribute("style", `all:initial!important;fill:${color}!important;stroke:none!important`);
+  const page = make(svg, "polygon", {
+    points: `${x},${y} ${right},${y} ${right},${bottom} ${x},${bottom}`,
+    style: `all:initial!important;fill:${color}!important;stroke:none!important`,
+  });
   svg.insertBefore(page, svg.firstChild);
 }
 
-/**
- * The finished drawing as text. "still" is the picture five seconds in, and "file" is for use
- * outside Studio: on white, with the colours written out. `font` is the chat's typeface.
- */
 export function styledDrawing(
   { svg: source, viewBox }: Drawing,
   colors: LiveColorSet,
@@ -646,12 +590,10 @@ export function styledDrawing(
   const defaults =
     `${as?.font?.face ?? ""}:where(:root){${names}}:where(text){font-variant-numeric:tabular-nums}` +
     (dots ? `@keyframes live-flow{to{stroke-dashoffset:-${DOT_GAP * scale}}}` : "");
-  // Rules that count elements stand in a sheet of the model's, which then takes ours as well.
   const own = counted && styleSheets(svg).find((element) => !element.hasAttribute("media") && !element.hasAttribute("type"));
   if (own) own.textContent = defaults + own.textContent;
   else svg.insertBefore(sheet(defaults), svg.firstChild);
   const text = new XMLSerializer().serializeToString(svg);
-  // Outside a browser, few programs know var(). A name that the drawing sets itself has another colour.
   return as?.file
     ? text.replace(OUR_COLOR_RE, (use, name: keyof LiveColorSet) =>
         new RegExp(`--${name}\\s*:`).test(written) ? use : colors[name],

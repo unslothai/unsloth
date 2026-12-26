@@ -3540,6 +3540,22 @@ class ChatCompletionRequest(BaseModel):
             "composer has Deep Research armed; the model decides whether to use it."
         ),
     )
+    live_replies: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] The reply may hold live drawings: a short guide that teaches the model "
+            "about them joins the system prompt, and the stored reply is marked as live. Leaving "
+            "it out leaves the guide out."
+        ),
+    )
+    live_pages: Optional[Literal["offline", "network"]] = Field(
+        None,
+        description = (
+            "[x-unsloth] With live_replies, the reply may hold live pages too, because this client "
+            "can show them: the guide covers them, and the render_html tool is left out. 'network' "
+            "says that a page may load files from other sites. Does nothing without live_replies."
+        ),
+    )
     confirm_tool_calls: Optional[bool] = Field(
         None,
         description = "[x-unsloth] When true, pause before each tool call and wait for the user to allow/deny it via POST /api/inference/tool-confirm.",
@@ -4121,6 +4137,20 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = (
             "[x-unsloth] Offer the deep_research handoff tool. Its schema is in the prompt "
             "whenever the composer armed research, so the count carries it too."
+        ),
+    )
+    live_replies: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] Count the live replies guide that the completion adds to the system "
+            "prompt. Leaving it out leaves the guide out."
+        ),
+    )
+    live_pages: Optional[Literal["offline", "network"]] = Field(
+        None,
+        description = (
+            "[x-unsloth] The completion's live_pages, which makes the guide longer and leaves out "
+            "the render_html tool. Does nothing without live_replies."
         ),
     )
     thread_id: Optional[str] = Field(

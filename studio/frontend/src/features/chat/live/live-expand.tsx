@@ -12,12 +12,10 @@ import { COMPOSER_SURFACE, MODAL_SURFACE, registerSurface, SIDEBAR_SURFACE } fro
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChatActive } from "../runtime-provider";
 
-/** Safari before 17 can't raise an element. */
 export const canExpand = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
 
 const OPENED_ON_TOP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 const BLOCKING_SCREEN = "data-blocking-screen-open";
-/** Where the keyboard may be besides the view: the window's title bar and the notices. */
 const REACHABLE = '[data-slot="window-titlebar"], [data-window-chrome], [data-sonner-toaster]';
 
 /** Raises the view into the browser's top layer, where it is. Moving it would restart a page inside. */
@@ -35,7 +33,6 @@ function raise(view: HTMLElement, close: () => void): () => void {
   ).filter((element) => !element.inert);
   for (const element of covered) element.inert = true;
 
-  // The desktop app draws the browser panel's page above everything unless a box on <body> covers it.
   const cover = document.createElement("div");
   cover.dataset.nativeCover = "";
   cover.style.cssText = "position:fixed;inset:0;pointer-events:none";
@@ -51,7 +48,6 @@ function raise(view: HTMLElement, close: () => void): () => void {
     event.stopImmediatePropagation();
     close();
   };
-  // Dialogs and menus are added to <body>, below the top layer.
   const opened = new MutationObserver((changes) => {
     const added = changes.flatMap((change) => Array.from(change.addedNodes));
     if (
@@ -84,7 +80,6 @@ function raise(view: HTMLElement, close: () => void): () => void {
 
 type Expansion = {
   open: boolean;
-  /** Its place in the reply, which stays as high while the view is open. */
   place: RefObject<HTMLDivElement | null>;
   height: number | undefined;
   expand: () => void;
@@ -103,7 +98,6 @@ export function useExpansion(): Expansion {
   };
 }
 
-/** Shows its children in the reply, or in a view that fills the window below the title bar. */
 export function LiveExpand({
   title,
   expansion: { open, place, height, close },
@@ -112,7 +106,6 @@ export function LiveExpand({
 }: {
   title: string;
   expansion: Expansion;
-  /** Beside Close. With their words, because tooltips would stay underneath. */
   buttons?: ReactNode;
   children: ReactNode;
 }) {
@@ -122,7 +115,6 @@ export function LiveExpand({
   useLayoutEffect(() => {
     if (open && view.current) return raise(view.current, close);
   }, [open, close]);
-  // The title bar still leads to other pages.
   useEffect(() => {
     if (open && !chatActive) close();
   }, [open, chatActive, close]);

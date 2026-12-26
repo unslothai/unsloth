@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A model can't measure text or see what it drew, so its labels end up under lines, outside boxes or
-// past the edge. With <box>, <arrow> and <label> it only says what there is. Studio works out where,
-// and writes ordinary shapes in their place.
-
 type ViewBox = readonly [x: number, y: number, width: number, height: number];
 export type Rect = { x: number; y: number; w: number; h: number };
 type Point = readonly [x: number, y: number];
@@ -15,7 +11,6 @@ type Box = Rect & {
   shape: Shape;
   col: number;
   row: number;
-  /** How wide its small picture is, or 0. */
   picture: number;
   title: Lines;
   note: Lines;
@@ -23,9 +18,7 @@ type Box = Rect & {
 };
 type Arrow = { element: Element; text: string; from: Box; to: Box };
 
-/** The widest drawing that a reply shows at full size, less room for the outlines at its edges. */
 const WIDTH = 676;
-/** How wide a box is, by the number of columns. */
 const BOX_WIDTHS = [300, 200, 160, 124, 100, 84];
 const TEXT = 16;
 const SMALL = 13;
@@ -34,15 +27,11 @@ const PAD = 14;
 const ROW_GAP = 64;
 const LANE = 22;
 const HEAD = 9;
-/** Half as high as the lid of a cylinder. */
 const LID = 7;
 const OUR_FILL_RE = /\b(accent|good|bad|flow)\b/;
-// Chinese and Japanese have no spaces, so a line can end after each sign.
 const WORD_RE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]\s*|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+\s*/g;
 
 const sum = (numbers: number[]) => numbers.reduce((all, one) => all + one, 0);
-
-/* ---- Text ---- */
 
 let pen: CanvasRenderingContext2D | null | undefined;
 let family = "";
@@ -52,7 +41,6 @@ export function startMeasuring(): void {
     pen ??= document.createElement("canvas").getContext("2d");
     family = getComputedStyle(document.querySelector(".aui-thread-root") ?? document.body).fontFamily;
   } catch {
-    // No browser, as in tests. An average letter does.
     pen = null;
   }
 }
@@ -63,7 +51,6 @@ export function textWidth(text: string, size: number): number {
   return pen.measureText(text).width;
 }
 
-/** Whether a line, given as the d of a path, runs through a place. False where there is no browser. */
 export function runsThrough(d: string, thick: number, { x, y, w, h }: Rect): boolean {
   if (!pen) return false;
   const path = new Path2D(d);
@@ -77,7 +64,6 @@ export function runsThrough(d: string, thick: number, { x, y, w, h }: Rect): boo
 function wrap(text: string, size: number, width: number): Lines {
   const words = text.trim().match(WORD_RE) ?? [];
   const longest = Math.max(0, ...words.map((word) => textWidth(word.trimEnd(), size)));
-  // A long name gets smaller letters, because it can't be cut.
   const fitted = longest > width ? Math.max(8, Math.floor((size * width) / longest)) : size;
   const lines: string[] = [];
   for (const word of words) {
@@ -93,13 +79,10 @@ function wrap(text: string, size: number, width: number): Lines {
   };
 }
 
-/** How wide a text has to be to take three lines at most. */
 function narrowest(text: string, size: number): number {
   const words = text.match(WORD_RE) ?? [];
   return Math.max(textWidth(text, size) / 2.4, ...words.map((word) => textWidth(word.trimEnd(), size)));
 }
-
-/* ---- Shapes ---- */
 
 function add(parent: Element, name: string, attributes: Record<string, string | number | null>): Element {
   const element = (parent.ownerDocument as Document).createElementNS("http://www.w3.org/2000/svg", name);
@@ -109,7 +92,6 @@ function add(parent: Element, name: string, attributes: Record<string, string | 
   return parent.appendChild(element);
 }
 
-/** The model's name, class and style for a part, so that its own CSS can still move or fade it. */
 function group(parent: Element, element: Element): Element {
   const className = (element.getAttribute("class") ?? "").replace(/(^|\s)flow(?=\s|$)/g, " ").trim();
   return add(parent, "g", { id: element.getAttribute("id"), class: className, style: element.getAttribute("style") });
@@ -125,7 +107,6 @@ function write(parent: Element, { lines, size }: Lines, x: number, top: number, 
   });
 }
 
-/** A line with round corners and an arrowhead at its end. */
 function drawArrow(parent: Element, element: Element, points: Point[], flow = flows(element)): void {
   const [tipX, tipY] = points[points.length - 1];
   const [beforeX, beforeY] = points[points.length - 2];
@@ -163,19 +144,15 @@ function drawArrow(parent: Element, element: Element, points: Point[], flow = fl
   add(parent, "polygon", { points: corners.map((corner) => corner.join(",")).join(" "), fill: stroke, stroke: "none" });
 }
 
-/* ---- Boxes ---- */
-
 const childBoxes = (element: Element) =>
   Array.from(element.childNodes).filter((node) => (node as Element).localName === "box") as Element[];
 
-/** What it says: in an attribute, or between its tags. */
 function wordsOf(element: Element): string {
   const inside = Array.from(element.childNodes).filter((node) => node.nodeType === 3 || (node as Element).localName === "text");
   const text = element.getAttribute("text") || inside.map((node) => node.textContent ?? "").join(" ");
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** The parts of the small picture that a box can hold. */
 function pictureIn(element: Element): Element[] {
   const parts = (Array.from(element.childNodes) as Element[]).filter(
     ({ nodeType, localName }) => nodeType === 1 && !/^(?:box|title|desc)$/.test(localName),
@@ -183,7 +160,6 @@ function pictureIn(element: Element): Element[] {
   return parts.some(({ localName }) => !/^(?:text|style)$/.test(localName)) ? parts : [];
 }
 
-/** How high all that stands in a box is. */
 const contentOf = ({ picture, title, note, inner }: Pick<Box, "picture" | "title" | "note" | "inner">) =>
   (picture > 0 ? picture * 0.6 + 6 : 0) + title.h + note.h + sum(inner.map((box) => box.h + 8));
 
@@ -192,7 +168,6 @@ function measureBox(element: Element, most: number, inside = false): Box {
   let [shape = "box"] = (inside ? null : /^(?:diamond|circle|cylinder|none)$/.exec(element.getAttribute("shape") ?? "")) ?? [];
   if (children.length > 0 && /diamond|circle/.test(shape)) shape = "box";
   let w = shape === "diamond" ? Math.min(most, 200) : most;
-  // A diamond and a circle have no room in their corners.
   const room = shape === "diamond" ? w * 0.6 : shape === "circle" ? w * 0.72 : w - PAD * 1.5;
   const picture = pictureIn(element).length > 0 ? Math.min(inside ? 60 : 120, room) : 0;
   const title = wrap(wordsOf(element), inside ? 14 : TEXT, room);
@@ -211,13 +186,11 @@ function measureBox(element: Element, most: number, inside = false): Box {
   return { element, shape: shape as Shape, col: 0, row: 0, x: 0, y: 0, w, h, picture, title, note, inner };
 }
 
-/** Puts a box in its cell, which it fills unless that would bend its shape. */
 function settle(box: Box, cell: Rect, down = 0.5): void {
   const { w, h } = box.shape === "box" || box.shape === "cylinder" ? cell : box;
   Object.assign(box, { w, h, x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) * down });
 }
 
-/** How far inside its rectangle the outline of a shape is, where a line meets it beside the middle. */
 function inset({ shape, w, h }: Box, beside: number, upright: boolean): number {
   const [half, deep] = upright ? [w / 2, h / 2] : [h / 2, w / 2];
   const part = Math.min(1, Math.abs(beside) / half);
@@ -243,12 +216,10 @@ function drawOutline(part: Element, { element, shape, x, y, w, h }: Box, own: st
   }
 }
 
-/** A small picture is drawn 100 wide and 60 high. What is outside of that is cut off. */
 function drawPicture(part: Element, element: Element, x: number, y: number, width: number): void {
   const place = add(part, "svg", { x, y, width, height: width * 0.6, viewBox: "0 0 100 60" });
   for (const shape of pictureIn(element)) {
     if (shape.localName === "svg") {
-      // One with a size of its own fills the place as well.
       const [w, h] = ["width", "height"].map((name) => Number.parseFloat(shape.getAttribute(name) ?? "") || 60);
       if (!shape.getAttribute("viewBox")) shape.setAttribute("viewBox", `0 0 ${w} ${h}`);
       for (const [name, value] of [["x", "0"], ["y", "0"], ["width", "100"], ["height", "60"]]) shape.setAttribute(name, value);
@@ -278,7 +249,6 @@ function drawBox(parent: Element, box: Box): void {
   }
 }
 
-/** Puts each box in the cell it asks for, or in the next free one. */
 function toCells(boxes: Box[], columns: number): void {
   const taken = new Set<string>();
   let [col, row] = [0, 1];
@@ -312,23 +282,17 @@ function readArrows(elements: Element[], boxes: Box[]): Arrow[] {
     const [from, to] = ["from", "to"].map((end) =>
       byName.get((element.getAttribute(end) ?? "").replace(/^#/, "").trim().toLowerCase()),
     );
-    // While it is being written, a box can still be to come.
     return from && to ? [{ element, text: wordsOf(element), from, to }] : [];
   });
 }
 
-/* ---- Ways from box to box ---- */
-
-/** A place between the boxes: odd numbers are the middle of a column or row, even ones a gap. */
 type Spot = readonly [col: number, row: number];
 type Way = { arrow: Arrow; spots: Spot[] };
-/** A straight part of a way. "along" is its row, or its column if it is upright. */
 type Part = { way: Way; upright: boolean; along: number; from: number; to: number; lane: number; at: number };
 
 const STEPS: Spot[] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const together = (a: Arrow, b: Arrow) => a.from === b.from || a.to === b.to;
 
-/** The shortest way with few corners that goes through no box and shares no line with another arrow. */
 function findWay(arrow: Arrow, boxes: Box[], columns: number, rows: number, ways: Way[]): Spot[] {
   const key = (col: number, row: number) => `${col} ${row}`;
   const full = new Set(boxes.filter((box) => box !== arrow.from && box !== arrow.to).map((box) => key(box.col * 2 - 1, box.row * 2 - 1)));
@@ -336,7 +300,6 @@ function findWay(arrow: Arrow, boxes: Box[], columns: number, rows: number, ways
   for (const way of ways) {
     if (together(way.arrow, arrow)) continue;
     way.spots.forEach((spot, i) => {
-      // Between two boxes stand the words of the arrow that joins them.
       const cost = way.arrow.text && (spot[0] + spot[1]) % 2 ? 12 : 0.6;
       used.set(key(...spot), (used.get(key(...spot)) ?? 0) + cost);
       const next = way.spots[i + 1];
@@ -386,7 +349,6 @@ function toParts(way: Way): Part[] {
   return parts;
 }
 
-/** Arrows that share a stretch run side by side. */
 function toLanes(parts: Part[]): void {
   const beside = (a: Part, b: Part) =>
     a !== b && a.upright === b.upright && a.along === b.along && !together(a.way.arrow, b.way.arrow) &&
@@ -401,9 +363,6 @@ function toLanes(parts: Part[]): void {
   }
 }
 
-/* ---- Words beside lines ---- */
-
-/** How much of one place lies on another. */
 export const shared = (a: Rect, b: Rect) =>
   Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
   Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -415,7 +374,6 @@ const stretch = ([x, y]: Point, [toX, toY]: Point): Rect => ({
   h: Math.abs(toY - y) + 4,
 });
 
-/** The place beside its arrow where a text covers the least. */
 function placeWords(text: string, points: Point[], boxes: Rect[], lines: Rect[], others: Rect[], words: Rect[]): { words: Lines; place: Rect } {
   let best: { words: Lines; place: Rect; cost: number } | null = null;
   points.slice(1).forEach((to, i) => {
@@ -423,12 +381,10 @@ function placeWords(text: string, points: Point[], boxes: Rect[], lines: Rect[],
     const upright = from[0] === to[0];
     const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
     const fit = wrap(text, SMALL, upright ? 140 : Math.max(length - 14, 56));
-    // From the middle outwards, in steps of about a line.
     const steps = Math.max(1, Math.floor(length / 40));
     for (let step = -steps; step <= steps; step += 1) {
       const along = 0.5 + (step / steps) * 0.38;
       const [x, y] = [from[0] + (to[0] - from[0]) * along, from[1] + (to[1] - from[1]) * along];
-      // Where two arrows run as one, nobody could tell whose words they are.
       const unclear = others.some((line) => shared(line, { x: x - 1, y: y - 1, w: 2, h: 2 }) > 0) ? 60 : 0;
       for (const side of [0, 1]) {
         const place = upright
@@ -448,9 +404,6 @@ function placeWords(text: string, points: Point[], boxes: Rect[], lines: Rect[],
   return best ?? { words: wrap(text, SMALL, WIDTH), place: { x: 0, y: 0, w: 0, h: 0 } };
 }
 
-/* ---- The kinds of drawing ---- */
-
-/** Boxes in columns and rows. */
 function drawGrid(page: Element, elements: Element[], arrowElements: Element[], asked: number, writing: boolean): Rect[] {
   const first = elements.map((element) => measureBox(element, 100));
   toCells(first, Math.max(asked, asked ? 0 : 3));
@@ -458,7 +411,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
   const rows = Math.max(...first.map(({ row }) => row));
   const arrows = readArrows(arrowElements, first).filter(({ from, to }) => from !== to);
   const ways: Way[] = [];
-  // Neighbours first, so that the long ways go around them.
   const far = ({ from, to }: Arrow) => Math.abs(from.col - to.col) + Math.abs(from.row - to.row);
   for (const arrow of [...arrows].sort((a, b) => far(a) - far(b))) {
     ways.push({ arrow, spots: findWay(arrow, first, columns, rows, ways) });
@@ -466,7 +418,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
   const parts = ways.map(toParts);
   toLanes(parts.flat());
 
-  // A short level arrow has no other place for its words than the gap.
   const needed = parts.map((own) =>
     own.length === 1 && !own[0].upright && Math.abs(own[0].to - own[0].from) === 2 ? narrowest(own[0].way.arrow.text, SMALL) + 18 : 0,
   );
@@ -490,7 +441,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
   for (const box of boxes) {
     settle(box, { x: left + (box.col - 1) * (boxWidth + gap), y: topOf(box.row), w: boxWidth, h: heights[box.row - 1] });
   }
-  // From a place between the boxes to pixels.
   const across = (col: number) =>
     left + (col % 2 ? ((col - 1) / 2) * (boxWidth + gap) + boxWidth / 2 : (col / 2) * (boxWidth + gap) - Math.max(gap, 48) / 2);
   const down = (row: number) =>
@@ -529,7 +479,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
   return [...boxes, ...lines.flat(), ...words];
 }
 
-/** Who sends what to whom, one below the other. */
 function drawSequence(page: Element, elements: Element[], arrowElements: Element[]): Rect[] {
   const columns = elements.length;
   const boxWidth = BOX_WIDTHS[columns - 1] ?? 84;
@@ -573,7 +522,6 @@ function drawSequence(page: Element, elements: Element[], arrowElements: Element
     drawArrow(part, element, points, false);
     const turn = steps.indexOf(arrow);
     if (turn === -1) continue;
-    // One dot after the other, in the order in which things happen.
     const at = [turn + 0.05, turn + 0.95].map((time) => (time / steps.length).toFixed(4));
     const dot = add(part, "circle", { cx: start, cy: points[0][1], r: 6, fill: "var(--flow)", stroke: "none", opacity: 0 });
     const loop = { dur: `${seconds}s`, repeatCount: "indefinite" };
@@ -581,7 +529,6 @@ function drawSequence(page: Element, elements: Element[], arrowElements: Element
     add(dot, "animate", { attributeName: "opacity", values: "0;1;0;0", keyTimes: ["0", ...at, "1"].join(";"), calcMode: "discrete", ...loop });
     if (from === to) add(dot, "animate", { attributeName: "cy", values: [points[0][1], points[0][1], points[3][1], points[3][1]].join(";"), keyTimes: ["0", ...at, "1"].join(";"), ...loop });
   }
-  // Each has a line down to the last arrow, with a gap where words cross it.
   for (const box of boxes) {
     const x = middle(box);
     const gaps = words.filter((place) => place.x - 4 < x && place.x + place.w + 4 > x);
@@ -595,7 +542,6 @@ function drawSequence(page: Element, elements: Element[], arrowElements: Element
   return [...boxes, ...words, { x: 0, y: 0, w: 1, h: y + 2 }];
 }
 
-/** Round numbers from below the lowest value to above the highest. */
 function ticksFor(values: number[]): number[] {
   const [low, high] = [Math.min(0, ...values), Math.max(0, ...values)];
   const rough = (high - low || 1) / 4;
@@ -608,7 +554,6 @@ function ticksFor(values: number[]): number[] {
 const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--good)"];
 const PLOT_HEIGHT = 230;
 
-/** Bars, or lines, with their numbers. */
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
   const written = bars.map((bar) => (bar.getAttribute("value") ?? "").split(/[\s;]+/).filter(Boolean).slice(0, SERIES.length));
   const values = written.map((texts) => texts.map((text) => Number.parseFloat(text.replace(/,/g, "")) || 0));
@@ -645,7 +590,6 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
   }
   const barWidth = Math.min(56, (slot * 0.72) / series);
   const numbered = !asLines && written.flat().every((text) => textWidth(text, 12) <= Math.max(barWidth, series === 1 ? slot - 2 : 0));
-  // If the names don't fit, only every second one is shown, or every third.
   const widest = Math.max(0, ...bars.flatMap((bar) => wordsOf(bar).split(" ").map((word) => textWidth(word, SMALL))));
   const every = Math.max(1, Math.ceil(widest / (slot - 4) / 1.25));
   let bottom = yOf(low);
@@ -673,7 +617,6 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
     if (points.length > 24) continue;
     for (const [cx, cy] of points) add(page, "circle", { cx, cy, r: 3.5, fill: SERIES[one], stroke: "none" });
   }
-  // The name of a level stands past the last bar, where nothing can be behind it.
   let free = Number.NEGATIVE_INFINITY;
   levels
     .map((level, i) => ({ words: said[i], y: yOf(Number.parseFloat(level.getAttribute("value") ?? "")) }))
@@ -688,7 +631,6 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
   return [{ x: -4, y: 0, w: WIDTH + 8, h: Math.max(bottom, free) }];
 }
 
-/** Parts of a whole. Their names and values stand beside them, as those of a picture do. */
 function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
   const radius = 120;
   const unit = svg.getAttribute("unit") ?? "";
@@ -705,7 +647,6 @@ function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
     const at = (turn: number, far: number) =>
       [radius + Math.sin(turn * 2 * Math.PI) * far, radius - Math.cos(turn * 2 * Math.PI) * far].map((one) => one.toFixed(1));
     const middle = (start + end) / 2;
-    // A gap of 2 between them, as wide at the rim as in the middle.
     const gap = Math.min(1 / (radius * 2 * Math.PI), (end - start) / 4);
     const tip = Math.min(radius * 0.8, 1 / Math.sin((end - start) * Math.PI));
     const [x, y] = at(middle, radius * 0.7);
@@ -724,7 +665,6 @@ function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
   return size;
 }
 
-/** Events below each other, with their dates at the left. */
 function drawTimeline(page: Element, events: Element[]): Rect[] {
   const dates = events.map((event) => wrap(event.getAttribute("date") ?? "", 14, 130));
   const left = Math.max(...dates.map(({ w }) => w)) + 22;
@@ -748,7 +688,6 @@ function drawTimeline(page: Element, events: Element[]): Rect[] {
   return [{ x: -4, y: 0, w: WIDTH + 8, h: y - 14 }];
 }
 
-/** Names for the parts of a picture, in a column at each side, with a line to each part. */
 function drawLabels(page: Element, elements: Element[], [x, y, width, height]: ViewBox): ViewBox {
   const spots = elements.flatMap((element) => {
     const [spotX, spotY] = ["x", "y"].map((name) => Number.parseFloat(element.getAttribute(name) ?? ""));
@@ -760,7 +699,6 @@ function drawLabels(page: Element, elements: Element[], [x, y, width, height]: V
   const half = spots.length / 2;
   const onLeft = spots.filter(({ spotX }) => spotX < x + width / 2).length;
   const split = Math.max(Math.ceil(half) - 1, Math.min(Math.floor(half) + 1, onLeft));
-  // The picture gets smaller to make room, and the letters stay as large as those of the chat.
   const plain = spots.map(({ text }) => wrap(text, 14, 130));
   const column = Math.max(...plain.map(({ w }) => w)) + 6;
   const scale = Math.max(1, width / Math.max(200, WIDTH - 2 * (column + 26)));
@@ -797,7 +735,6 @@ function drawLabels(page: Element, elements: Element[], [x, y, width, height]: V
   return [x - side, top, width + 2 * side, bottom - top];
 }
 
-/** Replaces what the model left to Studio with shapes. Returns the size of the drawing with them. */
 export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBox {
   const named = (name: string) => Array.from(svg.getElementsByTagName(name));
   const boxes = named("box").filter((box) => (box.parentNode as Element).localName !== "box");

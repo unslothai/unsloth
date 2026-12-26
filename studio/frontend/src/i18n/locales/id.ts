@@ -4326,6 +4326,7 @@ export const id = {
       },
       menu: {
         createImage: "Buat gambar",
+        liveReplies: "Balasan interaktif",
         library: "Tambahkan file Pustaka",
         keys: {
           title: "Pintasan keyboard",
@@ -4387,6 +4388,10 @@ export const id = {
         "notify notification alert done finished complete ready response reply background minimized desktop sound notifikasi pemberitahuan selesai balasan latar belakang suara",
       showLinkPreviews: "Pratinjau tautan",
       showLinkPreviewsDescription: "Tampilkan pratinjau saat mengarahkan kursor ke tautan sumber.",
+      replyShapes: {
+        label: "Angka, linimasa, dan galeri",
+        description: "Dalam balasan interaktif, menampilkan tabel pendek sebagai angka besar, daftar bertanggal sebagai linimasa, dan kelompok gambar sebagai kisi.",
+      },
       showResponseModel: "Model respons",
       showResponseModelDescription:
         "Tampilkan detail model di respons asisten.",
@@ -4540,8 +4545,7 @@ export const id = {
         collapseHtmlBlocksDescription:
           "Tampilkan dokumen HTML lengkap di chat sebagai kartu yang terbuka di browser, bukan sebagai kode.",
         allowNetworkAccess: "Izinkan akses jaringan untuk halaman HTML",
-        allowNetworkAccessDescription:
-          "Izinkan halaman HTML dari chat memuat skrip, gaya, font, dan media eksternal. Nonaktifkan untuk pratinjau offline.",
+        allowNetworkAccessDescription: "Izinkan halaman HTML dari chat, termasuk halaman di dalam balasan, memuat file dari situs lain dan bertukar data dengannya. Halaman di dalam balasan melakukannya tanpa klik. Nonaktifkan untuk pratinjau offline.",
         blockedBanner: "{count} sumber daya eksternal dari {hosts} diblokir.",
         blockedBannerPlural:
           "{count} sumber daya eksternal dari {hosts} diblokir.",
@@ -8744,6 +8748,55 @@ export const id = {
       noContent: "Tidak ada konten untuk disimpan.",
       notInProject: "Chat ini tidak berada dalam proyek.",
     },
+  },
+  liveReplies: {
+    turnOff: "Matikan balasan interaktif",
+    needsPrompt: "Tambahkan prompt sistem untuk memakai balasan interaktif di sini. Studio tidak dapat membaca prompt bawaan model di sini dan tidak akan menggantinya.",
+    unsupported: "Model ini tidak menerima prompt sistem, jadi balasan interaktif tidak berfungsi dengannya.",
+    names: {
+      drawing: "Gambar",
+      page: "Halaman",
+    },
+    showDrawing: "Tampilkan gambar",
+    endedEarly: "Balasan berakhir sebelum ini selesai.",
+    failed: "Ini tidak dapat ditampilkan.",
+    unreadable: "Gambar ini tidak dapat dibaca, jadi berikut kodenya.",
+    hiddenPart: "Sebagian gambar ini tidak akan terlihat, jadi berikut kodenya.",
+    saveFailed: "Tidak dapat menyimpan file.",
+    page: {
+      show: "Tampilkan halaman",
+      pressRun: "Tekan Jalankan untuk memulai halaman ini.",
+      stoppedBefore: "Halaman ini dihentikan, atau mungkin macet, terakhir kali. Tekan Jalankan untuk memulainya.",
+      noAnswer: "Halaman ini tidak merespons selama 20 detik, jadi dihentikan.",
+      cantStart: "Halaman ini belum dapat dimulai. Jika tetap seperti ini, muat ulang Studio.",
+      threeRunning: "Tiga halaman sudah berjalan. Jalankan akan menghentikan halaman yang pertama dimulai.",
+      leftAddress: "Halaman ini mencoba membuka {address}, jadi dihentikan.",
+      needsNetwork: "Halaman ini memerlukan jaringan: {hosts}.",
+      missingLibrary: "Halaman ini memerlukan {library}, yang tidak disertakan di Studio.",
+      otherSite: "Halaman ini menampilkan situs web lain, {hosts}, yang hanya berfungsi di samping chat.",
+      usesPrompt: "Halaman ini mengajukan pertanyaan dengan prompt(), yang tidak berfungsi di sini.",
+      fileMissing: "Tidak dapat menemukan {name} di file chat ini.",
+      fileTooLarge: "{name} terlalu besar untuk ditampilkan di sini. Buka dari kartunya.",
+      openBeside: "Buka di samping chat",
+      startOver: "Mulai dari awal",
+    },
+    details: {
+      title: "Balasan interaktif",
+      allowed: "Diizinkan",
+      drawings: "Gambar",
+      drawingsAndPages: "Gambar dan halaman",
+      shown: "Ditampilkan",
+      failed: "Tidak dapat digambar",
+      endedEarly: "Balasan berakhir lebih awal",
+      running: "Berjalan",
+      stopped: "Dihentikan",
+      notStarted: "Belum dimulai",
+    },
+  },
+  replyShapes: {
+    asWritten: "Tampilkan seperti yang ditulis",
+    showChart: "Tampilkan grafik",
+    chartFailed: "Tidak dapat memuat grafik. Coba lagi.",
   },
   chatPage: {
     newChat: "Chat baru",

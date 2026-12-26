@@ -52,6 +52,12 @@ function firstLetter(node: Element | RootContent): string | null {
   return null;
 }
 
+export function textDirection(node: Element): "ltr" | "rtl" | undefined {
+  const letter = firstLetter(node);
+  if (!letter) return undefined;
+  return RTL_LETTER.test(letter) ? "rtl" : "ltr";
+}
+
 // A tight item has no paragraph to carry dir; the item itself keeps the list's side for its marker.
 function wrapTightItemText(item: Element): void {
   let end = 0;
@@ -83,9 +89,9 @@ export const rehypeAutoDirection: Plugin<[], Root> =
             node.properties.dir = "auto";
           } else if (CONTAINERS.has(node.tagName)) {
             // Explicit ltr too, or an English list nested in an RTL one inherits rtl.
-            const letter = firstLetter(node);
-            if (letter) {
-              node.properties.dir = RTL_LETTER.test(letter) ? "rtl" : "ltr";
+            const dir = textDirection(node);
+            if (dir) {
+              node.properties.dir = dir;
             }
           }
         }

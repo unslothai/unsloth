@@ -141,6 +141,14 @@ def _restorable_settings(settings: object) -> Optional[dict]:
     return restored or None
 
 
+def _distrust_live_pages(metadata: object) -> None:
+    """Pages from another folder wait for Run: a copied live mark only vouches for its drawings."""
+    if isinstance(metadata, dict):
+        for fields in (metadata, metadata.get("custom")):
+            if isinstance(fields, dict) and "liveReplies" in fields:
+                fields["liveReplies"] = "drawings"
+
+
 def _thread_fields(thread: dict) -> dict:
     fork = thread["forkedFromThreadId"]
     return {
@@ -189,6 +197,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             data["content_json"], data["metadata_json"]
         )
         message = studio_db._chat_message_from_row(data)
+        _distrust_live_pages(message.get("metadata"))
         messages.append(
             {
                 **message,

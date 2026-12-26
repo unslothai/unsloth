@@ -12,7 +12,6 @@ import type { BuiltPage, NoPage, PageBlock } from "./build-page";
 import type { FrameMessage, PageError } from "./frame-message";
 import type { LivePageId, LivePagesStore } from "./live-pages-store";
 
-/** Why a page isn't running, for the line where it would be. */
 export type PageLine =
   | { line: "pressRun" | "stoppedBefore" | "noAnswer" | "cantStart" | "threeRunning" }
   | { line: "leftAddress"; address: string }
@@ -21,17 +20,12 @@ export type PageLine =
 export type PageView = {
   state: "loading" | "running" | "stopped";
   line: PageLine | null;
-  /** Every start gets a new one, so a late message from the last can't be taken for this one's. */
   frame: { id: number; network: boolean } | null;
-  /** Set once the frame was given the page. */
   built: BuiltPage | null;
   height: number | null;
-  /** The colour it paints behind everything. Null if the chat shows through. */
   ground: string | null;
-  /** It ran before, so it was stopped and isn't only waiting for its first start. */
   ran: boolean;
   errors: readonly PageError[];
-  /** What was blocked: servers that network access would open, and other websites, which it wouldn't. */
   hosts: readonly string[];
   sites: readonly string[];
 };
@@ -39,18 +33,13 @@ export type PageView = {
 export type PageRequest = {
   chatId: string;
   messageId: string;
-  /** The hash of its code. Equal pages in one reply get a number behind it. */
   hash: string;
   block: PageBlock;
-  /** The reply was written with pages on. In any other one a page waits for a click. */
   marked: boolean;
-  /** The file that Python wrote it to. Such a page never gets network access. */
   python?: SandboxHtmlTarget;
-  /** Where it stands in the reply. */
   place: Pick<Node, "compareDocumentPosition">;
 };
 
-/** What the page's place in the reply does with it. */
 export interface ManagedPage {
   id: LivePageId;
   python?: SandboxHtmlTarget;
@@ -58,13 +47,10 @@ export interface ManagedPage {
   subscribe: (listener: () => void) => () => void;
   setOnScreen: (onScreen: boolean) => void;
   run: () => void;
-  /** The reader's Stop. */
   stop: () => void;
   startOver: () => void;
-  /** The empty frame is there. `give` hands it the page. */
   frameLoaded: (frameId: number, give: (built: BuiltPage) => void) => void;
   hear: (frameId: number, message: FrameMessage) => void;
-  /** Its chat was left, or its reply edited, written again or deleted. */
   remove: () => void;
 }
 
@@ -80,9 +66,7 @@ export interface PageManagerDeps {
     },
   ) => Promise<BuiltPage | NoPage>;
   network: { allowed: () => boolean; subscribe: (listener: () => void) => void };
-  /** Whether the window can be seen. No limit counts while it can't. */
   window: { shown: () => boolean; subscribe: (listener: () => void) => void };
-  /** Runs with the next screen refresh. */
   nextPaint: (run: () => void) => void;
   now: () => number;
   setTimeout: (run: () => void, ms: number) => number;
@@ -93,32 +77,23 @@ const PAGES_AT_ONCE = 3;
 const TICK_MS = 1000;
 const FRAME_LIMIT_MS = 5000;
 const SILENCE_LIMIT_MS = 20_000;
-/** How long a page has to run before its mark goes. */
 const SETTLED_MS = 10_000;
-/** A page that spoke this short ago isn't stuck. */
 const HEALTHY_MS = 3000;
-/** A tick this late means that the computer slept, or that all of Studio was stuck. */
 const LATE_MS = 2000;
 const GRACE_MS = 5000;
-/** The reply itself may still be on its way to the server. */
 const NOT_SAVED_WAITS_MS = [500, 1000, 2000, 4000];
-/** With the quarter of a second a page takes itself, progress is saved within two. */
 const SAVE_MS = 1500;
 const SAVE_AGAIN_MS = 10_000;
-/** A page can post more errors than its script would. */
 const NOTES_KEPT = 100;
 
 type Frame = {
   id: number;
   network: boolean;
-  /** `empty` until it loaded, `starting` until the page has its code, `given` until it says "loaded". */
   step: "empty" | "starting" | "given" | "loaded";
-  /** When that step began. This and the next two are on the clock of the visible window. */
   since: number;
   heard: number;
   deadline: number;
   marked: boolean;
-  /** Its mark was cleared once. */
   settled: boolean;
   /** Neither the read nor the save brought its progress, so saving now would replace the good copy. */
   blind: boolean;
@@ -135,7 +110,6 @@ type Page = PageRequest & {
   line: PageLine | null;
   onScreen: boolean;
   offSince: number;
-  /** The reader wants it to start, whatever its mark says. */
   clicked: boolean;
   startOver: boolean;
   frame: Frame | null;
@@ -152,7 +126,6 @@ type Page = PageRequest & {
 const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
 const NONE: readonly never[] = [];
 
-/** A page nobody has decided about yet. */
 export const newView = (height: number | null): PageView => ({
   state: "loading",
   line: null,
@@ -175,7 +148,6 @@ export function createPageManager(deps: PageManagerDeps) {
   const managed = new Set<ManagedPage>();
   let queue: Page[] = [];
   let frames = 0;
-  /** The empty frame of the next page doesn't load. Another page may be blocking the browser. */
   let stuck = false;
 
   let elapsed = 0;
@@ -183,7 +155,6 @@ export function createPageManager(deps: PageManagerDeps) {
   let shown = deps.window.shown();
   let ticking = 0;
   let tickDue = 0;
-  /** Stands still while nobody can see the window. */
   const clock = (): number => {
     const time = now();
     if (shown) elapsed += time - readAt;
@@ -207,7 +178,6 @@ export function createPageManager(deps: PageManagerDeps) {
     page.view = viewOf(page);
     for (const listener of [...page.listeners]) listener();
   };
-  /** A page can send thousands of messages, so what they change is drawn once per screen refresh. */
   const publishSoon = (page: Page): void => {
     if (page.painting) return;
     page.painting = true;
@@ -222,8 +192,6 @@ export function createPageManager(deps: PageManagerDeps) {
     for (const page of pages) if (isTaken(page)) publish(page);
   };
 
-  /* ---- Saving ---- */
-
   const takeUnsaved = (page: Page): Page["unsaved"] => {
     clearTimeout(page.saveTimer);
     page.saveTimer = 0;
@@ -235,9 +203,7 @@ export function createPageManager(deps: PageManagerDeps) {
     page.saveTimer ||= setTimeout(() => {
       const changes = takeUnsaved(page);
       void store.save(page.id, changes).then((answer) => {
-        // What the server refuses it never takes. The last good copy stays there.
         if (typeof answer !== "string" || answer === "tooLarge" || !page.frame) return;
-        // Something newer may have been sent meanwhile. The store has the newest.
         const { height, data } = store.row(page.id) ?? {};
         page.unsaved = { ...("height" in changes && { height }), ...("data" in changes && { data }), ...page.unsaved };
         saveSoon(page, SAVE_AGAIN_MS);
@@ -247,19 +213,14 @@ export function createPageManager(deps: PageManagerDeps) {
   const setMark = (page: Page, frame: Frame, marked: boolean): void => {
     frame.marked = marked;
     void store.save(page.id, { startMark: marked }).then((answer) => {
-      // The page's next sign of life, or the lack of one, then tries again.
       if (answer === "noAnswer") setTimeout(() => void (frame.marked = !marked), SAVE_AGAIN_MS);
     });
   };
 
-  /* ---- Ending ---- */
-
   const mayBeStuck = (page: Page, frame: Frame): boolean => {
-    // Not started yet, so it keeps the mark it had.
     if (frame.step === "empty") return Boolean(store.row(page.id)?.startMark);
     return hasCode(frame) && !(frame.step === "loaded" && clock() - frame.heard <= HEALTHY_MS);
   };
-  /** Takes the page away and saves what is left. True if it has its mark now. */
   const end = (page: Page, { marked, closing }: { marked?: true; closing?: true } = {}): boolean => {
     queue = queue.filter((other) => other !== page);
     const { frame } = page;
@@ -269,7 +230,6 @@ export function createPageManager(deps: PageManagerDeps) {
     if (frame.step !== "empty" || marked) {
       void store.save(page.id, { ...changes, startMark: keepsMark }, closing);
     }
-    // A window that closes takes its frames along, and it may come back as it was.
     if (closing) return keepsMark;
     frame.abort.abort();
     page.ran ||= hasCode(frame);
@@ -285,7 +245,6 @@ export function createPageManager(deps: PageManagerDeps) {
     publish(page);
     startNext();
   };
-  /** The page waits for the screen again, or for a click if it kept its mark. */
   const putBack = (page: Page): void => {
     const marked = end(page);
     page.state = marked ? "stopped" : "waiting";
@@ -293,8 +252,6 @@ export function createPageManager(deps: PageManagerDeps) {
     page.clicked = false;
     publish(page);
   };
-
-  /* ---- Starting, one page at a time ---- */
 
   function startNext(): void {
     if ([...pages].some(({ frame }) => frame && frame.step !== "loaded")) return;
@@ -322,7 +279,6 @@ export function createPageManager(deps: PageManagerDeps) {
     tickSoon();
   }
 
-  /** Saves its mark before anything else. The answer brings its progress. */
   const saveMark = async (page: Page, frame: Frame): Promise<LivePageRow | null> => {
     const changes = { startMark: true, ...(page.startOver && { data: null }) };
     for (const wait of [...NOT_SAVED_WAITS_MS, 0]) {
@@ -367,7 +323,6 @@ export function createPageManager(deps: PageManagerDeps) {
     publish(page);
   };
 
-  /** The three are those that run, start or wait in the queue. False if this one needs a click first. */
   const makeRoom = (page: Page): boolean => {
     const taken = [...pages].filter((other) => other !== page && isTaken(other));
     if (taken.length < PAGES_AT_ONCE) return true;
@@ -386,7 +341,6 @@ export function createPageManager(deps: PageManagerDeps) {
     return true;
   };
 
-  /** Its turn may come, now that it is on screen. */
   const tryToStart = (page: Page): void => {
     if (page.state !== "waiting" || !page.onScreen) return;
     if (makeRoom(page)) {
@@ -413,15 +367,12 @@ export function createPageManager(deps: PageManagerDeps) {
     tryToStart(page);
   };
 
-  /* ---- Watching ---- */
-
   const watch = (page: Page, frame: Frame, late: boolean): void => {
     const time = clock();
     if (late) frame.deadline = Math.max(frame.deadline, time + GRACE_MS);
     if (time < frame.deadline) return;
     if (frame.step === "empty") setStuck(true);
     else if (hasCode(frame) && !frame.settled) stop(page, { line: "noAnswer" });
-    // It ran well before, so it may only be busy.
     else if (frame.settled && !frame.marked) setMark(page, frame, true);
   };
   function tickSoon(): void {
@@ -443,7 +394,6 @@ export function createPageManager(deps: PageManagerDeps) {
         frame.heard = time;
         frame.deadline = time + SILENCE_LIMIT_MS;
         if (frame.step === "given") {
-          // One that still waits for a file from the network doesn't hold up the others.
           if (message.event === "alive" && time - frame.since < SILENCE_LIMIT_MS) return;
           frame.step = "loaded";
           frame.since = time;
@@ -512,7 +462,6 @@ export function createPageManager(deps: PageManagerDeps) {
   });
 
   return {
-    /** A page appears in a finished reply. */
     add(request: PageRequest): ManagedPage {
       const { chatId, messageId, hash, place } = request;
       const twins = [...pages].filter(
@@ -551,7 +500,6 @@ export function createPageManager(deps: PageManagerDeps) {
         if (page.state !== "stopped") return;
         page.state = "waiting";
         page.clicked = true;
-        // Its button is on screen, even if the observer hasn't said so yet.
         page.onScreen = true;
         tryToStart(page);
       };
@@ -609,7 +557,6 @@ export function createPageManager(deps: PageManagerDeps) {
       return handle;
     },
 
-    /** By its key, or by the file Python wrote it to. */
     find(messageId: string, page: { key: string } | { file: string }): ManagedPage | undefined {
       return [...managed].find(
         ({ id, python }) =>
@@ -617,7 +564,6 @@ export function createPageManager(deps: PageManagerDeps) {
       );
     },
 
-    /** The window closes or loads again. */
     close(): void {
       for (const page of pages) if (page.frame) end(page, { closing: true });
       store.flush();

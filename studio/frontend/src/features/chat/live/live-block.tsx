@@ -26,11 +26,8 @@ const LivePage = lazy(() => import("./live-page"));
 
 type LiveBlockProps = {
   fence: LiveFence;
-  /** The block itself is still being written. */
   writing: boolean;
-  /** A text as ordinary code, the way this block would show it. */
   code: (source: string) => ReactNode;
-  /** An element around it already has the attribute that "Show in chat" counts. */
   counted?: boolean;
 };
 
@@ -91,7 +88,6 @@ function DrawingBlock({ fence, writing, code: codeOf, counted }: LiveBlockProps)
 
 const CARD_HEIGHT = 72;
 
-/** Holds the place of a page while the code for pages loads, or the chat would jump. */
 function PageSpace({ source }: { source: string }) {
   const { messageId = "", running = false } = useLiveReply() ?? {};
   const chatId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
@@ -102,7 +98,6 @@ function PageSpace({ source }: { source: string }) {
   return <div className="my-4 max-h-[75vh]" style={{ height: height ?? CARD_HEIGHT }} />;
 }
 
-/** Stands where the code block was. */
 export function LiveBlock(props: LiveBlockProps) {
   const t = useT();
   const { cutOff } = useLiveReply() ?? {};

@@ -334,6 +334,7 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   const autoCompactPercentByModel = sanitizeAutoCompactPercentByModel(
     value.autoCompactPercentByModel,
   );
+  const liveRepliesEnabled = sanitizeBool(value.liveRepliesEnabled);
   const keepRunningWhenTabClosed = sanitizeBool(value.keepRunningWhenTabClosed);
   const maxToolCallsPerMessage = sanitizeInt(value.maxToolCallsPerMessage, 0);
   const toolCallTimeout = sanitizeInt(value.toolCallTimeout, 1);
@@ -396,6 +397,9 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   }
   if (autoCompactPercentByModel !== undefined) {
     settings.autoCompactPercentByModel = autoCompactPercentByModel;
+  }
+  if (liveRepliesEnabled !== undefined) {
+    settings.liveRepliesEnabled = liveRepliesEnabled;
   }
   if (keepRunningWhenTabClosed !== undefined) {
     settings.keepRunningWhenTabClosed = keepRunningWhenTabClosed;
@@ -469,6 +473,7 @@ export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
     settings.autoCompactEnabled === undefined &&
     settings.autoCompactPercent === undefined &&
     settings.autoCompactPercentByModel === undefined &&
+    settings.liveRepliesEnabled === undefined &&
     settings.keepRunningWhenTabClosed === undefined &&
     settings.maxToolCallsPerMessage === undefined &&
     settings.toolCallTimeout === undefined &&

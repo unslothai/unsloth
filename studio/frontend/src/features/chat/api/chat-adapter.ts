@@ -416,6 +416,11 @@ import {
   toolPaneScope,
   toolThreadScope,
 } from "../tool-output-scope";
+import {
+  LIVE_BLOCKS_EXCEPTION,
+  liveRepliesForRun,
+  liveRequestFieldsFor,
+} from "../live/live-replies";
 import type { ModelType, ThreadRecord } from "../types";
 import { isMultimodalResponse } from "../types/api";
 import type {
@@ -2515,6 +2520,8 @@ export async function buildLocalTokenCountHistory(
 ): Promise<{
   messages: OpenAIChatMessage[];
   studio_tool_history?: true;
+  live_replies?: true;
+  live_pages?: "offline" | "network";
   /** A character chat: its extras must ask for rolling compaction, as the reply does. */
   rolling: boolean;
 }> {
@@ -2544,12 +2551,22 @@ export async function buildLocalTokenCountHistory(
   if (combinedSystemPrompt) {
     prependSystemPrompt(outboundMessages, combinedSystemPrompt);
   }
+  const live = liveRepliesForRun({
+    on: runtimeState.liveRepliesEnabled,
+    characterRun,
+    deepResearchArmed:
+      runtimeState.deepResearchEnabled &&
+      runtimeState.supportsTools &&
+      !(threadId && useResearchRunStore.getState().claimedThreadIds[threadId]),
+    hasAudio: false,
+  });
 
   return {
     messages: outboundMessages as OpenAIChatMessage[],
     ...studioToolHistoryRequestFieldsAfterReplay(
       survivingMessages as unknown as ToolHistoryMessage[],
     ),
+    ...liveRequestFieldsFor(live, runtimeState.allowArtifactNetworkAccess),
     rolling: characterRun != null,
   };
 }
@@ -2871,7 +2888,7 @@ function displayModelName(id: string | null | undefined): string | undefined {
   return id.split(/[\\/]/).filter(Boolean).pop() ?? id;
 }
 
-export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
+export function projectInstructionsFor(threadId: string | undefined, systemPrompt = ""): Promise<string> {
   return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
 }
 
@@ -6091,6 +6108,22 @@ export function createOpenAIStreamAdapter(
         );
       }
 
+      // A clip staged since would switch a continuation onto the uncontinuable audio path.
+      const audioBase64 = findLatestUserAudioBase64(
+        survivingMessages,
+        !queuedRunSettings && !continuation,
+      );
+      // Decided once, so the request, the token count and the reply's mark agree.
+      const liveMark = liveRepliesForRun({
+        on: runtime.liveRepliesEnabled,
+        characterRun,
+        deepResearchArmed,
+        hasAudio: Boolean(audioBase64),
+        continued: continuation,
+      });
+      const liveRequestFields = liveRequestFieldsFor(liveMark, runtime.allowArtifactNetworkAccess);
+      const liveMarkCustom = liveMark ? { liveReplies: liveMark } : {};
+
       // Carry reasoning only to a backend that can resume it.
       const resumedThought = continuation
         ? carriedThought(continuation, {
@@ -6253,6 +6286,9 @@ export function createOpenAIStreamAdapter(
             "inform the user that you do not have access to these capabilities. " +
             "Do not return tool-call syntax inside your response.";
         }
+        if (disabledToolGuard && liveMark && !codeExecEnabledForThisTurn) {
+          disabledToolGuard += ` ${LIVE_BLOCKS_EXCEPTION[liveMark]}`;
+        }
       }
       type OutboundMessage = (typeof outboundMessages)[number];
       function addSystemInstruction(
@@ -6288,11 +6324,6 @@ export function createOpenAIStreamAdapter(
         .find((message) => message.role === "user");
       // Scan post-prune history so a refused user turn's image/audio does not gate or mis-attribute the next turn.
       const imageBase64 = findLatestUserImageBase64(survivingMessages);
-      // A clip staged since would switch a continuation onto the uncontinuable audio path.
-      const audioBase64 = findLatestUserAudioBase64(
-        survivingMessages,
-        !queuedRunSettings && !continuation,
-      );
       const videoBase64 = findLatestUserVideoBase64(survivingMessages);
 
       addSystemInstruction(outboundMessages, disabledToolGuard);
@@ -6738,6 +6769,7 @@ export function createOpenAIStreamAdapter(
         },
         ...generationCustom(),
         ...roleplayCustom,
+        ...liveMarkCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
       // Where MLX gave no finish_reason, an exhausted budget is the only truncation signal.
@@ -7766,6 +7798,7 @@ export function createOpenAIStreamAdapter(
                     { enable_tools: false }),
               // Needed here too, or arming research is a no-op for providers running Studio tools.
               ...(deepResearchArmed ? { deep_research_armed: true } : {}),
+              ...liveRequestFields,
               ...(await buildExternalRoutingFields(
                 {
                   provider: externalProvider,
@@ -7898,6 +7931,7 @@ export function createOpenAIStreamAdapter(
               : { confirm_tool_calls: permissionMode === "ask" }),
             bypass_permissions: bypassPermissions,
             ...(deepResearchArmed ? { deep_research_armed: true } : {}),
+            ...liveRequestFields,
             ...(supportsTools &&
               (toolsEnabled ||
                 codeToolsEnabled ||
@@ -9997,6 +10031,7 @@ export function createOpenAIStreamAdapter(
               timing: finalTiming,
               ...generationCustom(),
               ...roleplayCustom,
+              ...liveMarkCustom,
             },
           },
         };
@@ -10185,6 +10220,7 @@ export function createOpenAIStreamAdapter(
                 resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
                 ...generationCustom(),
                 ...roleplayCustom,
+                ...liveMarkCustom,
               },
             },
           };

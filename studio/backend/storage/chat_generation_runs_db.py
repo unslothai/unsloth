@@ -572,6 +572,13 @@ def _sync_assistant_status_locked(
     )
 
 
+def _live_mark(request_payload: dict[str, Any]) -> Optional[str]:
+    """What the reply may hold, for its ``metadata.liveReplies``. The browser writes the same word."""
+    if not request_payload.get("live_replies"):
+        return None
+    return "pages" if request_payload.get("live_pages") else "drawings"
+
+
 def create_run(
     *,
     run_id: str,
@@ -635,8 +642,10 @@ def create_run(
         if active is not None:
             raise ChatGenerationConflictError("This thread already has an active generation")
 
+        live_mark = _live_mark(request_payload)
         metadata = {
             **({"roleplay": roleplay} if roleplay else {}),
+            **({"liveReplies": live_mark} if live_mark else {}),
             "generationRunId": run_id,
             "generationSeq": 0,
             "generationStatus": "queued",
@@ -688,6 +697,8 @@ def create_run(
             if not roleplay:
                 # A speaker left on the row by an earlier attempt is not this run's.
                 merged_metadata.pop("roleplay", None)
+            if not live_mark:
+                merged_metadata.pop("liveReplies", None)
             merged_metadata.update(metadata)
             conn.execute(
                 "UPDATE chat_messages SET metadata_json=? WHERE id=?",

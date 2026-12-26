@@ -4323,6 +4323,7 @@ export const tr = {
       },
       menu: {
         createImage: "Görsel oluştur",
+        liveReplies: "Etkileşimli yanıtlar",
         library: "Kitaplık dosyaları ekle",
         keys: {
           title: "Klavye kısayolları",
@@ -4384,6 +4385,10 @@ export const tr = {
         "bildir bildirim uyarı bitti tamamlandı hazır yanıt cevap arka plan simge durumu masaüstü ses notification",
       showLinkPreviews: "Bağlantı önizlemeleri",
       showLinkPreviewsDescription: "Kaynak bağlantılarının üzerine gelindiğinde önizlemeleri göster.",
+      replyShapes: {
+        label: "Rakamlar, zaman çizelgeleri ve galeriler",
+        description: "Etkileşimli yanıtlarda kısa tabloları büyük sayılar, tarihli listeleri zaman çizelgesi, görsel gruplarını da ızgara olarak gösterir.",
+      },
       showResponseModel: "Yanıt modeli",
       showResponseModelDescription:
         "Asistan yanıtlarında model ayrıntılarını gösterin.",
@@ -4536,8 +4541,7 @@ export const tr = {
         collapseHtmlBlocksDescription:
           "Sohbetteki tam HTML belgelerini kod yerine tarayıcıda açılan bir kart olarak gösterin.",
         allowNetworkAccess: "HTML sayfalarına ağ erişimi izni ver",
-        allowNetworkAccessDescription:
-          "Sohbetteki HTML sayfalarının harici betikleri, stilleri, yazı tiplerini ve medyayı yüklemesine izin verin. Çevrimdışı önizlemeler için kapatın.",
+        allowNetworkAccessDescription: "Yanıtların içindeki sayfalar dahil, sohbetteki HTML sayfalarının diğer sitelerden dosya yüklemesine ve onlarla veri alışverişi yapmasına izin verin. Yanıtların içindeki sayfalar bunu tıklama olmadan yapar. Çevrimdışı önizlemeler için kapatın.",
         blockedBanner: "{hosts} kaynağından {count} harici kaynak engellendi.",
         blockedBannerPlural:
           "{hosts} kaynağından {count} harici kaynak engellendi.",
@@ -8735,6 +8739,55 @@ export const tr = {
       noContent: "Kaydedilecek içerik yok.",
       notInProject: "Bu sohbet bir projede değil.",
     },
+  },
+  liveReplies: {
+    turnOff: "Etkileşimli yanıtları kapat",
+    needsPrompt: "Burada etkileşimli yanıtları kullanmak için bir sistem istemi ekleyin. Studio burada modelin kendi istemini okuyamaz ve onu değiştirmez.",
+    unsupported: "Bu model sistem istemi kabul etmiyor, bu yüzden etkileşimli yanıtlar onunla çalışmaz.",
+    names: {
+      drawing: "Çizim",
+      page: "Sayfa",
+    },
+    showDrawing: "Çizimi göster",
+    endedEarly: "Yanıt, bu tamamlanmadan sona erdi.",
+    failed: "Bu gösterilemedi.",
+    unreadable: "Bu çizim okunamıyor, bu yüzden kodu gösteriliyor.",
+    hiddenPart: "Bu çizimin bir kısmı görünmeyecekti, bu yüzden kodu gösteriliyor.",
+    saveFailed: "Dosya kaydedilemedi.",
+    page: {
+      show: "Sayfayı göster",
+      pressRun: "Bu sayfayı başlatmak için Çalıştır düğmesine basın.",
+      stoppedBefore: "Bu sayfa geçen sefer durduruldu veya takılmış olabilir. Başlatmak için Çalıştır düğmesine basın.",
+      noAnswer: "Bu sayfa 20 saniye boyunca yanıt vermedi, bu yüzden durduruldu.",
+      cantStart: "Bu sayfa henüz başlatılamıyor. Böyle kalırsa Studio'yu yeniden yükleyin.",
+      threeRunning: "Üç sayfa zaten çalışıyor. Çalıştır, ilk başlatılanı durdurur.",
+      leftAddress: "Bu sayfa {address} adresini açmaya çalıştı, bu yüzden durduruldu.",
+      needsNetwork: "Bu sayfanın ağa ihtiyacı var: {hosts}.",
+      missingLibrary: "Bu sayfanın {library} kitaplığına ihtiyacı var, ancak Studio bunu içermiyor.",
+      otherSite: "Bu sayfa başka bir web sitesi gösteriyor: {hosts}. Bu yalnızca sohbetin yanında çalışır.",
+      usesPrompt: "Bu sayfa prompt() ile soru soruyor, bu burada çalışmıyor.",
+      fileMissing: "{name} bu sohbetin dosyalarında bulunamadı.",
+      fileTooLarge: "{name} burada gösterilemeyecek kadar büyük. Dosyayı kartından açın.",
+      openBeside: "Sohbetin yanında aç",
+      startOver: "Baştan başla",
+    },
+    details: {
+      title: "Etkileşimli yanıtlar",
+      allowed: "İzin verilen",
+      drawings: "Çizimler",
+      drawingsAndPages: "Çizimler ve sayfalar",
+      shown: "Gösterildi",
+      failed: "Çizilemedi",
+      endedEarly: "Yanıt erken bitti",
+      running: "Çalışıyor",
+      stopped: "Durduruldu",
+      notStarted: "Başlatılmadı",
+    },
+  },
+  replyShapes: {
+    asWritten: "Yazıldığı gibi göster",
+    showChart: "Grafiği göster",
+    chartFailed: "Grafik yüklenemedi. Tekrar deneyin.",
   },
   chatPage: {
     newChat: "Yeni sohbet",

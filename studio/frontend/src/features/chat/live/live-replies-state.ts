@@ -9,7 +9,6 @@ import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
 import type { LiveRepliesState } from "./live-replies";
 
-/** Kept, except `needs_prompt`: the model's own prompt may become readable, or the chat may get one. */
 const answers = new Map<string, LiveRepliesState>();
 
 async function askServer(model: string, toolText: boolean): Promise<LiveRepliesState | null> {
@@ -23,16 +22,11 @@ async function askServer(model: string, toolText: boolean): Promise<LiveRepliesS
   return state === "ready" || state === "needs_prompt" || state === "unsupported" ? state : null;
 }
 
-/**
- * Whether the chat adds text about Studio's tools. It displaces the model's own prompt anyway, so the
- * guide goes along. Over a connection only a saved chat with auto-compact is sure to have such text.
- */
 export function addsToolText(state: ReturnType<typeof useChatRuntimeStore.getState>): boolean {
   const tools = state.toolsEnabled || codeToolsOn(state) || state.mcpEnabledForChat || state.ragEnabled;
   return state.supportsTools && tools && state.autoCompactEnabled && !state.incognito;
 }
 
-/** The global prompt, a project's instructions and AGENTS.md go out as a system prompt too. */
 async function sendsInstructions(threadId: string | null): Promise<boolean> {
   const { projectInstructionsFor } = await import("../api/chat-adapter");
   return (await projectInstructionsFor(threadId ?? undefined)) !== "";
@@ -51,10 +45,6 @@ export async function readLiveRepliesState(
   return state;
 }
 
-/**
- * Null until the server has answered. `version` changes with the connection, and with each load of a
- * local model, and the question is then asked again.
- */
 export function useLiveRepliesState(
   model: string,
   version: string | number | null,
@@ -78,7 +68,6 @@ export function useLiveRepliesState(
     return () => {
       gone = true;
     };
-    // The last two change what the chat sends.
   }, [ask, key, model, version, threadId, toolText, projectId, globalPrompt]);
   return answer?.key === key ? answer.state : null;
 }

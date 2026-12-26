@@ -33,6 +33,12 @@ const common = {
   "../attachment-content": {
     decodeHtmlAttachmentBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
   },
+  "@/components/assistant-ui/thread-feature-flags": { LIVE_PAGES_ENABLED: false },
+  "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
+  "../live/live-colors": {},
+  "../live/drawing-svg": {},
+  "../live/drawing-style": {},
+  "../live/live-text": {},
 };
 
 function file(id: number): ChatFile {

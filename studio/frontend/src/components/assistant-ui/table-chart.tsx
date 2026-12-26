@@ -18,7 +18,6 @@ import {
 import { SidewaysScroll } from "./markdown-table";
 import type { ChartPanel, TableNumbers } from "./reply-shapes";
 
-// Without --chart-2, as the first two are both green.
 const COLORS = ["var(--chart-1)", "var(--chart-3)", "var(--chart-5)", "var(--chart-4)"];
 const BAR = 24;
 
@@ -36,7 +35,6 @@ const rowsOf = ({ labels, positions }: TableNumbers, { series }: ChartPanel): Ro
 const configOf = ({ series }: ChartPanel) =>
   Object.fromEntries(series.map((one, at) => [`s${at}`, { label: one.name, color: COLORS[at] }]));
 
-/** The row under the pointer, with its cells as they are written. */
 const tooltip = (
   <ChartTooltipContent
     className="[&_.font-mono]:font-sans"
@@ -45,7 +43,6 @@ const tooltip = (
   />
 );
 
-/** Four or five round numbers around all values. */
 function ticksAround(values: number[]): number[] {
   const [low, high] = [Math.min(...values), Math.max(...values)];
   const rough = (high - low || Math.abs(high) || 1) / 4;
@@ -56,7 +53,6 @@ function ticksAround(values: number[]): number[] {
   return Array.from({ length: last - first + 1 }, (_, at) => (first + at) * step);
 }
 
-/** The size of a rem and of texts in the chart's own font, known once the chart is on the page. */
 type Measure = { rem: number; widest: (texts: string[]) => number };
 
 function useMeasure() {
@@ -87,10 +83,8 @@ function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
     maximumSignificantDigits: 6,
     notation: Math.max(-bottom, top) < 10_000 ? "standard" : "compact",
   });
-  // A table can begin with its latest year.
   const rows = rowsOf(chart, panel).sort((a, b) => a.at - b.at);
   const labels = new Map(rows.map((row) => [row.at, row.label]));
-  // The halves of the first and the last label that stand past the line.
   const left = widest([rows[0].label]) / 2 - widest(ticks.map((tick) => number.format(tick)));
   const right = widest([rows[rows.length - 1].label]) / 2;
   return (
@@ -146,7 +140,6 @@ function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
 function BarPanel({ chart, panel, measure: { rem, widest } }: PanelProps) {
   const { labels } = chart;
   const { series } = panel;
-  // Bars take 1.75rem, or the width of the texts on them. Long labels break into up to three lines.
   const bar = Math.max(1.75 * rem, widest(series.flatMap((one) => one.texts)) + 8);
   const words = widest(labels.flatMap((label) => label.split(/(?<=[\s_/-])/)));
   const label = Math.min(8 * rem, Math.max(words, widest(labels) / 2.5));
@@ -177,7 +170,6 @@ function BarPanel({ chart, panel, measure: { rem, widest } }: PanelProps) {
                 isAnimationActive={false}
               >
                 <LabelList
-                  // Recharts breaks a text at its spaces, to the width of the bar.
                   dataKey={({ texts }) => (texts as string[])[at].replaceAll(" ", "\u00A0")}
                   position="top"
                   fill="var(--foreground)"
@@ -199,7 +191,6 @@ function BarPanel({ chart, panel, measure: { rem, widest } }: PanelProps) {
   );
 }
 
-/** The numbers of a table, drawn below it. */
 export function TableChart({ chart }: { chart: TableNumbers }) {
   const { box, measure } = useMeasure();
   const Panel = chart.kind === "line" ? LinePanel : BarPanel;

@@ -8,7 +8,6 @@ type Piece = { lit: string } | { re: string };
 
 interface DigitPatterns {
   dates: RegExp[];
-  /** Decades: the first capture is the year, which must end in 0. */
   decades: RegExp[];
 }
 
@@ -19,8 +18,6 @@ const WEEKDAYS = Array.from({ length: 7 }, (_, day) => Date.UTC(2026, 2, 15 + da
 const HOURS = Array.from({ length: 24 }, (_, hour) => Date.UTC(2026, 2, 15, hour, 30, 45));
 const ERAS = [ERA_SAMPLE, SAMPLE];
 
-// Formats that show a date or a clock time with names or with numbers and a year.
-// A year alone and numbers without a year are left out, so that "26" or "10/20" is not a date.
 const FORMATS: Intl.DateTimeFormatOptions[] = [
   { dateStyle: "full" },
   { dateStyle: "long" },
@@ -53,94 +50,47 @@ const numbersWith = (zero: string) => ({
 const NUMBERS = numbersWith("?");
 const TWO_DIGITS = numbersWith("");
 
-// What Intl never writes itself: the first of a month with its ending, and two English eras.
 const DAY_ENDING = "(?:st|nd|rd|th|er|e|º|\\.º)?";
 const ENGLISH_ERAS = ["\\d{1,4}\\s+B?CE", "AD\\s+\\d{1,4}"];
 
-/** What the patterns capture, from the largest on. */
 const UNITS = ["year", "month", "day", "hour", "minute", "second"];
 const captured = (unit: string, re: string) => `(?<${unit}>${re})`;
-/** Names of months and quarters, with the month that each is or begins with. */
 const monthNumbers = new Map<string, number>();
 
 const DIGITS = ["1", "2", "3", "4"];
 const ROMAN = ["I", "II", "III", "IV"];
 const CHINESE = ["一", "二", "三", "四"];
 
-// Quarter spellings: the template holds {q}, and each value fills it in.
 const QUARTERS: [string, string[]][] = [
-  ["Q{q}", DIGITS],
-  ["{q} quarter", ["first", "second", "third", "fourth", "1st", "2nd", "3rd", "4th"]],
-  ["{q}. Quartal", DIGITS],
-  ["T{q}", DIGITS],
+  ["Q{q}", DIGITS], ["{q} quarter", ["first", "second", "third", "fourth", "1st", "2nd", "3rd", "4th"]],
+  ["{q}. Quartal", DIGITS], ["T{q}", DIGITS],
   ["{q} trimestre", ["1er", "2e", "3e", "4e", "1.er", "2.º", "3.er", "4.º"]],
-  ["{q} trimestre", ["1º", "2º", "3º", "4º"]],
-  ["K{q}", DIGITS],
-  ["{q} kwartaal", ["1e", "2e", "3e", "4e"]],
-  ["kvartal {q}", DIGITS],
-  ["{q} kw.", ROMAN],
-  ["{q}. kwartał", DIGITS],
-  ["{q}. čtvrtletí", DIGITS],
-  ["{q}-й квартал", DIGITS],
-  ["{q} квартал", ROMAN],
-  ["{q}. çeyrek", DIGITS],
-  ["kuartal {q}", DIGITS],
-  ["triwulan {q}", ROMAN],
-  ["quý {q}", [...DIGITS, ...ROMAN]],
-  ["ไตรมาส {q}", DIGITS],
+  ["{q} trimestre", ["1º", "2º", "3º", "4º"]], ["K{q}", DIGITS], ["{q} kwartaal", ["1e", "2e", "3e", "4e"]],
+  ["kvartal {q}", DIGITS], ["{q} kw.", ROMAN], ["{q}. kwartał", DIGITS], ["{q}. čtvrtletí", DIGITS],
+  ["{q}-й квартал", DIGITS], ["{q} квартал", ROMAN], ["{q}. çeyrek", DIGITS], ["kuartal {q}", DIGITS],
+  ["triwulan {q}", ROMAN], ["quý {q}", [...DIGITS, ...ROMAN]], ["ไตรมาส {q}", DIGITS],
   ["{q}", ["पहली तिमाही", "दूसरी तिमाही", "तीसरी तिमाही", "चौथी तिमाही"]],
   ["{q}", ["الربع الأول", "الربع الثاني", "الربع الثالث", "الربع الرابع"]],
-  ["{q}", ["سه‌ماهه اول", "سه‌ماهه دوم", "سه‌ماهه سوم", "سه‌ماهه چهارم"]],
-  ["רבעון {q}", DIGITS],
-  ["第{q}四半期", DIGITS],
-  ["{q}분기", DIGITS],
-  ["第{q}季度", CHINESE],
-  ["第{q}季", CHINESE],
+  ["{q}", ["سه‌ماهه اول", "سه‌ماهه دوم", "سه‌ماهه سوم", "سه‌ماهه چهارم"]], ["רבעון {q}", DIGITS],
+  ["第{q}四半期", DIGITS], ["{q}분기", DIGITS], ["第{q}季度", CHINESE], ["第{q}季", CHINESE],
 ];
 
-// Decade spellings: {y} is a four-digit year and {yy} the last two digits of it.
 const DECADES = [
-  "{y}s",
-  "{y}er",
-  "{y}er Jahre",
-  "années {y}",
-  "años {y}",
-  "década de {y}",
-  "anni {y}",
-  "anos {y}",
-  "jaren {y}",
-  "{y}-talet",
-  "lata {y}",
-  "{yy}. léta",
-  "{y}-е",
-  "{y}-ті",
-  "{y}'lar",
-  "{y}-an",
-  "thập niên {y}",
-  "ทศวรรษ {y}",
-  "{y} का दशक",
-  "عقد {y}",
-  "دهه {y}",
-  "שנות ה-{yy}",
-  "שנות ה-{y}",
-  "{y}年代",
-  "{y}년대",
+  "{y}s", "{y}er", "{y}er Jahre", "années {y}", "años {y}", "década de {y}", "anni {y}", "anos {y}", "jaren {y}",
+  "{y}-talet", "lata {y}", "{yy}. léta", "{y}-е", "{y}-ті", "{y}'lar", "{y}-an", "thập niên {y}", "ทศวรรษ {y}",
+  "{y} का दशक", "عقد {y}", "دهه {y}", "שנות ה-{yy}", "שנות ה-{y}", "{y}年代", "{y}년대",
 ];
 
-// A year may be followed or preceded by a quarter, with a Chinese or Korean year particle.
 const YEAR = `${captured("year", "\\d{4}")}(?:年|년)?`;
 
-// Between the start and the end of a range: a dash, a tilde, 至, or a word that means "to".
 const SEPARATOR = new RegExp(
   "\\s*(?:[–—\\-~〜～至]|(?<![\\p{L}\\p{M}])(?:to|bis|à|au|a|al|até|tot|till|do|až|до|по|đến|sampai|hingga)(?![\\p{L}\\p{M}]))\\s*",
   "giu",
 );
 
-// Made on first use, and apart: a list without dates in it often needs only the names.
 let namePatterns: RegExp[] | undefined;
 let digitPatterns: DigitPatterns | undefined;
 
-/** Removes the bidi marks and the joiners that some scripts put inside words. */
 function normalize(text: string): string {
   return asciiDigits(text).replace(/[\u200C\u200D]/g, "");
 }
@@ -149,40 +99,25 @@ function clean(text: string): string {
   return normalize(text).replace(/\s+/g, " ").trim();
 }
 
-/** Text as a user writes it at the end of a sentence: no trailing colon, dot or comma. */
 function trimmed(text: string): string {
   return clean(text).replace(/[\s.,:]+$/, "");
 }
 
-function literalSource(text: string): string {
-  const value = normalize(text);
-  const body = value
+const literalSource = (text: string) =>
+  normalize(text)
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\s+/g, "\\s+")
     .replace(/['’]/g, "['’]");
-  return body;
-}
-
 const withoutDot = (name: string) => clean(name).replace(/\.$/, "");
+const nameSource = (name: string) => `${literalSource(withoutDot(name))}\\.?`;
 
-function nameSource(name: string): string {
-  return `${literalSource(withoutDot(name))}\\.?`;
-}
-
-function alternation(texts: string[], render: (text: string) => string): string {
+function alternation(texts: string[]): string {
   const longest = [...new Set(texts)].sort((a, b) => b.length - a.length);
-  return `(?:${longest.map(render).join("|")})`;
+  return `(?:${longest.map(nameSource).join("|")})`;
 }
 
-function named(names: string[], fallback: string): string {
-  return names.length > 0 ? alternation(names, nameSource) : literalSource(fallback);
-}
+const isDigits = (value: string) => /^\d+$/.test(normalize(value));
 
-function isDigits(value: string): boolean {
-  return /^\d+$/.test(normalize(value));
-}
-
-/** A value with digits in it, such as a Japanese day with its particle, keeps the particle. */
 function digitTemplate(value: string, numeric: string): string {
   return normalize(value)
     .split(/(\d+)/)
@@ -199,7 +134,6 @@ function namesOf(format: Intl.DateTimeFormat, type: string, dates: number[]): st
   );
 }
 
-/** The names of the months, each noted with its number. The older calendar of fa doesn't begin in January. */
 function monthsOf(format: Intl.DateTimeFormat): string[] {
   const names = namesOf(format, "month", MONTHS);
   const { calendar } = format.resolvedOptions();
@@ -210,33 +144,18 @@ function monthsOf(format: Intl.DateTimeFormat): string[] {
   return names;
 }
 
-/** Drops the blanks and punctuation at either end of a pattern. */
 function tidy(pieces: Piece[]): Piece[] {
   const list = pieces.map((piece): Piece => ("lit" in piece ? { lit: normalize(piece.lit) } : piece));
-  while (list.length > 0) {
-    const last = list[list.length - 1];
-    if (!("lit" in last)) break;
-    const text = last.lit.replace(/[\s.,:]+$/, "");
-    if (text !== "") {
-      list[list.length - 1] = { lit: text };
-      break;
-    }
-    list.pop();
-  }
-  while (list.length > 0) {
-    const first = list[0];
-    if (!("lit" in first)) break;
-    const text = first.lit.replace(/^[\s.,:]+/, "");
-    if (text !== "") {
-      list[0] = { lit: text };
-      break;
-    }
-    list.shift();
-  }
-  return list;
+  const isBlank = (piece: Piece | undefined) => piece !== undefined && "lit" in piece && /^[\s.,:]*$/.test(piece.lit);
+  while (isBlank(list.at(-1))) list.pop();
+  while (isBlank(list[0])) list.shift();
+  return list.map((piece, at) => {
+    if (!("lit" in piece)) return piece;
+    const lit = at === 0 ? piece.lit.replace(/^[\s.,:]+/, "") : piece.lit;
+    return { lit: at === list.length - 1 ? lit.replace(/[\s.,:]+$/, "") : lit };
+  });
 }
 
-/** The pattern of one format in one calendar, or null when it has no parts. */
 function datePattern(locale: string, options: Intl.DateTimeFormatOptions): string | null {
   const format = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
   const era = options.era !== undefined;
@@ -246,33 +165,35 @@ function datePattern(locale: string, options: Intl.DateTimeFormatOptions): strin
     (part) => (part.type !== "month" && part.type !== "weekday") || isDigits(part.value),
   );
   const shortYear = sample.some((part) => part.type === "year" && /^\d{2}$/.test(normalize(part.value)));
-  // "3.11" and "2.1.0" are numbers and versions in most tables, so with dots alone every digit counts.
   const dotted = /^\d+(?:\.\d+)+$/.test(trimmed(sample.map((part) => part.value).join("")));
   const numbers = dotted && (shortYear || !has("year")) ? TWO_DIGITS : NUMBERS;
   const year = dotted && !has("day") ? "(?:1[89]|20)\\d{2}" : "\\d{4}";
-  const pieces = sample.map((part): Piece => {
-    switch (part.type) {
+  const words = (type: string, dates: number[], fallback: string) => {
+    const names = type === "month" ? monthsOf(format) : namesOf(format, type, dates);
+    return names.length > 0 ? alternation(names) : literalSource(fallback);
+  };
+  const pieces = sample.map(({ type, value }): Piece => {
+    const digits = (re: string) => ({ re: digitTemplate(value, re) });
+    switch (type) {
       case "month":
-        return {
-          re: captured("month", isDigits(part.value) ? numbers.month : named(monthsOf(format), part.value)),
-        };
+        return { re: captured("month", isDigits(value) ? numbers.month : words(type, MONTHS, value)) };
       case "weekday":
-        return { re: named(namesOf(format, "weekday", WEEKDAYS), part.value) };
+        return { re: words(type, WEEKDAYS, value) };
       case "day":
-        return { re: digitTemplate(part.value, captured("day", numbers.day) + (numeric ? "" : DAY_ENDING)) };
+        return digits(captured("day", numbers.day) + (numeric ? "" : DAY_ENDING));
       case "hour":
-        return { re: digitTemplate(part.value, captured("hour", numbers.hour)) };
+        return digits(captured("hour", numbers.hour));
       case "minute":
       case "second":
-        return { re: digitTemplate(part.value, captured(part.type, "[0-5]\\d")) };
+        return digits(captured(type, "[0-5]\\d"));
       case "year":
-        return { re: digitTemplate(part.value, captured("year", era ? "\\d{1,4}" : shortYear ? "\\d{2}" : year)) };
+        return digits(captured("year", era ? "\\d{1,4}" : shortYear ? "\\d{2}" : year));
       case "dayPeriod":
-        return { re: captured("other", named(namesOf(format, "dayPeriod", HOURS), part.value)) };
+        return { re: captured("other", words(type, HOURS, value)) };
       case "era":
-        return { re: captured("other", named(namesOf(format, "era", ERAS), part.value)) };
+        return { re: captured("other", words(type, ERAS, value)) };
       default:
-        return { lit: part.value };
+        return { lit: value };
     }
   });
   const body = tidy(pieces)
@@ -281,34 +202,26 @@ function datePattern(locale: string, options: Intl.DateTimeFormatOptions): strin
   return body === "" ? null : body;
 }
 
-/** Each app language is read in its own calendar, and fa and th also in the Gregorian one. */
-function calendarsOf(tag: string): string[] {
-  if (tag === "en") return ["en", "en-GB"];
-  if (tag === "ar") return ["ar-u-ca-gregory"];
-  if (tag === "fa" || tag === "th") return [tag, `${tag}-u-ca-gregory`];
-  return [tag];
-}
+const CALENDARS: Record<string, string[]> = {
+  en: ["en", "en-GB"],
+  ar: ["ar-u-ca-gregory"],
+  fa: ["fa", "fa-u-ca-gregory"],
+  th: ["th", "th-u-ca-gregory"],
+};
 
-function regExpFor(body: string): RegExp {
-  return new RegExp(`^\\s*${body}\\s*$`, "iu");
-}
+const regExpFor = (body: string) => new RegExp(`^\\s*${body}\\s*$`, "iu");
 
-function decadeRegExp(template: string): RegExp {
-  const source = template
-    .split(/(\{yy\}|\{y\})/)
-    .map((part) => {
-      if (part === "{y}") return captured("year", "\\d{4}");
-      if (part === "{yy}") return captured("year", "\\d{2}");
-      return literalSource(part);
-    })
-    .join("");
-  return regExpFor(source);
-}
+const decadeRegExp = (template: string) =>
+  regExpFor(
+    template
+      .split(/(\{yy?\})/)
+      .map((part) => (/^\{yy?\}$/.test(part) ? captured("year", part === "{y}" ? "\\d{4}" : "\\d{2}") : literalSource(part)))
+      .join(""),
+  );
 
-/** These formats in every language of the app. */
 function formatBodies(formats: readonly Intl.DateTimeFormatOptions[]): string[] {
   return Object.keys(LOCALES)
-    .flatMap(calendarsOf)
+    .flatMap((tag) => CALENDARS[tag] ?? [tag])
     .flatMap((locale) =>
       formats.flatMap((options) => {
         try {
@@ -326,11 +239,10 @@ function quarterBodies(): string[] {
     for (const [at, quarter] of quarters.entries()) {
       monthNumbers.set(withoutDot(quarter).toLowerCase(), (at % 4) * 3 + 1);
     }
-    return captured("month", alternation(quarters, nameSource));
+    return captured("month", alternation(quarters));
   });
 }
 
-/** For a text without digits: names of months and quarters. */
 function names(): RegExp[] {
   namePatterns ??= [...new Set([...formatBodies(MONTH_NAMES), ...quarterBodies()])].map(regExpFor);
   return namePatterns;
@@ -361,48 +273,36 @@ function matchesWrittenDate(text: string): boolean {
   });
 }
 
-/** One date, clock time or year, without a range. */
+const OTHER_FORMS_RE =
+  /^(?:\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?|(?:[01]?\d|2[0-3])(?:h[0-5]\d|\.[0-5]\d\s*Uhr))$/i;
+
 function isSingle(text: string, thai: boolean): boolean {
   if (/^\d{4}$/.test(text)) {
     const year = Number(text);
     return (year >= 1000 && year <= 2100) || (thai && year >= 2400 && year <= 2700);
   }
-  if (/^\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?$/.test(text)) return true;
-  if (/^(?:[01]?\d|2[0-3])h[0-5]\d$/i.test(text)) return true;
-  if (/^(?:[01]?\d|2[0-3])\.[0-5]\d\s*Uhr$/i.test(text)) return true;
-  return matchesWrittenDate(text);
+  return OTHER_FORMS_RE.test(text) || matchesWrittenDate(text);
 }
 
-/** Two halves of a range. The start may be shortened: a bare day or hour, or a bare two-digit year. */
-function checkPair(left: string, right: string, thai: boolean): boolean {
-  if (left === "" || right === "") return false;
-  if (isSingle(left, thai) && isSingle(right, thai)) return true;
-  if (/^\d{1,2}$/.test(left) && Number(left) >= 1 && Number(left) <= 31) {
-    if (!/^\d+$/.test(right) && isSingle(right, thai)) return true;
-  }
-  if (isSingle(left, thai) && /^\d{1,2}[.,]?\s*\d{4}$/.test(right)) return true;
-  return /^\d{4}$/.test(left) && isSingle(left, thai) && /^\d{2}$/.test(right);
+function isPair(left: string, right: string, thai: boolean): boolean {
+  if (/^(?:0?[1-9]|[12]\d|3[01])$/.test(left)) return !/^\d+$/.test(right) && isSingle(right, thai);
+  if (!isSingle(left, thai)) return false;
+  const shortened = /^\d{4}$/.test(left) ? /^(?:\d{2}|\d{1,2}[.,]?\s*\d{4})$/ : /^\d{1,2}[.,]?\s*\d{4}$/;
+  return isSingle(right, thai) || shortened.test(right);
 }
 
-/** Whether a cell holds one date, clock time or year, or a range of two of them, in any app language. */
 export function isWrittenDate(text: string): boolean {
   if (text.length > 60) return false;
   const thai = /[\u0E50-\u0E59]/.test(text);
   const whole = trimmed(text);
-  if (whole === "") return false;
   if (isSingle(whole, thai)) return true;
-  for (const separator of whole.matchAll(SEPARATOR)) {
-    const at = separator.index ?? 0;
-    const left = trimmed(whole.slice(0, at));
-    const right = trimmed(whole.slice(at + separator[0].length));
-    if (checkPair(left, right, thai)) return true;
-  }
-  return false;
+  return Array.from(whole.matchAll(SEPARATOR)).some(({ index, 0: separator }) =>
+    isPair(trimmed(whole.slice(0, index)), trimmed(whole.slice(index + separator.length)), thai),
+  );
 }
 
 const YEAR_ALONE = regExpFor(captured("year", "\\d{4}"));
 
-/** When a date in this pattern was, as a number that grows with time. Null if the pattern doesn't say. */
 function timeIn(pattern: RegExp, text: string): number | null {
   const groups = pattern.exec(text)?.groups;
   if (!groups || groups.other) return null;
@@ -412,7 +312,6 @@ function timeIn(pattern: RegExp, text: string): number | null {
   }, 0);
 }
 
-/** Each way to read all of these texts in one pattern, as their times. */
 function readings(texts: string[]): number[][] {
   const { dates, decades } = withDigits();
   return [YEAR_ALONE, ...dates, ...decades].flatMap((pattern) => {
@@ -426,7 +325,6 @@ function readings(texts: string[]): number[][] {
   });
 }
 
-/** Whether these dates run from the newest to the oldest, however "3/4" is read. */
 export function runsBackwards(texts: string[]): boolean {
   const ends = texts.map((text) => {
     const whole = trimmed(text);
@@ -434,23 +332,21 @@ export function runsBackwards(texts: string[]): boolean {
     if (!separator) return [whole, whole];
     return [whole.slice(0, separator.index), whole.slice(separator.index + separator[0].length)].map(trimmed);
   });
-  // The start of "15–17 March" doesn't say when it was.
   const [found = []] = [0, 1].map((end) => readings(ends.map((both) => both[end]))).filter((all) => all.length > 0);
   return (
     found.length > 0 &&
     found.every((times) => {
-      // "December, January" can go on in the next year.
       const known = texts.length > 2 || times.every((time) => time >= 100 ** (UNITS.length - 1));
       return known && times.slice(1).every((time, before) => time < times[before]);
     })
   );
 }
 
-/** Whether a number can be a year in the language: 1800 to 2100, and the older calendars of fa and th. */
 export function isYearNumber(value: number, locale: string): boolean {
-  if (!Number.isInteger(value)) return false;
-  const [language = ""] = locale.split("-");
-  if (value >= 1800 && value <= 2100) return true;
-  if (language === "fa" && value >= 1300 && value <= 1500) return true;
-  return language === "th" && value >= 2400 && value <= 2700;
+  const [language] = locale.split("-");
+  const isIn = (from: number, to: number) => value >= from && value <= to;
+  return (
+    Number.isInteger(value) &&
+    (isIn(1800, 2100) || (language === "fa" && isIn(1300, 1500)) || (language === "th" && isIn(2400, 2700)))
+  );
 }

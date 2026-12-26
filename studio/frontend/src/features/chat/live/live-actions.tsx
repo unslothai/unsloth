@@ -21,7 +21,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useState } from "react";
 import { canExpand } from "./live-expand";
 
-/** The code of a block, with a line above it that says why, or a button. */
 export function CodeWithNote({ note, code }: { note: ReactNode; code: ReactNode }) {
   return (
     <div className="aui-live-code my-4">
@@ -31,7 +30,6 @@ export function CodeWithNote({ note, code }: { note: ReactNode; code: ReactNode 
   );
 }
 
-/** One of the round buttons below a drawing or page. */
 export function LiveButton({
   label,
   onClick,
@@ -48,7 +46,6 @@ export function LiveButton({
   );
 }
 
-/** Expand, and a menu with Code, Copy and Download. */
 export function LiveActions({
   source,
   onCode,
@@ -57,14 +54,11 @@ export function LiveActions({
   children,
   more,
 }: {
-  /** The model's own text, which Copy gives. */
   source: string;
   onCode: () => void;
   onDownload: () => Promise<unknown>;
   onExpand: () => void;
-  /** Buttons before Expand, such as Pause or Stop. */
   children?: ReactNode;
-  /** Rows at the end of the menu. */
   more?: ReactNode;
 }) {
   const t = useT();

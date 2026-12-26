@@ -14,6 +14,7 @@ import {
   unmarkLiteralThinkTags,
 } from "./parse-assistant-content.ts";
 import type { TranslationKey } from "@/i18n";
+import { type LiveMark, liveMarkOf } from "../live/live-replies.ts";
 import type { ProviderCompactionContentPart } from "../types/api";
 import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
@@ -104,6 +105,17 @@ export function readIncompleteInfo(metadata: unknown): IncompleteInfo | null {
     return { reason: reason as IncompleteReason };
   }
   return null;
+}
+
+export function endedEarlyInPart(
+  message: { status?: { type: string }; metadata?: unknown; parts: readonly { type: string }[] },
+  partIndex: number,
+): boolean {
+  return (
+    message.status?.type !== "running" &&
+    readIncompleteInfo(message.metadata) !== null &&
+    !message.parts.slice(partIndex + 1).some((part) => part.type === "text")
+  );
 }
 
 /** `length` maps to a non-error status: the Continue bar already covers it. */
@@ -439,6 +451,7 @@ export type ContinuationRequest = {
   providerCompactionModelId?: string;
   providerCompactionConnectionKey?: string;
   priorTiming?: PriorPassTiming;
+  liveReplies?: LiveMark;
 };
 
 type ProviderCompactionContinuationFields = Pick<
@@ -518,6 +531,7 @@ export function readContinuationRequest(
         providerCompactionModelId?: unknown;
         providerCompactionConnectionKey?: unknown;
         priorTiming?: unknown;
+        liveReplies?: unknown;
       }
     | undefined;
   const partial = typeof request?.partial === "string" ? request.partial : "";
@@ -542,6 +556,7 @@ export function readContinuationRequest(
   }
   const duration = request?.reasoningDuration;
   const priorTiming = readPriorPassTiming(request?.priorTiming);
+  const liveReplies = liveMarkOf(request);
   return {
     partial,
     ...(reasoning ? { reasoning } : {}),
@@ -560,6 +575,7 @@ export function readContinuationRequest(
     ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
     ...providerCompactionFields(request),
     ...(priorTiming ? { priorTiming } : {}),
+    ...(liveReplies ? { liveReplies } : {}),
   };
 }
 

@@ -144,6 +144,8 @@ _served_engines: dict[
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
+# Not pruned: the last good answer still counts when a later read fails.
+_served_prompts: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 # outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window.
 _ollama_last_windows: dict[tuple[str, str, str, str], int] = {}
 
@@ -1053,6 +1055,68 @@ def llama_server_effort(
         if levels:
             return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+
+
+# Ollama renders these models itself, with a default prompt that any system turn replaces.
+_OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
+    {
+        "olmo3",
+        "olmo3.1",
+        "olmo3-think",
+        "olmo3-32b-think",
+        "laguna",
+        "poolside-v1",
+        "glimmer",
+    }
+)
+_GO_ACTION_RE = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.DOTALL)
+_GO_SYSTEM = r"[$.]\w*system\w*"
+_GO_NO_SYSTEM_RE = re.compile(rf'\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_SYSTEM}\s+""', re.IGNORECASE)
+
+
+def _go_template_has_a_prompt(template: Any) -> bool:
+    """Whether an Ollama template writes words of its own only while a chat has no system turn."""
+    if not isinstance(template, str):
+        return False
+
+    def is_prose(text: str) -> bool:
+        return len(re.findall(r"[^\W\d_]{3,}", re.sub(r"<[^<>]*>|\[[^\[\]]*\]", " ", text))) >= 3
+
+    blocks: list[str] = []
+    end = 0
+    for action in _GO_ACTION_RE.finditer(template):
+        text, end, code = template[end : action.start()], action.end(), action.group(1)
+        words = [text, *re.findall(r'"((?:[^"\\]|\\.)*)"', code)]
+        if "none" in blocks and "tools" not in blocks and any(is_prose(part) for part in words):
+            return True
+        keyword, _, condition = code.removeprefix("else ").partition(" ")
+        if code.startswith("else") and blocks:
+            before = blocks.pop()
+            if code == "else":
+                blocks.append({"none": "some", "some": "none"}.get(before, ""))
+                continue
+        elif code == "end" and blocks:
+            blocks.pop()
+        if keyword in ("if", "with", "range", "block", "define"):
+            if _GO_NO_SYSTEM_RE.search(condition):
+                blocks.append("none")
+            elif keyword != "range" and re.fullmatch(_GO_SYSTEM, condition, re.IGNORECASE):
+                blocks.append("some")
+            else:
+                tools = ".tools" in condition.lower() and "system" not in condition.lower()
+                blocks.append("tools" if tools else "")
+    return False
+
+
+def _ollama_own_prompt(body: Any) -> Optional[str]:
+    if not isinstance(body, dict) or not body.keys() & {"details", "modelfile", "template"}:
+        raise ValueError("not a model")
+    system = body.get("system")
+    if isinstance(system, str) and system.strip():
+        return system.strip()
+    if body.get("renderer") in _OLLAMA_RENDERERS_WITH_A_PROMPT:
+        return None
+    return None if _go_template_has_a_prompt(body.get("template")) else ""
 
 
 def llama_cpp_template_controls(
@@ -2483,7 +2547,7 @@ class ExternalProviderClient:
         ):
             await self.served_engine(model)
         # Only what is sent: the context fit keeps a system turn, but would drop an exchange as the oldest turns.
-        if self.provider_type == "llama_cpp" and leading_date_turn(messages):
+        if self.provider_type in ("llama_cpp", "vllm") and leading_date_turn(messages):
             messages = date_as_own_turns(messages, await self.served_chat_template(model))
         served_kind = self._served_as or self.provider_type
         # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
@@ -8608,6 +8672,34 @@ class ExternalProviderClient:
         modalities = body.get("modalities") if isinstance(body, dict) else None
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
+
+    async def own_system_prompt(self, model: str) -> Optional[str]:
+        """The prompt an Ollama model brings along, "" without one, None while that can't be told.
+
+        Ollama adds it only to a chat without a system turn, so Studio's turn has to carry it.
+        """
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _served_prompts.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        prompt = cached[1] if cached is not None else None
+        try:
+            response = await _client().post(
+                _native_server_path(self.base_url, "/api/show"),
+                json = {"model": model},
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            response.raise_for_status()
+            prompt = _ollama_own_prompt(response.json())
+        except httpx.ConnectError as exc:
+            logger.info("No model prompt from %s: %s", self.base_url, type(exc).__name__)
+            return prompt
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No model prompt from %s: %s", self.base_url, type(exc).__name__)
+        _served_prompts[key] = (now + _SERVED_WINDOW_TTL_S, prompt)
+        return prompt
 
     async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
         """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing

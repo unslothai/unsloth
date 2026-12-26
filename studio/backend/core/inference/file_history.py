@@ -175,6 +175,20 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
     return found
 
 
+def _content_digest(workdir: str, rel: str, size: int) -> Optional[str]:
+    """SHA-256 of the file's content, or None when it no longer has ``size`` bytes."""
+    try:
+        fd = os.open(
+            os.path.join(workdir, rel),
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(size + 1)
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest() if len(data) == size else None
+
+
 class FileHistory:
     """One per account. Every method is blocking: call it from a worker thread."""
 
@@ -579,6 +593,38 @@ class FileHistory:
                 if (chat, folder) == (chat_id, workdir):
                     wrote.setdefault(rel, set()).add(digest)
         return wrote
+
+    def stored_version(self, workdir: str, rel: str) -> Optional[str]:
+        """Digest of the stored copy of ``rel``, while the file on disk still is that copy."""
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            entry = self._load_state(workdir).get(rel)
+            if entry is None or entry.blob is None:
+                return None
+            found = _probe(workdir, [rel]).get(rel)
+            if found is None or found[:2] != (entry.mtime_ns, entry.size):
+                return None
+            if entry.fresh and _content_digest(workdir, rel, entry.size) != entry.blob:
+                return None
+            return entry.blob
+
+    def read_version(self, workdir: str, rel: str, digest: str) -> Optional[bytes]:
+        """The stored copy with ``digest`` of ``rel``, if this folder recorded it under that name."""
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            known = self._load_state(workdir).get(rel)
+            recorded = self._db.execute(
+                "SELECT 1 FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND fv.rel_path=? AND ? IN (fv.before_blob, fv.after_blob)"
+                " LIMIT 1",
+                (workdir, rel, digest),
+            ).fetchone()
+            if recorded is None and (known is None or known.blob != digest):
+                return None
+        try:
+            return self._get_blob(digest)
+        except OSError:
+            return None
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""

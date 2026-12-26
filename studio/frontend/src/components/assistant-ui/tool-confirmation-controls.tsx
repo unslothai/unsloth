@@ -28,6 +28,7 @@ import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
 import { COMPUTER_USE_TOOL, alwaysAllowableApp } from "@/features/computer-use/summary";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { isExpanded } from "@/lib/expanded-surface";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import {
   COMPOSER_INPUT_SELECTOR,
@@ -183,9 +184,8 @@ export function ToolConfirmationControls({
     showControls &&
     pending === null &&
     !((autoAllowed || chatFullAccess) && !failed);
-  // Under a dialog the chords must not answer a call the user cannot see.
   const chatUncovered = () =>
-    claimsShortcut() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
+    claimsShortcut() && !isExpanded() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {
     enabled: keyboardReady,
     claims: chatUncovered,

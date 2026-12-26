@@ -34,7 +34,7 @@ export function outlineStrength(
 }
 
 // Canvas resolves any CSS colour (oklch, color-mix, color()) to sRGB, which getComputedStyle does not.
-function readColors(tokens: string[]): Rgba[] | null {
+export function readColors(tokens: string[]): Rgba[] | null {
   const context = document
     .createElement("canvas")
     .getContext("2d", { willReadFrequently: true });

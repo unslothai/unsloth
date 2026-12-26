@@ -3,6 +3,7 @@
 
 // Sliding mount window maths; the DOM and React glue is progressive-messages.tsx.
 
+import { findLiveFences } from "../../features/chat/live/live-fences.ts";
 import { findCodeBlockRegions } from "../../lib/latex.ts";
 
 /** `pins` (ascending): rows outside `[start, end)` the reader is working in, kept where they are. */
@@ -40,6 +41,7 @@ const CHARS_PER_LINE = 90;
 /** Tool calls and reasoning render collapsed. */
 const COLLAPSED_PART_LINES = 2;
 const MEDIA_PART_LINES = 12;
+const LIVE_BLOCK_LINES = 17;
 
 type Part = { type?: string; text?: string; argsText?: string; result?: unknown };
 
@@ -60,14 +62,27 @@ function textLines(text: string): number {
   }
 }
 
+function liveTextLines(text: string): number {
+  let lines = 0;
+  let from = 0;
+  for (const { start, end, closed } of findLiveFences(text)) {
+    if (!closed) continue;
+    lines += textLines(text.slice(from, start)) + LIVE_BLOCK_LINES;
+    from = end;
+  }
+  return lines + textLines(text.slice(from));
+}
+
 export function messageWeight(
   content: readonly Part[] | undefined,
   expanded: Expanded = COLLAPSED,
+  live = false,
 ): number {
   if (!content) return 0;
+  const linesOf = live ? liveTextLines : textLines;
   let weight = 0;
   for (const part of content) {
-    if (part.type === "text") weight += part.text ? textLines(part.text) : 0;
+    if (part.type === "text") weight += part.text ? linesOf(part.text) : 0;
     else if (part.type === "image" || part.type === "file") weight += MEDIA_PART_LINES;
     else if (part.type === "source") continue;
     else {

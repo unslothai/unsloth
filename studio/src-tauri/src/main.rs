@@ -29,6 +29,8 @@ mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
 #[cfg(target_os = "linux")]
+mod frozen_chat;
+#[cfg(target_os = "linux")]
 mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
@@ -1211,6 +1213,9 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
         let webview = webview.inner();
         if let Some(settings) = webview.settings() {
             settings.set_enable_media_stream(true);
+            // A preview's policy blocks its requests but not WebRTC, which can still send data out,
+            // and WebKitGTK ignores the header that closes it. Dictation only needs media streams.
+            settings.set_enable_webrtc(false);
             let policy_never = matches!(
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
@@ -2752,6 +2757,10 @@ fn main() {
             linux_speech::start_linux_system_voice,
             #[cfg(target_os = "linux")]
             linux_speech::stop_linux_system_voice,
+            #[cfg(target_os = "linux")]
+            frozen_chat::frozen_chat_read,
+            #[cfg(target_os = "linux")]
+            frozen_chat::frozen_chat_clear,
             browser_webview::browser_view_supported,
             browser_webview::browser_view_show,
             browser_webview::browser_view_open_background,
@@ -2897,6 +2906,8 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "linux")]
             app.manage(std::sync::Mutex::new(linux_speech::Playback::default()));
+            #[cfg(target_os = "linux")]
+            app.manage(frozen_chat::LastChat::default());
             // Resolve here, before any window path can ask: this consumes the relaunch marker.
             let launched_hidden = was_launched_hidden(app.handle().clone());
             #[cfg(not(target_os = "macos"))]

@@ -300,6 +300,9 @@ import {
   attachLibraryChatFiles,
   useLibraryChatHandoffStore,
 } from "@/features/library/chat-handoff-store";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
+import { LiveReplyProvider } from "@/features/chat/live/live-reply";
+import { LiveRepliesMenuItem, LiveRepliesPill } from "@/features/chat/live/lazy-composer-toggle";
 import { resumesThought } from "@/features/model-picker";
 import { isNpuModelId } from "@/features/npu";
 import { cancelResearchRun } from "@/features/chat/api/research-api";
@@ -6519,6 +6522,7 @@ const Composer: FC<{
         <WebSearchToggle />
         <CodeToolsToggle />
         <CreateImagePill />
+        <LiveRepliesPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
@@ -7657,6 +7661,7 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ) : null,
     createImage: <CreateImageMenuItem />,
+    liveReplies: <LiveRepliesMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -8779,6 +8784,8 @@ function useContinuation() {
     };
     const priorTiming = priorPassTiming(metadata);
     if (priorTiming) request.priorTiming = priorTiming;
+    const liveReplies = liveMarkOf(metadata);
+    if (liveReplies) request.liveReplies = liveReplies;
     return aui.thread().startRun({
       parentId: parent,
       runConfig: {
@@ -9024,12 +9031,18 @@ function AssistantImagePart() {
   return <MessagePartPrimitive.Image data-chat-image-part={index} />;
 }
 
+const ReplyText: FC = () => (
+  <LiveReplyProvider>
+    <MarkdownText />
+  </LiveReplyProvider>
+);
+
 /**
  * Module scope on purpose: `MessagePrimitivePartByIndex` compares `components.tools` by
  * identity, so entries here must stay referentially stable.
  */
 const ASSISTANT_PART_COMPONENTS = {
-  Text: MarkdownText,
+  Text: ReplyText,
   Image: AssistantImagePart,
   Reasoning: Reasoning,
   ReasoningGroup: settledRound(ReasoningGroup),

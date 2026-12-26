@@ -22,6 +22,8 @@ import { orderByParentChain } from "../src/features/chat/utils/message-order.ts"
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { liveMarkOf } from "../src/features/chat/live/live-replies.ts";
+import { mayHoldLive } from "../src/features/chat/live/live-word.ts";
 import { replyModel } from "../src/features/chat/model-switch.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -116,6 +118,8 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     conversationExportBasename: () => "plot",
     conversationModelLabel,
     replyModel,
+    liveMarkOf,
+    mayHoldLive,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,

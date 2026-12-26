@@ -92,6 +92,8 @@ import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
+import { liveMarkOf } from "../live/live-replies";
+import { mayHoldLive } from "../live/live-word";
 import { replyModel } from "../model-switch";
 import {
   settleThreadScopedSettingsForCopy,
@@ -642,7 +644,7 @@ async function loadConversationForHtml(
   const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
-        content: takeDataImages(await withSandboxImages(msg.content), images),
+        content: takeDataImages(await withSandboxImages(await withLiveDrawings(msg)), images),
         attachments: msg.attachments?.map((attachment) => ({
           content: takeDataImages(attachment?.content, images),
         })),
@@ -676,6 +678,13 @@ async function loadConversationForHtml(
         : undefined,
     messages: converted,
   };
+}
+
+async function withLiveDrawings({ content, metadata }: MessageRecord): Promise<unknown> {
+  if (!Array.isArray(content) || !liveMarkOf(metadata)) return content;
+  if (!content.some((part) => part?.type === "text" && mayHoldLive(part.text))) return content;
+  const { withDrawingPictures } = await import("../live/drawing-png");
+  return withDrawingPictures(content, metadata, MAX_INLINE_IMAGE_BYTES);
 }
 
 async function withSandboxImages(content: unknown): Promise<unknown> {

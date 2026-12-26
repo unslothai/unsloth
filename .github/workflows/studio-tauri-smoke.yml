@@ -273,7 +273,8 @@ jobs:
           echo "Error 71: fell back to the CPU path, flag written, stayed up"
 
       # A dead web process must not leave a blank window: reload, stop after repeated crashes, and
-      # keep Ctrl+Shift+R working with no web process at all.
+      # keep Ctrl+Shift+R working with no web process at all. One that stops answering must bring up
+      # the question about it.
       - name: Renderer crash reloads the window under Xvfb
         run: |
           set -u
@@ -348,6 +349,37 @@ jobs:
           wait_for 30 new_renderer "" || fail "Ctrl+Shift+R started no web process"
           wait_for 60 page_booted "$boots" || fail "Ctrl+Shift+R: the page never ran its preflight"
           echo "Ctrl+Shift+R: reloaded with no web process running"
+
+          # A stopped process stands in for a page in an endless loop. WebKit reports it only after
+          # the page missed an input.
+          press() { DISPLAY=":$D" xdotool windowfocus "$1" key "$2"; }
+          stop_page() {
+            asked="$(count 'The page stopped answering')"
+            page="$(renderers | head -n 1)"
+            kill -STOP "$page"
+            press "$wid" a
+            wait_for 30 logged "The page stopped answering; asking whether to reload" "$((asked + 1))" \
+              || fail "$1: no question about the stopped page"
+          }
+          stop_page "pause"
+          kill -CONT "$page"
+          wait_for 30 logged "The page answers again" 1 || fail "the question outlived the pause"
+          echo "Pause: asked, and closed the question when the page went on"
+
+          # Twice, because WebKit reports each hang once. The dialog has to take the keys too.
+          for target in window dialog; do
+            stop_page "stuck, $target"
+            boots="$(count 'desktop_preflight completed')"
+            to="$wid"
+            if [ "$target" = dialog ]; then
+              to="$(DISPLAY=":$D" xdotool search --onlyvisible --name 'Unsloth' | grep -vx "$wid" | head -n 1)"
+              [ -n "$to" ] || fail "could not find the dialog"
+            fi
+            press "$to" ctrl+shift+r
+            wait_for 30 new_renderer "$page" || fail "stuck, $target: no new web process"
+            wait_for 60 page_booted "$boots" || fail "stuck, $target: the page never ran its preflight"
+            echo "Stuck, keys in the $target: web process $page -> $(renderers | head -n 1), page booted again"
+          done
           finish
 
       - name: Upload launch logs

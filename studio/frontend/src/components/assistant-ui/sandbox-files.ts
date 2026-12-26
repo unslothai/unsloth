@@ -5,6 +5,8 @@ export type SandboxFile = {
   name: string;
   size: number | null;
   modified?: number;
+  version?: string;
+  edited?: true;
 };
 
 const FILES_MARKER = "\n__FILES__:";
@@ -25,7 +27,6 @@ export function editedSandboxReceiptPath(toolName: unknown, text: unknown): stri
  */
 export const MEDIA_CHAT_TOOLS: ReadonlySet<string> = new Set(["generate_image", "generate_video"]);
 
-/** The tools that emit the file envelope; edit_file only for a file it created. Nothing else's output is an envelope. */
 export const SANDBOX_FILE_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "edit_file",
@@ -46,11 +47,13 @@ export const IMAGE_SENTINEL_TOOLS = new Set([
 
 function isSandboxFile(entry: unknown): entry is SandboxFile {
   if (typeof entry !== "object" || entry === null) return false;
-  const { name, size } = entry as { name?: unknown; size?: unknown };
+  const { name, size, version, edited } = entry as { [key in keyof SandboxFile]?: unknown };
   return (
     typeof name === "string" &&
     name.length > 0 &&
-    (size === null || size === undefined || typeof size === "number")
+    (size === null || size === undefined || typeof size === "number") &&
+    (version === undefined || typeof version === "string") &&
+    (edited === undefined || edited === true)
   );
 }
 
@@ -108,12 +111,16 @@ export function isSandboxToolResult(
   );
 }
 
+export function createdFiles(files: readonly SandboxFile[]): SandboxFile[] {
+  return files.filter(({ edited }) => !edited);
+}
+
 /** Whether a sandbox tool call's card shows a created-files row. */
 export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName)) return false;
   if (!isSandboxToolResult(result)) return false;
-  const { files } = result as { files?: unknown[] | null };
-  return Array.isArray(files) && files.length > 0;
+  const { files } = result as { files?: SandboxFile[] | null };
+  return Array.isArray(files) && createdFiles(files).length > 0;
 }
 
 /** Ids a path segment can carry: ASGI decodes %2F before it matches a route. */

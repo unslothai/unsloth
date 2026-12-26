@@ -7,15 +7,19 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useT } from "@/i18n";
-import { Cancel01Icon, Download01Icon } from "@hugeicons/core-free-icons";
+import { useLocale, useT } from "@/i18n";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import { Cancel01Icon, ChartColumnIcon, Download01Icon } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
+  type CSSProperties,
   type ReactNode,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -28,6 +32,10 @@ import {
   defaultTranslations,
 } from "streamdown";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
+import { textDirection } from "./rehype-auto-direction";
+import { AsWrittenButton } from "./reply-shape-blocks";
+import { chartOf, figuresIn, textOf } from "./reply-shapes";
+import { ReplyShapesContext, useReplyChoice } from "./reply-shapes-context";
 
 // Streamdown's table glyphs are swapped for ours so icons match elsewhere; `strokeWidth` is
 // dropped, as SVG types it string or number while HugeiconsIcon wants a number.
@@ -51,15 +59,7 @@ export const MARKDOWN_TABLE_ICONS = {
 const TABLE_WRAPPER = "table-wrapper";
 
 // Flags the edges hiding columns (CSS fades them) and the scrollbar height the fade stops above.
-function TableScroll({
-  children,
-  className,
-  props,
-}: {
-  children: ReactNode;
-  className?: string;
-  props: ComponentProps<"table">;
-}) {
+export function SidewaysScroll({ children }: { children: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -90,10 +90,26 @@ function TableScroll({
   }, []);
   return (
     <div ref={scroller} className="aui-md-table-scroll">
+      {children}
+    </div>
+  );
+}
+
+function TableScroll({
+  children,
+  className,
+  props,
+}: {
+  children: ReactNode;
+  className?: string;
+  props: ComponentProps<"table">;
+}) {
+  return (
+    <SidewaysScroll>
       <table className={className} data-streamdown="table" {...props}>
         {children}
       </table>
-    </div>
+    </SidewaysScroll>
   );
 }
 
@@ -128,13 +144,37 @@ function paintSurface(wrapper: HTMLElement): void {
   wrapper.style.setProperty("--md-table-surface", layers.join(", "));
 }
 
+let TableChart: typeof import("./table-chart").TableChart | undefined;
+
 export function MarkdownTable({
   children,
   className,
-  node: _node,
+  node,
   ...props
 }: ComponentProps<"table"> & ExtraProps) {
   const t = useT();
+  const reply = useContext(ReplyShapesContext);
+  const figures = useMemo(
+    () => (reply?.shapes && node ? figuresIn(node) : 0),
+    [reply?.shapes, node],
+  );
+  const text = useMemo(() => (reply && node ? textOf(node) : ""), [reply, node]);
+  const [written, setWritten] = useReplyChoice("written", text);
+  const large = figures > 0 && !written;
+  const locale = useLocale();
+  const chart = useMemo(
+    () => (reply && node ? chartOf(node, locale) : null),
+    [reply, node, locale],
+  );
+  const [charted, setCharted] = useReplyChoice("chart", text);
+  const toggleChart = async () => {
+    try {
+      TableChart ??= (await import("./table-chart")).TableChart;
+      setCharted(!charted);
+    } catch {
+      toast.error(t("replyShapes.chartFailed"));
+    }
+  };
   const { isAnimating } = useContext(StreamdownContext);
   const [expanded, setExpanded] = useState(false);
   const label = defaultTranslations.viewFullscreen;
@@ -150,15 +190,31 @@ export function MarkdownTable({
   return (
     <div
       ref={wrapper}
-      className="aui-md-table"
+      className={cn("aui-md-table", large && "aui-md-figures")}
+      style={large ? ({ "--figures": figures } as CSSProperties) : undefined}
       data-streamdown={TABLE_WRAPPER}
       onPointerEnter={repaint}
       onFocus={repaint}
     >
-      <TableScroll className={className} props={props}>
+      <TableScroll
+        className={className}
+        props={large && node ? { ...props, dir: textDirection(node) } : props}
+      >
         {children}
       </TableScroll>
       <div className="aui-md-table-actions">
+        {figures > 0 && <AsWrittenButton on={written} onChange={setWritten} />}
+        {chart && (
+          <button
+            type="button"
+            title={t("replyShapes.showChart")}
+            aria-label={t("replyShapes.showChart")}
+            aria-pressed={charted}
+            onClick={toggleChart}
+          >
+            <HugeiconsIcon icon={ChartColumnIcon} size={14} />
+          </button>
+        )}
         <TableCopyDropdown />
         <TableDownloadDropdown />
         <button
@@ -171,6 +227,7 @@ export function MarkdownTable({
           <HugeiconsIcon icon={ExpandArrowsIcon} size={14} />
         </button>
       </div>
+      {chart && charted && TableChart && <TableChart chart={chart} />}
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent
           showCloseButton={false}

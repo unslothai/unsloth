@@ -11,13 +11,11 @@ import { cutOffLiveSource, findLiveFences, liveSource } from "./live-fences.ts";
 import { liveNames } from "./live-names.ts";
 import { liveTitle } from "./live-text.ts";
 
-/** An export shows a picture at its size in pixels. */
 const MAX_WIDTH = 800;
 const PNG = "data:image/png;base64,";
 
 type Part = { type: string; text?: unknown };
 
-/** The still version in light colours on white, or null where there is none or it is too large. */
 async function drawingPng(source: string, maxBytes: number): Promise<string | null> {
   const drawing = readDrawing(source);
   if (typeof drawing === "string") return null;
@@ -26,16 +24,13 @@ async function drawingPng(source: string, maxBytes: number): Promise<string | nu
   return png.startsWith(PNG) && (png.length - PNG.length) * 0.75 <= maxBytes ? png : null;
 }
 
-/** The picture in place of the block, as a paragraph of its own in the same list item or quote. */
 function pictureMarkdown(text: string, fence: LiveFence & { start: number }, png: string): string {
   const before = text.slice(text.lastIndexOf("\n", fence.start - 1) + 1, fence.start);
   const inside = before.replace(/[^\s>]/g, " ");
   const alt = liveTitle(fence, liveNames()).replace(/[\\[\]]/g, "\\$&");
-  // Right after a list marker there is nothing to stand apart from.
   return `${before === inside ? `\n${inside}` : ""}![${alt}](${png})\n${inside}`;
 }
 
-/** The content of a saved live reply with its finished drawings as pictures. The others stay code. */
 export async function withDrawingPictures(
   parts: readonly Part[],
   metadata: unknown,

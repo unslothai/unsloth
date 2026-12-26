@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The chat's typeface for drawings and pages in replies. They can't load anything from Studio, so Inter
-// goes along inside them. Others are the system's own.
-
 import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import type { PageFont } from "./build-page";
 
@@ -21,7 +18,6 @@ async function loadInter(): Promise<string> {
   );
 }
 
-/** The answer of the last `chatFont()`, for a first picture that can't wait. */
 export const chatFontNow = (): PageFont | null => latest;
 
 export async function chatFont(): Promise<PageFont> {
@@ -34,11 +30,9 @@ export async function chatFont(): Promise<PageFont> {
   face ??= loadInter();
   try {
     const file = await face;
-    // The same object, so nothing is drawn again for it.
     if (latest?.family !== family || latest.face !== file) latest = { family, face: file };
     return latest;
   } catch {
-    // The next page tries again. This one has the font after it in the list.
     face = null;
     return { family, face: "" };
   }

@@ -17,6 +17,7 @@ import {
 } from "@/components/assistant-ui/message-jump";
 import { findChatOutputTarget } from "@/components/assistant-ui/chat-output-target";
 import { findChatSnippetTarget } from "@/components/assistant-ui/chat-snippet-target";
+import { LIVE_PAGES_ENABLED } from "@/components/assistant-ui/thread-feature-flags";
 import {
   Popover,
   PopoverContent,
@@ -119,6 +120,11 @@ import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
+import { styledDrawing } from "../live/drawing-style";
+import { readDrawing } from "../live/drawing-svg";
+import { liveColors } from "../live/live-colors";
+import { liveNames } from "../live/live-names";
+import { liveTitle } from "../live/live-text";
 import {
   useActivitySidebar,
   useActivitySidebarFits,
@@ -147,6 +153,7 @@ const NO_FOLDERS: ChatFolder[] = [];
 
 
 export function ChatFilesBridge() {
+  const locale = useLocale();
   const settled = useAuiState(({ thread }) =>
     thread.isRunning ? null : thread.messages,
   );
@@ -240,8 +247,9 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, setFound);
-  }, [aui, sessionKey, settled, settledCount, folders]);
+    const live = { names: liveNames(), pages: LIVE_PAGES_ENABLED };
+    return scheduleChatFiles(messages, folders, setFound, { live });
+  }, [aui, sessionKey, settled, settledCount, folders, locale]);
   useEffect(() => {
     useChatFiles.setState({
       files:
@@ -259,18 +267,33 @@ export function ChatFilesBridge() {
   return null;
 }
 
+const SVG_TYPE = "image/svg+xml";
+
+async function finishedLiveFile({ live }: ChatFile): Promise<string | null> {
+  if (!live || live.cutOff) return null;
+  if (live.kind === "page") {
+    const { pageFile } = await import("../live/prepare-page");
+    return pageFile({ source: live.source, lang: live.lang, title: liveTitle(live, liveNames()) });
+  }
+  const drawing = readDrawing(live.source);
+  return typeof drawing === "string" ? null : styledDrawing(drawing, liveColors().white, { file: true });
+}
+
 async function saveChatFile(file: ChatFile): Promise<void> {
   if (file.sandbox) {
     await saveSandboxFile(file.sandbox.sessionId, file.sandbox.name, file.name);
   } else if (file.dataUrl) {
     await downloadUrl(file.dataUrl, file.name);
   } else if (file.text != null) {
+    const finished = await finishedLiveFile(file);
     await downloadFile(
-      file.text,
+      finished ?? file.text,
       file.name,
-      file.kind === "html"
-        ? "text/html;charset=utf-8"
-        : "text/plain;charset=utf-8",
+      finished && file.live?.kind === "drawing"
+        ? `${SVG_TYPE};charset=utf-8`
+        : file.kind === "html"
+          ? "text/html;charset=utf-8"
+          : "text/plain;charset=utf-8",
     );
   }
 }
@@ -320,6 +343,8 @@ export async function openChatFile(
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
   let blob: Blob;
+  // By its name, half a page would run, and a drawing that can't be shown would be a broken picture.
+  let plainText = false;
   if (options.load) {
     blob = await options.load();
   } else if (file.sandbox) {
@@ -327,7 +352,11 @@ export async function openChatFile(
   } else if (file.dataUrl) {
     blob = dataUrlBlob(file.dataUrl);
   } else if (file.text != null) {
-    blob = new Blob([file.text], { type: "text/plain" });
+    const finished = await finishedLiveFile(file);
+    plainText = Boolean(file.live) && !finished;
+    blob = new Blob([finished ?? file.text], {
+      type: finished && file.live?.kind === "drawing" ? SVG_TYPE : "text/plain",
+    });
   } else {
     return false;
   }
@@ -336,7 +365,7 @@ export async function openChatFile(
     rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
   }
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
-  if (html) {
+  if (html && !plainText) {
     openHtmlInBrowser({
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
@@ -350,7 +379,7 @@ export async function openChatFile(
   const opaque = !blob.type || blob.type === "application/octet-stream";
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, ...(plainText && { plainText }) });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The preview CSP is picked by allow_network alone, so both directions of that flag are pinned."""
+"""The preview CSP is picked by allow_network and live alone, so all four variants are pinned."""
 
 import asyncio
 import pathlib
@@ -17,7 +17,7 @@ def _csp(*args) -> str:
 def test_omitting_the_flag_serves_the_strict_csp():
     csp = _csp()
     assert "default-src 'none';" in csp
-    assert "script-src 'unsafe-inline';" in csp
+    assert "script-src 'unsafe-inline' data:;" in csp
     assert "connect-src 'none';" in csp
     assert "http:" not in csp.split("frame-ancestors")[0]
 
@@ -30,6 +30,13 @@ def test_allow_network_serves_the_permissive_csp():
 
 def test_the_flag_is_what_changes_the_policy():
     assert _csp(True) != _csp(False)
+
+
+def test_only_the_offline_frame_closes_webrtc():
+    offline = asyncio.run(inf_mod.artifact_preview_frame())
+    network = asyncio.run(inf_mod.artifact_preview_frame(True))
+    assert offline.headers["connection-allowlist"] == "()"
+    assert "connection-allowlist" not in network.headers
 
 
 def test_the_sandbox_holds_in_both_variants():
@@ -186,7 +193,7 @@ def test_the_strict_csp_is_exactly_the_reviewed_policy():
     # widening (a script host, 'unsafe-eval', connect-src) has to change this literal too.
     assert inf_mod._ARTIFACT_PREVIEW_FRAME_STRICT_CSP == (
         "default-src 'none'; "
-        "script-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline' data:; "
         "style-src 'unsafe-inline'; "
         "img-src data: blob:; "
         "font-src data:; "
@@ -199,6 +206,55 @@ def test_the_strict_csp_is_exactly_the_reviewed_policy():
         "http://localhost:* http://127.0.0.1:*; "
         "sandbox allow-scripts"
     )
+
+
+def _live(allow_network: bool):
+    return asyncio.run(inf_mod.artifact_preview_frame(allow_network, True))
+
+
+def _own_headers(response) -> dict:
+    return {
+        name: value
+        for name, value in response.headers.items()
+        if name not in ("content-length", "content-type")
+    }
+
+
+def test_a_live_page_without_network_has_exactly_the_reviewed_headers():
+    assert _own_headers(_live(False)) == {
+        "cache-control": "no-store",
+        "content-security-policy": (
+            "default-src 'none'; "
+            "script-src 'unsafe-inline' 'unsafe-eval' data:; "
+            "style-src 'unsafe-inline'; "
+            "img-src data: blob:; "
+            "font-src data:; "
+            "media-src data: blob:; "
+            "connect-src 'none'; "
+            "frame-src 'none'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'none'; "
+            "frame-ancestors 'self' tauri://localhost http://tauri.localhost "
+            "http://localhost:* http://127.0.0.1:*; "
+            "sandbox allow-scripts allow-forms"
+        ),
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "document-isolation-policy": "isolate-and-require-corp",
+        "connection-allowlist": "()",
+    }
+
+
+def test_the_live_frame_differs_from_the_preview_only_where_it_should():
+    network, preview = (
+        _directives(_live(True).headers["content-security-policy"]),
+        _directives(_csp(True)),
+    )
+    assert network == {**preview, "frame-src": "'none'", "sandbox": "allow-scripts allow-forms"}
+    for allow_network in (False, True):
+        policy = _directives(_live(allow_network).headers["content-security-policy"])
+        assert policy["frame-src"] == "'none'"
 
 
 def test_annotation_factory_is_served_before_the_document_can_add_a_meta_csp():

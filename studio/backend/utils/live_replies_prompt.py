@@ -30,7 +30,6 @@ _WHICH_PAGE = (
     "an angle does to a throw, how a sort works. How a machine, a system or a process works is a drawing, "
     "and so are plain charts and timelines."
 )
-# It would fill the chat, and its own design clashes with the rules for a live block.
 _WHICH_SITE = (
     "- A whole website, like a shop, a landing page or a portfolio, or an app with several screens: "
     "never a live block, also when the reader clicks in it, because it needs more room than a reply "
@@ -174,7 +173,6 @@ For example:
   show();
 </script>
 ```"""
-# By the request's word for whether a page may use the network.
 _LIBRARIES = {
     "offline": (
         "Only these libraries load: React, Recharts, Motion, lucide-react, Tailwind, three.js."

@@ -25,6 +25,7 @@ import {
   updateChatThread,
 } from "../api/chat-api";
 import { parseExternalModelId } from "../external-providers";
+import { mayHoldLive } from "../live/live-word";
 import { disposableTimeoutSignal } from "../../hub/lib/abort-signals";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
 import {
@@ -37,6 +38,7 @@ import {
   listStoredChatMessages,
   listStoredChatThreads,
 } from "../utils/chat-history-storage";
+import type { MessageRecord } from "../types";
 import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import {
@@ -242,6 +244,20 @@ export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<v
   }
 }
 
+async function withTitledLiveBlocks(messages: MessageRecord[]): Promise<MessageRecord[]> {
+  if (!messages.some((message) => mayHoldLive(contentText(message)))) return messages;
+  const [{ messagesWithLiveTitles }, { liveNames }] = await Promise.all([
+    import("../live/live-text"),
+    import("../live/live-names"),
+  ]);
+  return messagesWithLiveTitles(messages, liveNames());
+}
+
+function contentText({ content }: MessageRecord): string {
+  if (!Array.isArray(content)) return String(content ?? "");
+  return content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+}
+
 async function regenerateChatTitleNow(
   item: SidebarItem,
   run: { expired: boolean },
@@ -254,7 +270,7 @@ async function regenerateChatTitleNow(
     // Panes can differ (a restored backup keeps each title), so each is guarded with its own.
     const [thread, raw, panes] = await Promise.all([
       getStoredChatThread(threadId),
-      listStoredChatMessages(threadId),
+      listStoredChatMessages(threadId).then(withTitledLiveBlocks),
       item.type === "single"
         ? Promise.resolve(null)
         : listStoredChatThreads({ pairId: item.id, includeArchived: true }),

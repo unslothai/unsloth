@@ -22,6 +22,8 @@ on:
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
+      - 'tests/studio/playwright_live_pages.py'
+      - 'studio/backend/utils/live_page_frame.py'
       - 'tests/studio/playwright_research_freeze.py'
       - 'tests/studio/playwright_research_review.py'
       - 'tests/studio/playwright_pinned_chat_persistence.py'
@@ -99,6 +101,8 @@ on:
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
+      - 'tests/studio/playwright_live_pages.py'
+      - 'studio/backend/utils/live_page_frame.py'
       - 'tests/studio/playwright_research_freeze.py'
       - 'tests/studio/playwright_research_review.py'
       - 'tests/studio/playwright_pinned_chat_persistence.py'
@@ -578,6 +582,7 @@ jobs:
             run_check editor_preview_eof 4m python3 tests/studio/playwright_editor_preview_eof.py
             run_check mcp_app_bridge 10m env PW_BROWSER=chromium \
               python3 tests/studio/playwright_mcp_app_bridge_smoke.py
+            run_check live_pages 5m python3 tests/studio/playwright_live_pages.py
             # Lost responses, spent grants, old backends: saved folder must match the choice.
             run_check project_folders 10m python3 tests/studio/playwright_project_folders.py \
               --out "$RUNNER_TEMP/project-folders"

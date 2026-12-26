@@ -23,7 +23,6 @@ import type { ExtraProps } from "streamdown";
 import { datedListOf, galleryOf, placeOf, textOf } from "./reply-shapes";
 import { type ReplyShapes, ReplyShapesContext, useReplyChoice } from "./reply-shapes-context";
 
-/** Between the richer form and the text as the model wrote it. */
 export function AsWrittenButton({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const t = useT();
   const label = t("replyShapes.asWritten");
@@ -56,8 +55,6 @@ function sameBlock(before: BlockProps, after: BlockProps): boolean {
 const SEPARATOR = /^\s*[:：–—-]\s*/;
 const SEPARATOR_IN_DATE = /\s*[:：]\s*$/;
 
-/** Marks an item's text and the date in it. The new class also makes Streamdown draw them again. The colon or
- *  dash after the date stays in the text, for copying and search, but takes no room. */
 function withDate(content: ReactNode): ReactNode {
   const children = Array.isArray(content) ? [...content] : [content];
   const at = children.findIndex((child) => isValidElement(child));
@@ -110,7 +107,6 @@ function replyList(Tag: "ol" | "ul", marker: string, name: string) {
     const dates = useMemo(() => (shapes && node ? datedListOf(node) : null), [shapes, node]);
     const text = useMemo(() => (dates && node ? textOf(node) : ""), [dates, node]);
     const [written, setWritten] = useReplyChoice("written", text);
-    // Other shapes are off inside one, also while it is shown as written.
     const inside: ReplyShapes | null =
       reply && dates
         ? {
@@ -132,7 +128,6 @@ function replyList(Tag: "ol" | "ul", marker: string, name: string) {
             dates?.long && "aui-timeline-long",
           )}
           data-streamdown={name}
-          // Safari takes a list without markers for plain text.
           role={dates && !written ? "list" : undefined}
           {...props}
         >
@@ -145,7 +140,6 @@ function replyList(Tag: "ol" | "ul", marker: string, name: string) {
   return List;
 }
 
-/** Lists that can become a timeline, and paragraphs that can become a gallery. Both keep the markup they have. */
 export const ReplyUnorderedList = replyList("ul", "list-disc", "unordered-list");
 export const ReplyOrderedList = replyList("ol", "list-decimal", "ordered-list");
 
@@ -164,7 +158,6 @@ export const ReplyListItem = memo(
 );
 ReplyListItem.displayName = "list-item";
 
-/** An image or a code block that stands alone gets no paragraph around it. */
 function standsAlone(children: ReactNode): boolean {
   const [only, ...more] = (Array.isArray(children) ? children : [children]).filter(
     (child) => child != null && child !== "",

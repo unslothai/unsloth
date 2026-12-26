@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
+import { type SandboxFile, createdFiles, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -152,13 +152,14 @@ function SandboxFolderLabel({
 
 export function SandboxFiles({
   sessionId,
-  files,
+  files: listed,
   className,
 }: {
   sessionId: string;
   files: SandboxFile[];
   className?: string;
 }) {
+  const files = createdFiles(listed);
   if (!sessionId || files.length === 0) return null;
   return (
     // No divider: the row is outside the collapsible, so collapsed cards keep no stray rule.

@@ -16,6 +16,7 @@ import {
   extractHtmlFences,
   extractReactFences,
 } from "@/features/chat/artifacts/html-fences";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useMemo } from "react";
 
@@ -40,6 +41,7 @@ export const MessageHtmlArtifacts: FC = () => {
   const textBlob = useAuiState(({ message }) =>
     visibleTextBlob(message.content),
   );
+  const skipLive = useAuiState(({ message }) => liveMarkOf(message.metadata) !== null);
   const collapseHtmlArtifacts = useChatRuntimeStore(
     (state) => state.collapseHtmlArtifacts,
   );
@@ -56,19 +58,19 @@ export const MessageHtmlArtifacts: FC = () => {
     }
     return textBlob
       .split(PART_SEPARATOR)
-      .flatMap((part) => extractHtmlFences(part))
+      .flatMap((part) => extractHtmlFences(part, skipLive))
       .filter(
         (fence) =>
           !(fence.isFullDocument && fence.isPlainFence && collapsesFullDocs),
       );
-  }, [isRunning, hasRenderHtmlTool, textBlob, collapsesFullDocs]);
+  }, [isRunning, hasRenderHtmlTool, textBlob, collapsesFullDocs, skipLive]);
 
   const reactFences = useMemo(
     () =>
       isRunning
         ? []
-        : textBlob.split(PART_SEPARATOR).flatMap((part) => extractReactFences(part)),
-    [isRunning, textBlob],
+        : textBlob.split(PART_SEPARATOR).flatMap((part) => extractReactFences(part, skipLive)),
+    [isRunning, textBlob, skipLive],
   );
 
   if (fences.length === 0 && reactFences.length === 0) {

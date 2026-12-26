@@ -4,21 +4,26 @@
 "use client";
 
 import { useCharacterReplyText } from "@/features/characters";
-import { openImageViewer } from "@/components/image-viewer";
+import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
 import {
   ArtifactCard,
-  readIncompleteInfo,
+  endedEarlyInPart,
+  LiveBlock,
   useChatProjectScope,
   useChatRuntimeStore,
+  useLiveReply,
 } from "@/features/chat";
 import {
+  fenceLanguage,
   getCodeFence,
   isFullHtmlDocument,
   isHtmlFence,
   isSvgFence,
+  liveFence,
 } from "@/features/chat/artifacts/html-fences";
+import { mayHoldLive } from "@/features/chat/live/live-word";
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
@@ -36,6 +41,7 @@ import {
   partsImageTokens,
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
+import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import {
   type SettledEscapedMath,
@@ -56,6 +62,7 @@ import {
 import { openLink } from "@/lib/open-link";
 import { videoMimeForName } from "@/lib/video-utils";
 import { safeMarkdownUrl } from "@/lib/safe-markdown-url";
+import { safeSvg } from "@/lib/safe-svg";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import {
@@ -149,6 +156,14 @@ import {
   sandboxSessionInSrc,
 } from "./sandbox-files";
 import { MARKDOWN_TABLE_ICONS, MarkdownTable } from "./markdown-table";
+import {
+  ReplyListItem,
+  ReplyOrderedList,
+  ReplyParagraph,
+  ReplyUnorderedList,
+} from "./reply-shape-blocks";
+import type { GalleryPicture } from "./reply-shapes";
+import { ReplyShapesContext } from "./reply-shapes-context";
 import { SearchImageElement, SearchImagesContext } from "./search-image";
 import { useSandboxImage } from "./use-sandbox-image";
 import { rehypeAutoDirection } from "./rehype-auto-direction";
@@ -238,6 +253,41 @@ const STREAMDOWN_IMMEDIATE_UPDATES = {
   stagger: 0,
 } satisfies NonNullable<StreamdownProps["animated"]>;
 
+// A real extension on the path wins over alt; otherwise infer from blob type. Split before decoding
+// so a raw `#`/`?` keeps its delimiter meaning.
+function imageDownloadName(
+  { file, src, alt }: { file: string | null; src?: string; alt: string },
+  blobType: string,
+): string {
+  const tail =
+    decodeSegment((file ?? src ?? "").split(/[?#]/)[0].split("/").pop() ?? "") || "";
+  const dot = tail.lastIndexOf(".");
+  if (dot > -1 && tail.length - dot - 1 <= 4) return tail;
+  const ext = /jpe?g/.test(blobType)
+    ? "jpg"
+    : blobType.includes("svg")
+      ? "svg"
+      : blobType.includes("gif")
+        ? "gif"
+        : blobType.includes("webp")
+          ? "webp"
+          : "png";
+  return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
+}
+
+function galleryImage({ src, alt }: GalleryPicture): ViewerImage {
+  const file =
+    markdownSandboxImageSrc(src, { threadId: undefined, projectId: null }) ??
+    desktopSignedMediaPath(src) ??
+    protectedBackendMediaPath(src);
+  return {
+    key: src,
+    title: alt || "Image",
+    fileName: (type) => imageDownloadName({ file, src, alt }, type),
+    load: () => (file === null ? urlToBlob(src) : loadBackendFile(file)),
+  };
+}
+
 /*
  * Registering `img` replaces Streamdown's renderer wholesale, so its behaviour is restated here. A sandbox
  * image src carries no auth header and would 401, so it goes through an authed fetch to an object URL.
@@ -257,6 +307,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
+  const gallery = useContext(ReplyShapesContext)?.gallery;
   const sandboxPath = src
     ? markdownSandboxImageSrc(src, {
         threadId: remoteId ?? activeThreadId ?? undefined,
@@ -285,24 +336,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
     (resolved != null && failedSrc === resolved) ||
     (file !== null && sandbox.state.status === "failed");
   const sized = dom.width != null || dom.height != null;
-  // A real extension on the path wins over alt; otherwise infer from blob type. Split before decoding
-  // so a raw `#`/`?` keeps its delimiter meaning.
-  const downloadName = (blobType: string): string => {
-    const tail =
-      decodeSegment((file ?? src ?? "").split(/[?#]/)[0].split("/").pop() ?? "") || "";
-    const dot = tail.lastIndexOf(".");
-    if (dot > -1 && tail.length - dot - 1 <= 4) return tail;
-    const ext = /jpe?g/.test(blobType)
-      ? "jpg"
-      : blobType.includes("svg")
-        ? "svg"
-        : blobType.includes("gif")
-          ? "gif"
-          : blobType.includes("webp")
-            ? "webp"
-            : "png";
-    return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
-  };
+  const downloadName = (blobType: string) => imageDownloadName({ file, src, alt }, blobType);
   return (
     <span
       data-streamdown="image-wrapper"
@@ -329,18 +363,22 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
           // A linked image is the link's: the click opens that, not the viewer.
           if (failedNow || !resolved || event.currentTarget.closest("a")) return;
           const title = alt || "Image";
-          openImageViewer([
-            {
-              key: resolved,
-              title,
-              fileName: downloadName,
-              load: () =>
-                file !== null && sandbox.state.status === "loaded"
-                  ? Promise.resolve(sandbox.state.blob)
-                  : urlToBlob(resolved),
-              fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
-            },
-          ]);
+          const image: ViewerImage = {
+            key: resolved,
+            title,
+            fileName: downloadName,
+            load: () =>
+              file !== null && sandbox.state.status === "loaded"
+                ? Promise.resolve(sandbox.state.blob)
+                : urlToBlob(resolved),
+            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
+          };
+          const at = gallery?.findIndex((picture) => picture.src === src) ?? -1;
+          if (!gallery || at < 0) return openImageViewer([image]);
+          openImageViewer(
+            gallery.map((picture, index) => (index === at ? image : galleryImage(picture))),
+            at,
+          );
         }}
       />
       {failedNow && (
@@ -613,8 +651,12 @@ const STREAMDOWN_COMPONENTS = {
   // Module-scoped: Streamdown's memo comparator ignores `components`.
   [SEARCH_IMAGE_TAG]: SearchImageElement,
   img: MarkdownMedia,
+  li: ReplyListItem,
+  ol: ReplyOrderedList,
+  p: ReplyParagraph,
   pre: MarkdownPre,
   table: MarkdownTable,
+  ul: ReplyUnorderedList,
 };
 const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
 const FINISHED_TEXT_STREAMDOWN_REMEND =
@@ -684,21 +726,13 @@ function mermaidSourceOf(blockContent: string, found: MermaidFence): string | nu
   return null;
 }
 
-const UNSAFE_SVG_RE =
-  /<script[\s>]|on\w+\s*=|javascript:|<foreignObject[\s>]|<iframe[\s>]|<embed[\s>]|<object[\s>]/i;
-
-function sanitizeSvg(source: string): string | null {
-  if (UNSAFE_SVG_RE.test(source)) return null;
-  // Strip XML declaration: unneeded for data URIs and breaks some renderers.
-  return source.replace(/^\s*<\?xml[^?]*\?>\s*/i, "");
-}
-
 function SvgPreview({ source }: { source: string }) {
-  const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+  const svg = useMemo(() => safeSvg(source, new DOMParser()), [source]);
+  if (svg === null) return null;
   return (
     <div className="mt-2 flex justify-center rounded-lg border border-border bg-white p-4 dark:bg-neutral-100">
       <img
-        src={dataUri}
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
         alt="SVG preview"
         style={{ maxWidth: "100%", maxHeight: 512 }}
       />
@@ -873,21 +907,32 @@ export function CodeBlockActions({
 
 function MarkdownPre({ children }: ComponentProps<"pre">) {
   const isIncomplete = useIsCodeFenceIncomplete();
-  if (!isValidElement<{ className?: string; children?: ReactNode }>(children)) return children;
-  const code = cloneElement(children, { "data-block": "true" } as object);
-  const language = /language-(\S+)/.exec(children.props.className ?? "")?.[1] ?? null;
+  const reply = useLiveReply();
+  if (!isValidElement<{ className?: string; metastring?: string; children?: ReactNode }>(children)) return children;
+  const className = children.props.className ?? "";
+  const marked = /language-(\S+)/.exec(className)?.[1] ?? null;
+  const language = marked && (fenceLanguage(marked) || null);
+  const code = cloneElement(children, {
+    "data-block": "true",
+    ...(marked && language ? { className: className.replace(marked, language) } : {}),
+  } as object);
   const source = children.props.children;
   if (language === "mermaid" || typeof source !== "string") return code;
-  return (
+  const trimmed = trimTrailingNewlines(source);
+  const blockOf = (text: string) => (
     <div className="relative isolate">
-      {code}
+      {/* The page behind a file name. Streamdown keeps what it drew at a place, so it needs a key. */}
+      {text === trimmed ? code : cloneElement(code, { key: "file" }, text)}
       <CodeBlockActions
         disabled={isIncomplete}
         language={language}
-        source={trimTrailingNewlines(source)}
+        source={text}
       />
     </div>
   );
+  const firstLine = [marked, children.props.metastring].filter(Boolean).join(" ");
+  const live = reply && liveFence(firstLine, trimmed);
+  return live ? <LiveBlock counted fence={live} writing={reply.writing} code={blockOf} /> : blockOf(trimmed);
 }
 
 function useAnimationFreeBlockProps(props: BlockProps): BlockProps {
@@ -923,6 +968,20 @@ function StreamdownBlockContent(props: BlockProps) {
   );
   const highlightMode = useContext(CodeHighlightModeContext);
   const highlightCode = highlightMode === "all";
+  const reply = useLiveReply();
+  const opened = reply && mayHoldLive(props.content) ? markdownBlockFallback(props.content) : null;
+  const live = opened?.fenced ? liveFence(opened.info, opened.text) : null;
+  if (live) {
+    return (
+      <LiveBlock
+        fence={live}
+        writing={Boolean(props.isIncomplete)}
+        code={(source) => (
+          <FenceBlock isIncomplete={props.isIncomplete} language={live.lang} source={source} />
+        )}
+      />
+    );
+  }
   // ONE walk, both answers. `findMermaidFence` splits the block and scans every line, and asking
   // the two questions separately walked it twice on every render of every block. Measured on a
   // 3,000 line fence: 0.118 ms per walk, so the redundant one cost 0.092 ms per render, about
@@ -987,9 +1046,7 @@ function StreamdownBlockContent(props: BlockProps) {
 
   if (codeFence) {
     const svgSource =
-      !props.isIncomplete && isSvgFence(codeFence)
-        ? sanitizeSvg(codeFence.source)
-        : null;
+      !props.isIncomplete && isSvgFence(codeFence) ? codeFence.source : null;
     const htmlSource =
       shouldCollapseHtmlArtifacts &&
       !messageHasRenderableRenderHtmlTool &&
@@ -1004,20 +1061,21 @@ function StreamdownBlockContent(props: BlockProps) {
       );
     }
 
+    const language = fenceLanguage(codeFence.language ?? "") || null;
     return (
       <>
         {highlightCode || highlightMode === "settled" ? (
           <FenceBlock
             // A closed fence in a streaming trace is settled: worker route, not the main thread.
             isIncomplete={highlightCode ? props.isIncomplete : false}
-            language={codeFence.language}
+            language={language}
             source={codeFence.source}
           />
         ) : (
           <PlainFenceBlock
             actions
             isIncomplete={props.isIncomplete}
-            language={codeFence.language}
+            language={language}
             source={codeFence.source}
           />
         )}
@@ -1775,27 +1833,30 @@ const MarkdownTextImpl = () => {
   const placedTokens = useAuiState(({ message }) =>
     placeImages ? partsImageTokens(message.parts) : "",
   );
-  // Every streamed yield carries the incomplete stamp and only a normal finish clears it.
-  const cut = useAuiState(
-    ({ message }) =>
-      message.status?.type !== "running" &&
-      !!readIncompleteInfo(message.metadata) &&
-      !message.parts.slice((partIndex ?? 0) + 1).some((part) => part.type === "text"),
+  const cut = useAuiState(({ message }) => endedEarlyInPart(message, partIndex ?? 0));
+  const ended = useAuiState(({ message }) => message.status?.type !== "running");
+  const live = useLiveReply() !== null;
+  const showShapes = useChatPreferencesStore((state) => state.showReplyShapes);
+  const shapes = useMemo(
+    () => (allowSearchImages && ended ? { messageId, shapes: live && showShapes } : null),
+    [allowSearchImages, ended, messageId, live, showShapes],
   );
 
   return (
-    <MarkdownTextRenderer
-      isStreaming={status.type === "running"}
-      messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
-      messageId={messageId}
-      filePartIndex={allowSearchImages ? partIndex : undefined}
-      placedTokens={placedTokens}
-      precedingText={precedingText}
-      cut={cut}
-      searchImagesKey={searchImagesKey}
-      statusType={status.type}
-      text={text}
-    />
+    <ReplyShapesContext.Provider value={shapes}>
+      <MarkdownTextRenderer
+        isStreaming={status.type === "running"}
+        messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
+        messageId={messageId}
+        filePartIndex={allowSearchImages ? partIndex : undefined}
+        placedTokens={placedTokens}
+        precedingText={precedingText}
+        cut={cut}
+        searchImagesKey={searchImagesKey}
+        statusType={status.type}
+        text={text}
+      />
+    </ReplyShapesContext.Provider>
   );
 };
 

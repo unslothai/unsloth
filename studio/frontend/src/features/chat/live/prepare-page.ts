@@ -20,7 +20,6 @@ const builder = createPageBuilder({
 
 export const { livePage } = builder;
 
-/** The page on its own, for a file and for the panel beside the chat. Throws if it can't be made. */
 export async function pageFile(block: PageBlock): Promise<string> {
   const page = await builder.standalonePage(block, { white: liveColors().white });
   if ("reason" in page) throw new Error(page.reason);

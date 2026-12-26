@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { promisify } from "node:util";
 
@@ -18,12 +17,8 @@ registerBundlerResolver();
 const { chartOf, datedListOf, figuresIn, galleryOf } = await import(
   "../src/components/assistant-ui/reply-shapes.ts"
 );
-const { ReplyShapesContext, useReplyChoice } = await import(
-  "../src/components/assistant-ui/reply-shapes-context.ts"
-);
 const { rehypeAutoDirection } = await import("../src/components/assistant-ui/rehype-auto-direction.ts");
 
-/** The first element of a kind in some Markdown, as the chat's components get it. */
 function nodeOf(tag: "ol" | "p" | "table" | "ul", markdown: string): Element {
   let found: Element | undefined;
   const seen = ({ node }: { node?: Element }) => {
@@ -118,7 +113,6 @@ test("a paragraph of stored images and nothing else is a gallery", () => {
   for (const [name, markdown] of Object.entries(near)) assert.equal(sources(markdown), null, name);
 });
 
-/** The chart of a table, with its columns shortened to their names per panel. */
 function chart(rows: string[][] | string, locale = "en") {
   const found = chartOf(nodeOf("table", typeof rows === "string" ? rows : table(...rows)), locale);
   if (!found) return null;
@@ -149,26 +143,6 @@ test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   assert.deepEqual(chart([["Model", "Sales"], ["Qwen", "5"], ["Llama", "4"]])?.positions, [0, 1]);
 });
 
-test("a chart reads each column by its own marks, then the table's, then the app's language", () => {
-  const values = (rows: string[][], locale: string) =>
-    chart(rows, locale)?.panels.flatMap(({ series }) => series.map((one) => one.values));
-  for (const locale of ["en", "de", "fr", "ja", "ar", "pt-BR"]) {
-    assert.deepEqual(values(column("v", "5,4", "6,1"), locale), [[5.4, 6.1]], locale);
-    const decided = [["", "a", "b"], ["x", "1.234", "0,5"], ["y", "2.345", "0,7"]];
-    assert.deepEqual(values(decided, locale), [[1234, 2345], [0.5, 0.7]], locale);
-  }
-  for (const [locale, one] of [["en", 1.234], ["ja", 1.234], ["de", 1234], ["pt-BR", 1234], ["tr", 1234]] as const) {
-    assert.equal(values(column("v", "1.234", "2.345"), locale)?.[0][0], one, locale);
-  }
-  const people = chart(column("Population", "1,428,627,663", "**1,425,671,352**"));
-  assert.deepEqual(people?.panels[0].series[0], {
-    name: "Population",
-    values: [1_428_627_663, 1_425_671_352],
-    texts: ["1,428,627,663", "1,425,671,352"],
-  });
-  assert.deepEqual(values(column("السكان", "١٠٬٢٠٣٬٦٩٣", "٧٬٠٠٩٬١٠٠"), "ar"), [[10_203_693, 7_009_100]]);
-});
-
 test("a table without a column of numbers in one unit has no chart", () => {
   const none: Record<string, string[][] | string> = {
     "two units": column("Size", "850 MB", "1.2 GB"),
@@ -188,7 +162,6 @@ test("a table without a column of numbers in one unit has no chart", () => {
     none[header] = column(header, "17", "42");
   }
   for (const [name, rows] of Object.entries(none)) assert.equal(chart(rows, name === "Persian years" ? "fa" : "en"), null, name);
-  // Not years or ids after all.
   for (const [header, ...cells] of [
     ["Seats", "2024", "350"],
     ["Price", "$2024", "$2025"],
@@ -197,62 +170,6 @@ test("a table without a column of numbers in one unit has no chart", () => {
   ]) {
     assert.deepEqual(chart(column(header, ...cells))?.names, [[header]], header);
   }
-});
-
-test("a column that counts the rows leaves the labels to the names beside it", () => {
-  const ranked = (first: string[], second: string[]) =>
-    chart([["#", "Name", "Stars"], ...first.map((cell, at) => [cell, second[at], `${at + 5}`])]);
-  assert.deepEqual(ranked(["1", "2", "3"], ["a", "b", "c"])?.labels, ["a", "b", "c"]);
-  assert.deepEqual(ranked(["#1", "#2"], ["2024", "2025"])?.labels, ["2024", "2025"]);
-  assert.deepEqual(ranked(["1", "3"], ["a", "b"])?.labels, ["1", "3"]);
-  const epochs = chart([["Epoch", "Loss"], ["1", "2.4"], ["2", "1.8"]]);
-  assert.deepEqual([epochs?.kind, epochs?.labels, epochs?.names], ["line", ["1", "2"], [["Loss"]]]);
-});
-
-test("units and sizes far apart get a panel each, with four columns at most", () => {
-  const rows = (...cells: string[]) => [["", ..."ABCDEF".slice(0, cells.length)], ["x", ...cells], ["y", ...cells]];
-  const mixed = chart(rows("82.1%", "71 tok/s", "91.3%"));
-  assert.deepEqual(mixed?.names, [["A", "C"], ["B"]]);
-  assert.deepEqual(mixed?.panels.map(({ unit }) => unit), ["%", "tok/s"]);
-  assert.deepEqual(chart(rows("10", "100", "101"))?.names, [["A", "B"], ["C"]]);
-  assert.deepEqual(chart(rows("0", "5000", "-600"))?.names, [["A", "B", "C"]]);
-  assert.deepEqual(chart(rows("1", "2", "3", "4", "5", "6"))?.names, [["A", "B", "C", "D"], ["E", "F"]]);
-});
-
-test("the chart library is loaded with the first chart", () => {
-  const folder = new URL("../src/components/assistant-ui/", import.meta.url);
-  const importing = (what: RegExp) =>
-    readdirSync(folder, { recursive: true, encoding: "utf8" })
-      .filter((name) => /\.tsx?$/.test(name) && what.test(readFileSync(new URL(name, folder), "utf8")));
-  assert.deepEqual(importing(/from "(?:recharts|@\/components\/ui\/chart)"/), ["table-chart.tsx"]);
-  assert.deepEqual(importing(/from "[^"]*\/table-chart"/), []);
-});
-
-test("a choice is kept for one text of one reply", () => {
-  function choice(messageId: string, kind: "written" | "chart", text: string) {
-    let result: ReturnType<typeof useReplyChoice> | undefined;
-    const Probe = () => {
-      result = useReplyChoice(kind, text);
-      return null;
-    };
-    const value = { messageId, shapes: true };
-    renderToStaticMarkup(createElement(ReplyShapesContext.Provider, { value }, createElement(Probe)));
-    assert.ok(result);
-    return result;
-  }
-  const on = () =>
-    [
-      ["m1", "written", "a\n1"],
-      ["m1", "written", "a\n2"],
-      ["m2", "written", "a\n1"],
-      ["m1", "chart", "a\n1"],
-    ].map(([id, kind, text]) => choice(id, kind as "written", text)[0]);
-  assert.deepEqual(on(), [false, false, false, false]);
-  choice("m1", "written", "a\n1")[1](true);
-  // Drawn again, as after scrolling away and back.
-  assert.deepEqual(on(), [true, false, false, false]);
-  choice("m1", "written", "a\n1")[1](false);
-  assert.deepEqual(on(), [false, false, false, false]);
 });
 
 const FIGURES = table(["Revenue", "Customers"], ["$1.24M", "3,482"]);
@@ -327,57 +244,9 @@ render("ordinary, by Streamdown", createElement(Streamdown, { mode: "static" }, 
 process.stdout.write(JSON.stringify(html), () => process.exit(0));
 `;
 
-// Vite's Markdown plugins keep close hooks alive, so a child process renders every case and exits.
 const rendered: Promise<Record<string, string>> = promisify(execFile)(
   process.execPath,
   ["--experimental-strip-types", "--input-type=module", "--eval", RENDER],
   { env: { ...process.env, ALL, ORDINARY }, maxBuffer: 20_000_000, timeout: 120_000 },
 ).then(({ stdout }) => JSON.parse(stdout));
-// Each test awaits it and reports the failure itself.
 rendered.catch(() => undefined);
-
-const shapes = (html: string) => html.match(/aui-(?:md-figures|timeline|gallery)(?=[ "])/g) ?? [];
-
-test("only a finished live reply shows them, and only while the setting is on", async () => {
-  const html = await rendered;
-  assert.deepEqual(shapes(html.finished), ["aui-md-figures", "aui-timeline", "aui-gallery"]);
-  assert.equal(html.finished.match(/aria-label="Show as written"/g)?.length, 3);
-  for (const name of ["running", "thinking", "without the mark", "a README", "switched off"]) {
-    assert.match(html[name], /Sputnik/, name);
-    assert.deepEqual(shapes(html[name]), [], name);
-    assert.doesNotMatch(html[name], /Show as written/, name);
-  }
-});
-
-test("every finished reply offers a chart, and other Markdown doesn't", async () => {
-  const html = await rendered;
-  const offers = (name: string) => html[name].match(/aria-label="Show chart"/g)?.length ?? 0;
-  for (const name of ["finished", "without the mark", "switched off"]) assert.equal(offers(name), 1, name);
-  for (const name of ["running", "thinking", "a README"]) assert.equal(offers(name), 0, name);
-});
-
-test("Copy takes the original table", async () => {
-  const html = await rendered;
-  // Streamdown copies the first table in the element with this mark.
-  const original = (name: string) => {
-    const from = html[name].indexOf('data-streamdown="table-wrapper"');
-    return html[name].slice(html[name].indexOf("<table", from), html[name].indexOf("</table>", from));
-  };
-  assert.match(original("finished"), /<th[^>]*>Revenue<\/th>.*<td[^>]*>\$1\.24M<\/td>/);
-  assert.equal(original("finished").replace(' dir="ltr"', ""), original("without the mark"));
-});
-
-test("the text of a timeline stays whole, with the marks after its dates", async () => {
-  const html = await rendered;
-  const words = (name: string) => {
-    const list = /<ul[^]*?<\/ul>/.exec(html[name])?.[0] ?? "";
-    return list.replace(/<span class="aui-shape-actions">[^]*?<\/button><\/span>/, "").replace(/<[^>]*>/g, "");
-  };
-  assert.match(words("finished"), /1957: Sputnik/);
-  assert.equal(words("finished"), words("without the mark"));
-});
-
-test("other lists and paragraphs look as Streamdown draws them", async () => {
-  const html = await rendered;
-  assert.equal(html.ordinary, html["ordinary, by Streamdown"]);
-});

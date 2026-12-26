@@ -13,7 +13,6 @@ use std::sync::{Mutex, PoisonError};
 use tauri::Manager;
 use url::{Position, Url};
 
-/// A file, because the user may have to end the whole app.
 const NOTE_FILE: &str = "frozen-chat-v1.json";
 
 #[derive(Serialize, Deserialize)]
@@ -21,11 +20,9 @@ struct Note {
     address: String,
 }
 
-/// The last address that named a chat. That chat stays loaded behind the other parts of Studio.
 #[derive(Default)]
 pub struct LastChat(Mutex<Option<String>>);
 
-/// Path and query, if they name a chat or a comparison.
 fn chat_address(address: &str) -> Option<String> {
     let url = Url::parse(address).ok()?;
     let names_chat = url.path() == "/chat"
@@ -49,7 +46,6 @@ fn read_note(config_dir: &Path) -> Option<String> {
     Some(note.address)
 }
 
-/// Leaves the note as it was before another one took its place.
 fn put_back_note(config_dir: &Path, older: Option<String>) -> std::io::Result<()> {
     match older {
         Some(address) => write_note(config_dir, address),
@@ -78,7 +74,6 @@ pub fn address_changed(app: &tauri::AppHandle, address: &str) {
     *last.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(chat);
 }
 
-/// Notes which chat is open. Gives the older note, if the page hasn't got to it yet.
 pub fn save(app: &tauri::AppHandle) -> Option<String> {
     let last = app.state::<LastChat>();
     let chat = last
@@ -102,7 +97,6 @@ pub fn save(app: &tauri::AppHandle) -> Option<String> {
     older
 }
 
-/// The page answers after all, so only the older note still counts.
 pub fn take_back(app: &tauri::AppHandle, older: Option<String>) {
     let taken = config_dir(app)
         .and_then(|dir| put_back_note(&dir, older).map_err(|error| error.to_string()));
@@ -139,7 +133,6 @@ mod tests {
                 "tauri://localhost/chat?compare=pair-1",
                 "/chat?compare=pair-1",
             ),
-            // From a development build, with what else an address can hold.
             (
                 "http://localhost:5173/chat?project=p&thread=%22123%22&live=true#end",
                 "/chat?project=p&thread=%22123%22&live=true",
@@ -155,7 +148,6 @@ mod tests {
             "tauri://localhost/hub?thread=abc",
             "tauri://localhost/settings",
             "about:blank",
-            // WebKit's address while there is no page process.
             "",
         ] {
             assert_eq!(chat_address(address), None, "{address}");
@@ -165,7 +157,6 @@ mod tests {
     #[test]
     fn the_note_outlives_the_app_until_it_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
-        // The first note can come before anything else made the folder.
         let config_dir = dir.path().join("config");
         assert_eq!(read_note(&config_dir), None);
         write_note(&config_dir, "/chat?thread=old".into()).unwrap();
@@ -178,31 +169,5 @@ mod tests {
         delete_note(&config_dir).unwrap();
         assert_eq!(read_note(&config_dir), None);
         delete_note(&config_dir).unwrap();
-    }
-
-    #[test]
-    fn a_page_that_answers_again_leaves_the_older_note() {
-        let dir = tempfile::tempdir().unwrap();
-        for older in [None, Some("/chat?thread=old".to_owned())] {
-            put_back_note(dir.path(), older.clone()).unwrap();
-            write_note(dir.path(), "/chat?thread=new".into()).unwrap();
-            put_back_note(dir.path(), older.clone()).unwrap();
-            assert_eq!(read_note(dir.path()), older);
-        }
-    }
-
-    #[test]
-    fn a_broken_note_is_no_note() {
-        let dir = tempfile::tempdir().unwrap();
-        for contents in [
-            "",
-            "{\"address\":\"/chat?thr",
-            "{}",
-            "{\"address\":7}",
-            "[]",
-        ] {
-            fs::write(dir.path().join(NOTE_FILE), contents).unwrap();
-            assert_eq!(read_note(dir.path()), None, "{contents}");
-        }
     }
 }

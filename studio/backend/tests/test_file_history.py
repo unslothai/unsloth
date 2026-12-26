@@ -4,6 +4,7 @@
 """Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
 /rewind puts back exactly this chat's changes."""
 
+import hashlib
 import itertools
 import os
 import stat
@@ -1727,3 +1728,29 @@ def test_a_file_is_not_put_back_over_another_spelling_the_user_made(chat):
     assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
     assert [p.name for p in workdir.glob("*.md")] == ["Notes.md"]
     assert (workdir / "Notes.md").read_text(encoding = "utf-8") == "by hand\n"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_each_stored_version_of_a_page_reads_back_its_content(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("page.html", "", "<p>one</p>\n")
+    _edit("page.html", "one", "two")
+    assert (
+        history.read_version(str(workdir), "page.html", _sha256(b"<p>one</p>\n")) == b"<p>one</p>\n"
+    )
+    assert (
+        history.read_version(str(workdir), "page.html", _sha256(b"<p>two</p>\n")) == b"<p>two</p>\n"
+    )
+
+
+def test_a_version_recorded_in_another_folder_is_not_read(chat, tmp_path):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("page.html", "", "<p>one</p>\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    assert history.read_version(str(other), "page.html", _sha256(b"<p>one</p>\n")) is None

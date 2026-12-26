@@ -730,6 +730,8 @@ export interface OpenAIChatCompletionsRequest {
   /** Local models only: the external-provider proxy forwards an explicit field list. */
   continue_final_message?: boolean;
   thinking?: { type: "disabled" | "enabled" } | null;
+  live_replies?: true;
+  live_pages?: "offline" | "network";
   enable_tools?: boolean | null;
   enabled_tools?: string[];
   tool_choice?:

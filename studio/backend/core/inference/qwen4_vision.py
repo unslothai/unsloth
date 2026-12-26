@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from datetime import date
 from hashlib import sha256
 import json
 from threading import Lock
 
-from utils.current_date_prompt_settings import template_accepts_followup_system
+from utils.current_date_prompt_settings import (
+    CURRENT_DATE_PROMPT_PREFIX,
+    studio_system_text,
+    template_accepts_followup_system,
+)
 
 
 _CUE = "Provide only the requested answer, without a thinking process or thinking tags."
@@ -67,9 +72,12 @@ def apply_image_instruction(messages, template, controls, scope) -> bytes | None
                 _answered.move_to_end(key)
 
         cue = _REPLAYABLE_CUE if scope is not None else _CUE
-        date_line = messages[0]["content"]
+        system = messages[0]["content"]
+        date_line = (studio_system_text(system) or ("", ""))[0] or (
+            f"{CURRENT_DATE_PROMPT_PREFIX}{date.today().isoformat()}."
+        )
         if index == 1:
-            messages[0] = {**messages[0], "content": f"{date_line}\n\n{cue}"}
+            messages[0] = {**messages[0], "content": f"{system}\n\n{cue}"}
         elif template_accepts_followup_system(template, date_line, controls):
             messages.insert(index, {"role": "system", "content": cue})
         else:

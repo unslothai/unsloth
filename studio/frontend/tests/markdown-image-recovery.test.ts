@@ -64,6 +64,8 @@ function renderer(stubs: Record<string, unknown> = {}) {
     useChatProjectScope: () => null,
     markdownSandboxImageSrc: () => null,
     useSandboxImage: () => ({ state: { status: "idle" } }),
+    useContext: () => null,
+    ReplyShapesContext: {},
     HugeiconsIcon: "icon",
     Download01Icon: "download",
     backendPathUrl: (url: string) => url,

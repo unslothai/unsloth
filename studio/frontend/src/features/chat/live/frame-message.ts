@@ -10,33 +10,26 @@ const TEXT_MAX_CHARS = 2048;
 const ASK_MAX_CHARS = 2000;
 
 export type PageError = CanvasConsoleEntry & {
-  /** The page called prompt(), which doesn't work in a frame. */
   prompt: boolean;
 };
 
-/** What a page says, checked and with the line numbers of its own code. */
 export type FrameMessage =
   | { event: "loaded" | "alive" }
   | { event: "height"; height: number }
-  /** What it paints behind everything, as "#rrggbb". Null if the chat shows through. */
   | { event: "ground"; color: string | null }
   | { event: "storage"; data: Record<string, string> }
   | { event: "ask"; text: string }
   | { event: "error"; error: PageError }
-  /** Network access would load it. `site`: another website inside the page, which only works beside the chat. */
   | { event: "blocked"; host: string; site: boolean }
   | { event: "navigated"; address: string };
 
-/** The size the server measures. */
 export function progressBytes(data: Record<string, string>): number {
   return new TextEncoder().encode(JSON.stringify(data)).length;
 }
 
-// Network access doesn't change the first three, and without its font a page still works.
 const NOT_SHOWN = /^(?:form-action|base-uri|object-src|font-src)/;
 const FONT_HOST_RE = /(?:^|[.-])fonts?(?:[.-]|$)|(?:^|\.)(?:typekit\.net|fontawesome\.com)$/i;
 
-/** Half a character, as a cut can leave one, can't be sent or saved. */
 const whole = (text: string) => text.replace(/\p{Cs}/gu, "\ufffd");
 
 function urlOf(address: string): URL | null {
@@ -51,7 +44,6 @@ function readBlocked(blocked: string, directive: string, missing: BuiltPage["mis
   const url = /^\w+:\/\//.test(blocked) ? urlOf(blocked) : null;
   if (!url?.host || NOT_SHOWN.test(directive)) return null;
   if (directive.startsWith("style-src") && FONT_HOST_RE.test(url.hostname)) return null;
-  // The library has a line of its own.
   if (missing.some(({ address }) => urlOf(address)?.href === url.href)) return null;
   return { event: "blocked", host: url.host, site: /^(?:frame|child)-src/.test(directive) };
 }

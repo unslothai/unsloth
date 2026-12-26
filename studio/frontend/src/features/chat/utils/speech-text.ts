@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import emojiRegex from "emoji-regex";
 import type { Nodes, Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -10,8 +9,11 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
+import { decodeEntities } from "../../../lib/decode-entities.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
+import { type LiveNames, liveTitle } from "../live/live-text.ts";
+import { liveFenceOf } from "../live/live-fences.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
 // Tags the chat renders; any other `<tag>` (`Vec<T>`, `<script>`) stays on the page as text.
@@ -50,8 +52,7 @@ function removeTtsEmojis(text: string): string {
     : cleaned;
 }
 
-/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
-export function markdownToSpeechText(markdown: string): string {
+export function markdownToSpeechText(markdown: string, names?: LiveNames): string {
   const reply = stripAudioPlayerTags(markdown);
   let root: Root;
   try {
@@ -71,6 +72,7 @@ export function markdownToSpeechText(markdown: string): string {
       node,
       node.type === "footnoteDefinition" ? notes : out,
       false,
+      names,
     );
   }
   return removeTtsEmojis(
@@ -82,6 +84,7 @@ function collectBlocks(
   node: RootContent,
   out: string[],
   inList: boolean,
+  names: LiveNames | undefined,
 ): void {
   switch (node.type) {
     case "paragraph":
@@ -91,9 +94,11 @@ function collectBlocks(
     case "heading":
       out.push(sentence(inline(node)));
       return;
-    case "code":
-      out.push(node.value);
+    case "code": {
+      const live = names && liveFenceOf(node);
+      out.push(live ? sentence(liveTitle(live, names)) : node.value);
       return;
+    }
     case "math":
       out.push(mathToSpeech(node.value));
       return;
@@ -120,12 +125,12 @@ function collectBlocks(
     case "yaml":
       return;
     case "listItem":
-      for (const child of node.children) collectBlocks(child, out, true);
+      for (const child of node.children) collectBlocks(child, out, true, names);
       return;
     default:
       if ("children" in node) {
         for (const child of node.children) {
-          collectBlocks(child as RootContent, out, inList);
+          collectBlocks(child as RootContent, out, inList, names);
         }
       }
   }
@@ -153,23 +158,19 @@ function inline(node: Nodes): string {
 }
 
 function htmlText(html: string): string {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(
-      /<\/?([a-z][^\s/<>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
-      (tag, name: string) => {
-        const lower = name.toLowerCase();
-        if (!SCHEMA_TAGS.has(lower)) return tag;
-        if (lower === "td" || lower === "th") return " ";
-        return LINE_TAGS.has(lower) ? "\n" : "";
-      },
-    )
-    .replace(/&(#x[\da-f]+|#\d+|[a-z][a-z\d]*);/gi, (ref, body: string) => {
-      if (body[0] !== "#") return decodeNamedCharacterReference(body) || ref;
-      const hex = body[1] === "x" || body[1] === "X";
-      const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ref;
-    });
+  return decodeEntities(
+    html
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(
+        /<\/?([a-z][^\s/<>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
+        (tag, name: string) => {
+          const lower = name.toLowerCase();
+          if (!SCHEMA_TAGS.has(lower)) return tag;
+          if (lower === "td" || lower === "th") return " ";
+          return LINE_TAGS.has(lower) ? "\n" : "";
+        },
+      ),
+  );
 }
 
 function sentence(text: string): string {

@@ -3,7 +3,6 @@
 
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 
-/** HTML character references as their characters; an unknown one stays as it is written. */
 export function decodeEntities(text: string): string {
   return text.replace(/&(#x[\da-f]+|#\d+|[a-z][a-z\d]*);/gi, (ref, body: string) => {
     if (body[0] !== "#") return decodeNamedCharacterReference(body) || ref;

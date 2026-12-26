@@ -3428,6 +3428,7 @@ type ChatRuntimeStore = {
   autoCompactEnabled: boolean;
   autoCompactPercent: number;
   autoCompactPercentByModel: Record<string, number>;
+  liveRepliesEnabled: boolean;
   chatAutoCompactPercent: number | null;
   chatAutoCompactThreadId: string | null;
   keepRunningWhenTabClosed: boolean;
@@ -3748,6 +3749,7 @@ type ChatRuntimeStore = {
   setAutoCompactEnabled: (enabled: boolean) => void;
   setAutoCompactPercent: (percent: number) => void;
   setModelAutoCompactPercent: (model: string, percent: number) => void;
+  setLiveRepliesEnabled: (enabled: boolean) => void;
   setChatAutoCompactPercent: (
     percent: number | null,
     options?: { persist?: boolean },
@@ -3803,6 +3805,7 @@ type ScalarSettingKey =
   | "autoCompactEnabled"
   | "autoCompactPercent"
   | "autoCompactPercentByModel"
+  | "liveRepliesEnabled"
   | "keepRunningWhenTabClosed"
   | "maxToolCallsPerMessage"
   | "toolCallTimeout"
@@ -3857,6 +3860,7 @@ const SCALAR_SETTING_KEYS = [
   "autoCompactEnabled",
   "autoCompactPercent",
   "autoCompactPercentByModel",
+  "liveRepliesEnabled",
   "keepRunningWhenTabClosed",
   "maxToolCallsPerMessage",
   "toolCallTimeout",
@@ -5696,6 +5700,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   autoCompactPercent: 0,
   autoCompactPercentByModel: {},
+  liveRepliesEnabled: false,
   chatAutoCompactPercent: null,
   chatAutoCompactThreadId: null,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
@@ -7858,6 +7863,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         state.autoCompactPercentByModel,
       );
       return { autoCompactPercentByModel };
+    }),
+  setLiveRepliesEnabled: (liveRepliesEnabled) =>
+    set((state) => {
+      setScalarSettingVersion(
+        "liveRepliesEnabled",
+        liveRepliesEnabled,
+        state.liveRepliesEnabled,
+      );
+      return {
+        liveRepliesEnabled,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      };
     }),
   setChatAutoCompactPercent: (percent, options) => {
     const threadId = get().activeThreadId;

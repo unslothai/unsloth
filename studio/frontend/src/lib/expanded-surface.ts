@@ -12,7 +12,6 @@ function change(next: Element | null): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Returns the function that takes it back. */
 export function setExpanded(element: Element): () => void {
   change(element);
   return () => {

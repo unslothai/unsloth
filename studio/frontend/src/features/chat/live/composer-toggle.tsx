@@ -19,17 +19,14 @@ import { useLiveRepliesState } from "./live-replies-state";
 
 function setLiveReplies(on: boolean): void {
   useChatRuntimeStore.getState().setLiveRepliesEnabled(on);
-  // The guide is part of the prompt that the context bar counts.
   void refreshContextUsage({ invalidate: true });
 }
 
-/** Characters get no live replies. A chat with an assistant is an ordinary chat. */
 function useInRoleplay(): boolean {
   const chat = useCharacterChat();
   return chat !== null && !chat.soloAssistant;
 }
 
-/** Why live replies don't work with this model, or null. Compare has a model in each pane, so it says nothing. */
 function useProblem(compare: boolean): "needsPrompt" | "unsupported" | null {
   const model = useChatRuntimeStore((s) => (s.modelLoading ? "" : s.params.checkpoint));
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
@@ -65,7 +62,6 @@ export function LiveRepliesMenuItem() {
   );
 }
 
-/** Shown while live replies are on; a click turns them off. `glyph` wraps the icon like the other pills. */
 export function LiveRepliesPill({
   glyph,
   compare = false,

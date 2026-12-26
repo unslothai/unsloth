@@ -14,12 +14,10 @@ export type FoundLiveFence = LiveFence & { start: number; end: number; closed: b
 
 const FENCE_RUN_RE = /^(?:`{3,}|~{3,})/;
 
-/** The live check for a parsed code block. */
 export function liveFenceOf(node: Code, pages?: boolean): LiveFence | null {
   return liveFence([node.lang, node.meta].filter(Boolean).join(" "), node.value, pages);
 }
 
-/** Whether a fence has its closing line: its own marks, behind as many quote marks as it opened with. */
 function hasClosingLine(text: string, start: number, end: number): boolean {
   const run = FENCE_RUN_RE.exec(text.slice(start, end))?.[0];
   const lastBreak = text.slice(start, end).search(/[\r\n][^\r\n]*$/);
@@ -30,10 +28,6 @@ function hasClosingLine(text: string, start: number, end: number): boolean {
   return close.test(text.slice(start + lastBreak + 1, end));
 }
 
-/**
- * The live blocks of one raw text part, in order. `closed` is false only for a block that the text
- * ends in: a list or quote that goes on without its block has closed it.
- */
 export function findLiveFences(text: string, pages?: boolean): FoundLiveFence[] {
   if (!mayHoldLive(text)) return [];
   // The renderer's own options (streaming-markdown.ts), so both see the same blocks.
@@ -58,15 +52,10 @@ export function findLiveFences(text: string, pages?: boolean): FoundLiveFence[] 
   return found;
 }
 
-/** One spelling for comparing blocks by their source: LF line ends, no white space at the end. */
 export function liveSource(source: string): string {
   return source.replace(/\r\n?/g, "\n").trimEnd();
 }
 
-/**
- * The source of the live block that a stopped reply was cut off in, or null. A block with a closed
- * copy in the same text is whole.
- */
 export function cutOffLiveSource(text: string, pages?: boolean): string | null {
   const fences = findLiveFences(text, pages);
   const last = fences.at(-1);

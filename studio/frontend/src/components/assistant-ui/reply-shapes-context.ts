@@ -6,22 +6,17 @@ import type { DatedList, GalleryPicture } from "./reply-shapes";
 
 export type ReplyShapes = {
   messageId: string;
-  /** Figures, timelines and galleries. Charts are allowed wherever there is a context. */
   shapes: boolean;
-  /** The timeline around a block, with the button that its first item holds. */
   timeline?: DatedList & { button: ReactNode };
-  /** The pictures of the gallery around an image. */
   gallery?: readonly GalleryPicture[];
 };
 
-// Empty by default: READMEs and previews draw tables too.
 export const ReplyShapesContext = createContext<ReplyShapes | null>(null);
 
 // Kept until the window closes, as a long chat removes rows and draws them again. The text is part of the key
 // because Streamdown counts lines from the start of each block: most tables of a reply begin at the same one.
 const chosen = new Set<string>();
 
-/** What the reader switched on for one table, list or paragraph of a reply. */
 export function useReplyChoice(
   choice: "written" | "chart",
   text: string,

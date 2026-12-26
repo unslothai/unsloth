@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Still pictures of drawings, made through a canvas.
-
 import { drawingAddress, type LiveColorSet, styledDrawing } from "./drawing-style.ts";
 import type { Drawing } from "./drawing-svg.ts";
 
-/** Resolves once the image can be shown or drawn without a wait. */
 export function loadPicture(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -16,7 +13,6 @@ export function loadPicture(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Copies what the image shows right now. */
 export function copyPicture(
   image: HTMLImageElement,
   width: number,
@@ -31,7 +27,6 @@ export function copyPicture(
 
 let readable: boolean | undefined;
 
-/** Browsers that hide what sets a reader apart, such as LibreWolf, return noise instead of the picture. */
 function canvasIsReadable(): boolean {
   if (readable === undefined) {
     const canvas = document.createElement("canvas");
@@ -47,10 +42,6 @@ function canvasIsReadable(): boolean {
   return readable;
 }
 
-/**
- * The still version as a PNG of this width, for a `file` on white. Where the canvas can't be read, it
- * is the still version itself, which moves on from there.
- */
 export async function stillPicture(
   drawing: Drawing,
   colors: LiveColorSet,

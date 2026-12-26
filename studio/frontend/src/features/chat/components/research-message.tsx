@@ -2,6 +2,7 @@
 
 import type { Citation } from "@/components/assistant-ui/citation-utils";
 import { DocumentSourcesGroup } from "@/components/assistant-ui/rag-sources";
+import { ReplyShapesContext } from "@/components/assistant-ui/reply-shapes-context";
 import {
   type SourceData,
   SourcesGroup,
@@ -13,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { Telescope02Icon, Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useEffect } from "react";
+import { type ReactElement, useEffect, useMemo } from "react";
 import {
   ensureResearchRunFollowed,
   ingestResearchUpdate,
@@ -40,6 +41,7 @@ export function ResearchMessage(): ReactElement | null {
       .join("\n"),
   );
   const messageId = useAuiState(({ message }) => message.id);
+  const replyShapes = useMemo(() => ({ messageId, shapes: false }), [messageId]);
   const runId = metadata.researchRunId ?? metadata.researchRun?.id ?? "";
   const session = useResearchRunStore((state) => state.sessions[runId]);
   const initialRun = metadata.researchRun;
@@ -64,10 +66,12 @@ export function ResearchMessage(): ReactElement | null {
   if (!run) {
     if (fallbackText.trim()) {
       return (
-        <MarkdownPreview
-          markdown={fallbackText}
-          className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
-        />
+        <ReplyShapesContext.Provider value={replyShapes}>
+          <MarkdownPreview
+            markdown={fallbackText}
+            className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
+          />
+        </ReplyShapesContext.Provider>
       );
     }
     if (!ownsRun) {
@@ -123,11 +127,13 @@ export function ResearchMessage(): ReactElement | null {
           </span>
           <span className="text-primary">View activity</span>
         </button>
-        <MarkdownPreview
-          markdown={run.report}
-          className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
-          defer={true}
-        />
+        <ReplyShapesContext.Provider value={replyShapes}>
+          <MarkdownPreview
+            markdown={run.report}
+            className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
+            defer={true}
+          />
+        </ReplyShapesContext.Provider>
         <SourcesGroup sources={sources} allowRemoteIcons={false} />
         <DocumentSourcesGroup sources={documentSources} />
         <DocumentSourcesGroup sources={mcpSources} label="MCP Sources" />

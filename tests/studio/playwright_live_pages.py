@@ -25,7 +25,6 @@ from _playwright_robust import chromium_launch_args, echo_browser_errors  # noqa
 from live_page_frame import live_page_frame  # noqa: E402
 
 BROWSER = os.environ.get("PW_BROWSER", "chromium")
-# three.js draws without a graphics card.
 WEBGL_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
 
 LIGHT = {
@@ -40,7 +39,6 @@ LIGHT = {
 }
 DARK = {**LIGHT, "ink": "#f2f2f2", "surface": "#262626"}
 
-# A chat as far as a page can tell: a message box, a list that scrolls, and the frame in it.
 HOST = """<!doctype html><meta charset="utf-8"><body style="margin:0">
 <textarea id="composer"></textarea>
 <div id="chat" style="height:640px;overflow:auto">
@@ -153,7 +151,6 @@ HEIGHT = """<div id="lines"><p>One</p></div>
 <button id="grow" onclick="lines.insertAdjacentHTML('beforeend', '<p>More</p>'.repeat(5))">Grow</button>
 <button id="shrink" onclick="lines.innerHTML = '<p>One</p>'">Shrink</button>"""
 
-# It asks all the time, and takes the keyboard for it.
 ASK = """<button id="pick" onclick="ask('Why B?')">B</button>
 <script>
   setInterval(() => {
@@ -162,7 +159,6 @@ ASK = """<button id="pick" onclick="ask('Why B?')">B</button>
   }, 50);
 </script>"""
 
-# Always a little higher than its frame.
 GROWS = "<style>body { margin: 0; min-height: calc(100vh + 20px) }</style><p>More</p>"
 
 ERROR = """<p>Text</p>

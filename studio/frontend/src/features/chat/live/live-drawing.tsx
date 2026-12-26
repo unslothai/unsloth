@@ -29,11 +29,8 @@ import { LiveExpand, useExpansion } from "./live-expand";
 import { liveNames } from "./live-names";
 import { liveTitle } from "./live-text";
 
-/** As high as an SVG preview. */
 const MAX_HEIGHT = 512;
-/** While the drawing is being written. */
 const REDRAW_MS = 500;
-/** No reply is wider. */
 const MAX_REPLY_WIDTH = 1200;
 
 type Size = Pick<Drawing, "viewBox" | "width">;
@@ -43,19 +40,16 @@ function widthInReply({ viewBox: [, , width, height], width: wanted }: Size): nu
   return Math.min(wanted, (MAX_HEIGHT * width) / height);
 }
 
-/** How wide a copy of the picture has to be to stay sharp where the picture is shown. */
 function copyWidth(size: Size, picture: HTMLImageElement | null): number {
   const { width, height } = picture?.getBoundingClientRect() ?? { width: 0, height: 0 };
   const inBox = Math.min(width, (height * size.viewBox[2]) / size.viewBox[3]);
   return Math.ceil((inBox || Math.min(widthInReply(size), MAX_REPLY_WIDTH)) * window.devicePixelRatio);
 }
 
-/** The same for a picture that fills the window. */
 function copyWidthInWindow({ viewBox: [, , width, height] }: Size): number {
   return Math.ceil(Math.min(window.innerWidth, (window.innerHeight * width) / height) * window.devicePixelRatio);
 }
 
-/** One picture from the drawing's first line to the finished one. */
 export function LiveDrawing({
   fence,
   drawing,
@@ -63,7 +57,6 @@ export function LiveDrawing({
   onUnreadable,
 }: {
   fence: LiveFence;
-  /** Null while it is being written. */
   drawing: Drawing | null;
   onCode: () => void;
   onUnreadable: () => void;
@@ -83,13 +76,11 @@ export function LiveDrawing({
   const [choice, setChoice] = useState<"play" | "pause" | null>(null);
   const moving = moves && (choice === null ? !calm : choice === "play");
   const colors = onWhite ? white : page;
-  // A finished drawing is there from the first render, so a chat doesn't jump when it opens.
   const [shown, setShown] = useState<Shown | null>(() =>
     drawing && moving === moves
       ? { src: drawingAddress(styledDrawing(drawing, colors, { font })), size: drawing, card: onWhite }
       : null,
   );
-  /** The colours of the frame that Pause holds. */
   const [held, setHeld] = useState<LiveColorSet | null>(null);
   const expansion = useExpansion();
   const expanded = expansion.open;
@@ -130,7 +121,6 @@ export function LiveDrawing({
     };
   }, [writing]);
 
-  // A still picture is made for its size, so the full-window view gets one of its own.
   const still = moves && !moving ? (expanded ? "window" : "reply") : null;
   useEffect(() => {
     if (!drawing || held === colors) return;
@@ -155,7 +145,6 @@ export function LiveDrawing({
   }, [drawing, colors, font, onWhite, still, held]);
 
   const pause = () => {
-    // An image can't be stopped, so a copy of what it shows now covers it, also in the full-window view.
     if (drawing && picture.current && frame.current && frameInWindow.current) {
       const copies = [
         [frame.current, copyWidth(drawing, picture.current)],

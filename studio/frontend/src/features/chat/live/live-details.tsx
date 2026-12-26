@@ -16,11 +16,9 @@ import { type LiveNames, liveTitle } from "./live-text";
 import { type MessageWithFiles, savedPageKey, savedPages } from "./python-page";
 import { findLivePage } from "./use-live-page";
 
-/** The key of a page whose file has no hash isn't known here, only the file. */
 type PageRef = { key: string } | { file: string };
 type Ended = { title: string; how: "shown" | "failed" | "endedEarly" } | { title: string; page: PageRef };
 
-/** The live blocks of a reply and how each one ended. One that is still being written isn't there yet. */
 function endedBlocks(message: ThreadMessage, messages: readonly MessageWithFiles[], names: LiveNames): Ended[] {
   const parts = message.content;
   const pages = new Map<string, number>();
@@ -47,7 +45,6 @@ function endedBlocks(message: ThreadMessage, messages: readonly MessageWithFiles
   });
 }
 
-/** A page and its state now, or the first error it had. */
 function PageRow({ title, messageId, page: ref }: { title: string; messageId: string; page: PageRef }) {
   const t = useT();
   const chatId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
@@ -59,13 +56,11 @@ function PageRow({ title, messageId, page: ref }: { title: string; messageId: st
     () => null,
   );
   const stopped = view ? view.state === "stopped" && view.ran : false;
-  // After a reload only the mark tells that it was stopped.
   const marked = livePages.row({ chatId, messageId, pageKey })?.startMark && view?.state !== "running";
   const state = view?.state === "running" ? "running" : stopped || marked ? "stopped" : "notStarted";
   return <DetailRow label={title} value={view?.errors[0]?.text ?? t(`liveReplies.details.${state}`)} />;
 }
 
-/** Loads with the first sheet that needs it. */
 export default function LiveDetails({ message }: { message: ThreadMessage }) {
   const t = useT();
   const aui = useAui();
