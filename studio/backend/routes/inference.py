@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from stat import S_ISREG
 import hashlib as _hashlib
 import hmac as _hmac
 import secrets as _secrets
@@ -43606,6 +43607,10 @@ from core.inference.tools import (
     _MAX_SANDBOX_PATH_SEGMENTS,
     _MAX_SNAPSHOT_DIRS,
     _MAX_SNAPSHOT_FILES,
+    _NEAR_PATH_SEGMENTS,
+    _SNAPSHOT_SKIP_DIRS,
+    _deeper_walk_skips_dir,
+    _is_compiled,
     _servable_segment,
     _user_path_parts,
     recorded_workdir,
@@ -43639,39 +43644,63 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
 
 
 def _sandbox_listing_names(sandbox_dir: str) -> "list[str]":
+    names, complete = _listing_walk(sandbox_dir, _MAX_SNAPSHOT_FILES)
+    if complete:
+        room = _MAX_SNAPSHOT_FILES - len(names)
+        names += _listing_walk(sandbox_dir, room, deeper = True)[0]
+    return names
+
+
+def _listing_walk(
+    sandbox_dir: str,
+    room: int,
+    deeper: bool = False,
+) -> "tuple[list[str], bool]":
     """Bounded so an unpacked archive cannot turn a listing into a crawl."""
     names: "list[str]" = []
     visited = 0
+    limit = _MAX_SANDBOX_PATH_SEGMENTS if deeper else _NEAR_PATH_SEGMENTS
     for base, dirs, entries in os.walk(sandbox_dir):
         visited += 1
         if visited > _MAX_SNAPSHOT_DIRS:
-            return names
+            return names, False
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
-        # Depth 0 files are one segment, hence minus one; unservable segments are dropped.
+        parent = f"{relative}/".replace(os.sep, "/") if relative else ""
         dirs[:] = (
             []
-            if depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1
-            else [d for d in sorted(dirs) if not d.startswith(".") and _servable_segment(d)]
+            if depth >= limit - 1
+            else [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".")
+                and _servable_segment(d)
+                and not (
+                    deeper
+                    and (d in _SNAPSHOT_SKIP_DIRS or _deeper_walk_skips_dir(parent, d, entries))
+                )
+            ]
         )
+        if deeper and depth < _NEAR_PATH_SEGMENTS:
+            continue
         for entry in sorted(entries):
             # Mirrors the snapshot, dotfiles included; bookkeeping is hidden only in the sandbox root.
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(entry):
+            if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
                 continue
             path = os.path.join(base, entry)
             try:
-                if not os.path.isfile(path) or os.path.islink(path):
+                if not S_ISREG(os.lstat(path).st_mode):
                     continue
             except OSError:
                 continue
             if is_appledouble_metadata(Path(path)):
                 continue
             names.append(os.path.relpath(path, sandbox_dir).replace(os.sep, "/"))
-            if len(names) >= _MAX_SNAPSHOT_FILES:
-                return names
-    return names
+            if len(names) >= room:
+                return names, False
+    return names, True
 
 
 def _sandbox_listing(sandbox_dir: str) -> "list[dict]":
@@ -44450,9 +44479,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ranker,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -44473,7 +44502,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 owner = _media_owner(task)
                 planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
                 try:
-                    local = missing_download_bytes(owner, pick) == 0
+                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("media locality unavailable for %s: %s", model_id, exc)
                     local = False
@@ -59975,9 +60004,31 @@ async def list_gallery_audio(
     )
 
 
+async def _audio_file_response(path, peaks: bool, cache_control: str) -> Response:
+    from fastapi.responses import FileResponse
+
+    headers = {"Cache-Control": cache_control}
+    if not peaks:
+        return FileResponse(path, media_type = "audio/wav", headers = headers)
+    from core.inference import audio_inputs, audio_peaks
+
+    def _read() -> list[float]:
+        with open(path, "rb") as handle:
+            return audio_peaks.file_peaks(handle)
+
+    try:
+        return JSONResponse({"peaks": await audio_peaks.limited(_read)}, headers = headers)
+    except audio_inputs.AudioInputError as exc:
+        raise _audio_source_error(exc) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code = 404, detail = "Audio not found.") from None
+
+
 @router.get("/audio/gallery/{audio_id}/file")
 async def get_gallery_audio_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
@@ -59985,13 +60036,7 @@ async def get_gallery_audio_file(
     path = await asyncio.to_thread(audio_gallery.owned_audio_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @router.get("/audio/gallery/{audio_id}/signed-url")
@@ -60043,7 +60088,9 @@ async def get_gallery_audio_file_signed(audio_id: str, token: str = Query(...)):
 
 @studio_router.get("/audio/gallery/{audio_id}/source/file")
 async def get_gallery_audio_source_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     """The upload a conversion clip converted, when it kept a copy."""
     from core.inference import audio_gallery
@@ -60051,13 +60098,7 @@ async def get_gallery_audio_source_file(
     path = await asyncio.to_thread(audio_gallery.owned_source_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
@@ -60208,16 +60249,55 @@ async def upload_audio_input(
 
 
 @router.get("/audio/inputs/{input_id}/file")
-async def get_audio_input_file(input_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_input_file(
+    input_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_inputs
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_inputs.input_path, input_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
+
+
+@studio_router.get("/audio/inputs/{input_id}/signed-url")
+async def get_audio_input_signed_url(
+    input_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    from auth.authentication import request_admitted_without_credential
+
+    if request_admitted_without_credential(request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Audio links can only be created from the Unsloth UI or with an API key.",
+        )
+    from core.inference import audio_inputs
+
+    if await asyncio.to_thread(audio_inputs.input_path, input_id) is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    token = _sign_audio_id(input_id, _AUDIO_INPUT_LINK_SECRET)
+    return {"url": f"/api/inference/audio/inputs/{input_id}/file-signed?token={token}"}
+
+
+@studio_router.get("/audio/inputs/{input_id}/file-signed")
+async def get_audio_input_file_signed(input_id: str, token: str = Query(...)):
+    """Serve one upload gated by its HMAC token, not the bearer; the token names the account."""
+    from core.inference import audio_inputs
+
+    account = media_link_account(
+        _verify_audio_link_token(token, _AUDIO_INPUT_LINK_SECRET), input_id
     )
+    if account is None:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired audio link.")
+    path = await asyncio.to_thread(run_as, account, audio_inputs.input_path, input_id)
+    if path is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    # Not kept by the browser: a copy would outlive the link and the account's access.
+    return await _audio_file_response(path, False, "private, no-store")
 
 
 @router.delete("/audio/inputs/{input_id}")
@@ -60407,16 +60487,17 @@ async def delete_audio_voice(voice_id: str, current_subject: str = Depends(get_c
 
 
 @router.get("/audio/voices/{voice_id}/file")
-async def get_audio_voice_file(voice_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_voice_file(
+    voice_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_voices
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_voices.voice_path, voice_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Voice not found.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
 
 
 @studio_router.get("/audio/transcripts")
@@ -61767,22 +61848,23 @@ def _verify_image_link_token(token: str) -> Optional[str]:
 # Audio links have their own secret, so a token for one media type never serves another.
 _AUDIO_LINK_TTL = 3600
 _AUDIO_LINK_SECRET = _secrets.token_bytes(32)
+_AUDIO_INPUT_LINK_SECRET = _secrets.token_bytes(32)
 
 
-def _sign_audio_id(audio_id: str) -> str:
+def _sign_audio_id(audio_id: str, secret: Optional[bytes] = None) -> str:
     exp = int(time.time()) + _AUDIO_LINK_TTL
     payload = f"{media_link_target(audio_id)}.{exp}"
-    sig = _hmac.new(_AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
+    sig = _hmac.new(secret or _AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
 
 
-def _verify_audio_link_token(token: str) -> Optional[str]:
+def _verify_audio_link_token(token: str, secret: Optional[bytes] = None) -> Optional[str]:
     try:
         target, exp_s, sig = token.rsplit(".", 2)
     except ValueError:
         return None
     expected = _hmac.new(
-        _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
+        secret or _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
     ).hexdigest()
     # Bytes: compare_digest raises TypeError on non-ASCII str, giving a 500 instead of 401.
     if not _hmac.compare_digest(sig.encode(), expected.encode()):

@@ -9800,6 +9800,13 @@ export const ptBR = {
     retry: "Tentar novamente",
     notInstalled: "Os pacotes do Data Recipes ainda não estão instalados.",
   },
+  recipeCommand: {
+    title: "Executar o comando desta receita?",
+    body: "Esta receita foi importada e inicia um servidor MCP local: o comando abaixo é executado no computador que roda o Unsloth, fora do sandbox. Execute-o somente se você confiar na origem da receita.",
+    env: "Variáveis de ambiente: {names}",
+    run: "Executar",
+    refused: "O comando da receita importada não foi aprovado.",
+  },
   projectDialog: {
     removeItem: "Remover {name}",
     create: {
