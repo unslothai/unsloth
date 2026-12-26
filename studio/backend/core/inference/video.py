@@ -1720,6 +1720,15 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
+def _sole_radeon_bytes() -> list[int]:
+    """Windows and a visibility mask leave only torch to read a Radeon; several visible cards stay unjudged."""
+    import torch
+
+    if torch.cuda.device_count() != 1:
+        return []
+    return [int(torch.cuda.get_device_properties(0).total_memory)]
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -1823,12 +1832,9 @@ def h3_gguf_host_fit(
             kept = None if binary and _pin_moved(binary, accelerator) else binary
             mappable = metal_maps_weights(kept, to_install = True)
         else:
-            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
-            mappable = (
-                target.backend == "cuda"
-                or device_integrated_status(target.device if gpu_ordinal is None else gpu_ordinal)
-                is False
-            ) and gpu_offload_maps_weights(binary, offload, to_install = True)
+            mappable = target.backend == "cuda" and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
         amd = target.backend not in ("cuda", "mps")
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
@@ -1853,9 +1859,17 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if amd:
+            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
+            card = target.device if gpu_ordinal is None else gpu_ordinal
+            mappable = device_integrated_status(card) is False and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
+            if amd and not (cards and all(cards)):
+                cards = _sole_radeon_bytes()
             # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
             if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
                 return None

@@ -262,6 +262,41 @@ def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_r
     assert bool(v.h3_gguf_host_shortfall(REPO, Q3)) == refused
 
 
+@pytest.mark.parametrize(
+    "visible_gib, shares_ram, answer",
+    [
+        ((16,), True, "refused"),
+        ((16,), False, "from disk"),
+        ((48,), False, None),  # Auto renders resident
+        ((16, 16), False, None),
+        ((), False, None),
+    ],
+)
+def test_a_radeon_only_torch_can_read_is_judged_too(
+    host, monkeypatch, visible_gib, shares_ram, answer
+):
+    """Windows, or a visibility mask on Linux: no reading without torch."""
+    import torch
+
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(visible_gib))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i: types.SimpleNamespace(total_memory = visible_gib[i] * GIB),
+    )
+    host(backend = "rocm", total = 31.2, available = 27.0, cards = ())
+    fit = v.h3_gguf_host_fit(REPO, Q3)
+    got = fit and ("refused" if fit.refusal else "from disk" if "--mmap" in fit.flags else "other")
+    assert got == answer
+    # Room for every file: torch is not asked.
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: 1 / 0)
+    host(backend = "rocm", total = 47.0, available = 40.0, cards = ())
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
+
+
 @pytest.mark.parametrize("shares_ram, maps", [(False, True), (True, False), (None, False)])
 def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, shares_ram, maps):
     import torch
