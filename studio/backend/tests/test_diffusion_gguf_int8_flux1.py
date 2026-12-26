@@ -4,6 +4,7 @@
 """4-bit GGUFs of FLUX.1 schnell, dev and Kontext multiply in INT8 on an NVIDIA card, Krea-dev's stays as stored."""
 
 import base64
+import functools
 import io
 
 import pytest
@@ -158,6 +159,20 @@ def _an_input_picture():
     return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
 
 
+def _small_kontext_pictures(monkeypatch):
+    """Kontext renders about one megapixel whatever the request says, too slow for the reference kernels."""
+    from diffusers.pipelines.flux import pipeline_flux_kontext as kontext
+
+    real = kontext.FluxKontextPipeline.__call__
+
+    @functools.wraps(real)
+    def call(self, *args, **kwargs):
+        return real(self, *args, **{**kwargs, "max_area": 256 * 256})
+
+    monkeypatch.setattr(kontext.FluxKontextPipeline, "__call__", call)
+    monkeypatch.setattr(kontext, "PREFERRED_KONTEXT_RESOLUTIONS", [(256, 256)])
+
+
 @pytest.mark.parametrize(
     "model_name, family, taken",
     [
@@ -181,9 +196,10 @@ def test_a_tiny_flux1_gguf_renders_in_int8_and_takes_a_lora(
     _stand_in_for_the_kernels(monkeypatch)
     backend = d.DiffusionBackend()
     load = dict(gguf_filename = "model-Q4_0.gguf", base_repo = str(base), family_override = family)
-    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+    render = dict(prompt = "a cat", width = 256, height = 256, steps = 1, seed = 0)
     if edit:
         render.update(init_image = _an_input_picture(), workflow = "edit")
+        _small_kontext_pictures(monkeypatch)
 
     def picture(**k):
         before = w8.call_count()
@@ -213,7 +229,7 @@ def test_a_tiny_flux1_gguf_renders_in_int8_and_takes_a_lora(
             assert {n for n, m in block.named_modules() if getattr(m, w8._MARK, 0)} == wanted
         marked = sum(bool(getattr(m, w8._MARK, 0)) for m in blocks.modules())
         assert marked == len(IN_DOUBLE) + len(IN_SINGLE)
-        assert calls == 2 * marked
+        assert calls == marked
         assert 0 < np.abs(plain - stored).mean() < 8
         with_lora, lora_calls = picture(loras = [("style", 1.0)])
         assert lora_calls == calls and not np.array_equal(with_lora, plain)
