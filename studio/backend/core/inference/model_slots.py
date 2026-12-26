@@ -101,6 +101,12 @@ def cpu_only(llama) -> bool:
     return bool(llama.is_active) and getattr(llama, "_gpu_offload_active", None) is False
 
 
+def unverified_runtime_gpu_conflict(incoming_named: bool, peer) -> bool:
+    """A GPU-resident peer cannot be safely priced in an unrelated runtime's index space."""
+    return bool(getattr(peer, "is_active", False) and not cpu_only(peer)
+                and (incoming_named or unverified_runtime_gpu_mapping(peer)))
+
+
 def holds_vram() -> bool:
     """A kept model on the GPU or one loading; a llama-server started with no GPU layers is not."""
     return any_loading() or any(

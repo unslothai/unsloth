@@ -23517,6 +23517,27 @@ def _reassert_chat_claim(policy: str, allow_evict: bool = True) -> None:
         pass
 
 
+def _guard_unqualified_runtime_peers(request, replacing_slot, *, new_slot = False):
+    """Reject only unverifiable simultaneous GPU placement, not a lone replacement.
+
+    Keep multiple models loaded remains the ordinary slot/eviction policy.
+    Named child GPU ordinals cannot be used to price another runtime's fit.
+    """
+    incoming_named = _requests_named_runtime(request)
+    peers = [s for s in model_slots.resident() if s is not replacing_slot]
+    backends = [(s.llama, s.orchestrator) for s in peers]
+    if replacing_slot is not None or new_slot:
+        backends.append((_llama_cpp_backend, _peek_inference_backend()))
+    for llama, orchestrator in backends:
+        if model_slots.unverified_runtime_gpu_conflict(incoming_named, llama) or (
+            incoming_named and _orchestrator_occupied(orchestrator)
+        ):
+            raise HTTPException(status_code = 409, detail = (
+                "GPU device correspondence is not verified across these runtimes. "
+                "Unload the other GPU model before loading this one."
+            ))
+
+
 async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     """The extra slot already serving the model, or a new one for ``alongside``. None is the primary."""
     from core.inference.npu_backend import is_npu_model_path
@@ -23526,6 +23547,7 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     # The NPU backend is one per process and replaces the primary, so it never takes a slot. vLLM
     # and SGLang reserve a fixed share of the GPU up front, so neither shares it with a kept model.
     if is_npu_model_path(request.model_path) or request.engine != "auto":
+        _guard_unqualified_runtime_peers(request, None)
         routed_slot.set(None)
         return None
     from utils.multi_model_settings import get_multi_model_enabled
@@ -23538,8 +23560,10 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
         # Another quant replaces its repo in place unless models are kept loaded and it fits beside it.
         slot = await _route_to_extra_slot(request.model_path)
         if slot is not None or await asyncio.to_thread(_loaded_satisfies, request.model_path):
+            _guard_unqualified_runtime_peers(request, slot)
             return slot
     if slot is not None:
+        _guard_unqualified_runtime_peers(request, slot)
         return slot
     # Off unless enabled in Settings; a kept model left busy when disabled is evicted once idle.
     if not keeps:
@@ -23557,11 +23581,14 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
             ]
             note_evictions(unloaded)
             _record_unloads(unloaded, "evicted")
+        _guard_unqualified_runtime_peers(request, None)
         return None
     if not request.alongside:
+        _guard_unqualified_runtime_peers(request, None)
         return None
     orchestrator = _peek_inference_backend()
     if getattr(orchestrator, "_managed_engine", None) is not None:
+        _guard_unqualified_runtime_peers(request, None)
         return None
     occupied = (
         _llama_cpp_backend.is_active
@@ -23569,7 +23596,9 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
         or _resident_npu_model() is not None
     )
     if not occupied or await asyncio.to_thread(_loaded_satisfies, requested):
+        _guard_unqualified_runtime_peers(request, None)
         return None
+    _guard_unqualified_runtime_peers(request, None, new_slot = True)
     slot = _ExtraSlot(
         await asyncio.to_thread(LlamaCppBackend),
         await asyncio.to_thread(InferenceOrchestrator),

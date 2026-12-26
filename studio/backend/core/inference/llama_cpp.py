@@ -43615,6 +43615,11 @@ class LlamaCppBackend:
                     raise RuntimeError("Selected runtime physical GPU mapping or index namespace is not verified")
                 self.resolve_selected_gpu_pin(selected_runtime, intent.gpu_ids)
 
+        from core.inference.model_slots import unverified_runtime_gpu_conflict
+        if any(unverified_runtime_gpu_conflict(selected_named, other)
+               for other in _serving_backends_snapshot() if other is not self):
+            raise RuntimeError("GPU device correspondence is not verified across these runtimes")
+
         def _load_cancelled() -> bool:
             return self._cancel_event.is_set() or bool(
                 load_cancel_event is not None and load_cancel_event.is_set()
@@ -65542,7 +65547,12 @@ class LlamaCppBackend:
             poll = getattr(getattr(backend, "_process", None), "poll", None)
             if callable(poll) and poll() is not None:
                 continue
-            for idx, mib in getattr(backend, "_planned_vram_mib", {}).items():
+            from core.inference.model_slots import physical_planned_vram_mib, unverified_runtime_gpu_conflict
+            runtime = getattr(getattr(self, "_restart_guard_intent", None), "runtime", None)
+            incoming_named = runtime is not None and not runtime.allows_stock_recovery
+            if unverified_runtime_gpu_conflict(incoming_named, backend):
+                raise RuntimeError("GPU device correspondence is not verified across these runtimes")
+            for idx, mib in physical_planned_vram_mib(backend).items():
                 held[idx] = held.get(idx, 0) + mib
         # Weights plus generation headroom, the full figure _net_of_held_vram needs (empty under Off).
         from core.inference.gpu_residency import media_held_mib
