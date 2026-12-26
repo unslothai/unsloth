@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on FP8 and INT4 bases: base + LoRA is rounded once, so a small LoRA keeps its effect."""
+"""LoRA on row-wise FP8 and INT4 bases: base + LoRA is rounded once, so a small LoRA keeps its effect."""
 
 import pytest
 import torch
@@ -12,6 +12,7 @@ from unsloth.kernels import utils as U
 E4M3 = torch.float8_e4m3fn
 N, K, M = 256, 384, 2048
 KINDS = ["row", "block", "tensor", "torchao_row", "torchao_block"]
+ROW_KINDS = ["row", "torchao_row"]
 
 
 @pytest.fixture(autouse = True)
@@ -19,6 +20,7 @@ def no_fp8_kernels(monkeypatch):
     # The FP8 backward asks for a Triton kernel unless the card cannot run it.
     from unsloth.kernels import fp8
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *_a, **_k: True)
+    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 0)  # these layers are small
 
 
 def _quantize(w, kind):
@@ -81,7 +83,7 @@ def _run(W, state, A, B, x, dy):
     return (y.detach(), *torch.autograd.grad(y, (x, A, B), dy))
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ROW_KINDS)
 def test_small_lora_keeps_its_effect(kind):
     W, state, dense = _base(kind)
     x, dy, A, B = _tensors(dense)
@@ -156,98 +158,85 @@ def test_what_keeps_the_old_order(monkeypatch):
     )  # scales of another weight
 
 
-@pytest.mark.parametrize("rank", [8, 16, 128])
-def test_the_block_kernel_adds_the_lora_itself(rank, monkeypatch):
-    # The GPU branch, with its two kernels replaced by their definition: no float32 output, no second pass.
-    # Usual ranks are multiplied by the kernel as well, larger ones before it.
-    from unsloth.kernels import fp8
-
-    seen = []
-
-    def block_mm(
-        codes,
-        weight,
-        x_scale,
-        scale,
-        block,
-        output_dtype,
-        lora = None,
-    ):
-        seen.append((output_dtype, None if lora is None else lora[1] is not None))
-        x = codes.float() * x_scale.repeat_interleave(128, 1)
-        w = weight.float() * scale.repeat_interleave(128, 0).repeat_interleave(128, 1)
-        out = x @ w.t()
-        if lora is not None:
-            first, second, s = lora
-            out = out + (first.float() if second is None else first.float() @ second.float() * s)
-        return out.to(output_dtype)
-
-    def quant(x, block):
-        scale = x.float().view(M, -1, block).abs().amax(-1) / 448
-        return (x.float() / scale.repeat_interleave(block, 1)).to(E4M3), scale
-
-    monkeypatch.setattr(fp8, "_w8a8_block_matmul", block_mm)
-    monkeypatch.setattr(fp8, "act_quant", quant)
-    monkeypatch.setattr(fp8, "_fp8_device_lacks_mma", lambda device: False)
-    monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *_a, **_k: False)
-
-    class OnGpu(torch.Tensor):
-        is_cuda = True
-
-    codes, scale, _ = _base("block")
-    x = _tensors(codes)[0][0]
-    g = torch.Generator().manual_seed(2)
-    XA, Bt = (torch.randn(*shape, generator = g).bfloat16() for shape in ((M, rank), (rank, N)))
-    codes_x, scale_x = quant(x, 128)
-    folded = rank <= 64
-    lora = (XA, Bt, 0.5) if folded else (0.5 * XA @ Bt, None, 1.0)
-    exact = block_mm(codes_x, codes, scale_x, scale, None, torch.float32, lora)
-    seen.clear()
-    out = fp8.fp8_linear_add(x.as_subclass(OnGpu), codes, scale, XA, Bt, 0.5)
-    assert seen == [(torch.bfloat16, folded)]
-    torch.testing.assert_close(
-        out.as_subclass(torch.Tensor),
-        exact.bfloat16(),
-        rtol = 0 if folded else 0.01,
-        atol = 0 if folded else 0.1,
-    )
+@pytest.mark.parametrize("kind", ["block", "tensor", "torchao_block"])
+def test_block_and_tensor_scales_keep_the_old_order(kind):
+    W, state, _ = _base(kind)
+    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
 
 
-def test_generation_and_cards_with_a_faster_block_kernel_keep_the_old_order(monkeypatch):
-    W, state, dense = _base("block")
+@pytest.mark.parametrize("kind", ROW_KINDS)
+def test_decoding_and_short_batches_keep_the_old_order(kind, monkeypatch):
+    W, state, dense = _base(kind)
     x, _, A, B = _tensors(dense)
     calls = []
     real = U.fp8_linear_add
     monkeypatch.setattr(
         U, "fp8_linear_add", lambda X, *rest: calls.append(X.shape[0]) or real(X, *rest)
     )
-    for rows in (1, 16, 17, 64, 65):
+    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 65 * N * K)
+    for rows in (1, 17, 64, 65):
         U.matmul_lora(x[0, :rows], W, state, A, B, 1.0, use_global_buffer = False)
     assert calls == [65]
-    monkeypatch.setattr(U, "_FP8_BLOCK_ADD", False)
-    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
-    row, row_state, _ = _base("row")
-    assert U._lora_fused_ok(row, row_state, torch.bfloat16, fp8 = True)
 
 
-@pytest.mark.parametrize("kind", ["row", "block", "tensor"])
-def test_few_rows_in_a_compiled_step_use_the_kernels_of_decoding(kind, monkeypatch):
-    # Inside a compiled block the row count is not known: fp8_linear_add decides when it runs.
+@pytest.mark.parametrize("kind", ROW_KINDS)
+def test_a_compiled_step_sums_once_too(kind):
+    W, state, dense = _base(kind)
+    x, _, A, B = (t.detach() for t in _tensors(dense))
+
+    def step(x, B):
+        return U.matmul_lora(x, W, state, A, B, 0.5, use_global_buffer = False)
+
+    compiled = torch.compile(step, backend = "aot_eager")
+    exact = 0.5 * (x[0].float() @ A.float().t()) @ B.float().t()
+    change = compiled(x, B)[0].float() - compiled(x, torch.zeros_like(B))[0].float()
+    kept = (change.double() * exact.double()).sum() / exact.double().square().sum()
+    assert 0.9 < kept < 1.1
+    torch.testing.assert_close(compiled(x, B), step(x, B), rtol = 0.01, atol = 0.02)
+
+
+def test_the_compiled_fp8_product_adds_the_lora_before_the_rounding(monkeypatch):
+    # The GPU branch, with the FP8 product replaced by its definition.
     from unsloth.kernels import fp8
 
-    codes, scale, dense = _base(kind)
-    x, _, A, B = _tensors(dense)
-    calls = []
-    real = fp8.fp8_linear
-    monkeypatch.setattr(
-        fp8, "fp8_linear", lambda X, *rest: calls.append(X.shape[0]) or real(X, *rest)
-    )
-    for rows in (17, 64, 65):
-        X, XA, Bt = x[0, :rows], (x[0, :rows] @ A.t()).detach(), B.t().detach()
-        out = fp8.fp8_linear_add(X, codes, scale, XA, Bt, 0.5)
-        if rows <= 64:
-            assert torch.equal(out, real(X, codes, scale).addmm_(XA, Bt, alpha = 0.5))
-    assert calls == [17, 64]
+    def product(a, b, scale_a, scale_b, out_dtype, use_fast_accum):
+        assert out_dtype == torch.float32
+        return (a.float() @ b.float()) * scale_a * scale_b
+
+    codes, scale, dense = _base("row")
+    x, _, A, B = (t.detach() for t in _tensors(dense))
+    x, Bt = x[0], B.t()
+    XA = x @ A.t()
+    monkeypatch.setattr(torch, "_scaled_mm", product)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(fp8, "_fp8_row_add_kernel_ok", lambda *_: True)
+    codes_x, scale_x = fp8._quantize_fp8_per_row(x)
+    base = (codes_x.float() @ codes.float().t()) * scale_x * scale.view(1, -1)
+    want = (base + (XA @ Bt).float() * 0.5).bfloat16()
+    assert torch.equal(fp8.fp8_linear_add(x, codes, scale, XA, Bt, 0.5), want)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation = False),
+    reason = "needs a GPU with bf16",
+)
+@pytest.mark.parametrize("compiled", [False, True])
+def test_on_a_gpu_the_small_lora_is_kept(compiled, monkeypatch):
+    monkeypatch.undo()  # the real kernels
+    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 0)
+    codes, scale, dense = _base("row")
+    x, _, A, B = (t.detach().cuda() for t in _tensors(dense))
+    codes, scale = codes.cuda(), scale.cuda()
+
+    def step(x, B):
+        return U.matmul_lora(x, codes, scale, A, B, 0.5, use_global_buffer = False)
+
+    if compiled:
+        step = torch.compile(step)
+    exact = 0.5 * (x[0].float() @ A.float().t()) @ B.float().t()
+    change = step(x, B)[0].float() - step(x, torch.zeros_like(B))[0].float()
+    kept = (change.double() * exact.double()).sum() / exact.double().square().sum()
+    assert 0.9 < kept < 1.1
 
 
 def _int4(monkeypatch):

@@ -70,40 +70,6 @@ def test_tma_matches_pointer_kernel_bitwise(M, N, K, dtype, monkeypatch):
     assert torch.equal(out.view(bits), ref.view(bits))
 
 
-@pytest.mark.skipif(
-    torch.cuda.get_device_capability() < (8, 9), reason = "needs a card with FP8 products"
-)
-@pytest.mark.parametrize("M, N, K", [(2048, 2560, 2560), (200, 256, 512), (300, 4160, 1024)])
-@pytest.mark.parametrize("tma", [True, False])
-@pytest.mark.parametrize("rank", [0, 4, 16, 24, 64])  # 0: the finished product comes in
-def test_lora_is_added_before_the_one_rounding(M, N, K, tma, rank, monkeypatch):
-    if tma and not _blackwell():
-        pytest.skip("this card has no TMA kernel")
-    _, Wq, Ws, qa, sa = _inputs(M, N, K)
-    exact = _pointer(qa, Wq, sa, Ws, torch.float32, monkeypatch)
-    size = 2e-4 * exact.abs().mean()
-    if rank:
-        XA = torch.randn(M, rank, device = "cuda").to(torch.bfloat16)
-        B = (torch.randn(N, rank, device = "cuda") * size).to(torch.bfloat16)
-        lora = (XA, B.t(), 0.5)
-        exact = exact + 0.5 * XA.float() @ B.float().t()
-    else:
-        lora = ((torch.randn_like(exact) * size).to(torch.bfloat16), None, 1.0)
-        exact = exact + lora[0].float()
-    calls = []
-    real = fp8_mod._launch_fp8_tma_gemm
-    monkeypatch.setattr(
-        fp8_mod, "_launch_fp8_tma_gemm", lambda *a: (calls.append(a[5]), real(*a))[1]
-    )
-    monkeypatch.setattr(fp8_mod, "_FP8_TMA_GEMM", tma)
-    out = fp8_mod._w8a8_block_matmul(qa, Wq, sa, Ws, [128, 128], torch.bfloat16, lora)
-    assert (M in calls) is tma
-    want = exact.to(torch.bfloat16)
-    # The order of the float32 additions differs: a sum next to the middle of two values may go the other way.
-    assert (out != want).float().mean() < (1e-3 if rank else 1e-9)
-    torch.testing.assert_close(out, want, rtol = 0.01, atol = 1e-6)
-
-
 @pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100 and sm_120")
 def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
     _, Wq, Ws, qa, sa = _inputs(256, 256, 256)
@@ -119,12 +85,9 @@ def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
 
 @pytest.mark.parametrize("capability", [(7, 5), (8, 0), (8, 9), (9, 0)])
 def test_other_archs_never_route_to_tma(capability, monkeypatch):
-    caches = (fp8_mod._fp8_tma_gemm_arch_at, fp8_mod._fp8_fixed_tile_at)
-    for cached in caches:
-        cached.cache_clear()
+    fp8_mod._fp8_tma_gemm_arch_at.cache_clear()
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
     try:
         assert fp8_mod._fp8_tma_gemm_arch_at(0) is False
     finally:
-        for cached in caches:
-            cached.cache_clear()
+        fp8_mod._fp8_tma_gemm_arch_at.cache_clear()

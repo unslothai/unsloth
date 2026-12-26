@@ -528,16 +528,6 @@ def _w8a8_block_fp8_matmul(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
-    # Added to the product before the one rounding into C: None, D [M, N], or lora_s * D [M, rank] @ E [rank, N].
-    D,
-    stride_dm,
-    stride_dn,
-    E,
-    stride_en,
-    stride_er,
-    lora_s,
-    rank,
-    RANK: tl.constexpr,  # 16 or more, room for `rank`; 0: D is the finished product
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
@@ -567,19 +557,6 @@ def _w8a8_block_fp8_matmul(
     offs_bsn = offs_bn // group_n
     Bs_ptrs = Bs + offs_bsn * stride_Bs_n
 
-    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    if LONG_INDEXING:
-        offs_cm = offs_cm.to(tl.int64)
-        offs_cn = offs_cn.to(tl.int64)
-    if RANK > 0:
-        # Read before the loop, which hides the wait.
-        offs_r = tl.arange(0, RANK)
-        d_ptrs = D + stride_dm * offs_cm[:, None] + stride_dn * offs_r[None, :]
-        e_ptrs = E + stride_er * offs_r[:, None] + stride_en * offs_cn[None, :]
-        d = tl.load(d_ptrs, mask = (offs_cm[:, None] < M) & (offs_r[None, :] < rank), other = 0.0)
-        e = tl.load(e_ptrs, mask = (offs_cn[None, :] < N) & (offs_r[:, None] < rank), other = 0.0)
-
     accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = tl.float32)
     for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
         a = tl.load(a_ptrs, mask = offs_k[None, :] < K - k * BLOCK_SIZE_K, other = 0.0)
@@ -594,13 +571,6 @@ def _w8a8_block_fp8_matmul(
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
-    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
-    if RANK > 0:
-        accumulator += lora_s * tl.dot(d, e, out_dtype = tl.float32)
-    elif D is not None:
-        d_ptrs = D + stride_dm * offs_cm[:, None] + stride_dn * offs_cn[None, :]
-        accumulator += tl.load(d_ptrs, mask = c_mask, other = 0.0).to(tl.float32)
-
     if C.dtype.element_ty == tl.bfloat16:
         c = accumulator.to(tl.bfloat16)
     elif C.dtype.element_ty == tl.float16:
@@ -608,7 +578,13 @@ def _w8a8_block_fp8_matmul(
     else:
         c = accumulator.to(tl.float32)
 
+    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    if LONG_INDEXING:
+        offs_cm = offs_cm.to(tl.int64)
+        offs_cn = offs_cn.to(tl.int64)
     c_ptrs = C + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
     tl.store(c_ptrs, c, mask = c_mask)
 
 
@@ -640,16 +616,6 @@ def _w8a8_block_fp8_matmul_tma(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
-    # Added to the product before the one rounding into C: None, D [M, N], or lora_s * D [M, rank] @ E [rank, N].
-    D,
-    stride_dm,
-    stride_dn,
-    E,
-    stride_en,
-    stride_er,
-    lora_s,
-    rank,
-    RANK: tl.constexpr,  # 16 or more, room for `rank`; 0: D is the finished product
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
@@ -673,16 +639,6 @@ def _w8a8_block_fp8_matmul_tma(
     offs_am = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)) % M
     As_ptrs = As + offs_am * stride_As_m
     Bs_ptrs = Bs + pid_n * stride_Bs_n
-    if D is not None:
-        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    if RANK > 0:
-        # Read before the loop, which hides the wait.
-        offs_r = tl.arange(0, RANK)
-        d_ptrs = D + stride_dm * offs_m[:, None] + stride_dn * offs_r[None, :]
-        e_ptrs = E + stride_er * offs_r[:, None] + stride_en * offs_n[None, :]
-        d = tl.load(d_ptrs, mask = (offs_m[:, None] < M) & (offs_r[None, :] < rank), other = 0.0)
-        e = tl.load(e_ptrs, mask = (offs_n[None, :] < N) & (offs_r[:, None] < rank), other = 0.0)
 
     accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = tl.float32)
     for k in tl.range(0, tl.cdiv(K, BLOCK_SIZE_K), num_stages = NUM_STAGES):
@@ -691,12 +647,6 @@ def _w8a8_block_fp8_matmul_tma(
         a_s = tl.load(As_ptrs + k * stride_As_k)
         b_s = tl.load(Bs_ptrs + k * stride_Bs_k)
         accumulator += tl.dot(a, b.T) * a_s[:, None] * b_s
-    if RANK > 0:
-        accumulator += lora_s * tl.dot(d, e, out_dtype = tl.float32)
-    elif D is not None:
-        d_ptrs = D + stride_dm * offs_m[:, None] + stride_dn * offs_n[None, :]
-        d_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
-        accumulator += tl.load(d_ptrs, mask = d_mask, other = 0.0).to(tl.float32)
     c_desc.store([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N], accumulator.to(OUT_DTYPE))
 
 
@@ -780,35 +730,7 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
     return desc
 
 
-# Up to this rank the block kernels multiply the LoRA themselves; above it comes as the finished product.
-_FP8_LORA_MAX_RANK = 64
-
-
-def _lora_operands(lora):
-    """D to RANK of the block kernels from (delta, None, 1.0), (XA [M, r], Bt [r, N], s) or None."""
-    if lora is None:
-        return None, 0, 0, None, 0, 0, 1.0, 0, 0
-    D, Bt, s = lora
-    if Bt is None:
-        return D, D.stride(0), D.stride(1), None, 0, 0, 1.0, 0, 0
-    r = D.shape[1]
-    tile = max(16, triton.next_power_of_2(r))
-    return D, D.stride(0), D.stride(1), Bt, Bt.stride(1), Bt.stride(0), s, r, tile
-
-
-def _launch_fp8_tma_gemm(
-    A,
-    B,
-    C,
-    As,
-    Bs,
-    M,
-    N,
-    K,
-    block_n,
-    block_k,
-    lora = None,
-):
+def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
     BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
@@ -827,7 +749,6 @@ def _launch_fp8_tma_gemm(
         As.stride(-1),
         Bs.stride(1),
         Bs.stride(0),
-        *_lora_operands(lora),
         BLOCK_SIZE_M = BLOCK_SIZE_M,
         BLOCK_SIZE_N = block_n,
         BLOCK_SIZE_K = block_k,
@@ -887,7 +808,6 @@ def _fp8_tma_gemm_self_check(index):
                 As.stride(-1),
                 Bs.stride(1),
                 Bs.stride(0),
-                *_lora_operands(None),
                 BLOCK_SIZE_M = 128,
                 BLOCK_SIZE_N = 128,
                 BLOCK_SIZE_K = 128,
@@ -1062,24 +982,9 @@ def w8a8_block_fp8_matmul_triton(
     block_size: List[int],
     output_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Block-wise FP8 matmul."""
-    return _w8a8_block_matmul(A, B, As, Bs, block_size, output_dtype)
-
-
-def _w8a8_block_matmul(
-    A,
-    B,
-    As,
-    Bs,
-    block_size,
-    output_dtype,
-    lora = None,
-):
-    """A @ B.t(), or with `lora` as in _lora_operands A @ B.t() + LoRA, rounded once."""
-    if lora is None:
-        C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
-        if C is not None:
-            return C
+    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+    if C is not None:
+        return C
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -1110,7 +1015,7 @@ def _w8a8_block_matmul(
     with _fp8_triton_device_context(A):
         if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
-                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k, lora)
+                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
                 return C
             except Exception as error:
                 if _fp8_gemm_must_raise(error):
@@ -1137,7 +1042,6 @@ def _w8a8_block_matmul(
             As.stride(-1),
             Bs.stride(1),
             Bs.stride(0),
-            *_lora_operands(lora),
             BLOCK_SIZE_M = BLOCK_SIZE_M,
             BLOCK_SIZE_N = BLOCK_SIZE_N,
             BLOCK_SIZE_K = BLOCK_SIZE_K,
@@ -1386,18 +1290,6 @@ def _select_fp8_block_matmul():
 
 # fbgemm <= 1.3.0 silently corrupts blockwise outputs for some shapes, so never use it for block FP8.
 fp8_block_matmul = _select_fp8_block_matmul()
-
-
-def _fp8_block_add_default():
-    # sm_90: cuBLAS is faster than our kernel and cannot add to delta. sm_100: not measured with delta yet.
-    if _is_rocm_torch(torch) or not torch.cuda.is_available():
-        return True
-    count = torch.cuda.device_count()
-    return all(torch.cuda.get_device_capability(i)[0] not in (9, 10) for i in range(count))
-
-
-# Read once: _fp8_add_operands is traced under torch.compile.
-_FP8_BLOCK_ADD = _fp8_block_add_default()
 
 
 def _rocm_fp8e4nv_kernel_supported(device):
@@ -3300,10 +3192,6 @@ if not _fbgemm_block_installed():
     fp8_block_quant_linear = _pick_fp8_block_quant_linear(fp8_torch_block_quant_forward)
 
 
-# Up to this many rows a LoRA is added after the base product: fp8_linear is faster there than fp8_linear_add.
-_FP8_FEW_ROWS = 64
-
-
 # Not torch.compiled, for the same reason as fp8_torch_block_quant_forward.
 def fp8_linear(
     X,
@@ -3354,68 +3242,43 @@ def _fp8_row_add_kernel_ok(X, weight):
     return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
 
 
-@_opaque_under_compile(
-    "fp8_linear_add",
-    lambda X, weight, weight_scale, XA, Bt, s, block_n = 128, block_k = 128: XA.new_empty(
-        (XA.shape[0], Bt.shape[1])
-    ),
-)
-def fp8_linear_add(
-    X: torch.Tensor,
-    weight: torch.Tensor,
-    weight_scale: torch.Tensor,
-    XA: torch.Tensor,
-    Bt: torch.Tensor,
-    s: float,
-    block_n: int = 128,
-    block_k: int = 128,
-) -> torch.Tensor:
-    """s * XA @ Bt + X @ weight.t() for X [M, K], summed in float32 and rounded once. fp8_linear returns the base
-    product already rounded: added to that, a LoRA update smaller than half a step of the base output is lost. Few
-    rows (decoding) still take that way, for speed; eager callers have sorted them out before."""
-    from .fp8_lora import fp8_lora_accum
+# Smallest product (rows x out x in) where base and LoRA in one sum are never slower than one after the other
+# (RTX 5060 Ti, 1 to 4096 rows). A compiled step always sums once: a check of the row count would recompile it.
+_FP8_ADD_MIN_WORK = 8_000_000_000
 
-    if X.shape[0] <= _FP8_FEW_ROWS and block_n == block_k == 128:
-        out = fp8_linear(X, weight, weight_scale)
-        return out.to(XA.dtype).addmm_(XA, Bt, alpha = s)
 
-    def lora_term():
-        return XA.new_empty((XA.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = s, beta = 0)
-
-    if X.shape[0] == 0:
-        return lora_term()
+def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
+    """s * XA @ Bt + X @ weight.t() for X [M, K] and row-wise FP8, summed in float32 and rounded once. fp8_linear
+    returns the base product already rounded: added to that, a LoRA update smaller than half a step is lost."""
+    traced = torch.compiler.is_compiling()
+    if traced:
+        delta = torch.matmul(XA, Bt)
+    else:
+        delta = XA.new_empty((XA.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = s, beta = 0)
+        if X.shape[0] == 0:
+            return delta
     if not weight.is_contiguous():
         weight, weight_scale = weight.contiguous(), weight_scale.contiguous()
-    N, K = weight.shape
-    if _is_per_row_scale(weight, weight_scale):
-        if _fp8_row_add_kernel_ok(X, weight):
-            one = _fp8_unit_scale(X.device)
-            scale = weight_scale.float().view(1, -1)
-            return fp8_lora_accum(X, weight, scale, lora_term(), one, False, False)
-        W = weight_dequant(weight, weight_scale, X.dtype)
-    else:
-        block = [block_n, block_k]
-        if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
-            weight_scale = weight_scale.to(torch.float32)
-        if (
-            X.is_cuda
-            and K % block_k == 0
-            and not any(b & (b - 1) for b in block)
-            and not _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
-            and not _fp8_device_lacks_mma(weight.device)
-        ):
-            grid = (triton.cdiv(N, block_n), triton.cdiv(K, block_k))
-            scale = weight_scale
-            if scale.numel() == 1:
-                scale = scale.view(1, 1).expand(grid).contiguous()
-            codes, x_scale = act_quant(X, block_k)
-            fold = 0 < XA.shape[1] <= _FP8_LORA_MAX_RANK
-            lora = (XA, Bt, s) if fold else (lora_term(), None, 1.0)
-            return _w8a8_block_matmul(codes, weight, x_scale, scale, block, XA.dtype, lora)
-        W = _blockwise_weight_dequant_any_shape(weight, weight_scale, block, X.dtype)
-    delta = lora_term()
-    out = torch.addmm(delta, X, W.t())
-    return out if out.dtype == delta.dtype else out.to(delta.dtype)
+    if not _fp8_row_add_kernel_ok(X, weight):
+        W = weight_dequant(weight, weight_scale, X.dtype).t()
+        out = torch.addmm(delta, X, W, beta = s if traced else 1)
+        return out if out.dtype == delta.dtype else out.to(delta.dtype)
+    one = _fp8_unit_scale(X.device)
+    scale = weight_scale.float().view(1, -1)
+    if not traced:
+        from .fp8_lora import fp8_lora_accum
+        return fp8_lora_accum(X, weight, scale, delta, one, False, False)
+    # As plain operations: Inductor fuses the scales, the LoRA and the rounding into one kernel.
+    codes, x_scale = _quantize_fp8_per_row(X)
+    base = torch._scaled_mm(
+        codes,
+        weight.t(),
+        scale_a = one,
+        scale_b = one,
+        out_dtype = torch.float32,
+        use_fast_accum = True,
+    )
+    return (base * x_scale * scale + delta.float() * s).to(delta.dtype)
 
 
 _FP8_WEIGHT_DTYPES = tuple(

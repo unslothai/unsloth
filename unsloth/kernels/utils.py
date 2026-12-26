@@ -35,7 +35,7 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
-from .fp8 import _FP8_BLOCK_ADD, _FP8_FEW_ROWS, _is_per_row_scale, fp8_linear_add
+from .fp8 import _FP8_ADD_MIN_WORK, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
@@ -386,30 +386,22 @@ def float8_block_linear(
 
 
 def _fp8_add_operands(W, W_quant):
-    """(codes, scales, block rows, block columns) of an FP8 LoRA base for fp8_linear_add, else None: a transposed
-    weight (an input gradient, which does not need it), a weight-only Float8Tensor, a fixed input scale, or scales
-    that do not fit the weight keep the base-then-LoRA order."""
+    """(codes, scales) of a row-wise FP8 LoRA base for fp8_linear_add, else None: block-wise and per-tensor scales, a
+    transposed weight (an input gradient, which does not need it), a weight-only Float8Tensor and a fixed input scale
+    keep the base-then-LoRA order."""
     if isinstance(W, Float8Tensor):
         if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
             return None
-        codes, scale, block = W.qdata, W.scale, tuple(W.block_size)
-        if block == (1, W.shape[1]):
-            block = (128, 128)
-        elif block != (128, 128):
+        if tuple(W.block_size) != (1, W.shape[1]):
             return None
+        codes, scale = W.qdata, W.scale
     else:
         codes, scale = W, W_quant
         if not isinstance(scale, torch_Tensor) or getattr(W, "input_scale_ub", None) is not None:
             return None
-        block = getattr(W, "block_size", None) or getattr(scale, "block_size", None) or (128, 128)
-    if codes.dim() != 2 or len(block) != 2 or _nvfp4_is_transposed_view(codes):
+    if not _is_per_row_scale(codes, scale) or _nvfp4_is_transposed_view(codes):
         return None
-    n, k = int(block[0]), int(block[1])
-    if not _is_per_row_scale(codes, scale):
-        grid = (-(-codes.shape[0] // n), -(-codes.shape[1] // k))
-        if scale.numel() != 1 and tuple(scale.shape) != grid or not _FP8_BLOCK_ADD:
-            return None
-    return codes, scale, n, k
+    return codes, scale
 
 
 def QUANT_STATE(W):
@@ -3327,9 +3319,14 @@ def matmul_lora(
     if XA is not None and out is not None and _shares_storage(out, XA):
         XA = None
 
+    fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
     lora_first = (
         A is not None
         and fused
+        # Decoding and short batches: one FP8 sum is slower there than the base product and then the LoRA.
+        and not (
+            fp8 and not _is_compiling() and X.shape[0] * W.shape[0] * W.shape[1] < _FP8_ADD_MIN_WORK
+        )
         # Compiled inside torch.func transforms or native forward-mode AD: the op has no forward-mode or
         # batching rule, and a traced beta=0 addmm under jvp crashes, so keep the base-then-LoRA order there.
         and not (_is_compiling() and (_functorch_active() or _forward_ad_active()))
@@ -3351,14 +3348,9 @@ def matmul_lora(
             )
         )
     )
-    fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
-    if lora_first and fp8 and not _is_compiling() and X.shape[0] <= _FP8_FEW_ROWS:
-        # Decoding: few rows have faster kernels. A compiled step decides it inside fp8_linear_add.
-        lora_first = False
     if lora_first and fp8:
         XA, Bt = _lora_factors(X, A, B, XA, dtype)
-        codes, scale, block_n, block_k = _fp8_add_operands(W, W_quant)
-        done = fp8_linear_add(X, codes, scale, XA, Bt, float(s), block_n, block_k)
+        done = fp8_linear_add(X, *_fp8_add_operands(W, W_quant), XA, Bt, float(s))
         out = done if out is None else out.copy_(done)
         A = None
     elif isinstance(W, Float8Tensor):
