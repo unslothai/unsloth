@@ -1972,6 +1972,21 @@ def _reconcile_folder(job_id: str) -> None:
                 exc_info = True,
             )
 
+    def note_recheck_failure(rel: str, exc: Exception) -> None:
+        """Retried every pass, so only the first failure gets a traceback."""
+        failures.append(rel)
+        failure_errors[rel] = _error_text(exc, folder["path"])
+        ingest_failed[rel], reported = _recheck_entry(
+            known_failed, rel, current[rel], failure_errors[rel]
+        )
+        withheld.update(missing - already_withheld)
+        logger.log(
+            logging.DEBUG if reported else logging.WARNING,
+            "linked-folder ingestion failed for %s",
+            rel,
+            exc_info = None if reported else (type(exc), exc, exc.__traceback__),
+        )
+
     def finish_pending(pending: _PendingIngestion) -> None:
         nonlocal added, changed_count, processed
         with rag_db.reuse_connections():
@@ -2025,14 +2040,7 @@ def _reconcile_folder(job_id: str) -> None:
                         _cleanup_pending_ingestion(pending, result)
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        failures.append(pending.relative_path)
-                        failure_errors[pending.relative_path] = _error_text(exc, folder["path"])
-                        withheld.update(missing - already_withheld)
-                        logger.warning(
-                            "linked-folder ingestion failed for %s",
-                            pending.relative_path,
-                            exc_info = (type(exc), exc, exc.__traceback__),
-                        )
+                        note_recheck_failure(pending.relative_path, exc)
                         _cleanup_pending_ingestion(pending, result)
                     else:
                         if pending.relative_path in new:
@@ -2157,19 +2165,7 @@ def _reconcile_folder(job_id: str) -> None:
                         _remove_snapshot(snapshot)
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        failures.append(rel)
-                        failure_errors[rel] = _error_text(exc, folder["path"])
-                        ingest_failed[rel], reported = _recheck_entry(
-                            known_failed, rel, current[rel], failure_errors[rel]
-                        )
-                        withheld.update(missing - already_withheld)
-                        # Retried every pass, so only the first failure is worth a traceback.
-                        logger.log(
-                            logging.DEBUG if reported else logging.WARNING,
-                            "linked-folder ingestion failed for %s",
-                            rel,
-                            exc_info = not reported,
-                        )
+                        note_recheck_failure(rel, exc)
                         _remove_snapshot(snapshot)
                     if any(pending.relative_path == rel for pending in in_flight.values()):
                         continue

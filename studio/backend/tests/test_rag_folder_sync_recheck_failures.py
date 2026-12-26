@@ -153,6 +153,25 @@ def test_a_locked_file_is_retried_every_pass_but_logged_once(linked, monkeypatch
     assert folder_sync.get_folder(folder["id"])["failed_files"] is None
 
 
+def test_a_document_that_cannot_be_recorded_is_retried_but_logged_once(linked, monkeypatch, caplog):
+    source, folder = linked
+    (source / "good.txt").write_text("words to index", encoding = "utf-8")
+    real = folder_sync._install_mapping
+
+    def busy(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(folder_sync, "_install_mapping", busy)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            assert _periodic(folder)["status"] == "failed"
+    records = _warnings(caplog)
+    assert len(records) == 1 and records[0].exc_info
+
+    monkeypatch.setattr(folder_sync, "_install_mapping", real)
+    assert _periodic(folder)["added"] == 1
+
+
 def test_a_file_remembered_as_failed_leaves_no_work(linked, monkeypatch):
     """The composer holds a message while a pass has files left, so skipped ones must not count."""
     source, folder = linked
