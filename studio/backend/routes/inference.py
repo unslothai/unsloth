@@ -4365,6 +4365,7 @@ from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
+    delta_reasoning_text,
     is_sse_error,
     is_ui_control_sse_line,
     UI_EVENTS_HEADER,
@@ -9347,6 +9348,7 @@ def _monitor_openai_chunk(
         raw_content = delta.get("content") if isinstance(delta, dict) else None
         if isinstance(delta, dict) and (
             delta.get("reasoning_content")
+            or delta_reasoning_text(delta)
             or (
                 isinstance(raw_content, list)
                 and any(
@@ -39085,7 +39087,7 @@ async def _collect_chat_completion(lines, model: str):
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             content += delta.get("content") or ""
-            reasoning += delta.get("reasoning_content") or ""
+            reasoning += delta_reasoning_text(delta)
             refusal += delta.get("refusal") or ""
             for part in delta.get("tool_calls") or []:
                 call = calls.setdefault(
@@ -50298,7 +50300,7 @@ class _ResponsesStreamTranslator:
         delta = choices[0].get("delta", {}) or {}
         reasoning_delta, visible_delta = self.extractor.feed(
             delta.get("content") or "",
-            delta.get("reasoning_content"),
+            delta.get("reasoning_content") or delta_reasoning_text(delta),
         )
         if delta.get("tool_calls") or delta.get("refusal"):
             visible_delta += self.extractor.release()
@@ -53516,7 +53518,10 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     choices = chunk.get("choices") or []
     if not any(
         isinstance(choice.get("delta"), dict)
-        and any(choice["delta"].get(k) for k in ("content", "reasoning_content", "refusal"))
+        and any(
+            choice["delta"].get(k)
+            for k in ("content", "reasoning_content", "reasoning_details", "refusal")
+        )
         for choice in choices
     ):
         return chunk
@@ -53527,7 +53532,9 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
         refusal = delta.pop("refusal", None)
         text += refusal if isinstance(refusal, str) else ""
         if think is not None:
-            reasoning, text = think.feed(text, delta.get("reasoning_content"))
+            reasoning, text = think.feed(
+                text, delta.get("reasoning_content") or delta_reasoning_text(delta)
+            )
             delta["reasoning_content"] = reasoning or None
         delta["content"] = stop.feed(text) or None
         chunk["choices"].append(
