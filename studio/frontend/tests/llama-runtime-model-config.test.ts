@@ -216,6 +216,12 @@ test("resident config comparison uses verified named revision and rejects stock 
     expectedRuntimeRevision: "a".repeat(64),
   };
   assert.equal(residentRuntimeMatchesConfig(named, cfg, standing), true);
+  const pinned = {...cfg, selectedGpuIds:[3], selectedGpuIndexKind:"vulkan" as const};
+  const resident = {...named, requested_gpu_ids:[3]};
+  assert.equal(residentRuntimeMatchesConfig({...resident,requested_gpu_index_kind:"vulkan"},pinned,standing),true);
+  assert.equal(residentRuntimeMatchesConfig({...resident,requested_gpu_index_kind:"physical"},pinned,standing),false);
+  assert.equal(residentRuntimeMatchesConfig(resident,pinned,standing),false);
+
   assert.equal(
     residentRuntimeMatchesConfig(named, cfg, {
       ...standing,

@@ -1223,6 +1223,8 @@ class GgufLoadIntent:
     tensor_split: Optional[tuple[float, ...]] = None
     gpu_ids: Optional[tuple[int, ...]] = None
     gpu_ids_are_vulkan_ordinals: Optional[bool] = None
+    # The caller's explicit namespace, validated against the selected runtime before launch.
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = None
     n_threads: Optional[int] = None
     n_parallel: int = 1
     # Slots left at the default: Auto speculation may lower them to keep a drafter (#8872).
@@ -21910,6 +21912,7 @@ class LlamaCppBackend:
             self._last_load_intent = replace(
                 previous,
                 gpu_ids = tuple(self._requested_gpu_ids) if self._requested_gpu_ids else None,
+                expected_gpu_index_kind = previous.expected_gpu_index_kind if self._requested_gpu_ids else None,
             )
             self._refresh_reused_gguf(previous, matching = True)
 
@@ -42571,6 +42574,7 @@ class LlamaCppBackend:
             tensor_parallel = False,
             tensor_split = None,
             gpu_ids = None,
+            expected_gpu_index_kind = None,
             cpu_fallback = True,
         )
 
@@ -64638,6 +64642,11 @@ class LlamaCppBackend:
         """Match live state and adopt the caller's compatible GPU placement."""
         if not LlamaCppBackend._runtime_identity_matches(self, intent) or not self.matches_load_source(intent):
             return False
+        runtime = intent.runtime
+        if runtime is not None and not runtime.allows_stock_recovery and intent.gpu_ids:
+            previous = getattr(self, "_last_load_intent", None)
+            if intent.expected_gpu_index_kind is None or intent.expected_gpu_index_kind != getattr(previous, "expected_gpu_index_kind", None):
+                return False
         # Custom-path saves keep the intent; the resident process still runs the old runtime.
         if self._binary_changed_since_launch():
             logger.info("llama-server selection changed since launch; forcing a reload")

@@ -51,6 +51,7 @@ import {
   type GpuIndexKind,
 } from "@/hooks/use-gpu-info";
 import { preserveNamedGpuSelection } from "@/hooks/gpu-selection";
+import { namedRuntimeGpuSelection } from "../lib/llama-runtime-identity";
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create, type StateCreator } from "zustand";
@@ -3194,6 +3195,8 @@ export function loadedGpuMemoryFields(resp: {
   gpu_ids?: number[] | null;
   requested_gpu_ids?: number[] | null;
   diffusion_requested_ngl?: number | null;
+  llama_runtime_id?: string | null;
+  requested_gpu_index_kind?: GpuIndexKind | null;
 }) {
   // Non-GGUF responses still say gpu_memory_mode "auto"; gate on is_gguf to keep the preference.
   if (!resp.is_gguf) {
@@ -3228,13 +3231,15 @@ export function loadedGpuMemoryFields(resp: {
     resp.cpu_fallback_reason,
   );
   const reportedGpuIds = requestedGpuIdsFromResponse(resp);
-  const gpuIndexKind =
-    reportedGpuIds == null
+  const namedPin = namedRuntimeGpuSelection(resp, reportedGpuIds);
+  const gpuIndexKind = namedPin
+    ? namedPin.indexKind
+    : reportedGpuIds == null
       ? null
       : cachedPinnableGpuIndexKind(resp.is_diffusion === true);
-  // Unsafe to adopt a numeric id once discovery says it is not physical; keep the pin while cold.
-  const gpuIds =
-    reportedGpuIds != null && gpuIndexKind !== null ? reportedGpuIds : null;
+  // A named pin stays visible even if its namespace is missing; rollback must refuse it.
+  const gpuIds = namedPin ? namedPin.ids
+    : reportedGpuIds != null && gpuIndexKind !== null ? reportedGpuIds : null;
   // A shim without --ngl reports Auto while the backend holds the split, so recover it.
   const droppedSplit = recoverDroppedDiffusionSplit(
     resp.is_diffusion,

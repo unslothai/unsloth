@@ -10057,8 +10057,10 @@ async def _validate_named_gpu_namespace(request) -> None:
         return
     expected = getattr(request, "expected_gpu_index_kind", None)
     gpu_ids = getattr(request, "gpu_ids", None)
-    if expected is None or not gpu_ids:
+    if not gpu_ids:
         return
+    if expected is None:
+        raise HTTPException(status_code = 409, detail = "Explicit GPU selection for a named llama.cpp runtime requires a verified index namespace; refresh the model settings")
     runtime = getattr(request, "_resolved_llama_runtime", None)
     if runtime is None or not await _override_gpu_ids_still_resolve(gpu_ids, expected, runtime = runtime):
         raise HTTPException(status_code = 409, detail = "GPU selection or index namespace changed for the selected llama.cpp runtime; refresh the model settings")
@@ -10497,6 +10499,24 @@ def _resident_runtime_identity_fields(llama_backend) -> dict:
     runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
     return resident_runtime_metadata(runtime, loaded = bool(getattr(llama_backend, "is_loaded", False)))
 
+def _resident_named_gpu_index_kind(llama_backend) -> Optional[str]:
+    """Echo only an explicit pin proved by the successful selected-runtime launch."""
+    if not getattr(llama_backend, "is_loaded", False):
+        return None
+    intent = getattr(llama_backend, "last_load_intent", None)
+    runtime = getattr(intent, "runtime", None)
+    if runtime is None or runtime.allows_stock_recovery:
+        return None
+    kind = getattr(intent, "expected_gpu_index_kind", None)
+    pins = getattr(llama_backend, "requested_gpu_ids", None)
+    ordinals = getattr(intent, "gpu_ids_are_vulkan_ordinals", None)
+    if (kind not in ("physical", "vulkan", "cuda_device") or not pins
+        or tuple(pins) != getattr(intent, "gpu_ids", None)
+        or ordinals is not (kind == "vulkan")):
+        return None
+    return kind
+
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     """Runtime state shared by load, dedupe, and status; duplicates echo active settings."""
     from core.inference.chat_template_helpers import tts_voice_options
@@ -10586,6 +10606,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         ),
     )
     fields.update(_resident_runtime_identity_fields(llama_backend))
+    fields["requested_gpu_index_kind"] = _resident_named_gpu_index_kind(llama_backend)
     unresolved = (
         set(_InferenceRuntimeFields.model_fields) - fields.keys() - {"requires_trust_remote_code"}
     )

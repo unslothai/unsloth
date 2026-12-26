@@ -1072,3 +1072,35 @@ def test_named_gpu_replay_preserves_namespace_only_with_same_pin():
     assert "tensor_split" not in overridden
     cpu = _replay_load_kwargs({**launch, "cpu_fallback":True}, {})
     assert "gpu_ids" not in cpu and "expected_gpu_index_kind" not in cpu
+
+def test_named_pin_requires_explicit_namespace(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as ri
+    req=LoadRequest(model_path="model",llama_runtime_id="00000000-0000-4000-8000-000000000001",gpu_ids=[0])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._validate_named_gpu_namespace(req))
+    assert exc.value.status_code == 409
+
+
+def test_named_resident_gpu_namespace_comes_from_observed_launch(tmp_path,registry_db,signed_owner,monkeypatch):
+    from types import SimpleNamespace
+    from dataclasses import replace
+    from core.inference.llama_cpp import LlamaCppBackend,GgufLoadIntent
+    from routes import inference as ri
+    from models.inference import InferenceStatusResponse,LoadResponse
+    pid,_=_register(tmp_path)
+    runtime=LlamaCppBackend.resolve_selected_runtime(pid)
+    monkeypatch.setattr(LlamaCppBackend,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock lookup")))
+    intent=GgufLoadIntent(model_identifier="org/model",runtime=runtime,gpu_ids=(3,),gpu_ids_are_vulkan_ordinals=True,expected_gpu_index_kind="vulkan")
+    backend=SimpleNamespace(last_load_intent=intent,is_loaded=True,requested_gpu_ids=[3])
+    assert ri._resident_named_gpu_index_kind(backend) == "vulkan"
+    for other in [replace(intent,expected_gpu_index_kind=None),replace(intent,gpu_ids=(1,)),replace(intent,runtime=None),replace(intent,gpu_ids_are_vulkan_ordinals=False)]:
+        backend.last_load_intent=other
+        assert ri._resident_named_gpu_index_kind(backend) is None
+    backend.last_load_intent=intent
+    backend.is_loaded=False
+    assert ri._resident_named_gpu_index_kind(backend) is None
+    assert "requested_gpu_index_kind" in InferenceStatusResponse.model_fields
+    assert "requested_gpu_index_kind" in LoadResponse.model_fields

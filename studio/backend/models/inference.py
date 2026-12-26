@@ -2458,6 +2458,9 @@ class _InferenceRuntimeFields(BaseModel):
             "or None for automatic selection."
         ),
     )
+    requested_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None, description = "Verified index namespace of the successful named-runtime requested GPU pin."
+    )
     requested_parallel_slots: Optional[int] = Field(
         None,
         description = (

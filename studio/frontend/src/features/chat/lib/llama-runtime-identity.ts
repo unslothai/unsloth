@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isRuntimeId } from "../../settings/api/llama-runtime-payload.ts";
+import type { GpuIndexKind } from "../../../hooks/gpu-selection.ts";
 
 export const RUNTIME_REVISION_PATTERN = /^[0-9a-f]{64}$/;
 export type RuntimeIdentityWire = {
   llama_runtime_id?: string | null;
   llama_runtime_revision?: string | null;
   llama_runtime_stale?: boolean | null;
+  requested_gpu_index_kind?: string | null;
 };
 export type LoadedRuntimeIdentity = {
   loadedLlamaRuntimeId: string | null;
@@ -97,10 +99,26 @@ export function assertLoadedRuntimeSelection(
     );
   }
 }
-/** Restore exactly the observed named build or fail. Default retains its existing update behavior. */
-export function namedRuntimeRestoreFields(state: LoadedRuntimeIdentity): {
+function knownGpuIndexKind(kind: unknown): GpuIndexKind | null {
+  return kind === "physical" || kind === "vulkan" || kind === "cuda_device" ? kind : null;
+}
+/** Named builds may not borrow Default's numeric device namespace. Keep unknown pins visible but not restorable. */
+export function namedRuntimeGpuSelection(wire: RuntimeIdentityWire, ids: number[] | null): {
+  ids: number[] | null;
+  indexKind: GpuIndexKind | null;
+} | undefined {
+  if (wire.llama_runtime_id == null || wire.llama_runtime_id === "default") return undefined;
+  return { ids, indexKind: ids?.length ? knownGpuIndexKind(wire.requested_gpu_index_kind) : null };
+}
+
+/** Restore exactly the observed named build and GPU pin or fail. Default retains its existing update behavior. */
+export function namedRuntimeRestoreFields(state: LoadedRuntimeIdentity & {
+  loadedGpuIds?: number[] | null;
+  loadedGpuIndexKind?: GpuIndexKind | null;
+}): {
   llama_runtime_id?: string;
   expected_llama_runtime_revision?: string;
+  expected_gpu_index_kind?: GpuIndexKind;
 } {
   const id = state.loadedLlamaRuntimeId;
   if (id === "default") {
@@ -120,8 +138,13 @@ export function namedRuntimeRestoreFields(state: LoadedRuntimeIdentity): {
       "The original llama.cpp runtime is no longer available. Reload the model from Run Settings.",
     );
   }
+  const kind = knownGpuIndexKind(state.loadedGpuIndexKind);
+  if (state.loadedGpuIds?.length && !kind) {
+    throw new Error("The original llama.cpp GPU pin has no verified index namespace. Reload from Run Settings.");
+  }
   return {
     llama_runtime_id: id,
     expected_llama_runtime_revision: state.loadedLlamaRuntimeRevision,
+    ...(state.loadedGpuIds?.length && kind ? { expected_gpu_index_kind: kind } : {}),
   };
 }

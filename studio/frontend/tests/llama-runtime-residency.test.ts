@@ -112,3 +112,17 @@ test("successful load responses cannot claim a different or unproved named runti
   );
   assert.doesNotThrow(() => assertLoadedRuntimeSelection({}, {}));
 });
+
+test("named GPU placement hydration accepts only the launch namespace and preserves unknown pins", async () => {
+  const { namedRuntimeGpuSelection } = await import("../src/features/chat/lib/llama-runtime-identity.ts");
+  assert.deepEqual(namedRuntimeGpuSelection({...named,requested_gpu_index_kind:"vulkan"},[3]),{ids:[3],indexKind:"vulkan"});
+  assert.deepEqual(namedRuntimeGpuSelection(named,[3]),{ids:[3],indexKind:null});
+  assert.deepEqual(namedRuntimeGpuSelection({...named,requested_gpu_index_kind:"bogus"},[3]),{ids:[3],indexKind:null});
+  assert.equal(namedRuntimeGpuSelection({llama_runtime_id:"default"},[0]),undefined);
+});
+test("rollback carries the captured named GPU namespace and refuses an unknown pin",()=>{
+  const identity=loadedRuntimeIdentityFields(named);
+  assert.deepEqual(namedRuntimeRestoreFields({...identity,loadedGpuIds:[3],loadedGpuIndexKind:"vulkan"}),{llama_runtime_id:a,expected_llama_runtime_revision:rev,expected_gpu_index_kind:"vulkan"});
+  assert.throws(()=>namedRuntimeRestoreFields({...identity,loadedGpuIds:[3],loadedGpuIndexKind:null}));
+  assert.deepEqual(namedRuntimeRestoreFields({...identity,loadedGpuIds:null,loadedGpuIndexKind:null}),{llama_runtime_id:a,expected_llama_runtime_revision:rev});
+});

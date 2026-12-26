@@ -14,7 +14,7 @@ import {
   stripManagedOffloadFlags,
 } from "./llama-extra-args-normalize";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
-import type { GpuIndexKind } from "@/hooks/gpu-selection";
+import { preserveNamedGpuSelection, type GpuIndexKind } from "@/hooks/gpu-selection";
 import {
   mlxSpeculativeMode,
   resolveSpeculativeType,
@@ -71,6 +71,7 @@ type ResidentRuntime = Pick<
   | "gpu_layers"
   | "n_cpu_moe"
   | "requested_gpu_ids"
+  | "requested_gpu_index_kind"
   | "gpu_ids"
   | "is_gguf"
   | "is_mlx"
@@ -474,10 +475,10 @@ const SETTING_CHECKS: SettingCheck[] = [
     placement: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
-      const reconciled = standing.reconcileGpuIds(
-        c.selectedGpuIds ?? null,
-        c.selectedGpuIndexKind,
-      );
+      const selected = preserveNamedGpuSelection(c.llamaRuntimeId, c.selectedGpuIds, c.selectedGpuIndexKind);
+      const reconciled = s.llama_runtime_id && s.llama_runtime_id !== "default" && selected
+        ? selected.ids
+        : standing.reconcileGpuIds(c.selectedGpuIds ?? null, c.selectedGpuIndexKind);
       // The diffusion runner reports the lowest id of a pick that fits it, else the whole sorted pick
       // it split over; matches_gpu_ids accepts either.
       const picks: (number[] | null)[] =
@@ -605,6 +606,10 @@ export function residentRuntimeMatchesConfig(
   // No config means the load reads the live runtime, which was hydrated from the resident.
   if (!config) {
     return true;
+  }
+  const namedPin = preserveNamedGpuSelection(desiredRuntime, config.selectedGpuIds, config.selectedGpuIndexKind);
+  if (namedPin?.ids?.length && (!namedPin.indexKind || namedPin.indexKind !== status.requested_gpu_index_kind)) {
+    return false;
   }
   if ((status.engine ?? "auto") !== (config.engine ?? "auto")) return false;
   if (
