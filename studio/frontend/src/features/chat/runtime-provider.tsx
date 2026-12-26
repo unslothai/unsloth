@@ -3496,7 +3496,6 @@ function ThreadAutoSwitch({
       return;
     }
     newThreadSwitchStateRef.current.activeNonce = null;
-    newThreadSwitchStateRef.current.savedShown = true;
     if (mainThreadId !== threadId) {
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
@@ -3554,6 +3553,7 @@ function ThreadAutoSwitch({
     }
     // Release only settled claims; in-flight ones can still land wrong.
     const state = newThreadSwitchStateRef.current;
+    state.savedShown = true;
     state.pendingSavedThreadIds = state.pendingSavedThreadIds.filter(
       (claim) => !claim.settled,
     );
@@ -3686,9 +3686,13 @@ function ThreadNewChatSwitch({
     }
     const lastDraft = savesFiles && sameProject && switchState.plainDraft === plainDraft();
     const afterSaved = switchState.savedShown === true;
+    const { attempt: lastAttempt, landedAttempt, draftAttempt } = switchState;
+    // A saved chat left before it showed: a project's draft is still in the composer, also for the page's second nonce.
+    const stillShown = switchState.activeNonce === null || (landedAttempt !== lastAttempt && draftAttempt !== lastAttempt);
     // New chat keeps its unsent text, so the files stay too.
     const sameDraft =
-      switchState.hasSwitched && (takeCarriedDraft(projectId, nonce) || (lastDraft && !projectId && !afterSaved));
+      switchState.hasSwitched &&
+      (takeCarriedDraft(projectId, nonce) || (lastDraft && !afterSaved && (!projectId || stillShown)));
     const shouldClearAttachments = switchState.hasSwitched && !sameDraft;
     // After a saved chat the saved copy comes back, and so do files still being read.
     if (shouldClearAttachments && !(lastDraft && afterSaved)) useChatRuntimeStore.getState().giveUpDraft();
@@ -3788,6 +3792,7 @@ function ThreadNewChatSwitch({
           switchStateNow.activeNonce === nonce
         ) {
           switchStateNow.activeNonce = null;
+          if (shouldClearAttachments) switchStateNow.plainDraft = null;
         }
       },
     );

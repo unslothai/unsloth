@@ -952,6 +952,35 @@ def test_a_chat_taken_out_of_its_project_keeps_its_saved_files_after_a_saved_cha
     assert out == dropped
 
 
+@pytest.mark.parametrize(
+    ("project", "then", "cleared"),
+    [
+        ("undefined", '{ newThreadNonce: "n2" }', False),
+        ('"p1"', '{ newThreadNonce: "old", projectId: "p1" }, { newThreadNonce: "n2", projectId: "p1" }', False),
+        ("undefined", '{ newThreadNonce: "old", projectId: "p1" }, { newThreadNonce: "n2", projectId: "p1" }', True),
+        ('"p1"', '{ newThreadNonce: "n2" }', True),
+    ],
+)
+def test_a_saved_chat_left_before_it_showed_leaves_the_unsent_files_alone(project, then, cleared):
+    """The files are still in the message box, and clearing it there empties the saved copy as well."""
+    out = _run(
+        "renderProvider, renderSettled, world",
+        f"""
+        await renderSettled({{ newThreadNonce: "n0" }});
+        await renderSettled({{ newThreadNonce: "n1", projectId: {project} }});
+        const before = world.clearedAttachments;
+        world.switchToThreadGate = new Promise(() => {{}});
+        renderProvider({{ initialThreadId: "thread-a" }});
+        await tick();
+        for (const props of [{then}]) renderProvider(props);
+        await tick();
+        await tick();
+        console.log(JSON.stringify(world.clearedAttachments > before));
+        """,
+    )
+    assert out == cleared
+
+
 def test_a_saved_chat_without_an_address_does_not_take_over_a_projects_saved_files():
     out = _run(
         "renderSettled, world",
