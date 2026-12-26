@@ -2954,7 +2954,7 @@ def _archive_and_recall(
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
-        later = False
+        later = only = False
 
         def lookup(room: int):
             return _search_recall(
@@ -2966,6 +2966,7 @@ def _archive_and_recall(
                 branch_messages = branch_messages,
                 query_messages = query_messages,
                 later = later,
+                only = only,
             )
 
         def assemble(blocks: dict[str, dict]):
@@ -3065,24 +3066,45 @@ def _archive_and_recall(
                     thread_id, query_messages or branch_messages or conversation, branch_messages
                 )
             )
-            room_now = budget
-            if (
-                later
-                and recall_most_tokens
-                and count_tokens is not None
-                and recall_most_tokens > budget
-            ):
-                from core.inference.checkpoint import leave_out_oldest_thoughts
-                bare = leave_out_oldest_thoughts(conversation, lambda _: False)
-                if bare is not conversation:
-                    free = count_tokens(conversation) - count_tokens(bare)
-                    budget = max(budget, min(budget + free, recall_most_tokens))
             found, kept, updated = assemble(blocks)
-            if later and found is not None and budget > room_now:
-                line = count_tokens(conversation) + room_now
-                updated = leave_out_oldest_thoughts(
-                    updated, lambda messages: count_tokens(messages) <= line
-                )
+            if later and found is None and recall_most_tokens and count_tokens is not None:
+                from core.inference.checkpoint import leave_out_oldest_thoughts
+                from core.inference.tool_loop_controller import without_recalls
+
+                # No room: the look-ups of earlier questions give way first, then the oldest thoughts.
+                whole, state, room_now = conversation, (head, keys, attached, blocks), budget
+                size = count_tokens(whole)
+                no_cards = without_recalls(whole)
+                only = len(no_cards) < len(whole)
+                for thoughts_go in (False, True):
+                    conversation = no_cards
+                    if thoughts_go:
+                        conversation = leave_out_oldest_thoughts(no_cards, lambda _: False)
+                    if conversation is no_cards and (thoughts_go or not only):
+                        continue
+                    budget = min(room_now + size - count_tokens(conversation), recall_most_tokens)
+                    head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
+                    newest = max(keys, default = None)
+                    found, kept, updated = assemble(blocks)
+                    if found is not None:
+                        if thoughts_go:
+                            # Only as many thoughts as it takes.
+                            added = updated[len(conversation) :]
+                            updated = [
+                                old if now is bare else now
+                                for old, bare, now in zip(no_cards, conversation, updated)
+                            ]
+                            conversation = no_cards
+                            updated = leave_out_oldest_thoughts(
+                                [*updated, *added],
+                                lambda messages: count_tokens(messages) <= size + room_now,
+                            )
+                        break
+                else:
+                    conversation, budget = whole, room_now
+                    head, keys, attached, blocks = state
+                    newest = max(keys, default = None)
+                    kept, updated = {}, conversation
             if (
                 not keep_sent
                 and blocks
@@ -3153,6 +3175,7 @@ def _search_recall(
     branch_messages: Optional[list[dict]],
     query_messages: Optional[list[dict]],
     later: bool = False,
+    only: bool = False,
 ) -> Optional[tuple[dict, dict, Optional[int], bool]]:
     from core.inference.tools import build_conversation_recall
     from core.rag import conversation_archive
@@ -3177,7 +3200,11 @@ def _search_recall(
 
     recall_kwargs = {"branch_messages": branch_messages}
     if later:
-        recall_kwargs["call_prefix"] = conversation_archive.LATER_RECALL_PREFIX
+        recall_kwargs["call_prefix"] = (
+            conversation_archive.ONLY_RECALL_PREFIX
+            if only
+            else conversation_archive.LATER_RECALL_PREFIX
+        )
     if query_messages is not None:
         recall_kwargs["query_messages"] = query_messages
     with query_vector_memo(), conversation_archive.recall_session():

@@ -2871,10 +2871,15 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
 
 # A look-up made for one later question of a compacted chat; it leaves with the next question.
 LATER_RECALL_PREFIX = "conv_recall_later_"
+# The same, where the look-ups before it had to make room: they stay out from then on.
+ONLY_RECALL_PREFIX = LATER_RECALL_PREFIX + "only_"
 # What one earlier passage must hold of a later question: this share of its words, rare ones counting
-# more, and this many of them.
+# more, and this many of them. In a long chat some passage holds that much by chance, so the words it
+# holds must also outweigh the ones it lacks by more, the more passages there are.
 _LATER_SHARE = 0.6
 _LATER_WORDS = 2
+_LATER_CHANCE = 3.33
+_LATER_PASSAGES = 1000
 
 
 def _singular(word: str) -> str:
@@ -2915,19 +2920,23 @@ def holds_an_answer(
     try:
         conn = rag_db.get_connection()
         scope = store.conversation_archive_scope(thread_id)
+        (stored,) = conn.execute("SELECT count(*) FROM chunks WHERE scope=?", (scope,)).fetchone()
+        if not 0 < stored <= _LATER_PASSAGES:
+            return False
         rows = conn.execute(
             "SELECT id, document_id, text FROM chunks WHERE scope=?", (scope,)
         ).fetchall()
         held = _words_held(words, [r["text"] for r in rows])
         count = Counter(itertools.chain.from_iterable(held.values()))
-        weight = {word: math.log((len(rows) + 1) / (count[word] + 0.5)) for word in words}
-        enough = _LATER_SHARE * sum(weight.values())
+        weight = {word: math.log((stored + 1) / (count[word] + 0.5)) for word in words}
+        whole = sum(weight.values())
+        enough = max(_LATER_SHARE * whole, whole / 2 + math.log(stored) - _LATER_CHANCE)
         good = {
             rows[index]["id"]
             for index, h in held.items()
             if len(h) >= _LATER_WORDS and sum(weight[word] for word in h) >= enough
         }
-        if not good or enough <= 0:
+        if not good or whole <= 0:
             return False
         # Only what the look-up would quote counts: its first passages on the live branch.
         document = {r["id"]: r["document_id"] for r in rows}

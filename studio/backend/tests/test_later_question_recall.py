@@ -383,3 +383,115 @@ def test_local_models_get_them_and_connections_stay_as_they_were(
     if shows:
         assert "blue watering can" in found[-1] and "compost lid" in found[-1]
     assert not any(mark in str(sent("Thanks!")) for mark in marks)
+
+
+def _card(call_id, text):
+    call = {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": "search_conversation", "arguments": "{}"},
+    }
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "name": "search_conversation", "tool_call_id": call_id, "content": text},
+    ]
+
+
+OPENER = {"role": "user", "content": "Name one yellow thing."}
+CARD = _card("conv_recall_first", "an earlier turn " * 200)
+WITH_CARD = [OPENER, *CARD, {"role": "assistant", "content": "A lemon."}]
+
+
+def test_the_look_up_of_an_earlier_question_makes_room_only_when_it_must(chat):
+    roomy = _step(kept = WITH_CARD, recall_most_tokens = 4000)
+    tight = _step(kept = WITH_CARD, recall_budget_tokens = 20, recall_most_tokens = 4000)
+
+    assert _dumped(roomy["conversation"][: len(WITH_CARD) + 1]) == _dumped(
+        [*WITH_CARD, {"role": "user", "content": QUESTION}]
+    )
+    assert "conv_recall_first" not in _dumped(tight["conversation"])
+    assert [m["role"] for m in tight["conversation"]] == [
+        *("user", "assistant", "user"),
+        *("assistant", "tool"),
+    ]
+    assert tight["conversation"][-1]["tool_call_id"].startswith(archive.ONLY_RECALL_PREFIX)
+    assert tight["anchored"] == tight["conversation"][-2:]
+
+
+def test_what_made_room_stays_out(chat):
+    ask = {"role": "user", "content": QUESTION}
+    [call, passages] = _card(archive.ONLY_RECALL_PREFIX + "1", "compost lid")
+    answer = {"role": "assistant", "content": "Beside the compost lid."}
+    # The page sends every card back.
+    turn = [*WITH_CARD, ask, call, passages]
+
+    assert restore_replayed_tool_results(turn) == [OPENER, WITH_CARD[-1], ask, call, passages]
+    thanks = {"role": "user", "content": "Thanks!"}
+    assert restore_replayed_tool_results([*turn, answer, thanks]) == [
+        *(OPENER, WITH_CARD[-1], ask, answer, thanks)
+    ]
+
+
+def test_nothing_leaves_when_the_passages_do_not_fit_anyway(chat):
+    kept = [*WITH_CARD]
+    kept[-1] = {**kept[-1], "reasoning_content": "t" * 400}
+
+    result = _step(kept = kept, recall_budget_tokens = 5, recall_most_tokens = 40)
+
+    assert result["recalled"] is False
+    assert _dumped(result["conversation"]) == _dumped(
+        [*kept, {"role": "user", "content": QUESTION}]
+    )
+
+
+def test_the_card_goes_before_the_thoughts(chat):
+    kept = [*WITH_CARD]
+    kept[-1] = {**kept[-1], "reasoning_content": "t" * 1200}
+
+    result = _step(kept = kept, recall_budget_tokens = 20, recall_most_tokens = 4000)
+
+    assert result["recalled"] is True
+    assert result["conversation"][1]["reasoning_content"] == "t" * 1200
+
+
+def _filled(passages, spoil):
+    """A chat of ``passages`` stored turns; ``spoil`` of them hold common words."""
+    from storage import studio_db
+
+    thread = f"thread-{passages}-{spoil}"
+    turns = [t for n in range(passages) for t in _said(f"Entry {n} speaks of item{n}.", "Yes.")]
+    for n in range(spoil):
+        turns[2 * n] = {
+            "role": "user",
+            "content": f"On day {n} I spent many hours of the day outside.",
+        }
+    studio_db.upsert_chat_thread(
+        {"id": thread, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    for index, message in enumerate(turns):
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{thread}-{index}",
+                "threadId": thread,
+                "role": message["role"],
+                "content": [{"type": "text", "text": message["content"]}],
+                "createdAt": index + 2,
+            }
+        )
+    archive.archive_turns(thread, turns, branch = turns)
+    return thread, turns
+
+
+def test_a_long_chat_asks_for_more_than_common_words(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    common, named = "How many hours are in a day?", "What is entry {0} with item{0}?"
+    short, short_turns = _filled(10, 3)
+    long, long_turns = _filled(400, 120)
+
+    assert archive.holds_an_answer(short, common, short_turns) is True
+    assert archive.holds_an_answer(short, named.format(7), short_turns) is True
+    assert archive.holds_an_answer(long, common, long_turns) is False
+    assert archive.holds_an_answer(long, named.format(300), long_turns) is True
+    monkeypatch.setattr(archive, "_LATER_PASSAGES", 100)
+    assert archive.holds_an_answer(long, named.format(300), long_turns) is False

@@ -1072,25 +1072,19 @@ def with_appended_text(content, text: str):
     return f"{content}{text}"
 
 
-def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
-    """The look-up for a later question goes when the next one comes: kept, they fill the window and
-    bring on the next compaction. Nothing before that question changes."""
-    from core.rag.conversation_archive import LATER_RECALL_PREFIX
+def without_recalls(messages: Sequence[Any], prefix: str = "conv_recall_") -> list[Any]:
+    """``messages`` without the automatic look-ups whose id starts with ``prefix``."""
 
-    def later(call_id) -> bool:
-        return str(call_id or "").startswith(LATER_RECALL_PREFIX)
+    def gone(call_id) -> bool:
+        return str(call_id or "").startswith(prefix)
 
-    newest = max(
-        (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"),
-        default = -1,
-    )
     out = []
-    for i, message in enumerate(messages):
-        if i < newest and isinstance(message, dict):
-            if later(message.get("tool_call_id")):
+    for message in messages:
+        if isinstance(message, dict):
+            if gone(message.get("tool_call_id")):
                 continue
             calls = message.get("tool_calls") or []
-            left = [call for call in calls if not later((call or {}).get("id"))]
+            left = [call for call in calls if not gone((call or {}).get("id"))]
             if len(left) < len(calls):
                 message = {k: v for k, v in message.items() if k != "tool_calls"}
                 if left:
@@ -1099,6 +1093,28 @@ def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
                     continue
         out.append(message)
     return out
+
+
+def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
+    """The look-up for a later question goes when the next one comes: kept, they fill the window and
+    bring on the next compaction. Nothing before that question changes."""
+    from core.rag.conversation_archive import LATER_RECALL_PREFIX, ONLY_RECALL_PREFIX
+
+    messages = list(messages)
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], dict) and str(messages[i].get("tool_call_id") or "").startswith(
+            ONLY_RECALL_PREFIX
+        ):
+            call = max(i - 1, 0)  # its call stands right before it
+            messages = [*without_recalls(messages[:call]), *messages[call:]]
+            break
+    newest = max(
+        (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"),
+        default = -1,
+    )
+    if newest < 0:
+        return messages
+    return [*without_recalls(messages[:newest], LATER_RECALL_PREFIX), *messages[newest:]]
 
 
 def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
