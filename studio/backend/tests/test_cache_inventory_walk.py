@@ -465,7 +465,13 @@ def test_clearing_one_hugging_face_cache_keeps_the_other_sizes(monkeypatch, clea
 
 
 MODEL_CACHES = {
-    "hf_xet", "hf_assets", "hf_datasets", "hf_hub", "mlx_diffusion", "npu_models", "unsloth_fp8",
+    "hf_xet",
+    "hf_assets",
+    "hf_datasets",
+    "hf_hub",
+    "mlx_diffusion",
+    "npu_models",
+    "unsloth_fp8",
 }
 
 
