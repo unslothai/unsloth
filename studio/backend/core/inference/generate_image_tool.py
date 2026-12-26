@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -35,6 +36,7 @@ ERR_OTHER_ACCOUNT = (
 )
 # As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
 _MAX_CONNECTED_PER_REPLY = 10
+_CONNECTED_ORDER_LOCK = threading.Lock()
 # Not an "Error: ..." text: the loop would tell the model to try another way.
 ENOUGH_ORDERED = (
     "Paused: this reply already ordered {ordered} pictures from {model}, and each one is billed to the user's own "
@@ -734,10 +736,12 @@ def _run_connected(
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"
     if ordered is not None:
-        if len(ordered) >= _MAX_CONNECTED_PER_REPLY:
-            return ENOUGH_ORDERED.format(ordered = len(ordered), made = sum(ordered), model = model)
-        ordered.append(False)
-        turn = len(ordered) - 1
+        # Tool calls of one reply can run at the same time.
+        with _CONNECTED_ORDER_LOCK:
+            turn = len(ordered)
+            if turn >= _MAX_CONNECTED_PER_REPLY:
+                return ENOUGH_ORDERED.format(ordered = turn, made = sum(ordered), model = model)
+            ordered.append(False)
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _external_image_generation(request, None)), loop
     )
