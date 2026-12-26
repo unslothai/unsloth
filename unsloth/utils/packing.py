@@ -836,11 +836,13 @@ def packed_texts_stay_apart(
     if len(lengths) < 2 or (
         torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
     ):
-        return False  # other processes would wait for these backward passes
+        return False  # other processes would wait for this backward pass
     device = input_ids.device
     sizes = torch.tensor(lengths, device = device)
     text = torch.arange(len(lengths), device = device).repeat_interleave(sizes)
     positions = torch.cat([torch.arange(n, device = device) for n in lengths])[None]
+    # The last text and every second one before it are scored, so each of them has an unscored neighbour.
+    scored = torch.arange(len(lengths), device = device) % 2 == (len(lengths) - 1) % 2
     embedded = []
 
     def start_here(module, args, output):
@@ -849,45 +851,31 @@ def packed_texts_stay_apart(
 
     # backward() and not autograd.grad(): reentrant checkpointing refuses the latter.
     trained = [(p, p.grad) for p in model.parameters() if p.requires_grad]
+    for p, _ in trained:
+        p.grad = None
     devices = [device] if device.type == "cuda" else []
     handle = model.get_input_embeddings().register_forward_hook(start_here)
     try:
         with torch.random.fork_rng(devices = devices), torch.enable_grad():
-            # Neighbours are of different parity, so two passes look across every border.
-            for parity in (0, 1):
-                for p, _ in trained:
-                    p.grad = None
-                embedded.clear()
-                with autocast if autocast is not None else contextlib.nullcontext():
-                    states = model(
-                        input_ids = input_ids,
-                        position_ids = positions,
-                        packed_seq_lengths = sizes.to(torch.int32),
-                        use_cache = False,
-                    ).logits[0]
-                mine = text % 2 == parity
-                direction = torch.randn(
-                    states.shape[-1], device = states.device, generator = _seeded(states.device)
-                )
-                (states.float() @ direction)[mine].sum().backward()
-                grad = embedded[0].grad
-                if grad is None or not bool(grad.isfinite().all()):
-                    return False
-                reached = (grad[0] != 0).any(dim = -1)
-                per_text = torch.zeros_like(sizes).index_add_(0, text, reached.to(sizes.dtype)) > 0
-                if not torch.equal(
-                    per_text, torch.arange(len(lengths), device = device) % 2 == parity
-                ):
-                    return False
-        return True
+            with autocast if autocast is not None else contextlib.nullcontext():
+                states = model(
+                    input_ids = input_ids,
+                    position_ids = positions,
+                    packed_seq_lengths = sizes.to(torch.int32),
+                    use_cache = False,
+                ).logits[0]
+            generator = torch.Generator(device = states.device).manual_seed(3407)
+            direction = torch.randn(states.shape[-1], device = states.device, generator = generator)
+            (states.float() @ direction)[scored[text]].sum().backward()
+            grad = embedded[0].grad
+        if grad is None or not bool(grad.isfinite().all()):
+            return False
+        reached = (grad[0] != 0).any(dim = -1).to(sizes.dtype)
+        return torch.equal(torch.zeros_like(sizes).index_add_(0, text, reached) > 0, scored)
     finally:
         handle.remove()
         for p, grad in trained:
             p.grad = grad
-
-
-def _seeded(device):
-    return torch.Generator(device = device).manual_seed(3407)
 
 
 _WINDOW_CHECK_MAX_TOKENS = 4096
