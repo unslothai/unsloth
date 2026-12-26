@@ -1237,21 +1237,24 @@ def test_a_new_file_the_user_asked_for_is_listed(env, name):
 
 def test_a_full_disk_costs_the_ignore_file_not_the_answer(env, monkeypatch):
     _git_repo(env)
+    attempted = []
 
     def full(fd, *args, **kwargs):
+        attempted.append(fd)
         os.close(fd)
         raise OSError(errno.ENOSPC, "No space left on device")
 
     code = "import os; os.makedirs('.npm/_logs'); print('the answer')"
     real = env.tools._git_ignore_dir
 
-    def on_a_full_disk(directory):
+    def on_a_full_disk(*args):
         with monkeypatch.context() as patch:
             patch.setattr(env.tools.os, "fdopen", full)
-            real(directory)
+            real(*args)
 
     monkeypatch.setattr(env.tools, "_git_ignore_dir", on_a_full_disk)
     result = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert attempted
     assert "the answer" in result
     assert not env.tools._workdir_calls
 
@@ -1263,6 +1266,22 @@ def test_packages_an_older_version_left_in_the_users_folder_leave_the_commit(env
         (env.repo / name).write_text("x")
     _write_from_a_tool(env, "python", "chart.png")
     assert _uncommitted(env) == ["chart.png"]
+
+
+def test_nested_caches_are_opened_from_the_project_root(env, monkeypatch):
+    _git_repo(env)
+    history = env.tools.file_history
+    opened = []
+    open_parent = history._open_parent
+
+    def record(root, rel, create_dirs):
+        opened.append((root, rel, create_dirs))
+        return open_parent(root, rel, create_dirs)
+
+    monkeypatch.setattr(history, "_open_parent", record)
+    _write_from_a_tool(env, "python", ".cache/pip/x")
+    assert (str(env.repo.resolve()), ".cache/pip/.gitignore", False) in opened
+    assert _uncommitted(env) == []
 
 
 def test_a_cache_folder_linked_from_elsewhere_is_left_alone(env, tmp_path):

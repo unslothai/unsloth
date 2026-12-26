@@ -24869,19 +24869,16 @@ def materialize_sandbox_attachments(
             _call_finished(token)
 
 
-def _git_ignore_dir(directory: str) -> None:
+def _git_ignore_dir(directory: str, relative: str = "") -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        if _DIR_FD_WRITES:
-            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                fd = os.open(".gitignore", flags, 0o644, dir_fd = dir_fd)
-            finally:
+        path = f"{relative}/.gitignore" if relative else ".gitignore"
+        dir_fd, leaf, _ = file_history._open_parent(directory, path, create_dirs = False)
+        try:
+            fd = os.open(leaf, flags, 0o644, dir_fd = dir_fd)
+        finally:
+            if dir_fd is not None:
                 os.close(dir_fd)
-        else:
-            if os.path.islink(directory) or not os.path.isdir(directory):
-                return
-            fd = os.open(os.path.join(directory, ".gitignore"), flags, 0o644)
         with os.fdopen(fd, "w", encoding = "utf-8") as f:
             f.write("*\n")
     except OSError:
@@ -24938,7 +24935,7 @@ def _hide_tool_caches(token: dict) -> None:
     except Exception:  # noqa: BLE001
         return
     for name in untracked:
-        _git_ignore_dir(os.path.join(root, *name.split("/")))
+        _git_ignore_dir(root, name)
 
 
 def _install_attachment_copy(workdir: str, relative: str, source: Path) -> None:
