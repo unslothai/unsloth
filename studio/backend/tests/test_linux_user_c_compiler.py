@@ -5,6 +5,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -503,6 +504,30 @@ def test_a_failed_download_says_what_to_install(studio_env):
     assert _triton_guard._missing_tool()[0] == "no C compiler was found"
     raw = f"Command '['{shim}', 'driver.c']' returned non-zero exit status 1."
     assert _linux_cc.MISSING_COMPILER_HINT in _linux_cc.explain_missing_c_compiler(raw)
+
+
+@needs_linux
+def test_processes_that_waited_for_a_stalled_download_do_not_try_again(studio_env, monkeypatch):
+    import threading
+
+    tries = []
+
+    def stalled(command, **kwargs):
+        tries.append(command)
+        time.sleep(1)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(_linux_cc.subprocess, "run", stalled)
+    got = []
+    threads = [
+        threading.Thread(target = lambda: got.append(_linux_cc._download_zig())) for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert got == [None] * 3 and len(tries) == 1
+    assert _linux_cc._download_zig() is None and len(tries) == 2, "a later start tries again"
 
 
 @needs_linux

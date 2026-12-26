@@ -174,24 +174,27 @@ def _download_zig() -> str | None:
             if float(lock.read() or 0) >= asked:
                 return None
             print(f"Unsloth: {DOWNLOAD_MESSAGE}", file = sys.stderr, flush = True)
-            done = subprocess.run(
-                _install_command(),
-                env = _install_env(),
-                stdin = subprocess.DEVNULL,
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                timeout = _DOWNLOAD_SECONDS,
-            )
+            try:
+                output = subprocess.run(
+                    _install_command(),
+                    env = _install_env(),
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.PIPE,
+                    stderr = subprocess.STDOUT,
+                    timeout = _DOWNLOAD_SECONDS,
+                ).stdout.decode("utf-8", "replace")
+            except (OSError, subprocess.SubprocessError) as exc:
+                output = type(exc).__name__
             importlib.invalidate_caches()
             zig = ziglang_binary()
             if zig is None:
                 lock.truncate(0)
                 lock.write(str(time.time()))
-                lines = done.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
+                lines = output.strip().splitlines()[-3:]
                 reason = re.sub(r"://[^/@\s]+@", "://", " ".join(lines))
                 print(f"Unsloth: the download failed: {reason}", file = sys.stderr, flush = True)
             return zig
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"Unsloth: the download failed: {type(exc).__name__}", file = sys.stderr, flush = True)
         return None
 
