@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Under transformers 5 a compressed-tensors export takes llm-compressor from a folder of its own: nothing is installed into
+the environment, and a failed download leaves no half of the folder behind."""
+
+import importlib.metadata
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from unsloth import save
+from unsloth.utils import llm_compressor_folder as folder
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    for name in (
+        "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+        "UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL",
+        "UNSLOTH_COMPRESSED_QUANTIZE_PYTHONPATH",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(folder, "_installed_one_fits", lambda version: False)
+    return tmp_path
+
+
+def _fake_run(
+    monkeypatch,
+    code = 0,
+    probe = 0,
+    output = "",
+):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        if "--target" in cmd:
+            target = Path(cmd[cmd.index("--target") + 1])
+            (target / "llmcompressor").mkdir()
+            return subprocess.CompletedProcess(cmd, code, stdout = output)
+        return subprocess.CompletedProcess(cmd, probe, stderr = output)
+
+    monkeypatch.setattr(folder.subprocess, "run", run)
+    return calls
+
+
+def _left(home):
+    parent = home / ".unsloth" / "llm-compressor"
+    return sorted(os.listdir(parent)) if parent.is_dir() else []
+
+
+@pytest.mark.parametrize(
+    "version, release",
+    [
+        ("5.10.1", "llmcompressor==0.13.0"),
+        ("5.17.0", "llmcompressor==0.15.0"),
+        ("5.27.1", "llmcompressor==0.16.0"),
+        ("5.27.1+abc", "llmcompressor==0.16.0"),
+        ("5.8.1", None),
+        ("5.22.0", None),
+        ("5.28.0", None),
+    ],
+)
+def test_release_for_a_transformers(version, release):
+    packages = folder._packages(version)
+    assert (packages and packages[0][0]) == release
+
+
+def test_every_package_is_an_exact_version_with_its_sha256():
+    for _, _, packages in folder.RELEASES:
+        for name, digest in packages + folder.WINDOWS:
+            assert name.count("==") == 1 and len(digest) == 64 and int(digest, 16)
+
+
+def test_the_wheels_go_into_the_folder_and_nothing_else_moves(home, monkeypatch, capsys):
+    calls = _fake_run(monkeypatch)
+    path, problem = folder.llm_compressor_folder("5.27.1")
+    assert problem is None and _left(home) == ["0.16.0-0.21.0"]
+    assert path == str(home / ".unsloth" / "llm-compressor" / "0.16.0-0.21.0")
+    install = next(cmd for cmd, _ in calls if "--target" in cmd)
+    for option in ("--no-deps", "--require-hashes", "--only-binary"):
+        assert option in install
+    assert "torch" not in " ".join(install) and "transformers" not in " ".join(install)
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1 and "0.16.0" in said and "1 MB" in said and path in said
+    calls.clear()  # the second export fetches nothing and says nothing
+    assert folder.llm_compressor_folder("5.27.1", allow_download = False) == (path, None)
+    assert not any("--target" in cmd for cmd, _ in calls) and not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code, probe", [(1, 0), (0, 1)])
+def test_a_failed_download_leaves_nothing_and_says_what_works(home, monkeypatch, code, probe):
+    _fake_run(monkeypatch, code, probe, "ERROR: Could not reach the index")
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (True, "5.27.1")
+    )
+    monkeypatch.setattr(save, "unsloth_generic_save", lambda **kwargs: pytest.fail("merged"))
+    monkeypatch.chdir(home)
+    with pytest.raises(RuntimeError) as error:
+        save._unsloth_save_compressed_tensors(None, None, "model", "MXFP8", False, "mxfp8")
+    assert "Could not reach the index" in str(error.value)
+    assert save._WITHOUT_LLM_COMPRESSOR in str(error.value)
+    assert _left(home) == [] and not (home / "model").exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["HF_HUB_OFFLINE", "UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL", None]
+)
+def test_nothing_is_fetched_when_downloads_are_off(home, monkeypatch, name):
+    calls = _fake_run(monkeypatch)
+    if name:
+        monkeypatch.setenv(name, "1")
+    path, problem = folder.llm_compressor_folder("5.27.1", allow_download = name is not None)
+    assert path is None and "0.16.0" in problem and calls == [] and _left(home) == []
+
+
+@pytest.mark.parametrize(
+    "pin, fits", [("transformers<=5.27.1,>=5.24.0", True), ("transformers<=5.10.1,>=5.9.0", False)]
+)
+def test_an_installed_release_is_used_if_it_declares_the_transformers(monkeypatch, pin, fits):
+    monkeypatch.setattr(importlib.metadata, "requires", lambda name: ["torch>=2.0", pin])
+    monkeypatch.setattr(folder, "_imports", lambda path: None)
+    assert folder._installed_one_fits("5.27.1") is fits
+    if fits:
+        assert folder.llm_compressor_folder("5.27.1", allow_download = False) == ("", None)
+
+
+def test_the_second_process_keeps_the_callers_pythonpath(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "mine")
+    assert folder.child_pythonpath("own") == "own" + os.pathsep + "mine"
+    assert folder.child_pythonpath("") == "mine"

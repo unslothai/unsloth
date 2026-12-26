@@ -11100,14 +11100,19 @@ def _unsloth_save_compressed_tensors(
 
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
-    if _shadow_pythonpath is None:
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge. Asked first, so that nothing is installed for an export that cannot run.
-        _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
-        if _exceeds:
+    _own_pythonpath = None
+    _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
+    if _shadow_pythonpath is None and _exceeds:
+        # The llm-compressor releases for transformers 5 go into a folder of their own: nothing is installed here. Asked first, so that an export that cannot run stops before the costly merge.
+        from .utils.llm_compressor_folder import child_pythonpath, llm_compressor_folder
+
+        _folder, _problem = llm_compressor_folder(_tf_ver, install_missing_dependencies)
+        if _problem:
             raise RuntimeError(
-                f"Unsloth: this FP8/FP4 export needs llm-compressor, which runs with transformers up to "
-                f"{_LLM_COMPRESSOR_MAX_TRANSFORMERS}, not with your {_tf_ver}. {_WITHOUT_LLM_COMPRESSOR}"
+                f"Unsloth: this FP8/FP4 export {_problem}. {_WITHOUT_LLM_COMPRESSOR}"
             )
+        _own_pythonpath = child_pythonpath(_folder)
+    elif _shadow_pythonpath is None:
         install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
         if not _scheme_is_available(scheme):
             try:
@@ -11277,6 +11282,8 @@ def _unsloth_save_compressed_tensors(
         # Clean PYTHONPATH means shadow only: torch still comes from site-packages while transformers 5.x and llm-compressor main come from the shadow, and dropping the inherited PYTHONPATH removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
+        elif _own_pythonpath:
+            env["PYTHONPATH"] = _own_pythonpath
 
         print(
             f"Unsloth: Quantizing the merged model to {scheme} with llm-compressor "
