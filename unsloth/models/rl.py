@@ -6548,6 +6548,7 @@ def _packing_honored(
     position_transform = None,
     packed_lengths = False,
     compiled_blocks = True,
+    autocast = True,
 ):
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
@@ -6593,7 +6594,8 @@ def _packing_honored(
         extra = {}
         if packed_lengths:
             extra["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32, device = device)
-        with torch.autocast(device.type, dtype = dtype, enabled = device.type in ("cuda", "xpu")):
+        on = autocast and device.type in ("cuda", "xpu")
+        with torch.autocast(device.type, dtype = dtype, enabled = on):
             out = backbone(
                 input_ids = input_ids,
                 position_ids = transform(position_ids),
@@ -8521,10 +8523,15 @@ def _async_distill_vlm_packing(trainer, model):
             False,
         )
     except Exception as error:
-        logger.warning(
-            f"Unsloth: could not check that `{type(backbone).__name__}` keeps AsyncDistillation's packed sequences "
-            f"apart ({type(error).__name__}: {error})."
+        unchecked = (
+            f"Unsloth: AsyncDistillationTrainer packs several sequences into one row, and checking that "
+            f"`{type(backbone).__name__}` keeps them apart failed ({type(error).__name__}: {error})."
         )
+        if os.environ.get("UNSLOTH_PACK_UNCHECKED_ROWS", "0") != "1":
+            raise ValueError(
+                f"{unchecked} UNSLOTH_PACK_UNCHECKED_ROWS=1 trains on them unchecked."
+            ) from error
+        logger.warning(unchecked)
         return
     if transform is False:
         raise ValueError(
