@@ -136,7 +136,8 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
         if torch.is_grad_enabled() and x.requires_grad:
             return _PackedHeadLinear.apply(x, self)
         with torch.no_grad():
-            return _chunked_logits(self, x)
+            y = _gp._token_in_one_launch(self, x, None)
+            return _chunked_logits(self, x) if y is None else y
 
 
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
