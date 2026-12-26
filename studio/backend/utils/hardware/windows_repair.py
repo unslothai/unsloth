@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import platform as _platform
 import re
@@ -40,28 +39,9 @@ def _capabilities() -> dict:
         return {}
 
 
-@functools.lru_cache(maxsize = 1)
-def _driver_cuda_version() -> Optional[tuple[int, int]]:
-    try:
-        from utils.hardware import gpu_query
-        from utils.hardware.nvidia import _nvidia_smi_executable
-        from utils.native_path_leases import child_env_without_native_path_secret
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable()],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **windows_hidden_subprocess_kwargs(),
-        )
-        match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", result.stdout or "")
-        return (int(match.group(1)), int(match.group(2))) if match else None
-    except Exception:  # noqa: BLE001 -- unknown driver
-        return None
+def _driver_cuda_version() -> Optional[tuple[int, ...]]:
+    from utils.hardware.nvidia import driver_versions
+    return _release(driver_versions()[1])
 
 
 def _repair_python_minor(environ = os.environ) -> str:
@@ -160,7 +140,7 @@ def windows_repair_recommendation(
     dist_version: Callable[[str], Optional[str]] = _dist_version,
     capabilities: Callable[[], dict] = _capabilities,
     managed_route_host: Callable[[], bool] = _managed_route_host,
-    driver_cuda_version: Callable[[], Optional[tuple[int, int]]] = _driver_cuda_version,
+    driver_cuda_version: Callable[[], Optional[tuple[int, ...]]] = _driver_cuda_version,
 ) -> Optional[dict]:
     """xFormers is never a reason to repair: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
     if platform != "win32":

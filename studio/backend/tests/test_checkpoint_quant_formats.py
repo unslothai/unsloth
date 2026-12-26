@@ -48,9 +48,18 @@ def _smi(
     ],
 )
 def test_formats_follow_the_least_capable_card(monkeypatch, stdout, expected):
-    calls = _smi(monkeypatch, stdout)
+    rows = "".join(f"{i}, {cap}\n" for i, cap in enumerate(stdout.splitlines()))
+    calls = _smi(monkeypatch, rows)
     assert nvidia.get_checkpoint_quant_formats() == expected
-    assert "--query-gpu=compute_cap" in calls[0]
+    assert "--query-gpu=index,compute_cap" in calls[0]
+
+
+def test_capabilities_skip_a_device_without_one(monkeypatch):
+    _smi(monkeypatch, "0, 12.1\n1, [N/A]\n")
+    assert nvidia.get_compute_capabilities() == {0: (12, 1)}
+    # Any other unreadable row still makes the whole host unknown.
+    _smi(monkeypatch, "0, 12.1\n1, garbage\n")
+    assert nvidia.get_compute_capabilities() == {}
 
 
 def test_no_nvidia_smi_or_a_failed_query_lists_nothing(monkeypatch):
@@ -58,14 +67,14 @@ def test_no_nvidia_smi_or_a_failed_query_lists_nothing(monkeypatch):
     assert nvidia.get_checkpoint_quant_formats() == []
     _smi(monkeypatch, raises = subprocess.TimeoutExpired("nvidia-smi", 5))
     assert nvidia.get_checkpoint_quant_formats() == []
-    _smi(monkeypatch, stdout = "9.0\n", returncode = 6)
+    _smi(monkeypatch, stdout = "0, 9.0\n", returncode = 6)
     assert nvidia.get_checkpoint_quant_formats() == []
 
 
 def test_compute_cap_is_a_cached_static_query():
     assert (
         nvidia.gpu_query.classify(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+            ["nvidia-smi", "--query-gpu=index,compute_cap", "--format=csv,noheader,nounits"]
         )
         == nvidia.gpu_query.STATIC
     )
@@ -80,7 +89,7 @@ def test_system_route_reports_formats_only_on_a_cuda_backend(monkeypatch, backen
     import main
     from utils.hardware import hardware
 
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     monkeypatch.setattr(hardware, "_backend_label", lambda _device: backend)
     assert main._checkpoint_quant_formats() == expected
 
@@ -119,7 +128,7 @@ def test_fp8_is_dequant_only_without_a_rowwise_or_tensorwise_gemm(
 ):
     import sys
 
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     assert nvidia.get_checkpoint_quant_formats() == ["fp8", "nvfp4"]
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.delitem(sys.modules, "core.inference.diffusion_fp8_unit_scale", raising = False)
@@ -130,7 +139,7 @@ def test_fp8_is_dequant_only_without_a_rowwise_or_tensorwise_gemm(
 def test_an_integrated_gpu_beside_an_npu_keeps_fp8_and_its_dequant_marker(monkeypatch, tmp_path):
     import sys
 
-    _smi(monkeypatch, "12.1\n[N/A]\n")
+    _smi(monkeypatch, "0, 12.1\n1, [N/A]\n")
     formats = nvidia.get_checkpoint_quant_formats()
     assert formats == ["fp8", "nvfp4"]
     monkeypatch.setattr(sys, "platform", "win32")
@@ -166,7 +175,7 @@ def test_system_route_reports_dequant_only_beside_the_formats(monkeypatch, tmp_p
     import main
     from utils.hardware import hardware
 
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     monkeypatch.setattr(hardware, "_backend_label", lambda _device: "cuda")
     formats = main._checkpoint_quant_formats()
     assert formats == ["fp8", "nvfp4"]
