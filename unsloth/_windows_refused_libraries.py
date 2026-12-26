@@ -126,7 +126,7 @@ def _try_again(load, error, package, file):
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
     _still_refused.append(refused)
     text = "msg" if isinstance(error, ImportError) else "strerror"
-    # Measured: torch_cuda.dll 2.14.1+cu130 for Python 3.12 stays refused on some PCs, the one for 3.13 was never refused.
+    # Measured: torch_cuda.dll 2.14.1+cu130 stays refused on some PCs under Python 3.12; the 3.13 one never was.
     other = ""
     if package == "torch" and sys.version_info[:2] == (3, 12):
         other = (
