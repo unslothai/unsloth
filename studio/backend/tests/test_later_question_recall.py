@@ -523,7 +523,7 @@ def _record(events):
 @pytest.fixture
 def records(monkeypatch):
     left = {}
-    monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: dict(left))
+    monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: (dict(left), None))
     return left
 
 
@@ -623,9 +623,9 @@ def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
     before = [*GONE, *KEPT, *turn]
     later = [*before, *_said("Thanks!", "You are welcome.")]
 
-    assert earlier_recalls.recorded(THREAD, [*later, FIRST]) == {"conv_recall_later_1": 40}
+    assert earlier_recalls.recorded(THREAD, [*later, FIRST])[0] == {"conv_recall_later_1": 40}
     # The question after the look-up, asked again in other words: nothing was decided there yet.
-    assert earlier_recalls.recorded(THREAD, [*before, FIRST]) == {}
+    assert earlier_recalls.recorded(THREAD, [*before, FIRST])[0] == {}
     left = earlier_recalls.without_left_recalls(THREAD, [*later, FIRST])
     assert "conv_recall_later_1" not in str(left) and len(left) == len(later) - 1
 
@@ -696,6 +696,20 @@ def test_passages_that_stay_in_the_place_of_what_left_move_nothing(
         assert _plain(after)[: len(then)] == _plain(then)
         stayed += "Have a good trip." in str(after)
     assert stayed > 2
+
+
+@LOCAL
+def test_the_older_turns_in_the_prompt_stay_as_they_were(compacted, monkeypatch, path):
+    """None leaves while the empty place has room for it, and none comes in later."""
+    compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
+    gone = _asked("conv_recall_first", "a long passage " * 150)
+    left = {"conv_recall_first": _count(gone[1:-1])}
+    turns = [*compacted, *gone, THANKS, {"role": "assistant", "content": "Any time. " * 200}]
+    turns.append({"role": "user", "content": "Bye!"})
+    for restated in (0, 1):
+        monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: (dict(left), restated))
+        messages, _ = path(turns, monkeypatch)
+        assert ("Have a good trip." in str(messages)) == bool(restated)
 
 
 @LOCAL

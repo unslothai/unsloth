@@ -13,7 +13,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from core.inference.context_window import estimate_message_tokens, left_out_tokens, source_of
+from core.inference.context_window import estimate_message_tokens, left_out, source_of
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,12 @@ def _later(ids: Sequence[str]) -> bool:
     return bool(ids) and all(i.startswith(LATER_RECALL_PREFIX) for i in ids)
 
 
-def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> dict[str, int]:
-    """The look-ups that already left this branch."""
+def recorded(
+    thread_id: Optional[str], messages: Sequence[dict]
+) -> tuple[dict[str, int], Optional[int]]:
+    """The look-ups that already left this branch, and the older turns its last prompt restated."""
     if not thread_id or not any(map(_card_ids, messages)):
-        return {}
+        return {}, None
     from core.inference.llama_cpp import _compaction_branch_states
     from storage import studio_db
 
@@ -54,18 +56,20 @@ def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> dict[str, in
         )
     except Exception:
         logger.warning("Reading which look-ups left the prompt failed", exc_info = True)
-        return {}
-    record = ((states[0].truncation or {}) if states else {}).get(RECORD)
+        return {}, None
+    last = (states[0].truncation or {}) if states else {}
+    record, turns = last.get(RECORD), last.get("kept_turns")
     if not isinstance(record, dict):
-        return {}
-    return {str(i): n if type(n) is int and n > 0 else 0 for i, n in record.items()}
+        record = {}
+    left = {str(i): n if type(n) is int and n > 0 else 0 for i, n in record.items()}
+    return left, turns if type(turns) is int else None
 
 
 class EarlierRecalls:
     """The look-ups of the last question, held back until the new one is fitted."""
 
     def __init__(self, thread_id: Optional[str], messages: Sequence[dict]):
-        self.left = recorded(thread_id, messages)
+        self.left, self.turns = recorded(thread_id, messages)
         self.held: list[tuple[Optional[dict], dict]] = []
         self.tokens: dict[str, int] = {}
         users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
@@ -101,11 +105,11 @@ class EarlierRecalls:
         later = [m for m in messages if _later(_card_ids(m))] if empty else []
         if later:
             empty = max(0, empty - size(later))
-        token = left_out_tokens.set(empty)
+        token = left_out.set((empty, self.turns))
         try:
             yield
         finally:
-            left_out_tokens.reset(token)
+            left_out.reset(token)
 
     @property
     def matched(self) -> bool:
@@ -143,7 +147,7 @@ class EarlierRecalls:
     def drop(self, messages: list[dict], branches: Iterable[list[dict]]) -> list[dict]:
         """A compaction wrote the prompt anew: what is kept of earlier questions has no look-ups, and
         their place is not kept empty."""
-        self.left = dict.fromkeys(self.left, 0)
+        self.left, self.turns = dict.fromkeys(self.left, 0), None
         newest = max((i for i, m in enumerate(self.messages) if m.get("role") == "user"), default = 0)
         earlier = {i for m in self.messages[:newest] for i in _card_ids(m)}
         gone = earlier.intersection(i for m in messages for i in _card_ids(m))
@@ -157,7 +161,7 @@ class EarlierRecalls:
 
 def without_left_recalls(thread_id: Optional[str], messages: list[dict]) -> list[dict]:
     """``messages`` as the next prompt starts from them, for a count."""
-    left = recorded(thread_id, messages)
+    left, _ = recorded(thread_id, messages)
     return [m for m in messages if not _card_ids(m) or not left.keys() >= set(_card_ids(m))]
 
 
