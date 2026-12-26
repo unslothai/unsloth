@@ -71,8 +71,9 @@ import {
   gitErrorText,
   stillUnticked,
 } from "../lib/git-actions";
-import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
+import { useChatEdits } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
+import { reportMovedFiles } from "../utils/moved-files-toast";
 import { splitProjectPath } from "../utils/project-files";
 import { ChatFileIcon } from "./chat-file-icon";
 import {
@@ -129,6 +130,9 @@ const STATUS_CLASS: Partial<Record<ProjectChangeStatus, string>> = {
   conflicted: "text-amber-700 dark:text-amber-400",
 };
 
+const placeOf = ({ edited, path }: ChangedFile) =>
+  edited?.madeIn === undefined ? path : `@${edited.madeIn}/${path}`;
+
 function editedFiles(edits: readonly EditedFile[]): ChangedFile[] {
   return edits.map((file) => ({
     path: file.path,
@@ -153,7 +157,7 @@ function folderFiles(
     status,
     added,
     removed,
-    edited: edits.find((file) => file.path === path),
+    edited: edits.find((file) => file.path === path && file.madeIn === undefined),
   }));
 }
 
@@ -195,12 +199,12 @@ function WhenNear({
 
 const HOLD_MS = 1200;
 
-function holdInView(list: HTMLElement, path: string): void {
+function holdInView(list: HTMLElement, place: string): void {
   const until = performance.now() + HOLD_MS;
   const stop = new AbortController();
   const step = () => {
     if (stop.signal.aborted) return;
-    const row = list.querySelector(`[data-edits-file="${CSS.escape(path)}"]`);
+    const row = list.querySelector(`[data-edits-file="${CSS.escape(place)}"]`);
     if (!row || performance.now() > until) return stop.abort();
     const off =
       row.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -267,7 +271,7 @@ function FileDiff({
   );
   const readSource = () => {
     if (diff === undefined) return;
-    readEditedFile(projectId, useEditsStore.getState().session, path)
+    readEditedFile(projectId, path, file.edited?.madeIn)
       .then((blob) => (blob.size > MAX_SOURCE_BYTES ? "" : blob.text()))
       .catch(() => "")
       .then((text) => setSource({ of: diff, text }));
@@ -427,7 +431,7 @@ function FileSection({
     );
   };
   return (
-    <li data-edits-file={file.path}>
+    <li data-edits-file={placeOf(file)}>
       <div className="edits-row sticky top-0 z-10 flex h-[calc(30px*var(--ui-space-scale,1))] items-center pe-1.5">
         {tick}
         <button
@@ -771,7 +775,7 @@ export function EditsPanel() {
   const added = files.reduce((sum, file) => sum + file.added, 0);
   const removed = files.reduce((sum, file) => sum + file.removed, 0);
   const startOpen = files.length === 1 || added + removed <= OPEN_UP_TO_LINES;
-  const key = (file: ChangedFile) => `${scope}:${file.path}`;
+  const key = (file: ChangedFile) => `${scope}:${placeOf(file)}`;
   const isOpen = (file: ChangedFile) => toggled[key(file)] ?? startOpen;
   const setAll = (open: boolean) =>
     setToggled({
@@ -798,7 +802,7 @@ export function EditsPanel() {
     if (!list) return;
     setToggled({ ...toggled, [key(file)]: true });
     if (list.offsetParent === null) setPrefs({ fileList: false });
-    holdInView(list, file.path);
+    holdInView(list, placeOf(file));
   };
 
   const committing = scope === "uncommitted" && git !== null && projectId !== null;
@@ -857,8 +861,10 @@ export function EditsPanel() {
       destructive: true,
       run: () =>
         void act(async () => {
-          await gitRemoveWorktree(projectId);
+          const { savedEdits } = await gitRemoveWorktree(projectId);
           toast.success(t("chatExtras.git.worktreeRemoved"));
+          const renamed = Object.fromEntries(Object.entries(savedEdits).filter(([from, to]) => from !== to));
+          reportMovedFiles([{ kept: [], renamed, ownFolder: false }]);
         }),
     });
   const mayDiscard = committing && !running && !busy && !git.operation && git.head;

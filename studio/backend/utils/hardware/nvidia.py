@@ -1085,10 +1085,13 @@ def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
 
 
 _CUDA_CARD_SPEED_CACHE: dict[int, dict[tuple[int, str], tuple[float, float]]] = {}
+_CUDA_CARD_SPEED_RETRY_S = 300.0
+_cuda_card_speed_retry_at = 0.0
 
 
-def get_cuda_card_speeds() -> dict[int, tuple[float, float]]:
-    """nvidia-smi index -> (memory GB/s, SM x GHz), only good for comparing cards; a card without an answer is left out."""
+def get_cuda_card_speeds(*, timeout: float = 15) -> dict[int, tuple[float, float]]:
+    """nvidia-smi index -> (memory GB/s, SM x GHz) for comparing; unanswered cards are left out, a hang retries later."""
+    global _cuda_card_speed_retry_at
     import sys
 
     from utils.child_stdio import utf8_child_env
@@ -1096,18 +1099,24 @@ def get_cuda_card_speeds() -> dict[int, tuple[float, float]]:
     generation = gpu_query.static_generation()
     speeds = _CUDA_CARD_SPEED_CACHE.get(generation)
     if speeds is None:
+        if time.monotonic() < _cuda_card_speed_retry_at:
+            return {}
         try:
-            child = subprocess.run(
+            child = gpu_query.run_nvidia_smi(
                 [sys.executable, "-c", _CUDA_CARD_SPEED_SCRIPT],
+                cache = False,
                 capture_output = True,
                 text = True,
                 encoding = "utf-8",
                 errors = "replace",
-                timeout = 15,
+                timeout = timeout,
                 env = utf8_child_env(child_env_without_native_path_secret()),
                 **_windows_hidden_subprocess_kwargs(),
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            _cuda_card_speed_retry_at = time.monotonic() + _CUDA_CARD_SPEED_RETRY_S
+            return {}
+        except OSError:
             return {}
         if child.returncode != 0:
             return {}

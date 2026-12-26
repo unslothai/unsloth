@@ -12,6 +12,7 @@ import time
 from typing import Any, Optional
 
 from utils.account_context import OWNER, run_as
+from utils.bool_settings import coerce_bool as _coerce_bool
 
 KEEP_RESIDENT_SETTING_KEY = "model_memory_keep_resident"
 NO_RAM_RESERVE_SETTING_KEY = "model_memory_no_ram_reserve"
@@ -25,18 +26,6 @@ _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
 # Bumped on every write so an earlier read cannot cache the old value; else a load could launch contradicting the new setting for the rest of the TTL.
 _generation: dict[tuple[str, str], int] = {}
-
-
-def _coerce_bool(value: Any) -> Optional[bool]:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 # Bound only guards against a pathological write storm.

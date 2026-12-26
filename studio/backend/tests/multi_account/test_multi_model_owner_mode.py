@@ -67,7 +67,7 @@ def test_a_managed_load_reads_the_owners_mode_and_keeps_its_idle_models(
     monkeypatch.setattr(model_slots, "slots", [extra])
     monkeypatch.setattr(model_slots, "stuck", [])
     unloads: list[int] = []
-    monkeypatch.setattr(model_slots, "unload_idle", lambda: unloads.append(1) or 0)
+    monkeypatch.setattr(model_slots, "unload_idle", lambda save_kv: unloads.append(1) or 0)
     assert run_as(ctx, multi_model_settings.get_multi_model_mode) == mode
     multi_model_settings.invalidate_multi_model_cache()  # make the load itself read the DB as alice
     token = bind_account(ctx)

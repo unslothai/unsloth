@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import io
 import json
 import shutil
@@ -372,7 +373,7 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     triggers = document.get(True) or document.get("on")
     assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
-    assert set(triggers["push"]["branches"]) == {"main", "pip"}
+    assert triggers["push"]["branches"] == ["pip"] and triggers["schedule"]
     assert document["permissions"] == {"contents": "read"}
     assert document["concurrency"] == {
         "group": "${{ github.workflow }}",
@@ -388,3 +389,18 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     for step in [*build["steps"], *submit["steps"]]:
         if "actions/checkout" in step.get("uses", ""):
             assert step["with"]["persist-credentials"] is False
+
+
+def test_installers_start_the_workflow_and_other_code_does_not():
+    document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
+    paths = (document.get(True) or document.get("on"))["push"]["paths"]
+
+    def starts(file: str) -> bool:
+        return any(fnmatch.fnmatchcase(file, path) for path in paths)
+
+    installers = {site.file for site in ds.shell_sites(REPO_ROOT)}
+    assert "install.sh" in installers
+    installers |= {"pyproject.toml", "studio/install_python_stack.py"}
+    missing = [f for f in sorted(installers) if not starts(f)]
+    assert not missing, f"add these to the paths of dependency-snapshot.yml: {missing}"
+    assert not starts("unsloth/save.py") and not starts("studio/backend/main.py")

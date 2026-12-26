@@ -72,7 +72,8 @@ def _inputs(
 
 
 def test_reference_matches_old_einsum_cpu():
-    """The torch path (CPU / kill switch) is the old code, row-chunked: bitwise equal."""
+    """The torch path (CPU / kill switch) is the old code, row-chunked. Chunks may change the last digits
+    of a CPU multiply (without AVX-512 they do)."""
     q, k, w = _inputs(2, 37, 18, 4, 16, torch.float32, "cpu")
     old = IS._TORCH_BUDGET
     try:
@@ -80,7 +81,7 @@ def test_reference_matches_old_einsum_cpu():
         for ratio, off in ((2, 0), (1, 0), (2, 11), (4, 3)):
             ref = _old_score(q, k[:, : (37 + off) // ratio], w, ratio, off)
             got = IS.indexer_score_reference(q, k[:, : (37 + off) // ratio], w, ratio, off)
-            assert torch.equal(got, ref)
+            torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-6)
     finally:
         IS._TORCH_BUDGET = old
 

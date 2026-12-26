@@ -153,6 +153,7 @@ import { MARKDOWN_TABLE_ICONS, MarkdownTable } from "./markdown-table";
 import { SearchImageElement, SearchImagesContext } from "./search-image";
 import { useSandboxImage } from "./use-sandbox-image";
 import { rehypeAutoDirection } from "./rehype-auto-direction";
+import { rehypeFootnotePosition } from "./rehype-footnote-position";
 import { rehypeSandboxImages } from "./rehype-sandbox-images";
 import { unslothDarkTheme, unslothLightTheme } from "./code-themes";
 import { stabilizeStreamingMarkdown } from "./streaming-markdown";
@@ -1604,6 +1605,7 @@ type MarkdownTextRendererProps = {
   statusType: string;
   text: string;
   filePartIndex?: number;
+  partIndex?: number;
 };
 
 function MarkdownTextRenderer({
@@ -1618,6 +1620,7 @@ function MarkdownTextRenderer({
   statusType,
   text,
   filePartIndex,
+  partIndex,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -1626,7 +1629,7 @@ function MarkdownTextRenderer({
   // A bare link names a file in the folder the reply ran in, even after the chat moved.
   const inMessage = useAui().message.source !== null;
   const repliedIn = useAuiState((state) =>
-    inMessage ? replySandboxSession(state.message) : undefined,
+    inMessage ? replySandboxSession(state.message, partIndex) : undefined,
   );
   // Streamdown's memo comparator ignores rehypePlugins.
   const sandboxSession =
@@ -1637,6 +1640,7 @@ function MarkdownTextRenderer({
       withDataImageSupport(STREAMDOWN_ALLOWED_TAGS, [
         [rehypeSandboxImages, { threadId: sandboxSession, projectId: null }],
         rehypeAutoDirection,
+        rehypeFootnotePosition,
         rehypeChatSnippets,
       ]),
     [sandboxSession],
@@ -1790,6 +1794,7 @@ const MarkdownTextImpl = () => {
       messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
       messageId={messageId}
       filePartIndex={allowSearchImages ? partIndex : undefined}
+      partIndex={partIndex}
       placedTokens={placedTokens}
       precedingText={precedingText}
       cut={cut}

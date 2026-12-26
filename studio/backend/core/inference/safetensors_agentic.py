@@ -451,7 +451,7 @@ _TOOL_CALL_NAME_RE = re.compile(r'"name"\s*:\s*"([\w-]+)"')
 _MISTRAL_RENDER_NAME_RE = re.compile(
     r"\[TOOL_CALLS\]\s*([\w-]+)(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?=\{)"
 )
-_REHEARSAL_RENDER_NAME_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]\s*(?=\{)")
+_REHEARSAL_RENDER_NAME_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]\s*(?=\{)")
 
 
 def _first_detected_tool_name(content: str) -> Optional[str]:
@@ -2214,7 +2214,13 @@ def run_safetensors_tool_loop(
                 reset_preview is not None
                 and context_length
                 and decision.tool_call_id
-                and len(json.dumps(decision.arguments, default = str)) > int(context_length) // 2
+                and len(
+                    json.dumps(
+                        conversation[_last_index_with_call(conversation, decision.tool_call_id)],
+                        default = str,
+                    )
+                )
+                > int(context_length) // 2
             ):
                 needed = _least_prompt_tokens(conversation, active_tools, _resets_next)
                 if needed is not None and needed > prompt_budget(int(context_length), max_tokens):

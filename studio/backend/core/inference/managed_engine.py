@@ -25,6 +25,7 @@ import httpx
 
 from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.hardware.hardware import resolve_requested_gpu_ids
+from utils.rocm_blas_env import strip_torch_blas_env
 
 from .engine_install import (
     ENGINE_NAMES,
@@ -378,6 +379,9 @@ def served_template_options(options, template, identifier) -> dict:
         options["reasoning_flags"] = detect_reasoning_flags(
             template, identifier, log_source = "managed engine"
         )
+        if not options.get("reasoning_parser"):
+            # Without a parser the engine refuses the field, so it must not be on by default.
+            options["reasoning_flags"]["preserve_thinking_default"] = False
     return options
 
 
@@ -1362,6 +1366,7 @@ class ManagedEngine:
         hub_cache = None
         model_data_dir = None
         if self.engine == "strata":
+            strip_torch_blas_env(child_env)
             from .engine_strata import STRATA_CACHE_DIR, qwen4_catalog_build
             from utils.hf_cache_settings import get_hf_cache_paths
 
