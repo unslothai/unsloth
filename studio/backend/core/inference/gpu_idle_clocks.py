@@ -16,6 +16,8 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 IDLE_CLOCK_CHECK_ENV = "UNSLOTH_GPU_IDLE_CLOCK_CHECK"
+# llama.cpp switch (unslothai/llama.cpp#610): a tiny kernel keeps each card of a split busy only while it waits.
+KEEPALIVE_FILL_ENV = "GGML_CUDA_KEEPALIVE_FILL"
 _GPU_IDLE_REASON_BIT = 0x1
 _MIN_IDLE_PSTATE = 5
 _MAX_IDLE_MEM_CLOCK_SHARE = 0.5
@@ -153,17 +155,27 @@ def idle_clocked_gpus(rows: Sequence[ClockRow], gpu_ids: Sequence[int]) -> list[
     return []
 
 
-def idle_clock_message(stuck: Sequence[int], gpu_ids: Sequence[int]) -> str:
+def idle_clock_message(
+    stuck: Sequence[int],
+    gpu_ids: Sequence[int],
+    *,
+    offer_fill: bool = False,
+) -> str:
     ids = ",".join(str(i) for i in sorted(stuck))
     n_loaded = len(set(gpu_ids))
+    fill = (
+        f"To try keeping the cards awake without administrator rights (experimental), set the environment "
+        f"variable {KEEPALIVE_FILL_ENV}=1 and restart Unsloth. "
+        if offer_fill
+        else ""
+    )
     return (
         f"GPUs {ids} stayed in a low-power P-state (P5 or lower, idle memory clock) while this model was "
         f"generating, which can make decode many times slower. With the model split over "
         f"{n_loaded} GPUs each card is busy for only part of every token, so the NVIDIA driver "
         "keeps it idle. Try fewer GPUs (a higher VRAM budget or a shorter context lets Auto "
-        "use fewer, or pick them with --gpus), or set Power management mode to Prefer maximum "
-        "performance for llama-server.exe in the NVIDIA Control Panel. Locking clocks from an "
-        f"administrator prompt also works: nvidia-smi -i {ids} -lgc <min>,<max> and "
+        f"use fewer, or pick them with --gpus). {fill}Locking clocks from an "
+        f"administrator prompt works: nvidia-smi -i {ids} -lgc <min>,<max> and "
         f"nvidia-smi -i {ids} -lmc <max>,<max> (undo with -rgc and -rmc). "
         f"Set {IDLE_CLOCK_CHECK_ENV}=0 to turn this check off."
     )
@@ -239,6 +251,7 @@ class IdleClockMonitor:
         alive: Callable[[], bool],
         interval_s: float = _CHECK_INTERVAL_S,
         max_clean_checks: int = _MAX_CLEAN_CHECKS,
+        offer_fill: bool = False,
     ):
         self.gpu_ids = sorted({int(i) for i in gpu_ids})
         self._read_slots = read_slots
@@ -247,6 +260,7 @@ class IdleClockMonitor:
         self._alive = alive
         self._interval_s = interval_s
         self._max_clean_checks = max_clean_checks
+        self._offer_fill = offer_fill
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.warned: Optional[str] = None
@@ -280,7 +294,7 @@ class IdleClockMonitor:
         stuck = idle_clocked_gpus(rows, self.gpu_ids)
         if not stuck:
             return False
-        self.warned = idle_clock_message(stuck, self.gpu_ids)
+        self.warned = idle_clock_message(stuck, self.gpu_ids, offer_fill = self._offer_fill)
         self._on_warning(self.warned)
         return True
 

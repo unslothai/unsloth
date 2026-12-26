@@ -17,6 +17,7 @@ from test_llama_cpp_placement import (  # noqa: E402
     _launch,
 )
 from core.inference import gpu_idle_clocks as gic  # noqa: E402
+from core.inference import llama_cpp  # noqa: E402
 
 _P8_IDLE = "{i}, P8, 405, 10501, 0x0000000000000001"
 _P2_BUSY = "{i}, P2, 10251, 10501, 0x0000000000000000"
@@ -121,6 +122,9 @@ def test_warns_once_while_decoding_at_p8():
     assert "GPUs 0,1,2,3" in msg and "P-state" in msg and "-lmc" in msg and "fewer GPUs" in msg
     assert gic.IDLE_CLOCK_CHECK_ENV in msg
     assert "—" not in msg
+    # Measured on Windows to leave the cards in P5/P8, so it must not be suggested.
+    assert "Prefer maximum" not in msg
+    assert gic.KEEPALIVE_FILL_ENV not in msg
 
 
 def test_idle_server_between_requests_never_warns():
@@ -218,6 +222,30 @@ def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
     backend, started = _watched_on_windows(tmp_path, monkeypatch, [0, 1], gpu_ids = [0, 1])
     assert started == [[0, 1]]
     assert backend._idle_clock_monitor is not None
+
+
+@pytest.mark.parametrize(
+    "lib, env, offered",
+    [
+        (b"\0GGML_CUDA_KEEPALIVE_FILL\0", None, True),
+        (b"\0GGML_CUDA_KEEPALIVE_FILL\0", "1", False),
+        (b"\0GGML_CUDA_KEEPALIVE\0", None, False),
+    ],
+)
+def test_warning_offers_the_wait_fill_only_when_the_build_has_it(
+    tmp_path, monkeypatch, lib, env, offered
+):
+    (tmp_path / "ggml-cuda.dll").write_bytes(lib)
+    monkeypatch.setattr(llama_cpp, "_llama_lib_dir", lambda binary: tmp_path)
+    monkeypatch.delenv(gic.KEEPALIVE_FILL_ENV, raising = False)
+    if env is not None:
+        monkeypatch.setenv(gic.KEEPALIVE_FILL_ENV, env)
+    backend, _started = _watched_on_windows(tmp_path, monkeypatch, [0, 1], gpu_ids = [0, 1])
+    monitor = backend._idle_clock_monitor
+    monitor._read_slots = iter([_slots(10), _slots(12)]).__next__
+    monitor._query_rows = lambda ids: _rows(*(_P8_IDLE.format(i = i) for i in range(2)))
+    assert monitor.step() is True
+    assert (f"{gic.KEEPALIVE_FILL_ENV}=1" in monitor.warned) is offered
 
 
 def test_auto_watches_only_the_cards_it_picked(tmp_path, monkeypatch):
