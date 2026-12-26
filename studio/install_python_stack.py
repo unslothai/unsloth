@@ -2747,24 +2747,22 @@ def _installed_rocm_wheel_family() -> str | None:
                 return _fam
     except Exception:
         pass
-    # The multi-arch build that RX 9000 cards get on Linux names no family; its two kernel packs do.
-    if not IS_WINDOWS:
-        try:
-            from importlib import metadata
-            for _gfx in _RX9000_GFX:
-                metadata.version(f"amd-torch-device-{_gfx}")
-            return "gfx120x-all"
-        except Exception:
-            pass
     # No `rocm` meta-package: use the runtimes on disk only when exactly one is present.
     try:
         from importlib import metadata
 
-        _found = set()
+        _found, _packs = set(), set()
         for _dist in metadata.distributions():
-            _fam = _rocm_family_token((_dist.metadata["Name"] or "").strip())
+            _name = (_dist.metadata["Name"] or "").strip()
+            _fam = _rocm_family_token(_name)
             if _fam:
                 _found.add(_fam)
+            _pack = re.fullmatch(r"amd[-_]torch[-_]device[-_](gfx[0-9a-f]+)", _name.lower())
+            if _pack:
+                _packs.add(_pack[1])
+        # The RX 9000 build names no family; its two kernel packs do. A `device-all` build has others too.
+        if not IS_WINDOWS and _packs == _RX9000_GFX:
+            return "gfx120x-all"
         if len(_found) == 1:
             return _found.pop()
     except Exception:

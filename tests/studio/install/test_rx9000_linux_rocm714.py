@@ -9,6 +9,7 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -162,6 +163,8 @@ def test_studio_leaves_the_rest(linux, monkeypatch):
         ),
         (["rocm-sdk-libraries==7.14.1; extra == 'libraries'"], ("gfx1201",), None),
         (["rocm-sdk-libraries==7.14.1; extra == 'libraries'"], (), None),
+        # A `device-all` build serves every card.
+        (["rocm-sdk-libraries==7.14.1"], ("gfx1100", "gfx1200", "gfx1201"), None),
         # Left behind by an earlier install: `rocm` names what is active.
         (["rocm-sdk-libraries-gfx1151==7.13.0"], ("gfx1200", "gfx1201"), "gfx1151"),
     ],
@@ -169,14 +172,11 @@ def test_studio_leaves_the_rest(linux, monkeypatch):
 def test_the_new_build_counts_as_the_rx_9000_family(linux, monkeypatch, requires, packs, family):
     """So an update keeps it, and a card of another family still gets its own wheels."""
 
-    def version(name):
-        if name in {f"amd-torch-device-{gfx}" for gfx in packs}:
-            return "2.11.0+rocm7.14.1"
-        raise metadata.PackageNotFoundError(name)
-
+    # `gfx12-0` holds what both chips share.
+    names = [f"amd-torch-device-{gfx}" for gfx in (*packs, "gfx12-0")]
+    dists = [SimpleNamespace(metadata = {"Name": name}) for name in ("torch", *names)]
     monkeypatch.setattr(metadata, "requires", lambda name: requires if name == "rocm" else ["rocm"])
-    monkeypatch.setattr(metadata, "version", version)
-    monkeypatch.setattr(metadata, "distributions", lambda: [])
+    monkeypatch.setattr(metadata, "distributions", lambda: dists)
     assert stack._installed_rocm_wheel_family() == family
     if family == "gfx120x-all":
         assert stack._already_on_amd_arch_leaf("gfx120X-all", "2.11.0+rocm7.14.1")
