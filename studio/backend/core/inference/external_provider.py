@@ -83,6 +83,9 @@ _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
         "qwencloud",
         "xai",
         "azure",
+        # The OpenAI preset only reaches Chat Completions on self-hosted bases; managed
+        # cloud stays on Responses and reports usage there.
+        "openai",
     }
 )
 
@@ -330,8 +333,15 @@ def caches_at_the_last_block(
     )
 
 
+# api.openai.com plus one region label for data residency (us., eu., jp., gb., ae., ...;
+# developers.openai.com/api/docs/guides/data-residency). OpenAI owns the zone, so new regions
+# need no list update. Anchored at both ends: a suffix lookalike such as api.openai.com.evil.test
+# or evil-api.openai.com stays on the self-hosted Chat Completions path.
+_OPENAI_CLOUD_HOST = re.compile(r"(?:[a-z0-9-]+\.)?api\.openai\.com")
+
+
 def _is_azure_openai_host(host: str) -> bool:
-    return host.endswith((".openai.azure.com", ".services.ai.azure.com"))
+    return host.rstrip(".").endswith((".openai.azure.com", ".services.ai.azure.com"))
 
 
 def _is_openai_family_cloud(base_url: Optional[str]) -> bool:
@@ -339,12 +349,28 @@ def _is_openai_family_cloud(base_url: Optional[str]) -> bool:
     if not base_url:
         return False
     try:
-        host = (urlparse(base_url).hostname or "").lower()
+        host = (urlparse(base_url).hostname or "").lower().rstrip(".")
     except Exception:
         return False
     if not host:
         return False
-    return host == "api.openai.com" or _is_azure_openai_host(host)
+    return bool(_OPENAI_CLOUD_HOST.fullmatch(host)) or _is_azure_openai_host(host)
+
+
+def resolve_provider_api_type(
+    provider_type: Optional[str], base_url: Optional[str], api_type: Optional[str]
+) -> str:
+    """The wire protocol a connection actually speaks.
+
+    Custom connections keep their explicit choice. The OpenAI preset uses Responses only on
+    managed OpenAI/Azure hosts or when the connection explicitly opts in; every other base
+    keeps Chat Completions. Other presets never switch protocol through this field."""
+    chosen = api_type or "chat_completions"
+    if provider_type == "custom":
+        return chosen
+    if provider_type == "openai" and (chosen == "responses" or _is_openai_family_cloud(base_url)):
+        return "responses"
+    return "chat_completions"
 
 
 # Family is [a-z]+ so 3-5 ids do not parse as 5; minor is capped at 2 digits so dates are not minors.
@@ -2107,8 +2133,6 @@ class ExternalProviderClient:
         if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
             raise ValueError("GitHub Copilot subscription routing is fixed.")
         self.provider_type = provider_type
-        self.request_usage = request_usage and provider_type == "custom"
-        self.api_type = api_type if provider_type == "custom" else "chat_completions"
         self.reasoning_config = (
             normalize_provider_reasoning_config(reasoning_config)
             if provider_type == "custom"
@@ -2116,7 +2140,6 @@ class ExternalProviderClient:
         )
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
         self._header_vars: dict[str, str] = {}
-        validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
         from core.inference.providers import validate_provider_base_url
 
         self.base_url = (
@@ -2127,6 +2150,14 @@ class ExternalProviderClient:
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
         self._first_token_minutes = first_token_timeout_minutes
+        # One decision for endpoint, message shape, reasoning and usage.
+        self.api_type = resolve_provider_api_type(provider_type, self.base_url, api_type)
+        self.request_usage = (
+            bool(request_usage)
+            and provider_type == "custom"
+            and self.api_type == "chat_completions"
+        )
+        validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
             _parsed_base = urlparse(self.base_url)
@@ -2322,7 +2353,11 @@ class ExternalProviderClient:
             and self.api_type == "responses"
             and _is_openai_family_cloud(self.base_url)
         )
-        if self.provider_type in _TEMPLATE_APPLYING_PROVIDERS and not managed_custom_responses:
+        # A self-hosted OpenAI chat endpoint applies the same templates as a Custom connection.
+        template_provider = self.provider_type
+        if template_provider == "openai" and self.api_type == "chat_completions":
+            template_provider = "custom"
+        if template_provider in _TEMPLATE_APPLYING_PROVIDERS and not managed_custom_responses:
             from core.inference.chat_template_helpers import (
                 neutralize_control_markup_in_messages,
                 neutralize_tool_descriptions,
@@ -2387,8 +2422,12 @@ class ExternalProviderClient:
                 yield line
             return
 
-        # gpt-5.x 404 on /v1/chat/completions, so all OpenAI traffic goes via /v1/responses.
-        if self.provider_type == "openai" or self.api_type == "responses":
+        # gpt-5.x 404 on /v1/chat/completions, so official OpenAI traffic goes via /v1/responses.
+        # The resolved api_type keeps a self-hosted OpenAI-compatible server (llama.cpp, vLLM,
+        # LM Studio) on Chat Completions while managed cloud and explicit opts-in stay on
+        # Responses. Its Responses shim rejects replayed reasoning/tool items
+        # ("item['content'] is not an array"), which broke every turn after a tool call.
+        if self.api_type == "responses":
             async for line in self._stream_openai_responses(
                 messages,
                 model,
@@ -2468,10 +2507,14 @@ class ExternalProviderClient:
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
+        # Studio's external proxy answers SSE even when the caller asked stream=false; the OpenAI
+        # Responses path always streamed upstream for the same reason. Keep the Chat Completions
+        # path streaming too, or a JSON completion reaches the SSE frame as bare, undeliverable text.
+        upstream_stream = True if self.provider_type == "openai" else stream
         body: dict[str, Any] = {
             "model": model,
             "messages": _vllm_reasoning_turns(messages) if served_kind == "vllm" else messages,
-            "stream": stream,
+            "stream": upstream_stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
         }
@@ -2481,7 +2524,7 @@ class ExternalProviderClient:
         if top_p is not None:
             body["top_p"] = top_p
         # Only alongside stream=True: the field is rejected on a non-streaming request.
-        if stream and (
+        if upstream_stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
             or self.request_usage
@@ -2544,6 +2587,10 @@ class ExternalProviderClient:
             _apply_deepseek_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type in ("qwen", "qwencloud"):
             _apply_qwen_reasoning_controls(body, enable_thinking)
+        elif self.provider_type == "openai":
+            # Only the self-hosted Chat Completions path reaches here (cloud is Responses).
+            # Standard field; servers that do not reason ignore it.
+            _apply_passthrough_reasoning_effort(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "huggingface":
             _apply_passthrough_reasoning_effort(body, enable_thinking, reasoning_effort)
         elif provider_info.get("reasoning_effort_values"):
