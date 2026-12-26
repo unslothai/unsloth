@@ -57541,14 +57541,11 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
-                # Not for NVIDIA on Windows: with the folder the first prompt took 290 ms instead of 222 (RTX 5090).
+                # Not for NVIDIA: with the folder the first prompt took 290 ms instead of 222 (RTX 5090, Windows).
                 if (
                     is_vulkan_backend
                     and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary))
-                    and not (
-                        sys.platform == "win32"
-                        and _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
-                    )
+                    and not _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
                 ):
                     env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
                     logger.info(

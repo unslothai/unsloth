@@ -98,9 +98,14 @@ def test_which_launches_use_nvidia_cards_only(cards, argv, env, only):
 
 @pytest.mark.parametrize(
     "platform, card, on",
-    [("win32", _RTX, False), ("win32", _RADEON, True), ("linux", _RTX, True)],
+    [
+        ("win32", _RTX, False),
+        ("win32", _RADEON, True),
+        ("linux", _RTX, False),
+        ("linux", _RADEON, True),
+    ],
 )
-def test_nvidia_on_windows_starts_without_the_folder(tmp_path, monkeypatch, platform, card, on):
+def test_nvidia_starts_without_the_folder(tmp_path, monkeypatch, platform, card, on):
     from .test_vulkan_nvidia_full_card import _child_env
 
     monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
