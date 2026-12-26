@@ -4,6 +4,7 @@
 """One warning at the start of training names the text that the chat template leaves out of the dataset."""
 
 import logging
+import types
 
 import pytest
 
@@ -91,6 +92,48 @@ def test_text_rendered_before_the_trainer_warns_once(warnings_):
         tokenizer.apply_chat_template(row, tokenize = False)
     (message,) = warnings_
     assert "tool calls, tool results." in message
+
+
+def test_text_rendered_by_workers_warns_once_after_an_earlier_pool(tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    monkeypatch.setattr(drops, "_warned", set())
+    folder = types.SimpleNamespace(gettempdir = lambda: str(tmp_path))
+    monkeypatch.setattr(drops, "tempfile", folder)
+
+    class Append(logging.Handler):
+        def emit(self, record):
+            with open(seen, "a", encoding = "utf-8") as file:
+                file.write(record.getMessage() + "\n")
+
+    handler = Append()
+    drops.logger.addHandler(handler)
+    tokenizer, rows = _tokenizer(PLAIN), _rows(8, calls = 8)
+    data = Dataset.from_dict({"id": list(range(8))})
+    try:
+        data.map(lambda row: {"same": row["id"]}, num_proc = 2)
+        for _ in range(2):
+            data.map(
+                lambda row: {
+                    "text": tokenizer.apply_chat_template(rows[row["id"]], tokenize = False)
+                },
+                num_proc = 2,
+                load_from_cache_file = False,
+            )
+    finally:
+        drops.logger.removeHandler(handler)
+    (message,) = seen.read_text(encoding = "utf-8").splitlines()
+    assert "tool calls, tool results." in message
+
+
+def test_a_template_with_only_the_last_question_loses_nothing_of_a_short_chat(warnings_):
+    template = PLAIN.replace("in messages if", "in messages[-2:] if")
+    short = _rows(4, calls = 0)
+    with drops.counting_dropped_text("some/model"):
+        _tokenizer(template).apply_chat_template(short, tokenize = False)
+    assert warnings_ == []
+    with drops.counting_dropped_text("some/model"):
+        _tokenizer(template).apply_chat_template([*short, [*short[0], *short[1]]], tokenize = False)
+    assert ": messages (1 chats)." in warnings_[0]
 
 
 def test_nothing_is_said_when_nothing_is_lost(warnings_):

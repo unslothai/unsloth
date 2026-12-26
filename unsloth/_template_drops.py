@@ -31,6 +31,8 @@ _LABELS = {
 }
 # The prompt of the model opens a think block, the training row of an answer without reasoning has none.
 _NO_THINK_BLOCK = "no_think_block"
+# Only chats of more than one question lose messages.
+_LONG_CHATS = "long_chats"
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
 # These render chats of their own to study the template.
 _PROBE_MODULES = ("trl.chat_template_utils", "unsloth.models._trl_tool_templates")
@@ -104,7 +106,8 @@ def dropped_by_template(chat_template, render):
     _probing.on = True
     try:
         found = {
-            "messages": any(missing(chat, marker) for marker in ("Uone", "Aone", "Utwo", "Atwo")),
+            "messages": any(missing(chat[:2], marker) for marker in ("Uone", "Aone")),
+            _LONG_CHATS: any(missing(chat, marker) for marker in ("Uone", "Aone", "Utwo", "Atwo")),
             "system": missing(system, "Sone") or missing(system, "Uone"),
             "calls": missing(called, "Ccall"),
             "results": missing(called, "Rone"),
@@ -125,8 +128,10 @@ def dropped_by_template(chat_template, render):
 
 def _dropped_from(row, tools, dropped):
     kinds = {"messages"} & dropped
+    questions = 0
     for turn in filter(lambda turn: isinstance(turn, dict), row):
         role = turn.get("role")
+        questions += role == "user"
         if role == "system" and turn.get("content"):
             kinds.add("system")
         elif role in ("tool", "tool_results"):
@@ -143,7 +148,10 @@ def _dropped_from(row, tools, dropped):
         kinds.add("inline")
     else:
         kinds.add(_NO_THINK_BLOCK)
-    return kinds & dropped
+    kinds &= dropped
+    if questions > 1 and _LONG_CHATS in dropped:
+        kinds.add("messages")
+    return kinds
 
 
 def _from_a_probe():
@@ -203,7 +211,7 @@ def note_dropped_text(conversations, tools, chat_template, render):
         return
     if path is None:
         # The user renders the text column. The rows are not known to be all of the dataset: no number.
-        if _first_worker():
+        if _first_worker(chat_template):
             _warned.add(chat_template)
             _warn("this chat template", dict.fromkeys(",".join(found.values()).split(",")))
         return
@@ -220,12 +228,31 @@ def note_dropped_text(conversations, tools, chat_template, render):
 _warned = set()
 
 
-def _first_worker():
+def _first_worker(chat_template):
+    """The workers of one parent agree through a file, since their numbers go on from pool to pool."""
     try:
         from multiprocess import current_process
     except ImportError:
         from multiprocessing import current_process
-    return getattr(current_process(), "_identity", ())[-1:] in ((), (1,))
+    if not getattr(current_process(), "_identity", ()):
+        return True
+    parent = os.getppid()
+    try:
+        import psutil
+
+        # A later process can get the same number.
+        parent = f"{parent}_{psutil.Process(parent).create_time()}"
+    except Exception:
+        pass
+    key = zlib.crc32(chat_template.encode("utf-8", "replace"))
+    try:
+        path = os.path.join(tempfile.gettempdir(), f"unsloth_template_drops_{parent}_{key}")
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _warn(template, counts):
