@@ -6792,7 +6792,7 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        if (hosted && res.images.length < batchSize) {
+        if (hosted && res.images.length < batchSize && !cancelRequested.current) {
           toast.warning(`${hosted.label} made ${res.images.length} of ${batchSize} images`, {
             description: "The others were refused or failed.",
           });

@@ -239,6 +239,59 @@ def test_a_size_written_as_zero_is_left_out(chat):
     assert "width" not in calls[1][0].model_fields_set
 
 
+def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
+    from core.inference import chat_media_swap
+
+    run, calls, _workdir = chat
+    exif, photo = Image.Exif(), io.BytesIO()
+    exif[0x0112] = 6
+    Image.new("RGB", (6000, 3000), "red").save(photo, format = "JPEG", exif = exif)
+    token = chat_media_swap.attached_pictures.set(
+        (f"data:image/jpeg;base64,{_b64(photo.getvalue())}",)
+    )
+    try:
+        run({"prompt": "make it night", "edit_image": "attached-1"})
+    finally:
+        chat_media_swap.attached_pictures.reset(token)
+    sent = Image.open(io.BytesIO(base64.b64decode(calls[0][0].init_image)))
+    assert sent.size == (2048, 4096) and not sent.getexif().get(0x0112)
+
+
+def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat):
+    from core.inference import chat_media_swap, generate_image_tool
+
+    run, calls, _workdir = chat
+    token = chat_media_swap.connected_orders.set([])
+    try:
+        said = [run({"prompt": "a fox"}) for _ in range(12)]
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+    assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
+    assert "ask the user" in said[-1] and said[9].startswith("Generated")
+
+
+def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
+    from core.inference import generate_image_tool, image_gallery
+    from routes import inference as routes
+
+    _run_tool, _calls, workdir = chat
+    draw, arrived = routes._external_image_generation, threading.Event()
+
+    async def slow(body, request):
+        await asyncio.sleep(1.5)
+        done = await draw(body, request)
+        arrived.set()
+        return done
+
+    monkeypatch.setattr(routes, "_external_image_generation", slow)
+    text = generate_image_tool.run_generate_image(
+        {"prompt": "a fox"}, workdir = str(workdir), timeout = 1
+    )
+    assert "Do not order it again" in text and not text.startswith("Error")
+    assert arrived.wait(5)
+    assert len(list(image_gallery.gallery_dir().glob("*.png"))) == 1
+
+
 @pytest.mark.parametrize("owner,code", [(True, None), (False, 403)])
 def test_a_connected_generator_works_for_the_owner_beside_other_accounts(monkeypatch, owner, code):
     from fastapi import HTTPException
@@ -286,3 +339,123 @@ def test_chat_edits_only_its_own_pictures(chat, name):
     (workdir / ".hidden").write_bytes(_png())
     assert "no picture named" in run({"prompt": "x", "edit_image": name})
     assert calls == []
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
+    from core.inference import image_gallery
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(routes, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-secret-key")
+    monkeypatch.setattr(routes, "_request_has_api_key", lambda _request: False)
+    urls = {"openai": OPENAI, "gemini": GEMINI}
+    monkeypatch.setattr(
+        routes.providers_db,
+        "get_provider",
+        lambda pid: {
+            "provider_type": pid,
+            "display_name": pid,
+            "base_url": urls[pid],
+            "is_enabled": True,
+        },
+    )
+
+    def connect(handler):
+        client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+        monkeypatch.setattr(external_provider, "_client", lambda: client)
+
+    async def draw(
+        provider,
+        n = 1,
+        request = SimpleNamespace(scope = {}),
+        **fields,
+    ):
+        from models.inference import DiffusionGenerateRequest
+
+        model = {"openai": "gpt-image-2.6-flare", "gemini": "gemini-nano-banana-3"}[provider]
+        body = DiffusionGenerateRequest(
+            prompt = "a fox", provider_id = provider, model = model, batch_size = n, **fields
+        )
+        return (await routes._external_image_generation(body, request)).images
+
+    return SimpleNamespace(connect = connect, draw = draw, folder = tmp_path, routes = routes)
+
+
+def _gemini_reply(data):
+    parts = [{"inlineData": {"data": data}}]
+    return httpx.Response(200, json = {"candidates": [{"content": {"parts": parts}}]})
+
+
+@pytest.mark.parametrize("item", [{"b64_json": "eA=="}, {"url": "https://h/a.png"}])
+def test_one_unusable_picture_does_not_lose_the_paid_ones(page, item):
+    good = {"b64_json": _b64(_png())}
+    page.connect(lambda _request: httpx.Response(200, json = {"data": [good, item, good]}))
+    assert len(asyncio.run(page.draw("openai", 3))) == 2
+    page.connect(lambda _request: httpx.Response(200, json = {"data": [item]}))
+    with pytest.raises(page.routes.HTTPException, match = "usable image"):
+        asyncio.run(page.draw("openai"))
+
+
+def test_stop_keeps_the_pictures_that_already_arrived(page):
+    async def run():
+        orders, waiting = [], asyncio.Event()
+
+        async def handler(request):
+            orders.append(request)
+            if len(orders) == 3:
+                waiting.set()
+                await asyncio.sleep(30)
+            return _gemini_reply(_b64(_png()))
+
+        page.connect(handler)
+        drawing = asyncio.create_task(page.draw("gemini", 3))
+        await asyncio.wait_for(waiting.wait(), 5)
+        await asyncio.sleep(0.05)
+        assert page.routes._stop_external_image_runs() is True
+        return await asyncio.wait_for(drawing, 5)
+
+    assert len(asyncio.run(run())) == 2
+    assert len(list(page.folder.glob("*.png"))) == 2
+
+
+def test_a_chat_stopped_while_the_picture_is_saved_keeps_it(page, monkeypatch):
+    decode, begun = page.routes._decode_external_images, threading.Event()
+
+    def slow(encoded):
+        begun.set()
+        threading.Event().wait(0.3)
+        return decode(encoded)
+
+    monkeypatch.setattr(page.routes, "_decode_external_images", slow)
+    page.connect(lambda _request: _gemini_reply(_b64(_png())))
+
+    async def run():
+        drawing = asyncio.create_task(page.draw("gemini", request = None))
+        await asyncio.to_thread(begun.wait, 5)
+        drawing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drawing
+        await asyncio.gather(*page.routes._external_image_saves)
+
+    asyncio.run(run())
+    assert len(list(page.folder.glob("*.png"))) == 1
+
+
+def test_stop_on_the_images_page_spares_a_chat_picture(page):
+    async def run():
+        ordered = asyncio.Event()
+
+        async def handler(_request):
+            ordered.set()
+            await asyncio.sleep(0.2)
+            return _gemini_reply(_b64(_png()))
+
+        page.connect(handler)
+        drawing = asyncio.create_task(page.draw("gemini", request = None))
+        await asyncio.wait_for(ordered.wait(), 5)
+        assert page.routes._external_image_run_active() is False
+        assert page.routes._stop_external_image_runs() is False
+        return await drawing
+
+    assert len(asyncio.run(run())) == 1

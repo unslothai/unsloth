@@ -22,6 +22,11 @@ from core.inference.hosted_images import Choice, error_text
 class HostedVideoError(RuntimeError):
     """The provider made no usable clip; the message is safe to show."""
 
+    status: Optional[int] = None
+
+
+_UNREAD = "The provider's answer could not be read."
+
 
 class Unreachable(HostedVideoError):
     """Worth asking again. ``refused``: the provider is known not to have taken the request."""
@@ -644,6 +649,8 @@ def _gemini_report(payload: dict) -> Report:
     status = payload.get("status")
     if status == "in_progress":
         return Report()
+    if status is None:
+        raise Unreachable(_UNREAD)
     if status != "completed":
         raise _refusal(payload.get("errors") or payload.get("error"))
     said = []
@@ -930,11 +937,13 @@ async def _ask(
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise Unreachable(f"Could not reach the provider ({type(exc).__name__}).") from None
     if not 200 <= status < 300:
-        raise _http_failure(client, status, bytes(raw))
+        failure = _http_failure(client, status, bytes(raw))
+        failure.status = status
+        raise failure
     try:
         payload = await asyncio.to_thread(json.loads, bytes(raw)) if raw else {}
     except (ValueError, RecursionError):
-        raise Unreachable("The provider's answer could not be read.") from None
+        raise Unreachable(_UNREAD) from None
     return _dict(payload)
 
 
@@ -956,8 +965,17 @@ async def submit(client: Any, spec: HostedVideoModel, order: Order) -> tuple[Any
     if not handle or not isinstance(handle, (str, int, dict)):
         refusal = _refusal(payload.get("error"), "The provider did not start a job for this clip.")
         raise HostedVideoError(_without_key(client, str(refusal)))
-    done = payload.get("status") == "completed"
-    return handle, api.report(payload) if done else None
+    try:
+        return handle, _report(api, payload) if payload.get("status") == "completed" else None
+    except HostedVideoError:
+        return handle, None
+
+
+def _report(api: _Api, payload: dict) -> Report:
+    try:
+        return api.report(payload)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise Unreachable(_UNREAD) from None
 
 
 def _headers(api: _Api, spec: HostedVideoModel) -> dict[str, str]:
@@ -976,9 +994,13 @@ async def poll(client: Any, spec: HostedVideoModel, handle: Any) -> Report:
             payload = await _ask(client, "GET", path, _headers(api, spec))
     except HostedVideoError as exc:
         # The clip is paid for by now, so a failed read never ends it by itself; only its own report does.
-        raise Unreachable(str(exc)) from None
+        failure = Unreachable(str(exc))
+        failure.status = exc.status
+        raise failure from None
     try:
-        return api.report(payload)
+        return _report(api, payload)
+    except Unreachable:
+        raise
     except HostedVideoError as exc:
         raise HostedVideoError(_without_key(client, str(exc))) from None
 
@@ -994,13 +1016,14 @@ def known_model(api: Any, model: Any) -> Optional[HostedVideoModel]:
 
 
 async def cancel(client: Any, spec: HostedVideoModel, handle: Any) -> bool:
+    """False also for a clip that was finished first."""
     api = _APIS[spec.api]
     if api.cancel is None:
         return False
     try:
         path = api.cancel.format(quote(str(handle), safe = ""))
-        await _ask(client, "POST", path, _headers(api, spec), {})
-        return True
+        answer = await _ask(client, "POST", path, _headers(api, spec), {})
+        return answer.get("status") != "completed"
     except HostedVideoError:
         return False
 
