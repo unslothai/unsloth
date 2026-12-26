@@ -716,6 +716,84 @@ class TestEnsureFlashAttn:
         )
         assert mock_install_wheel.call_args.args[0] == url
 
+    OURS_WOA = "https://example.invalid/ours-win_arm64.whl"
+    NVIDIA_WOA = "https://example.invalid/nvidia-win_arm64.whl"
+
+    def _run_with_nvidias_woa_build(
+        self,
+        *,
+        importable,
+        returncodes = (),
+        published = True,
+        url = OURS_WOA,
+    ):
+        installed: list[str] = []
+        codes = iter(returncodes)
+
+        def fake_install(wheel_url, **kwargs):
+            assert kwargs["reinstall"] is True
+            installed.append(wheel_url)
+            return [("uv", subprocess.CompletedProcess(["uv"], next(codes), ""))]
+
+        with (
+            mock.patch.object(ips, "NO_TORCH", False),
+            mock.patch.object(ips, "IS_WINDOWS", True),
+            mock.patch.object(ips, "IS_MACOS", False),
+            mock.patch.object(ips, "USE_UV", True),
+            mock.patch.object(ips, "UV_NEEDS_SYSTEM", False),
+            # The module install_python_stack imported from, not this file's `utils` copy of it.
+            mock.patch.object(
+                sys.modules[ips.is_nvidia_woa_flash_attn.__module__],
+                "wheel_platform_tag",
+                return_value = "win_arm64",
+            ),
+            mock.patch.object(
+                ips, "_installed_distribution_version", return_value = "2.8.4+cu13torch2.15"
+            ),
+            mock.patch.object(
+                ips, "probe_torch_wheel_env", return_value = {"platform_tag": "win_arm64"}
+            ),
+            mock.patch.object(ips, "_build_flash_attn_wheel_url", return_value = url),
+            mock.patch.object(ips, "nvidia_woa_flash_attn_wheel_url", return_value = self.NVIDIA_WOA),
+            mock.patch.object(ips, "url_exists", return_value = published),
+            mock.patch.object(ips, "install_wheel", side_effect = fake_install),
+            mock.patch.object(ips, "_flash_attn_importable", side_effect = importable),
+            mock.patch.object(ips, "_remove_stale_flash_attn") as remove,
+            mock.patch.object(ips, "_step"),
+        ):
+            ips._ensure_flash_attn()
+        return installed, remove.call_count
+
+    def test_nvidias_woa_build_is_replaced_by_ours(self):
+        assert self._run_with_nvidias_woa_build(importable = [True, True], returncodes = [0]) == (
+            [self.OURS_WOA],
+            0,
+        )
+
+    @pytest.mark.parametrize(
+        "case", [{"published": False}, {"published": None}, {"url": NVIDIA_WOA}]
+    )
+    def test_nvidias_woa_build_stays_where_ours_is_not_published(self, case):
+        assert self._run_with_nvidias_woa_build(importable = [True], **case) == ([], 0)
+
+    def test_a_failed_download_keeps_nvidias_working_build(self):
+        installed, removed = self._run_with_nvidias_woa_build(
+            importable = [True, True], returncodes = [1]
+        )
+        assert (installed, removed) == ([self.OURS_WOA], 0)
+
+    def test_a_rejected_replacement_brings_nvidias_build_back(self):
+        installed, removed = self._run_with_nvidias_woa_build(
+            importable = [True, False, True], returncodes = [0, 0]
+        )
+        assert (installed, removed) == ([self.OURS_WOA, self.NVIDIA_WOA], 0)
+
+    def test_a_copy_that_cannot_be_restored_is_removed(self):
+        installed, removed = self._run_with_nvidias_woa_build(
+            importable = [True, False, False], returncodes = [0, 1]
+        )
+        assert (installed, removed) == ([self.OURS_WOA, self.NVIDIA_WOA], 1)
+
     def test_windows_without_a_wheel_notes_it_quietly(self):
         notes: list[str] = []
         steps: list[tuple[str, str]] = []

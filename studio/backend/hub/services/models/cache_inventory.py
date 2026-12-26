@@ -776,6 +776,7 @@ def _scan_cached_gguf(
                         gguf_snapshot = gguf_snapshot,
                         repo_info = repo_info,
                         hidden_infra = is_hidden_infra,
+                        stt_only = row_task == "automatic-speech-recognition",
                         # Only the audio runtime serves these, standalone repos included (Yue2, MiniMax).
                         tts_only = row_task in _AUDIO_ONLY_GGUF_TASKS,
                     )
