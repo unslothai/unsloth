@@ -3911,26 +3911,39 @@ def build_replica(module: Any, device: Any) -> Any:
     from .diffusion_attention import track_rocm_flash_replica
 
     track_rocm_flash_replica(module, replica, device)
-    _set_up_int8_kernels(replica, device)
+    _set_up_kernels(replica, device)
     return replica
 
 
-def _set_up_int8_kernels(replica: Any, device: Any) -> None:
-    """INT8 kernels are chosen per card: not set up for its own card, the copy runs PyTorch's slower path."""
+def _set_up_kernels(replica: Any, device: Any) -> None:
+    """Kernels are chosen per card: not set up for its own, a copy runs slower paths that round differently."""
+    if device.type != "cuda" or device.index is None or _rocm_torch():
+        return
     from loggers import get_logger
 
-    from . import diffusion_int8_gemm as gemm
+    from . import diffusion_flux_convrot_fused as flux
+    from .diffusion_int8_gemm import after_layer_split
 
-    marked = [m.__dict__ for m in replica.modules() if gemm._REC in m.__dict__]
-    if not marked or device.type != "cuda":
-        return
     logger = get_logger(__name__)
     try:
-        exact = any(d.get(gemm._EXACT) for d in marked)
         with _device_context(device):
-            gemm.install(replica, logger, device = device, exact = exact)
+            after_layer_split(replica, logger, copy_card = device.index)
+            if flux._rotated_count(replica) and (
+                flux.producer_probe_expected(replica) or flux.gelu_probe_expected(replica)
+            ):
+                flux._arm_cards(replica, logger)
     except Exception as exc:  # noqa: BLE001 - the copy keeps the slower path
-        logger.warning("diffusion.multigpu: no INT8 kernels for the copy on %s (%s)", device, exc)
+        logger.warning("diffusion.multigpu: no kernels for the copy on %s (%s)", device, exc)
+
+
+def _compiled_below_hook(module: Any) -> bool:
+    """compile_below_offload_hooks put the compiled forward into the hook, which a copy does not take along."""
+    ref = module.__dict__.get("_unsloth_below_hook_ref")
+    if ref is None or "_unsloth_compile_args" not in module.__dict__:
+        return False
+    from .diffusion_block_graph import _own_forward
+
+    return _own_forward(getattr(ref, "forward", None), module) is None
 
 
 def _copy_module(module: Any, device: Any) -> Any:
@@ -4051,7 +4064,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 and value.device.type == "cuda"
             ):
                 dst.__dict__[key] = value.to(device)
-        if getattr(src, "_compiled_call_impl", None) is not None:
+        if getattr(src, "_compiled_call_impl", None) is not None or _compiled_below_hook(src):
             recorded = src.__dict__.get("_unsloth_compile_args")
             dst._compiled_call_impl = None
             if recorded is None:
@@ -4072,7 +4085,12 @@ def _copy_module(module: Any, device: Any) -> Any:
 _SHARED_STATE_TYPES = frozenset({"NVFP4StepController", "StepPolicy"})
 # Copies of source-only caches would pin source-card tensors that no render clears.
 _SOURCE_ONLY_ATTRS = frozenset(
-    {"_unsloth_cond_cache", "_unsloth_rocm_flash_replicas", "_unsloth_adaln"}
+    {
+        "_unsloth_adaln",
+        "_unsloth_below_hook_ref",
+        "_unsloth_cond_cache",
+        "_unsloth_rocm_flash_replicas",
+    }
 )
 
 

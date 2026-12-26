@@ -5753,11 +5753,16 @@ def _swap_on(
     return count
 
 
-def after_layer_split(transformer: Any, logger: Any = None) -> dict:
-    """Run once a layer split placed the blocks, before the first forward; idempotent, no-op when not split."""
+def after_layer_split(
+    transformer: Any,
+    logger: Any = None,
+    copy_card: Optional[int] = None,
+) -> dict:
+    """Run once a layer split placed the blocks, before the first forward; idempotent, no-op when not split.
+    ``copy_card``: ``transformer`` is a whole copy on that card instead."""
     out: dict = {"cards": (), "gemm": 0}
-    cards = _split_cards(transformer)
-    if len(cards) < 2:
+    cards = _split_cards(transformer) if copy_card is None else (int(copy_card),)
+    if copy_card is None and len(cards) < 2:
         return out
     out["cards"] = cards
     try:
