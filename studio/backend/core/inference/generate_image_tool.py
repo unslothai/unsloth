@@ -33,6 +33,16 @@ ERR_TIMEOUT = "Error: image generation took too long and was stopped."
 ERR_OTHER_ACCOUNT = (
     "Error: another account is generating on the image model. Try again when it finishes."
 )
+# As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
+_MAX_CONNECTED_PER_REPLY = 10
+ERR_ENOUGH_ORDERED = (
+    f"Error: this reply already ordered {_MAX_CONNECTED_PER_REPLY} pictures on the user's own account. "
+    "Stop calling generate_image and ask the user before making more."
+)
+STILL_DRAWING = (
+    "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
+    "gallery when it arrives. Do not order it again; tell the user where to find it."
+)
 ERR_NO_LOOP = "Error: Unsloth Studio could not reach its server loop to run this tool. Try again."
 
 _DESCRIPTION = (
@@ -393,6 +403,42 @@ def connected_image_schema(model: str) -> dict:
     }
 
 
+_EDIT_SOURCE_MAX_SIDE = 4096
+_EDIT_SOURCE_MAX_PIXELS = 120_000_000
+
+
+def _within_max_side(source: str) -> str:
+    """A phone photo can be larger than any engine takes; nobody in a chat can resize it first."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from .image_orientation import exif_upright
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(source.rpartition(",")[2]))) as image:
+            width, height = image.size
+            if max(width, height) <= _EDIT_SOURCE_MAX_SIDE:
+                return source
+            if width * height > _EDIT_SOURCE_MAX_PIXELS:
+                raise ValueError(f"a picture of {width}x{height} pixels is too large to edit.")
+            side = (_EDIT_SOURCE_MAX_SIDE, _EDIT_SOURCE_MAX_SIDE)
+            image.draft("RGB", side)
+            kind, profile = image.format, image.info.get("icc_profile")
+            image = exif_upright(image)
+            image.thumbnail(side, Image.LANCZOS)
+            out = io.BytesIO()
+            if kind == "JPEG":
+                image.save(out, format = "JPEG", quality = 95, icc_profile = profile)
+            else:
+                image.save(out, format = "PNG", compress_level = 1)
+    except OSError:
+        # The run itself says that it cannot read the picture.
+        return source
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
 def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
     name = arguments.get("edit_image")
     if not isinstance(name, str) or not name.strip():
@@ -409,7 +455,7 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
             raise ValueError(f"there is no picture named '{name.strip()}' in this chat.")
         if len(pictures[at]) > _MAX_EDIT_SOURCE_BYTES * 4 // 3:
             raise ValueError(f"'{name.strip()}' is too large to edit.")
-        return {"workflow": "edit", "init_image": pictures[at]}
+        return {"workflow": "edit", "init_image": _within_max_side(pictures[at])}
     leaf = os.path.basename(name.strip().replace("\\", "/"))
     source = os.path.join(workdir, leaf)
     if not leaf or leaf.startswith(".") or os.path.islink(source) or not os.path.isfile(source):
@@ -663,7 +709,10 @@ def _run_connected(
     from routes.inference import _external_image_generation
     from utils.account_context import arun_as
 
+    from core.inference.chat_media_swap import connected_orders
+
     provider_id, model = connected
+    ordered = connected_orders.get()
 
     def side(name: str) -> int:
         value = arguments.get(name)
@@ -681,15 +730,37 @@ def _run_connected(
         )
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"
+    if ordered is not None:
+        if len(ordered) >= _MAX_CONNECTED_PER_REPLY:
+            return ERR_ENOUGH_ORDERED
+        ordered.append(model)
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _external_image_generation(request, None)), loop
     )
-    return _await_render(future, future.cancel, prompt, workdir, cancel_event, timeout, account)
+    return _await_render(
+        future,
+        future.cancel,
+        prompt,
+        workdir,
+        cancel_event,
+        timeout,
+        account,
+        late = STILL_DRAWING,
+    )
 
 
 def _await_render(
-    future, stop, prompt: str, workdir: str, cancel_event, timeout: Optional[float], account
+    future,
+    stop,
+    prompt: str,
+    workdir: str,
+    cancel_event,
+    timeout: Optional[float],
+    account,
+    *,
+    late: Optional[str] = None,
 ) -> str:
+    """``late``: the answer for a picture that goes on without this tool once the time is up."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -701,6 +772,8 @@ def _await_render(
         if cancel_event is not None and cancel_event.is_set():
             stopped = ERR_STOPPED
         elif time.monotonic() >= deadline:
+            if late:
+                return late
             stopped = ERR_TIMEOUT
         if stopped:
             stop()
@@ -726,8 +799,9 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
+    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
     text = (
-        f"Generated a {image.width}x{image.height} image (seed {image.seed}) and saved it as "
+        f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"
     )
     return (

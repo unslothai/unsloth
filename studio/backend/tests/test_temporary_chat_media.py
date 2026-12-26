@@ -502,3 +502,21 @@ def test_the_gallery_lock_can_be_taken_again_by_its_holder(tmp_path):
         assert gallery_flags._file_locked == {tmp_path}
     assert not gallery_flags._file_locked
     assert gallery_flags.is_archived(gallery_flags.read(tmp_path), "a")
+
+
+def test_a_temporary_chats_upload_is_not_kept(monkeypatch, tmp_path):
+    from core.inference import image_sources
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: tmp_path)
+    picture = "iVBORw0KGgo="
+    edit = {"prompt": "p", "workflow": "edit", "init_image": picture}
+    upload = DiffusionGenerateRequest(**edit, reference_images = [picture])
+    drawn = DiffusionGenerateRequest(**edit, source_image_id = "a")
+    assert in_chat(monkeypatch, lambda: routes._record_image_sources(upload)) is None
+    kept = in_chat(monkeypatch, lambda: routes._record_image_sources(drawn))
+    assert kept == {"init": {"id": "a"}}
+    assert not (tmp_path / image_sources.SOURCES_DIR).exists()
+    assert routes._record_image_sources(upload)["init"]["key"]
