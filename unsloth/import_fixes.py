@@ -2157,23 +2157,28 @@ def _has_inline_reasoning(content):
 
 
 @functools.lru_cache(maxsize = 64)
-def _writes_a_second_think_block(chat_template, render):
-    """True for Qwen3.8 and DeepSeek V4.1: they write <think></think> from reasoning_content before every reply, so
-    reasoning inside the content comes out as <think></think><think>...</think>. Qwen3 and 3.5 take it from the content."""
+def _turns_with_a_second_think_block(chat_template, render):
+    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
+    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
+    None, "last" (only replies after the last user turn) or "all"."""
     if "reasoning_content" not in chat_template or "<think>" not in chat_template:
-        return False
+        return None
 
-    def shown(**reply):
-        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **reply}]
+    def shown(first, *more):
+        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **first}, *more]
         text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
         return "".join(text.split())
 
+    inline = {"content": "<think>R</think>A"}
+    later = ({"role": "user", "content": "Q"}, {"role": "assistant", "content": "B"})
     try:
-        return "<think></think><think>R</think>A" in shown(content = "<think>R</think>A") and (
-            "<think>R</think>A" in shown(content = "A", reasoning_content = "R")
-        )
+        if "<think></think><think>R</think>A" not in shown(inline):
+            return None
+        if "<think>R</think>A" not in shown({"content": "A", "reasoning_content": "R"}):
+            return None
+        return "all" if "</think><think>R</think>A" in shown(inline, *later) else "last"
     except Exception:
-        return False
+        return None
 
 
 def _split_inline_reasoning(content):
@@ -2192,7 +2197,7 @@ def _split_inline_reasoning(content):
     return reasoning.strip(), answer.lstrip()
 
 
-def _inline_reasoning_as_field(conversations):
+def _inline_reasoning_as_field(conversations, turns):
     def separate(message):
         if not isinstance(message, dict) or message.get("role") != "assistant":
             return message
@@ -2201,12 +2206,20 @@ def _inline_reasoning_as_field(conversations):
         split = _split_inline_reasoning(message.get("content"))
         return {**message, "reasoning_content": split[0], "content": split[1]} if split else message
 
-    return [
-        [separate(message) for message in conversation]
-        if isinstance(conversation, (list, tuple))
-        else conversation
-        for conversation in conversations
-    ]
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            start = 0
+            if turns == "last":
+                users = [
+                    i
+                    for i, m in enumerate(conversation)
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ]
+                start = users[-1] + 1 if users else 0
+            conversation = [*conversation[:start], *map(separate, conversation[start:])]
+        result.append(conversation)
+    return result
 
 
 def _reasoning_under_template_names(conversations, fields):
@@ -2440,11 +2453,14 @@ def fix_gemma4_string_tool_arguments():
                     args = (decoded,) + args[1:]
                 else:
                     kwargs["conversations"] = decoded
-        if isinstance(chat_template, str) and _writes_a_second_think_block(chat_template, original):
+        turns = isinstance(chat_template, str) and _turns_with_a_second_think_block(
+            chat_template, original
+        )
+        if turns:
             if args:
-                args = (_inline_reasoning_as_field(args[0]),) + args[1:]
+                args = (_inline_reasoning_as_field(args[0], turns),) + args[1:]
             elif "conversations" in kwargs:
-                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"])
+                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"], turns)
         fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
         if fields:
             if args:

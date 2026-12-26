@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.8 and DeepSeek V4.1 write <think></think> before every reply unless the reasoning is a field of its own:
+"""Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> before every reply unless the reasoning is a field of its own:
 "<think>R</think>A" as content became <think></think><think>R</think>A in the training text."""
 
 import copy
@@ -83,6 +83,21 @@ def test_every_turn_and_tool_calls():
     }
     text = _render(ALWAYS_WRAPS, {"content": "<think>R</think>A"}, call)
     assert text == ONCE + "Q|<think>\nR\n</think>\n\n[CALL]|"
+
+
+def test_an_earlier_turn_that_is_written_as_it_is_keeps_its_reasoning():
+    """Qwen3-VL Thinking writes the block only after the last user turn and drops a separate field before it."""
+    last_only = ALWAYS_WRAPS.replace(
+        "        {{- '<think>\\n' + reasoning_content",
+        "        {%- if loop.index0 < messages|length - 1 %}{{- content }}\n"
+        "        {%- else %}{{- '<think>\\n' + reasoning_content",
+    ).replace(
+        "+ content }}\n        {%- if message.tool_calls",
+        "+ content }}{%- endif %}\n        {%- if message.tool_calls",
+    )
+    assert last_only != ALWAYS_WRAPS
+    text = _render(last_only, {"content": "<think>R</think>A"}, {"content": "<think>R</think>A"})
+    assert text == "Q|<think>R</think>A|" + ONCE
 
 
 def test_an_empty_block_is_not_doubled():
