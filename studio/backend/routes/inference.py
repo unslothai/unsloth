@@ -144,6 +144,7 @@ from core.inference.audio_errors import (
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
+from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
     estimate_message_tokens as _estimate_message_tokens,
@@ -207,6 +208,8 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_live_llama_timings,
     _report_stopping_word,
+    _switch_for_thoughts_that_fit,
+    _with_thoughts_that_fit,
     register_serving_backend,
     reasoning_effort_is_off,
     requested_video_fps,
@@ -2652,13 +2655,6 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
-def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
-    rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
-    if rule is None or payload.preserve_thinking is not None:
-        return body
-    return rule(body)
-
-
 def _without_promoted_thought_echo(llama_backend, payload, messages):
     """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
     strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
@@ -2701,15 +2697,9 @@ def _count_gguf_admission_prompt(
                 and trailing_assistant_resume_kind(messages) is not None
             )
             if _rolling_context_policy(payload) is None:
-                template_kwargs = _with_thoughts_that_fit(
-                    llama_backend,
-                    payload,
-                    {
-                        "messages": text_messages,
-                        "tools": tools,
-                        "chat_template_kwargs": template_kwargs,
-                    },
-                )["chat_template_kwargs"]
+                template_kwargs = _switch_for_thoughts_that_fit(
+                    llama_backend, text_messages, tools, template_kwargs
+                )
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -4830,48 +4820,35 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
-def _fill_preserve_thinking(payload, flags) -> None:
-    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
-        payload.preserve_thinking = True
-
-
-async def _fill_preserve_thinking_that_fits(
+async def _fill_preserve_thinking(
     backend, payload, info, flags, messages, system_prompt, *, counts: bool
 ) -> None:
-    if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
-        if info.get("chat_template_override_requested") and not info.get(
-            "chat_template_override_reason"
+    """A request without the field renders with the default that load and status report; thoughts only
+    Studio adds need a fit, or half of the window."""
+    if payload.preserve_thinking is not None or not flags.get("preserve_thinking_default"):
+        return
+    added, window = flags.get("adds_earlier_thoughts"), info.get("context_length")
+    overridden = info.get("chat_template_override_requested")
+    if added and overridden and not info.get("chat_template_override_reason"):
+        return
+    thoughts = any(message.get("reasoning_content") for message in messages)
+    if added and window and thoughts and _rolling_context_policy(payload) is None:
+        count = lambda: backend.count_chat_tokens(
+            messages,
+            system_prompt,
+            tools = payload.tools,
+            enable_thinking = payload.enable_thinking,
+            reasoning_effort = payload.reasoning_effort,
+            preserve_thinking = True,
+        )[0]
+        prompt = [messages, system_prompt, payload.tools]
+        # An engine refuses a prompt over its window, and not every one can count.
+        counts = counts and not is_managed_engine(info.get("engine"))
+        if not counts or not await asyncio.to_thread(
+            earlier_thoughts_fit, window // 2, prompt, count
         ):
             return
-        window = info.get("context_length")
-        if (
-            _rolling_context_policy(payload) is None
-            and window
-            and any(message.get("reasoning_content") for message in messages)
-        ):
-            # An engine refuses a prompt over its window, and not every one can count.
-            if not counts or is_managed_engine(info.get("engine")):
-                return
-            # No token is shorter than a character of this, so a short request is not counted.
-            size = len(json.dumps([messages, system_prompt, payload.tools], default = str))
-            if size > window // 2:
-                try:
-                    size, _ = await asyncio.to_thread(
-                        backend.count_chat_tokens,
-                        messages,
-                        system_prompt,
-                        tools = payload.tools,
-                        enable_thinking = payload.enable_thinking,
-                        reasoning_effort = payload.reasoning_effort,
-                        preserve_thinking = True,
-                    )
-                except Exception:
-                    logger.debug(
-                        "Counting a prompt with its earlier thoughts failed", exc_info = True
-                    )
-            if size > window // 2:
-                return
-    _fill_preserve_thinking(payload, flags)
+    payload.preserve_thinking = True
 
 
 def _detect_safetensors_features(
@@ -5715,12 +5692,8 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
-# Stores counts, lengths and digests of requests, never their text.
-_anthropic_counts: collections.deque[tuple[int, int, str]] = collections.deque(maxlen = 8)
-
-
-def _digest_of(text: str) -> str:
-    return _hashlib.sha256(text.encode()).hexdigest()
+# Stores counts, lengths and hashes of requests, never their text.
+_anthropic_counts: collections.deque[tuple[int, int, int]] = collections.deque(maxlen = 8)
 
 
 async def _anthropic_messages_that_fit(
@@ -5744,33 +5717,25 @@ async def _anthropic_messages_that_fit(
         prompt, tools = await _anthropic_studio_prompt(
             llama_backend, payload, request, messages, server_tools
         )
-    images = _anthropic_image_allowance(llama_backend, messages)
-    # Skip counting when safe, assuming no token is shorter than a character.
-    model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
-    text = json.dumps([*model, tools, prompt])[:-2]
-    spare = room - images - 2 - len(text)
-    if spare >= 0 or any(
-        length <= len(text) and counted - length <= spare and _digest_of(text[:length]) == digest
-        for counted, length, digest in list(_anthropic_counts)
-    ):
-        return messages
-    try:
-        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
-        count = await asyncio.to_thread(
-            lambda: llama_backend.count_chat_tokens(
-                prompt,
-                None,
-                tools or None,
-                strict = True,
-                chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
-            )
+    room -= _anthropic_image_allowance(llama_backend, messages)
+    model = getattr(llama_backend, "model_identifier", None)
+    text = json.dumps([model, _anthropic_reasoning_args(payload), tools, prompt])
+
+    def count() -> int:
+        # One that adds little to a counted request, or to an empty one, is not counted.
+        for tokens, length, start in [(0, 0, hash("")), *_anthropic_counts]:
+            if tokens + len(text) - length <= room and hash(text[:length]) == start:
+                return room
+        args = _resolved_anthropic_reasoning_args(llama_backend, payload, prompt)
+        kwargs = _anthropic_count_template_kwargs(llama_backend, args)
+        tokens = llama_backend.count_chat_tokens(
+            prompt, None, tools or None, strict = True, chat_template_kwargs = kwargs
         )
-        _anthropic_counts.append((count, len(text), _digest_of(text)))
-        if count + images <= room:
-            return messages
-    except Exception:
-        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
-    return await translate(False)
+        _anthropic_counts.append((tokens, len(text) - 2, hash(text[:-2])))
+        return tokens
+
+    fits = await asyncio.to_thread(earlier_thoughts_fit, room, None, count)
+    return messages if fits else await translate(False)
 
 
 def _anthropic_image_allowance(llama_backend, messages) -> int:
@@ -35678,40 +35643,36 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
-    _earlier_thoughts = set()
     # The page and a rolling chat; another caller who asks for them gets them as asked.
-    if (
-        payload.preserve_thinking
+    _earlier_thoughts = {
+        m["reasoning_content"]
+        for m in chat_messages
+        if m.get("reasoning_content")
+        and payload.preserve_thinking
         and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
         and (_rolling or _ui_events)
-    ):
-        _earlier_thoughts = {
-            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
-        }
+    }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = None,
+        default = 0,
     )
 
-    def _drop_earlier_thoughts(messages):
-        nonlocal _request_branch
-        client.earlier_thoughts_left = True
-        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
-        return _without_thoughts(messages, _earlier_thoughts)
-
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
-        """Earlier thoughts drop for the rest of the request once the prompt passes half the window, or less if compacting."""
+        """Earlier thoughts drop for the rest of the request once it is refused or passes half the window, or less if compacting."""
+        nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
         if not client.earlier_thoughts_left:
             size = _external_token_counter(payload, tools, _usage_anchor)(messages)
-            line = (_thought_window or 0) // 2
+            line = _thought_window // 2
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
             if size <= line:
                 return messages
-        return _drop_earlier_thoughts(messages)
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
 
     chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
     if _earlier_thoughts and not client.earlier_thoughts_left:
@@ -35723,7 +35684,8 @@ async def _proxy_to_external_provider(
             async def drop_thoughts():
                 if client.earlier_thoughts_left:
                     return None
-                bare = _drop_earlier_thoughts(messages)
+                client.earlier_thoughts_left = True
+                bare = _with_earlier_thoughts_that_fit(messages)
                 return lambda: _stream_chat(messages = bare, **options)
 
             return stream_with_overflow_retry(
@@ -38101,7 +38063,11 @@ async def produce_openai_chat_completions(
         cancel_on_disconnect = cancel_on_disconnect,
         stopped = stopped,
     )
-    from core.inference.chat_media_swap import attached_pictures, request_image_model
+    from core.inference.chat_media_swap import (
+        attached_pictures,
+        connected_orders,
+        request_image_model,
+    )
     from core.inference.temporary_media import temporary_chat
 
     connected_generator = hosted_images.parse_generator(payload.image_generator) is not None
@@ -38123,6 +38089,7 @@ async def produce_openai_chat_completions(
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     attached_pictures.set(_attached_pictures(payload))
+    connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -41540,7 +41507,7 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             _sf_model_info,
@@ -41731,7 +41698,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
-    await _fill_preserve_thinking_that_fits(
+    await _fill_preserve_thinking(
         backend,
         payload,
         _sf_model_info,
@@ -50580,7 +50547,7 @@ async def _mlx_count_chat_tokens(
     managed = is_managed_engine(entry.get("engine"))
     # A managed engine declines to count with preserve_thinking, so set it only if it changes the prompt.
     if managed and any(m.reasoning_content for m in payload.messages):
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -50865,7 +50832,7 @@ async def _mlx_count_chat_tokens(
         payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
             payload.enable_thinking, payload.reasoning_effort, _features, _template
         )
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -51482,13 +51449,13 @@ async def chat_count_tokens(
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
     if _takes_passthrough or _rolling_context_policy(payload) is None:
-        _priced = {
-            "messages": openai_messages,
-            "tools": openai_tools,
-            "chat_template_kwargs": _template_kwargs,
-        }
-        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, payload, _priced)
-        _template_kwargs = _priced["chat_template_kwargs"]
+        _template_kwargs = await asyncio.to_thread(
+            _switch_for_thoughts_that_fit,
+            llama_backend,
+            openai_messages,
+            openai_tools,
+            _template_kwargs,
+        )
 
     # Another tab's load can swap the tokenizer unseen, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -55870,7 +55837,7 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-    return _with_thoughts_that_fit(llama_backend, payload, body)
+    return _with_thoughts_that_fit(llama_backend, body)
 
 
 def _thought_budget_applies(body: dict, llama_backend) -> bool:
@@ -58703,6 +58670,8 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
 _remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
+# The loop holds only weak refs to tasks.
+_external_image_saves: set = set()
 
 
 def _external_image_run_active() -> bool:
@@ -58735,11 +58704,19 @@ def _stop_external_image_runs() -> bool:
 def _decode_external_images(encoded: list) -> list:
     from PIL import Image
 
-    images = []
+    images, failed = [], None
     for item in encoded:
-        image = Image.open(io.BytesIO(base64.b64decode(item)))
-        image.load()
-        images.append(image)
+        try:
+            image = Image.open(io.BytesIO(base64.b64decode(item)))
+            image.load()
+        except Exception as exc:  # noqa: BLE001 -- the pictures beside it are already paid for
+            failed = failed or exc
+        else:
+            images.append(image)
+    if failed is not None:
+        if not images:
+            raise failed
+        logger.warning("external_images.unusable_picture: kept %s of %s", len(images), len(encoded))
     return images
 
 
@@ -58967,18 +58944,22 @@ async def _external_image_generation(
             size = f"{body.width}x{body.height}",
         )
     )
-    _external_image_runs.setdefault(owner, set()).add(task)
+    if request is not None:
+        # The page's Stop and progress; chat stops its own picture, never another tab's.
+        _external_image_runs.setdefault(owner, set()).add(task)
     try:
         try:
             try:
                 encoded = await task
             except asyncio.CancelledError:
-                if task not in _stopped_external_image_runs:
+                if task.done() and not task.cancelled() and task.exception() is None:
+                    encoded = task.result()
+                elif task not in _stopped_external_image_runs:
                     task.cancel()
                     raise
-                from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-                raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
-            images = await asyncio.to_thread(_decode_external_images, encoded)
+                else:
+                    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+                    raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
         except HTTPException:
             raise
         except hosted_images.HostedImageError as exc:
@@ -59017,7 +58998,7 @@ async def _external_image_generation(
         created_at = time.time()
 
         @image_sources.saving()
-        def _persist() -> list[dict]:
+        def _persist(images: list) -> list[dict]:
             kept_sources = _record_image_sources(body)
             finished = [_snapback_edit(body, {"workflow": body.workflow}, im) for im in images]
             return list(
@@ -59058,11 +59039,24 @@ async def _external_image_generation(
                 )
             )
 
-        try:
-            records = await asyncio.to_thread(_persist)
-        except Exception as exc:
-            logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        async def _keep() -> list[dict]:
+            try:
+                images = await asyncio.to_thread(_decode_external_images, encoded)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code = 502, detail = "The image endpoint did not return a usable image."
+                ) from exc
+            try:
+                return await asyncio.to_thread(_persist, images)
+            except Exception as exc:
+                logger.error("diffusion.persist_failed: %s", exc)
+                raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+
+        # The pictures are paid for from here on: a Stop or a closed chat must not lose them.
+        keeping = asyncio.create_task(_keep())
+        _external_image_saves.add(keeping)
+        keeping.add_done_callback(_external_image_saves.discard)
+        records = await asyncio.shield(keeping)
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
     finally:
         runs = _external_image_runs.get(owner)
@@ -59436,11 +59430,14 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
-    from core.inference import image_gallery, image_sources
+    from core.inference import image_gallery, image_sources, temporary_media
 
     source_id = request.source_image_id
     if source_id and image_gallery.owned_image_path(source_id) is None:
         source_id = None
+    if temporary_media.temporary_chat.get() is not None:
+        # A temporary chat leaves nothing the user sent on the disk.
+        return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.init_image,
@@ -61727,7 +61724,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,

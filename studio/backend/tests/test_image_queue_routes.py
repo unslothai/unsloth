@@ -161,6 +161,16 @@ def test_clear_drops_queued_jobs_but_not_the_running_one(gated):
     assert order == ["running"]
 
 
+def test_the_queue_shows_the_users_words_not_a_tools_instruction(gated):
+    client, gates, order, _ = gated
+    client.post(QUEUE, json = {"prompt": "Replace the background", "saved_prompt": "Remove BG"})
+    jobs = _wait(client, lambda jobs: jobs[0]["status"] == "running")
+    assert jobs[0]["prompt"] == "Remove BG"
+    _gate(gates, "Replace the background").set()
+    _wait(client, lambda jobs: jobs[0]["status"] == "done")
+    assert order == ["Replace the background"]
+
+
 def test_a_model_swapped_in_after_queueing_fails_the_job(gated):
     client, gates, order, backend = gated
     real_status = backend.status

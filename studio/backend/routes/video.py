@@ -999,11 +999,26 @@ def _cloud_connect(account: AccountContext, generator: str):
     return connect
 
 
+def _follow_cloud_videos(account: AccountContext, again: bool = False) -> None:
+    """Also before an account's first order, which can come before the start got to its clips."""
+    from core.inference import hosted_video_jobs
+    from utils.paths import storage_roots
+
+    if not again and account.account_id in hosted_video_jobs._read:
+        return
+    try:
+        hosted_video_jobs.resume(
+            account.account_id,
+            storage_roots.workspace_root(),
+            functools.partial(_cloud_connect, account),
+        )
+    except Exception as exc:  # noqa: BLE001 -- one account's clips must not hold up another's
+        logger.warning("video.cloud_resume_failed: %s", type(exc).__name__)
+
+
 async def resume_cloud_videos() -> None:
     from auth import storage
-    from core.inference import hosted_video_jobs
     from utils.account_context import OWNER, bind_account, reset_account
-    from utils.paths import storage_roots
 
     def accounts() -> list:
         listed = [storage.get_account_by_id(row["account_id"]) for row in storage.list_accounts()]
@@ -1012,13 +1027,7 @@ async def resume_cloud_videos() -> None:
     for account in await asyncio.to_thread(accounts):
         token = bind_account(account)
         try:
-            hosted_video_jobs.resume(
-                account.account_id,
-                storage_roots.workspace_root(),
-                functools.partial(_cloud_connect, account),
-            )
-        except Exception as exc:  # noqa: BLE001 -- one account's clips must not hold up another's
-            logger.warning("video.cloud_resume_failed: %s", type(exc).__name__)
+            _follow_cloud_videos(account, again = True)
         finally:
             reset_account(token)
 
@@ -1038,14 +1047,21 @@ _named_answers: dict[tuple[str, str], asyncio.Future] = {}
 _NAMED_ANSWERS_KEPT = 256
 
 
-async def _answered_once(request_id: str, start) -> VideoGenerateResponse:
+async def _answered_once(
+    request_id: str,
+    start,
+    *,
+    hosted: bool = False,
+) -> VideoGenerateResponse:
     from core.inference import hosted_video_jobs
 
     key = (current_account_id(), request_id)
     if (earlier := _named_answers.get(key)) is not None:
         return await asyncio.shield(earlier)
-    if (job := hosted_video_jobs.by_request(*key)) is not None:
-        return _cloud_answer(job)
+    if hosted:
+        _follow_cloud_videos(current_account())
+        if (job := hosted_video_jobs.by_request(*key)) is not None:
+            return _cloud_answer(job)
     answer = _named_answers[key] = asyncio.get_running_loop().create_future()
     done = [k for k, future in _named_answers.items() if future.done()]
     for old in done[: max(0, len(_named_answers) - _NAMED_ANSWERS_KEPT)]:
@@ -1175,7 +1191,7 @@ async def generate_video(
         return await _generate_here(request, current_subject, hf_token, video_id)
 
     if request.request_id:
-        return await _answered_once(request.request_id, start)
+        return await _answered_once(request.request_id, start, hosted = bool(request.generator))
     return await start()
 
 
@@ -1446,6 +1462,7 @@ async def video_generate_progress(
 
     account_id = current_account_id()
     if video_id and (cloud := hosted_video_jobs.get(account_id, video_id)) is not None:
+        cloud.told = cloud.told or cloud.ended
         return VideoGenerateProgressResponse(**cloud.progress())
     answer = await _local_generate_progress(video_id, preview)
     if video_id or getattr(answer, "active", False):
@@ -3725,6 +3742,16 @@ def _own_video_queue() -> VideoQueueResponse:
                 generator = job.generator,
             )
             for job in hosted_video_jobs.running(account_id)
+        ],
+        failed_unseen = [
+            HostedVideoRunning(
+                video_id = job.id,
+                prompt = job.order.prompt,
+                created_at = int(job.created_at),
+                provider = job.provider,
+                generator = job.generator,
+            )
+            for job in hosted_video_jobs.failed_unseen(account_id)
         ],
     )
 

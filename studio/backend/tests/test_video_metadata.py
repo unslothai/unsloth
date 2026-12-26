@@ -212,3 +212,17 @@ def test_a_file_without_readable_settings_answers_null(client):
     junk = (b"", b"junk" * 100, b"\x00\x00\x00\x18ftypmp42" + b"\xff" * 200)
     for data in (*junk, clip, clip[: len(clip) // 2], deep):
         assert _read(client, data) == {"settings": None, "source": None}
+
+
+def test_half_an_emoji_in_a_strangers_clip_is_left_out(client):
+    clip = tiny_clip(
+        audio = False,
+        metadata = {
+            "comment": '{"unsloth": {"prompt": "\\ud83d cat", "steps": 4, "baked_loras": ["\\ud83d", "a"], "connection_options": {"\\ud83d": "x", "y": "z"}}}'
+        },
+    )
+    assert _read(client, clip)["settings"] == {
+        "steps": 4,
+        "baked_loras": ["a"],
+        "connection_options": {"y": "z"},
+    }

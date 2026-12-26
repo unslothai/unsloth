@@ -13,7 +13,7 @@ import os
 import re
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -39,6 +39,8 @@ def media_type(data: bytes) -> Optional[str]:
             return kind
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if data[4:12] in (b"ftypavif", b"ftypavis"):
+        return "image/avif"
     return None
 
 
@@ -62,8 +64,13 @@ def _store(directory: Path, data_url: str) -> Optional[str]:
     if not target.is_file():
         folder.mkdir(parents = True, exist_ok = True)
         tmp = folder / f".{key}.{uuid.uuid4().hex}.tmp"
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        except BaseException:
+            with suppress(OSError):
+                tmp.unlink(missing_ok = True)
+            raise
     if (held := getattr(_saving, "held", None)) is not None:
         held.append((str(directory), key))
     return key
@@ -101,9 +108,12 @@ def record(
             keys = [_store(directory, item) for item in reference_images]
             if keys and all(keys):
                 out["references"] = [{"key": key} for key in keys]
+            elif any(keys):
+                _saving.unused = True
             return out or None
     except OSError as exc:
         logger.warning("image_sources: could not keep the input images: %s", exc)
+        _saving.unused = True
         return None
 
 
@@ -113,7 +123,7 @@ def entry(sources: Any, slot: str) -> Optional[dict[str, str]]:
     if slot.startswith("references-"):
         items = sources.get("references")
         index = slot[len("references-") :]
-        if not isinstance(items, list) or not index.isdigit() or int(index) >= len(items):
+        if not isinstance(items, list) or index not in map(str, range(len(items))):
             return None
         found = items[int(index)]
     else:
@@ -138,16 +148,27 @@ def keys_of(sources: Any) -> set[str]:
 
 @contextmanager
 def saving() -> Iterator[None]:
+    """Around ``record`` and the save of its edits; uploads that end up in no saved edit are dropped."""
     held: list[tuple[str, str]] = []
     outer, _saving.held = getattr(_saving, "held", None), held
+    _saving.unused = False
     with _lock:
         _held.append(held)
     try:
         yield
+    except BaseException:
+        _saving.unused = True
+        raise
     finally:
         _saving.held = outer
         with _lock:
             _held[:] = [other for other in _held if other is not held]
+        if _saving.unused:
+            from core.inference import image_gallery
+            for directory in {where for where, _key in held}:
+                image_gallery.release_uploads(
+                    Path(directory), {key for where, key in held if where == directory}
+                )
 
 
 def release(directory: Path, removed: set[str], still_used: Iterable[Any]) -> None:

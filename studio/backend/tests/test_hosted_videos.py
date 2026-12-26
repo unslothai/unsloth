@@ -98,6 +98,7 @@ class Cloud:
         self.poll_replies: list = []
         self.prices = None
         self.file_replies: list = []
+        self.good_key = None
 
     def bodies(self):
         return [json.loads(r.content) for r in self.sent if r.method == "POST" and r.content]
@@ -111,6 +112,8 @@ class Cloud:
             assert not any(KEY in value for value in request.headers.values())
             return httpx.Response(200, json = self.prices) if self.prices else httpx.Response(503)
         self.sent.append(request)
+        if self.good_key and request.headers["authorization"] != f"Bearer {self.good_key}":
+            return httpx.Response(401, json = {"error": {"message": "Bad key"}})
         if path.endswith("/cancel"):
             return httpx.Response(200, json = {"id": "job-1", "status": "cancelled"})
         if path.endswith("/content") or ":download" in path:
@@ -170,6 +173,7 @@ def cloud(monkeypatch):
     monkeypatch.setattr(hosted_video_jobs, "_FIRST_POLL_S", 0.01)
     monkeypatch.setattr(hosted_video_jobs, "_LAST_POLL_S", 0.02)
     monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
+    monkeypatch.setattr(hosted_video_jobs, "_read", set())
     monkeypatch.setattr(hosted_videos, "_prices", (0.0, {}))
     return fake
 
@@ -541,7 +545,10 @@ def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, 
     until(lambda: orders(studio) == 3)
     queue = studio.client.get(f"{API}/queue").json()
     assert [j["video_id"] for j in queue["running"]] == ids[:3]
-    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [(ids[3], 1), (ids[4], 2)]
+    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [
+        (ids[3], 1),
+        (ids[4], 2),
+    ]
     for dropped in (ids[4], ids[1]):
         studio.client.post(f"{API}/generate/cancel", json = {"video_id": dropped})
     assert ended(studio, ids[4])["error"] == VIDEO_CANCELLED_MSG
@@ -553,16 +560,26 @@ def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, 
 
 
 def store(studio, account = OWNER) -> Path:
-    return run_as(account, storage_roots.workspace_root) / "cloud_clips.json"
+    return run_as(account, storage_roots.workspace_root) / "cloud_clips"
 
 
-def restart(studio, monkeypatch):
+def kept(studio, account = OWNER) -> list[Path]:
+    return sorted(store(studio, account).glob("*.json"))
+
+
+def restart(
+    studio,
+    monkeypatch,
+    resume = True,
+):
     for job in [j for jobs in hosted_video_jobs._jobs.values() for j in jobs]:
         studio.client.portal.call(job.task.cancel)
     until(lambda: all(j.task.done() for js in hosted_video_jobs._jobs.values() for j in js))
     monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
     monkeypatch.setattr(video_routes, "_named_answers", {})
-    studio.client.portal.call(video_routes.resume_cloud_videos)
+    monkeypatch.setattr(hosted_video_jobs, "_read", set())
+    if resume:
+        studio.client.portal.call(video_routes.resume_cloud_videos)
 
 
 def test_a_restart_follows_ordered_clips_and_never_orders_waiting_ones(studio, monkeypatch):
@@ -573,8 +590,8 @@ def test_a_restart_follows_ordered_clips_and_never_orders_waiting_ones(studio, m
     ids = [generate(studio, "openrouter", **given).json()["video_id"]]
     ids += [generate(studio, "openrouter").json()["video_id"] for _ in range(2)]
     until(lambda: progress(studio, ids[1])["phase"] == "rendering" and orders(studio) == 2)
-    kept = store(studio).read_text()
-    assert KEY not in kept and "base64" not in kept and len(kept) < 4000
+    text = "".join(path.read_text() for path in kept(studio))
+    assert KEY not in text and "base64" not in text and len(text) < 4000
     restart(studio, monkeypatch)
     assert {j["video_id"] for j in studio.client.get(f"{API}/queue").json()["running"]} == set(
         ids[:2]
@@ -585,7 +602,7 @@ def test_a_restart_follows_ordered_clips_and_never_orders_waiting_ones(studio, m
     done = ended(studio, ids[0])
     assert done["phase"] == "completed" and done["video"]["conditioning"] == "i2va"
     assert ended(studio, ids[1])["phase"] == "completed"
-    assert orders(studio) == 2 and not store(studio).exists()
+    assert orders(studio) == 2 and not kept(studio)
 
 
 def test_a_restart_in_the_middle_of_an_order_says_it_may_be_charged(studio, monkeypatch):
@@ -601,7 +618,7 @@ def test_a_restart_in_the_middle_of_an_order_says_it_may_be_charged(studio, monk
     assert entered.wait(5)
     restart(studio, monkeypatch)
     error = progress(studio, video_id)["error"]
-    assert "My openrouter may have taken the order" in error and not store(studio).exists()
+    assert "My openrouter may have taken the order" in error and not kept(studio)
 
 
 def test_a_restart_copes_with_a_removed_provider_a_saved_clip_and_a_broken_file(
@@ -611,25 +628,27 @@ def test_a_restart_copes_with_a_removed_provider_a_saved_clip_and_a_broken_file(
     connect("openrouter")
     video_id = generate(studio, "openrouter").json()["video_id"]
     until(lambda: progress(studio, video_id)["phase"] == "rendering")
-    kept = store(studio).read_text()
+    [record] = kept(studio)
+    text = record.read_text()
     providers_db.delete_provider("p-openrouter")
     restart(studio, monkeypatch)
     error = ended(studio, video_id)["error"]
     assert "no longer connected" in error and "still be in your My openrouter account" in error
+    record.unlink()
 
     connect("openrouter")
     studio.cloud.finish = True
     done = ended(studio, generate(studio, "openrouter").json()["video_id"])["video"]
-    store(studio).write_text(kept.replace(video_id, done["id"]))
+    record.with_name(f"{done['id']}.json").write_text(text.replace(video_id, done["id"]))
     sent = len(studio.cloud.sent)
     restart(studio, monkeypatch)
     assert ended(studio, done["id"])["video"]["id"] == done["id"]
     assert len(studio.cloud.sent) == sent
 
-    store(studio).write_text("{not json")
+    record.write_text("{not json")
     restart(studio, monkeypatch)
     assert studio.client.get(f"{API}/queue").json()["running"] == []
-    assert (store(studio).parent / "cloud_clips.json.unreadable").exists()
+    assert not record.exists() and record.with_suffix(".unreadable").exists()
 
 
 def test_nothing_is_ordered_when_the_order_cannot_be_kept(studio, monkeypatch):
@@ -672,9 +691,9 @@ def test_removing_an_account_stops_its_clips_and_leaves_no_folder(studio, monkey
     folder.mkdir(parents = True)
     ids = [generate(studio, "gemini").json()["video_id"] for _ in range(4)]
     until(lambda: all(progress(studio, i)["phase"] == "rendering" for i in ids[:3]))
-    assert store(studio, ALICE).exists()
+    assert len(kept(studio, ALICE)) == 4
     assert hosted_video_jobs.stop_account(ALICE.account_id) is False
-    assert not store(studio, ALICE).exists()
+    assert not kept(studio, ALICE)
     folder.rename(folder.with_name("retired"))
     studio.cloud.finish = True
     until(lambda: studio.cloud.paths().count("POST /v1beta/interactions/job-1/cancel") == 3)
@@ -863,3 +882,138 @@ def test_an_endless_download_or_redirect_is_stopped(cloud, tmp_path, monkeypatch
     cloud.file_replies = [httpx.Response(302, headers = {"location": LINK}) for _ in range(9)]
     with pytest.raises(hosted_videos.HostedVideoError, match = "too many times"):
         _fetch(cloud, LINK, tmp_path)
+
+
+def test_a_paid_clip_that_could_not_be_fetched_is_fetched_after_a_restart(studio, monkeypatch):
+    connect("openrouter")
+    real = hosted_videos.fetch
+
+    async def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(hosted_videos, "fetch", full)
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    error = ended(studio, video_id)["error"]
+    assert "free disk space" in error and "restart Studio" in error
+    monkeypatch.setattr(hosted_videos, "fetch", real)
+    restart(studio, monkeypatch)
+    assert ended(studio, video_id)["phase"] == "completed"
+    assert orders(studio) == 1 and not kept(studio)
+
+
+def test_a_clip_that_finished_before_the_stop_reached_the_provider_is_kept(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    job = hosted_video_jobs.get(OWNER.account_id, video_id)
+
+    def finish_and_stop():
+        studio.cloud.finish = True
+        job.stop.set()
+
+    studio.client.portal.call(finish_and_stop)
+    assert ended(studio, video_id)["phase"] == "completed"
+
+
+def test_an_order_before_the_restart_was_read_neither_loses_nor_repeats_a_clip(studio, monkeypatch):
+    studio.cloud.finish = False
+    connect("openrouter")
+    ids = [
+        generate(studio, "openrouter", request_id = f"request-{n}").json()["video_id"]
+        for n in range(2)
+    ]
+    until(lambda: all(progress(studio, i)["phase"] == "rendering" for i in ids))
+    restart(studio, monkeypatch, resume = False)
+    assert generate(studio, "openrouter", request_id = "request-1").json()["video_id"] == ids[1]
+    third = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, third)["phase"] == "rendering")
+    assert orders(studio) == 3
+    studio.cloud.finish = True
+    assert {ended(studio, i)["phase"] for i in (*ids, third)} == {"completed"}
+
+
+def test_a_second_studio_on_the_same_folder_leaves_the_clips_of_the_first_alone(
+    studio, monkeypatch
+):
+    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 1)
+    studio.cloud.finish = False
+    connect("openrouter")
+    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(2)]
+    until(lambda: progress(studio, ids[0])["phase"] == "rendering")
+    first = hosted_video_jobs._jobs
+    monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
+    studio.client.portal.call(video_routes.resume_cloud_videos)
+    assert hosted_video_jobs._jobs.get(OWNER.account_id, []) == []
+    monkeypatch.setattr(hosted_video_jobs, "_jobs", first)
+    assert len(kept(studio)) == 2
+
+
+def test_an_odd_answer_never_ends_a_paid_clip(studio):
+    odd = [httpx.Response(200), httpx.Response(200, json = {"steps": 5, "status": "completed"})]
+    studio.cloud.poll_replies = odd
+    connect("gemini")
+    assert ended(studio, generate(studio, "gemini").json()["video_id"])["phase"] == "completed"
+
+
+def test_a_replaced_key_is_used_for_a_clip_already_ordered(studio):
+    connect("openrouter")
+    studio.cloud.finish = False
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    studio.cloud.good_key = "sk-new"
+    run_as(OWNER, credential_secrets.save_provider_api_key, "p-openrouter", "sk-new")
+    studio.cloud.finish = True
+    assert ended(studio, video_id)["phase"] == "completed"
+
+
+def test_hours_asleep_do_not_count_as_waiting(studio, monkeypatch):
+    connect("openrouter")
+    studio.cloud.finish = False
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    slept = time.monotonic
+    monkeypatch.setattr(
+        hosted_video_jobs,
+        "time",
+        SimpleNamespace(**{**vars(time), "monotonic": lambda: slept() + 9e4}),
+    )
+    studio.cloud.poll_replies = [httpx.Response(502) for _ in range(3)]
+    until(lambda: not studio.cloud.poll_replies)
+    studio.cloud.finish = True
+    assert ended(studio, video_id)["phase"] == "completed"
+
+
+def test_closing_studio_waits_for_the_answer_to_an_order(studio, monkeypatch):
+    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 1)
+    connect("openrouter")
+    studio.cloud.finish = False
+    real, entered = hosted_videos.submit, threading.Event()
+
+    async def slow(*given):
+        entered.set()
+        await asyncio.sleep(0.3)
+        return await real(*given)
+
+    monkeypatch.setattr(hosted_videos, "submit", slow)
+    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(2)]
+    assert entered.wait(5)
+    studio.client.portal.call(hosted_video_jobs.before_exit, 5.0)
+    restart(studio, monkeypatch)
+    studio.cloud.finish = True
+    assert ended(studio, ids[0])["phase"] == "completed"
+    assert "nothing was charged" in progress(studio, ids[1])["error"]
+    assert orders(studio) == 1
+
+
+def test_a_clip_that_failed_while_no_page_was_open_is_named_once(studio, monkeypatch):
+    connect("openrouter")
+    studio.cloud.fail = "no capacity"
+    video_id = generate(studio, "openrouter").json()["video_id"]
+
+    def unseen():
+        return [c["video_id"] for c in studio.client.get(f"{API}/queue").json()["failed_unseen"]]
+
+    until(lambda: unseen() == [video_id])
+    assert "no capacity" in progress(studio, video_id)["error"]
+    assert unseen() == []

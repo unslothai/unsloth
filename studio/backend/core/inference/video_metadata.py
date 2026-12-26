@@ -55,23 +55,33 @@ _FIELDS: dict[str, tuple] = {
 }
 
 
+def _is_text(value: Any, longest: int) -> bool:
+    if not isinstance(value, str) or len(value) > longest:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # JSON can spell half a character, which no answer can carry
+        return False
+    return True
+
+
 def _checked(value: Any, rule: tuple) -> Any:
     kind = rule[0]
     if kind == "text":
-        return value if isinstance(value, str) and len(value) <= rule[1] else None
+        return value if _is_text(value, rule[1]) else None
     if kind == "bool":
         return value if isinstance(value, bool) else None
     if kind == "names":
         if not isinstance(value, list):
             return None
-        return [name for name in value[:64] if isinstance(name, str) and 0 < len(name) <= 300]
+        return [name for name in value[:64] if name and _is_text(name, 300)]
     if kind == "options":
         if not isinstance(value, dict):
             return None
         return {
             key: option
             for key, option in list(value.items())[:32]
-            if isinstance(option, str) and len(key) <= 64 and len(option) <= 64
+            if _is_text(key, 64) and _is_text(option, 64)
         }
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None

@@ -9013,6 +9013,10 @@ class VideoQueueResponse(BaseModel):
         default_factory = list,
         description = "The caller's clips being made by a connection, which can run beside a local render",
     )
+    failed_unseen: list[HostedVideoRunning] = Field(
+        default_factory = list,
+        description = "The caller's connection clips that failed and whose outcome nobody has read yet",
+    )
 
 
 class VideoGalleryListResponse(BaseModel):
