@@ -241,6 +241,11 @@ import { usePromptEnhanceRun } from "@/features/chat/prompt-enhance";
 import { PromptEnhanceSubmenu } from "./prompt-enhance-menu";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -270,6 +275,16 @@ import {
   exportConversationPdf,
 } from "@/features/chat/prompt-storage/prompt-storage-dialog";
 import { ExportFormatItems } from "@/features/chat/components/export-format-items";
+import {
+  DecisionComposerPanel,
+  DecisionComposerPills,
+} from "@/features/chat/components/decision-composer-pills";
+import { useDecisionConfigStore } from "@/features/chat/stores/decision-config-store";
+import {
+  DecisionAnswerCard,
+  type DecisionMessagePayload,
+} from "@/features/chat/components/decision-answer-card";
+import { decisionNativeText } from "@/features/chat/lib/decision-result";
 import {
   listPromptEntries,
   listPromptLists,
@@ -520,6 +535,7 @@ import { usePublishedFrame } from "@/features/settings/hooks/use-published-frame
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { InternetGlyph } from "@/lib/internet-icon";
@@ -3561,6 +3577,18 @@ const Composer: FC<{
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
 
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
+  // A decision model reads the composer text as its state, not as a chat prompt.
+  const loadedIsDecision = useChatRuntimeStore((s) => s.loadedIsDecision);
+  // Attachments stay only when the decision model actually reads images.
+  const loadedIsMultimodal = useChatRuntimeStore((s) => s.loadedIsMultimodal);
+  // A conversation opens decision drawers above the input; a new chat below it.
+  const decisionPanelAtTop = useAuiState(
+    ({ thread }) => thread.messages.length > 0,
+  );
+  const decisionPanelOpen = useDecisionConfigStore(
+    (s) => s.openPanel !== "none",
+  );
+  const decisionDrawerOpen = loadedIsDecision && decisionPanelOpen;
   const codeToolsEnabled = useChatRuntimeStore((s) => s.codeToolsEnabled);
   const createImagePills = useCreateImageStore(createImagePillCount);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
@@ -6039,6 +6067,8 @@ const Composer: FC<{
         toast.error(translate("chatComposer.toast.waitForPromptRewrite"));
         return;
       }
+      // Sending takes the decision drawers with it; they describe this turn only.
+      useDecisionConfigStore.getState().setPanel("none");
       if (isResearchActive) {
         event.preventDefault();
         return;
@@ -6569,8 +6599,17 @@ const Composer: FC<{
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {!isDictating ? toolsMenu : null}
-          {!isDictating ? pills : null}
+          {loadedIsDecision ? (
+            <>
+              {loadedIsMultimodal ? toolsMenu : null}
+              <DecisionComposerPills />
+            </>
+          ) : (
+            <>
+              {!isDictating ? toolsMenu : null}
+              {!isDictating ? pills : null}
+            </>
+          )}
         </div>
         {isDictating ? (
           <ChatDictationBar
@@ -6597,7 +6636,9 @@ const Composer: FC<{
                 placeholder={
                   overlay
                     ? t("chatComposer.imageEditPlaceholder")
-                    : (characterPlaceholder ?? t("chatComposer.placeholder"))
+                    : loadedIsDecision
+                      ? t("decisions.composerPlaceholder")
+                      : (characterPlaceholder ?? t("chatComposer.placeholder"))
                 }
                 ref={composerSurfaceRef}
                 data-type-to-activate="composer"
@@ -6698,6 +6739,8 @@ const Composer: FC<{
       // Skipped by find-in-page: it cannot index the textarea and would match toolbar pills.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       className="aui-composer-root relative flex w-full flex-col"
+      data-decision-drawer={decisionDrawerOpen ? "open" : undefined}
+      data-decision-placement={decisionDrawerOpen ? (decisionPanelAtTop ? "top" : "bottom") : undefined}
       data-writing-expanded={
         isWritingExpanded && !isDictating ? "true" : undefined
       }
@@ -6718,6 +6761,11 @@ const Composer: FC<{
           onClose={() => setYoutubeLink(null)}
         />
       ) : null}
+      {/* A decision drawer is a sibling of the composer surface, like the prompt
+          queue: one shared outline, never a border drawn inside another border. */}
+      {!isDictating && decisionPanelAtTop ? (
+        <DecisionComposerPanel placement="top" />
+      ) : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
           <HolidayComposerFrost snowBand />
@@ -6736,6 +6784,9 @@ const Composer: FC<{
           {dropOverlay}
         </ComposerPrimitive.AttachmentDropzone>
       )}
+      {!isDictating && !decisionPanelAtTop ? (
+        <DecisionComposerPanel placement="bottom" />
+      ) : null}
     </ComposerPrimitive.Root>
     </PromptQueueContext.Provider>
   );
@@ -8970,6 +9021,15 @@ const AssistantMessage: FC = () => {
   const metadataResearchRunId = useAuiState(({ message }) =>
     getResearchRunId(message.metadata),
   );
+  // A decision answer is rendered as a card; its text stays for history and copy.
+  const decisionPayload = useAuiState(
+    ({ message }) =>
+      (
+        message.metadata as
+          | { custom?: { decision?: DecisionMessagePayload } }
+          | undefined
+      )?.custom?.decision ?? null,
+  );
   const boundResearchAssistantMessageId = useResearchRunStore((state) =>
     metadataResearchRunId
       ? state.sessions[metadataResearchRunId]?.run?.assistantMessageId
@@ -9098,14 +9158,19 @@ const AssistantMessage: FC = () => {
                 <DiffusionCanvas />
 
                 <PartsWithRoundTail>
-                  <MessagePrimitive.Parts
-                    components={ASSISTANT_PART_COMPONENTS}
-                    unstable_showEmptyOnNonTextEnd={false}
-                  />
+                  {decisionPayload &&
+                  Object.keys(decisionPayload.answers ?? {}).length > 0 ? (
+                    <DecisionAnswerCard payload={decisionPayload} />
+                  ) : (
+                    <MessagePrimitive.Parts
+                      components={ASSISTANT_PART_COMPONENTS}
+                      unstable_showEmptyOnNonTextEnd={false}
+                    />
+                  )}
                 </PartsWithRoundTail>
                 <SourcesGroup />
                 <MessageHtmlArtifacts />
-                <ContinueMessageBar />
+                {decisionPayload ? null : <ContinueMessageBar />}
               </>
             )}
             <ReplyError />
@@ -9114,9 +9179,11 @@ const AssistantMessage: FC = () => {
       </div>
 
       <div className="aui-assistant-message-footer mt-1.5 -ml-[var(--icon-btn-inset)] flex min-h-8 min-w-0 flex-wrap items-center gap-y-1">
-        <AssistantMessageTime />
-        <BranchPicker className="mr-0.5 h-8" />
-        <LiveGenerationLine />
+        {/* First, so the action bar mounting on hover never moves it. */}
+        {decisionPayload ? null : <AssistantMessageTime />}
+        {/* Match the row height so wrapping live text cannot move the picker. */}
+        {decisionPayload ? null : <BranchPicker className="mr-0.5 h-8" />}
+        {decisionPayload ? null : <LiveGenerationLine />}
         <AssistantActionBar />
       </div>
       </WindowedMessageBody>
@@ -9482,9 +9549,35 @@ const RewindMessageButton: FC = () => {
 const CopyButton: FC = () => {
   const t = useT();
   const aui = useAui();
-  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
+  const { copied: normalCopied, copy } = useCopyFeedback(COPY_RESET_MS);
+  const [decisionCopied, setDecisionCopied] = useState(false);
+  const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A decision reply copies what the model actually returned, not its rendering.
+  const decisionNative = useAuiState(
+    ({ message }) =>
+      (
+        message.metadata as
+          | { custom?: { decision?: DecisionMessagePayload } }
+          | undefined
+      )?.custom?.decision?.native ?? null,
+  );
+  const copied = decisionCopied || normalCopied;
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
+    if (decisionNative != null) {
+      if (await copyToClipboard(decisionNativeText(decisionNative))) {
+        setDecisionCopied(true);
+        if (resetTimeoutRef.current) {
+          clearTimeout(resetTimeoutRef.current);
+        }
+        resetTimeoutRef.current = setTimeout(() => {
+          setDecisionCopied(false);
+          resetTimeoutRef.current = null;
+        }, COPY_RESET_MS);
+      }
+      return;
+    }
+    // getCopyText reads content only, and a long paste sits in an attachment.
     const pasted = attachmentsPastedText(aui.message().getState().attachments);
     const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
       .filter((part) => part.length > 0)
@@ -9655,6 +9748,93 @@ async function exportMessageMarkdown(content: string): Promise<void> {
     }
   }
 }
+const formatDecisionMs = (ms: number): string =>
+  ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
+
+const DecisionTiming: FC = () => {
+  const t = useT();
+  const decision = useAuiState(
+    ({ message }) =>
+      (
+        message.metadata as
+          | { custom?: { decision?: DecisionMessagePayload } }
+          | undefined
+      )?.custom?.decision ?? null,
+  );
+  if (!decision) return null;
+  const tokens = decision.usage?.input_tokens ?? 0;
+  const ms = decision.latency_ms ?? 0;
+  if (ms <= 0 || tokens <= 0) return null;
+  const rate = tokens / (ms / 1000);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          data-slot="message-timing-trigger"
+          aria-label={t("generationStats.timing.trigger")}
+          className="flex items-center rounded-[10px] p-1 font-mono text-chat-icon-fg text-ui-13 tabular-nums transition-colors hover:bg-chat-icon-bg-hover hover:text-chat-icon-fg-hover"
+        >
+          {t("decisions.tokPerSec", { rate: rate.toFixed(1) })}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="top"
+        align="center"
+        sideOffset={8}
+        variant="rich"
+        className="[&_span>svg]:hidden!"
+      >
+        <div className="grid min-w-44 gap-1.5 text-xs">
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-muted-foreground">
+              {t("generationStats.timing.promptEval")}
+            </span>
+            <span className="font-mono tabular-nums">
+              {formatDecisionMs(ms)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-muted-foreground">
+              {t("generationStats.timing.promptSpeed")}
+            </span>
+            <span className="font-mono tabular-nums">
+              {t("decisions.tokPerSec", { rate: rate.toFixed(1) })}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-muted-foreground">
+              {t("generationStats.timing.tokens")}
+            </span>
+            <span className="font-mono tabular-nums">
+              {tokens.toLocaleString()}
+            </span>
+          </div>
+          <div className="my-0.5 border-t border-border/40" />
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-muted-foreground">
+              {t("generationStats.timing.total")}
+            </span>
+            <span className="font-mono tabular-nums">
+              {formatDecisionMs(ms)}
+            </span>
+          </div>
+          {decision.model ? (
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-muted-foreground">
+                {t("decisions.modelLabel")}
+              </span>
+              <span className="max-w-40 truncate font-mono tabular-nums">
+                {decision.model}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+};
+
 const AssistantActionBar: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -9672,6 +9852,32 @@ const AssistantActionBar: FC = () => {
   const projectScope = useChatProjectScope();
   // hideWhenRunning is thread-level; keep the bar while speaking for its Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
+  // A decision reply has no prose to speak, edit, fork, continue or export.
+  const isDecisionMessage = useAuiState(
+    ({ message }) =>
+      Boolean(
+        (
+          message.metadata as
+            | { custom?: { decision?: unknown } }
+            | undefined
+        )?.custom?.decision,
+      ),
+  );
+
+  if (isDecisionMessage) {
+    return (
+      <ActionBarPrimitive.Root
+        hideWhenRunning={true}
+        autohide="not-last"
+        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+      >
+        <CopyButton />
+        <DeleteMessageButton />
+        <DecisionTiming />
+      </ActionBarPrimitive.Root>
+    );
+  }
+
   const reloadButton = (
     <TooltipIconButton
       tooltip={reloadUnavailableReason ?? t("messageActions.refresh")}
@@ -9701,7 +9907,7 @@ const AssistantActionBar: FC = () => {
             </ActionBarPrimitive.Reload>
           )
         )}
-        {ttsEnabled && (
+        {ttsEnabled && !isDecisionMessage && (
           <MessagePrimitive.If speaking={false}>
             <ActionBarPrimitive.Speak asChild={true}>
               <TooltipIconButton tooltip={t("messageActions.readAloud")} aria-label={t("messageActions.readAloud")}>
@@ -9738,7 +9944,7 @@ const AssistantActionBar: FC = () => {
             <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
               <MenuDismissGuard triggerRef={moreMenuTriggerRef} />
               <MessageMenuTime onShowDetails={() => setDetailsOpen(true)} />
-              <ContinueResponseMenuItem />
+              {!isDecisionMessage && <ContinueResponseMenuItem />}
               {!inlineEdit && <EditAssistantMessageMenuItem />}
               <ActionBarPrimitive.ExportMarkdown
                 asChild={true}
@@ -9805,6 +10011,7 @@ const AssistantActionBar: FC = () => {
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
         <MessageTiming side="top" className="h-8 px-2" />
+        <DecisionTiming />
       </ActionBarPrimitive.Root>
       <MessageResponseDetailsSheet
         open={detailsOpen}

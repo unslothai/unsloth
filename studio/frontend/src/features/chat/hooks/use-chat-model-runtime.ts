@@ -2752,12 +2752,18 @@ export function useChatModelRuntime() {
                 : null,
             );
             const reasoningAlwaysOn = loadResponse.reasoning_always_on ?? false;
-            const supportsReasoning = loadResponse.supports_reasoning ?? false;
             const supportsPreserveThinking =
               loadResponse.supports_preserve_thinking ?? false;
-            const supportsTools = loadResponse.supports_tools ?? false;
             const { reasoningStyle, reasoningEffortLevels, supportsReasoningOff } =
               reasoningCapsFromLoad(loadResponse);
+            // A decision-only GGUF answers /v1/systemone, so chat reasoning and tools stay off.
+            const supportsReasoning =
+              !loadedFields.loadedIsDecision &&
+              (loadResponse.supports_reasoning ?? false);
+            const supportsTools =
+              !loadedFields.loadedIsDecision &&
+              (loadResponse.supports_tools ?? false);
+            // A pin's effort level is one model's; use the chat's own level after a switch.
             const existingReasoningEffort =
               (pinHoldsLiveEffort() ? takeEffortDisplacedByPin() : null) ??
               useChatRuntimeStore.getState().reasoningEffort;
@@ -2774,7 +2780,8 @@ export function useChatModelRuntime() {
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
               reasoningAlwaysOn,
               supportsReasoning,
-              supportsReasoningOff,
+              supportsReasoningOff:
+                !loadedFields.loadedIsDecision && supportsReasoningOff,
               pinned:
                 pinnedReasoningEnabled(loadPath) ??
                 pinnedReasoningEnabled(modelId),

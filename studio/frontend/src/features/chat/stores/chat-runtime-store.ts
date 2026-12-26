@@ -3423,7 +3423,12 @@ type ChatRuntimeStore = {
   loadedEngineLaunch: EngineLaunchFields;
   loadedIsGguf: boolean | null;
   loadedIsMlx: boolean | null;
-  /** Null means the backend did not answer, not false. */
+  /** Backend-reported: the loaded GGUF answers decisions only (llama-server /v1/systemone),
+   *  so the Chat page shows the Decision console instead of the chat composer. */
+  loadedIsDecision: boolean;
+  /** The GGUF's `<arch>.decision.type` (e.g. "lfm3-d1") when loadedIsDecision is true. */
+  loadedDecisionType: string | null;
+  /** Null when the backend does not answer, which is not a confirmed false. */
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
@@ -5534,6 +5539,17 @@ function unloadedModelState() {
     loadedEnginePrecision: "auto",
     loadedEngineParallelism: "tensor",
     loadedEngineLaunch: DEFAULT_ENGINE_LAUNCH_FIELDS,
+    loadedIsGguf: null,
+    loadedIsMlx: null,
+    loadedIsDecision: false,
+    loadedDecisionType: null,
+    loadedContextEnforced: null,
+    loadedContextUnboundedWhenBatched: false,
+    loadedParallelSlots: null,
+    loadedEffectiveNBatch: null,
+    loadedEffectiveNUbatch: null,
+    loadedNpuContextFit: null,
+    loadedContextBudget: null,
     modelRequiresTrustRemoteCode: false,
     contextUsage: null,
     supportsReasoning: false,
@@ -5675,6 +5691,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   newChatModel: { ...NO_NEW_CHAT_MODEL, modelId: loadLastExternalCheckpoint() ?? "" },
   chatOwnsModel: false,
   loadedModels: [],
+
   reasoningEnabled: loadBool(CHAT_REASONING_ENABLED_KEY, true),
   reasoningEffort: "medium",
   lastOpenRouterChosenModel: null,
