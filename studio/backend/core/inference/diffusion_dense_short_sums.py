@@ -230,6 +230,8 @@ def linear_class() -> Any:
             flag (that address, or 0) says which they are, so compiled code stays valid."""
 
             def forward(self, x):
+                if self.weight.dtype is not torch.bfloat16:
+                    return super().forward(x)
                 return op(
                     x if x.dtype is torch.bfloat16 else x.to(torch.bfloat16),
                     self.weight,

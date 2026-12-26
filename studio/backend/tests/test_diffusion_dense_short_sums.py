@@ -383,6 +383,7 @@ def test_casts_moves_copies_and_state_dicts_see_the_real_weight(card):
     root.float()
     assert root.blocks[0].up.weight.dtype is torch.float32
     assert torch.equal(root.blocks[0].up.weight, stock.blocks[0].up.weight.float())
+    assert torch.equal(root(x.float()), stock.float()(x.float()))
 
 
 def test_a_lora_added_later_gets_stock_layers(card):
