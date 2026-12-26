@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Transformers' processor.save_pretrained deep-copies the processor's attributes. Unsloth's saving methods are among them."""
-
 import copy
 import gc
 import pickle
@@ -71,11 +69,9 @@ def _count():
 
 
 def _saves(owner, how, folder, monkeypatch):
-    """Saves five times and returns (copies made, copies alive, Python memory blocks kept), without the collector."""
     if how == "push_to_hub":
         from transformers.utils import hub
 
-        # Nothing goes to the Hub: the repo, the card and the upload are left out, the save in between runs.
         card = SimpleNamespace(save = lambda path: None)
         monkeypatch.setattr(hub, "create_and_tag_model_card", lambda *a, **k: card)
         repo = lambda *a, **k: SimpleNamespace(repo_id = "me/it")  # noqa: E731

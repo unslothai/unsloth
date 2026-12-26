@@ -11931,8 +11931,7 @@ class _TokenizerBoundMethod:
         return self
 
     def __deepcopy__(self, memo):
-        # A copy of the owner is in memo already. Transformers' processor.to_dict copies the attributes alone, on
-        # every save: following __self__ would copy the whole processor and its tokenizer, in a reference cycle.
+        # Owner from memo: following __self__ would copy the processor; processor.to_dict copies attributes alone.
         owner = memo.get(id(self.__self__), self.__self__)
         return type(self)(self.__func__, owner, self._unsloth_name)
 
