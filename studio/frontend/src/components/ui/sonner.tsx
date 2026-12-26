@@ -11,7 +11,23 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useTheme } from "@/features/settings/stores/theme-store";
 import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
+import { useSyncExternalStore } from "react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
+
+// Sonner's own mobile breakpoint: below it, toasts span the screen width.
+const PHONE_QUERY = "(max-width: 600px)";
+
+function subscribePhone(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const mql = window.matchMedia(PHONE_QUERY);
+  mql.addEventListener("change", callback);
+  return () => mql.removeEventListener("change", callback);
+}
+
+function isPhoneWidth(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia(PHONE_QUERY).matches;
+}
 
 // Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
@@ -76,8 +92,11 @@ function toasterScope(element: HTMLDivElement | null) {
   };
 }
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ visibleToasts, ...props }: ToasterProps) => {
   const { resolved } = useTheme();
+  // Full-width toasts stacked on a phone cover most of the chat: show the
+  // newest one, and the next one once it closes.
+  const phone = useSyncExternalStore(subscribePhone, isPhoneWidth, () => false);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: capture-only guard, not interactive
@@ -141,6 +160,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
+        visibleToasts={phone ? 1 : visibleToasts}
       />
     </div>
   );
