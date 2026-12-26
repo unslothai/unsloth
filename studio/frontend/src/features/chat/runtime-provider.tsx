@@ -3442,8 +3442,6 @@ function ThreadAutoSwitch({
     }
     newThreadSwitchStateRef.current.activeNonce = null;
     if (mainThreadId !== threadId) {
-      // Back still opens the nonce's own chat; the next new chat ends that one.
-      if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) void endTemporaryChat(mainThreadId);
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
       newThreadSwitchStateRef.current.draftAttempt = attemptAtStart;
@@ -3456,6 +3454,10 @@ function ThreadAutoSwitch({
       }
       requestTemporaryPromptQueueStop();
       const switchResult = aui.threads().switchToThread(threadId) as unknown;
+      // A failed switch leaves the chat open. Back still opens the nonce's own; the next new chat ends that one.
+      if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) {
+        void Promise.resolve(switchResult).then(() => endTemporaryChat(mainThreadId), () => undefined);
+      }
       if (
         switchResult &&
         typeof (switchResult as Promise<void>).then === "function"

@@ -365,19 +365,20 @@ test("a chat ends when another new chat replaces it, not while Back can still op
   assert.deepEqual(ends(null, null, "n3"), ["local"]);
 });
 
-test("opening a saved chat ends the temporary one, unless Back can still open it", () => {
+test("opening a saved chat ends the temporary one, unless that failed or Back can still open it", async () => {
   const from = provider.indexOf("function ThreadAutoSwitch({");
   const source = stripTypeScriptTypes(provider.slice(from, provider.indexOf("\n}\n", from) + 2));
-  const ends = (nonceThread: object | null) => {
+  const ends = async (nonceThread: object | null, arrives = async () => {}) => {
     const ended: unknown[] = [];
     const scope = {
-      useAui: () => ({ threads: () => ({ switchToThread: () => undefined }) }),
+      useAui: () => ({ threads: () => ({ switchToThread: arrives }) }),
       useAuiState: (select: (state: object) => unknown) =>
         select({ threads: { isLoading: false, mainThreadId: "t14" } }),
       useChatActive: () => false,
       useEffect: (effect: () => void) => effect(),
       requestTemporaryPromptQueueStop: () => {},
       endTemporaryChat: (id: unknown) => ended.push(id),
+      useChatRuntimeStore: { getState: () => ({ setActiveThreadId: () => {} }) },
       MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
     };
     const Switch = new Function(...Object.keys(scope), `${source}\nreturn ThreadAutoSwitch;`)(...Object.values(scope));
@@ -386,8 +387,11 @@ test("opening a saved chat ends the temporary one, unless Back can still open it
       paused: false,
       newThreadSwitchStateRef: { current: { attempt: 1, pendingSavedThreadIds: [], nonceThread } },
     });
+    assert.deepEqual(ended, []);
+    await new Promise((resolve) => setTimeout(resolve));
     return ended;
   };
-  assert.deepEqual(ends(null), ["t14"]);
-  assert.deepEqual(ends({ nonce: "n1", threadId: "t14" }), []);
+  assert.deepEqual(await ends(null), ["t14"]);
+  assert.deepEqual(await ends({ nonce: "n1", threadId: "t14" }), []);
+  assert.deepEqual(await ends(null, () => Promise.reject(new Error("offline"))), []);
 });

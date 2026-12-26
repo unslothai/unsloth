@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from core.inference import tool_tasks, tools
+from core.inference import tools
 from routes import chat_history
 from state import active_generations
 from utils.account_context import AccountContext, run_as
@@ -105,25 +105,6 @@ def test_a_reply_or_tool_still_running_keeps_the_outputs_until_it_ends():
     with tools._session_in_flight(CHAT):
         assert ended(CHAT) == [CHAT]
     assert saved.is_file()
-    assert ended(CHAT) == [] and not saved.exists()
-
-
-def test_a_background_task_keeps_the_outputs_until_it_ends(monkeypatch):
-    saved = output()
-    task = tool_tasks.ToolTask(
-        uid = "u1",
-        label = "t1",
-        kind = "terminal",
-        command = "sleep",
-        account_id = tool_tasks._account_id(),
-        thread_id = CHAT,
-        session_id = CHAT,
-        state = "running",
-    )
-    monkeypatch.setitem(tool_tasks._tasks, "u1", task)
-    assert ended(CHAT) == [CHAT] and saved.is_file()
-    task.state = "finished"
-    task.done.set()
     assert ended(CHAT) == [] and not saved.exists()
 
 

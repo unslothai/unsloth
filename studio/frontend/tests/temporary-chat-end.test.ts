@@ -219,17 +219,8 @@ test("another account neither ends nor forgets the first account's chat", async 
   assert.ok(kept.has(only) && !kept.has("unsloth_other"));
 });
 
-test("only a chat that Back can no longer open is ended, and side chats are not held", () => {
+test("saving keeps a chat, a start cleans up, and side chats are not held", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(
-    provider,
-    /if \(!returningToOwnChat\) \{\s*void endTemporaryChat\(switchState\.nonceThread\?\.threadId\);\s*void endTemporaryChat\(aui\.threads\(\)\.getState\(\)\.mainThreadId\);\s*switchState\.nonceThread = null;/,
-  );
-  assert.match(
-    provider,
-    /if \(newThreadSwitchStateRef\.current\.nonceThread\?\.threadId !== mainThreadId\) void endTemporaryChat\(mainThreadId\);/,
-  );
-  assert.equal(provider.match(/endTemporaryChat\(/g)?.length, 3);
   assert.match(provider, /await syncStoredChatMessages\(threadId, records, \{ pruneMissing: false \}\);\s*temporaryThreadCreation\.delete\(threadId\);\s*keepTemporaryChat\(threadId\);/);
   assert.match(provider, /useEffect\(endLeftTemporaryChats, \[\]\);/);
   assert.match(

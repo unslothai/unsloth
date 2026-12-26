@@ -1306,7 +1306,6 @@ def end_temporary_chats(
     payload: TemporaryChatsEnded, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, list[str]]:
     """Removes what Studio saved for chats that are gone; the page asks again for the ``kept`` ones."""
-    from core.inference.tool_tasks import thread_tasks
     from core.inference.tools import remove_tool_outputs
     from state.active_generations import active_thread_ids
 
@@ -1315,8 +1314,7 @@ def end_temporary_chats(
     for thread_id in dict.fromkeys(payload.ids):
         if get_chat_thread(thread_id) is not None:
             continue
-        running = thread_id in busy or any(not t.done.is_set() for t in thread_tasks(thread_id))
-        if running or not remove_tool_outputs(thread_id):
+        if thread_id in busy or not remove_tool_outputs(thread_id):
             kept.append(thread_id)
     return {"kept": kept}
 
