@@ -152,6 +152,49 @@ def test_every_amd_smi_envelope_shape_is_read(rocm, monkeypatch, envelope):
 
 
 @pytest.mark.parametrize(
+    "payload,expected",
+    [
+        ([{"gpu": 0}, {"gpu": 1}], 2),
+        ({"gpu_data": [{"gpu": 0}, {"gpu": 1}]}, 2),
+        ({"gpus": [{"gpu": 0}, {"gpu": 1}]}, 2),
+        ({"gpu": [{"gpu": 0}, {"gpu": 1}]}, 2),
+        ({"gpu": None, "gpus": [{"gpu": 0}, {"gpu": 1}]}, 2),
+        ({"gpu": 0, "bdf": "0000:03:00.0"}, 1),
+        ([{"gpu": 0}, "x"], None),
+        ({"gpu_data": [{"gpu": 0}, None]}, None),
+        (["x"], None),
+        ({"gpu_data": []}, 0),
+        ({}, None),
+        ({"error": "driver unavailable"}, None),
+    ],
+)
+def test_physical_gpu_count_reads_every_amd_smi_envelope(monkeypatch, payload, expected):
+    monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: payload)
+    assert amd.get_physical_gpu_count() == expected
+
+
+def test_amd_smi_ids_reject_non_dict_rows_for_single_gpu_identity(monkeypatch):
+    from utils.hardware import hardware as hw_mod
+
+    monkeypatch.setattr(hw_mod, "_rocm_device_ordinal_active", lambda: False)
+    monkeypatch.setattr(hw_mod, "_rocm_visibility_masks_are_stacked", lambda: False)
+    monkeypatch.setattr(amd, "get_hip_id_by_gpu_index", lambda: None)
+    monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: [{"gpu": 0}, "x"])
+    assert hw_mod._amd_smi_ids_for_hip_ids([0]) is None
+
+
+def test_hardware_gpu_count_falls_back_to_torch_on_amd_smi_error_dict(monkeypatch):
+    from utils.hardware import hardware as hw_mod
+
+    monkeypatch.setattr(hw_mod, "_physical_gpu_count", None)
+    monkeypatch.setattr(hw_mod, "IS_ROCM", True)
+    monkeypatch.setattr(hw_mod, "get_device", lambda: hw_mod.DeviceType.CUDA)
+    monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: {"error": "driver unavailable"})
+    monkeypatch.setattr(hw_mod, "_torch_get_physical_gpu_count", lambda: 2)
+    assert hw_mod.get_physical_gpu_count() == 2
+
+
+@pytest.mark.parametrize(
     "payload",
     [None, [], [{"gpu": 0, "power": {}}], [{"gpu": 0, "vram": {"used": 1, "total": 0}}]],
 )
