@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import base64
+import io
+import sys
+import threading
+
+import pytest
+from PIL import Image, ImageDraw
+
+from core.inference import image_gallery, image_snapback, image_sources
+
+
+def _url(color):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), color).save(buf, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.fixture
+def gallery(tmp_path, monkeypatch):
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    return tmp_path
+
+
+def _save(created_at, sources = None):
+    meta = {"prompt": "p", "created_at": created_at, "width": 8, "height": 8}
+    meta.update(steps = 1, guidance = 1.0, seed = 0)
+    if sources:
+        meta["sources"] = sources
+    return image_gallery.save(Image.new("RGB", (8, 8)), meta)["id"]
+
+
+def test_uploads_are_kept_once_and_go_with_the_last_edit(gallery):
+    def record():
+        return image_sources.record(
+            gallery,
+            init_image = _url("red"),
+            mask_image = _url("white"),
+            reference_images = [_url("blue")],
+        )
+
+    first, second = _save(1.0, record()), _save(2.0, record())
+    stored = gallery / image_sources.SOURCES_DIR
+    for slot in ("init", "mask", "references-0"):
+        assert image_gallery.source_image(first, slot).is_file()
+    for slot in ("references-1", "../init"):
+        assert image_gallery.source_image(first, slot) is None
+    image_gallery.delete(first)
+    assert len(list(stored.iterdir())) == 3
+    image_gallery.delete(second)
+    assert list(stored.iterdir()) == []
+
+
+def test_deleting_an_edit_spares_the_upload_of_every_save_under_way(gallery):
+    def record():
+        return image_sources.record(gallery, init_image = _url("red"))
+
+    with image_sources.saving():
+        waiting = record()
+        with image_sources.saving():
+            first = _save(1.0, record())
+        image_gallery.delete(first)
+        second = _save(2.0, waiting)
+    assert image_gallery.source_image(second, "init").is_file()
+    image_gallery.delete(second)
+    assert list((gallery / image_sources.SOURCES_DIR).iterdir()) == []
+
+
+def test_an_edit_saved_while_the_gallery_is_read_keeps_its_upload(gallery, monkeypatch):
+    first = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    recorded, listed_first, saved = threading.Event(), threading.Event(), []
+
+    def save():
+        with image_sources.saving():
+            sources = image_sources.record(gallery, init_image = _url("red"))
+            recorded.set()
+            listed_first.wait(10)
+            saved.append(_save(2.0, sources))
+
+    saver = threading.Thread(target = save)
+    listing = image_gallery._listed_pngs
+
+    def listed(directory):
+        found = listing(directory)
+        listed_first.set()
+        saver.join(1)
+        return found
+
+    saver.start()
+    assert recorded.wait(10)
+    monkeypatch.setattr(image_gallery, "_listed_pngs", listed)
+    image_gallery.delete(first)
+    saver.join(10)
+    assert image_gallery.source_image(saved[0], "init").is_file()
+
+
+def test_clear_releases_uploads_but_spares_an_archived_edit(gallery):
+    keep = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    _save(2.0, image_sources.record(gallery, init_image = _url("blue")))
+    image_gallery.set_flags(keep, archived = True)
+    image_gallery.clear()
+    assert len(list((gallery / image_sources.SOURCES_DIR).iterdir())) == 1
+    assert image_gallery.source_image(keep, "init").is_file()
+
+
+def test_a_padded_canvas_or_a_non_image_is_not_kept(gallery):
+    built = dict(init_image = _url("red"), mask_image = _url("white"), init_is_built = True)
+    assert image_sources.record(gallery, **built) is None
+    assert image_sources.record(gallery, **built, init_id = "abc") == {"init": {"id": "abc"}}
+    bad = "data:image/png;base64," + base64.b64encode(b"<svg onload=x>").decode()
+    assert image_sources.record(gallery, init_image = bad) is None
+    assert image_sources.path_for(gallery, "../../etc/passwd") is None
+
+
+def test_versions_keep_both_branches_of_an_image_edited_twice(gallery):
+    root = _save(1.0)
+    a = _save(2.0, {"init": {"id": root}})
+    b = _save(3.0, {"init": {"id": root}})
+    c = _save(4.0, {"init": {"id": a}})
+    _save(5.0)
+    tree = [(root, None), (a, root), (b, root), (c, a)]
+    for start in (root, a, b, c):
+        assert [(r["id"], r["parent_id"]) for r in image_gallery.versions(start)] == tree
+    image_gallery.delete(root)
+    assert [r["id"] for r in image_gallery.versions(c)] == [a, c]
+
+
+def test_an_upload_stays_while_a_picture_that_may_use_it_cannot_be_read(gallery, monkeypatch):
+    first = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    second = _save(2.0, image_sources.record(gallery, init_image = _url("red")))
+    listed = image_gallery._listed_meta
+
+    def unreadable(path, info):
+        if path.stem == second:
+            raise PermissionError("locked")
+        return listed(path, info)
+
+    monkeypatch.setattr(image_gallery, "_listed_meta", unreadable)
+    image_gallery.delete(first)
+    monkeypatch.undo()
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: gallery)
+    assert image_gallery.source_image(second, "init").is_file()
+
+
+def test_snapback_restores_only_what_barely_changed(monkeypatch):
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    ImageDraw.Draw(source).rectangle((300, 300, 420, 420), fill = (40, 90, 40))
+    edited = Image.eval(source, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((60, 60, 160, 160), fill = (230, 40, 40))
+    out = image_snapback.apply(edited, source)
+    for spot in ((480, 480), (360, 360)):
+        assert out.getpixel(spot) == source.getpixel(spot)
+    r, g, b = out.getpixel((110, 110))
+    assert r > 200 and g < 70 and b < 70
+    everything = Image.new("RGB", (512, 512), (250, 240, 10))
+    for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
+        assert image_snapback.apply(untouched, source) is untouched
+
+
+def test_an_edit_too_faint_to_tell_from_drift_is_kept():
+    source = Image.new("RGB", (512, 512), (120, 120, 120))
+    dotted = source.copy()
+    ImageDraw.Draw(dotted).line((100, 100, 300, 100), fill = (90, 90, 90), width = 2)
+    for edited in (dotted, Image.eval(source, lambda v: v + 10)):
+        assert image_snapback.apply(edited, source) is edited
+
+
+def test_a_failed_save_leaves_no_upload_behind(gallery, monkeypatch):
+    stored = gallery / image_sources.SOURCES_DIR
+    shared = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError), image_sources.saving(), monkeypatch.context() as patch:
+        sources = image_sources.record(
+            gallery, init_image = _url("red"), reference_images = [_url("blue")]
+        )
+        patch.setattr(image_gallery.os, "replace", full)
+        _save(2.0, sources)
+    assert len(list(stored.iterdir())) == 1
+    assert image_gallery.source_image(shared, "init").is_file()
+
+
+def test_uploads_that_no_recipe_names_are_dropped(gallery, monkeypatch):
+    stored = gallery / image_sources.SOURCES_DIR
+    with image_sources.saving():
+        sources = image_sources.record(
+            gallery, init_image = _url("red"), reference_images = [_url("blue"), "bm90IGEgcGljdHVyZQ=="]
+        )
+        _save(1.0, sources)
+    assert set(sources) == {"init"} and len(list(stored.iterdir())) == 1
+
+    def full(path, data):
+        open(path, "wb").close()
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(image_sources.Path, "write_bytes", full)
+    with image_sources.saving():
+        assert image_sources.record(gallery, init_image = _url("green")) is None
+    assert len(list(stored.iterdir())) == 1
+
+
+def test_only_plain_numbers_name_a_reference(gallery):
+    sources = image_sources.record(
+        gallery, init_image = _url("red"), reference_images = [_url("blue")] * 3
+    )
+    assert image_sources.entry(sources, "references-2")
+    for index in ("\u00b2", "02", "-1", "9" * 5000, ""):
+        assert image_sources.entry(sources, f"references-{index}") is None

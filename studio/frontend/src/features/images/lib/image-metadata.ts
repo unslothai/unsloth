@@ -903,6 +903,9 @@ export interface RestorableRecipe {
   reference_resolution?: number;
   localized_edit?: string | null;
   model_kind?: string;
+  provider_id?: string;
+  connection_options?: Record<string, string>;
+  snapback?: boolean;
   sampler?: string;
   schedule_type?: string;
   // SDXL controls; absent means off, except prompt_weighting (absent means on).
@@ -949,6 +952,9 @@ export const APPLIED_RECIPE_KEYS = [
   "reference_image_count",
   "reference_resolution",
   "localized_edit",
+  "connection_options",
+  "provider_id",
+  "snapback",
   "sampler",
   "schedule_type",
   "clip_skip",
@@ -979,6 +985,7 @@ export const APPLIED_RECIPE_KEYS = [
 export const INFO_RECIPE_KEYS = [
   "model",
   "model_kind",
+  "sources",
   "gguf_filename",
   "transformer_quant",
   "text_encoder_quant",
@@ -1209,6 +1216,12 @@ export function lorasOverLimit(r: ImportedRecipe): string[] {
     .map((l) => l.slice(0, l.lastIndexOf(":")));
 }
 
+function optionsOf(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const kept = Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export function recipeSettings(
   r: ImportedRecipe,
   d: RecipeDefaults,
@@ -1236,11 +1249,14 @@ export function recipeSettings(
     // The request takes strength in (0, 1].
     strength: positive(bounded(r, "strength")),
     upscale: clamp(num(r.upscale), 1, 4),
-    // The request caps reference images at 9.
-    reference_image_count: clamp(int(r.reference_image_count), 0, 9),
+    // The request caps reference images at 15.
+    reference_image_count: clamp(int(r.reference_image_count), 0, 15),
     reference_resolution: clamp(int(r.reference_resolution), 256, 2048),
     localized_edit: str(r.localized_edit) ?? null,
     model_kind: r.model_kind === "connection" ? "connection" : undefined,
+    provider_id: str(r.provider_id),
+    connection_options: optionsOf(r.connection_options),
+    snapback: typeof r.snapback === "boolean" ? r.snapback : undefined,
     sampler: str(r.sampler),
     schedule_type: str(r.schedule_type),
     prompt_weighting: r.prompt_weighting === false ? false : undefined,

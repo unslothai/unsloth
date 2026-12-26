@@ -6027,10 +6027,11 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        max_length = MAX_REQUEST_IMAGES - 1,
+        max_length = 15,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
-        "init_image (FLUX.2: 4, Qwen-Image-2.1: 10); more is refused, never truncated.",
+        "init_image (FLUX.2: 4, Qwen-Image-2.1: 10), as does a connected model; more is refused, "
+        "never truncated.",
     )
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = Field(
         None,
@@ -6051,6 +6052,22 @@ class DiffusionGenerateRequest(BaseModel):
     localized_edit: Optional[LocalizedEditSpec] = Field(
         None,
         description = "Localized edit layer for the edit workflow on a unified-edit model.",
+    )
+    snapback: Optional[bool] = Field(
+        None,
+        description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
+        "for edits meant to change the whole picture's color or light.",
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None,
+        description = "Settings of a connected OpenAI or Gemini image model, as listed by "
+        "GET /images/connected-models (for example {'quality': 'high'}).",
+    )
+    source_image_id: Optional[str] = Field(
+        None,
+        max_length = 64,
+        description = "Gallery id of the image init_image came from, recorded so the edit's history can be "
+        "followed. Without it the uploaded input images are kept next to the gallery until the image is deleted.",
     )
     loras: Optional[list[LoraSpec]] = Field(
         None,
@@ -6244,6 +6261,14 @@ class DiffusionGenerateRequest(BaseModel):
         if value % 16 != 0:
             raise ValueError("must be a multiple of 16")
         return value
+
+    @model_validator(mode = "after")
+    def _local_image_count(self) -> "DiffusionGenerateRequest":
+        if not self.provider_id and len(self.reference_images or []) > MAX_REQUEST_IMAGES - 1:
+            raise ValueError(
+                f"reference_images holds at most {MAX_REQUEST_IMAGES - 1} images on a local model"
+            )
+        return self
 
     @model_validator(mode = "after")
     def _xy_single_image_cells(self) -> "DiffusionGenerateRequest":
@@ -6441,6 +6466,24 @@ class GalleryImage(BaseModel):
     )
     localized_edit: Optional[str] = Field(
         None, description = "Localized edit convention used: annotate, paint or mask"
+    )
+    snapback: Optional[bool] = Field(
+        None,
+        description = "True when unchanged areas were restored from the source image, false when that was asked for "
+        "but the edit left nothing to restore",
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None, description = "Settings a connected image model ran with, such as quality"
+    )
+    provider_id: Optional[str] = Field(None, description = "The saved connection that drew it")
+    sources: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Which input images were kept: init, mask and references, each a gallery id or a content "
+        "key. Fetch one from /images/gallery/{id}/source/{slot}.",
+    )
+    parent_id: Optional[str] = Field(
+        None,
+        description = "The gallery image this one was edited from; set by the versions route only",
     )
     sampler: Optional[str] = Field(
         None, description = "Sampler id the image ran with; null = the model's shipped scheduler"
@@ -6893,6 +6936,40 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+
+
+class ConnectedImageChoice(BaseModel):
+    field: str = Field(..., description = "Key in connection_options")
+    label: str
+    options: list[str]
+    default: str
+    hint: str = ""
+
+
+class ConnectedImageSizeLimits(BaseModel):
+    multiple: int
+    max_side: int
+    max_pixels: int
+    min_pixels: int = 0
+
+
+class ConnectedImageModel(BaseModel):
+    provider_id: str
+    provider_name: str
+    provider_type: str
+    id: str = Field(..., description = "Model id, sent as `model` with provider_id")
+    label: str
+    note: str
+    max_images: int = Field(..., description = "Most images one request may ask for")
+    max_inputs: int = Field(..., description = "Most input images an edit takes")
+    choices: list[ConnectedImageChoice] = Field(default_factory = list)
+    size_limits: Optional[ConnectedImageSizeLimits] = Field(
+        None, description = "Bounds for width and height; null when only their shape is used"
+    )
+
+
+class ConnectedImageModelsResponse(BaseModel):
+    models: list[ConnectedImageModel] = Field(default_factory = list)
 
 
 class ChatImageModelsResponse(BaseModel):

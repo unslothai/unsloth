@@ -278,11 +278,11 @@ def test_edit_only_families_refuse_what_the_diffusers_engine_refuses(fam, files)
         b.generate(prompt = "p", steps = 2, init_image = _png(), mask_image = _png())
 
 
-def test_a_text_to_image_family_keeps_refusing_an_input_image():
+def test_a_text_to_image_family_refuses_an_input_image_without_a_capable_server():
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     flux1 = detect_family("unsloth/FLUX.1-dev-GGUF")
     b._state = _state(flux1, KONTEXT_FILES)
-    with pytest.raises(ValueError, match = "not yet supported on the native"):
+    with pytest.raises(ValueError, match = "not available for 'flux.1' on the native"):
         b.generate(prompt = "p", steps = 2, init_image = _png())
     assert b.status()["workflows"] == ["txt2img"]
 

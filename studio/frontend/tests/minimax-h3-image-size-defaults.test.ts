@@ -153,7 +153,7 @@ test("Match Image 1 shows no size picker for H3-Image, whose match size ignores 
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /editSizing === "source" && matchSizeChoosable\(status\?\.family\) && \(\s*<Select\s+value=\{String\(matchResolution\)\}/,
+    /editSizing === "source" && matchSizeChoosable\(loadedFamily\) && \(\s*<Select\s+value=\{String\(matchResolution\)\}/,
   );
 });
 

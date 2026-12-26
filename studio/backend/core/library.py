@@ -595,15 +595,24 @@ def _audio_items() -> list[dict]:
 
 
 def unlisted_bytes(items: list[dict]) -> dict[str, int]:
-    from core.inference import transcript_gallery
+    from core.inference import image_sources, transcript_gallery
 
+    out = {}
+    try:
+        kept = _tree_stats(_gallery("image").module.gallery_dir() / image_sources.SOURCES_DIR)[0]
+        if kept:
+            out["image"] = kept
+    except relocations.LocationUnavailable as exc:
+        _log_unavailable(exc)
+    except OSError:
+        pass
     try:
         roots = (_gallery("audio").module.gallery_dir(), transcript_gallery.gallery_dir())
     except relocations.LocationUnavailable as exc:
         _log_unavailable(exc)
-        return {}
+        return out
     except OSError:
-        return {}
+        return out
     total = 0
     for root in roots:
         try:
@@ -615,7 +624,7 @@ def unlisted_bytes(items: list[dict]) -> dict[str, int]:
         for item in items
         if item["id"].startswith("audio:")
     )
-    return {"audio": max(0, total - listed)}
+    return {**out, "audio": max(0, total - listed)}
 
 
 MODEL_CONTENT_TYPE = "application/x-unsloth-model"
@@ -1021,6 +1030,23 @@ _CHAT_COPY_NAMES = {"image": "generated-image-{}.png", "video": "generated-video
 
 def chat_copy_name(kind: str, record_id: str) -> str:
     return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
+
+
+def gallery_id_of_chat_copy(path: str) -> Optional[str]:
+    from core.inference import image_gallery
+
+    prefix, _, rest = _CHAT_COPY_NAMES["image"].partition("{}")
+    name = os.path.basename(path)
+    short = name[len(prefix) : -len(rest)]
+    if name != chat_copy_name("image", short) or not short.isalnum():
+        return None
+    for original in image_gallery.gallery_dir().glob(f"{short}*.png"):
+        try:
+            if _matching_copy(original, path) is not None:
+                return original.stem
+        except OSError:
+            continue
+    return None
 
 
 def _file_version(info: os.stat_result) -> tuple[int, ...]:

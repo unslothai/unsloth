@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { isExternalModelId, parseExternalModelId } from "../external-providers.ts";
 
 export const CREATE_IMAGE_STORAGE_KEY = "unsloth_create_image_mode";
 
@@ -17,11 +18,21 @@ export function generatorRepo(generator: string): string {
   return colon < 0 ? generator : generator.slice(0, colon);
 }
 
+export function isConnectedGenerator(generator: string | null | undefined): generator is string {
+  return isExternalModelId(generator);
+}
+
+export function connectedGeneratorName(state: Pick<CreateImageState, "generator" | "generatorLabel">): string | null {
+  if (!isConnectedGenerator(state.generator)) return null;
+  return state.generatorLabel ?? parseExternalModelId(state.generator)?.modelId ?? null;
+}
+
 export interface CreateImageState {
   enabled: boolean;
   generator: string | null;
+  generatorLabel?: string | null;
   setEnabled: (enabled: boolean) => void;
-  setGenerator: (generator: string | null) => void;
+  setGenerator: (generator: string | null, label?: string | null) => void;
 }
 
 export const useCreateImageStore = create<CreateImageState>()(
@@ -30,7 +41,7 @@ export const useCreateImageStore = create<CreateImageState>()(
       enabled: false,
       generator: null,
       setEnabled: (enabled) => set({ enabled }),
-      setGenerator: (generator) => set({ generator }),
+      setGenerator: (generator, generatorLabel = null) => set({ generator, generatorLabel }),
     }),
     { name: CREATE_IMAGE_STORAGE_KEY, version: 1 },
   ),

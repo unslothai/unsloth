@@ -49,7 +49,7 @@ test("the canvas, viewer and downloads read only the original", () => {
 
   // The live denoise preview branch comes first while a run is in flight.
   const canvas = between(page, ") : selected && selectedSrc ? (", ") : selected ? (");
-  assert.ok(canvas.includes("src={selectedSrc}"));
+  assert.ok(canvas.includes("src={(comparing && before) || selectedSrc}"));
   for (const format of ["png", "jpeg", "webp"]) {
     assert.ok(canvas.includes(`downloadImage(selected, "${format}", selectedSrc)`));
   }

@@ -1703,6 +1703,10 @@ def build_img_gen_request(
     hires: Optional[dict] = None,
     extra_sample_args: Optional[str] = None,
     ref_image_args: Optional[str] = None,
+    preview: Optional[str] = None,
+    init_image: Optional[str] = None,
+    mask_image: Optional[str] = None,
+    strength: Optional[float] = None,
     vae_tile: Optional[VaeTile] = None,
 ) -> dict:
     """FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
@@ -1746,6 +1750,13 @@ def build_img_gen_request(
     # The server resolves lora paths against --lora-model-dir; prompt tags unsupported there.
     if lora:
         req["lora"] = lora
+    if init_image:
+        req["init_image"] = init_image
+        if mask_image:
+            req["mask_image"] = mask_image
+        if strength is not None:
+            req["strength"] = float(strength)
+    # Base64 PNGs in model order. Reference conditioning, not img2img.
     if ref_images:
         req["ref_images"] = list(ref_images)
         if ref_image_args:
@@ -1754,6 +1765,8 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
+    if preview:
+        req["preview"] = str(preview)
     set_request_vae_tile(req, vae_tile)
     return req
 

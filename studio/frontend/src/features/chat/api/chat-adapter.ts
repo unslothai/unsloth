@@ -357,6 +357,7 @@ import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
 import { useCreateImageStore } from "../stores/create-image-store";
 import {
+  connectedGeneratorForTurn,
   createImageGeneratorForTurn,
   createImageModelReady,
   localCreateImageSwapAllowed,
@@ -5807,7 +5808,10 @@ export function createOpenAIStreamAdapter(
           description: "This reply is text only. Pick one from + > Create image.",
         });
       };
-      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+      const connectedGenerator = createImageOn ? connectedGeneratorForTurn() : null;
+      if (connectedGenerator) {
+        createImageGenerator = connectedGenerator;
+      } else if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
         // An Eject during the read wins.
         if (!useCreateImageStore.getState().enabled) createImageEnabled = false;

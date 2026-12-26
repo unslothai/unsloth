@@ -43,6 +43,9 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
+# One list per reply, shared with its tool threads: the pictures ordered from a connected model.
+connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
 
 
 class SwapUnavailable(RuntimeError):

@@ -125,6 +125,7 @@ interface ModelSelectorProps {
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => string | undefined;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -313,6 +314,7 @@ function ModelSelectorContent({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
   cpuLoad,
   moreModels,
 }: {
@@ -337,6 +339,7 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => string | undefined;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -587,6 +590,7 @@ function ModelSelectorContent({
               opaqueKind={opaqueKind}
               mediaCards={mediaCards}
               rowFilter={rowFilter}
+              rowNote={rowNote}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -639,6 +643,7 @@ export function ModelSelector({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
   cpuLoad,
   moreModels,
   hubCapability,
@@ -827,6 +832,7 @@ export function ModelSelector({
         opaqueKind={opaqueKind}
         mediaCards={mediaCards}
         rowFilter={rowFilter}
+        rowNote={rowNote}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
       />

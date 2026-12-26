@@ -4,10 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CONNECTION_WORKFLOWS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
-import { readSrc } from "./helpers/kit.ts";
-
-const PAGE = readSrc("features/images/images-page.tsx");
+import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, offeredWorkflows } from "../src/features/images/workflows.ts";
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -15,7 +12,10 @@ test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual(off, ["transform", "inpaint", "extend", "upscale", "reference"]);
 });
 
-test("the Images page publishes that list while a connection is selected", () => {
-  assert.match(PAGE, /if \(external\) \{\s+setSupported\(\[\.\.\.CONNECTION_WORKFLOWS\]\);\s+return;/);
-  assert.match(PAGE, /!unifiedEditActive && !\(external && workflow === "edit"\) && sizeControls/);
+test("the tabs follow the run target: a provider, another computer, the loaded model, or none yet", () => {
+  const loaded = ["txt2img", "inpaint", "outpaint"];
+  assert.deepEqual(offeredWorkflows({ workflows: null }, loaded), ["create", "edit"]);
+  assert.deepEqual(offeredWorkflows({ workflows: ["txt2img", "upscale"] }, loaded), ["create", "upscale"]);
+  assert.deepEqual(offeredWorkflows(null, loaded), ["create", "inpaint", "extend"]);
+  assert.equal(offeredWorkflows(null, null), null);
 });

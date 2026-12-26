@@ -216,6 +216,7 @@ class DiffusionFamily:
     # The arch marker proves text-to-image only; this literal marks a build that can EDIT.
     sd_cpp_edit_marker: Optional[str] = None
     sd_cpp_reference: bool = False
+    sd_cpp_init_image: bool = False
     trainable: bool = False
     train_base_repos: tuple[str, ...] = field(default_factory = tuple)
     deploy_base_repo: Optional[str] = None
@@ -730,6 +731,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         sd_cpp_sampling_method = "euler",
         sd_cpp_flow_shift = 16.0,
         sd_cpp_arch_marker = _FLUX3_SD_CPP_ARCH_MARKER,
+        sd_cpp_init_image = True,
         sd_cpp_reference = True,
     ),
     # FLUX.2-dev: gated base, text-to-image only.

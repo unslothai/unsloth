@@ -145,8 +145,7 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label="Image"/);
-  assert.match(toggle, /<span>Image<\/span>/);
+  assert.match(toggle, /data-pill-label=/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,
@@ -413,7 +412,12 @@ test("a turn with no saved pick uses the model the server would swap in", async 
     "@/features/auth/login-client": {},
     "@/features/auth/account-session": {},
     "./stores/chat-runtime-store": {},
-    "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
+    "./stores/create-image-store": {
+      useCreateImageStore: { getState: () => store },
+      isConnectedGenerator: (name: string | null) => name?.startsWith("external::") === true,
+    },
+    "./stores/external-providers-store": {},
+    "./external-providers": {},
   });
   assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
   assert.equal(store.generator, null);
@@ -574,7 +578,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   );
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
-    /\{loaded \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
+    /\{loaded && !connectedPicked \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
   );
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /setEnabled\(false\);/);

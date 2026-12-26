@@ -12,7 +12,14 @@ import { toast } from "@/lib/toast";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
 import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { generatorName, useCreateImageConfirmStore, useCreateImageStore } from "./stores/create-image-store";
+import {
+  generatorName,
+  isConnectedGenerator,
+  useCreateImageConfirmStore,
+  useCreateImageStore,
+} from "./stores/create-image-store";
+import { useExternalProvidersStore } from "./stores/external-providers-store";
+import { parseExternalModelId } from "./external-providers";
 
 let preparing = 0;
 let ejects = 0;
@@ -38,13 +45,23 @@ export function turnOnCreateImage(): void {
   if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
 }
 
+/** The route refuses a local model by name to all but the owner, and to everyone once a managed account exists. */
 export function localCreateImageSwapAllowed(): boolean {
   return isAccountOwner() && getFullAccessAllowed();
 }
 
+export function connectedGeneratorForTurn(): string | null {
+  const { generator } = useCreateImageStore.getState();
+  if (!isConnectedGenerator(generator) || !isAccountOwner()) return null;
+  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
+  const providerId = parseExternalModelId(generator)?.providerId;
+  return connectionsEnabled && providers.some((p) => p.id === providerId) ? generator : null;
+}
+
 export async function createImageGeneratorForTurn(): Promise<string | null> {
   const ejectsAtStart = ejects;
-  const stored = useCreateImageStore.getState().generator;
+  const kept = useCreateImageStore.getState().generator;
+  const stored = isConnectedGenerator(kept) ? null : kept;
   const status = await getDiffusionStatus().catch(() => null);
   // An Eject during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
@@ -92,6 +109,10 @@ export async function loadedImageInfo(): Promise<{
 }
 
 export async function ejectCreateImage(): Promise<void> {
+  if (isConnectedGenerator(useCreateImageStore.getState().generator)) {
+    useCreateImageStore.getState().setEnabled(false);
+    return;
+  }
   useCreateImageConfirmStore.setState({ latest: null, pending: null });
   useCreateImageStore.getState().setEnabled(false);
   ejects += 1;

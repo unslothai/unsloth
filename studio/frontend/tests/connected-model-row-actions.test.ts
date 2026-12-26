@@ -432,7 +432,7 @@ test("live effort edits use the shared runtime action", () => {
 test("a row with no heading over it still names its connection", () => {
   assert.match(pickers, /renderConnectedModelRow\(model, true\)/);
   assert.match(pickers, /renderConnectedModelRow\(model, !headed\)/);
-  assert.match(pickers, /<span className="block text-ui-10 mt-1">\s*\{model\.providerName\}/);
+  assert.match(pickers, /<span className="block text-ui-10 mt-1">\s*\{model\.description \?\? model\.providerName\}/);
   assert.doesNotMatch(pickers, /leadingSlot/);
   assert.match(
     pickers,
