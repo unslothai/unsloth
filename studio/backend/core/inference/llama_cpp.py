@@ -15370,7 +15370,10 @@ def _gemma_lend_fit_target_argv(
 
 # Each new kind of request takes VRAM for CUDA graphs that fit cannot count.
 def _cache_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    user_args: Optional[Sequence[str]] = None,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -15395,6 +15398,7 @@ def _cache_fit_target_argv(
     elif model.startswith(
         _QWEN4_LONG_CTX_QUANTS
         if _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV) != "off"
+        and not _extra_args_set_any_flag(user_args, {"--spec-draft-n-ubatch"})
         else _QWEN4_LONG_CTX_QUANTS[1]
     ) and _last_flag_value(cmd, frozenset({"--spec-draft-n-ubatch"})) == str(
         _QWEN4_SMALL_CACHE_DRAFT_UBATCH
@@ -41997,7 +42001,7 @@ class LlamaCppBackend:
             raised = (
                 _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
-                or _cache_fit_target_argv(cmd, env, arch)
+                or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )

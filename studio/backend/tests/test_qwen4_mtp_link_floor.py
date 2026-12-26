@@ -73,7 +73,8 @@ PROFILES = {
         "cuda_card": ["NVIDIA GeForce RTX 4070", "8.9"],
         "total_mib": 12282,
         "free_mib": 10623,
-    }
+    },
+    "own_draft_ubatch": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
 }
 LONG = _cell("v12|g4|r64|desktop")
 SHORT = [_cell("v12|g4|r32|desktop"), _cell("v10|g4|r32|auto")]
@@ -83,6 +84,7 @@ SAME = [
     _cell("v12|g4|r64|auto"),
     _cell("v08|g4|r64|auto", "qwen4_35b_a3b_iq3xxs"),
     _cell("v10|g4|r32|auto", group = "cuda-win"),
+    _cell("v12|g4|r64|own_draft_ubatch"),
 ]
 
 
