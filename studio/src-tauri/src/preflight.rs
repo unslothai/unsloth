@@ -702,6 +702,18 @@ mod tests {
                 Some(reason)
             );
         }
+        for older in ["2026.8.5-rc2", "2026.8.5rc2"] {
+            assert_eq!(
+                backend_version_outdated_reason(Some(older), "2026.8.5-rc10").as_deref(),
+                Some("desktop_backend_version_outdated"),
+                "{older}"
+            );
+            assert_eq!(
+                backend_version_outdated_reason(Some("2026.8.5-rc10"), older),
+                None,
+                "{older}"
+            );
+        }
         assert_eq!(expected_backend_version(), MIN_DESKTOP_BACKEND_VERSION);
         assert_eq!(
             managed_backend_version_stale_reason(Some(MIN_DESKTOP_BACKEND_VERSION)),
