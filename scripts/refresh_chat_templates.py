@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fetch the chat template of every model in the mapper and rewrite the fixture of tests/test_chat_templates_keep_text.py.
-
-Run it before a release: python scripts/refresh_chat_templates.py. It reads tokenizer files only, no weights. Then run
-the test: a template that newly loses text fails there. Look at each one: repair it, or add it to the known losses with
-    python scripts/refresh_chat_templates.py --known"""
+"""Rewrite the chat template fixture from the mapper's models before a release; --known rewrites the known losses."""
 
 import argparse
 import json

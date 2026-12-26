@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every chat template of a model in the mapper, and every one of get_chat_template, renders training rows. A row has to
-hold the text of all its messages, start with the inference prompt and end with something after the last answer. A
-template that loses text does it without an error, so what is known to be lost is listed in a fixture; anything else
-fails. scripts/refresh_chat_templates.py rewrites both files before a release."""
-
 import copy
 import json
 from pathlib import Path
@@ -41,7 +36,6 @@ CALL = _turn("assistant", "", tool_calls = [_call("Cone", "abcdefghi")])
 RESULT = _turn("tool", "Rone", name = "weather", tool_call_id = "abcdefghi")
 A_ONE, A_TWO = _turn("assistant", "Aone"), _turn("assistant", "Atwo")
 THINKS = _turn("assistant", "<think>\nTone\n</think>\n\nAone")
-# name: (messages, tools, the text that has to be there)
 ROWS = {
     "chat": ([ONE, A_ONE], None, "Uone Aone"),
     "system": ([SYSTEM, ONE, A_ONE], None, "Sone Uone Aone"),
@@ -102,7 +96,7 @@ def _losses(entry):
     tokenizer, losses = _tokenizer(entry), {}
     for name, (row, tools, want) in ROWS.items():
         if name == "call without content" and "tools" in losses:
-            # A template without tool support, listed already. What it does here depends on the Transformers version.
+            # Without tool support this row depends on the Transformers version; "tools" already reports it.
             continue
         text = _render(tokenizer, row, tools, want)
         if text == "stops":
@@ -143,7 +137,6 @@ def _own_templates():
 
 
 def _joined(template):
-    """Stored line by line, so that a change of a template can be read in a diff. Some models have several, by name."""
     if isinstance(template, dict):
         return {name: _joined(text) for name, text in template.items()}
     return "".join(template)
