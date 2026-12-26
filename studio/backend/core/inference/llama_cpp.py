@@ -15402,7 +15402,6 @@ class _PinOptIn:
     # byte strings one of the globs libraries must also contain
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
-    # compute capabilities of the launch's single NVIDIA GPU (89 = RTX 40), like hip_archs; unknown = off
     cuda_sms: frozenset = frozenset()
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
@@ -15953,7 +15952,7 @@ class _PromptFreeFloor(NamedTuple):
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
-    # Only with a build that reads this switch and while it is not turned off, on these compute capabilities (89 = RTX 40).
+    # Only with a build that reads this switch and while it is not turned off.
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
 
@@ -16469,10 +16468,8 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# What prompt groups and recorded CUDA graphs leave free.
 _PROMPT_ROOM_ENVS = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
-# The files and micro-batches whose prompts were timed with uploads from RAM on RTX 40 cards, with the MiB both must leave free on
-# cards of 12 to 16 GB: with less a launch can end under 256 MiB.
+# Measured (pool, graph reserve) MiB that must stay free on 12 to 16 GB cards; less can end under 256 MiB.
 _PROMPTS_FROM_RAM = {
     "qwen4-35b-a3b-ud-q4_k_xl": {"1024": (288, 224), "1536": (384, 384), "2048": (384, 384)},
     "qwen4-35b-a3b-ud-iq3_xxs": {"1024": (296, 384), "1536": (384, 384)},
@@ -16480,7 +16477,6 @@ _PROMPTS_FROM_RAM = {
 
 
 def _prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[tuple]:
-    """The entry of a launch in the table above: expert cache on, the other experts in pinned host memory."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
     room = next((r.get(ubatch) for m, r in _PROMPTS_FROM_RAM.items() if model.startswith(m)), None)
@@ -16488,14 +16484,12 @@ def _prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[tu
 
 
 def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The 24 GB launch, which keeps over 256 MiB free by itself."""
     return _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "2048" and bool(
         _prompts_from_ram(cmd, env)
     )
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A smaller card's launch, only where it leaves the room of the table."""
     need = _prompts_from_ram(cmd, env)
     try:
         return need is not None and all(
@@ -16506,11 +16500,9 @@ def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> b
 
 
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A kept expert cache lies too far from the compute memory to be read in place, unless llama.cpp places it."""
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
 
-# Logged only by builds that place a kept expert cache close to the compute memory.
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -16744,7 +16736,6 @@ _PROMPT_FREE_FLOORS = (
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
     ),
-    # The next two only beside the uploads one tensor ahead (RTX 40): without them the 16 GB row read 2.5 to 4% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
@@ -16818,17 +16809,11 @@ def _prompt_free_floor_argv(
     return None
 
 
-# Writing kernels of Qwen4 for the few tokens of a step with drafts: fewer kernels for the hyper-connections, the 8-bit
-# inputs and the state copies of the delta net layers. Same bits and replies. UD-Q4_K_XL, mean and lowest text: RTX 4090
-# 1.044x / 1.036x with the DFlash drafter, 1.047x / 1.037x with MTP; RTX 3090 1.046x / 1.029x with DFlash. At most 2 MiB
-# of VRAM. Not timed, so off: MTP on RTX 30, Windows. One switch turns all of them off, also the ones below.
+# Not timed, so off: MTP on RTX 30 and Windows. One switch turns all of them off, also the ones below.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
 _QWEN4_STEP_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE")
-# On top of all four, the experts of such a step with the expert cache: joined sums, the second pass beside the first, a
-# parallel cache lookup. RTX 4090, mean and lowest text: another 1.037x / 1.019x with DFlash, 1.017x / 1.011x with MTP, same
-# replies, at most 16 MiB of VRAM.
 _QWEN4_STEP_EXPERT_SMS = frozenset({89})
 _QWEN4_STEP_EXPERT_KERNELS = (
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -16846,7 +16831,6 @@ def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """With DFlash or MTP drafts. No weight type matters; llama.cpp joins fewer kernels in steps over four tokens."""
     return _qwen4_step_kernels_dflash(cmd, env) or (
         _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
     )
@@ -16869,8 +16853,7 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# (compute capability, free MiB of the card, launches timed there): RTX 40 and RTX 30 with 24 GB, and RTX 40 with 12 and 16 GB
-# together with the prompt switches (RTX 4060 Ti: 1.02x to 1.05x, 296 to 381 MiB stay free). Nothing else is measured.
+# Timed only here (compute capability, free MiB, drafts); 89 = RTX 40, 86 = RTX 30.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
@@ -16889,7 +16872,6 @@ def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_step_pair(
     when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
 ) -> bool:
-    """A switch of libllama and one of the CUDA library that were tested only together: both or neither."""
     lib_dir = _llama_lib_dir(cmd[0])
     return (
         when(cmd, env)
@@ -16901,18 +16883,15 @@ def _qwen4_step_pair(
 
 
 def _qwen4_state_copies_joined(when: Callable) -> Callable:
-    """libllama puts the state copies side by side and the CUDA library joins them."""
     return functools.partial(_qwen4_step_pair, when, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV)
 
 
 def _qwen4_step_experts_new_gpu_code(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Not with the cuda12-legacy bundle, which also starts on an RTX 40: built for sm_61 at most, the parallel lookup leaves
-    out its scan and takes a missing expert for a cached one, so replies would be wrong."""
+    """Not with the cuda12-legacy bundle, whose lookup counts a missing expert as cached: wrong replies."""
     sms = LlamaCppBackend._installed_llama_cuda_sms(cmd[0])
     return (sms is None or max(sms) >= 70) and _qwen4_step_experts(cmd, env)
 
 
-# libllama leaves the expert numbers where they are and the CUDA library looks them up there.
 _qwen4_expert_lookup = functools.partial(
     _qwen4_step_pair,
     _qwen4_step_experts_new_gpu_code,
@@ -17276,9 +17255,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # The experts a prompt needs from RAM are uploaded one tensor ahead, while the GPU computes, and the cached ones are read
-    # where they are. RTX 4090 and 4060 Ti read 8K to 32K prompts 1.11x to 1.23x as fast with both. They take 0 to 40 MiB, so a
-    # launch that ends under 256 MiB free gets neither. Other cards and Windows were not measured.
+    # They take up to 40 MiB, so a launch that ends under 256 MiB free gets neither.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -17309,7 +17286,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cuda_sms = frozenset({89}),
     ),
-    # A kept cache: 1.03x / 1.03x / 1.02x over the first switch alone (RTX 4060 Ti held to 12 GB).
+    # A kept expert cache, read in place only by builds that place it.
     _PinOptIn(
         "LLAMA_MOE_EXPERTS_AT",
         "UNSLOTH_MOE_EXPERTS_AT",

@@ -144,7 +144,6 @@ ALL = (
     "GGML_CUDA_Q8_1_ONCE",
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
-    # RTX 30: only with the DFlash drafter
     "GGML_CUDA_HC_STEP_FUSE",
     "GGML_CUDA_Q8_1_ONCE",
     "LLAMA_RS_PENDING_FIRST",
@@ -2508,7 +2507,7 @@ def test_prompt_switches_need_a_launch_that_keeps_256_mib_free(tmp_path, linux, 
         {"args": _from_ram("512")},
         {"args": _from_ram("2048", IQ3_GGUF), "free": (16100,), "env": dict(ROOM)},
         {"args": _from_ram("1024", IQ3_GGUF), "free": (16100,), "env": dict(ROOM_16)},
-        {"args": _from_ram("1536")},  # no 24 GB launch was timed with it
+        {"args": _from_ram("1536")},
         {"args": _from_ram("2048", IQ3_GGUF)},
         {"args": _from_ram("2048", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
         {"args": _from_ram("2048", "Qwen4-235B-A22B-UD-Q4_K_XL.gguf")},
@@ -2531,7 +2530,7 @@ def test_prompt_switches_need_a_launch_that_keeps_256_mib_free(tmp_path, linux, 
         {"free": (24100, 24100)},
         {"backend": "rocm"},
         {"n_gpus": 2},
-        {"reads": ("LLAMA_MOE_PROMPT_UP_DMA",)},  # a llama.cpp without the switches
+        {"reads": ("LLAMA_MOE_PROMPT_UP_DMA",)},
         {"env": {CHAIN: "0"}},
     ],
 )
@@ -2568,12 +2567,11 @@ def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     for got in (
         *(env_of(launch, cuda_sm = sm) for sm in (86, 120, None)),
         env_of(_but(launch, ubatch = "512")),
-        env_of(_but(launch, more = tuple(DFLASH))),  # mapped experts
+        env_of(_but(launch, more = tuple(DFLASH))),
         env_of(launch, backend = "rocm"),
         env_of(launch, old),  # without the prompt switches these limits would only cost speed
     ):
         assert got.get(POOL) != room[POOL] and not {CHAIN, EXPERTS_AT} & set(got), got
-    # Turned off by the user: the limits of the launch without the prompt switches.
     limits = lambda env: (env.get(POOL), env.get(GRAPHS))
     off = env_of(launch, env = {CHAIN: "0"})
     assert limits(off) == limits(env_of(launch, old)) and EXPERTS_AT not in off
@@ -2626,7 +2624,7 @@ def test_prompt_switches_ask_for_the_card_last(tmp_path, linux):
             gpu_free_mib = (24100,),
         )
         assert not {CHAIN, EXPERTS_AT} & set(done)
-    assert asked == []  # no nvidia-smi for a build without the switches or another launch
+    assert asked == []
 
 
 STEP_CUDA = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_GET_ROWS_JOIN")
@@ -2659,7 +2657,6 @@ def _step_on(monkeypatch):
 def test_qwen4_step_kernels_on_one_rtx30_or_rtx40_only(tmp_path, x86):
     binary = _build(tmp_path, STEP_LIBS)
     assert _step(binary) == _step(binary, [*CACHE, *DFLASH]) == _step(binary, MTP) == STEP
-    # RTX 20, A100, RTX 50, DGX Spark and an unknown card keep llama.cpp's default.
     for sm, want in ((89, STEP), (86, STEP), (75, set()), (80, set()), (120, set()), (121, set())):
         assert _step(binary, sm = sm) == _step(binary, sm = lambda sm = sm: sm) == want, sm
     assert _step(binary, sm = None) == set()
@@ -2669,9 +2666,7 @@ def test_qwen4_step_kernels_on_one_rtx30_or_rtx40_only(tmp_path, x86):
         assert _step(binary, backend = backend) == set(), backend
     assert _step(binary, n_gpus = 2) == set()
     assert _step(binary, [*DFLASH, "-ngl", "0"]) == set()
-    # MTP was timed on RTX 40 only.
     assert _step(binary, MTP, sm = 86) == _step(binary, [*CACHE, *MTP], sm = 86) == set()
-    # Without a draft model a step has other sizes: not timed.
     assert _step(binary, []) == _step(binary, ["--spec-type", "ngram-mod"]) == set()
 
 
@@ -2766,7 +2761,6 @@ CACHED = [*CACHE, *DFLASH]
 def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, monkeypatch):
     binary = _build(tmp_path, EXPERT_LIBS)
     assert _step(binary, CACHED) == _step(binary, [*CACHE, *MTP]) == STEP | EXPERTS
-    # RTX 30 and a launch without the cache get the first four only: the others were not timed there.
     assert _step(binary, CACHED, sm = 86) == _step(binary) == STEP
     assert _step(binary, ["--moe-cache-mib", "2048", *DFLASH]) == STEP
     assert _step(binary, CACHED, sm = 120) == _step(binary, CACHED, n_gpus = 2) == set()
@@ -2777,7 +2771,7 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
 
 def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
     binary = _build(tmp_path, EXPERT_LIBS)
-    # Timed on top of all four: one of them off keeps the others off too.
+    # Timed on top of all four: one of them off turns the expert switches off too.
     for name in STEP:
         left = STEP - (STEP_COPIES if name in STEP_COPIES else {name})
         assert _step(binary, CACHED, env = {name: "0"}) == left
@@ -2797,16 +2791,15 @@ def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
 @pytest.mark.parametrize(
     "sms, on",
     [
-        (["50", "52", "60", "61"], False),  # cuda12-legacy
-        (["70", "75", "80", "86", "89"], True),  # cuda12-older
-        (["86", "89", "90", "100", "103", "120"], True),  # cuda13-newer
-        (None, True),  # a build of the user's own
+        (["50", "52", "60", "61"], False),
+        (["70", "75", "80", "86", "89"], True),
+        (["86", "89", "90", "100", "103", "120"], True),
+        (None, True),
     ],
 )
 def test_qwen4_expert_lookup_is_off_with_gpu_code_for_old_cards_only(
     tmp_path, x86, monkeypatch, sms, on
 ):
-    """There every missing expert counts as cached: an RTX 40 on the legacy bundle would answer wrong."""
     monkeypatch.setattr(
         "utils.llama_cpp_freshness.read_install_marker",
         lambda b: None if sms is None else {"supported_sms": sms},
@@ -2826,11 +2819,11 @@ def test_qwen4_expert_lookup_needs_both_libraries(tmp_path, x86):
 @pytest.mark.parametrize(
     "free, args, env, on",
     [
-        (15750, _from_ram("1024"), ROOM_16, False),  # wrote no faster
+        (15750, _from_ram("1024"), ROOM_16, False),
         (15750, _from_ram("1024", IQ3_GGUF), ROOM_16_IQ3, True),
         (11700, _from_ram("1536"), ROOM, True),
         (11700, _from_ram("1536", IQ3_GGUF), ROOM, True),
-        (15750, _from_ram("1024", IQ3_GGUF), {}, False),  # no room set aside
+        (15750, _from_ram("1024", IQ3_GGUF), {}, False),
         (12000, _from_ram("2048"), ROOM, False),
         (10600, _from_ram("1536"), ROOM, False),
         (9680, _from_ram("1536"), {POOL: "128", GRAPHS: "288"}, False),
