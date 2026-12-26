@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where llama.cpp puts each weight, as the memory estimate prices it (#19795).
-
-The rules mirror llama.cpp: the first matching tensor override wins (llama_model_loader), layers
-are offloaded from the back with the input layer on the CPU (llama_model::load_tensors), and
-common_params_parse reads inherited env before argv."""
+"""Mirrors llama.cpp: first tensor override wins, offload from the back, env read before argv (#19795)."""
 
 import os
 import sys

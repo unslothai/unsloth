@@ -9,7 +9,6 @@ export function isRequiredAssetJob(job: {
   scopedFiles?: readonly string[];
 }): boolean {
   if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
-  // The plan's checkpoint flag decides; the extension guess only covers jobs persisted before it.
   const isModelFile =
     job.checkpoint ??
     job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
@@ -62,7 +61,6 @@ export function assetLabel(
   const hasDecoder = weights.some((file) => decoder.test(file));
   if (weights.some((file) => encoder.test(file))) {
     if (hasDecoder) return "Encoder & decoder";
-    // An FP8 repo can also host INT8: name a precision only when every encoder file agrees.
     const precisions = new Set(
       weights.map((file) =>
         file.split("/").pop()
@@ -91,7 +89,6 @@ export interface ImageCheckpointFile {
   bytes: number | null;
 }
 
-/** Reopening the card should show the active transfer, including a scoped job adopted after reload. */
 export function imageCheckpointSelection(
   repoId: string,
   files: readonly ImageCheckpointFile[] | undefined,

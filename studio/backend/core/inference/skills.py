@@ -19,7 +19,9 @@ import threading
 import unicodedata
 import zipfile
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Optional
@@ -92,8 +94,7 @@ class _FrontmatterLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep = deep)
 
     def expanded_pairs(self, node):
-        # Counted on the composed nodes, not on what flatten_mapping leaves: PyYAML 6.0.4
-        # de-duplicates repeated merges, and the same frontmatter must be refused on every version.
+        # PyYAML 6.0.4 de-duplicates repeated merges, so count on the composed nodes.
         if id(node) in self._expanded:
             return self._expanded[id(node)]
         total = len(node.value)
@@ -262,8 +263,7 @@ def _write_new_skill_manifest(
 
 
 def _open_within(root: Path, identity, parts: tuple[str, ...]) -> int:
-    """Open ``root/parts`` one component at a time relative to the previous directory
-    descriptor, so a root or ancestor swapped for a link mid-walk cannot redirect the read."""
+    """Walks per descriptor, so an ancestor swapped for a link cannot redirect the read."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(root, flags | os.O_DIRECTORY)
     try:
@@ -369,8 +369,7 @@ def _load_frontmatter(text: str):
             frontmatter = yaml.load(text, Loader = _FrontmatterLoader)
             break
         except (yaml.scanner.ScannerError, yaml.composer.ComposerError) as exc:
-            # Agent skill loaders accept unquoted values such as `description: Use when: ...`.
-            # Parser errors are structural, such as a colon inside a flow collection.
+            # Agent skill loaders accept unquoted `description: Use when: ...`.
             repair = (
                 _quote_frontmatter_value(text, exc.problem_mark.line) if exc.problem_mark else None
             )
@@ -478,8 +477,7 @@ def _parse_skill_markdown(
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
-    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
-    # back to the default rather than invalidating the skill.
+    # Claude Code extensions: an unreadable value falls back to the default.
     flags = {}
     for key in ("user-invocable", "disable-model-invocation"):
         value = frontmatter.get(key)
@@ -526,8 +524,7 @@ def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict
 
 
 def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
-    """Metadata plus the real directory. A linked entry (npx skills, Zed, dotfiles) is
-    followed once here; every later read is pinned to the resolved directory, not the link."""
+    """A link is followed once here, not by later reads."""
     target = skill_dir
     if _is_linked_path(skill_dir):
         try:
@@ -588,6 +585,73 @@ def _skill_roots(home: Optional[Path] = None) -> tuple[tuple[str, Path], ...]:
         ("claude", base / ".claude" / "skills"),
         _BUNDLED_ROOT,
     )
+
+
+PROJECT_SOURCE = "project"
+
+
+@dataclass(frozen = True)
+class ProjectSkills:
+    choices: tuple[tuple[str, bool], ...] = ()
+    folder: Optional[str] = None
+
+
+_PROJECT_SKILLS: ContextVar[Optional[ProjectSkills]] = ContextVar("project_skills", default = None)
+
+
+def project_skills(project: Optional[dict]) -> Optional[ProjectSkills]:
+    if not project:
+        return None
+    from storage.studio_db import available_project_working_folder
+
+    folder = available_project_working_folder(project) if project.get("folderSkills") else None
+    choices = tuple(sorted((project.get("skillChoices") or {}).items()))
+    return ProjectSkills(choices, folder) if choices or folder else None
+
+
+def session_project_skills(session_id: Optional[str]) -> Optional[ProjectSkills]:
+    prefix = "project-"
+    if not session_id or not session_id.startswith(prefix):
+        return None
+    from storage.studio_db import get_chat_project
+
+    return project_skills(get_chat_project(session_id[len(prefix) :]))
+
+
+def current_project_skills() -> Optional[ProjectSkills]:
+    return _PROJECT_SKILLS.get()
+
+
+def set_project_skills(project: Optional[ProjectSkills]) -> None:
+    _PROJECT_SKILLS.set(project)
+
+
+@contextmanager
+def project_skills_scope(project: Optional[ProjectSkills]):
+    token = _PROJECT_SKILLS.set(project)
+    try:
+        yield
+    finally:
+        _PROJECT_SKILLS.reset(token)
+
+
+def _folder_roots(folder: str) -> tuple[tuple[str, Path], ...]:
+    return tuple(
+        (PROJECT_SOURCE, Path(folder) / name / "skills") for name in (".agents", ".claude")
+    )
+
+
+def _leaves_folder(path: Path, folder: str) -> bool:
+    """The folder may be someone else's repository: no link in it may point at the rest of the disk."""
+    try:
+        return not path.resolve().is_relative_to(Path(folder).resolve())
+    except (OSError, RuntimeError):
+        return True
+
+
+def folder_skills(folder: str) -> list[dict]:
+    with project_skills_scope(ProjectSkills(folder = folder)), _LOCK:
+        return [record for record, _, _ in _discover(None) if record["source"] == PROJECT_SOURCE]
 
 
 def _default_enabled(source: str) -> bool:
@@ -679,14 +743,18 @@ def _candidate_dirs(root: Path) -> list[Path]:
 
 
 def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional[os.stat_result]]]:
-    """Every record with, for a valid skill, the directory it was read from and that
-    directory's identity at discovery time, so a later read can refuse a swapped tree."""
     overrides = _load_overrides()
     found: list[tuple[dict, Optional[Path], Optional[os.stat_result]]] = []
     selected: dict[str, dict] = {}
+    project = _PROJECT_SKILLS.get() if home is None else None
+    choices = dict(project.choices) if project else {}
+    folder = project.folder if project else None
+    roots = _skill_roots(home)
+    if folder:
+        roots = (*(r for r in _folder_roots(folder) if not _leaves_folder(r[1], folder)), *roots)
     # A linked Agents root makes every skill under it read-only, like a linked entry.
     agents_linked = _agents_root_linked(home)
-    for source, root in _skill_roots(home):
+    for source, root in roots:
         try:
             candidates = _candidate_dirs(root)
         except SkillError as exc:
@@ -719,6 +787,8 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
                 "linked": _is_linked_path(candidate) or (source == "agents" and agents_linked),
             }
             try:
+                if source == PROJECT_SOURCE and _leaves_folder(candidate, folder):
+                    raise SkillError("This skill links to a place outside the project's folder.")
                 metadata, skill_dir = _validate_skill_dir(candidate)
                 identity = os.stat(skill_dir, follow_symlinks = False)
             except OSError:
@@ -748,7 +818,12 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
             record = {
                 **base,
                 **metadata,
-                "enabled": overrides.get(name, _default_enabled(source)),
+                "enabled": choices.get(
+                    name,
+                    True
+                    if source == PROJECT_SOURCE
+                    else overrides.get(name, _default_enabled(source)),
+                ),
                 "valid": True,
             }
             selected[name] = record
@@ -979,6 +1054,7 @@ def read_skill_manifest(name: str, *, home: Optional[Path] = None) -> dict:
         display = {
             "agents": _agents_display(),
             "claude": "~/.claude/skills",
+            PROJECT_SOURCE: str(skill_dir.parent),
         }.get(record["source"])
         return {
             **record,
@@ -1416,8 +1492,6 @@ def format_skill_catalog(
                 size += cost
         return fitted
 
-    # A skill the model can't name can't be read, so every name that fits is placed
-    # before any description.
     named = fit_names(budget)
     if len(named) < len(names):
         # Reserve the count marker at each width it could print; the fit is not monotonic.
@@ -1460,8 +1534,7 @@ def format_skill_catalog(
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
-    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    # Whitespace can be part of a filename, so it is not trimmed.
     normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
@@ -1726,7 +1799,11 @@ def read_skill_resource(
     record, normalized, content = _read_enabled_skill_text(name, resource, home = home)
     if offset > len(content):
         raise SkillError("Skill resource offset is past the end of the file.")
-    end = min(offset + min(page_chars, MAX_SKILL_PAGE_CHARS), len(content))
+    from core.inference.tools import _between_lines
+
+    end = offset + _between_lines(
+        content[offset:], min(page_chars, MAX_SKILL_PAGE_CHARS, len(content) - offset)
+    )
     result = (
         f"Skill: {record['name']}\nResource: {normalized}\n"
         f"Characters: {offset}-{end} of {len(content)}\n\n{content[offset:end]}"

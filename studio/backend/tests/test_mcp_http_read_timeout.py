@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#14298: an HTTP/SSE MCP tool call must run for the whole Max Tool Call Duration, not stop at the
-SDK's 300s httpx read timeout. The e2e test shrinks that SDK default to 1s and runs a 2s tool against
-a real local server, so it fails in seconds without the fix instead of after five minutes."""
+"""#14298: HTTP/SSE MCP tool calls must not stop at the SDK's 300s httpx read timeout."""
 
 from __future__ import annotations
 
@@ -84,7 +82,7 @@ def test_tool_call_outlives_sdk_read_timeout(slow_server, monkeypatch, scope):
             slow_server, None, "slow", {"seconds": 2}, timeout = 30, scope = scope
         )
     finally:
-        mcp_client.close_mcp_sessions()  # the scoped case caches a session
+        mcp_client.close_mcp_sessions()
     assert "slept 2" in out, out
 
 
@@ -93,8 +91,7 @@ def test_call_budget_still_enforced(slow_server):
     assert out.startswith("Error") and "2s" in out, out
 
 
-# With the read cap lifted, a reply abandoned by a timed-out or stopped call stays open on the transport until the
-# server closes it (SDKs that abort the POST leave nothing open). These pin the bounded cleanup that replaces the cap.
+# With no read cap, abandoned replies can stay open; these tests pin the bounded cleanup.
 
 
 @pytest.fixture
@@ -182,7 +179,6 @@ def test_only_call_replies_lose_the_read_cap():
 
 
 def test_abandoned_call_is_bound_to_its_own_post(slow_server, cached_scope):
-    # Call A is abandoned while a later call B to the same tool is still running: only A's POST may count.
     session = _warm(slow_server, cached_scope)
     assert session.posts.installed
     sent, real_sent = [], session.posts._sent
@@ -200,7 +196,6 @@ def test_abandoned_call_is_bound_to_its_own_post(slow_server, cached_scope):
 
 
 def test_retirement_deadline_starts_at_abandonment(slow_server, cached_scope, monkeypatch):
-    # A reply that ran past the deadline before it was abandoned still gets the full cleanup window.
     monkeypatch.setattr(mcp_client, "_ABANDONED_REPLY_TIMEOUT", 0.5)
     session = _warm(slow_server, cached_scope)
     tracker, key = session.posts, ("tools/call", "slow")
@@ -284,7 +279,7 @@ def test_reaper_closes_an_idle_session_with_an_overdue_reply(
 
 
 def test_finished_abandoned_reply_keeps_the_session(slow_server, cached_scope, monkeypatch):
-    # A Stop whose reply the server then finished leaks nothing, so the chat keeps its session (and server state).
+    # A reply the server finished after Stop leaks nothing, so the session is kept.
     monkeypatch.setattr(mcp_client, "_ABANDONED_REPLY_TIMEOUT", 0.2)
     session = _warm(slow_server, cached_scope)
     assert _call(slow_server, cached_scope, 1, timeout = 0.3).startswith("Error")

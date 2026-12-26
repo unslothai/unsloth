@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 attention levers on a tiny real H3 transformer quantized like the hosted one: bit-identity vs stock,
-kill switches, refusals."""
-
 from __future__ import annotations
 
 import copy
@@ -501,8 +498,7 @@ def test_strided_processor_with_fused_qk_rope_matches_stock(quantized):
 
 
 def test_strided_processor_with_once_rounding_matches_the_reference_rotation(quantized):
-    """Video installs the reference kernel's rotation: the processor runs qk_norm_rope_once, which equals the unfused
-    single-rounding math on CPU, and differs from the stock diffusers chain only by that rounding."""
+    """The once-rounding kernel differs from stock diffusers only by its single rounding."""
     quantized.set_attention_backend("_native_math")
     stock = copy.deepcopy(quantized)
     once = copy.deepcopy(quantized)

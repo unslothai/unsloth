@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Insertion-ordered LRU map bounding module-level caches. */
 export class LruMap<K, V> {
   private readonly map = new Map<K, V>();
   private readonly max: number;
@@ -45,7 +44,6 @@ export class LruMap<K, V> {
   }
 }
 
-/** Trims to max, evicting oldest first but never a protected entry; protectedScans bounds the walk. */
 export function evictOldestUnprotected(
   set: Set<string>,
   max: number,

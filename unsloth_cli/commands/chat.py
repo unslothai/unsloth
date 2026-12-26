@@ -14,10 +14,12 @@ from unsloth_cli._inference import (
     SpeculativeType,
     chat_resident,
     chat_resident_key,
+    chat_serves_gguf,
     collect_stream,
     configure_quiet_logging,
     connect_studio_server,
     ensure_studio_backend_path,
+    find_server_and_warm_gguf,
     image_part,
     load_chat_backend,
     mlx_distributed_info,
@@ -65,8 +67,7 @@ def _image_path(argument: str) -> str:
 
 
 def _you_prompt(colors: bool) -> str:
-    # Must go through input(): readline redraws erase text they did not draw. GNU readline wants
-    # \001/\002 around colors; libedit (macOS) prints those literally.
+    # Pass to input() or readline redraws erase it. GNU readline wants \001/\002 around colors; libedit prints them.
     try:
         import readline
     except ImportError:
@@ -237,7 +238,7 @@ def chat(
         None, "--hf-token", envvar = "HF_TOKEN", help = "Hugging Face token if needed."
     ),
     temperature: Optional[float] = typer.Option(
-        None, "--temperature", help = "Unset uses the model's recommended value."
+        None, "--temperature", "--temp", help = "Unset uses the model's recommended value."
     ),
     top_p: Optional[float] = typer.Option(
         None, "--top-p", help = "Unset uses the model's recommended value."
@@ -401,11 +402,7 @@ def chat(
             err.print("Studio cannot identify this native model. Update Studio or unload it first.")
             raise typer.Exit(code = 1)
         picker_guard = {"expected_resident": key} if key else {"require_idle": True}
-        # Managed engines report is_gguf False and need no local llama-server.
-        serves_gguf = status.get("is_gguf") or (
-            status.get("gguf_variant") and status.get("engine") not in (None, "auto")
-        )
-        warm_gguf = bool(resident and model == resident and serves_gguf)
+        warm_gguf = bool(resident and model == resident and chat_serves_gguf(status))
         attach_native = warm_gguf and not status.get("model_identifier")
         if attach_native:
             if image_generator:
@@ -446,7 +443,12 @@ def chat(
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
     npu_path = None if attach_native else npu_model_path(model)
-    if warm_gguf:
+    found_server, warm_config = {}, None
+    if not (picker_guard or npu_path or no_server or is_mlx_distributed):
+        found_server["base_url"], warm_config = find_server_and_warm_gguf(model)
+    if warm_config:
+        model_config = warm_config
+    elif warm_gguf:
         model_config = SimpleNamespace(
             display_name = model, is_gguf = True, is_lora = False, unresolved = True
         )
@@ -512,6 +514,7 @@ def chat(
             **server_load_opts(ctx, load_opts),
             **({"image_generator": image_generator} if image_generator else {}),
             **picker_guard,
+            **found_server,
         )
     )
     server_mode = chat_backend is not None

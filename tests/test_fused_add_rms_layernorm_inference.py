@@ -73,8 +73,7 @@ def test_decode_step_matches_unfused(dtype, hidden, rows, add):
     )
     assert _ulps(unit_new, unit_old) <= 1
 
-    # fp64 oracle from the same rounded h: the fused error is never more than one rounding worse, where
-    # the normed value's ulp is scaled by |w| before the output's own rounding.
+    # fp64 oracle: the fused error is at most one rounding worse, with the ulp scaled by |w|.
     h = residual_old.double()
     eps = 2.0 ** -(10 if dtype == torch.float16 else 7)
     normed = (h * torch.rsqrt(h.square().mean(-1, keepdim = True) + 1e-5)).to(dtype).double()
@@ -90,7 +89,6 @@ def test_decode_step_matches_unfused(dtype, hidden, rows, add):
 @pytest.mark.parametrize("rows", [1, 4])
 @torch.inference_mode()
 def test_strided_rows_match_unfused(dtype, rows):
-    # The decode MLP output for batch > 1 is X[..., :hidden] of an (rows, 1, mlp_size) buffer.
     from unsloth.models.llama import fast_rms_layernorm_inference
     from unsloth.kernels.fused_add_rms_layernorm import (
         fast_add_rms_layernorm_inference,

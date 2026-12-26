@@ -67,6 +67,10 @@ class TestUrlLoginRedaction:
         out = _run({"event": "GET http://dan:pa@ss99word@gpu.local?m=a@b"})
         assert out["event"] == "GET http://<redacted>@gpu.local?m=a@b"
 
+    def test_query_and_fragment_without_a_login(self):
+        event = "http://host?m=a@b http://host:8000#m@b http://[::1]?m=a@b"
+        assert _run({"event": event})["event"] == event
+
 
 class TestNativePathLeaseRedactionStillWorks:
     """Guards PR #5246's redaction from being lost alongside the truncation block."""

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mamba-2 families on a zoo with Triton causal conv drop-ins take the extension-free mamba_ssm
-wheel and skip causal-conv1d; everything else keeps the CUDA wheels."""
-
 import sys
 import types
 from pathlib import Path
@@ -39,7 +36,6 @@ def _kernels(
 
 @pytest.fixture
 def capable(monkeypatch, tmp_path):
-    """A host where every gate passes; tests flip one at a time."""
     zoo = tmp_path / "unsloth_zoo"
     (zoo / "temporary_patches").mkdir(parents = True)
     (zoo / "temporary_patches" / "gdn_causal_conv1d.py").write_text(
@@ -86,7 +82,7 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
     assert not ssm_runtime.mamba2_runs_on_triton(
         _kernels({"nemotron_h"}, remote = frozenset({("a", "b")}), remote_used = True)
     )
-    # A config that only advertises remote code (native class used) keeps the Triton route.
+    # An advertised but unused remote code config keeps the Triton route.
     assert ssm_runtime.mamba2_runs_on_triton(
         _kernels({"nemotron_h"}, remote = frozenset({("a", "b")}))
     )
@@ -109,7 +105,6 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
 
 
 def test_rocm_native_mamba2_takes_the_triton_route(capable, monkeypatch):
-    # Measured on an R9700 (gfx1201): as fast as hipcc-built causal-conv1d, 10-30x faster than torch without hipcc.
     monkeypatch.setattr(
         ssm_runtime, "_torch_env", lambda: {"hip_version": "7.2", "cuda_version": None}
     )
@@ -279,12 +274,8 @@ def test_training_worker_routes_triton_loads_to_the_pure_wheel(monkeypatch):
     kwargs = install_mock.call_args.kwargs
     assert kwargs["wheel_url_builder"] is wheel_utils.mamba_ssm_pure_wheel_url
     assert kwargs["allow_source_build"] is False and kwargs["import_name"] == "mamba_ssm"
-    # And the worker's load path asks the shared predicate before installing anything.
     src = (_BACKEND / "core" / "training" / "worker.py").read_text(encoding = "utf-8")
     assert "triton_only = mamba2_runs_on_triton(kernels)" in src
-
-
-# ── Fallback: no usable extension-free wheel -> the CUDA-wheel route ──────────
 
 
 def _route(monkeypatch, *, pure_ok):
@@ -321,7 +312,6 @@ def test_a_missing_pure_wheel_falls_back_to_the_cuda_route(monkeypatch):
 
 @pytest.fixture
 def real_install(monkeypatch, tmp_path):
-    """_install_kernel for real (lock, memo, cleanup), with the network and pip faked."""
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", str(tmp_path / "locks"))
     monkeypatch.setattr(ssm_runtime, "_FAILED_INSTALLS", set())
     monkeypatch.setattr(ssm_runtime.sys, "platform", "linux")
@@ -402,9 +392,7 @@ def test_the_pure_failure_is_remembered_on_its_own_key(real_install, monkeypatch
     pure_url = _pure_then_cuda(real_install, monkeypatch, pure_exists = False)
     keys = ssm_runtime._FAILED_INSTALLS
     assert ssm_runtime._failure_key("mamba_ssm", wheel_utils.mamba_ssm_pure_wheel_url) in keys
-    # The CUDA mamba-ssm installed: nothing remembered against it.
     assert ssm_runtime._failure_key("mamba_ssm") not in keys
-    # A later load in this process skips the pure probe and goes straight to the CUDA wheel.
     real_install["importable"].clear()
     real_install["probed"].clear()
     real_install["installed"].clear()
@@ -432,7 +420,6 @@ def test_training_worker_reports_whether_the_pure_wheel_took(monkeypatch):
             is result
         )
     src = (_BACKEND / "core" / "training" / "worker.py").read_text(encoding = "utf-8")
-    # On a False answer the run takes the CUDA route: causal-conv1d, then the CUDA mamba-ssm.
     start = src.index("triton_only = mamba2_runs_on_triton(kernels)")
     block = src[start : src.index("_ensure_flash_attn_for_long_context(", start)]
     assert "if not triton_only:" in block
@@ -454,19 +441,14 @@ def test_training_failure_memo_follows_the_wheel_source(monkeypatch):
         lambda **k: seen.append(k.get("wheel_url_builder")) or True,
     )
     kwargs = worker._pinned_kernel_kwargs(worker.MAMBA_SSM)
-    # The remembered pure failure skips the pure attempt ...
     assert (
         worker._install_package_wheel_first(
             event_queue = [], **kwargs, wheel_url_builder = wheel_utils.mamba_ssm_pure_wheel_url
         )
         is False
     )
-    # ... but not the CUDA wheel.
     assert worker._install_package_wheel_first(event_queue = [], **kwargs) is True
     assert seen == [None]
-
-
-# ── The CUDA route never settles for the extension-free wheel ─────────────────
 
 
 def _cuda_route(
@@ -479,7 +461,7 @@ def _cuda_route(
 ):
     state["kwargs"] = []
     state["removed"] = []
-    state["importable"].add("causal_conv1d")  # every SSM load also wants it; already present here
+    state["importable"].add("causal_conv1d")  # every SSM load also wants it
 
     def install_prebuilt(url, *, verify, **kwargs):
         state["installed"].append(url)
@@ -514,7 +496,6 @@ def test_cuda_route_replaces_the_extension_free_wheel(real_install, monkeypatch)
     assert real_install["installed"] == [real_install["cuda_url"]]
     assert real_install["kwargs"][0].get("reinstall") is True
     assert installed == ["mamba_ssm"]  # new to this worker: restart detection sees it
-    # The stale extension-free modules are gone, so the next import loads the CUDA copy.
     assert "mamba_ssm" not in sys.modules and "mamba_ssm.ops" not in sys.modules
 
 
@@ -536,13 +517,12 @@ def test_a_failed_replacement_removes_the_extension_free_wheel(real_install, mon
 def test_a_remembered_cuda_failure_still_drops_a_reinstalled_extension_free_wheel(
     real_install, monkeypatch
 ):
-    # The CUDA route failed earlier in this process, then a Mamba-2 load put the extension-free
-    # wheel back: a Mamba-1 load must not keep it, even without retrying the CUDA install.
+    # A Mamba-1 load must drop a reinstalled extension-free wheel, even without retrying CUDA.
     real_install["importable"].add("mamba_ssm")
     ssm_runtime._FAILED_INSTALLS.add(ssm_runtime._failure_key("mamba_ssm", None))
     installed = _cuda_route(real_install, monkeypatch, required = False)
     assert installed == [f"{ssm_runtime.REMOVED_PREFIX}mamba_ssm"]
-    assert real_install["installed"] == []  # not retried
+    assert real_install["installed"] == []
     assert real_install["removed"] == ["mamba-ssm"]
     assert "mamba_ssm" not in real_install["importable"]
 
@@ -592,12 +572,8 @@ def test_training_cuda_route_replaces_the_extension_free_wheel(monkeypatch, tmp_
     )
     assert seen["replacing"] is True and seen["extension"] == ssm_runtime.MAMBA_SSM_EXTENSION
     assert "mamba_ssm" not in sys.modules
-    # And the CUDA-route call asks for the extension.
     src = (_BACKEND / "core" / "training" / "worker.py").read_text(encoding = "utf-8")
     assert "extension = MAMBA_SSM_EXTENSION" in src
-
-
-# ── Remote code counts only when the load runs it ─────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -620,9 +596,6 @@ def test_remote_code_used_follows_the_selected_implementation(monkeypatch, trust
     )
     assert kernels.remote_code  # restart detection still knows the remote modules
     assert kernels.remote_code_used is used
-
-
-# ── Round 3: nested auto_map, offline removal, GPU floor, source replacement, removal reporting ─
 
 
 def test_the_triton_route_follows_the_mamba_triton_gpu_floor(capable, monkeypatch):
@@ -803,13 +776,9 @@ def test_training_source_build_replaces_the_extension_free_copy(monkeypatch, tmp
         allow_source_build = True,
         extension = ssm_runtime.MAMBA_SSM_EXTENSION,
     )
-    # The extension-free copy went before the build (pip / uv would call it satisfied) ...
+    # pip / uv would call an installed extension-free copy satisfied.
     assert events == [("build", ["mamba-ssm"])]
-    # ... and the build is only accepted with the compiled scan importable.
     assert ssm_runtime.MAMBA_SSM_EXTENSION in probes
-
-
-# ── Round 4: lock not held, zoo kill switch, other conv consumers ─────────────
 
 
 def test_zoo_kill_switch_keeps_the_cuda_wheels(capable, monkeypatch):
@@ -824,7 +793,6 @@ def test_another_conv_consumer_keeps_the_cuda_wheels(capable, monkeypatch):
         ssm_runtime, "_transformers_model_type_uses_causal_conv1d", lambda t: t == "lfm2"
     )
     assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h", "lfm2"}))
-    # A sub-model with no causal conv (a vision tower) does not stop the Triton route.
     assert ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h", "siglip_vision_model"}))
 
 
@@ -862,7 +830,6 @@ def test_an_unheld_lock_hides_the_extension_free_copy(real_install, monkeypatch,
     with pytest.raises(ImportError):
         import mamba_ssm  # noqa: F401
     assert installed == [f"{ssm_runtime.REMOVED_PREFIX}mamba_ssm"]
-    # A later install in this process probes afresh instead of trusting the block.
     ssm_runtime._unblock_import("mamba_ssm")
     assert "mamba_ssm" not in sys.modules
 
@@ -945,10 +912,9 @@ def test_training_offline_with_a_busy_lock_hides_the_extension_free_copy(
 
 
 def test_a_failed_uninstall_hides_the_extension_free_copy(real_install, monkeypatch):
-    # Remembered CUDA failure, lock held, but the uninstall cannot remove the files.
     real_install["importable"].update({"mamba_ssm", "causal_conv1d"})
     ssm_runtime._FAILED_INSTALLS.add(ssm_runtime._failure_key("mamba_ssm", None))
-    monkeypatch.setattr(ssm_runtime, "_remove_broken", lambda *a, **k: None)  # nothing removed
+    monkeypatch.setattr(ssm_runtime, "_remove_broken", lambda *a, **k: None)
     try:
         installed = ssm_runtime.ensure_ssm_runtime(
             "tiiuae/falcon-mamba-7b",
@@ -968,7 +934,7 @@ def test_training_failed_uninstall_hides_the_extension_free_copy(monkeypatch, tm
 
     importable = {"mamba_ssm"}
     worker, uninstalled = _training_env(monkeypatch, tmp_path, importable, offline = True)
-    monkeypatch.setattr(worker, "_uninstall_package", lambda *a, **k: False)  # files stay
+    monkeypatch.setattr(worker, "_uninstall_package", lambda *a, **k: False)
     refreshed = []
     monkeypatch.setattr(
         ssm_runtime, "refresh_transformers_kernel_gates", lambda **k: refreshed.append(k)

@@ -406,9 +406,7 @@ def test_chat_settings_payload_accepts_fast_mode_presets():
 
 
 def test_chat_settings_payload_carries_per_model_params():
-    """The payload is extra="forbid", so per-model memory only reaches the DB if the
-    schema names both keys. A patch also has to survive exclude_unset with just the
-    one model it touched, since that is what keeps other models' settings intact."""
+    """The payload is extra="forbid", so the schema must name both keys."""
     payload = chat_history.ChatSettingsPayload.model_validate(
         {
             "rememberParamsPerModel": True,
@@ -1371,8 +1369,6 @@ def test_a_replay_finishes_a_reap_the_original_clear_died_before_running(monkeyp
 
 
 def test_a_plain_replay_with_nothing_outstanding_still_reaps_nothing(monkeypatch, tmp_path):
-    """The ordinary retry. The first attempt completed its reap, so the replay must stay out
-    of the global registry entirely -- that is what the replay branch is for."""
     from core.inference import search_images
     from storage import studio_db
 
@@ -1452,8 +1448,7 @@ def test_the_two_conflicts_are_distinguishable_on_the_wire(monkeypatch, error, k
 
 
 def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
-    # json.loads accepts a bare NaN so it reaches validation; echoing it back would hit Starlette's
-    # allow_nan = False and turn a refused request into a 500.
+    # Echoing a NaN back would hit Starlette's allow_nan=False and 500.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

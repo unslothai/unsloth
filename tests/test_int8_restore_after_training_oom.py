@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""At the end of trainer.train() the 16-bit weights of an int8 LoRA base return to the GPU. When they do not fit beside
-the block CUDA graphs, the graphs' pool goes and the weights come back, instead of an error after the last step."""
-
 import types
 
 import pytest
@@ -79,14 +76,12 @@ def test_layers_that_do_not_fit_stay_in_int8_without_an_error(model, monkeypatch
     assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(model[1:])
     out = capsys.readouterr().out
     assert "2 of 3" in out and "training done so far is kept" in out and "delete the trainer" in out
-    # Room again: the next call finishes, and does not restore the first layer twice.
     model.room = 9
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.log == list(model) and model.__dict__["_unsloth_fp8_lora_bases"] == ()
 
 
 def test_training_goes_on_in_int8_after_a_partial_restore(model, monkeypatch):
-    """generate() in an eval callback: the next train() attaches the layers that went back to 16 bit again."""
     monkeypatch.setattr(f8t, "_free_training_only_gpu_memory", lambda: None, raising = False)
     assert f8t.fp8_lora_attached(model)
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
@@ -149,7 +144,6 @@ def test_room_is_counted_layer_by_layer(monkeypatch):
         # 8 for the first weight, then 4 net + 8 for the second one = 12 when codes stay until their weight is there.
         assert f8t._masters_short_of_room(bases, drop_codes = True) is (free < 12)
         assert f8t._masters_short_of_room(bases, drop_codes = False) is True  # 16
-    # A model split over two GPUs: each card holds its own layers only.
     split = [base(4), base(4, index = 1)]
     for second, short in ((8, False), (7, True)):
         free = {0: 8, 1: second}
@@ -198,12 +192,11 @@ def test_free_graph_pool_only_with_a_pool(monkeypatch):
     assert bc.free_graph_pool("test") is False and state["off"] is None
     state["managers"] = {0: object()}
     assert bc.free_graph_pool("test") is True and state["off"] == "memory"
-    # A second call has nothing left to free.
     assert bc.free_graph_pool("test") is False
 
 
 def test_the_trainer_template_still_formats():
-    """The wrapper's source is part of a str.format template: a stray brace leaves every trainer unpatched."""
+    """A stray brace in this str.format template leaves every trainer unpatched."""
     import string
 
     from unsloth.models import rl
@@ -241,14 +234,14 @@ print("BUILT", *built)
 
 
 def test_every_trainer_builds_from_the_template(tmp_path):
-    """A failed build only warns and trains with TRL's own trainer, so it is checked by its record."""
+    """A failed build only warns and falls back to TRL's trainer, so check its record."""
     import os
     import subprocess
     import sys
 
     import trl
 
-    # The parent's UNSLOTH_* switches (set by its own import and the test setup) must not steer this import.
+    # Parent UNSLOTH_* switches must not steer this import.
     env = {key: value for key, value in os.environ.items() if not key.startswith("UNSLOTH_")}
     env["UNSLOTH_COMPILE_LOCATION"] = str(tmp_path / "compiled")
     env["PYTHONPATH"] = os.pathsep.join(p for p in (os.getcwd(), *sys.path) if p)
@@ -266,7 +259,7 @@ def test_every_trainer_builds_from_the_template(tmp_path):
 
 
 def test_a_layer_without_room_on_the_gpu_merges_on_the_cpu(monkeypatch):
-    """A partly restored layer hands in its int8 / fp8 state as the quant state: its host weight is what merges."""
+    """A partly restored layer passes int8 / fp8 state as quant state; its host weight is merged."""
     from unsloth import save
 
     gpu = torch.device("cuda", 0)

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_KV_LEND_CARRY: a KV lend growth refills the new MoE cache with the old one's experts. Studio does not lend
-Gemma 4 on ROCm itself, so it is set only beside a user's own LLAMA_KV_LEND on the measured launch (Gemma 4, one 16 GB
-class ROCm card), when libllama reads it and carries the carry log text; not on Qwen4 (measured slower), CUDA (unmeasured)
-or the 12 GB class."""
-
 from __future__ import annotations
 
 import sys
@@ -58,7 +53,7 @@ def _build(
     carry: bool = True,
     carry_log: bool = True,
 ) -> str:
-    # The pin before the carry commit reads LLAMA_KV_LEND but neither LLAMA_KV_LEND_CARRY nor its log text.
+    # The pin before the carry commit reads LLAMA_KV_LEND but not LLAMA_KV_LEND_CARRY.
     keys = [LEND, "LLAMA_KV_LEND_COMPACT"] + (
         [CARRY, "LLAMA_KV_LEND_CARRY_VERIFY"] if carry else []
     )
@@ -166,7 +161,7 @@ def test_kill_switch(tmp_path, monkeypatch):
 
 def test_no_carry_without_lending(tmp_path, monkeypatch):
     binary = _build(tmp_path)
-    # A user's shared compute buffers keep lending off, so the carry has nothing to act on.
+    # A user's shared compute buffers keep lending off.
     monkeypatch.setenv(SHARE, "1")
     done, env = _run(binary, env = {SHARE: "1"})
     assert done == [] and CARRY not in env
@@ -189,7 +184,6 @@ def test_on_lifts_backend_and_card_class_not_lend(tmp_path, monkeypatch):
     monkeypatch.setenv(SWITCH, "on")
     done, env = _run(binary, backend = "cuda")
     assert done == [CARRY]
-    # =on never sets it without a lending env or on a build without the carry.
     done, env = _run(binary, env = {}, backend = "vulkan")
     assert done == [] and CARRY not in env
     other = tmp_path / "stock"

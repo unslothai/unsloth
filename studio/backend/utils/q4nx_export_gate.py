@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Q4NX export: supported AMD NPU and FastFlowLM only; others never fetch the converter."""
-
 from __future__ import annotations
 
 Q4NX_EXPORT_UNAVAILABLE_DETAIL = (
@@ -12,7 +10,7 @@ Q4NX_EXPORT_UNAVAILABLE_DETAIL = (
 
 
 def q4nx_export_allowed() -> bool:
-    """Never raises; failed probes or managed accounts read as no NPU, so the NPU stays hidden."""
+    """Never raises: failed probes read as no NPU."""
     try:
         from hub.services.models import account_access
 

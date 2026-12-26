@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Git is optional on the consumer Windows path, but still required for source builds."""
-
 from __future__ import annotations
 
 import os
@@ -22,7 +20,6 @@ _TAIL = "if (-not $_localLlamaBuilt) {"
 
 
 def _git_gate_block() -> str:
-    """Slice the real $gitNeeded computation out of setup.ps1 so the test cannot drift."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     start = source.index(_START)
     brace = source.index("{", source.index(_TAIL, start))
@@ -38,8 +35,7 @@ def _git_gate_block() -> str:
 
 
 def _function(name: str) -> str:
-    """Inject the real helper the block calls; an undefined one is a silent no-op
-    under Continue, which would let the layout scan always report 'nothing built'."""
+    """An undefined helper is a silent no-op under Continue, so inject the real one."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     start = source.index(f"function {name} {{")
     depth = 0
@@ -69,7 +65,7 @@ Write-Output $gitNeeded
 def _needs_git(env: dict[str, str]) -> bool:
     merged = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "STUDIO_"))}
     merged.update(env)
-    # run_pwsh, not subprocess.run: a pwsh dead at startup would look like a wrong answer.
+    # run_pwsh: a pwsh dead at startup would look like a wrong answer.
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", _script()],
         check = True,
@@ -94,7 +90,6 @@ pwsh_only = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShel
         ({"UNSLOTH_LLAMA_PR_FORCE": "0"}, False),
         ({"UNSLOTH_LLAMA_PR_FORCE": "not-a-number"}, False),
         ({"UNSLOTH_LLAMA_PR_FORCE": "1234"}, True),
-        # "master" has no release, so it is always built from source.
         ({"UNSLOTH_LLAMA_TAG": "master"}, True),
         ({"UNSLOTH_LLAMA_TAG": "latest"}, False),
         ({"UNSLOTH_LLAMA_TAG": "b8635"}, False),
@@ -117,7 +112,6 @@ def test_a_built_local_llama_dir_drops_the_source_build_git_requirement(tmp_path
 @pwsh_only
 @pytest.mark.parametrize("trigger", ["UNSLOTH_LLAMA_FORCE_COMPILE", "UNSLOTH_LLAMA_PR"])
 def test_an_unbuilt_local_llama_dir_still_requires_git(tmp_path, trigger):
-    # No binary at the canonical location still runs the source build, so git is still needed.
     env = {
         "UNSLOTH_LOCAL_LLAMA_CPP_DIR": str(tmp_path),
         trigger: "1",

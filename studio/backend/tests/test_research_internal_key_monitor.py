@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Research's internal calls use a minted sk-unsloth key, which must not open the API monitor overlay."""
-
 from __future__ import annotations
 
 import pytest
@@ -54,7 +52,7 @@ def test_session_jwt_and_missing_header_are_not_api_traffic():
 
 
 def test_unknown_key_is_treated_as_third_party():
-    # An unrecognised key cannot be Unsloth's own, so it must keep its monitor attribution.
+    # An unrecognised key cannot be Unsloth's own, so it must keep monitor attribution.
     assert auth_storage.is_internal_api_key("sk-unsloth-deadbeefdeadbeef") is False
     assert _request_used_api_key(_Request("Bearer sk-unsloth-deadbeefdeadbeef")) is True
 

@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool processes are noticed by their exit event, with Popen.wait's own loop as the fallback; and the Landlock
-scope wrapper only appears where the kernel can apply it, so older kernels keep the vfork shim path."""
-
+import io
 import os
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -55,7 +54,6 @@ def _open_fds():
 
 @pytest.fixture
 def event_waits(monkeypatch):
-    """Counts exit-event waits that actually ran."""
     seen = []
     real = tools._wait_exit_event
 
@@ -102,6 +100,22 @@ def test_linux_uses_a_pidfd_and_closes_it(event_waits):
     proc.stdout.close()
     assert event_waits == [("pidfd", True)]
     assert _open_fds() == before
+
+
+def test_a_windows_container_studio_could_not_kill_is_waited_for(monkeypatch):
+    from core.inference import mxc_policy
+
+    waits = []
+
+    def wait(proc, timeout):
+        waits.append(timeout)
+        raise subprocess.TimeoutExpired("x", timeout)
+
+    monkeypatch.setattr(tools, "_wait_process", wait)
+    monkeypatch.setattr(tools, "_kill_process_tree", lambda _proc: None)
+    proc = SimpleNamespace(stdout = io.StringIO(""), _mxc_dispatched = True)
+    assert _drain_process_output(proc, 1, None, pgid = ("pid", 1, None))[1] is True
+    assert waits[1] > mxc_policy._CLOCK_MARGIN_S
 
 
 @posix_only
@@ -292,7 +306,7 @@ class TestScopeWrapperOnlyWhereItApplies:
     def test_a_probe_timeout_never_drops_the_scope(self, monkeypatch):
         from core.inference import sandbox_landlock
 
-        # The cached probe saying no (a stalled child) must not remove the wrapper on a kernel that has the ABI.
+        # A cached probe saying no (stalled child) must not drop the wrapper on a capable kernel.
         monkeypatch.setattr(sandbox_landlock, "abstract_scope_supported", lambda: False)
         monkeypatch.setattr(sandbox_landlock, "_abi_reports_scope", lambda: True)
         assert sandbox_landlock.scoped_preexec(tools._sandbox_preexec) is not tools._sandbox_preexec
@@ -328,7 +342,6 @@ class TestScopeWrapperOnlyWhereItApplies:
             prepared.cleanup()
 
     def test_below_abi_6_the_scope_was_already_a_no_op(self, monkeypatch):
-        """The wrapper it drops did nothing there: create_ruleset fails, so restrict_self is never reached."""
         from core.inference import sandbox_landlock
 
         if sandbox_landlock._libc is None:
@@ -355,7 +368,7 @@ class TestScopeWrapperOnlyWhereItApplies:
 @linux_pidfd
 @stdlib_loop_only
 def test_slices_halve_so_poll_slack_never_reaches_the_deadline(monkeypatch):
-    """Linux poll() may wake 0.1% of its timeout late: every slice stays under half the lead, and the tail is Popen's."""
+    """Linux poll() may wake 0.1% late: slices stay under half the lead, and the tail is Popen's."""
     import select as real_select
     import types
 

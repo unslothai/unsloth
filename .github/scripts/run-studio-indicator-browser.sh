@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Boot an API-only Unsloth and run the loaded-models indicator suite in one browser engine.
+# Runs the loaded-models indicator suite in one browser engine.
 
 set -euo pipefail
 
@@ -31,7 +31,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Same signal report as run-studio-permission-browser.sh.
 suite_done=0
 _on_signal() {
   name="$1"; number="$2"
@@ -45,7 +44,6 @@ trap '_on_signal INT 2' INT
 trap '_on_signal HUP 1' HUP
 
 healthy=0
-# --max-time plus a real deadline, so a wedged server cannot stall the loop.
 health_deadline=$(( SECONDS + 180 ))
 while [ "$SECONDS" -lt "$health_deadline" ]; do
   if curl -fs --connect-timeout 3 --max-time 5 \
@@ -84,5 +82,5 @@ fi
 
 python tests/studio/playwright_loaded_models_indicator.py
 PW_ART_DIR="$artifact_dir/bookmarks" python tests/studio/playwright_browser_bookmarks.py
-# Only after a clean return; see the permission script's comment.
+PW_ART_DIR="$artifact_dir/resize" python tests/studio/playwright_browser_resize.py
 suite_done=1

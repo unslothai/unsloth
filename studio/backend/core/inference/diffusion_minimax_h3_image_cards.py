@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on two cards when host RAM cannot hold the int8 text encoder beside the DiT.
-
-One card rebuilds the encoder from its file and rereads most of it from disk for every new prompt. With a second card
-the encoder is loaded once (at the first prompt, as before) and stays: as many layers as fit live on the second card,
-the rest stream to it from host copies, made while the first image is denoised (:class:`EncoderFill`). The first card
-gets the encoder's room back for DiT blocks, so fewer of them take host RAM."""
+"""Keeps the int8 text encoder on a second card when host RAM cannot hold it beside the DiT."""
 
 from __future__ import annotations
 
@@ -19,6 +14,8 @@ from typing import Any, Optional
 
 from loggers import get_logger
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 logger = get_logger(__name__)
 
 ENCODER_CARD_ENV = "UNSLOTH_H3_IMAGE_ENCODER_CARD"
@@ -26,10 +23,8 @@ ENCODER_CARD_ENV = "UNSLOTH_H3_IMAGE_ENCODER_CARD"
 CARD_WORKING_GB = 1.2
 # Fewer resident layers than this leave nearly the whole encoder to the page cache.
 MIN_CARD_LAYERS = 6
-# Host RAM (4 GiB) the layer copies leave free: a reference picture, the decode, other programs. A host that cannot
-# keep it free even without them keeps the one-card path.
+# Host RAM the layer copies must leave free (4 GiB).
 HOST_FLOOR_GB = 4.3
-# Mapped layers read from disk ahead of the one being copied (about 0.5 GB each).
 READ_AHEAD_LAYERS = 3
 # Layers handed back to the file mapping when an encode runs out of memory on the second card.
 OOM_STEP_LAYERS = 5
@@ -45,8 +40,7 @@ def enabled() -> bool:
 
 
 def encoder_card(device: Any) -> tuple[Optional[int], float, str]:
-    """(ordinal, GB the encoder may use there, why) of the second card this load may put its encoder on. Automatic
-    takes idle cards only; a card the user picked is taken as it is. ROCm keeps one card (not measured)."""
+    """Returns (ordinal, GB the encoder may use, why); Automatic takes idle cards only."""
     if not enabled():
         return None, 0.0, f"{ENCODER_CARD_ENV}=0"
     from . import diffusion_multigpu as mg
@@ -77,8 +71,6 @@ def encoder_card(device: Any) -> tuple[Optional[int], float, str]:
 
 
 def plan_with_encoder_card(plan: Any, te_gb: float, plan_args: dict, device: Any) -> Any:
-    """``plan`` with the encoder kept on a second card, or ``plan`` itself. Only a plan that rereads the mapped int8
-    encoder per prompt changes: with enough host RAM the kept encoder already streams from pinned memory."""
     from . import diffusion_minimax_h3_image as h3i
 
     if plan.te_kept_on_host or not plan.te_mapped or plan_args.get("forced"):
@@ -116,8 +108,27 @@ def plan_with_encoder_card(plan: Any, te_gb: float, plan_args: dict, device: Any
     return two
 
 
+def split_card(plan: Any) -> tuple[Optional[int], str]:
+    """Returns (ordinal, why) of a card to share DiT steps: same model as the first, and idle under Automatic."""
+    from . import diffusion_minimax_h3_image_split as split
+    from . import diffusion_multigpu as mg
+
+    if not split.enabled():
+        return None, f"{split.SPLIT_ENV}=0"
+    selection = mg.current_selection()
+    if selection is None:
+        return None, "one card selected"
+    if mg._rocm_torch():
+        return None, "not an NVIDIA card"
+    if plan.te_card is not None:
+        if plan.te_card not in mg.same_model_secondaries(selection):
+            return None, f"cuda:{plan.te_card} is another card model"
+        return int(plan.te_card), "beside the text encoder"
+    need = split.SHELLS * float(plan.block_gb or 0.5) * 1e9 + split.working_bytes(4200)
+    return mg._replica_card(selection, int(need / 2**20))
+
+
 def host_copies(sizes: Any, available_gb: Optional[float]) -> int:
-    """Leading layers that get host copies while ``HOST_FLOOR_GB`` stays free."""
     if available_gb is None:
         return 0
     room = int((float(available_gb) - HOST_FLOOR_GB) * 1e9)
@@ -131,9 +142,6 @@ def host_copies(sizes: Any, available_gb: Optional[float]) -> int:
 
 
 class ReadAhead:
-    """Asks the disk for the next ``READ_AHEAD_LAYERS`` mapped layers while the current one is copied, so the first
-    prompt does not wait for reads and copies in turn. Linux only; no effect on what is read."""
-
     def __init__(self, layers: Any) -> None:
         from . import diffusion_minimax_h3_image as h3i
 
@@ -153,7 +161,6 @@ class ReadAhead:
             self._reader.start()
 
     def at(self, index: int) -> None:
-        """Layer ``index`` is being used now."""
         with self._moved:
             self._at = max(self._at, int(index))
             self._moved.notify()
@@ -177,9 +184,7 @@ class ReadAhead:
 
 
 class EncoderFill:
-    """The encoder on its second card, in two parts so that the first image after a load does not pay for the later
-    ones: the first prompt streams the layers the card does not hold straight from their file, then ``start`` makes
-    their host copies in the background while that image is denoised. The next prompt waits for them (``wait``)."""
+    """The first prompt streams off-card layers from their file; ``start`` then makes host copies during denoise."""
 
     def __init__(
         self, pipe: Any, owner: Any, layers: Any, device: Any, resident: int, drop: Any
@@ -199,7 +204,7 @@ class EncoderFill:
             self._ahead.at(i)
             read = h3i._plain_cpu_leaves(layer)
             layer.to(device)
-            # pages of a layer that now lives on the card would push out those the next prompt streams
+            # Cached pages of a layer now on the card would push out those the next prompt streams.
             _drop_pages(drop, read)
         for i, layer in enumerate(self.layers[self.resident :], self.resident):
             self._handles.append(
@@ -210,7 +215,7 @@ class EncoderFill:
         pipe._unsloth_h3_streamers.append(self._first)
 
     def start(self) -> None:
-        """The first prompt is encoded: make the host copies beside the denoise."""
+        """Call once the first prompt is encoded."""
         if self._thread is not None:
             return
         import torch
@@ -231,7 +236,7 @@ class EncoderFill:
 
         card = torch.device(self.device)
         try:
-            # grad mode, current card and Stop belong to the thread: Stop of the image leaves the copies alone
+            # Grad mode, current card and Stop are per thread; stopping the image leaves the copies running.
             with (
                 torch.inference_mode(inference),
                 torch.no_grad(),
@@ -258,8 +263,7 @@ class EncoderFill:
                 )
 
     def wait(self) -> bool:
-        """True once the layers may run again; False when the copies failed and the encoder has to be read again.
-        Raises when the waiting request is stopped (the copies go on)."""
+        """False when the copies failed and the encoder must be read again; raises when the request is stopped."""
         from . import diffusion_minimax_h3_image as h3i
 
         if self._thread is None:
@@ -303,7 +307,6 @@ def _willneed() -> Optional[Any]:
 
     def advise(start: int, size: int) -> None:
         low = start // page * page
-        # a hint: a range that is not a file mapping any more is refused or ignored
         madvise(low, start + size - low, mmap.MADV_WILLNEED)
 
     return advise
@@ -312,10 +315,7 @@ def _willneed() -> Optional[Any]:
 def stream_encoder_layers(
     pipe: Any, owner: Any, layers: Any, device: Any, resident: int, drop: Any
 ) -> Any:
-    """Stream ``layers[resident:]`` to the second card from host copies that stay between prompts: pinned up to the
-    pin budget, then plain ones, both only while ``HOST_FLOOR_GB`` of RAM stays free, asked again before every layer
-    (another program may grow meanwhile); the rest off the file for each prompt. File pages alone do not last: Kaggle
-    rereads every one of them although the RAM is there."""
+    """Streams off-card layers from host copies kept between prompts while RAM allows, else from the file."""
     from . import diffusion_minimax_h3_image as h3i
     from .diffusion_memory import _pin_budget_mib
     from .diffusion_offload_prefetch import stream_module_list
@@ -328,6 +328,7 @@ def stream_encoder_layers(
 
     def room(layer: Any) -> bool:
         h3i._check_te_stop()
+        raise_if_load_stopped()
         return host_copies([h3i._module_host_bytes(layer)], h3i._host_available_gb()) == 1
 
     pinned = None
@@ -358,6 +359,7 @@ def stream_encoder_layers(
         if pinned is not None:
             streamer = h3i.SplitListStreamer(pinned, streamer)
     streamer._unsloth_role = "text_encoder"
+    streamer._unsloth_host_copies = layers[resident : resident + pins + copies]
     pipe._unsloth_h3_streamers.append(streamer)
     logger.info(
         "diffusion.minimax_h3_image: text encoder on %s: %d layers stay there, %d stream from pinned and %d from plain "
@@ -373,23 +375,33 @@ def stream_encoder_layers(
 
 
 def record(pipe: Any, plan: Any) -> None:
-    """Report the second card's work as this load's placement decision (the UI's multi-GPU line)."""
-    if plan.te_card is None:
+    card = getattr(pipe, "_unsloth_h3_split_card", None)
+    if plan.te_card is None and card is None:
         return
     from . import diffusion_multigpu as mg
 
     selection = mg.current_selection()
     if selection is None:
         return
+    parts = []
+    if plan.te_card is not None:
+        parts.append(
+            f"text encoder on a second card: {plan.te_resident_layers} of its layers stay on cuda:{plan.te_card} "
+            f"between prompts, the denoiser and VAE on cuda:{selection.primary}"
+        )
+    if card is not None:
+        parts.append(
+            f"large images, or several made together, share each denoiser step with cuda:{card}"
+        )
     mg._record_decision(
         pipe,
         selection,
-        "encoder_card",
-        f"text encoder on a second card: {plan.te_resident_layers} of its layers stay on cuda:{plan.te_card} between "
-        f"prompts, the denoiser and VAE on cuda:{selection.primary}",
+        "encoder_card" if plan.te_card is not None else "step_split",
+        "; ".join(parts),
     )
 
 
-def forget(pipe: Any) -> None:
+def record_again(pipe: Any) -> None:
     from . import diffusion_multigpu as mg
     mg.forget_placement_decision(pipe)
+    record(pipe, pipe._unsloth_h3_plan)
