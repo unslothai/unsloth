@@ -7835,8 +7835,18 @@ def _with_pad_target_masking(trainer, args, kwargs):
     return args, kwargs
 
 
+def _leave_generation_mode(trainer):
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
+    model = getattr(trainer, "model", None)
+    if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
+
+
 def _make_seq2seq_aware_get_batch_samples(original):
     def _unsloth_get_batch_samples_dispatch(self, *args, **kwargs):
+        _leave_generation_mode(self)
         # Seq2Seq labels are unshifted: counting labels[..., 1:] drops one per row and inflates the GA loss.
         if _head_counts_unshifted_labels(getattr(self, "model", None)):
             result = _unsloth_get_batch_samples(self, *args, **kwargs)
