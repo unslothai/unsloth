@@ -18,6 +18,13 @@ from functools import lru_cache
 
 import torch
 
+try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
 
 def _is_rocm_torch(torch):
     # Inlined, not imported: gloo test workers load this file standalone.
@@ -885,7 +892,9 @@ def int8_lora_auto_reason(
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
+    stage = False,
 ):
+    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included."""
     import os
 
     if model is None:
@@ -902,22 +911,22 @@ def int8_lora_auto_reason(
         return "QAT fake-quantizes the base weight"
     if fast_inference:
         return "fast_inference shares the weights with vLLM"
-    if getattr(model, "peft_config", None):
+    if not stage and getattr(model, "peft_config", None):
         return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
     from .int8_lora_ddp import local_ranks, plain_ddp_launch
 
     try:
-        ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+        ddp = stage or int(os.environ.get("WORLD_SIZE", "1")) > 1
     except ValueError:
         return "multi-GPU run"
-    if _parallel_layout_requested() or (ddp and not plain_ddp_launch()):
+    if not stage and (_parallel_layout_requested() or (ddp and not plain_ddp_launch())):
         return "multi-GPU run"
     # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
     from_fp8 = from_nf4 = False
     if _loaded_base_kind(model) is not None:
         from_fp8 = _fp8_base_convertible(model)
         if from_fp8 and ddp:
-            return "an FP8 checkpoint keeps its loaded precision under DDP"
+            return "an FP8 checkpoint keeps its loaded precision on several GPUs"
         if not from_fp8:
             from_nf4 = _nf4_base_convertible(model)
             if not from_nf4:
@@ -1089,6 +1098,29 @@ def _card_min_tokens(device):
     return _INT8_LORA_AUTO_CARD_MIN_TOKENS.get(entry[0], 0) if entry else 0
 
 
+def _whole_batch(inputs):
+    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
+    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    from collections.abc import Mapping
+
+    if not isinstance(inputs, Mapping):
+        return inputs
+    if any(isinstance(inputs.get(k), torch.Tensor) for k in ("input_ids", "inputs_embeds")):
+        return inputs
+    rows = [inputs.get(k) for k in ("chosen_input_ids", "rejected_input_ids")]
+    pair = all(isinstance(x, torch.Tensor) and x.dim() == 2 for x in rows)
+    if not pair:
+        rows = [inputs.get("completion_input_ids")]
+        if not (isinstance(rows[0], torch.Tensor) and rows[0].dim() == 2):
+            return inputs
+    length = max(x.shape[1] for x in rows)
+    prompt = inputs.get("prompt_input_ids")
+    # DPO before TRL 1.0 keeps the prompt out of both answers and has no labels.
+    if pair and "chosen_labels" not in inputs and isinstance(prompt, torch.Tensor):
+        length += prompt.shape[-1]
+    return {"input_ids": torch.empty(sum(x.shape[0] for x in rows), length, device = "meta")}
+
+
 def _micro_batch_tokens(inputs):
     """Rows every frozen-base GEMM sees in this micro-batch (padding included), else None."""
     from collections.abc import Mapping
@@ -1189,6 +1221,7 @@ def settle_int8_lora_auto(model, inputs):
     """At the first training step, put an automatic int8 base back to 16-bit if the micro-batch is too small to win."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
         return None
+    inputs = _whole_batch(inputs)
     from . import int8_lora_ddp
 
     if int8_lora_ddp.mode(model) == int8_lora_ddp.INT8_LORA_DDP_PENDING:
@@ -1705,7 +1738,13 @@ def _plan_int8_lora_nf4(model, bases, inputs):
     return part or (), reserve, why
 
 
-def _settle_int8_lora_nf4(model, inputs):
+def _settle_int8_lora_nf4(
+    model,
+    inputs,
+    floor = None,
+    most = None,
+):
+    """`most`: how many layers the resumed run had in int8 when they did not all fit."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
@@ -1728,7 +1767,8 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay("layers are offloaded to host RAM")
     device = bases[0].weight.device
     hidden = _model_hidden_size(model)
-    floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
+    if floor is None:
+        floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
     if tokens < floor:
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
@@ -1739,8 +1779,12 @@ def _settle_int8_lora_nf4(model, inputs):
     part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
     if not part:
         return _stay(why)
+    if most is not None and len(part) > most:
+        layers = _nf4_int8_layers(model, bases).values()
+        part = [base for layer in layers for base in layer][:most]
+        reserve = max(reserve, _longest_int8_reserve(model, inputs) or 0)
     if part is not bases:
-        if _nf4_int8_part_too_short(owner, len(part), len(bases)):
+        if most is None and _nf4_int8_part_too_short(owner, len(part), len(bases)):
             steps = owner.__dict__.get("_unsloth_int8_lora_steps")
             return _stay(
                 f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
@@ -2120,6 +2164,10 @@ def int8_lora_from_env(
     if model is None:
         return None
     if not int8_lora_requested():
+        from . import int8_lora_stage
+
+        if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
+            return None
         try:
             why = int8_lora_auto_reason(
                 model,
@@ -2543,9 +2591,9 @@ def _mamba_raw_weight_leaf(model, name) -> bool:
     return leaf in _RAW_WEIGHT_LEAVES and _is_mamba_mixer(parent)
 
 
-def _block_swapped_modules(model) -> set:
+def _block_swapped_modules(model, modules = None) -> set:
     out = set()
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         swapper = module.__dict__.get("_unsloth_block_swap")
         if swapper is None or not isinstance(module, torch.nn.ModuleList):
             continue
@@ -3042,8 +3090,24 @@ def _masters_short_of_room(bases, drop_codes):
         return False
 
 
+_ANSWER_ROOM = 512 << 20
+
+
+def _leaves_answer_room(module) -> bool:
+    """Whether generate still has room for its cache once this layer's 16-bit weight is back."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not state.offloaded:
+        return True
+    try:
+        need = state.resident_bytes(module)["master_host"] + _ANSWER_ROOM
+        return _cuda_free_bytes(state.device) >= need
+    except Exception:
+        return True
+
+
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """`keep_if_short` (not in a rollout): a layer that does not fit stays int8 / fp8 for a later call, instead of raising."""
+    """`keep_if_short` (not in a rollout): layers that do not all fit stay int8 / fp8 for a later call, instead of
+    raising, and the last free memory is left for generate."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -3088,6 +3152,8 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         _free_training_only_gpu_memory()
     left = list(bases)
     while left:
+        if freed and keep_if_short and not _leaves_answer_room(left[0]):
+            break
         try:
             kernels.detach_fp8_lora_base(left[0], **how)
             left.pop(0)
@@ -3161,12 +3227,29 @@ def _reattach_fp8_lora(model):
         failure = f"reattaching ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"reattaching failed: {type(error).__name__}: {error}"
+    _int8_lora_off(model, owner, nf4, failure)
+
+
+def _int8_lora_off(model, owner, nf4, failure):
     _undo_int8_lora_conversion(model, owner, failure)
     if nf4:
         _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
     print(
         f"Unsloth: the LoRA base stays off the int8 / fp8 kernels for the rest of training ({failure})."
     )
+
+
+def enable_fp8_lora_for_training(model):
+    """for_training's attach. The int8 base of a 4-bit model is optional: out of memory it must not end the run."""
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_ON:
+        enable_fp8_lora(model)
+        return
+    try:
+        enable_fp8_lora(model)
+        return
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"attaching ran out of GPU memory: {error}"
+    _int8_lora_off(model, _fp8_lora_owner(model), True, failure)
 
 
 def reattach_fp8_lora_on_train(model):
@@ -3299,9 +3382,7 @@ def _tensor_parallel_pending() -> bool:
 
 
 def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
-    """fp8 / int8 LoRA bases on a tensor parallel model: each rank quantizes its own shard of every projection and
-    runs the one-GPU kernels on it. Column shards keep whole rows and see whole input tokens; row shards see their
-    part of each token, so its scale is that part's own (never coarser than the whole token's)."""
+    """Row shards see their part of each token, so its scale is that part's own."""
     from .tp_native import lora_base_stand_in
 
     int8 = is_int8_lora_recipe(recipe)
@@ -3363,6 +3444,22 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
     return converted
 
 
+_NO_ROOM_FOR_INT8 = "_unsloth_int8_lora_no_room"
+
+
+def _room_beside_fp8(model, bases) -> bool:
+    """Whether the largest FP8 layer of `bases` fits on its GPU a second time in 16 bit, the most a conversion holds."""
+    need = {}
+    for module in model.modules():
+        if id(module) in bases:
+            device = module.weight.device
+            need[device] = max(need.get(device, 0), module.weight.numel() * 2)
+    try:
+        return all(_cuda_free_bytes(device) >= nbytes for device, nbytes in need.items())
+    except Exception:
+        return True
+
+
 def enable_fp8_lora(
     model,
     recipe = None,
@@ -3396,6 +3493,8 @@ def _enable_fp8_lora(
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
+    if int8 and _fp8_lora_owner(model).__dict__.get(_NO_ROOM_FOR_INT8):
+        return []
     if int8 and small_batch is not None:
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
@@ -3440,6 +3539,16 @@ def _enable_fp8_lora(
     if int8 and from_fp8 is None:
         # Not every FP8 layer converts: a checkpoint kept for the int8 base goes 16 bit like the copy it replaced.
         _fp8_checkpoint_to_16bit(model)
+    if from_fp8 and not _room_beside_fp8(model, from_fp8):
+        # Decided once: the bases train in FP8 as loaded.
+        _fp8_lora_owner(model).__dict__[_NO_ROOM_FOR_INT8] = True
+        print(
+            "Unsloth: no GPU memory left to turn this model's FP8 layers into int8, so they train in FP8."
+        )
+        _record_engagement(model, recipe, 0, detail = {"skipped": "GPU memory"})
+        if _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
+            _require_engagement(recipe, 0, "no GPU memory left for the conversion")
+        return []
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1

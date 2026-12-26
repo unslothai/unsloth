@@ -3183,28 +3183,35 @@ def _private_fp8_cache_dir():
     return directory
 
 
-def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
-    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """The model without weights, or None for remote code that cannot be resolved (from_pretrained reports why)."""
     from ._meta_init import init_empty_weights_no_alloc
     from ._utils import resolve_remote_code_model_class
-
-    try:
-        from transformers.quantizers.base import get_keys_to_not_convert
-    except ImportError:
-        from transformers.integrations import get_keys_to_not_convert
 
     # from_config cannot take a token or revision for remote code.
     is_remote, remote_class = resolve_remote_code_model_class(
         auto_model, config, model_name, trust_remote_code, **hub_kwargs
     )
     if is_remote and remote_class is None:
-        return None  # from_pretrained reports why
+        return None
     with init_empty_weights_no_alloc():
-        model = (
+        return (
             remote_class._from_config(config)
             if is_remote
             else auto_model.from_config(config, trust_remote_code = trust_remote_code)
         )
+
+
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    model = _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs)
+    if model is None:
+        return None
     odd = [
         name
         for name, module in model.named_modules()
@@ -3213,9 +3220,33 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
 
+def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
+    """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
+    from ._utils import block_swap_takes_torchao
+
+    if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
+        return None
+    if not block_swap_takes_torchao():
+        return None
+    if isinstance(device_map, dict):
+        cards = [device_map[""]]
+    else:
+        cards = range(torch.cuda.device_count())
+    try:
+        model = _fp8_meta_model(*model_args, **hub_kwargs)
+        if model is None:
+            return None
+        need = sum(2 * p.numel() for p in model.parameters())
+    except Exception:
+        return None  # from_pretrained reports what is wrong with the model
+    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    if sum(free.values()) >= 1.15 * need:
+        return None
+    return max(free, key = free.get)
+
+
 def _fp8_copy_incomplete(folder):
-    """A copy without its config or without all its weights (a rank that wrote none, a cleaned /tmp): it is found by
-    name on every later load, so it would fail until someone deletes it."""
+    """An incomplete copy would fail on every later load."""
     try:
         files = set(os.listdir(folder))
     except OSError:
@@ -3333,13 +3364,37 @@ def _offline_quantize_to_fp8(
             **({"modules_to_not_convert": skips} if skips else {}),
         )
         load_kwargs["quantization_config"] = qconfig
-        with sync_load_when_quantizing(qconfig, config):
+        card = _fp8_convert_in_host_ram(
+            device_map,
+            auto_model,
+            config,
+            model_name,
+            trust_remote_code,
+            revision = revision,
+            token = token,
+        )
+        to_host = contextlib.nullcontext()
+        if card is not None:
+            from ._utils import load_layers_to_host
+
+            print(
+                "Unsloth: this GPU has no room for the whole conversion, so converted layers wait in host RAM"
+            )
+            load_kwargs["device_map"] = {"": card}
+            text = config.get_text_config()
+            to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
+        with sync_load_when_quantizing(qconfig, config), to_host as held:
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
                 revision = revision,
                 token = token,
                 **load_kwargs,
+            )
+        if held is not None and held.disk:
+            raise RuntimeError(
+                "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
+                "Close other programs, or load a repository that is already in FP8."
             )
         tokenizer = auto_processor.from_pretrained(
             model_name,
@@ -3357,8 +3412,7 @@ def _offline_quantize_to_fp8(
                 # Else Transformers restores the whole model's weight names, which the text-only class does not know.
                 names["save_original_format"] = False
             if hasattr(model, "should_save_on_this_rank"):
-                # Transformers 5 writes on rank 0 alone once the ranks are connected (expert / tensor parallel connect
-                # them before the load): another rank published its empty folder, and no later run could load it.
+                # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
@@ -4436,6 +4490,26 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
 
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
+    def _unsloth_lora_add(self, x):
+        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
+
+        dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
+        packed = self.weight_packed
+        if (
+            dtype is not torch.bfloat16
+            or x.dtype is not torch.bfloat16
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.shape[-1] != packed.shape[1] * 2
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
+        ):
+            return None
+        scale, global_scale = self.weight_scale, self.weight_global_scale
+        return lambda delta: nvfp4_linear_add(delta, x, packed, scale, global_scale)
+
     @property
     def weight(self):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
@@ -4492,6 +4566,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                     self.weight_packed, self.weight_scale, self.weight_global_scale, dtype
                 )
         self.__dict__.pop("forward", None)
+        self.__dict__.pop("_unsloth_lora_add", None)
         self.__class__ = torch.nn.Linear
         self._unsloth_compressed_tensors_nvfp4 = False
         _decompress_like_a_full_load(self, dense)
@@ -5051,7 +5126,7 @@ def _route_compressed_tensors_nvfp4_to_unsloth(model):
                 param.requires_grad_(False)
         module.__class__ = _UnslothNVFP4Linear
         module._unsloth_nvfp4_dtype = compute_dtype
-        module.forward = _unsloth_compressed_tensors_nvfp4_forward.__get__(module)
+        module.__dict__.pop("forward", None)
         module._unsloth_compressed_tensors_nvfp4 = True
     _remove_compressed_tensors_decompress_hook(model)
     _patch_peft_for_routed_compressed_tensors()

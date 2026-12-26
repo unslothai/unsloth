@@ -772,7 +772,7 @@ class AudioCppSttSidecar:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
-                run_on_cpu = _launches_on_cpu(entry, force_cpu)
+                run_on_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
                 self._release_locked()
                 _notify(on_phase, "loading")
 

@@ -530,6 +530,10 @@ def _run_security_gates(
             )
             return False
 
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(resp_queue, {"type": "status", "message": message})
+    refusal = None
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
@@ -554,19 +558,13 @@ def _run_security_gates(
                 },
             )
             return False
-        from core.inference.science_packages import add_what_model_code_imports
-
-        refusal = add_what_model_code_imports(_rc)
-        if refusal:
-            _send_response(
-                resp_queue,
-                {
-                    "type": "loaded",
-                    "success": False,
-                    "message": refusal,
-                },
-            )
-            return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        scoped_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(resp_queue, {"type": "loaded", "success": False, "message": refusal})
+        return False
 
     return True
 
@@ -1142,16 +1140,33 @@ class _Stops:
 
 
 class _RequestStop:
-    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill."""
+    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
+    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
 
-    def __init__(self, cancel_event):
+    def __init__(
+        self,
+        cancel_event,
+        stop_ledger = None,
+        request_id: str = "",
+    ):
         self._cancel_event = cancel_event
+        self._ledger = stop_ledger
+        self._request_id = request_id
+        self._written = 0
         self._stopped = False
 
     def is_set(self) -> bool:
-        if not self._stopped and self._cancel_event.is_set():
+        if not self._stopped and (self._cancel_event.is_set() or self._named()):
             self._stopped = True
         return self._stopped
+
+    def _named(self) -> bool:
+        if self._ledger is None:
+            return False
+        written, stopped = self._ledger.snapshot(self._written)
+        named = stopped is not None and self._request_id in stopped
+        self._written = written
+        return named
 
     def set(self) -> None:
         self._stopped = True
@@ -1336,7 +1351,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
 
 def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """cancel_event is polled between tokens, never during prefill."""
+    """cancel_event is polled between tokens, and between layers while Transformers reads the prompt."""
     request_id = cmd.get("request_id", "")
     frames = bool(cmd.get("diffusion_frames")) and hasattr(backend, "diffusion_frame_sink")
     if frames:
@@ -1529,7 +1544,8 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
     try:
         if _backend_declares(backend, "computer_use"):
-            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]))
+            photo = {} if cmd.get("screenshot", True) else {"screenshot": False}
+            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]), **photo)
     except Exception as exc:
         reply["error"] = str(exc)
     _send_response(resp_queue, reply)
@@ -2369,6 +2385,13 @@ def run_inference_process(
                 exc,
             )
 
+    # install() imports huggingface_hub, which must come from the activated sidecar.
+    from utils.hub_http_timeout import install as bound_hub_reads
+
+    _hub_bounded = is_apple_silicon() and not _native_audio_worker
+    if _hub_bounded:
+        bound_hub_reads()
+
     from utils.hardware import hardware as _hw
     from utils.utils import hf_env_offline
 
@@ -2683,8 +2706,11 @@ def run_inference_process(
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
         elif sys.platform.startswith("linux"):
-            from core._linux_cc import ensure_linux_c_compiler
+            from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
             ensure_linux_c_compiler(logger)
+            tell_when_downloading(
+                lambda text: _send_response(resp_queue, {"type": "status", "message": text})
+            )
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub
@@ -2739,6 +2765,8 @@ def run_inference_process(
                 },
             )
             return
+    if not _audio_cpp_worker and not _hub_bounded:
+        bound_hub_reads()
 
     # Gates (model and genuine LoRA base only), then SSM kernels, both before transformers snapshots backends.
     _gate_targets = _native_audio_security_targets_or_error(model_name, _hf_token, resp_queue)
@@ -2857,6 +2885,7 @@ def run_inference_process(
         logger.info("Received command: %s", cmd_type)
 
         try:
+            stop = _RequestStop(cancel_event, stop_ledger, cmd.get("request_id", ""))
             if cmd_type == "generate":
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
@@ -2864,7 +2893,7 @@ def run_inference_process(
                 # The parent sets drain_event before cancel_event, so re-check drain after clearing the cancel.
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
-                _dispatch_generate(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _dispatch_generate(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "count_tokens":
                 _handle_count_tokens(backend, cmd, resp_queue)
@@ -2889,11 +2918,11 @@ def run_inference_process(
             elif cmd_type == "generate_audio":
                 if not _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
                     continue
-                _handle_generate_audio(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _handle_generate_audio(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "generate_audio_input":
                 cancel_event.clear()
-                _handle_generate_audio_input(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _handle_generate_audio_input(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "unload":
                 _handle_unload(backend, cmd, resp_queue)

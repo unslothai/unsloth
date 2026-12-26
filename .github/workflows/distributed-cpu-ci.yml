@@ -31,6 +31,7 @@ on:
       - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
+      - 'tests/test_grpo_packing_leak_probe.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
@@ -63,6 +64,7 @@ on:
       - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
+      - 'tests/test_grpo_packing_leak_probe.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'

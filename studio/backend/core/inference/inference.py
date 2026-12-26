@@ -128,10 +128,13 @@ def _loader_repo(path: str, load_in_4bit: bool) -> str:
 
 def _complete_local_safetensors_bytes(folder: Path) -> Optional[int]:
     """None while a shard the index names is missing (interrupted download)."""
+    from utils.paths.path_utils import is_network_or_device_path
     try:
         index = folder / "model.safetensors.index.json"
         if index.is_file():
             shards = set(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
+            if any(is_network_or_device_path(shard) for shard in shards):
+                return None
             files = [folder / shard for shard in shards]
             if not all(f.is_file() for f in files):
                 return None
@@ -839,6 +842,14 @@ class _HaltingStreamer:
         return getattr(self.streamer, name)
 
 
+def _stop_events(generation_kwargs: dict) -> list:
+    return [
+        c.ev
+        for c in (generation_kwargs.get("stopping_criteria") or ())
+        if getattr(c, "ev", None) is not None
+    ]
+
+
 def _supported_generate_kwargs(model, generation_kwargs: dict) -> dict:
     if not isinstance(getattr(model, "_generation_fields_unsupported", None), dict):
         return generation_kwargs
@@ -846,20 +857,76 @@ def _supported_generate_kwargs(model, generation_kwargs: dict) -> dict:
     model_type = getattr(getattr(model, "config", None), "model_type", None)
     if model_type in {"lfm3_omni", "lfm3_audio"}:
         kept["generation_mode"] = "text"
-    events = [
-        c.ev
-        for c in (generation_kwargs.get("stopping_criteria") or ())
-        if getattr(c, "ev", None) is not None
-    ]
+    events = _stop_events(generation_kwargs)
     if events and kept.get("streamer") is not None:
         kept["streamer"] = _HaltingStreamer(kept["streamer"], events)
     return kept
 
 
+def _prompt_layers(module):
+    """The outermost layers of each stack: decoder layers, and vision or audio blocks."""
+    for child in module.children():
+        if not isinstance(module, torch.nn.ModuleList) or isinstance(child, torch.nn.ModuleList):
+            yield from _prompt_layers(child)
+        elif getattr(child, "_compiled_call_impl", None) is None:  # a hook would recompile it
+            yield child
+
+
+def _wait_for_earlier_layer(passed: list, device) -> None:
+    """Python queues a whole prompt long before the card has read it, so a stop would come too late.
+    One layer stays queued ahead, so the card never waits."""
+    backend = getattr(torch, device.type, None) if device is not None else None
+    # torch.mps has events but no streams.
+    if device is None or device.type == "cpu" or not hasattr(backend, "current_stream"):
+        return
+    event = backend.Event()
+    event.record(backend.current_stream(device))
+    passed.append(event)
+    if len(passed) > 1:
+        passed.pop(0).synchronize()
+
+
+def _drop_static_cache(model) -> None:
+    """Transformers 5.5 and older fail the next generate() on a kept cache that only some layers filled."""
+    for module in getattr(model, "modules", tuple)():
+        if "cache_utils" in type(module.__dict__.get("_cache")).__module__:
+            del module._cache
+
+
+@contextlib.contextmanager
+def _stoppable_prompt(model, events):
+    """Stopping criteria first run after a token, so check for a stop before each layer that reads
+    the prompt. Every hook removes itself as it runs: the decode steps have none."""
+    hooks, passed = {}, []
+
+    def before_layer(layer, args, kwargs):
+        hooks.pop(layer).remove()
+        hidden = args[0] if args else kwargs.get("hidden_states")
+        _wait_for_earlier_layer(passed, getattr(hidden, "device", None))
+        if any(ev.is_set() for ev in events):
+            raise _GenerationHalted
+
+    try:
+        if events and isinstance(model, torch.nn.Module):
+            for layer in _prompt_layers(model):
+                if layer not in hooks:
+                    hooks[layer] = layer.register_forward_pre_hook(before_layer, with_kwargs = True)
+        yield
+    except _GenerationHalted:
+        # Its kept decode buffers may hold part of this prompt.
+        _release_decode_graphs(model, None)
+        _drop_static_cache(model)
+        raise
+    finally:
+        for hook in hooks.values():
+            hook.remove()
+
+
 def _generate_supported(model, generation_kwargs: dict):
     kwargs = _supported_generate_kwargs(model, generation_kwargs)
     try:
-        return model.generate(**kwargs)
+        with _stoppable_prompt(model, _stop_events(generation_kwargs)):
+            return model.generate(**kwargs)
     except _GenerationHalted:
         streamer = generation_kwargs.get("streamer")
         matched = getattr(streamer, "matched", None)
@@ -1869,8 +1936,12 @@ class InferenceBackend:
         else:
             yield
 
-    def image_tokens(self, width: int, height: int) -> Optional[int]:
-        """Tokens a screenshot this size adds to the budget; None without an image processor."""
+    def image_tokens(
+        self,
+        width: int,
+        height: int,
+        screenshot: bool = True,
+    ) -> Optional[int]:
         from PIL import Image
 
         processor = (self.models.get(self.active_model_name) or {}).get("processor")
@@ -1880,7 +1951,7 @@ class InferenceBackend:
         def count(content, images = None):
             turn = [{"role": "user", "content": content}]
             text = processor.apply_chat_template(turn, add_generation_prompt = True, tokenize = False)
-            kwargs = _screenshot_kwargs(processor) if images else {}
+            kwargs = _screenshot_kwargs(processor) if images and screenshot else {}
             ids = processor(text = text, images = images, return_tensors = "pt", **kwargs)["input_ids"]
             return ids.shape[-1]
 

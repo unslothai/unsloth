@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import logging
 import os
@@ -18,7 +20,7 @@ from collections import Counter, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import PurePath, PurePosixPath
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,10 @@ CREATE TABLE IF NOT EXISTS file_versions(
   PRIMARY KEY(checkpoint_id, rel_path));
 CREATE INDEX IF NOT EXISTS fv_before ON file_versions(before_blob);
 CREATE INDEX IF NOT EXISTS fv_after ON file_versions(after_blob);
+CREATE TABLE IF NOT EXISTS rewrites(
+  checkpoint_id INTEGER NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL, blob TEXT, PRIMARY KEY(checkpoint_id, rel_path));
+CREATE INDEX IF NOT EXISTS rw_blob ON rewrites(blob);
 CREATE TABLE IF NOT EXISTS workdir_state(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, digest TEXT,
   kind TEXT NOT NULL, blob TEXT, mode INTEGER, PRIMARY KEY(workdir, rel_path));
@@ -95,6 +101,9 @@ CREATE TABLE IF NOT EXISTS trimmed_changes(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
   kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
   PRIMARY KEY(workdir, rel_path, chat_id, after_kind));
+CREATE TABLE IF NOT EXISTS trimmed_writes(
+  workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL,
+  checkpoint_id INTEGER NOT NULL, blob TEXT, PRIMARY KEY(workdir, rel_path, chat_id));
 """
 
 
@@ -132,6 +141,8 @@ class RewindReport:
     untracked: list = field(default_factory = list)
     errors: list = field(default_factory = list)
     undo_turn_id: Optional[str] = None
+    planned: set = field(default_factory = set)
+    kept: set = field(default_factory = set)
 
     def as_dict(self) -> dict:
         return {
@@ -378,6 +389,7 @@ class FileHistory:
         paths: Optional[set] = None,
         complete: bool = True,
         budget: Optional[list] = None,
+        rewritten: Optional[dict] = None,
     ) -> dict:
         """rel -> (old, new); complete says whether a name missing from snap is really gone."""
         state = self._load_state(workdir)
@@ -410,6 +422,8 @@ class FileHistory:
             if same and new.kind == "untracked":
                 continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
+                if rewritten is not None and old.mtime_ns != new.mtime_ns:
+                    rewritten[rel] = new.blob
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
                 old.mtime_ns, old.size = new.mtime_ns, new.size
                 old.mode, old.fresh = new.mode, new.fresh
@@ -451,7 +465,15 @@ class FileHistory:
             # A capped walk missed these: probe them, or a rewind works from stale state.
             missed = {rel for rel in state if rel not in snap}
             if missed:
-                changes.update(self._sync(workdir, _probe(workdir, missed), missed, budget = budget))
+                changes.update(
+                    self._sync(
+                        workdir,
+                        _probe(workdir, missed),
+                        missed,
+                        budget = budget,
+                        rewritten = rewritten,
+                    )
+                )
         return changes
 
     def _walk_sync(
@@ -475,8 +497,9 @@ class FileHistory:
         kind,
         changes,
         ambiguous = False,
+        rewritten = None,
     ) -> Optional[int]:
-        if not changes:
+        if not changes and not rewritten:
             return None
         cur = self._db.execute(
             "INSERT INTO checkpoints(chat_id, workdir, turn_id, kind, ambiguous, created_at) VALUES(?,?,?,?,?,?)",
@@ -497,6 +520,10 @@ class FileHistory:
                 )
             )
         self._db.executemany("INSERT INTO file_versions VALUES(?,?,?,?,?,?,?,?)", rows)
+        self._db.executemany(
+            "INSERT INTO rewrites VALUES(?,?,?)",
+            [(cur.lastrowid, rel, blob) for rel, blob in (rewritten or {}).items()],
+        )
         return cur.lastrowid
 
     def _transaction(self, workdir: str, body):
@@ -542,7 +569,8 @@ class FileHistory:
                 self._db.execute(
                     "INSERT OR IGNORE INTO chat_workdirs VALUES(?,?)", (chat_id, workdir)
                 )
-                changes = self._sync(workdir, snap, paths, complete)
+                rewritten: dict = {}
+                changes = self._sync(workdir, snap, paths, complete, rewritten = rewritten)
                 if running:
                     # Concurrent writes cannot be told apart, so the earliest call owns them and both are flagged.
                     owner = running[0]
@@ -552,7 +580,9 @@ class FileHistory:
                         call.ambiguous = True
                     # edit_file writes only the file it names: beside this chat's own server it is ours.
                     token.ambiguous = paths is None or bool(others)
-                    self._record(owner.chat_id, workdir, owner.turn_id, "tool", changes, True)
+                    self._record(
+                        owner.chat_id, workdir, owner.turn_id, "tool", changes, True, rewritten
+                    )
                 else:
                     self._record(None, workdir, None, "external", changes)
 
@@ -572,6 +602,7 @@ class FileHistory:
         if token.done:
             return None
         token.done = not still_running
+        rewritten: dict = {}
         with self._lock:
             try:
                 checkpoint = self._transaction(
@@ -581,8 +612,9 @@ class FileHistory:
                         token.workdir,
                         token.turn_id,
                         "tool",
-                        self._sync(token.workdir, snap, paths, complete),
+                        self._sync(token.workdir, snap, paths, complete, rewritten = rewritten),
                         token.ambiguous,
+                        rewritten,
                     ),
                 )
             finally:
@@ -603,6 +635,20 @@ class FileHistory:
             if checkpoint is not None:
                 self._trim_chat(token.chat_id)
             return checkpoint
+
+    def note_written(self, chat_id, workdir, turn_id, rels, snap, complete) -> None:
+        workdir = os.path.realpath(workdir)
+
+        def body():
+            self._db.execute("INSERT OR IGNORE INTO chat_workdirs VALUES(?,?)", (chat_id, workdir))
+            self._sync(workdir, {**_probe(workdir, rels), **snap}, set(rels), complete)
+            state = self._load_state(workdir)
+            written = {rel: state[rel].blob for rel in rels if rel in state}
+            return self._record(chat_id, workdir, turn_id, "tool", {}, rewritten = written)
+
+        with self._lock:
+            if self._transaction(workdir, body) is not None:
+                self._trim_chat(chat_id)
 
     def owned_by(self, chat_id, workdir, session_id) -> dict:
         """Files this chat made or brought, not made anew since -> whether someone else may have made them."""
@@ -652,6 +698,48 @@ class FileHistory:
                 if (chat, folder) == (chat_id, workdir):
                     wrote.setdefault(rel, set()).add(digest)
         return wrote
+
+    def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
+        """What this chat last wrote there; without a copy of it, whether *path* is a later version."""
+        workdir = os.path.realpath(workdir)
+        versions = (
+            "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+            " WHERE c.workdir=? AND fv.rel_path=?"
+        )
+        rewrites = (
+            "FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
+            " WHERE c.workdir=? AND r.rel_path=?"
+        )
+        with self._lock:
+            # Ambiguous ones count: beside another chat's server every call is, and it still wrote them.
+            wrote = self._db.execute(
+                f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
+                f" UNION ALL SELECT c.id, r.blob {rewrites} AND c.chat_id=?"
+                " UNION ALL SELECT checkpoint_id, blob FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND chat_id=? ORDER BY 1 DESC LIMIT 1",
+                (workdir, rel, chat_id) * 3,
+            ).fetchone()
+            if wrote is None:
+                return None, False
+            checkpoint, blob = wrote
+            now = self._load_state(workdir).get(rel)
+            if blob is not None:
+                with contextlib.suppress(OSError):
+                    return self._get_blob(blob), False
+                return None, now is None or now.blob != blob
+            changed = self._db.execute(
+                f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 {rewrites} AND c.id>?"
+                " UNION ALL SELECT 1 FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
+                (workdir, rel, checkpoint) * 3,
+            ).fetchone()
+        # A write outside Unsloth is recorded only when the next call starts.
+        with contextlib.suppress(OSError):
+            live = os.stat(path)
+            changed = changed or (
+                now and (live.st_mtime_ns, live.st_size) != (now.mtime_ns, now.size)
+            )
+        return None, bool(changed)
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""
@@ -817,6 +905,76 @@ class FileHistory:
             report.undo_turn_id = undo_turn
         return report
 
+    def with_hidden_turns(
+        self,
+        chat_id,
+        turn_ids,
+        hidden_turn_ids,
+        walk,
+        busy = None,
+    ) -> list:
+        """Add hidden turns only if that loses no text and restores every file the shown turns alone would."""
+        marks = ",".join("?" * len(hidden_turn_ids))
+        with self._lock:
+            changed = self._db.execute(
+                f"SELECT 1 FROM checkpoints WHERE chat_id=? AND turn_id IN ({marks}) LIMIT 1",
+                (chat_id, *hidden_turn_ids),
+            ).fetchone()
+        if not changed:
+            return turn_ids
+        found, shown = self._found_by_hidden(chat_id, set(turn_ids), set(hidden_turn_ids))
+        if not found:
+            return turn_ids
+        walk = functools.cache(walk)
+        both = [*turn_ids, *hidden_turn_ids]
+        alone = self.rewind(chat_id, turn_ids, walk, dry_run = True, busy = busy)
+        try:
+            together = self.rewind(chat_id, both, walk, dry_run = True, busy = busy)
+            for (workdir, rel), (kind, blob, _mode) in found.items():
+                if (workdir, rel) in together.planned:
+                    _require_writable(workdir, rel)
+                    if kind == "blob":
+                        self._get_blob(blob)
+        except (RewindBusy, OSError):
+            return turn_ids
+        return both if shown & together.kept <= alone.kept else turn_ids
+
+    def _found_by_hidden(self, chat_id, shown, hidden) -> tuple:
+        """What the hidden turns changed per (folder, file), and the shown turns' files; {} if unsafe."""
+        found: dict = {}
+        contents: dict = {}
+        left: dict = {}
+        on_screen: set = set()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT c.workdir, fv.rel_path, c.turn_id, c.ambiguous, fv.before_kind, fv.before_blob,"
+                " fv.before_mode, fv.after_kind, fv.after_blob, fv.after_mode FROM file_versions fv"
+                " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? ORDER BY c.id",
+                (chat_id,),
+            ).fetchall()
+        for workdir, rel, turn, ambiguous, *versions in rows:
+            file, before, after = (workdir, rel), tuple(versions[:3]), tuple(versions[3:])
+            if ambiguous and (turn in shown or turn in hidden):
+                return {}, on_screen
+            if file in on_screen:
+                continue
+            if turn in hidden:
+                found.setdefault(file, before)
+                contents.setdefault(file, {before}).add(after)
+            if turn in shown:
+                on_screen.add(file)
+            if file in found:
+                if before != left.get(file, before) or (
+                    turn not in shown and after not in contents[file]
+                ):
+                    return {}, on_screen
+                left[file] = after
+        targets = found.keys() | on_screen
+        names = {PurePath(wd.casefold(), rel.casefold()) for wd, rel in targets}
+        if len(names) != len(targets) or any(up in names for name in names for up in name.parents):
+            return {}, on_screen
+        return found, on_screen
+
     def _rewind_folder(self, chat_id, workdir, rows, walk, report, dry_run, force, undo_turn):
         target: dict = {}
         first: dict = {}
@@ -877,11 +1035,13 @@ class FileHistory:
             keep = (kind, blob) == now[rel]
             if "untracked" in (kind, now[rel][0]) or (keep and target[rel][0] == "untracked"):
                 report.untracked.append(rel)
+                report.kept.add((workdir, rel))
                 continue
             if keep and target[rel][:2] == now[rel]:
                 continue
             if keep or (stuck and current is not None and not force):
                 report.conflicts.append(rel)
+                report.kept.add((workdir, rel))
                 continue
             bucket = (
                 report.deleted
@@ -890,6 +1050,7 @@ class FileHistory:
                 if current
                 else report.recreated
             )
+            report.planned.add((workdir, rel))
             if dry_run:
                 bucket.append(rel)
                 continue
@@ -1082,6 +1243,16 @@ class FileHistory:
             " WHERE c.id=? AND 'absent' IN (fv.before_kind, fv.after_kind)",
             (checkpoint,),
         )
+        for table, blob, wrote in (
+            ("file_versions", "after_blob", "v.after_kind<>'absent'"),
+            ("rewrites", "blob", "1"),
+        ):
+            self._db.execute(
+                "INSERT OR REPLACE INTO trimmed_writes"
+                f" SELECT c.workdir, v.rel_path, COALESCE(c.chat_id, ''), c.id, v.{blob}"
+                f" FROM {table} v JOIN checkpoints c ON c.id=v.checkpoint_id WHERE c.id=? AND {wrote}",
+                (checkpoint,),
+            )
         self._db.execute("DELETE FROM checkpoints WHERE id=?", (checkpoint,))
 
     def delete_chat(self, chat_id) -> None:
@@ -1100,6 +1271,7 @@ class FileHistory:
             self._db.execute("DELETE FROM attachment_edits WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM trimmed_writes WHERE chat_id=?", (chat_id,))
             for workdir in workdirs:
                 if (
                     workdir not in self._active
@@ -1118,6 +1290,7 @@ class FileHistory:
         self._db.execute("DELETE FROM workdir_state WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdirs WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM trimmed_changes WHERE workdir=?", (workdir,))
+        self._db.execute("DELETE FROM trimmed_writes WHERE workdir=?", (workdir,))
         self._state.pop(workdir, None)
 
     def gc(self) -> int:
@@ -1147,6 +1320,7 @@ class FileHistory:
                 "SELECT hash FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM workdir_state WHERE blob=b.hash)"
                 " AND NOT EXISTS (SELECT 1 FROM file_versions WHERE before_blob=b.hash)"
                 " AND NOT EXISTS (SELECT 1 FROM file_versions WHERE after_blob=b.hash)"
+                " AND NOT EXISTS (SELECT 1 FROM rewrites WHERE blob=b.hash)"
             )
         ]
         self._db.executemany("DELETE FROM blobs WHERE hash=?", [(digest,) for digest in dead])
@@ -1188,6 +1362,20 @@ def _require_plain_dir(
     info = os.lstat(path) if info is None else info
     if not stat_mod.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise OSError(f"{name} is no longer a plain folder")
+
+
+def _require_writable(workdir: str, rel: str) -> None:
+    _require_plain_dir(workdir, "the chat's folder")
+    folders = [workdir]
+    for part in rel.split("/")[:-1]:
+        if not os.path.lexists(os.path.join(folders[-1], part)):
+            break
+        folders.append(os.path.join(folders[-1], part))
+        _require_plain_dir(folders[-1], f"'{part}'")
+    if not all(os.access(folder, os.R_OK | os.X_OK) for folder in folders) or not os.access(
+        folders[-1], os.W_OK
+    ):
+        raise OSError(f"'{rel}' cannot be written")
 
 
 # Open folder fds stop a parent swapped for a link; os.rename is checked because os.replace is not listed.

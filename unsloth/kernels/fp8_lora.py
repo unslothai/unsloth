@@ -13,6 +13,14 @@ from typing import Optional
 import torch
 
 try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -723,6 +731,18 @@ def _compiling():
         return False
 
 
+def host_copy(weight):
+    host = None
+    if weight.is_cuda:
+        try:
+            host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu", pin_memory = True)
+        except RuntimeError:  # pinned host memory exhausted: pageable works, restores are slower
+            host = None
+    if host is None:
+        host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu")
+    return host.copy_(weight.detach())
+
+
 class Fp8LoRABaseState:
     """Quant state of a frozen LoRA base; W is the weight [out, in] (forward) or its .t() view (input gradient)."""
 
@@ -730,12 +750,18 @@ class Fp8LoRABaseState:
     _unsloth_fp8_dgrad = True
     _codes_source = None  # (digest,) of the 16-bit master the codes came from
 
-    def __init__(self, weight: torch.Tensor):
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        device = None,
+    ):
         self.dtype = weight.dtype
-        self.device = weight.device  # where the fp8 copy and the GEMMs live
+        self.device = (
+            weight.device if device is None else device
+        )  # where the fp8 copy and the GEMMs live
         self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
         self.scaling = "tensor"
-        self.offloaded = False  # True: the module's 16-bit weight is the host copy
+        self.offloaded = device is not None  # True: the module's 16-bit weight is the host copy
         self._key = None
         self.quantizations = 0
         self.refresh(weight)
@@ -792,18 +818,7 @@ class Fp8LoRABaseState:
         if self.offloaded or (weight.device.type == "cpu" and not _OFFLOAD_CPU_WEIGHTS):
             return False
         self.refresh(weight)
-        host = None
-        if weight.is_cuda:
-            try:
-                host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu", pin_memory = True)
-            except (
-                RuntimeError
-            ):  # pinned host memory exhausted: pageable works, restores are slower
-                host = None
-        if host is None:
-            host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu")
-        host.copy_(weight.detach())
-        weight.data = host
+        weight.data = host_copy(weight)
         self.offloaded = True
         self._key = self._weight_key(weight)
         return True
@@ -1445,7 +1460,7 @@ def unpark_fp8_lora_base(
 
 
 def drop_parked_fp8_lora(model):
-    for module in model.modules():
+    for module in walk_modules(model):
         module.__dict__.pop(_PARKED, None)
 
 
