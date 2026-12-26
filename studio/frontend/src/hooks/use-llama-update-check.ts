@@ -45,7 +45,6 @@ export interface ComponentOffer {
   installed_tag: string | null;
   latest_tag: string | null;
   update_size_bytes: number | null;
-  /** The installed release was taken back, so latest_tag is the older one to return to. */
   withdrawn?: boolean;
 }
 
@@ -251,7 +250,6 @@ export function offerKey(status: LlamaUpdateStatus): string {
     ...(status.audio?.update_available
       ? { audio: [status.audio.installed_tag, status.audio.latest_tag] }
       : {}),
-    // This one opens the card by itself, so skipping it must not hide the next one.
     ...(status.whisper?.withdrawn
       ? {
           whisperWithdrawn: [

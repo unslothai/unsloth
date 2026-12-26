@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A release that was taken back is left for the one GitHub offers instead, once, and nothing else goes down."""
-
 from __future__ import annotations
 
 import io
@@ -56,8 +54,6 @@ def rel(
 
 
 class GitHub:
-    """api.github.com and github.com as two hosts that can answer differently or not at all."""
-
     def __init__(self):
         self.releases = {
             LLAMA: [rel(BAD, "25T10:01:57", pre = True, body = NOTE), rel(GOOD, "25T00:14:58")],
@@ -100,7 +96,6 @@ class GitHub:
 
 
 def _restart():
-    """What a new Studio process knows: the disk cache only."""
     for mod in (lfresh, wfresh, afresh):
         mod.reset_caches()
     flow._withdrawn_tags.clear()
@@ -112,7 +107,6 @@ def _restart():
 
 @pytest.fixture
 def pc(monkeypatch, tmp_path):
-    """A PC with managed installs; the installers are played by functions that write the marker they would."""
     for name in (
         *lfresh.PIN_VARS,
         *wfresh.PIN_VARS,
@@ -203,7 +197,6 @@ def pc(monkeypatch, tmp_path):
     monkeypatch.setattr(upd.sys, "platform", "linux")
 
     def resolve(*, published_release_tag = None, **kwargs):
-        # The whisper installer's own answer: the named release, else the one github.com offers.
         return {
             "prebuilt_available": True,
             "release_tag": published_release_tag or github.latest(WHISPER),
@@ -212,7 +205,6 @@ def pc(monkeypatch, tmp_path):
     monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", resolve)
 
     def update():
-        """Press Update and wait for the job."""
         before = len(commands)
         action = upd.start_update()
         deadline = time.monotonic() + 30
@@ -230,9 +222,6 @@ def pc(monkeypatch, tmp_path):
 
 def _offer(status):
     return status["update_available"], status["withdrawn"], status["latest_tag"]
-
-
-# --- what is offered ---
 
 
 def test_a_withdrawn_release_is_offered_the_older_latest(pc):
@@ -268,7 +257,6 @@ def test_a_higher_latest_stays_an_ordinary_update(pc):
 
 
 def test_a_withdrawn_mix_goes_back_to_the_older_mix_of_its_base_build(pc):
-    """Most releases share their base build with the one before, so the numbers cannot tell which came first."""
     taken_back = "b13656-mix-bad0bad"
     pc.github.releases[LLAMA] = [
         rel(taken_back, "25T10:01:57", pre = True, body = NOTE),
@@ -286,7 +274,6 @@ def test_a_withdrawn_mix_goes_back_to_the_older_mix_of_its_base_build(pc):
 
 
 def test_a_prerelease_that_was_not_taken_back_is_left_alone(pc):
-    """Every release waits as a pre-release first, and some users install one on purpose."""
     pc.install("llama", BAD)
     pc.github.releases[LLAMA][0]["body"] = "hold: tests\n\nThis was not withdrawn: see below"
     assert _offer(upd.get_update_status()) == (False, False, GOOD)
@@ -343,9 +330,6 @@ def test_disabled_update_checks_offer_nothing(pc, monkeypatch):
     assert pc.github.api_calls == []
 
 
-# --- the way back ---
-
-
 def test_update_goes_back_once_and_the_partner_follows(pc):
     pc.install("llama", BAD)
     pc.install("whisper", W_BAD)
@@ -357,7 +341,6 @@ def test_update_goes_back_once_and_the_partner_follows(pc):
     # whisper.cpp's installer picks the release that fits the llama.cpp it finds.
     assert "--published-release-tag" not in whisper_cmd
     assert BAD in result.job["message"] and "taken back" in result.job["message"]
-    # The next start, and every one after it, finds nothing to do.
     for _ in range(2):
         _restart()
         status = upd.get_update_status()
@@ -413,9 +396,6 @@ def test_a_backend_switch_keeps_the_release_the_user_named(pc, monkeypatch):
     assert seen["UNSLOTH_LLAMA_RELEASE_TAG"] == BAD
 
 
-# --- old caches ---
-
-
 def _cache(mod, repo, tag, age_hours):
     path = flow.cache_path_for(repo, mod._cache_dir())
     path.parent.mkdir(parents = True, exist_ok = True)
@@ -423,7 +403,6 @@ def _cache(mod, repo, tag, age_hours):
 
 
 def test_a_cached_latest_from_before_the_way_back_is_asked_again_once(pc):
-    """Setup went back at noon; the cache of the morning still calls the withdrawn release the latest."""
     _cache(lfresh, LLAMA, BAD, 5)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
     pc.install("llama", GOOD, installed_at_utc = now)
@@ -443,7 +422,6 @@ def test_an_install_date_in_the_future_does_not_turn_the_cache_off(pc):
 
 @pytest.mark.parametrize("api", ["offline", "limited"])
 def test_an_old_cache_cannot_bring_the_withdrawn_release_back(pc, api):
-    """Without an API answer the update used the cached tag and installed the faulty build again."""
     _cache(lfresh, LLAMA, BAD, 5)
     pc.install("llama", GOOD)
     pc.github.api = api
@@ -499,9 +477,6 @@ def test_a_cache_file_of_an_older_studio_still_reads(pc):
     pc.install("llama", BAD, installed_at_utc = "2020-01-01T00:00:00Z")
     assert _offer(upd.get_update_status()) == (False, False, GOOD)
     assert _offer(upd.get_update_status(force_refresh = True)) == (True, True, GOOD)
-
-
-# --- whisper.cpp and audio.cpp by themselves ---
 
 
 def test_a_whisper_release_taken_back_alone_is_offered_and_goes_back(pc):
@@ -570,11 +545,7 @@ def test_an_old_cache_cannot_install_a_withdrawn_audio_release(pc):
     assert result.commands == [] and pc.installed("audio") == A_GOOD
 
 
-# --- no loop ---
-
-
 def test_one_update_reaches_a_state_that_offers_nothing(pc):
-    """Whatever the list looks like, one Update ends the offers: the target is the newest full release, and there no rule fires."""
     rng = random.Random(32)
     for _ in range(60):
         builds = rng.sample(range(13000, 14000), 5)

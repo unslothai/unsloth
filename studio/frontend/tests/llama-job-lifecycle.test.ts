@@ -420,7 +420,6 @@ test("whisper.cpp opens the update card only for a retry or a withdrawn release"
     banner,
     /const whisperRetry =\s*Boolean\(status\?\.whisper\?\.withdrawn\) \|\|\s*\(status\?\.job\.state === "error" && status\.job\.whisperFailed\);/,
   );
-  // One plain sentence says why the card names an older release.
   assert.match(banner, /\.filter\(\(row\) => row\.withdrawn\)[\s\S]*?t\("runtimeUpdate\.takenBack"/);
   const general = readSrc("features/settings/tabs/general-tab.tsx");
   assert.doesNotMatch(general, /channel="whisper"/);

@@ -87,10 +87,9 @@ def github_rate_limit_remaining() -> float:
     return max(_api_rate_limited_until - time.monotonic(), 0.0)
 
 
-# ``withdrawn: <reason>`` on a line of its own in the release notes, the counterpart of ``hold:`` (unslothai/llama.cpp, scripts/unsloth/offer_release.py). It counts only while the release is a pre-release, so offering the release again ends it.
+# A ``withdrawn: <reason>`` line in the release notes; it counts only while the release is a pre-release.
 _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
-# Repo -> its withdrawn tags, each with whether it came out after the newest release of the same list.
 _withdrawn_tags: dict[str, dict[str, bool]] = {}
 
 
@@ -114,7 +113,6 @@ def is_withdrawn(
     behind: bool = False,
     pin_vars: tuple[str, ...] = (),
 ) -> bool:
-    """Whether the installed release was taken back while ``latest`` is offered instead. ``behind``: the tags alone make ``latest`` an update, which it is not when it came out first (two mixes of one base build). False for a release the user named himself: recorded by the installer, or in one of ``pin_vars``."""
     if not installed or not latest or installed == latest:
         return False
     came_after = _withdrawn_tags.get(marker.get("published_repo") or "", {}).get(installed)
@@ -127,7 +125,7 @@ def is_withdrawn(
 
 
 def latest_pointer_tag(repo: str, timeout: float = 10.0) -> Optional[str]:
-    """The tag github.com/<repo>/releases/latest leads to, or None. Another host than the API and outside its rate limit, so it can confirm what an API answer or an old cache says."""
+    """The tag github.com/<repo>/releases/latest leads to, or None. Not under the API's rate limit, so it can confirm what an API answer or an old cache says."""
     import urllib.parse
     import urllib.request
 
@@ -459,13 +457,12 @@ def latest_published_release(
     failed_at: Optional[dict[str, tuple[float, float]]] = None,
     not_before: float = 0.0,
 ) -> Optional[str]:
-    """``not_before``: when the installed build was put there. An answer from before that is asked again once, else a "latest" that setup has just moved off would be offered again for a day."""
+    """``not_before``: install time; an answer older than it is asked again once, or the old latest is offered for a day."""
     if not repo:
         return None
     # Success timestamps persist to disk and need wall time. Failure timestamps are process-local and use monotonic time so clock changes cannot extend them.
     wall_now = time.time()
     if not_before > wall_now:
-        # The clock ran ahead during the install; honouring that would turn the cache off.
         not_before = 0.0
     if not force_refresh:
         last_failure = failed_at.get(repo) if failed_at is not None else None
@@ -614,7 +611,6 @@ def check_freshness(
         marker, installed_full, latest, behind = out["behind"], pin_vars = pin_vars
     )
     if out["withdrawn"]:
-        # The one way down: the replacement counts as the update.
         if out["behind"]:
             # Two mixes of one base build: only the full tag tells them apart.
             out["installed_tag"] = installed_full

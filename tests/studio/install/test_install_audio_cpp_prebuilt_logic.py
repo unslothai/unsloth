@@ -643,7 +643,6 @@ WITHDRAWN = {"prerelease": True, "body": "Notes\n\nwithdrawn: no sound on some c
 
 
 def _newer_than_latest(monkeypatch, tmp_path, answer, **install):
-    """An intact install whose release is newer than the latest; ``answer`` is what the API says of it."""
     _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto", **install)
     _real_head(monkeypatch, HOTFIX_TAG)
     asked = []
@@ -671,7 +670,6 @@ def test_setup_leaves_a_release_that_was_taken_back(monkeypatch, tmp_path, capsy
     assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
     assert M.read_install_record(root)["release_tag"] == HOTFIX_TAG
     assert f"{FORK_TAG} has a fault and was taken back" in capsys.readouterr().out
-    # Back on the latest release: the next run asks for nothing and changes nothing.
     before = _tree_digest(root)
     monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
     assert M.main(["--install-dir", str(root)]) == M.EXIT_OK

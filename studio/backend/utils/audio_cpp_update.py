@@ -344,7 +344,6 @@ def _plan(*, force_refresh: bool = False) -> dict:
         withdrawn = not _freshness.is_behind(installed, latest) and _freshness.is_withdrawn(
             record, installed, latest
         )
-        # An unknown latest, or one that is not newer (the downgrade guard), is nothing to offer, unless the installed release was taken back. A record from another repo is replaced by this repo's newest.
         if (
             installed is None
             or latest is None
@@ -356,7 +355,6 @@ def _plan(*, force_refresh: bool = False) -> dict:
         ):
             plan["skip_reason"] = "up_to_date"
             return plan
-        # The offer to go back must not cost a GitHub call at each start.
         assets = (
             _release_assets(repo, latest, force_refresh = force_refresh)
             if not withdrawn or force_refresh or _freshness.sizes_known(repo)
@@ -546,7 +544,7 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
 
 
 def _confirm_target(phase: dict) -> bool:
-    """An older release, or one known only from the cache, is installed only when github.com itself names it as the latest: an altered API answer cannot push one, and a release taken back since the cache was written is not installed. Without an API answer the phase moves to the release github.com names, if that is an update."""
+    """Going back, or with a latest known only from cache, installs only what github.com names; an API answer alone cannot push one."""
     repo, withdrawn = phase.get("repo"), phase.get("withdrawn")
     if not repo or _target()[1] is not None:
         return True

@@ -403,7 +403,7 @@ def _whisper_retry_owed() -> bool:
 
 
 def _settle_whisper_rider(status: dict) -> dict:
-    """List a pending whisper.cpp release only beside a llama.cpp update, backend migration or audio.cpp update it can ride with, for the Retry of a whisper phase that failed, or when the installed release was taken back."""
+    """List a pending whisper.cpp release only beside a llama.cpp, backend or audio.cpp update, to retry a failed whisper phase, or to leave a withdrawn release."""
     whisper = status.get("whisper")
     if not whisper or not whisper.get("update_available"):
         return status
@@ -491,7 +491,6 @@ def get_update_changelog(
     latest = freshness.get("latest_tag")
     empty["installed_tag"] = freshness.get("installed_tag")
     empty["latest_tag"] = latest
-    # The way back from a withdrawn release adds no changes to list.
     if (
         not freshness.get("behind")
         or freshness.get("withdrawn")
@@ -569,7 +568,6 @@ def _llama_only_status(
 
     # Size of the prebuilt Update would download, for the banner. Only when an update is offered; fails open to None.
     update_size_bytes = None
-    # Nobody pressed anything for the way back, so its size is shown only when it costs no GitHub call at each start.
     if update_available and (not freshness.get("withdrawn") or force_refresh or sizes_known(repo)):
         try:
             update_size_bytes = update_download_size_bytes(
@@ -967,7 +965,6 @@ def _run_llama_phase(
             and pin_release_tag
             and (prior_marker or {}).get("release_pinned")
         ):
-            # A switch keeps the release, so it stays the one the user named.
             env["UNSLOTH_LLAMA_RELEASE_TAG"] = pin_release_tag
         installer_reasons: list[str] = []
         runs_on_cpu = _flow.stream_installer(
@@ -1411,10 +1408,9 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
         )
         withdrawn = bool(status.get("withdrawn"))
         if backend_request is None and (withdrawn or not latest_is_confirmed(repo)):
-            # An older build is installed only when github.com itself names it, so an altered API answer cannot push one. An answer from an old cache may name a release that was taken back since.
+            # Going back, or with a cached latest, installs only the build github.com names; an API answer alone cannot push one.
             confirmed = _freshness_flow.latest_pointer_tag(repo)
             if not withdrawn and is_behind(installed_release_tag, confirmed):
-                # No API answer: the update is the release github.com names, not the cached one.
                 wanted_tag = confirmed
             if confirmed != wanted_tag:
                 return {
@@ -1587,7 +1583,7 @@ def _whisper_phase_plan(
 ) -> dict:
     """Whisper's half of the chained job: catch up on releases for an update, or re-pair with the new backend for a switch. A switch that installs nothing leaves llama's ggml where it was, so there is nothing to re-pair and a refused switch stays refused instead of becoming a whisper-only job. The exception is what a failed re-pair leaves behind: llama runs first and records the new backend, so a retryable whisper failure ends with llama on the requested backend and dictation still hardlinked to the old runtime, making a retry ``already_selected`` and stranding the user unless they switch away and back. So allow a repair-only job for that one refusal, and only while the pairing is genuinely stale."""
     if llama_goes_back:
-        # whisper.cpp's own newest release may not be marked, or may need the build that goes away: install the one that fits the llama.cpp it lands on.
+        # llama.cpp goes back, so whisper.cpp follows to the build that fits it, which may not be its newest.
         try:
             from utils import whisper_cpp_update
             follow = whisper_cpp_update.follow_llama_plan()

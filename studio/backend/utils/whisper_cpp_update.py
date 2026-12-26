@@ -439,7 +439,6 @@ def repair_pairing_plan() -> dict:
 
 
 def follow_llama_plan() -> dict:
-    """Whisper's half of a llama.cpp that goes back to an older release: the slim install is made again for it, whatever release that takes. A release the user named stays."""
     if (read_install_marker(_find_binary()) or {}).get("release_pinned") or any(
         (os.environ.get(name) or "").strip() for name in PIN_VARS
     ):
@@ -478,7 +477,6 @@ def run_repair_phase(phase: dict, set_progress) -> dict:
         # 2 is "no compatible release": this llama.cpp release publishes no whisper bundle for the new backend. The old hardlinked runtime still works, so dictation degrades rather than failing the switch.
         logger.info("whisper repair: skipped", backend = backend, detail = str(exc)[-500:])
         if follow:
-            # It still runs on the libraries it was installed with.
             return {"skipped": True, "skip_reason": "paired_llama_unavailable"}
         return {
             "message": (
@@ -695,7 +693,7 @@ def chained_phase_plan(
         # Skew note: a slim install's hardlinks to the old llama ggml inodes are still the build whisper was installed against, so skipping needs no re-wiring.
         plan["skip_reason"] = "up_to_date"
         return plan
-    # Going back, the installer takes the release github.com itself names, or an older one that fits: an altered API answer must not pick it.
+    # Going back, nothing is pinned: the installer picks the release that fits, and it must not be the one taken back.
     withdrawn = bool(status.get("withdrawn"))
     pin_release_tag = None if withdrawn else status.get("latest_tag")
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:

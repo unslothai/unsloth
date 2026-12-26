@@ -141,17 +141,15 @@ def is_behind(installed: Optional[str], latest: Optional[str]) -> bool:
 
 
 def is_withdrawn(record: dict, installed: Optional[str], latest: Optional[str]) -> bool:
-    """Whether the installed release was taken back and ``latest`` replaces it. UNSLOTH_AUDIO_CPP_TAG is the caller's to check: a pin never gets here."""
+    """Whether the installed release was taken back; the caller checks UNSLOTH_AUDIO_CPP_TAG first."""
     return _flow.is_withdrawn(record, installed, latest)
 
 
 def latest_is_confirmed(repo: str) -> bool:
-    """Whether GitHub answered the last lookup; False when the known "latest" is only a cached one."""
     return repo not in _release_failed_at
 
 
 def sizes_known(repo: str) -> bool:
-    """Whether the newest release's asset sizes are in memory, so reading them asks GitHub nothing."""
     return repo in _assets_memo
 
 

@@ -7723,7 +7723,6 @@ def write_prebuilt_metadata(
         "requested_tag": requested_tag,
         "tag": llama_tag,
         "release_tag": release_tag,
-        # The user named this release, so the updater never moves it back to an older one.
         **(
             {"release_pinned": True}
             if release_tag == (os.environ.get("UNSLOTH_LLAMA_RELEASE_TAG") or "").strip()

@@ -26,7 +26,6 @@ _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 _marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
-# Set when the user picked the build himself, so it is never moved to an older one.
 PIN_VARS = ("UNSLOTH_LLAMA_RELEASE_TAG", "UNSLOTH_LLAMA_TAG", "LLAMA_SERVER_PATH")
 _OWNER = "llama.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
@@ -204,12 +203,10 @@ def format_withdrawn_warning(info: dict) -> str:
 
 
 def latest_is_confirmed(repo: str) -> bool:
-    """Whether GitHub answered the last lookup; False when the known "latest" is only a cached one."""
     return repo not in _release_failed_at
 
 
 def sizes_known(repo: str) -> bool:
-    """Whether the newest release's asset sizes are in memory, so reading them asks GitHub nothing."""
     return repo in _assets_memo
 
 

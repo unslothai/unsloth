@@ -828,7 +828,6 @@ def test_a_marker_written_today_is_still_read_by_every_released_unsloth(
 
 @pytest.mark.parametrize("named", [None, "this", "another"])
 def test_a_release_the_user_named_is_recorded(tmp_path, monkeypatch, named):
-    """The updater goes back from a withdrawn release only when nobody asked for it by name."""
     llama_tag = json.loads(
         (_current_llama_install(tmp_path / "first") / "UNSLOTH_PREBUILT_INFO.json").read_text()
     )["release_tag"]

@@ -160,8 +160,6 @@ _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MU
 
 
 def _was_withdrawn(record: dict, latest_tag: Optional[str], token: Optional[str]) -> bool:
-    """Whether the installed release is newer than the latest because that one was taken back. Asks
-    the API only when it is newer; no answer keeps the install, as does a release the user named."""
     tag = record.get("release_tag")
     if (
         not latest_tag
@@ -1684,7 +1682,6 @@ def _install_locked(
             "component": "audio.cpp",
             "published_repo": repo,
             "release_tag": tag,
-            # Named by the user, so the updater never moves it back to an older one.
             **({"release_pinned": True} if tag and tag == _pinned_tag() else {}),
             "source_commit": source_commit,
             "asset": chosen,

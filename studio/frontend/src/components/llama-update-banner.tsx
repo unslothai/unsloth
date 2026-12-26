@@ -224,8 +224,7 @@ export function LlamaUpdateBanner({
     trackEngineUpdate(trackerId, applying);
     return () => trackEngineUpdate(trackerId, false);
   }, [trackerId, applying]);
-  // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase
-  // or to leave a release that was taken back.
+  // whisper.cpp rides along; it opens the card only to retry its failed phase or to leave a withdrawn release.
   const whisperRetry =
     Boolean(status?.whisper?.withdrawn) ||
     (status?.job.state === "error" && status.job.whisperFailed);

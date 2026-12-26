@@ -25,7 +25,6 @@ _INSTALL_MARKER_NAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
 _marker_cache: dict[str, Optional[dict]] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
-# Set when the user picked the build himself, so it is never moved to an older one.
 PIN_VARS = ("UNSLOTH_WHISPER_RELEASE_TAG", "WHISPER_SERVER_PATH")
 _OWNER = "whisper.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
@@ -204,7 +203,6 @@ def check_prebuilt_freshness(
 
 
 def sizes_known(repo: str) -> bool:
-    """Whether the newest release's asset sizes are in memory, so reading them asks GitHub nothing."""
     return repo in _assets_memo
 
 
