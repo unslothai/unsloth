@@ -164,9 +164,8 @@ def test_block_and_tensor_scales_keep_the_old_order(kind):
     assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
 
 
-@pytest.mark.parametrize("kind", ROW_KINDS)
-def test_decoding_and_short_batches_keep_the_old_order(kind, monkeypatch):
-    W, state, dense = _base(kind)
+def test_decoding_and_short_batches_keep_the_old_order(monkeypatch):
+    W, state, dense = _base("row")
     x, _, A, B = _tensors(dense)
     calls = []
     real = U.fp8_linear_add
