@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import typer
 from typer.testing import CliRunner
 
@@ -24,8 +25,10 @@ class _SavingTrainer:
     def __init__(self):
         self.output_dirs = []
         self.requested = []
+        self.loads = 0
 
     def load_model(self, **kwargs):
+        self.loads += 1
         return True
 
     def prepare_model_for_training(self, **kwargs):
@@ -102,6 +105,36 @@ def test_explicit_outputs_is_not_treated_as_default(tmp_path, monkeypatch):
     assert _train(monkeypatch, trainer, "--output-dir", "./outputs").exit_code == 0
 
     assert trainer.requested == ["outputs"]
+
+
+@pytest.mark.parametrize("output_dir", ["elsewhere", "../elsewhere"])
+def test_output_dir_outside_outputs_is_refused_before_the_model_load(
+    tmp_path, monkeypatch, output_dir
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(train_module, "_should_use_mlx_backend_for_cli", lambda: False)
+    if output_dir == "elsewhere":
+        output_dir = str(tmp_path / "elsewhere")
+    trainer = _SavingTrainer()
+
+    result = _train(monkeypatch, trainer, "--output-dir", output_dir)
+
+    assert result.exit_code == 2
+    assert "--output-dir" in result.output
+    assert trainer.loads == 0
+
+
+def test_mlx_keeps_an_output_dir_outside_outputs(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(train_module, "_should_use_mlx_backend_for_cli", lambda: True)
+    trainer = _SavingTrainer()
+    started = []
+    monkeypatch.setattr(trainer, "start_training", lambda **kw: started.append(kw) or True)
+
+    result = _train(monkeypatch, trainer, "--output-dir", str(tmp_path / "elsewhere"))
+
+    assert result.exit_code == 0
+    assert [kw["output_dir"] for kw in started] == [str(tmp_path / "elsewhere")]
 
 
 def test_runs_started_in_the_same_second_get_separate_folders(tmp_path, monkeypatch):
