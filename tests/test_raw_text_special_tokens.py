@@ -172,6 +172,41 @@ def test_text_chunks_never_skip_tokens_when_no_character_edge_is_near(raw_text):
     assert "x" in "".join(chunks)
 
 
+@pytest.mark.parametrize("return_tokenized", [True, False])
+@pytest.mark.parametrize("chunk_size,stride", [(64, 0), (4, 0), (3, 0), (3, 1)])
+def test_existing_final_eos_fills_the_reserved_slot(
+    raw_text, tokenizer, chunk_size, stride, return_tokenized
+):
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = stride)
+    text = "alpha beta gamma"
+
+    assert loader.chunk_text(text + "[EOS]", return_tokenized) == loader.chunk_text(
+        text, return_tokenized
+    )
+
+
+def test_existing_final_eos_keeps_other_literal_markers(raw_text, tokenizer):
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 8, stride = 0)
+    text = "alpha [EOS] beta[EOS][EOS]"
+
+    assert loader.chunk_text(text, return_tokenized = False) == [text]
+    assert loader.chunk_text(text)[0]["input_ids"] == [5, 1, 6, 1, 1]
+
+
+def test_final_eos_depends_on_whether_a_trailing_newline_is_tokenized(
+    raw_text, tokenizer, byte_tokenizer
+):
+    text = "alpha[EOS]\n"
+    for tok, expected in ((tokenizer, text), (byte_tokenizer, text + "[EOS]")):
+        loader = raw_text.RawTextDataLoader(tok, chunk_size = 64, stride = 0)
+
+        assert loader.chunk_text(text, return_tokenized = False) == [expected]
+        assert (
+            loader.chunk_text(text)[0]["input_ids"]
+            == tok(expected, add_special_tokens = False)["input_ids"]
+        )
+
+
 @pytest.mark.parametrize("chunk_size", [5, 64])
 @pytest.mark.parametrize("corpus", ["alpha beta gamma delta " * 3, "[BOS] alpha beta"])
 def test_tokenized_chunks_start_with_one_bos_when_the_tokenizer_adds_it(

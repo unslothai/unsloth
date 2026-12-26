@@ -214,6 +214,17 @@ class RawTextDataLoader:
         eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
         eos_token = getattr(self.tokenizer, "eos_token", None) or ""
         has_eos = eos_token_id is not None if return_tokenized else bool(eos_token)
+        # Reuse a literal final EOS in the reserved slot, keeping earlier markers and stride intact.
+        ends_with_eos = (
+            has_eos
+            and eos_token_id is not None
+            and len(tokens)
+            and tokens[-1] == eos_token_id
+            and (text.endswith(eos_token) or text.rstrip().endswith(eos_token))
+        )
+        if ends_with_eos:
+            tokens = tokens[:-1]
+
         # The final EOS counts toward chunk_size; chunk_size 1 cannot hold a token plus EOS.
         reserve_eos = has_eos and chunk_size > 1
         num_tokens = len(tokens) + int(reserve_eos)
@@ -229,7 +240,7 @@ class RawTextDataLoader:
                 attention_mask = [1] * len(tokens)
                 return [{"input_ids": tokens, "attention_mask": attention_mask}]
             else:
-                return [text + eos_token]
+                return [text if ends_with_eos else text + eos_token]
 
         def cut(idx, step = -1):
             return idx if return_tokenized else _character_cut(self.tokenizer, tokens, idx, step)
