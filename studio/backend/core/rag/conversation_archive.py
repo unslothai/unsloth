@@ -2806,7 +2806,23 @@ def _recall_transcript(branch_messages, thread_id: str):
     return entry[0], entry[1], entry[2]
 
 
-def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str) -> list:
+def _asks_by_words(conn, scope: str, query: str) -> bool:
+    """A question that names an identifier or several facts needs every place for turns with its words."""
+    return bool(
+        store.conversation_identifiers(query)
+        or _several_answer(conn, scope, _question_words(query), lambda _document_id: True)
+    )
+
+
+def _candidates(
+    conn,
+    scope: str,
+    query: str,
+    model,
+    fetch: int,
+    thread_id: str,
+    by_words: bool = False,
+) -> list:
     """Matches by words and by meaning in turn: in a long chat some turn always shares a word."""
     lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
     dense: list = []
@@ -2829,7 +2845,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
         more = retrieval.retrieve_hybrid(
             conn, scope, query, k = fetch, model_name = model, mode = "lexical"
         )
-    if store.conversation_identifiers(query):
+    if by_words:
         ranked = lexical + dense
     else:
         ranked = [hit for pair in itertools.zip_longest(lexical, dense) for hit in pair if hit]
@@ -2959,6 +2975,11 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
         return (dict(filter(None, parts)), {parts[at][0] for at in good}) if good else ({}, good)
 
 
+def _question_words(query: str) -> list[str]:
+    asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
+    return list(dict.fromkeys(map(_singular, asked)))
+
+
 def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
     """Whether a few parts together answer a question about several facts.
 
@@ -3045,8 +3066,7 @@ def holds_an_answer(
     query: str,
     branch_messages: Optional[list[dict]] = None,
 ) -> bool:
-    asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
-    words = list(dict.fromkeys(map(_singular, asked)))
+    words = _question_words(query)
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
         return False
     conn = None
@@ -3331,10 +3351,11 @@ def _recall(
         # Prefer the request's branch; stored rows (whole DAG) are a fallback that beats no filtering.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
         fetch = limit * _BRANCH_FILTER_OVERFETCH
+        by_words = _asks_by_words(conn, scope, query)
         rows: dict = {}
         hits: list = []
         while True:
-            fetched = _candidates(conn, scope, query, model, fetch, thread_id)
+            fetched = _candidates(conn, scope, query, model, fetch, thread_id, by_words)
             if not fetched:
                 return None
             exhausted = len(fetched) < fetch
@@ -3375,7 +3396,7 @@ def _recall(
             fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
         if not hits:
             return None
-        if limit > 2 and merge_rows is None and not store.conversation_identifiers(query):
+        if limit > 2 and merge_rows is None and not by_words:
             after = _what_came_after(
                 conn,
                 scope,

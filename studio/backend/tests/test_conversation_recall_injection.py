@@ -1422,7 +1422,7 @@ def test_an_over_budget_recall_is_retried_with_fewer_turns(archived, monkeypatch
         count_tokens = chars,
     )
 
-    assert asked == [4, 2, 1]
+    assert asked == [4, 3, 2, 1]
     assert out["recalled"] is True
     assert out["counts"]["recalled_chunks"] == 1
     assert chars(out["conversation"]) > chars(conversation)

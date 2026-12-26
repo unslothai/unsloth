@@ -5958,3 +5958,26 @@ def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(co
     monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: pytest.fail("the embedder ran"))
 
     assert conversation_archive.recall(THREAD, "What does a bridge cost?", top_k = 4) is not None
+
+
+def test_a_question_about_several_facts_keeps_every_place_for_its_words(conn, monkeypatch):
+    _meaning(monkeypatch, ("holiday", "remind"))
+    facts = [
+        "The ticket number of the login fault is 4471.",
+        "Our budget for the garden party is 900 euros.",
+        "The caterer wants the guest list by Friday.",
+        "The spare key of the boat shed hangs behind the mirror.",
+    ]
+    for fact in facts:
+        _archive(_turn(fact, "Noted."))
+    for index in range(30):
+        _archive(_turn(f"Holiday idea {index}: a cabin.", f"Idea {index} is lovely."))
+
+    found = conversation_archive.recall(
+        THREAD,
+        "Remind me of the ticket number of the login fault, the budget for the garden party, "
+        "the day the caterer wants the guest list and where the spare key of the boat shed is.",
+        top_k = 4,
+    )
+
+    assert all(fact in found[0] for fact in facts)
