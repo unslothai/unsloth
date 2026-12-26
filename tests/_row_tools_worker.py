@@ -123,9 +123,9 @@ def rollout(kind, form, out):
             raise _Generated
         return generate(*args, **kwargs)
 
-    # OnlineDPO unwraps the model before it generates.
-    for owner in (model, model.get_base_model()):
-        owner.generate = spy
+    model.generate = spy
+    if kind == "online":
+        model.get_base_model().generate = spy  # it unwraps the model before it generates
     try:
         trainer.train()
     except _Generated:
