@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dataset image URLs are untrusted row content: fetch them only through the SSRF guard."""
-
 import functools
 import importlib.abc
 import importlib.util
@@ -24,7 +22,6 @@ _DATASETS_OWN_SCHEMES = {
     "az",
     "abfs",
     "abfss",
-    # Archive / compression wrappers datasets chains onto another hop (zip://a.png::<archive>).
     "zip",
     "tar",
     "gzip",
@@ -35,13 +32,12 @@ _DATASETS_OWN_SCHEMES = {
 }
 
 
-# Same opt-in as unsloth_zoo's media fetch: trusted LAN hosts, shares and archives load as datasets loads them.
 ALLOW_PRIVATE_ENV = "UNSLOTH_ALLOW_PRIVATE_URL_FETCH"
 _OPT_IN_HINT = f"Set {ALLOW_PRIVATE_ENV}=1 to load images from private hosts or shares you trust."
 
 
 def private_sources_allowed():
-    """Single-user installs only, so a managed account's row cannot reach the owner's LAN; fails closed."""
+    """Single-user installs only, so a managed account's row cannot reach the owner's LAN."""
     if os.environ.get(ALLOW_PRIVATE_ENV) != "1":
         return False
     try:
@@ -60,7 +56,6 @@ _WINDOWS = os.name == "nt"
 
 
 def is_network_share(path):
-    """Windows UNC / network ``file:`` paths (SMB); ``\\\\wsl$`` and non-Windows ``//x`` are local."""
     if not _WINDOWS:
         return False
     p = path.replace("\\", "/")
@@ -80,7 +75,7 @@ def is_network_share(path):
 
 
 def guard_url(url):
-    """Percent-encode the path, query and fragment as a browser would; the host is left for IDNA."""
+    """The host is left unquoted for IDNA."""
     from urllib.parse import quote, urlsplit, urlunsplit
 
     try:
@@ -105,7 +100,7 @@ def _private_refusal(error):
 
 
 def fetch_untrusted_image_bytes(url):
-    """Public addresses only, pinned to the resolved IP, every redirect re-checked, size capped."""
+    """Public addresses only, IP pinned, redirects re-checked, size capped."""
     import time
 
     from core.inference.tools import _fetch_url_raw
@@ -127,7 +122,7 @@ def open_opted_in_url(
     method = "GET",
     timeout = _IMAGE_TIMEOUT_S,
 ):
-    """The owner's opt-in: no address checks, but quoted, IDNA-encoded and time bounded."""
+    """The owner's opt-in fetch: no address checks."""
     import urllib.request
     from urllib.parse import urlsplit, urlunsplit
 
@@ -142,7 +137,6 @@ def open_opted_in_url(
 
 
 def fetch_opted_in_image_bytes(url):
-    """The owner's opt-in fetch, with the guarded fetch's size cap and deadline."""
     import time
 
     deadline = time.monotonic() + _IMAGE_TIMEOUT_S * 2
@@ -164,7 +158,7 @@ def fetch_opted_in_image_bytes(url):
 
 
 def _disable_ghostscript() -> None:
-    """No dataset image needs EPS: a %!PS cell would run author PostScript via gs, no timeout."""
+    """A %!PS image cell would run author PostScript via Ghostscript with no timeout."""
     try:
         from PIL import EpsImagePlugin
     except Exception:
@@ -174,9 +168,6 @@ def _disable_ghostscript() -> None:
 
 
 def install_guarded_image_decode(hf_image = None):
-    """``datasets.Image`` decodes a bytes-less URL cell by fetching it itself, wherever a row is
-    read (detection, previews, conversion, streaming, nested features). Route those fetches through
-    the guard; Hub URLs keep datasets' own token-aware fetch. Idempotent."""
     try:
         from datasets import config
         if hf_image is None:
@@ -210,11 +201,10 @@ def install_guarded_image_decode(hf_image = None):
                         f"Refusing an image path on a network share: {path}. {_OPT_IN_HINT}"
                     )
                 if _scheme(hop) not in _DATASETS_OWN_SCHEMES:
-                    # ftp://, sftp://, smb:// ... would reach fsspec with no address checks.
                     raise OSError(
                         f"Refusing an image URL with an unsupported scheme: {path}. {_OPT_IN_HINT}"
                     )
-            # Exact origin, not a prefix: huggingface.co.attacker.example would match a prefix.
+            # Exact origin: huggingface.co.attacker.example would match a prefix.
             if any(
                 _scheme(hop) in ("http", "https") and _origin(hop) != _origin(config.HF_ENDPOINT)
                 for hop in hops
@@ -263,7 +253,7 @@ class _GuardOnImport(importlib.abc.MetaPathFinder):
         return spec
 
 
-# Guard datasets' image module at load (or now): eager import pulled pandas, pyarrow and torch.
+# An eager import of datasets' image module pulls in pandas, pyarrow and torch.
 if _IMAGE_MODULE in sys.modules:
     install_guarded_image_decode(sys.modules[_IMAGE_MODULE])
 elif not any(isinstance(finder, _GuardOnImport) for finder in sys.meta_path):

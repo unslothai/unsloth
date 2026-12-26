@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stages cast-cache misses too big for host RAM onto the card, same bits;
-UNSLOTH_VIDEO_SMALL_HOST=0 turns off, =1 stages every miss that fits the card;
-UNSLOTH_VIDEO_SMALL_HOST_FIT=0 turns off the bf16 mapping and refusal."""
+"""UNSLOTH_VIDEO_SMALL_HOST=0: no staging, =1: stage all fits; ..._FIT=0: no bf16 mapping or refusal."""
 
 from __future__ import annotations
 
@@ -54,7 +52,7 @@ def _keep_regex(patterns: Any) -> Optional[Any]:
 
 
 def loaded_mib(cand: Any) -> Optional[int]:
-    """MiB ``cand`` occupies once loaded at its half dtype: fp32 tensors halve except ``_keep_in_fp32_modules``."""
+    """MiB once loaded at the half dtype: fp32 tensors halve except ``_keep_in_fp32_modules``."""
     from .diffusion_cast_cache import _shard_header
 
     parts = getattr(cand, "parts", None) or {}
@@ -115,7 +113,7 @@ def plan_stage(
     refuse: bool = False,
     label: str = "this model",
 ) -> StagePlan:
-    """Stage largest misses until the rest fits host RAM; then map ``backable`` while it still overruns."""
+    """Stage the largest misses until the rest fits host RAM; map ``backable`` while it still overruns."""
     if disabled:
         return StagePlan(False, f"{SMALL_HOST_ENV}=0")
     sizes = {k: int(v) for k, v in misses.items() if v is not None}
@@ -156,7 +154,7 @@ def plan_stage(
             stage.append(name)
             left -= mib
             continue
-        # Split: the card's share plus a host share that fits beside the rest of the load's conversions.
+        # Split: the host share must fit beside the rest of the load's conversions.
         host_room = (
             None
             if available_mib is None
@@ -183,7 +181,7 @@ def plan_stage(
         else f"dense conversion needs ~{dense} MiB{beside} + {reserve_mib} MiB reserve of host RAM, "
         f"{available_mib} MiB available"
     )
-    # What stays in host RAM: misses neither staged nor cast from their shards (the small ones), and the others.
+    # Host RAM keeps the small misses, which are neither staged nor cast from shards, and the others.
     host = sum(sizes[n] for n, w in skipped.items() if w == "small") + (
         left - sum(sizes[n] for n in skipped)
     )
@@ -243,7 +241,6 @@ def stage_on_device(
     logger: Any = None,
     cancel_check: Optional[Callable[[], None]] = None,
 ) -> bool:
-    """Load ``cand`` alone onto ``device``, write its cast-cache entry from the device tensors, free it."""
     import torch
 
     from .diffusion_cast_cache import _state_names, save
@@ -301,8 +298,7 @@ def converted_others_mib(
     revision: Optional[str] = None,
     skip: Any = (),
 ) -> int:
-    """Host RAM MiB the load converts outside the cast cache: non-candidate components loading at
-    the other half dtype (bf16 to fp16 on a float16 card); 0 if unreadable."""
+    """Host RAM MiB the load converts outside the cast cache; 0 if unreadable."""
     try:
         import torch
 
@@ -354,7 +350,7 @@ def stage_misses(
     narrow: Iterable = (),
     label: str = "this model",
 ) -> list:
-    """Stage the cands a dense load would not fit; cast the ``narrow`` ones to map; raises HostRamRefusal if still short."""
+    """Stages cands a dense load would not fit; raises HostRamRefusal if host RAM is still short."""
     if (not cands and not narrow) or device is None:
         return []
     try:
@@ -372,8 +368,7 @@ def stage_misses(
         narrow = [c for c in narrow or () if c.component not in names] if fit else []
         narrow_cached = set(cached_components(narrow))
         backable_all = {c.component: loaded_mib(c) for c in narrow}
-        # A cached float16 cast is always mapped (same bits): else a later load prices "fits" and converts it in host
-        # RAM. The caller leaves it out of ``others_mib``.
+        # Always map a cached float16 cast, else a later load prices as fitting and converts it in host RAM.
         premapped = sorted(n for n in backable_all if n in narrow_cached)
         backable = {n: v for n, v in backable_all.items() if n not in narrow_cached}
         refuse = fit and not host_ram_check_disabled()
@@ -420,9 +415,7 @@ def stage_misses(
             if cancel_check is not None:
                 cancel_check()
             if plan.split.get(name):
-                # A card / host split through accelerate's cpu offload brings its host share back as meta tensors
-                # (nothing to write); the source shards cast one tensor at a time instead, card untouched. If that
-                # fails the component is left to the normal load.
+                # accelerate's cpu offload returns the host share as meta tensors, so cast from the source shards.
                 t0 = time.perf_counter()
                 if save_from_source(by_name[name], logger = logger, check = cancel_check) is not None:
                     done.append(name)
@@ -437,9 +430,7 @@ def stage_misses(
             if stage_on_device(by_name[name], device, logger = logger, cancel_check = cancel_check):
                 done.append(name)
         if plan.skipped and not stage_disabled():
-            # Neither the card nor a card / host split takes it: write its cast from the source shards one tensor at a
-            # time, so the load maps the cached file instead of converting the whole component in host RAM. This runs
-            # even when nothing else was staged (a lone DiT too big for the card is the case it is for).
+            # Runs even when nothing was staged: a lone DiT too big for the card needs its cast written from shards.
             for name, why in plan.skipped.items():
                 if name not in by_name or why == "small":
                     continue

@@ -32,8 +32,7 @@ def _idle_race() -> bool:
     return racing()
 
 
-# Cache misses the idle batch race ran eager: it only replays recordings a user's render made, since a warm-up or
-# recording on its render would hold up a request arriving meanwhile. diffusion_batch_race skips that size.
+# An idle batch race runs cache misses eager; recording would hold up a user request arriving meanwhile.
 _RACE_MISSES = [0]
 _RACE_MISSES_LOCK = threading.Lock()
 
@@ -49,11 +48,10 @@ def race_misses() -> int:
 
 BLOCK_GRAPHS_ENV = "UNSLOTH_DIFFUSION_BLOCK_GRAPHS"
 
-# Recordings kept per block (input layouts x weight placements); the least recently replayed goes first.
+# Max recordings kept per block; the least recently replayed is dropped first.
 MAX_GRAPHS_PER_BLOCK = 6
 
-# Distinct weight placements a block may see without one replay before it stops trying (address churn: a streaming
-# path without the slot ring, or disk offload). Each attempt costs one eager call, never a recording.
+# Placements without a replay before a block stops trying (address churn: disk offload, no slot ring).
 MAX_UNREPLAYED_PLACEMENTS = 6
 
 _OFF = ("0", "off", "false", "no")
@@ -69,11 +67,9 @@ def block_graphs_disabled() -> bool:
 
 
 def block_graphs_requested() -> bool:
-    """Forced on everywhere, streamed and model-offloaded denoisers included."""
     return (os.environ.get(BLOCK_GRAPHS_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
 
 
-# Streamed steps are copy-bound; model offload re-records every render.
 OPT_IN_REASON = (
     "offloaded denoiser streams its blocks: per-block CUDA graphs measured no faster (streamed steps are "
     "copy-bound) and hold extra VRAM; set " + BLOCK_GRAPHS_ENV + "=1 to record per block"
@@ -83,9 +79,6 @@ MODEL_OFFLOAD_REASON = (
     + BLOCK_GRAPHS_ENV
     + "=1 to record per block"
 )
-
-
-# Auto engages FBCache only at 20+ steps, since its win scales with step count: "dev" schedules qualify, distilled turbo never does
 
 
 def _kv_layer_cache(obj: Any) -> bool:
@@ -127,7 +120,7 @@ def _rebuild(spec: tuple, tensors: list) -> Any:
 
 
 def _walk(obj: Any, live: list) -> tuple:
-    """Hashable key of a call tree, appending its tensors to ``live`` (compiled blocks guard on inference mode)."""
+    """Appends tensors to live; compiled blocks guard on inference mode, so the key must cover it."""
     torch = _torch()
     if torch.is_tensor(obj):
         live.append(obj)
@@ -225,8 +218,7 @@ def _is_wrapper_subclass(t: Any) -> bool:
 
 
 class _WeightView:
-    """The block's weights as device addresses, through every level of torchao inner tensors (a wrapper's own
-    ``data_ptr`` is 0; torchao 0.17's int8 nests two)."""
+    """Walks all torchao inner tensors: a wrapper's own data_ptr is 0, and torchao 0.17 int8 nests two."""
 
     __slots__ = ("tensors",)
 
@@ -240,7 +232,6 @@ class _WeightView:
         self.tensors = tensors
 
     def placement(self, device_index: Optional[int]) -> Optional[tuple]:
-        """Data pointers of every plain tensor under the weights, or None when one is off ``device_index``."""
         ptrs: list = []
         for t in self.tensors:
             for p in _leaves(t):
@@ -279,8 +270,7 @@ _LIVE: "weakref.WeakSet" = weakref.WeakSet()
 
 
 def pool_bytes(device: Optional[int] = None, only: Optional[set] = None) -> int:
-    """Unused graph-private bytes; retained outputs already count as allocated. ``only``: ids of the ``_Shared``
-    states to count (default every live one)."""
+    """Unused graph-private bytes (retained outputs count as allocated); only: ids of _Shared states to count."""
     total = 0
     tracked = 0
     pools: set = set()
@@ -374,7 +364,6 @@ class _Shared:
             self.static_refs[slot] = self.static_refs.get(slot, 0) + 1
 
     def drop(self, slots: tuple) -> None:
-        """Free the static buffers of ``slots`` no recording reads any more (an evicted layout)."""
         for slot in slots:
             left = self.static_refs.get(slot, 0) - 1
             if left > 0:
@@ -421,7 +410,6 @@ _LIVE_BLOCKS: "weakref.WeakSet" = weakref.WeakSet()
 
 
 def live_block_graph_count(device_index: Optional[int]) -> int:
-    """Per-block graphs alive on CUDA device ``device_index`` (``diffusion_cuda_graph.live_graph_count``)."""
     return sum(
         len(b.cache)
         for b in tuple(_LIVE_BLOCKS)
@@ -430,8 +418,7 @@ def live_block_graph_count(device_index: Optional[int]) -> int:
 
 
 class BlockGraph:
-    """Replaces one block's compute callable (below its offload hooks) with a recording keyed by inputs and weight
-    placement. Any refusal or failure runs ``compute`` itself, so the block is never worse than ungraphed."""
+    """Sits below offload hooks; any refusal or failure runs compute itself."""
 
     def __init__(
         self,
@@ -452,7 +439,7 @@ class BlockGraph:
         self.bypassed = False
         self.poisoned = False
         self.capture_error: Optional[dict] = None
-        # (layout, placement) -> output meta of its first call; several, since CFG alternates two text lengths
+        # (layout, placement) -> first-call output meta; several, since CFG alternates two text lengths.
         self.seen: "OrderedDict[tuple, tuple]" = OrderedDict()
         self.unreplayed_placements = 0
         self.churned = False
@@ -491,8 +478,7 @@ class BlockGraph:
         return self
 
     def reset(self) -> "BlockGraph":
-        """Drop every recording (the weights changed: a LoRA load or scale, an unload) and re-read which tensors the
-        block owns, since an adapter adds parameters the placement key must cover."""
+        """Call when weights change (LoRA load/scale/unload); adapters add parameters the placement key must cover."""
         self._forget_all()
         try:
             self.weights = _WeightView(self.block)
@@ -510,7 +496,7 @@ class BlockGraph:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if _bg_capture_suppressed() or _step_recording():
-            # a whole-step graph above records this block's kernels (diffusion_cuda_graph), not a nested replay
+            # A whole-step graph above records this block's kernels, so no nested replay.
             return self.compute(*args, **kwargs)
         if (
             not self.enabled
@@ -582,7 +568,7 @@ class BlockGraph:
                 _note_race_miss()
                 return self._eager(args, kwargs)
             if full not in self.seen:
-                # First call at this layout and placement: run it for real (the warm-up), record on the next one.
+                # First call at this layout and placement runs eager as warm-up; the next one records.
                 return self._first_sighting(full, args, kwargs)
             entry = self._record(full, live)
             if entry is None:
@@ -684,13 +670,13 @@ class BlockGraph:
             current.wait_stream(stream)
             self.shared.pool_bytes += max(0, after - before)
         except CaptureRefused:
-            # Refused before capture_begin: nothing recorded, the pool untouched. Eager now, record on a later call.
+            # Refused before capture_begin, pool untouched: run eager now, record on a later call.
             self.seen[full] = (out_spec, metas)
             self.stats["capture_refusals"] = self.stats.get("capture_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - a block that cannot record runs its compute for the load's life
             if "already recording" not in str(exc):
-                # As GraphedForward: an error the failed recording left pending must not fail the eager compute.
+                # An error left pending by the failed recording must not fail the eager compute.
                 settle_after_failed_capture()
             self._poison(exc)
             return None
@@ -765,23 +751,22 @@ def segment_graphs_disabled() -> bool:
     return (os.environ.get(SEGMENT_GRAPHS_ENV) or "").strip().lower() in _OFF
 
 
-# 0: a segment whose blocks carry an armed NVFP4 step schedule stays per block for the whole run (the old behaviour).
+# 0: segments with an armed NVFP4 step schedule stay per block for the whole run.
 SEGMENT_PROTECT_ENV = "UNSLOTH_DIFFUSION_SEGMENT_GRAPHS_PROTECT"
 
 
 def segment_protect_fallback_enabled() -> bool:
-    """Default on: only the protected (W4A16) steps leave the segment; the W4A4 steps keep replaying it."""
+    """Default on: only protected (W4A16) steps leave the segment; W4A4 steps keep replaying."""
     return (os.environ.get(SEGMENT_PROTECT_ENV) or "").strip().lower() not in _OFF
 
 
 def _protect_live(controller: Any) -> bool:
-    """The layers run W4A16 exactly when ``armed and protected``."""
+    """The layers run W4A16 exactly when armed and protected."""
     return bool(getattr(controller, "armed", False) and getattr(controller, "protected", False))
 
 
 class _SegRecord:
-    """One eager pass over a segment: each block's call layout, where each of its input tensors came from (an earlier
-    block's output, or one of the first block's inputs), and its output layout."""
+    """prov: where each block input came from (an earlier block's output or a first-block input)."""
 
     __slots__ = ("keys", "prov", "out_specs")
 
@@ -796,7 +781,7 @@ class _SegEntry:
 
 
 def _root_key_extra(root: Any) -> Any:
-    """Branch state (GRAPH_KEY_EXTRA_ATTR) keys block graphs, so branches never replay each other's."""
+    """GRAPH_KEY_EXTRA_ATTR branch state keys block graphs, so branches never replay each other's."""
     from .diffusion_cuda_graph import GRAPH_KEY_EXTRA_ATTR
 
     extra = getattr(root, GRAPH_KEY_EXTRA_ATTR, None) if root is not None else None
@@ -804,9 +789,7 @@ def _root_key_extra(root: Any) -> Any:
 
 
 def _step_cache_live(root: Any) -> bool:
-    """Whether a step cache (First-Block-Cache) is engaged on the denoiser: its hooks decide inside the forward, per
-    step and per cond / uncond context, which a recording cannot see. Belt to the caller's per-chunk ``set_bypass``,
-    as ``GraphedForward`` does: an auto cache that turns on at generate time keeps every block eager."""
+    """A step cache decides inside the forward, which a recording cannot see; backs up set_bypass."""
     try:
         return bool(getattr(root, "_unsloth_step_cache", None)) if root is not None else False
     except Exception:  # noqa: BLE001
@@ -814,9 +797,7 @@ def _step_cache_live(root: Any) -> bool:
 
 
 def _lazy_chain(root: Any) -> bool:
-    """Whether this forward of a split ``root`` routes lazily: its class is one the split verified to pass each block's
-    outputs straight to the next block, and the call carries no residual input. Only such a chain may replay as one
-    segment, since a segment cannot see an op between blocks that rewrites a tensor in place."""
+    """Only a verified lazy chain may replay as one segment: ops between blocks, even in place, are invisible."""
     try:
         from .diffusion_layer_split import layer_split_of
         split = layer_split_of(root)
@@ -834,14 +815,7 @@ def _version(t: Any) -> Any:
 
 
 class SegmentGraph:
-    """One CUDA graph over a run of blocks a layer split keeps on one card, back to back in one block list: the first
-    block's call replays the whole run, and each later block's call checks that it got exactly the tensors the run
-    handed on (the previous block's outputs, the first block's other inputs) and returns its recorded outputs. Any
-    other call (an op between blocks rewrote a tensor, an eager boundary copied it) leaves the segment to the per-block
-    path for the rest of that forward, which computes the block itself.
-
-    Lifecycle per (layout of the first block's inputs, weight placement): the first forward records the run eagerly,
-    the second warms it up once and captures it, every later one replays. All on the card's own stream and pool."""
+    """One CUDA graph over a run of same-card blocks: the first block's call replays all; mismatches run per block."""
 
     def __init__(
         self,
@@ -970,7 +944,7 @@ class SegmentGraph:
             return _NOT_HANDLED
         entry = self.cache.get(full)
         if entry is None and self.owner is not None and self.owner.scope_sealed():
-            return _NOT_HANDLED  # its blocks run ungraphed too (BlockGraph.owner)
+            return _NOT_HANDLED  # Sealed scope: its blocks run ungraphed too.
         if entry is None and _idle_race():
             _note_race_miss()  # neither records nor traces: its blocks miss too and run eager
             return _NOT_HANDLED
@@ -1129,7 +1103,7 @@ class SegmentGraph:
             entry.static_in = self.shared.statics_for(slot, live)
             for dst, src in zip(entry.static_in, live):
                 dst.copy_(src)
-            # once, on the compute stream: a guard the static buffers trip recompiles here, never inside the capture
+            # Warm up on the compute stream so a guard tripped by static buffers recompiles outside the capture.
             self._chain(rec, entry.static_in)
             self.stats["segment_warmups"] += 1
             current = torch.cuda.current_stream()
@@ -1193,7 +1167,6 @@ class SegmentGraph:
 
 
 def _segments(transformer: Any, graphs: list) -> list:
-    """Runs of two or more armed blocks on one card, in forward order, as (graphs, shared) pairs."""
     try:
         from .diffusion_layer_split import find_blocks
     except Exception:  # noqa: BLE001
@@ -1258,7 +1231,7 @@ def _own_forward(fn: Any, module: Any) -> Any:
 
 
 def _inner_hook_reason(block: Any) -> Optional[str]:
-    """Why a block's own subtree moves weights mid-forward (per-layer offload), which no recording can hold."""
+    """Per-layer offload inside a block moves weights mid-forward, which no recording can hold."""
     for name, sub in block.named_modules():
         if sub is block:
             continue
@@ -1280,8 +1253,6 @@ def repeated_blocks(transformer: Any) -> list:
 
 
 class BlockGraphSet:
-    """Every ``BlockGraph`` of one denoiser, behind the handle interface of ``diffusion_cuda_graph``."""
-
     def __init__(
         self,
         transformer: Any,
@@ -1315,7 +1286,6 @@ class BlockGraphSet:
             self._scope_captures[self.scope] = self._scope_captures.get(self.scope, 0) + 1
 
     def track_scopes(self) -> None:
-        """Read each denoiser call's image scope (resolution, batch, references) before its blocks run."""
         from .diffusion_cuda_graph import _image_scope
 
         def _pre(module: Any, args: Any, kwargs: Any) -> None:
@@ -1330,7 +1300,6 @@ class BlockGraphSet:
         self.restores.append(handle.remove)
 
     def shared_for(self, index: int) -> _Shared:
-        """The pool, stream and static buffers of card ``index``: the primary's own, else one per other card."""
         if self.shared.device_index is None:
             self.shared.device_index = index
         if self.shared.device_index == index:
@@ -1470,7 +1439,6 @@ class BlockGraphSet:
         }
 
     def why_off(self) -> Optional[str]:
-        """Why no block has replayed, once a render has run; None while any replays or before the first call."""
         s = self.stats
         if s.get("replays") or not (s.get("eager_calls") or s.get("captures")):
             return None
@@ -1496,7 +1464,6 @@ class BlockGraphSet:
         return f"armed per block, but all {s.get('eager_calls', 0)} block call(s) ran their compute ({detail})"
 
     def held_bytes(self) -> int:
-        """Device memory this layer holds that the caching allocator cannot hand to anything else."""
         pf = getattr(self, "_prefetcher", None)
         slots = int(getattr(pf, "slot_bytes", 0) or 0) if pf is not None else 0
         return int(sum(st.pool_bytes + st.static_bytes for st in self._all_shared()) + slots)
@@ -1507,9 +1474,7 @@ def _drop_entries(
     entries: list,
     evicting: bool = False,
 ) -> None:
-    """The one way a block or segment graph drops recordings (eviction, poison, reset): forget them, then count their
-    pool as retired, so no capture records beside its cached segments before a flush. An eviction from the current
-    pool is not counted (the entry just recorded into it keeps it alive); any other drop is."""
+    """The only way to drop recordings; counts pools retired, except an eviction from the current pool."""
     if not entries:
         return
     for entry in entries:
@@ -1552,7 +1517,6 @@ def _device_index(transformer: Any, fallback: Any = None) -> Optional[int]:
 
 
 def _block_card(block: Any) -> Optional[int]:
-    """The CUDA ordinal every weight of ``block`` sits on (a layer split places each block whole), else None."""
     index: Any = _UNSEEN
     for t in _WeightView(block).tensors:
         for leaf in _leaves(t):
@@ -1573,7 +1537,6 @@ def install_block_graphs(
     logger: Any = None,
     slots: bool = True,
 ) -> tuple[Optional[BlockGraphSet], str]:
-    """Arm one ``BlockGraph`` per repeated block of ``transformer``. Returns (handle or None, reason)."""
     if block_graphs_disabled():
         return None, f"block graphs disabled by {BLOCK_GRAPHS_ENV}"
     blocks = repeated_blocks(transformer)
@@ -1603,13 +1566,13 @@ def install_block_graphs(
                 continue
             block_shared = handle.shared_for(index)
         if hook is not None and compiled is not None:
-            # compiled through its hooks (UNSLOTH_DIFFUSION_COMPILE_BELOW_HOOKS=0): the compute is inside a dynamo frame
+            # Compiled through its hooks (UNSLOTH_DIFFUSION_COMPILE_BELOW_HOOKS=0): compute is in a dynamo frame.
             why = "compiled through its offload hooks"
             refused[why] = refused.get(why, 0) + 1
             continue
         try:
             if hook is not None:
-                # Below the hook: the onload / offload stay eager Python and the recording holds only the compute.
+                # Below the hook, onload/offload stay eager and the recording holds only compute.
                 registry = getattr(block, "_diffusers_hook", None)
                 refs = list(getattr(registry, "_fn_refs", None) or ())
                 target = getattr(block, "_unsloth_below_hook_ref", None)
@@ -1755,20 +1718,20 @@ def compile_below_offload_hooks(transformer: Any, logger: Any = None) -> int:
                 break
         if target is None:
             continue
-        # compiles the live class forward: a per-arch patch installed after the hook captured the original runs too
+        # Compile the live class forward, so per-arch patches installed after the hook also run.
         fn = torch.compile(live, **dict(kwargs))
         if guard is not None and callable(getattr(guard, "wrap", None)):
             fn = guard.wrap(fn, live, transformer)
-            # A failed compile falls back to the live forward, so a class patch keeps running eager below the hook.
+            # A failed compile falls back to the live forward, so a class patch keeps running.
             guard.restores.append(lambda ref = target, f = live: setattr(ref, "forward", f))
         from . import diffusion_block_restride
 
         if diffusion_block_restride.is_wrapped(compiled):
-            # FLUX.1's block 0 keeps the slice layout of the others, so all of them share one compiled graph.
+            # FLUX.1's block 0 keeps the others' slice layout, so all share one compiled graph.
             fn = diffusion_block_restride.wrap(fn)
         rewrap = getattr(compiled, "_unsloth_rewrap", None)
         if callable(rewrap):
-            # A family adapter around the compiled call (LTX-2's STG flag) must wrap the moved compile too.
+            # A family adapter (LTX-2's STG flag) must wrap the moved compile too.
             fn = rewrap(fn)
         target.forward = fn
         block._compiled_call_impl = None

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""NVIDIA inventory from driver libraries when nvidia-smi is absent or hangs. NVML gives physical
-devices (caller applies CUDA_VISIBLE_DEVICES); the CUDA driver API honours the mask. Always a
-child with a deadline; last resort /proc/driver/nvidia/version, whose major bounds the CUDA
-major."""
+"""NVIDIA inventory from driver libraries; the caller must apply CUDA_VISIBLE_DEVICES to NVML results."""
 
 from __future__ import annotations
 
@@ -70,8 +67,7 @@ class _NvmlMemory(ctypes.Structure):
 
 
 def _mig_children(nvml, handle) -> list:
-    """(handle, uuid, memory) per MIG instance of a device; empty without MIG or on an NVML
-    too old to ask. Unused instance slots answer NOT_FOUND and are skipped."""
+    """Returns (handle, uuid, memory) per MIG instance; empty slots answer NOT_FOUND and are skipped."""
     get_max = getattr(nvml, "nvmlDeviceGetMaxMigDeviceCount", None)
     get_mig = getattr(nvml, "nvmlDeviceGetMigDeviceHandleByIndex", None)
     if get_max is None or get_mig is None:
@@ -243,7 +239,7 @@ def _probe_cuda_driver(strict: bool = False) -> dict | None:
 
 
 def probe_in_process() -> dict | None:
-    """The raw inventory, read in THIS process. Prefer `probe`, which bounds it."""
+    """Reads in THIS process with no deadline; prefer `probe`."""
     for reader in (_probe_nvml, _probe_cuda_driver):
         try:
             result = reader()
@@ -275,10 +271,7 @@ def _from_payload(payload: object) -> NvidiaLibraryInventory | None:
 
 
 def enabled() -> bool:
-    """UNSLOTH_NVIDIA_LIBRARY_PROBE=0 turns every source here off, the /proc bound included.
-
-    The test suites set it, so a test faking a CPU host does not find the real GPUs here.
-    """
+    """UNSLOTH_NVIDIA_LIBRARY_PROBE=0 disables all sources, /proc too; tests set it to hide real GPUs."""
     return os.environ.get("UNSLOTH_NVIDIA_LIBRARY_PROBE", "1") != "0"
 
 
@@ -323,7 +316,7 @@ _DRIVER_MAJOR_CUDA = (
 
 
 def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
-    """The CUDA version a driver of this release is known to carry (a floor, never above)."""
+    """A floor for the driver's CUDA version, never above it."""
     match = re.match(r"\s*(\d+)\.", driver_version or "")
     if match is None:
         return None
@@ -335,7 +328,6 @@ def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
 
 
 def proc_driver_version(path: str = "/proc/driver/nvidia/version") -> str:
-    """The kernel module's version from /proc, or "": present on Linux whenever the driver is."""
     try:
         with open(path, encoding = "utf-8", errors = "replace") as handle:
             head = handle.readline()
