@@ -15337,7 +15337,7 @@ _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # A fuller card has no expert cache left for the KV cache to grow into.
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
-# 32 GB PCs: half the long context, grown in small steps so the expert cache stays; measured with this RAM and an idle card.
+# 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
@@ -58395,7 +58395,7 @@ class LlamaCppBackend:
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
-                # Only measured at its full context, not at a shorter one the user set.
+                # Lean-RAM 64K was only measured at its full context.
                 if _lean_ram and 0 < _as_auto_cap < _long_ctx[0]:
                     _long_ctx = None
                 if _plain_window:
