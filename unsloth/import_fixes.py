@@ -2297,6 +2297,40 @@ def _has_several_calls(conversations):
     )
 
 
+def _with_empty_call_content(conversations):
+    """The conversations with "" as the content of tool calls that have none, or None when there is no such call."""
+
+    def empty(turn):
+        return isinstance(turn, dict) and turn.get("tool_calls") and turn.get("content") is None
+
+    if not isinstance(conversations, (list, tuple)):
+        return None
+    if not any(empty(t) for c in conversations if isinstance(c, (list, tuple)) for t in c):
+        return None
+    return [
+        [{**t, "content": ""} if empty(t) else t for t in c] if isinstance(c, (list, tuple)) else c
+        for c in conversations
+    ]
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_writes_calls(chat_template, render):
+    call = {"name": "unsloth_probe", "arguments": {}}
+    row = [
+        {"role": "user", "content": "Q"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
+        },
+    ]
+    try:
+        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
+    except Exception:
+        return False
+    return "unsloth_probe" in text
+
+
 def _wrapped_tool(tool):
     """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
     chat templates read. None when it is no function definition."""
@@ -2395,6 +2429,20 @@ def fix_gemma4_string_tool_arguments():
                 kwargs["conversations"] = _reasoning_under_template_names(
                     kwargs["conversations"], fields
                 )
+        filled = _with_empty_call_content(args[0] if args else kwargs.get("conversations"))
+        if filled is not None:
+            # OpenAI writes a tool call with "content": null; Qwen3, QwQ and Devstral stop on it but accept "".
+            try:
+                return original(*args, **kwargs)
+            except Exception:
+                # A template without tool calls would drop the call in silence: there the error is right.
+                if isinstance(chat_template, str) and _template_writes_calls(
+                    chat_template, original
+                ):
+                    if args:
+                        args = (filled, *args[1:])
+                    else:
+                        kwargs["conversations"] = filled
         try:
             return original(*args, **kwargs)
         except UndefinedError:
