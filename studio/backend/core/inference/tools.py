@@ -10247,8 +10247,12 @@ def _memory_watchdog(
 
 
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
-    if not sandboxed or sys.platform == "linux":
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
+    On Linux it only notes the kernel's count for _killed_note."""
+    if sys.platform == "linux":
+        proc._unsloth_oom_kills = _oom_kills()
+        return
+    if not sandboxed:
         return
     limit_bytes = sandbox_memory_limit.memory_limit_bytes()
     if limit_bytes is None:
@@ -10308,8 +10312,30 @@ def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) 
     if timed_out and task.stopped_by is None:
         task.stopped_by = "ceiling"
     task.note = (
-        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+        ("" if task.stopped_by or task.proc_cancel.is_set() else _killed_note(proc))
+        + _memory_exceeded_note(proc)
+        + _file_size_exceeded_note(proc, output, sandboxed)
     ).strip()
+
+
+def _oom_kills() -> "int | None":
+    """How many programs the Linux kernel has killed for memory since boot, in every container; None if unknown."""
+    try:
+        with open("/proc/vmstat", encoding = "ascii") as counters:
+            return next(
+                (int(line.split()[1]) for line in counters if line.startswith("oom_kill ")), None
+            )
+    except (OSError, ValueError):
+        return None
+
+
+def _killed_note(proc) -> str:
+    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
+    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    before = getattr(proc, "_unsloth_oom_kills", None)
+    if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
+        return ""
+    return "[The program was killed, most often because it used too much memory.]\n"
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -26536,7 +26562,8 @@ def _python_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
@@ -26870,7 +26897,8 @@ def _bash_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )

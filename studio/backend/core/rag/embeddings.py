@@ -112,6 +112,11 @@ def _load_device() -> str:
     from utils.torch_device_probe import device_can_allocate
 
     if device_can_allocate(device):
+        if device == "cuda":
+            import torch
+
+            from utils.rocm_blas_env import protect_torch_matmuls
+            protect_torch_matmuls(torch)
         return device
     if device_can_allocate("cpu"):
         logger.warning(

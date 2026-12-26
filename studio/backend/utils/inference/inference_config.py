@@ -201,6 +201,8 @@ def qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
     base = _QWEN3_THINKING_SAMPLING[thinking]
     family = get_inference_family(model_id)
     cards = [card for card in _QWEN_CARD_RE.findall(model_id.lower()) if card[0] == family]
+    if thinking and family and family.endswith("-thinking"):
+        return {**base, "temperature": _FAMILY_DEFAULTS[family]["temperature"]}
     if not thinking or not cards:
         return base
     # The last match: a file name outranks its folders.
@@ -322,6 +324,8 @@ def resolve_effective_sampling(
             "presence_penalty": 1.5,
             **low_bit_sampling_overrides(model_id, variant),
         }
+    elif thinking is False and family in ("kimi-k2.5", "kimi-k2.6"):
+        recommended = {**recommended, "temperature": 0.6}  # instant mode, as in the Chat UI
     recommended = {**recommended, **(extra_sampling or {})}
     saved = _saved_sampling(model_id)
     if saved:

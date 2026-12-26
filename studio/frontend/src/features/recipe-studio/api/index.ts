@@ -301,6 +301,16 @@ export async function getRecipeJobStatus(
   return getJson<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}/status`);
 }
 
+/** The server runs one recipe job at a time, whichever recipe or account started it. */
+export async function isRecipeJobRunning(): Promise<boolean> {
+  const response = await authFetch(`${DATA_DESIGNER_API_BASE}/jobs/current`);
+  if (!response.ok) {
+    return false;
+  }
+  const { status } = (await response.json()) as { status: string };
+  return ["pending", "active", "cancelling", "busy"].includes(status);
+}
+
 export async function getRecipeJobAnalysis(
   jobId: string,
 ): Promise<Record<string, unknown>> {
