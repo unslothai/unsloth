@@ -52,6 +52,8 @@ export interface GpuInfo {
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
   mediaCards?: readonly MediaCard[];
+  /** GGUF pictures run on a card that only sd.cpp's Vulkan build can use. */
+  imageGgufVulkan?: boolean;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -210,6 +212,7 @@ function toGpuInfo(
 ): GpuInfo {
   const base = {
     backend: data?.device_backend ?? "",
+    imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,

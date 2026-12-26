@@ -3118,6 +3118,15 @@ def _probe_dense_quant_schemes() -> list[str]:
         return []
 
 
+def _probe_image_gguf_vulkan() -> bool:
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_engine_router import image_gguf_vulkan_only
+        return image_gguf_vulkan_only(resolve_diffusion_device_target().backend)
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return False
+
+
 def _probe_slow_media_rows() -> dict[str, bool]:
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
@@ -3174,6 +3183,7 @@ def _probe_media_cards() -> dict[str, dict]:
         return {}
 
 
+_image_gguf_vulkan = False
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3182,9 +3192,11 @@ _media_cards: dict[str, dict] = {}
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch and torchao; never call from a route that has not already loaded them."""
+    global _image_gguf_vulkan
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
+    _image_gguf_vulkan = _probe_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
     return _dense_quant_capability
@@ -3573,6 +3585,7 @@ def get_system_info(
         "ml_packages": ml_packages,
         **export_capability(),
         **video_capability(),
+        "image_gguf_vulkan": _image_gguf_vulkan,
         "dense_quant_supported": _dense_quant_supported(),
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),

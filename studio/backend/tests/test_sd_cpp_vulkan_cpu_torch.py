@@ -664,3 +664,48 @@ def test_an_unreadable_listing_is_not_cached(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *_a: answers.pop(0))
     assert sd_cpp_backend.sd_cpp_device_name_for_ordinal(str(binary), 0) is None
     assert sd_cpp_backend.sd_cpp_device_name_for_ordinal(str(binary), 0) == "ROCm0"
+
+
+def _probed_image_gguf_vulkan(monkeypatch, backend):
+    """The real body of main.py's probe: importing main starts the server's whole stack."""
+    import ast
+
+    from core.inference import diffusion_device
+
+    monkeypatch.setattr(
+        diffusion_device,
+        "resolve_diffusion_device_target",
+        lambda: SimpleNamespace(backend = backend),
+    )
+    src = (_STUDIO / "backend" / "main.py").read_text(encoding = "utf-8")
+    node = next(
+        n
+        for n in ast.parse(src).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_probe_image_gguf_vulkan"
+    )
+    namespace: dict = {}
+    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102 -- the real body
+    assert '"image_gguf_vulkan": _image_gguf_vulkan,' in src
+    return namespace["_probe_image_gguf_vulkan"]()
+
+
+@pytest.mark.parametrize(
+    "devices,backend,expected",
+    [
+        ((_VEGA,), "cpu", True),
+        ((_ARC_LINUX,), "cpu", True),
+        ((_UHD_LINUX,), "cpu", False),
+        ((), "cpu", False),
+        ((_VEGA, _RTX), "cpu", False),
+        ((_VEGA,), "rocm", False),
+        ((), "mps", False),
+    ],
+)
+def test_the_page_learns_that_pictures_run_through_vulkan(monkeypatch, devices, backend, expected):
+    monkeypatch.setattr(r, "_physical_inventory", lambda: _host(*devices))
+    assert _probed_image_gguf_vulkan(monkeypatch, backend) is expected
+
+
+def test_a_vulkan_build_that_failed_here_is_a_processor_pc_for_the_page(monkeypatch):
+    monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: True)
+    assert _probed_image_gguf_vulkan(monkeypatch, "cpu") is False
