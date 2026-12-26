@@ -229,7 +229,7 @@ LLAMA_LAYERNORMS = (
     "self_attn.k_norm",
 )
 
-# See llama.cpp examples/quantize/quantize.cpp#L19.
+# See llama.cpp examples/quantize/quantize.cpp#L19 and mlabonne.github.io Quantize_Llama_2_models_using_ggml.
 ALLOWED_QUANTS = {
     "not_quantized": "Recommended. Fast conversion. Slow inference, big files.",
     "fast_quantized": "Recommended. Fast conversion. OK inference, OK file size.",
@@ -640,7 +640,8 @@ def _gguf_remote_code_approved(model, tokenizer = None):
 
 @contextmanager
 def _gguf_converter_remote_code(approved):
-    """Without approval, an uncreatable HF_MODULES_CACHE stops the converter child importing auto_map code."""
+    """Without approval, an uncreatable HF_MODULES_CACHE stops the converter child importing auto_map code: it loads
+    several tokenizers with trust_remote_code=True."""
     if approved:
         yield
         return
@@ -3117,6 +3118,7 @@ def _record_gemma_linear_rope_in_gguf(
         if plan is None:
             continue
         # Edited under another name, so an interrupted edit never leaves a broken file at `path`.
+        # A short sibling name: appending to a near-limit basename overflows it (255 bytes, Windows MAX_PATH).
         staged = os.path.join(
             os.path.dirname(os.path.abspath(path)), f".unsloth_rope_{os.getpid()}_{id(plan):x}.tmp"
         )
@@ -4338,7 +4340,8 @@ def _named_parameters(module):
 
 
 def _unquantized_parameter_bytes(model, ignore_patterns = ()):
-    """Embeddings, an untied `lm_head` and ignored modules (such as a VLM's vision tower) stay 16-bit."""
+    """Embeddings, an untied `lm_head` and ignored modules (such as a VLM's vision tower) stay 16-bit.
+    Measured with logical_numel, as in model_16bit_bytes: numel() of packed weights is not the logical count."""
     total = 0
     seen = set()
     for getter in ("get_input_embeddings", "get_output_embeddings"):
@@ -4453,7 +4456,8 @@ def _temporary_merge_parent(beside = None):
 
 
 def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
-    """The torchao staging merge is removed only after quantization, so it can coexist with the quantized sibling."""
+    """The torchao staging merge is removed only after quantization, so it can coexist with the quantized sibling.
+    Not part of `need_bytes`: staging never lands in /kaggle/working, and charging it would move exports that fit."""
     try:
         if staging_bytes <= 0:
             return True
@@ -4468,7 +4472,7 @@ def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
 
 
 def _warn_if_sibling_filesystem_is_short(save_directory, suffix, sibling_bytes):
-    """The quantized sibling goes in `save_directory`'s parent, maybe another disk if that is a symlink or mount."""
+    """The quantized sibling goes in the parent, maybe another disk if `save_directory` itself is a symlink or mount."""
     try:
         if sibling_bytes <= 0 or not suffix:
             return
@@ -4706,7 +4710,8 @@ def _preflight_merge_disk(
     writer_runs_merge_guard = False,
     widen_to_float32 = False,
 ):
-    """Kaggle only: send a merge that cannot fit in /kaggle/working to /tmp. Never raises."""
+    """Kaggle only: send a merge that cannot fit in /kaggle/working to /tmp. Never raises. Not when pushing to the Hub:
+    `save_directory` is then the repo id."""
     if push_to_hub:
         return save_directory
     # unsloth_save_model normalizes spaces too, so "merged 16bit" must be measured as "merged_16bit".
@@ -4953,7 +4958,8 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
 
 
 def _gguf_writes_16bit_checkpoint(model, state_dict = None):
-    """Whether a GGUF export writes a full checkpoint first: a PEFT merge or the non-PEFT save_pretrained fallback."""
+    """Whether a GGUF export writes a full checkpoint first: a PEFT merge or the non-PEFT save_pretrained fallback.
+    Module level: the caller snapshots locals() into kwargs."""
     return not _gguf_reuses_loaded_checkpoint(model, state_dict)
 
 
@@ -6560,7 +6566,8 @@ def _gguf_output_size_ratio(
     first_conversion,
     upper_bound = True,
 ):
-    """One output's size as a multiple of the base GGUF's; upper_bound adds the quantization overhead."""
+    """One output's size as a multiple of the base GGUF's; upper_bound adds the quantization overhead. A disk diagnosis
+    must not over-count, or it blames a full disk for another failure."""
     base = _gguf_type_bits(first_conversion) or 16.0
     target = _gguf_type_bits(quant_method)
     if target is None:
@@ -7060,7 +7067,8 @@ def _lora_gguf_outtype(quantization_method):
     return "f16"
 
 
-# get_token() reads only the first two; HF_OIDC_* mint a token on hub >= 1.19; the rest are third-party.
+# get_token() reads only the first two; HF_OIDC_* mint a token, ahead of HF_TOKEN, on hub >= 1.19; the rest are
+# third-party.
 _HF_TOKEN_ENV_KEYS = (
     "HF_TOKEN",
     "HF_HUB_TOKEN",
@@ -7256,7 +7264,7 @@ def _gguf_repo_candidates(model):
             pass
         if not name:
             continue
-        # The upstream imatrix lives in unsloth/<base>-GGUF, so any org maps onto unsloth.
+        # The upstream imatrix lives in unsloth/<base>-GGUF, so any org maps onto unsloth; a -GGUF id is kept as is.
         repo = name if name.endswith("-GGUF") else f"unsloth/{name.split('/')[-1]}-GGUF"
         if repo not in candidates:
             candidates.append(repo)
@@ -7446,7 +7454,8 @@ def _lora_gguf_converter_input(
     scratch_dir,
     fold_scale = True,
 ):
-    """Rewrite the adapter for llama.cpp, which ignores use_rslora and alpha_pattern; lora_dir stays as saved."""
+    """Rewrite the adapter for llama.cpp, which ignores use_rslora and alpha_pattern; lora_dir stays as saved.
+    fold_scale=False for Inkling 2, whose adapter already folds the scale."""
     import json
     from peft.utils import load_peft_weights
     from peft.utils.other import get_pattern_key
@@ -7551,6 +7560,7 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "nemotron_h": ("up_proj", "down_proj"),
 }
 # The converter cannot split these stacks as LoRA: write (E, r, in) / (E, out, r) pairs it passes through.
+# gpt-oss interleaves gate / up, the others concatenate them.
 _GGUF_LORA_STACKED_EXPERT_NAMES = {
     "gpt_oss": (
         "block_sparse_moe.experts.w1",
@@ -8865,6 +8875,7 @@ class _CastShardsOnWrite:
 
 
 # Each thread writes through its own innermost caster, so overlapping saves never cast each other's shards.
+# The original save function is put back only when the last caster closes.
 _CAST_HOOK_LOCK = threading.Lock()
 _CAST_HOOK_STATE = {"users": 0, "original": None}
 _CAST_HOOK_LOCAL = threading.local()
@@ -9038,6 +9049,8 @@ def unsloth_generic_save(
     # Rebound, not a new local: `locals()` below is forwarded as keywords.
     safe_serialization = _normalize_safe_serialization(safe_serialization)
 
+    # After an in-memory REAP prune the base checkpoint on disk still has every expert, so a merge or adapter save
+    # would use the wrong base.
     # Add no new locals (forwarded below); must run before the Hub revision route, which creates the repo.
     if (
         isinstance(model, PeftModel)
@@ -9310,6 +9323,7 @@ def unsloth_generic_save(
             datasets = datasets,
         )
     elif save_method == "merged_16bit" and _inkling2_writer_saves(model):
+        # The generic merge cannot place Inkling 2's LoRA weights (own key names, NVFP4 / MXFP8 experts).
         # Inkling 2's writer has no rank guard and fixed shard names: only the writing rank runs it.
         if is_main_process:
             save_inkling2_merged_16bit(
@@ -9553,7 +9567,8 @@ def _fsdp2_collective_save(
 
 
 def _tp_collective_save(method):
-    """Under tensor parallel every rank must call the save: rank 0 writes the one-GPU files, the others wait."""
+    """Under tensor parallel every rank must call the save: rank 0 writes the one-GPU files, the others wait.
+    A call with its own `state_dict` is passed through."""
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -10101,7 +10116,8 @@ def _plain_vocab_weight(module):
 
 
 def _untied_trained_vocab(model):
-    """((lm_head key, weight), (embed key, weight)) when a tied-config PEFT model trained them separately, else None."""
+    """((lm_head key, weight), (embed key, weight)) when a tied-config PEFT model trained them separately, else None.
+    The merge writes such a model tied, so one of the two is lost on reload."""
     if not isinstance(model, PeftModel):
         return None
     configs = [getattr(model, "config", None)]
@@ -11984,7 +12000,8 @@ def patch_saving_functions(model, vision = False):
         lambda self, args, kwargs: isinstance(self, PeftModel), offload_4bit = True
     )
     def unsloth_model_save_pretrained(self, *args, **kwargs):
-        """`safe_serialization = None` means safetensors: PEFT reads None as falsy and writes a .bin (unsloth#1792)."""
+        """`safe_serialization = None` means safetensors: PEFT reads None as falsy and writes a .bin (unsloth#1792).
+        Bind the original signature: argument 2 is safe_serialization in PEFT but is_main_process in transformers."""
         import inspect
 
         original = self.original_model_save_pretrained

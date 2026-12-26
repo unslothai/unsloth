@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""AGPL-3.0-or-later. Ported from deepseek-ai's reference; model.py:<line> / engram.py:<line> cite it."""
+"""DeepSeek-V4.1 text model, ported from deepseek-ai's reference; model.py:<line> / engram.py:<line> cite it."""
 
 import contextlib
 import functools
@@ -627,6 +627,7 @@ def _register_sorted_topk():
 
 
 # Imported, not defined here: Unsloth's compiler would swap a helper in this module for a compiled copy.
+# Lowest index among equal scores, so the selection is width invariant.
 def _sorted_topk_op(
     score: torch.Tensor,
     k: int,
@@ -2585,7 +2586,9 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             ):
                 segments = [segment for segment in segments if segment[1] < total]
         dsts, lasts, layers = [], [], None
-        # Absolute import: Unsloth's compiler would make a helper defined here a fullgraph compiled copy.
+        # Never more padded tokens per forward than the input holds, or mixed lengths multiply the memory.
+        # Absolute import: Unsloth's compiler would make a helper defined here a fullgraph compiled copy, which cannot
+        # sort Python ints it traces as symbolic.
         from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.

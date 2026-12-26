@@ -573,7 +573,8 @@ def tensor_parallel_env_trainer_pre(model):
 
 
 def split_before_forward(model, arguments):
-    """Collective: every rank must call it."""
+    """Collective: every rank must call it. Not for a LoRA or optimizer the trainer brings: they hold or replace the
+    weights as loaded."""
     if (
         not isinstance(model, torch.nn.Module)
         or arguments.get("peft_config") is not None

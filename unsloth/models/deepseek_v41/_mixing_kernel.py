@@ -31,6 +31,7 @@ def _mixing_rounds_kernel(
 
 
 def mixing_rounds(comb, rounds, eps):
+    """comb [..., hc, hc]: fp32, after its softmax."""
     comb = comb.contiguous()
     out = comb.new_empty(comb.shape)
     hc = comb.shape[-1]

@@ -401,6 +401,7 @@ def _grid(module, rounding):
 
 
 def _pack_when_saving():
+    """Leaves the weights unpacked until they are saved: `_keep_lora` rounds them before that."""
     try:
         from llmcompressor.args import DatasetArguments
         known = "layerwise_compression" in DatasetArguments.__dataclass_fields__

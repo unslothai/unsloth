@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# = with sharded_loading(mesh["tp"]): FastLanguageModel.from_pretrained(..., load_in_4bit = False)
-"""Tensor parallelism (column / row sharding of attention and MLP) for dense decoders, on DTensor."""
+"""Tensor parallelism (column / row sharding of attention and MLP) for dense decoders, on DTensor.
+
+Every tp rank of a dp replica must get the same batch. save_tp_adapter is collective, though only rank 0 writes.
+"""
 
 from __future__ import annotations
 
@@ -138,7 +140,8 @@ HEAD_NORM = "replicated_with_grad_allreduce"
 ELEMENTWISE = "elementwise_replicated"  # scalar-parameter activations inside an MLP
 # Attention child that reads only the block input and feeds every head alike: kept whole, grads summed over tp.
 INPUT_REPLICATED = "replicated_block_input"
-# Key / value projection when num_key_value_heads < tp: kept whole, each rank computes the head its queries use.
+# Key / value projection when num_key_value_heads < tp: kept whole (4-bit: only this rank's head's rows), each rank
+# computes the head its queries use.
 KV_REPLICATED = "kv_replicated"
 
 # transformers TP styles (4.5x and 5.x names) -> what this module does with them.
@@ -855,7 +858,8 @@ def _check_latent_mqa(region, path, tp):
 
 
 def _replicate_kv_heads(region, path, tp):
-    """Each rank backpropagates only its own query heads, so replicated key / value gradients are partial over tp."""
+    """Each rank backpropagates only its own query heads, so replicated key / value gradients are partial over tp.
+    "spread" (uneven sharing): one key / value head per local query head, exactly those one-GPU repeat_kv gives."""
     kv_heads = region.kv_heads
     if kv_heads < 1 or region.heads % kv_heads:
         raise ValueError(
@@ -2560,7 +2564,8 @@ class _ReduceFromTP(torch.autograd.Function):
 
 
 class _BroadcastFromTP(torch.autograd.Function):
-    """Broadcasts from the first tp rank so replicated outputs match bitwise: CUDA scatter / index_add can differ."""
+    """Broadcasts from the first tp rank so replicated outputs match bitwise: CUDA scatter / index_add can differ.
+    Identity backward: the gradient is already the same on every rank."""
 
     @staticmethod
     def forward(ctx, x, group):
@@ -2954,7 +2959,8 @@ def expert_shard_problem(
     tp = None,
     packed = True,
 ):
-    """packed=True is for expert parallel; tensor parallel's save of swapped LoRA factors is not proven."""
+    """packed=True is for expert parallel: tensor parallel cannot regather packed stacks, and its save of swapped LoRA
+    factors is not proven."""
     chain = _experts_chain(block)
     if not chain:
         return "no `experts` child"
@@ -3283,6 +3289,7 @@ def _experts_reduce(y, group):
 
 
 # Eager CUDA index_put_ accumulate is bitwise repeatable; CPU index_put_ uses atomics, index_add_ is serial.
+# Compiled, Inductor makes both atomic scatters.
 def _rows_gather(x, index):
     if x.device.type != "cuda":
         return x.index_select(0, index)
@@ -3490,7 +3497,8 @@ def _apply_mask(
     p,
     inplace = False,
 ):
-    """Rounds as F.dropout does on x's device: fused native_dropout on CUDA / XPU, else a noise tensor in x's dtype."""
+    """Rounds as F.dropout does on x's device: fused native_dropout on CUDA / XPU / lazy / privateuse1, else a noise
+    tensor in x's dtype."""
     if x.device.type in ("cuda", "xpu", "lazy", "privateuseone") and 0 < p < 1 and x.numel() > 0:
         y = _NativeDropoutScale.apply(x, mask, p)
         return x.copy_(y) if inplace else y
@@ -4890,6 +4898,7 @@ def vocab_parallel_cross_entropy(
         and not torch.compiler.is_compiling()
         and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
     ):
+        # Ranks share labels, so they drop the same rows.
         # nonzero syncs with the host, which CUDA graph capture forbids; all-ignored keeps one row for collectives.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
@@ -6098,7 +6107,7 @@ def _kv_rows(t, rows):
 
 
 def _shard_kv_replicated(region, proj, mesh, rank, tp):
-    """Non-4-bit weights, bias and LoRA stay whole; the forward narrows to this rank's head."""
+    """Dense weights, bias and LoRA stay whole, the forward narrows to this rank's head; packed ones are cut to it."""
     module = proj.module
     weight, base = _weight(module)
     path = f"{region.path}.{proj.name}"
@@ -6485,6 +6494,7 @@ def _scale_tensors_(tensors, total, max_norm, eps):
         for local in tensors:
             c = coef.to(device = local.device, dtype = torch.float32)
             if local.dtype in (torch.float16, torch.bfloat16):
+                # fp32 coefficient: fp16 rounds small values to 0.
                 # Slices bound the fp32 copy; a strided tensor is sliced only if no two indices share an element.
                 sliced = local.layout == torch.strided and (
                     local.is_contiguous() or _disjoint_strides(local)
@@ -6520,6 +6530,7 @@ def _clip_over_world(params, max_norm, eps):
                     f"Unsloth: tp_clip_grad_norm_ got a gradient on {mesh.size()} of {world} ranks."
                 )
             # Test is_replicate(): FSDP2's _StridedShard also splits but is not is_shard() on newer torch.
+            # A gradient on the dp mesh only is the same on every tp rank: world / mesh.size() more copies.
             copies = math.prod(
                 mesh.size(i) for i, pl in enumerate(g.placements) if pl.is_replicate()
             ) * (world // mesh.size())
@@ -7582,6 +7593,7 @@ def _read_params4bit_shard(module, reader, key, proj, rank, tp, device):
 
 
 # The _tp_load_quantizing call that owns this context's loads; _NESTED_LOAD marks an ordinary nested load.
+# Its setter passes through every other load: nested, another thread's, or a stacked sharded_loading's.
 _TP_QUANTIZE_OWNER = contextvars.ContextVar("_unsloth_tp_quantize_owner", default = None)
 _NESTED_LOAD = object()
 
@@ -8437,7 +8449,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
                     return original(cls, name, *args, **original_kwargs)
             return chunked(original, cls, name, args, original_kwargs, mesh, state)
     if state.get("experts_only"):
-        # Except bnb 4-bit and block FP8, quantized and 2-D mesh loads are full; transformers 4.x cuts expert lists.
+        # 2-D mesh loads and most other quantizations are full; transformers 4.x cuts expert lists.
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         fp8 = (
             other
@@ -8492,7 +8504,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     if state.get("auto"):
         # Only a checkpoint too large for a whole load on this GPU loads sharded.
         if original_kwargs.get("gguf_file"):
-            # A GGUF is read whole, so it must never reach the refusal below.
+            # A GGUF must never reach the refusal below, whatever safetensors sit beside it.
             loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
             if loaded is not None:
                 return loaded
@@ -8664,6 +8676,7 @@ def load_tensor_parallel(
 
 
 # Every tp rank of a dp replica must read the same batches, and accelerate must not wrap tp ranks in DDP.
+# The loss needs no change: the tp-fold token count cancels the tp factor of the world-size loss scale.
 
 _TP_DATA = "_unsloth_tp_data"
 _SCALE_DIVISOR = "_unsloth_scaler_dp"
@@ -10210,7 +10223,8 @@ def _compute_loss_adds_router_aux(compute_loss):
 
 
 def _tp_router_aux_scale(trainer, tp):
-    """1 / tp when the forward adds an unweighted aux loss, which the world-size loss scale counts tp times."""
+    """1 / tp when the forward adds an unweighted aux loss, which the world-size loss scale counts tp times.
+    Zoo's scaler already divides by tp."""
     inner = _router_aux_module(getattr(trainer, "model", None))
     if inner is None or tp <= 1:
         return 1.0

@@ -739,7 +739,8 @@ _CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
-    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel."""
+    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel.
+    A kernel that already ran saves nothing by itself, so each lookup must follow a save by that kernel object."""
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
         from torch._inductor.codecache import CudaKernelParamCache
@@ -2256,6 +2257,7 @@ def _nonreentrant_refuses(layer):
 
 
 # 16-bit and NF4 MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
+# Auto mode needs zoo's Triton grouped GEMM for every expert GEMM: torch._grouped_mm copies offsets to the host.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
@@ -3096,6 +3098,7 @@ def _auto_off(auto, why):
 
 
 # UNSLOTH_BLOCK_CUDAGRAPHS_DDP must match on every rank and be set before import.
+# Every rank joins each scheduled all_reduce(MIN): a local refusal votes 0, it never skips the vote.
 _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
@@ -3332,7 +3335,8 @@ def _auto_ddp_step(ddp, compiling):
     auto = session["auto"]
     live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
     if _join_enabled(ddp):
-        # No vote and no count under join, so the schedule stays the same on every rank afterwards.
+        # No vote under join (a joined rank shadows only DDP's own collectives) and no count, so the schedule stays
+        # the same on every rank afterwards.
         if live:
             _auto_ddp_veto(auto, "DDP join (uneven inputs)")
         return
@@ -5132,7 +5136,8 @@ def _route_gdn_instance(gdn):
     if callable(scan) and not getattr(scan, "_unsloth_block_adapter", False):
         _route_fla_kernel()
         scan = gdn.__dict__.get("chunk_gated_delta_rule")
-        # Packing's scan wrapper injects cu_seqlens, so it stays outermost; route its `_orig` kernel.
+        # Packing's scan wrapper (@wraps copies fla's __module__) injects cu_seqlens, so it stays outermost; route its
+        # `_orig` kernel.
         packed = (
             gdn.__dict__.get("_unsloth_varlen_wrapped", False)
             and "_unsloth_varlen_orig_scan" in gdn.__dict__
@@ -6675,6 +6680,7 @@ def _wrap(
     # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
     # C++ wrapper region: never for CUDA graphs; its slow build waits for _CPP_WRAPPER_AFTER calls per layer.
+    # Not before auto mode stops timing launches: its thresholds were measured on the Python wrapper.
     cpp = {
         "on": _CPP_WRAPPER_REASON is None and not graphs,
         "region": None,
@@ -7218,6 +7224,7 @@ def _wrap(
             trial_due = trial_due or packed_sig not in trials
             trials.add(packed_sig)
         if trial_due:
+            # The grad-mode trial runs first: recomputes must not demote below it.
             # Detaching hooks keep the trial out of non-reentrant checkpoint frames; the RNG is forked.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
             hooks = (
@@ -7841,7 +7848,8 @@ def _raise_cache_limit(kinds):
 
 
 def _install_router_capture_hooks(model):
-    """Dynamo does not guard on module hooks: install transformers' capture hooks before any block compiles."""
+    """Dynamo does not guard on module hooks: install transformers' capture hooks before any block compiles.
+    Needs the zoo collector mirror: the stock ContextVar.get graph-breaks every compiled block."""
     try:
         from transformers.utils import output_capturing
     except Exception:
@@ -7922,7 +7930,8 @@ def disable_block_compile(model):
 
 
 def pin_compile_on_one_rank():
-    """Inductor's first compile sets compile_on_one_rank in the main thread only: backward guards would fail."""
+    """Inductor's first compile sets compile_on_one_rank in the main thread only: backward guards would fail.
+    Never pin True: torch patches the option to False while it traces patterns."""
     try:
         from torch.compiler import config
         entry = config._config["compile_on_one_rank"]

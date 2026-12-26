@@ -730,6 +730,7 @@ def _quant_type(quant_state):
 
 
 # Eager scratch buffers, default stream only: other streams, compiling and graph capture get fresh outputs.
+# Allocated outside inference mode so training can write them.
 _SCRATCH = {}
 _DEFAULT_STREAMS = {}
 
@@ -2046,7 +2047,8 @@ def _gemv_rows(
     bias = None,
     add_out = False,
 ):
-    """One launch for 2.._GEMV_MAX_ROWS rows, or None (dequantize); add_out (eager only) adds onto what out holds."""
+    """One launch for 2..max_rows rows (default: the per-arch cap), or None (dequantize).
+    add_out (eager only, also for 1 row) adds onto what out holds."""
     M = X.shape[0]
     least = 1 if add_out else 2
     key = -M if add_out else M
@@ -2678,6 +2680,7 @@ def fast_linear_forward(
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # Trainable adapters under grad must not come here: the cached cast is detached.
+        # Nor a caller's temp_lora, which must get X @ A.T.
         A = B = None
         take = _rocm_skinny_supported(X.device)
         if take and lora_A is not None:
@@ -2850,7 +2853,8 @@ def _autocast_available(device_type):
 
 
 def _lora_16bit_autocast_swap(X, W, W_quant):
-    """bf16 X under an fp16 autocast with a bf16 base weight, whose base product can overflow fp16."""
+    """bf16 X under an fp16 autocast with a bf16 base weight, whose base product can overflow fp16.
+    Not the reverse: fp16 X keeps the bf16 autocast for its range."""
     # Meta and other devices without autocast raise in is_autocast_enabled.
     if (
         X.dtype is not torch.bfloat16
@@ -3034,6 +3038,7 @@ def _lora_fused_ok(
     allow_fp16 = False,
 ):
     # In fp16 a rank-r term rounded on its own can overflow; allow_fp16 is for DoRA, where PEFT rounds it anyway.
+    # addmm_ is not autocast, so the weight must dequantize to `dtype`.
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
         if allow_fp16

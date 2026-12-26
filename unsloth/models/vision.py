@@ -635,7 +635,8 @@ _MODALITY_SUB_CONFIGS = (
 
 
 def _align_root_hook_with_input_embeddings(model):
-    """Remote text models may build masks on the root hook's device, so point it at the input embedding's."""
+    """Remote text models may build masks on the root hook's device, so point it at the input embedding's. Not with
+    vision / audio towers: the hook moves every input."""
     if "transformers_modules" not in (getattr(type(model), "__module__", "") or ""):
         return None
     config = getattr(model, "config", None)
@@ -772,6 +773,7 @@ def _attach_bnb_multidevice_hooks(
 ):
     if fast_inference:
         return
+    # Before the bnb gate: the rebuild happens whatever the quantization.
     # Not under offload: _embedding_dispatch_device reads this hook to place the ids.
     if not offload_embedding:
         repaired = _repair_dispatch_hooks(model)
@@ -1305,7 +1307,8 @@ _EXTRA_EMBEDDING_MIN_BYTES = 256 * 2**20
 
 
 def _head_weight_no_decode(out_embed):
-    """A packed head gives its stored tensor: decoding its `.weight` ran out of memory during the load."""
+    """A packed head gives its stored tensor: decoding its `.weight` ran out of memory during the load. It is never tied
+    to the input embedding, so identity checks still hold."""
     if out_embed is None:
         return None
     if getattr(out_embed, "_unsloth_packed_lm_head", False) or getattr(
@@ -2558,7 +2561,8 @@ def _overlay_is_configured(model):
 
 
 def _has_media_token_types(kwargs):
-    """Token-type id values signal media, not their presence: text-only prompts emit the ids too."""
+    """Token-type id values signal media, not their presence: text-only prompts emit the ids too. An `inputs_embeds`
+    request carries no other signal."""
     for name in _TOKEN_TYPE_KWARGS:
         ids = kwargs.get(name)
         if ids is None:
@@ -3410,7 +3414,8 @@ def _compat_tokenizer_dir(
     local_files_only = False,
     revision = None,
 ):
-    """Local folder of a repo's tokenizer-compat/, else None; Qwen4's root tokenizer is tiktoken remote code."""
+    """Local folder of a repo's tokenizer-compat/, else None. Qwen4's root tokenizer is tiktoken remote code, which
+    transformers converts without trust_remote_code only from a local folder."""
     try:
         from transformers.utils import cached_file
 
@@ -3761,7 +3766,8 @@ def _mxfp4_lora_keeps_experts_packed(
     use_safetensors = None,
     num_layers = None,
 ):
-    """LoRA uses unsloth_zoo's packed MXFP4 experts: native matmul_ogs has no backward."""
+    """LoRA uses unsloth_zoo's packed MXFP4 experts: native matmul_ogs has no backward. Off under CPU / disk offload,
+    where zoo would dequantize every expert to 16 bit."""
     # In-memory configs carry the QuantizationMethod enum, not a string.
     quant_method = getattr(quant_method, "value", quant_method)
     if full_finetuning or str(quant_method).lower() != "mxfp4":
@@ -6264,6 +6270,7 @@ class FastBaseModel:
                     model, text_intent = bool(text_only) if text_intent is None else bool(text_intent)
                 )
                 # After extraction, so a discarded vision / audio tower on an older card does not count.
+                # Forced float32 loads bf16 only to cast to float16 later, so pass no dtype here.
                 check_mixed_gpu_placement(model, None if do_forced_float32 else dtype)
                 # Save the standalone decoder under its own names, not the composite prefix it was read from.
                 _drop_text_only_key_mapping(model, _text_key_mapping)
@@ -7040,6 +7047,7 @@ class FastBaseModel:
             else None
         )
         # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
+        # The helper reads only the default safetensors: skip loads that selected other weight files.
         if (
             full_finetuning
             and not fast_inference
@@ -8035,7 +8043,8 @@ class FastBaseModel:
         except ImportError:
             pass
 
-        # UNSLOTH_RETURN_LOGITS is left alone: a "1" forced here looks like a user's own "1" (#3071).
+        # GRPO needs hidden states off here. UNSLOTH_RETURN_LOGITS is left alone: a "1" forced here looks like a user's
+        # own "1" (#3071).
         os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "0"
         if torch_compiler_set_stance is not None:
             torch_compiler_set_stance(stance = "default", skip_guard_eval_unsafe = False)

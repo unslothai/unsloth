@@ -899,6 +899,7 @@ def _dpo_trainer_extend_vision_model_kwargs(function):
 
 def _unsloth_dpo_set_token_types(config, model_kwargs, input_ids, loss_mask):
     # Gemma 3 (1 = image) and PaliGemma (0 = prefix, 1 = completion) build attention masks from token_type_ids.
+    # TRL < 0.24 drops them and TRL 0.24 - 0.28 marks PaliGemma's completion as prefix, so label the final ids here.
     if "pixel_values" not in model_kwargs:
         return
     model_type = getattr(config, "model_type", None)
@@ -2366,7 +2367,8 @@ def _unsloth_grpo_autocast_forced_float32(self):
 
 
 def _unsloth_seq_packing_verify_verdict(model, kind, diff, result, ref, cmask):
-    """Return "kill", "cap" or "skip"; one narrow mismatch on verified packing only skips (bf16 token outliers)."""
+    """Return "kill", "cap" or "skip"; one narrow mismatch on verified packing only skips (bf16 token outliers).
+    Narrow is also a share: one bad token of two one-token rollouts is contamination, not an outlier."""
     strikes_attr = f"_unsloth_seq_packing_{kind}_strikes"
     strikes = int(getattr(model, strikes_attr, 0) or 0)
     verified_T_attr = f"_unsloth_seq_packing_{kind}_verified_T"
@@ -2472,7 +2474,8 @@ def _unsloth_seq_packing_verify_rows(
     limit = 3,
     model = None,
 ):
-    """A trusted re-verify scores the last row because a leak from any earlier document reaches it."""
+    """A trusted re-verify scores the last row because a leak from any earlier document reaches it.
+    Every row for RoPE that switches with length: rows on either side of the switch use other frequencies alone."""
     import os
 
     rows = [i for i, (n, c) in enumerate(zip(lengths, completion_counts)) if n >= 2 and c > 0]
@@ -2551,7 +2554,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 
 
 def _unsloth_grpo_packing_leaks(self, unwrapped):
-    """True if a packed document sees an earlier one; None = not checked on purpose, an error counts as True."""
+    """True if a packed document sees an earlier one; None = not checked on purpose. An error counts as True: the
+    self-verify misses such leaks."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2870,7 +2874,8 @@ def _unsloth_grpo_refuse_unscored_support(self):
 
 
 def _unsloth_grpo_support_mismatch(self):
-    """Kept-set scoring is valid only while the scored weights are the rollout's; [] means it can score."""
+    """Kept-set scoring is valid only while the scored weights are the rollout's; [] means it can score.
+    Otherwise a token outside the rebuilt set gets a denominator that depends on it, and the ratio / KL are wrong."""
     reasons = []
     # Body-local: this source is copied out without this module's imports.
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
@@ -2963,6 +2968,7 @@ def _unsloth_grpo_split_vision_by_sample(batch):
 
     if isinstance(pixel_values, list):
         # TRL 0.22.x-0.23.x splits by grid row and leaves image_grid_thw flat, so regroup multi-image rows.
+        # Equal lengths prove nothing: num_images = [0, 2] has 2 images for 2 samples.
         _prompt_ids = batch.get("prompt_ids", None)
         if (
             image_grid_thw is None
@@ -5431,6 +5437,7 @@ def _unsloth_vllm_sync_kind(trainer):
         f"one base weight shared by {names}" for names in _unsloth_vllm_shared_targets(model)
     )
     # Unsharded merges out of place so the base never moves; ZeRO-3's GatheredParameters drops in-place edits.
+    # FSDP is refused: TRL merges before gathering shards.
     kind = "peft_merged" if not sharded else "trl"
     if sharded and _unsloth_vllm_gguf_modules(model):
         problems.append("a packed GGUF base under FSDP or DeepSpeed ZeRO-3")
@@ -5575,6 +5582,7 @@ def _unsloth_vllm_peft_merge_out_of_place(base, layers):
             param.data = data.clone()
         for layer in layers:
             layer.train(False)
+        # In model.modules() order, as PeftModel.merge_adapter merges them.
         # A disabled layer adds nothing in training, but PEFT's merge ignores disable_adapters.
         for layer in layers:
             if not getattr(layer, "disable_adapters", False):
@@ -5678,7 +5686,8 @@ def _unsloth_vllm_reload_takes_iterator(reload, depth = 0):
 
 
 def _unsloth_vllm_reload_runner(llm, vllm_model):
-    """vLLM's runner if sync must reload in place (re-laid-out MoE experts or UNSLOTH_VLLM_SYNC_RELOAD=1), else None."""
+    """vLLM's runner if sync must reload in place (re-laid-out MoE experts or UNSLOTH_VLLM_SYNC_RELOAD=1), else None.
+    A plain load_weights would write the checkpoint layout into re-laid-out experts and corrupt them."""
     choice = os.environ.get("UNSLOTH_VLLM_SYNC_RELOAD", "auto").strip().lower()
     if choice in ("0", "false", "off", "no") or vllm_model is None:
         return None
@@ -6227,7 +6236,8 @@ def _unsloth_trl_vllm_engine_check(generation, model):
 
 
 def _unsloth_vllm_generation_refuses_quantized(generation, original):
-    """TRL 0.28 to 1.18 sends param.data of a quantized base: packed storage bytes, not weights."""
+    """TRL 0.28 to 1.18 sends param.data of a quantized base: packed storage bytes, not weights. TRL >= 1.19 dequantizes
+    bitsandbytes 4-bit, but a colocated engine built quantized still cannot take that."""
     model = getattr(generation, "model", None)
     if model is None or not _unsloth_vllm_quantized(model):
         return False
@@ -6633,6 +6643,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
             )
 
             # Old / ref logps must use the policy pass's scorer, else the ratio starts away from 1 and the KL is biased.
+            # no_grad, not inference_mode: there the compiled packed forward is not bit-equal to the loss's.
             try:
                 if os.environ.get("UNSLOTH_GRPO_LOGPROB_RECOMPUTE", "0") == "1":
                     from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
@@ -8185,7 +8196,8 @@ _GRPO_PREFIX_GROUPER_GATE = re.compile(r"\b_pg_enabled_fn\(\s*\)")
 
 
 def _patch_grpo_accumulated_loss_prefix_grouper_gate(source):
-    """Pass the model so the gate rejects forwards ignoring prefix_seg_info, which leak across completions."""
+    """Pass the model so the gate rejects forwards ignoring prefix_seg_info, which leak across completions yet pass the
+    self-verify."""
     if "prefix_seg_info" not in source:
         return source
     source, replacements = _GRPO_PREFIX_GROUPER_GATE.subn("_pg_enabled_fn(unwrapped_model)", source)
@@ -8491,7 +8503,8 @@ def _unsloth_grpo_rollout_logps_as_old(
     completion_mask,
     tool_mask = None,
 ):
-    """Opt-in: rollout logprobs as pi_old; the PPO clip is the correction, so no vLLM importance weight is applied."""
+    """Opt-in: rollout logprobs as pi_old; the PPO clip is the correction, so no vLLM importance weight is applied.
+    As verl rollout_correction bypass_mode (ppo_clip) and vime --use-rollout-logprobs do."""
     import os
 
     if os.environ.get("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", "0") != "1":
@@ -8604,7 +8617,8 @@ def _unsloth_grpo_policy_micro_batches(
     attention_mask = None,
     logits_to_keep = None,
 ):
-    """The loss's micro-batch rows if a no-grad pass scores a whole training batch, else None; row order matters."""
+    """The loss's micro-batch rows if a no-grad pass scores a whole training batch, else None. Row order matters even at
+    steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
     import os
     import torch
 
@@ -8798,7 +8812,8 @@ def _unsloth_trl_masks_unscorable():
 
 
 def _unsloth_grpo_zero_constant_objectives(grouped, reward_k):
-    """Zero groups with equal rewards: float32 mean residue over a tiny std would become an advantage. NaN stays NaN."""
+    """Zero each objective whose rewards are equal within a group: float32 mean residue over a tiny std would become an
+    advantage. NaN stays NaN."""
     missing = torch.isnan(grouped)
     largest = grouped.masked_fill(missing, -float("inf")).amax(dim = 1, keepdim = True)
     smallest = grouped.masked_fill(missing, float("inf")).amin(dim = 1, keepdim = True)
@@ -9377,7 +9392,8 @@ def _unsloth_grpo_defer_metric(trainer, target, value):
 
 
 def _unsloth_grpo_is_sequence_level(args_mode):
-    # Whether the mode uses one IS ratio per sequence; env override as in unsloth_zoo's grpo_accumulated_loss.
+    # Whether the mode uses one IS ratio per sequence (TRL's sequence_*, zoo's geometric_* as verl seq_mean_k1); env
+    # override as in unsloth_zoo's grpo_accumulated_loss.
     import os as _os
     mode = _os.environ.get("UNSLOTH_GRPO_VLLM_IS_MODE", "") or args_mode or "token_truncate"
     return str(mode).startswith(("sequence_", "geometric_"))
@@ -10584,7 +10600,7 @@ def vllm_generation_init_patch():
                 saved.append((name, had_own, bound))
 
             def caller_already_bound_lora(bound, args, kwargs):
-                """An explicit lora_request = None does not count: on a shared engine it means base-model rollouts."""
+                """A keyword lora_request = None does not count: on a shared engine it means base-model rollouts."""
                 if kwargs.get("lora_request", None) is not None:
                     return True
                 try:
@@ -10842,7 +10858,8 @@ def _unsloth_gkd_head_hooks(head):
 
 
 def _unsloth_gkd_dense_head(model):
-    """The output head if it is a plain dense [vocab, hidden] projection the chunked loss can read, else None."""
+    """The output head if it is a plain dense [vocab, hidden] projection the chunked loss can read, else None (bnb heads
+    subclass nn.Linear but hold packed weights)."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
         return None
@@ -11052,7 +11069,8 @@ def _unsloth_gkd_right_align(
     layout,
     liger = False,
 ):
-    """Roll left-padded rows to start at column 0: Unsloth's training forward drops the 2D mask (#11885)."""
+    """Roll left-padded rows to start at column 0: Unsloth's training forward drops the 2D mask (#11885).
+    TRL's Liger branch scores every label with no prompt slice, so it only rolls."""
     try:
         attention_mask = inputs["attention_mask"]
         left_pad = (attention_mask.cumsum(dim = 1) == 0).sum(dim = 1, keepdim = True)

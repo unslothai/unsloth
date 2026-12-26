@@ -963,7 +963,8 @@ def _patch_config_pickle_identity(pristine_config, patched_config):
 
 
 def _config_reduction_is_safe(displaced_config, patched_config):
-    """Safe for a subclass, or a sibling such as TRL's deprecation shims that subclass the same parent."""
+    """Safe for a subclass, or a sibling such as TRL's deprecation shims, which add only a warning `__post_init__`.
+    Rebuilding any other class would silently drop state."""
     if issubclass(patched_config, displaced_config):
         return True
     bases = set(displaced_config.__mro__[1:]) - {object}
@@ -2000,7 +2001,8 @@ _GRPO_AUX_LOSS_REJECT = (
 
 
 def _guard_kbit_prep_against_peft_models():
-    """Stop TRL below 0.24.0 upcasting the dense frozen lm_head of an already prepared PEFT model to float32."""
+    """Stop TRL below 0.24.0 upcasting the dense frozen lm_head of an already prepared PEFT model to float32.
+    The generated GKD trainer still reaches it, through TRL's pristine SFTTrainer.__init__."""
     try:
         import trl
     except Exception:
@@ -2536,7 +2538,7 @@ def _note_grpo_hidden_states_success(model):
 
 
 def _minimise_logits_kwarg(forward_signature, args, forward_kwargs):
-    """Asks for 1 logit, not 0: 0 means all of them. A forward given labels needs real logits."""
+    """Asks for the logits of 1 position, not 0: 0 means all of them. A forward given labels needs real logits."""
     if forward_kwargs.get("labels") is not None:
         return None
     try:
@@ -2601,7 +2603,8 @@ _UNSLOTH_GRPO_HIDDEN_STATES_RETURNS_HEAD_INPUT_ATTR = (
 
 
 def _grpo_pre_head_hidden_divisor(model):
-    """MiniCPM3 divides by logits_scaling before lm_head, which hidden_states[-1] does not include."""
+    """MiniCPM3 divides by logits_scaling before lm_head, which hidden_states[-1] does not include (compiled forwards
+    already do)."""
     for config in _unsloth_text_configs(getattr(model, "config", None)):
         if getattr(config, "model_type", None) == "minicpm3":
             scaling = getattr(config, "logits_scaling", None)
@@ -2659,6 +2662,7 @@ def _grpo_head_input_match_is_decisive(model, hidden_states):
 
 def _cp_last_hidden_state_only(target_model, original_forward, kwargs):
     # Context parallelism gathers each requested hidden state to full length; this caller keeps only the last.
+    # Only when the caller did not ask for the others and the forward is audited not to read them.
     import sys
     from contextlib import nullcontext
 
@@ -3576,6 +3580,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "            args.max_length = 1024\n"
             )
             # TRL 1.0 to 1.17 refuses padding-free with max_length set and no packing; later TRL still needs the cap here.
+            # Set max_seq_length unconditionally: SFTConfig does not declare it, so a hasattr() gate would skip it.
+            # max_length must be None, not 0: TRL checks `is not None`.
             if "`max_length` is not enforced" in old_RLTrainer_source or trl_version >= Version(
                 "1.18.0"
             ):
@@ -3773,6 +3779,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        def _unsloth_pretokenized(_ds):\n"
                     "            try:\n"
                     # A with_transform split reports its backing columns, so probe a row for it.
+                    # Its rows are rebuilt on every read, so a cap on them is never enforced.
                     "                _cols = None if _unsloth_is_transformed(_ds) else getattr(_ds, 'column_names', None)\n"
                     "                if isinstance(_cols, dict):\n"
                     "                    _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
@@ -3799,6 +3806,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
                     "            _new = _ds if _unsloth_can_skip_map(_ds) else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # Drop rows left with no supervised token after truncation: they are all -100 and contribute no loss.
+                    # As TRL's collator: completion_mask needs completion_only_loss, assistant_masks applies if present.
                     "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
                     # Use the mode resolved from the train split for every split, because the collator does.
                     "            _unsloth_masks = []\n"
@@ -4216,6 +4224,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             arguments = re.sub(x, y, arguments)
 
     # TRL >= 1.7.0 defaults SFT to "chunked_nll", which bypasses unsloth_fused_ce_loss (trl#5846).
+    # It also ignores model_accepts_loss_kwargs, so where that is False loss and grads are divided by GA twice.
     if trainer_file == "sft_trainer":
         # None = unset: trainer.py packs text datasets by default.
         replacements = {"loss_type": "nll", "packing": None}
@@ -4557,6 +4566,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     RLConfig_call_args = call_args
 
     # Pin use_reentrant=True: non-reentrant recompute aborts on packed compiled regions; None would mean False.
+    # Not for context_fn / debug configs: torch rejects them under reentrant.
     RLConfig_post = (
         "        # Unsloth: keep the reentrant checkpoint path\n"
         "        if getattr(self, 'gradient_checkpointing', False):\n"
@@ -6005,6 +6015,8 @@ def _bf16_autocast_fused_forward(model, fused_forward, *args, **kwargs):
 
 def _keep_bf16_autocast_on_fused_forward(model):
     # TRL's fused head calls the backbone directly, skipping the class-level bf16 autocast.
+    # A partial per installation: a second one wraps the first and a deepcopy rebinds to the copy. __wrapped__ keeps
+    # TRL's signature, which generate() validates model kwargs against.
     if getattr(type(model), "_unsloth_autocast_dtype", None) is None:
         return
     if not getattr(model, "_unsloth_bf16_autocast_wrapped", False):
@@ -6528,6 +6540,7 @@ def _packing_honored(
             )
 
         def first_text_stays_out():
+            # `control` below also moves the second text; with learned positions that hides even a full leak.
             other = ids.clone()
             other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
             moved = run(None, other, positions, [first, second])[first:] - packed
@@ -6568,6 +6581,7 @@ def _packing_honored(
         for hook in check.hooks if check is not None else ():
             hook.remove()
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there.
+        # Parent-first, so the children's own calls undo the recursion; the flags then cover shared children.
         for module, mode in training:
             module.train(mode)
         for module, mode in training:
@@ -7296,6 +7310,7 @@ def _async_grpo_gguf_merged_sync(
     )
     if not packed:
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
+        # TRL's walk skips the persistent buffers vLLM loads as weights.
         if sharded:
             from ._async_sharded_sync import install_sharded_stream
             install_sharded_stream(trainer)
@@ -7707,7 +7722,8 @@ def _async_grpo_masked_compute_loss(compute_loss):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
-# StableReinforce KL(sampler || policy), r = p / q: k1 = -log r, k3 = r - 1 - log r; deliberately not masked.
+# StableReinforce (Tinker stable_reinforce) KL(sampler || policy), r = p / q: k1 = -log r, k3 = r - 1 - log r;
+# deliberately not masked.
 _ASYNC_GRPO_SAMPLER_KL = (
     "{i}_unsloth_kl_log_ratio = torch.clamp(torch.nan_to_num(log_probs - old_log_probs, nan = 0.0), min = -20.0, max = 20.0)\n"
     "{i}per_token_loss = per_token_loss + self._unsloth_sampler_kl_coef * ("
