@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A denoiser under offload hooks keeps its own weights: the hooks stream only the weights they saw at placement."""
-
 from __future__ import annotations
 
 import logging
@@ -39,7 +37,6 @@ def _z_image():
 
 
 def _offload(model):
-    """Real block-level group offload with host copies (as with a copy stream), every group resident."""
     from diffusers.hooks import apply_group_offloading
 
     cpu = torch.device("cpu")
@@ -65,7 +62,6 @@ def _offload(model):
 
 @pytest.fixture(autouse = True)
 def _as_on_a_card(monkeypatch):
-    """The CPU stands in for a card that passed every kernel probe."""
     from core.inference import diffusion_zimage_fused as zf
 
     monkeypatch.delenv(zf.ZIMAGE_FUSED_ENV, raising = False)
@@ -91,7 +87,7 @@ def _fuse_mlp(model):
 
 @pytest.mark.parametrize("fuse", [_fuse_qkv, _fuse_mlp], ids = ["qkv", "mlp"])
 def test_the_resident_groups_can_still_stream_out(fuse, caplog):
-    assert fuse(_z_image()) == 2  # without hooks the weights are joined
+    assert fuse(_z_image()) == 2
 
     model = _z_image()
     groups = _offload(model)
@@ -166,7 +162,6 @@ def _ids(n, start = 0):
 
 
 def _family(name):
-    """(tiny denoiser of the real class, inputs of one call)."""
     diffusers = pytest.importorskip("diffusers")
     torch.manual_seed(0)
     t = torch.tensor([0.5])
@@ -278,7 +273,6 @@ FAMILIES = (
 def test_a_model_set_up_for_a_cut_that_stays_whole_streams_out_between_pictures(
     monkeypatch, caplog, name, quant
 ):
-    """The speed layer runs before the placement: it expected a cut, the placement kept the denoiser whole."""
     from core.inference import diffusion_qwenimage21_dense_fused as dense
     from core.inference import diffusion_speed as speed
 
@@ -316,7 +310,7 @@ def test_a_model_set_up_for_a_cut_that_stays_whole_streams_out_between_pictures(
     second = second if torch.is_tensor(second) else second[0]
     assert torch.equal(first, second)
     if name in ("z-image", "qwen-image-2.1", "moss-image"):
-        assert waiting  # the family joins weights where nothing holds them
+        assert waiting
 
 
 def test_the_int8_swap_leaves_a_linear_with_its_own_offload_hook_alone(monkeypatch):
@@ -327,13 +321,11 @@ def test_the_int8_swap_leaves_a_linear_with_its_own_offload_hook_alone(monkeypat
 
     model = torch.nn.Module()
     model.layers = torch.nn.ModuleList([torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)])
-    model.embed = torch.nn.Sequential(
-        torch.nn.Linear(8, 8)
-    )  # hooked itself, like Z-Image's cap_embedder
+    model.embed = torch.nn.Sequential(torch.nn.Linear(8, 8))
     _offload(model)
     embed = model.embed[0]
     assert "_diffusers_hook" in embed.__dict__
-    model.layers[0] = torch.nn.Sequential(torch.nn.Linear(8, 8))  # a Linear inside a hooked block
+    model.layers[0] = torch.nn.Sequential(torch.nn.Linear(8, 8))
     asked = []
     monkeypatch.setattr(cut, "paired_rows", lambda _i: 0)
     monkeypatch.setattr(cut, "set_paired_rows", lambda _i, _t: 0)
@@ -354,8 +346,7 @@ def test_the_int8_swap_leaves_a_linear_with_its_own_offload_hook_alone(monkeypat
 
 @pytest.mark.parametrize("name", FAMILIES)
 def test_every_streamed_group_comes_back_for_a_larger_request(monkeypatch, name):
-    """Two RTX 3060, Z-Image: set up for a cut and placed whole, 1024 px pictures ran, then 2048 px met a weight that
-    nothing had brought to the card."""
+    """Two RTX 3060: set up for a cut but placed whole, a 2048 px picture met a weight not brought to the card."""
     from core.inference import diffusion_convrot_quant as crq
     from core.inference import diffusion_int8_cutlass as cut
     from core.inference import diffusion_int8_gemm as gemm
@@ -380,11 +371,10 @@ def test_every_streamed_group_comes_back_for_a_larger_request(monkeypatch, name)
     _int8(model.eval().bfloat16())
     inputs = {k: half(v) if "ids" not in k else v for k, v in inputs.items()}
     if name == "z-image":
-        assert gemm._eligible(model.cap_embedder[1])  # the swap wants it, and it is hooked itself
+        assert gemm._eligible(model.cap_embedder[1])
     groups = _offload(model)
     if name == "z-image":
         assert "_diffusers_hook" in model.cap_embedder[1].__dict__
-    # the late swap, as the first forward of a load that was set up for a cut runs it
     i8f.run_on_first_call(model, "int8_gemm", lambda t: gemm._swap_on(t, None, 0))
     pipe = types.SimpleNamespace(components = {"transformer": model}, transformer = model)
     with torch.no_grad():
@@ -393,7 +383,7 @@ def test_every_streamed_group_comes_back_for_a_larger_request(monkeypatch, name)
         assert dm.release_resident_groups(pipe, 10_000) is not None
         back = []
         for g in groups:
-            g.onload_ = lambda _g = g: back.append(id(_g))  # the weights are on the CPU here
+            g.onload_ = lambda _g = g: back.append(id(_g))
         if name == "z-image":
             inputs["x"] = [torch.randn(16, 1, 16, 16).bfloat16()]
         model(**inputs)

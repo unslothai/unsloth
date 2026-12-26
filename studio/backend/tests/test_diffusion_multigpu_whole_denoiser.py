@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two cards: a denoiser that one card holds whole is not cut over both."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -99,7 +97,6 @@ def _place(
     peak = 3072,
     set_up_for_cut = None,
 ):
-    """(one-card plan, two-card plan, decision) of an INT8 load with a measured ``peak`` in MiB."""
     Host(cards).install(monkeypatch)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(sizes))
     dit = sizes["transformer"][0]
@@ -240,7 +237,6 @@ def test_a_forced_layer_split_still_cuts(monkeypatch):
 
 
 def test_memory_held_on_the_first_card_asks_the_layer_split(monkeypatch):
-    # LTX-2.5's encoder process on cuda:0 was not in the one-card plan's price
     seen = []
     _place(monkeypatch, _pair(12288), reserve = {0: 4000}, seen = seen)
     assert seen
@@ -255,7 +251,6 @@ def test_a_guided_default_request_gets_a_copy_beside_the_whole_denoiser(monkeypa
 
     monkeypatch.setattr(mg, "replica_layout", layout)
     one, two, decision = _place(monkeypatch, _pair(12288), policy = dm.OFFLOAD_STREAMING)
-    # the copy needs the group tier, which sizes a whole denoiser like the streaming tier does
     assert asked[0].offload_policy == dm.OFFLOAD_GROUP
     assert two.offload_policy == dm.OFFLOAD_GROUP and two.stream_text_encoders
     assert two.resident_transformer_mib == one.resident_transformer_mib
@@ -288,7 +283,6 @@ def test_only_a_clearly_faster_second_card_earns_a_cut(monkeypatch, speeds, cut)
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
 @pytest.mark.parametrize("used0", [300, 700], ids = ["idle", "display-on-card-0"])
 def test_qwen_image_21_stays_whole_on_two_12_gb_cards(monkeypatch, used0, policy):
-    # measured on two RTX 3060: cut over both, every 2048 px edit was refused; one card makes them
     one, two, decision = _place(
         monkeypatch,
         _pair(12288, used0 = used0),
@@ -302,7 +296,6 @@ def test_qwen_image_21_stays_whole_on_two_12_gb_cards(monkeypatch, used0, policy
 
 
 def test_qwen_image_21_is_not_cut_for_a_faster_card(monkeypatch):
-    # a cut denoiser cannot keep the pictures of an edit in system memory, so the edit would be refused
     monkeypatch.setattr(mg, "_cut_reaches_a_faster_card", lambda _: True, raising = False)
     cards = [_card(0, 12288), _card(1, 16380, name = "NVIDIA GeForce RTX 4060 Ti")]
     qwen = dict(model = QwenImage21Transformer2DModel, peak = 2304)
@@ -322,7 +315,6 @@ def test_a_radeon_pair_takes_the_same_rule(monkeypatch):
 def test_the_placement_keeps_to_what_the_speed_layer_was_set_up_for(monkeypatch):
     _, cut, _ = _place(monkeypatch, _pair(12288), set_up_for_cut = True)
     assert cut.layer_split is not None
-    # a LoRA or a larger learned peak took the room meanwhile: streamed on one card, never cut
     _, whole, decision = _place(monkeypatch, _pair(12288), resident = 4000, set_up_for_cut = False)
     assert whole.layer_split is None and decision.chosen == "offload"
     assert any("set up for" in r.reason for r in decision.rejected)
@@ -333,7 +325,6 @@ def test_the_placement_keeps_to_what_the_speed_layer_was_set_up_for(monkeypatch)
     [
         (dict(layer_split = object()), True, True),
         (dict(layer_split = None, offload_policy = "group"), False, False),
-        # the encoders on the other card, the denoiser resident: set up like a cut, as before
         (dict(layer_split = None, offload_policy = "none"), True, None),
     ],
     ids = ["cut", "whole", "resident"],

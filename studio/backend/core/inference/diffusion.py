@@ -3426,7 +3426,6 @@ def _layer_split_expected(
 
 
 def _note_measured_seeds(pipe: Any, fam: Any, target: Any) -> None:
-    """What the measured refinement of the plan may read for this family on this card."""
     pipe._unsloth_phase_seeds = (
         _calibrated_activation(fam, target, unpriced_references_ok = True) is not None
     )
@@ -3439,9 +3438,7 @@ def _note_measured_seeds(pipe: Any, fam: Any, target: Any) -> None:
 
 
 def _cut_expected(pipe: Any, plan: Any, fam: Any, target: Any, refine: Any, speed: str) -> bool:
-    """``_layer_split_expected``, asked again with the measured plan that the placement will read. The answer is noted
-    on the pipe: the placement keeps to it, because the speed layer is set up for one of the two. A denoiser that ends
-    up resident (its encoders on the other card) is set up like a cut one, as before."""
+    """Measured ``_layer_split_expected``: a cut or whole answer is noted on the pipe for the placement to keep to."""
     from .diffusion_multigpu import SET_UP_FOR_CUT_ATTR
 
     pipe.__dict__.pop(SET_UP_FOR_CUT_ATTR, None)
@@ -3453,7 +3450,7 @@ def _cut_expected(pipe: Any, plan: Any, fam: Any, target: Any, refine: Any, spee
             pipe, plan, family = fam.name, speed_mode = speed, attention = "native", graphs = "on"
         )
         placed = refine_plan_for_multigpu(pipe, measured, None)
-    except Exception as exc:  # noqa: BLE001 - the flat plan's answer stands
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.multigpu: the measured split preview was skipped (%s)", exc)
         return True
     cut = getattr(placed, "layer_split", None) is not None

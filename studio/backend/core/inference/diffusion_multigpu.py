@@ -2375,7 +2375,7 @@ def _replica_over_planned_split(
 SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
 
 
-# Kept whole on one card, measured on two RTX 3060. Every other model is still cut as before, until a pair has run it.
+# Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
 _WHOLE_FIRST_DENOISERS = (
     "Flux3Transformer2DModel",
     "QwenImage21Transformer2DModel",
@@ -2386,8 +2386,7 @@ _WHOLE_FIRST_DENOISERS = (
 def _whole_denoiser_plan(
     pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
 ) -> Optional[Any]:
-    """The one-card plan as a group plan when it keeps every denoiser block on its card, else None.
-    Both tiers size a whole denoiser alike, but only the group tier takes parked encoders or a CFG replica."""
+    """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
     policy = getattr(plan, "offload_policy", None)
     if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
         return None
@@ -2403,7 +2402,7 @@ def _whole_denoiser_plan(
     return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
 
 
-# A cut costs about 13% for the hop (2x RTX 3060, Z-Image): from this speed on the faster card's share earns it back.
+# A cut costs about 13% for the hop (2x RTX 3060, Z-Image); a card 1.25x as fast earns that back.
 CUT_FASTER_CARD_RATIO = 1.25
 
 
@@ -2430,7 +2429,7 @@ def _cut_reaches_a_faster_card(selection: Any) -> bool:
         return any(
             speeds[physical_gpu_id_for_ordinal(o)][1] >= CUT_FASTER_CARD_RATIO * own for o in others
         )
-    except Exception:  # noqa: BLE001 - not comparable: the split is tried as before
+    except Exception:  # noqa: BLE001
         return True
 
 

@@ -1881,8 +1881,7 @@ def resident_cuda_cards(module: Any) -> tuple:
 
 
 def weights_may_be_replaced(root: Any) -> bool:
-    """False under offload hooks, also with every group resident: they move only the weights they saw at placement.
-    A weight put in later leaves the old one on the card, and streaming its group out raises."""
+    """False under offload hooks, even with every group resident: they move only the weights they saw at placement."""
     from .diffusion_cond_blocks import _offloaded
     return _offloaded(root) is None
 
