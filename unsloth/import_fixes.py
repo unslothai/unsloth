@@ -14041,10 +14041,17 @@ def fix_peft_torchao_missing_tensor_subclass():
 def torchao_install_hint(upgrade = False):
     command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
     hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
-    if sys.platform == "win32":
+    system = (
+        "Windows"
+        if sys.platform == "win32"
+        else "Linux ARM64"
+        if platform.machine() == "aarch64"
+        else None
+    )
+    if system:
         hint += (
-            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
-            "PyTorch's own index has no current torchao for Windows."
+            f" On {system} torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            f"PyTorch's GPU indexes have no current torchao for {system}."
         )
     return hint
 
