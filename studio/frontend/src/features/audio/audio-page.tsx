@@ -12,6 +12,7 @@ import {
   type AddChoice,
   AddMenu,
   TRAIN_TOOL,
+  useTrainBlocked,
   IdeasButton,
   IdeasLine,
   useOverPictures,
@@ -393,7 +394,7 @@ export function AudioPage({
   }, []);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
-  const cannotTrain = usePlatformStore((s) => s.isTrainUnavailable() && !s.capabilitiesUnknown());
+  const trainBlocked = useTrainBlocked();
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -1941,7 +1942,7 @@ export function AudioPage({
     label: "Tools",
     apart: {
       ...TRAIN_TOOL,
-      blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
+      blocked: trainBlocked,
       onOpen: openTraining,
     },
     value: pageWorkflow,

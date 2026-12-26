@@ -9,6 +9,7 @@ import { readSrc } from "./helpers/kit.ts";
 const LINK = readSrc("components/media-page-link.tsx");
 const IMAGES = readSrc("features/images/images-page.tsx");
 const VIDEO = readSrc("features/video/video-page.tsx");
+const AUDIO = readSrc("features/audio/audio-page.tsx");
 const STORE = readSrc("features/images/stores/image-workflow-store.ts");
 
 test("media header links are the chat header's icon buttons, without a divider", () => {
@@ -47,6 +48,13 @@ test("Video has Create and Train, Train being Images' trainer", () => {
     STORE,
     /takeDeploy: \(\) => \{\s*const request = get\(\)\.pendingDeploy;\s*if \(request\) set\(\{ pendingDeploy: null \}\);/,
   );
+});
+
+test("Images and Audio close Train on an install that cannot train", () => {
+  for (const page of [IMAGES, AUDIO]) {
+    assert.match(page, /const trainBlocked = useTrainBlocked\(\);/);
+    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*onOpen:/);
+  }
 });
 
 test("the sibling link keeps its icon where the square button puts it and trails an arrow", () => {

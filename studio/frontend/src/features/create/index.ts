@@ -60,7 +60,7 @@ export type { ExampleUse, WallExample } from "./example-viewer";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { useOverPictures } from "./over-pictures";
 export { promptKindOf } from "./saved-prompts";
-export { TRAIN_TOOL } from "./create-tools";
+export { TRAIN_TOOL, useTrainBlocked } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";

@@ -192,6 +192,7 @@ import {
   DictateButton,
   RunArrow,
   TRAIN_TOOL,
+  useTrainBlocked,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -1776,6 +1777,7 @@ export function ImagesPage({
   const [snapback, setSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
+  const trainBlocked = useTrainBlocked();
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -6932,7 +6934,7 @@ export function ImagesPage({
     value: workflow,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
-    apart: { ...TRAIN_TOOL, onOpen: () => setPageMode("train") },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);

@@ -4,6 +4,7 @@
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useLayoutEffect, useRef } from "react";
 
+import { usePlatformStore } from "@/config/env";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -22,6 +23,16 @@ export const TRAIN_TOOL = {
   icon: TestTubeOutlineIcon,
   dataTour: "create-train",
 } satisfies CreateTool;
+
+/** Why this install cannot train, or undefined while it can or is not known yet. */
+export function useTrainBlocked(): string | undefined {
+  return usePlatformStore((s) => {
+    if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;
+    return s.chatOnlyReason === "no_torch" || s.chatOnlyReason === "no_gpu"
+      ? "Training needs the full install."
+      : "This install cannot train. Point at Train in the main sidebar to see why.";
+  });
+}
 
 export interface ToolList {
   label: string;
