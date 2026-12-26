@@ -8,8 +8,10 @@ from __future__ import annotations
 import ast
 import math
 import asyncio
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -27,6 +29,11 @@ _WANTED = {"_LlamaStreamKeepalive", "_LLAMA_STREAM_KEEPALIVE", "_aiter_llama_str
 def _load_pump():
     """The real pump, cut from disk and exec'd against stubs: importing
     `routes.inference` would pull in the whole backend package."""
+    backend_dir = str(SOURCE_PATH.parents[1])
+    if backend_dir not in sys.path:
+        sys.path.append(backend_dir)
+    from core.inference import llama_server_preempt as preempt
+
     chunks = []
     for node in _TREE.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -43,6 +50,7 @@ def _load_pump():
     assert len(chunks) == len(_WANTED), f"expected {len(_WANTED)} definitions, cut {len(chunks)}"
 
     namespace = {
+        "_llama_server_preempt": preempt,
         "asyncio": asyncio,
         "httpx": httpx,
         "time": time,
@@ -210,19 +218,24 @@ def test_first_token_deadline_still_fires_and_no_sentinel_when_disabled():
 def test_teardown_cancels_the_in_flight_read():
     pump_ns = _load_pump()
     keepalive = pump_ns["_LLAMA_STREAM_KEEPALIVE"]
+    preempt = pump_ns["_llama_server_preempt"]
+    backend = SimpleNamespace(_process = object())
 
     async def _run():
         upstream = _ScriptedIter(gate = asyncio.Event())
         stream = pump_ns["_aiter_llama_stream_items"](
             upstream,
+            llama_backend = backend,
             first_token_deadline = time.monotonic() + 30.0,
             keepalive_interval_s = _TICK_S,
         )
         async for got in stream:
             assert got is keepalive
             break
+        assert preempt.streams_in_flight(backend) == 1
         # A live __anext__ here would raise "already running" on the close.
         await stream.aclose()
+        assert preempt.streams_in_flight(backend) == 0
         await asyncio.sleep(0)
         return upstream
 

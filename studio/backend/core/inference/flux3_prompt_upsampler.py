@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+from utils import gpu_stop
 
 logger = get_logger(__name__)
 
@@ -392,11 +393,15 @@ def prepare_reference(image: Any, num_references: int) -> bytes:
     """JPEG bytes as in training: EXIF-upright, RGB over white, LANCZOS to budget, quality 92."""
     from PIL import Image, ImageOps
 
+    from .image_color import condition_srgb
+
     image = ImageOps.exif_transpose(image)
     if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
-        rgba = image.convert("RGBA")
+        rgba = condition_srgb(image.convert("RGBA"), in_place = True)
         image = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
-    image = image.convert("RGB")
+        image = image.convert("RGB")
+    else:
+        image = condition_srgb(image.convert("RGB"), in_place = True)
     size = get_reference_size(image.width, image.height, num_references)
     if image.size != size:
         image = image.resize(size, Image.Resampling.LANCZOS)
@@ -1352,6 +1357,7 @@ class PromptUpsamplerSidecar:
         process = self._process
         try:
             _reap(process)
+            gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
             self._process = None
             self._port = None
@@ -2018,6 +2024,7 @@ def _post_chat(
     from core.inference.stt_sidecar import _close_connection_on_cancel
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout = _REQUEST_TIMEOUT_SECONDS)
+    gpu_stop.begin_work(f"port {port}")
     done = threading.Event()
     if cancel_event is not None:
         threading.Thread(
@@ -2037,6 +2044,7 @@ def _post_chat(
         )
         with connection.getresponse() as response:
             raw = response.read()
+            gpu_stop.end_work(f"port {port}")
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"The prompt upsampler returned HTTP {response.status}.")
         body = json.loads(raw.decode("utf-8"))

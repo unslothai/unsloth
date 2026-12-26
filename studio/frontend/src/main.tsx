@@ -24,6 +24,7 @@ import {
   applyReasoningRowContainment,
   watchReasoningRowContainmentOverride,
 } from "./components/assistant-ui/reasoning-row-containment";
+import { watchFormulaCopy } from "./components/assistant-ui/thread-fast-copy";
 import { fetchDeviceType } from "./config/env";
 import { refreshSession } from "./features/auth/api";
 import {
@@ -47,6 +48,7 @@ import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
 import { watchClosingDialogFocus } from "./lib/closing-dialog-focus";
+import { watchDesktopEditHistory } from "./lib/desktop-edit-history";
 import { watchDesktopFullscreen } from "./lib/desktop-fullscreen";
 import { setHubSessionRefresh } from "./lib/hf-endpoint";
 import { watchInputModality } from "./lib/input-modality";
@@ -97,6 +99,18 @@ if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
 }
 
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  watchDesktopEditHistory(
+    window,
+    document,
+    (chord) =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        chord,
+      ) !== null,
+  );
+}
+
 // WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
 // Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
@@ -118,6 +132,11 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 
 if (uaLower.includes("windows")) {
   document.documentElement.classList.add("client-windows");
+  if (isTauri) {
+    void import("./lib/elevated-file-picker")
+      .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
+      .catch(() => undefined);
+  }
 }
 
 // Must run before the first render: arming the containment rule late relayouts the first thread.
@@ -139,6 +158,7 @@ watchModalPointerLock(document);
 
 watchSpellCheck(window);
 watchTimeFormat(window);
+watchFormulaCopy(document);
 
 // The macOS app types a control character for a key the page leaves unhandled (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {

@@ -130,6 +130,22 @@ export function restoredAssistantStatus(
   return { type: "incomplete", reason: STATUS_REASON[incomplete.reason] };
 }
 
+/** Only the generic error for a confirmed stream interruption can yield to Resume. */
+export function isInterruptedGeneration(
+  metadata: unknown,
+  status: import("@assistant-ui/react").MessageStatus | undefined,
+): boolean {
+  const custom = (metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
+  return (
+    status?.type === "incomplete" &&
+    status.reason === "error" &&
+    status.error == null &&
+    custom?.generationStatus === "failed" &&
+    custom.generationInterrupted === true &&
+    readIncompleteInfo(metadata)?.reason === "interrupted"
+  );
+}
+
 const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   length: "Response hit the Max Tokens limit",
   cancelled: "Response stopped",
@@ -225,17 +241,19 @@ export function createContinuationMerger(
   };
 }
 
-/** MLX reports finish_reason "stop" at the token cap, so infer truncation from the budget. */
+/** Infers a cut from the budget where no finish_reason came: a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
   completionTokens,
+  finishReason,
 }: {
   isMlx: boolean;
   maxTokens: number | undefined;
   completionTokens: number | undefined;
+  finishReason?: string | null;
 }): boolean {
-  if (!isMlx) {
+  if (!isMlx || finishReason) {
     return false;
   }
   return (
@@ -275,6 +293,21 @@ export function isContinuableContent(
     return false;
   }
   return hasText || (thought && hasReasoning) || replay;
+}
+
+export type ContinueBlocker = "tools" | "sources";
+
+/** Why a finished reply cannot be continued. Tools come first: a web search reply has sources too. */
+export function continueBlocker(
+  content: readonly unknown[] | undefined,
+): ContinueBlocker | null {
+  const has = (type: string) =>
+    content?.some((part) => (part as { type?: string })?.type === type) ?? false;
+  if (has("tool-call")) {
+    return "tools";
+  }
+  // The sibling carries no citations, and a continuation restarts their [N] numbering.
+  return has("source") ? "sources" : null;
 }
 
 export function readContinuationSource(
@@ -354,6 +387,7 @@ const PREFILL_REJECTING_PROVIDERS = new Set([
   "gemini",
   "mistral",
   "github_copilot",
+  "claude_agent",
 ]);
 
 export function rejectsAssistantPrefill(
@@ -540,11 +574,13 @@ export function shouldAutoContinue(
   key: string | null | undefined,
   {
     limit = AUTO_CONTINUE_LIMIT,
+    reasoningCheckpoint,
     fits,
     partialTokens,
     promptTarget,
   }: {
     limit?: number;
+    reasoningCheckpoint?: boolean;
     fits?: boolean;
     partialTokens?: number;
     promptTarget?: number;
@@ -553,8 +589,10 @@ export function shouldAutoContinue(
   if (reason !== "length" || !key) {
     return false;
   }
+  if (typeof reasoningCheckpoint === "boolean") {
+    return reasoningCheckpoint && (spent.get(key) ?? 0) < limit;
+  }
   if (fits === false) {
-    // A `fits: false` turn cannot be resumed: nothing is left to evict and continuing needs more.
     return false;
   }
   if (
@@ -928,21 +966,6 @@ export function wasAutoContinued(messageId: string | null | undefined): boolean 
 
 export function forgetAutoContinue(messageId: string | null | undefined): void {
   tab.forget(messageId);
-}
-
-export function renewAutoContinueLease(
-  messageId: string,
-  holder: string,
-): Promise<void> {
-  return tab.renew(messageId, holder);
-}
-
-/** Cut to the settle window rather than deleted, so a stale tab cannot start a duplicate. */
-export function releaseAutoContinueLease(
-  messageId: string,
-  holder: string,
-): Promise<void> {
-  return tab.release(messageId, holder);
 }
 
 /** Not the on-screen thread: a run keeps streaming after the user opens another chat. */

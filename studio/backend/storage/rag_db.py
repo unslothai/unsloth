@@ -453,6 +453,12 @@ def reuse_connections():
         slot.discard()
 
 
+def _apply_wal_synchronous(conn: sqlite3.Connection, db_path: Path) -> None:
+    # As for studio.db: every archived turn is a commit, and each one waited for the disk.
+    key = sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None
+    sqlite_gate.apply_wal_synchronous(conn, key)
+
+
 def get_connection() -> sqlite3.Connection:
     """Open rag.db (WAL + sqlite-vec loaded, schema created once). Raises if the extension is unavailable."""
     global _extension_loaded
@@ -463,7 +469,8 @@ def get_connection() -> sqlite3.Connection:
     ensure_dir(db_path.parent)
     slot = getattr(_reuse_state, "slot", None)
     conn = slot.checkout(db_path) if slot is not None else None
-    if conn is None:
+    opened = conn is None
+    if opened:
         adopt = slot is not None and slot.conn is None
         if adopt:
             conn = sqlite_gate.connect(db_path, factory = _ReusedConnection)
@@ -497,6 +504,8 @@ def get_connection() -> sqlite3.Connection:
                     conn.close()
                     raise
     try:
+        if opened:
+            _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
@@ -512,6 +521,7 @@ def get_metadata_connection() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     try:
+        _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
@@ -650,6 +660,15 @@ def restore_dropped_identity(conn: sqlite3.Connection, document_id: str) -> None
         "UPDATE documents SET embedding_model=NULLIF(substr(embedding_model, ?), '') "
         "WHERE id=? AND embedding_model LIKE ?",
         (len(VECTORS_DROPPED) + 1, document_id, VECTORS_DROPPED + "%"),
+    )
+
+
+def mark_vectors_dropped(conn: sqlite3.Connection, document_id: str) -> None:
+    """Prefix ``document_id``'s identity with ``VECTORS_DROPPED``: it has no vectors in the current table."""
+    conn.execute(
+        "UPDATE documents SET embedding_model=? || COALESCE(embedding_model, '') "
+        "WHERE id=? AND COALESCE(embedding_model, '') NOT LIKE ?",
+        (VECTORS_DROPPED, document_id, VECTORS_DROPPED + "%"),
     )
 
 

@@ -370,13 +370,8 @@ def test_compiled_fastmodel_attention_matches_one_process(packed):
     generic._spawn(_compiled_parity_worker, 2, packed, "")
 
 
-_RL_REFUSAL = (
-    "DPO / GRPO context parallelism supports Unsloth's Llama-style and Qwen3 attention only"
-)
-
-
 def test_rl_context_parallel_declarations():
-    """DPO / GRPO: Llama-style and Qwen3 fast attention (RL parity below); Mistral / Granite / Cohere SFTTrainer only."""
+    """DPO / GRPO: every fast attention is declared for RL (parity below); an undeclared one is refused."""
     from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
     from unsloth.models.llama import LlamaAttention_fast_forward
 
@@ -386,23 +381,37 @@ def test_rl_context_parallel_declarations():
     cp._check_cp_model(_wrap(llama), 2, "ulysses", allow_hybrids = False)
     for family in _MORE_FAMILIES:
         model = _wrap(_fast_family_attention(family, 2))
-        cp._check_cp_model(model, 2, "ulysses")
-        with pytest.raises(NotImplementedError, match = _RL_REFUSAL):
-            cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+        cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+
+    @ad.context_parallel_attention
+    def undeclared(self, *args, **kwargs):
+        return LlamaAttention_fast_forward(self, *args, **kwargs)
+
+    model = _fast_qwen3_attention(2)
+    model.__class__ = _fast_class(Qwen3Attention, undeclared)
+    cp._check_cp_model(_wrap(model), 2, "ulysses")
+    with pytest.raises(NotImplementedError, match = "not yet with DPO or GRPO"):
+        cp._check_cp_model(_wrap(model), 2, "ulysses", allow_hybrids = False)
 
 
-class _FastQwen3RL(torch.nn.Module):
-    """Two pre-norm blocks on the real fast Qwen3 attention under an embed_tokens + layers decoder (the RL hooks'
+class _FastRL(torch.nn.Module):
+    """Two pre-norm blocks on a family's real fast attention under an embed_tokens + layers decoder (the RL hooks'
     target), scored by TRL's DPO / GRPO objectives from tests/test_context_parallel_rl.py."""
 
-    def __init__(self, seed, dtype):
+    def __init__(
+        self,
+        seed,
+        dtype,
+        family = "qwen3",
+    ):
         super().__init__()
+        self.family = family
         self.model = torch.nn.Module()
         self.model.embed_tokens = torch.nn.Embedding(96, HIDDEN)
         self.model.layers = torch.nn.ModuleList()
         for _ in range(2):
             layer = torch.nn.Module()
-            layer.self_attn = _fast_qwen3_attention(2)
+            layer.self_attn = _fast_family_attention(family, 2)
             layer.mlp = torch.nn.Linear(HIDDEN, HIDDEN, bias = False)
             self.model.layers.append(layer)
         self.model.config = self.model.layers[0].self_attn.config
@@ -430,7 +439,9 @@ class _FastQwen3RL(torch.nn.Module):
         x = self.model.embed_tokens(input_ids)
         for layer in self.model.layers:
             a, _, _ = layer.self_attn(
-                hidden_states = F.rms_norm(x, (HIDDEN,)), position_ids = position_ids
+                hidden_states = F.rms_norm(x, (HIDDEN,)),
+                position_ids = position_ids,
+                **_attn_kwargs(self.family, layer.self_attn),
             )
             x = x + a
             x = x + layer.mlp(F.silu(F.rms_norm(x, (HIDDEN,))))
@@ -443,11 +454,11 @@ class _FastQwen3RL(torch.nn.Module):
         )
 
 
-def _fast_qwen3_rl_worker(rank, world, out_dir):
+def _fast_rl_worker(rank, world, out_dir, family):
     import contextlib
 
     rl = importlib.import_module("tests.test_context_parallel_rl")
-    _install_cpu_kernels()
+    _install_family_kernels(family)
     g = torch.Generator().manual_seed(3)
     rand = lambda n: torch.randint(1, 96, (n,), generator = g).tolist()
     prompts = [rand(7), rand(12)]
@@ -468,8 +479,8 @@ def _fast_qwen3_rl_worker(rank, world, out_dir):
         for objective, batch in ((rl._dpo_sigmoid, dpo), (rl._grpo_dapo, grpo)):
             results = []
             for use_cp in (False, True):
-                policy = _FastQwen3RL(0, dtype)
-                ref = _FastQwen3RL(1, dtype).requires_grad_(False)
+                policy = _FastRL(0, dtype, family)
+                ref = _FastRL(1, dtype, family).requires_grad_(False)
                 scope, calls = contextlib.nullcontext(), []
                 if use_cp:
                     cp._check_cp_model(policy, world, "ulysses", allow_hybrids = False)
@@ -507,18 +518,20 @@ def _fast_qwen3_rl_worker(rank, world, out_dir):
             lines.append(f"{name} loss_rel {loss_rel:.3e} grad_rel {grad_rel:.3e}")
     if rank == 0 and out_dir:
         import os
-        with open(os.path.join(out_dir, "fast_qwen3_rl.txt"), "w") as f:
+        with open(os.path.join(out_dir, f"fast_{family}_rl.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
 
 
-def test_fast_qwen3_attention_dpo_grpo_match_one_process():
-    """rl = True on Qwen3: the RL decoder hooks over the real fast Qwen3 attention equal one process."""
-    _qwen3_config(2)
-    generic._spawn(_fast_qwen3_rl_worker, 2, generic._OUT)
+@pytest.mark.parametrize("family", ["qwen3", *_MORE_FAMILIES])
+def test_fast_attention_dpo_grpo_match_one_process(family):
+    """rl = True: the RL decoder hooks over the family's real fast attention equal one process."""
+    if family == "qwen3":
+        _qwen3_config(2)
+    generic._spawn(_fast_rl_worker, 2, generic._OUT, family)
 
 
 _REAL_COMPILED = r"""
-import os, sys
+import inspect, os, sys
 os.environ["UNSLOTH_COMPILE_LOCATION"] = sys.argv[1]
 import unsloth
 from unsloth_zoo.compiler import unsloth_compile_transformers
@@ -529,7 +542,8 @@ forward = modeling.Qwen3Attention.forward
 caller = uh._registry_caller(forward)
 # The shape the one-step delegation follow relies on: the class forward only calls the module-level copy.
 assert forward.__module__ == "unsloth_compiled_module_qwen3", forward.__module__
-assert forward.__code__.co_names == ("Qwen3Attention_forward",), forward.__code__.co_names
+names = inspect.unwrap(forward).__code__.co_names
+assert names == ("Qwen3Attention_forward",), names
 assert caller is not None and caller.__name__ == "Qwen3Attention_forward", caller
 assert caller.__module__ == "unsloth_compiled_module_qwen3", caller.__module__
 from tests import test_cp_ulysses_generic_gloo as g

@@ -12,6 +12,7 @@ import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-stor
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
+import { isSubmenuClosing } from "@/lib/submenu-placement";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -95,6 +96,7 @@ export function PlusSubContent({
     const trigger = document.querySelector<HTMLElement>(
       `[aria-controls="${CSS.escape(element.id)}"]`,
     );
+    if (isSubmenuClosing(element, trigger)) return;
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     let next = 0;
     if (trigger && chevron) {
@@ -314,6 +316,9 @@ const RESULT_ROWS =
 const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
 /** Typing in the composer searches the open panel; a pick takes the query back out. */
+const PASTE_SKILL = /(?:^|\s)(:[a-z]{2})$/;
+const COMMAND = /^\/(skills|context|compact|rewind)\s*$/i;
+
 export function usePlusMenuSearch(
   open: boolean,
   text: string,
@@ -332,6 +337,7 @@ export function usePlusMenuSearch(
   const picked = useRef<string | null>(null);
   const atBase = useRef<string | null>(null);
   const atSeen = useRef(false);
+  const trigger = useRef("@");
   if (!open) {
     base.current = null;
     picked.current = null;
@@ -342,14 +348,15 @@ export function usePlusMenuSearch(
   if (text !== base.current) picked.current = null;
   const typed = open ? text.slice(base.current?.length ?? 0) : "";
   const viaAt = open && atBase.current !== null;
-  if (viaAt && typed.startsWith("@")) atSeen.current = true;
+  const untriggered = typed.startsWith(trigger.current) ? typed.slice(1) : typed;
+  if (viaAt && typed.startsWith(trigger.current)) atSeen.current = true;
   const atGone =
     viaAt &&
     atSeen.current &&
     picked.current === null &&
-    (!text.startsWith(atBase.current ?? "") || !typed.startsWith("@"));
+    (!text.startsWith(atBase.current ?? "") || !typed.startsWith(trigger.current));
   const query = open
-    ? (picked.current ?? (viaAt ? typed.replace(/^@/, "") : typed).trim())
+    ? (picked.current ?? (viaAt ? untriggered : typed).trim())
     : "";
   useLayoutEffect(() => {
     if (atGone) onCloseRef.current();
@@ -362,11 +369,20 @@ export function usePlusMenuSearch(
       const input = inputRef.current;
       if (!input || event.target !== input) return;
       const { inputType, data, isComposing } = event as InputEvent;
-      if (inputType !== "insertText" || data !== "@" || isComposing) return;
+      if (inputType !== "insertText" || isComposing) return;
       const { value, selectionStart, selectionEnd } = input;
       if (!openFromAtRef.current || selectionStart !== value.length || selectionEnd !== value.length) return;
+      const paste = PASTE_SKILL.exec(value);
+      if (paste) {
+        trigger.current = ":";
+        atBase.current = value.slice(0, -paste[1].length);
+        openFromAtRef.current();
+        return;
+      }
+      if (data !== "@" && data !== "/") return;
       const before = value.slice(0, -1);
-      if (before && !/\s$/.test(before)) return;
+      if (before && (data === "/" || !/\s$/.test(before))) return;
+      trigger.current = data;
       atBase.current = before;
       openFromAtRef.current();
     };
@@ -393,6 +409,15 @@ export function usePlusMenuSearch(
     ],
     [],
   );
+  const best = useCallback(
+    () => {
+      const list = rows();
+      const wanted = query.toLowerCase();
+      const text = (row: HTMLElement) => row.textContent?.trim().toLowerCase() ?? "";
+      return list.find((row) => text(row).startsWith(wanted)) ?? list.find((row) => text(row).includes(wanted)) ?? list[0] ?? null;
+    },
+    [query, rows],
+  );
   const setActive = useCallback((row: HTMLElement | null) => {
     for (const el of contentRef.current?.querySelectorAll(
       "[data-plus-active]",
@@ -403,6 +428,10 @@ export function usePlusMenuSearch(
     row.setAttribute("data-plus-active", "");
     row.scrollIntoView({ block: "nearest" });
   }, []);
+  const moved = useRef(false);
+  const highlightFirst = useCallback(() => {
+    if (query && !moved.current) setActive(best());
+  }, [query, best, setActive]);
   const active = useCallback(
     () =>
       contentRef.current?.querySelector<HTMLElement>("[data-plus-active]") ??
@@ -472,8 +501,10 @@ export function usePlusMenuSearch(
               ? 0
               : list.length - 1
             : (index + step + list.length) % list.length;
+        moved.current = true;
         setActive(list[next]);
       } else if (event.key === "Enter" && !event.shiftKey) {
+        if (COMMAND.test(textRef.current)) return onCloseRef.current();
         (current ?? (query ? list[0] : undefined))?.click();
       } else if (event.key === "Tab" && !event.shiftKey && (current || query)) {
         (current ?? list[0])?.click();
@@ -499,7 +530,8 @@ export function usePlusMenuSearch(
     const before = base.current;
     if (before === null || textRef.current === before) return;
     const typed = textRef.current.slice(before.length);
-    picked.current = (atBase.current === null ? typed : typed.replace(/^@/, "")).trim();
+    const opened = atBase.current !== null && typed.startsWith(trigger.current);
+    picked.current = (opened ? typed.slice(1) : typed).trim();
     flushSync(() => setTextRef.current(before));
   }, []);
 
@@ -514,7 +546,8 @@ export function usePlusMenuSearch(
   // Rows remounting as the list refilters can take focus; it goes back to the composer.
   useLayoutEffect(() => {
     if (!open) return;
-    setActive(query ? (rows()[0] ?? null) : null);
+    moved.current = false;
+    setActive(query ? best() : null);
     const reclaim = () => {
       const focused = document.activeElement;
       if (
@@ -528,7 +561,7 @@ export function usePlusMenuSearch(
     reclaim();
     const frame = requestAnimationFrame(reclaim);
     return () => cancelAnimationFrame(frame);
-  }, [open, query, rows, setActive, focusInput]);
+  }, [open, query, best, setActive, focusInput]);
 
   useEffect(() => {
     if (!open) return;
@@ -599,10 +632,19 @@ export function usePlusMenuSearch(
       };
       content.addEventListener("scroll", pin, { passive: true });
       viewport.addEventListener("scroll", update, { passive: true });
+      // Rows can grow after open (late fonts) without resizing the viewport.
       const observer = new ResizeObserver(update);
-      observer.observe(viewport);
+      const watch = () => {
+        observer.disconnect();
+        observer.observe(viewport);
+        for (const child of viewport.children) observer.observe(child);
+      };
+      watch();
       // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
-      const swapped = new MutationObserver(update);
+      const swapped = new MutationObserver(() => {
+        watch();
+        update();
+      });
       swapped.observe(viewport, { childList: true });
       detach = () => {
         content.removeEventListener("scroll", pin);
@@ -618,7 +660,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
+  return { query, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";

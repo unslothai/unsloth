@@ -375,7 +375,9 @@ def _usable_free_mib(device: Any) -> Optional[int]:
     try:
         from .diffusion_memory import _user_budget_reserve_mib, cuda_reusable_cache_bytes
 
-        free, total = torch.cuda.mem_get_info(device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(device)
         idle = cuda_reusable_cache_bytes(device)
         return (int(free + idle) >> 20) - _user_budget_reserve_mib(int(total) >> 20)
     except Exception:  # noqa: BLE001 - unreadable: the out-of-memory backstop decides

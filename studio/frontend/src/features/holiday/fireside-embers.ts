@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { type Ctx2D, surface2D } from "./canvas-2d.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+import { holidayHeld, holidayTime } from "./hold.ts";
+
+/** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
+export function emberDrag30(dt: number): [number, number, number] {
+  const frames = dt * 30;
+  return [0.96 ** frames, 0.995 ** frames, 0.97 ** frames];
+}
 
 export type Embers = { destroy: () => void };
 
@@ -18,7 +26,6 @@ type Ember = {
   spark: boolean;
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const RATE = 4;
 const MAX = 34;
@@ -125,49 +132,136 @@ function drifter(w: number, h: number, seed: boolean): Ember {
   };
 }
 
+// The sidebar fire's fade to the top, as [height from the bottom edge (0..1), alpha] stops: the stops of the mask on
+// .holiday-fireside-glow in index.css. The canvas fades its own sprites by it: a CSS mask over the animated canvas
+// made the software compositor redraw a masked offscreen surface on every frame.
+export const FIRESIDE_FADE: readonly [number, number][] = [
+  [0, 1],
+  [0.22, 0.85],
+  [0.48, 0.5],
+  [0.72, 0.2],
+  [1, 0],
+];
+
+/** The alpha of a [position, alpha] gradient at `up` (0 at the bottom edge, 1 at the top), linear between stops. */
+export function fadeAlpha(
+  fade: readonly [number, number][],
+  up: number,
+): number {
+  const at = Math.min(1, Math.max(0, up));
+  for (let i = 1; i < fade.length; i++) {
+    if (at <= fade[i][0]) {
+      const [a0, v0] = fade[i - 1];
+      const [a1, v1] = fade[i];
+      return a1 > a0 ? v0 + ((v1 - v0) * (at - a0)) / (a1 - a0) : v1;
+    }
+  }
+  return fade[fade.length - 1][1];
+}
+
+const DOT_SHADES = 64;
+const DOT_SIZE_STEP = Math.log(1.05);
+
+/** All lengths in canvas pixels; `age` (0 to 1) picks the colour. */
+export type DotPainter = (
+  x: number,
+  y: number,
+  radius: number,
+  age: number,
+  alpha: number,
+) => void;
+
+/**
+ * Dots that look like `arc()` + `fill()`, without a path: filling one makes Chromium keep a multisampled copy of the
+ * whole canvas. Gradients are kept, since the browser frees them late. The caller restores transform and `globalAlpha`.
+ */
+export function dotPainter(ctx: Ctx2D): DotPainter {
+  const dots = new Map<number, { end: number; light: number; fill: CanvasGradient }>();
+  return (x, y, radius, age, alpha) => {
+    const shade = Math.min(DOT_SHADES - 1, Math.floor(age * DOT_SHADES));
+    const step = Math.round(Math.log(radius) / DOT_SIZE_STEP);
+    const size = Math.exp(step * DOT_SIZE_STEP);
+    const key = step * DOT_SHADES + shade;
+    let dot = dots.get(key);
+    if (!dot) {
+      const middle = Math.sqrt(Math.max(1 / 4, size * size - 1 / 12));
+      const end = middle + 1 / 2;
+      const fill = ctx.createRadialGradient(0, 0, middle - 1 / 2, 0, 0, end);
+      const [r, g, b] = color((shade + 0.5) / DOT_SHADES);
+      fill.addColorStop(0, `rgb(${r | 0},${g | 0},${b | 0})`);
+      fill.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
+      // `light` dims a dot smaller than its one-pixel edge to the light of its area.
+      dot = { end, light: Math.min(1, 3 * size * size), fill };
+      dots.set(key, dot);
+    }
+    const scale = radius / size;
+    ctx.setTransform(scale, 0, 0, scale, x, y);
+    ctx.globalAlpha = alpha * dot.light;
+    ctx.fillStyle = dot.fill;
+    ctx.fillRect(-dot.end, -dot.end, dot.end * 2, dot.end * 2);
+  };
+}
+
 export function createEmbers(
   host: HTMLElement,
-  { ambient = false }: { ambient?: boolean } = {},
+  {
+    ambient = false,
+    fade = null,
+  }: { ambient?: boolean; fade?: readonly [number, number][] | null } = {},
 ): Embers | null {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
   canvas.style.cssText = "display:block;width:100%;height:100%";
   host.appendChild(canvas);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
+  const surface = surface2D(canvas);
+  if (!surface) {
     canvas.remove();
     return null;
   }
+  const { ctx, buffer } = surface;
   let w = 0;
   let h = 0;
+  let dpr = 1;
   const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     w = host.clientWidth;
     h = host.clientHeight;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    buffer.width = Math.round(w * dpr);
+    buffer.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
-  const observer = new ResizeObserver(resize);
+  const observer = new ResizeObserver(() => {
+    resize();
+    // Resizing clears the canvas, and a held clock would leave it empty.
+    if (holidayHeld()) {
+      lastDraw = Number.NEGATIVE_INFINITY;
+      frame(holidayTime());
+    }
+  });
   observer.observe(host);
 
+  // Each sprite's alpha takes the fade at its height (fadeAlpha), as the mask over this canvas did per pixel.
+  const fadeAt = (y: number): number =>
+    fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();
+  const paintDot = dotPainter(ctx);
   let flames: Flame[] = [];
   let flameCarry = 0;
   let embers: Ember[] = [];
   let carry = 0;
   let nextCrack = rand(1.5, 4);
   let seeded = false;
-  let last = performance.now();
-  let lastDraw = 0;
+  let last = holidayTime();
+  let lastDraw = Number.NEGATIVE_INFINITY;
 
   const frame = (now: number) => {
-    if (now - lastDraw < 1000 / FPS - 1) {
+    if (now - lastDraw < holidayFrameMs() - 1) {
       return;
     }
     lastDraw = now;
-    const dt = Math.min((now - last) / 1000, 0.1);
+    // A frame's stamp can be just before `last`, and the canvas ignores a negative alpha.
+    const dt = Math.min(Math.max(0, now - last) / 1000, 0.1);
     last = now;
 
     if (ambient) {
@@ -242,7 +336,10 @@ export function createEmbers(
         Math.floor(t * FLAME_STOPS.length),
       );
       ctx.globalAlpha =
-        (dark ? 0.32 : 0.3) * Math.min(1, f.age * 10) * (1 - t) ** 0.8;
+        (dark ? 0.32 : 0.3) *
+        Math.min(1, f.age * 10) *
+        (1 - t) ** 0.8 *
+        fadeAt(f.y);
       ctx.drawImage(
         stamps[stop],
         f.x + lick * t - size,
@@ -254,29 +351,27 @@ export function createEmbers(
     });
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = dark ? "lighter" : "source-over";
+    const [sparkDrag, emberDrag, sideDrag] = emberDrag30(dt);
     embers = embers.filter((e) => {
       e.age += dt;
       if (e.age >= e.life) {
         return false;
       }
-      e.vy *= e.spark ? 0.96 : 0.995;
-      e.vx *= 0.97;
+      e.vy *= e.spark ? sparkDrag : emberDrag;
+      e.vx *= sideDrag;
       e.x += (e.vx + Math.sin(e.age * 2.2 + e.phase) * e.sway * 0.6) * dt;
       e.y += e.vy * dt;
       const t = e.age / e.life;
-      const [r, g, b] = color(t);
       const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
-      const a = Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker;
-      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.size * 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a})`;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2);
-      ctx.fill();
+      const a =
+        Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker * fadeAt(e.y);
+      const size = e.size * dpr;
+      paintDot(e.x * dpr, e.y * dpr, size * 3.2, t, a * 0.22);
+      paintDot(e.x * dpr, e.y * dpr, size, t, a);
       return e.y > -10;
     });
+    ctx.globalAlpha = 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   const stop = onHolidayFrame(frame);
 

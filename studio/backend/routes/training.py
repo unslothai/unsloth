@@ -36,7 +36,8 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from pydantic_core import to_json
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
@@ -1107,6 +1108,46 @@ def _gguf_training_preflight(
     return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
 
 
+def _loads_mapped_repo(request: TrainingStartRequest) -> bool:
+    """Embedding and decision runs load the picked repo itself, never the copy Unsloth maps a name to."""
+    return not (
+        getattr(request, "is_embedding", False)
+        or getattr(request, "is_decision", False)
+        or _is_decision_checkpoint(request)
+    )
+
+
+def _offline_model_snapshot(
+    request: TrainingStartRequest,
+    model_local_path: Optional[str],
+    *,
+    use_mirror: bool = True,
+) -> tuple[str, Optional[str]]:
+    from core.training.training import resolve_offline_model_snapshot
+    found = resolve_offline_model_snapshot(
+        request.model_name,
+        model_local_path,
+        request.load_in_4bit,
+        use_mirror = use_mirror and _loads_mapped_repo(request),
+    )
+    return found or (canonical_model_repo_id(request.model_name), None)
+
+
+def _missing_model_download(request: TrainingStartRequest) -> str:
+    """What an offline start lacks, by the repo that would be downloaded."""
+    from core.training.training import should_use_mlx_training_backend
+    from utils.models.unsloth_mirror import unsloth_public_mirror
+
+    name = canonical_model_repo_id(request.model_name)
+    mirror = None
+    if _loads_mapped_repo(request) and not should_use_mlx_training_backend():
+        mirror = unsloth_public_mirror(name, request.load_in_4bit)
+    if mirror is None:
+        return f"{name} is missing or incomplete"
+    kind = "4-bit" if request.load_in_4bit else "16-bit"
+    return f"{mirror}, the {kind} copy of {name} that Unsloth loads, is missing or incomplete"
+
+
 def _reject_untrainable_model_request(
     request: TrainingStartRequest,
     actual_model_repo_id: Optional[str] = None,
@@ -1166,6 +1207,7 @@ def _reject_untrainable_model_request(
         )
 
         snapshot = None
+        picked_repo = snapshot_repo = canonical_model_repo_id(request.model_name)
         offline_mode = hf_env_offline()
         if request.resume_from_checkpoint and request.model_snapshot_path:
             snapshot = latest_snapshot_from_cache_path(
@@ -1174,7 +1216,11 @@ def _reject_untrainable_model_request(
                 canonical_model_repo_id(actual_model_repo_id or request.model_name),
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
-        elif request.model_known_cached or request.model_local_path or offline_mode:
+        elif offline_mode:
+            snapshot_repo, snapshot = _offline_model_snapshot(request, model_local_path)
+            if snapshot and (snapshot_repo != picked_repo or not model_local_path):
+                _authorize_cache_fallback(snapshot_repo)
+        elif request.model_known_cached or request.model_local_path:
             from core.training.training import _resolve_model_snapshot
             snapshot = _resolve_model_snapshot(
                 request.model_name,
@@ -1185,15 +1231,16 @@ def _reject_untrainable_model_request(
         if snapshot:
             path = Path(snapshot)
             if offline_mode and not request.resume_from_checkpoint:
-                cached_model_pin = (
-                    canonical_model_repo_id(request.model_name),
-                    snapshot,
-                )
+                cached_model_pin = (snapshot_repo, snapshot)
         from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
         from utils.security import load_scan_target
 
+        # Access is asked for the repo whose files are read: the public copy, not the gated name it stands in for.
         authorization_repo, _ = load_scan_target(
-            canonical_model_repo_id(actual_model_repo_id or request.model_name), ()
+            snapshot_repo
+            if snapshot_repo != picked_repo
+            else canonical_model_repo_id(actual_model_repo_id or request.model_name),
+            (),
         )
 
         def has_cached_model():
@@ -1206,11 +1253,11 @@ def _reject_untrainable_model_request(
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
 
-        def refuse_unauthorized_cache(is_cached):
+        def refuse_unauthorized_cache(is_cached, repo_id = authorization_repo):
             # HF can reuse cached weights even when remote metadata/HEAD denies access.
             if cached_read_refused(
                 hf_token,
-                repo_id = authorization_repo,
+                repo_id = repo_id,
                 is_cached = is_cached,
                 offline = offline_mode,
             ):
@@ -1252,8 +1299,9 @@ def _reject_untrainable_model_request(
             "hf_model_not_cached_offline",
             (
                 "Offline mode is enabled, but the selected model is not available in the "
-                "local cache. Disable offline mode to download it, or select an on-device "
-                "model before starting training."
+                f"local cache: {_missing_model_download(request)}. Disable offline mode and "
+                "connect to the internet to download it, or select an on-device model before "
+                "starting training."
             ),
         )
     metadata_error: Optional[HTTPException] = None
@@ -1263,10 +1311,11 @@ def _reject_untrainable_model_request(
             if _hub_unreachable():
                 raise _hf_preflight_error(
                     503,
-                    "hf_model_metadata_unavailable",
+                    "hf_model_not_cached_offline",
                     (
-                        "Hugging Face model metadata is temporarily unavailable. "
-                        "Retry before starting training."
+                        "Hugging Face cannot be reached, and the selected model is not on this "
+                        f"computer: {_missing_model_download(request)}. Connect to the internet to "
+                        "download it, or select an on-device model before starting training."
                     ),
                 )
             # A decision checkpoint is checked at its subfolder below, whatever the repo root holds.
@@ -1281,23 +1330,23 @@ def _reject_untrainable_model_request(
             )
         except HTTPException as error:
             metadata_error = error
-            from core.training.training import _resolve_model_snapshot
-
-            snapshot = _resolve_model_snapshot(
-                request.model_name,
+            # Only a Hub that did not answer: a refused or unknown repo is never swapped for its public copy.
+            snapshot_repo, snapshot = _offline_model_snapshot(
+                request,
                 model_local_path,
+                use_mirror = error.status_code == 429 or error.status_code >= 500,
             )
             if snapshot is None:
                 raise
             # The snapshot can land while the metadata probe is in flight.
-            refuse_unauthorized_cache(lambda: True)
-            # Independent axes: caller's HF token access vs managed-account grant.
-            _authorize_cache_fallback(request.model_name)
-            path = Path(snapshot)
-            cached_model_pin = (
-                canonical_model_repo_id(request.model_name),
-                snapshot,
+            refuse_unauthorized_cache(
+                lambda: True,
+                authorization_repo if snapshot_repo == picked_repo else snapshot_repo,
             )
+            # Independent axes: caller's HF token access vs managed-account grant.
+            _authorize_cache_fallback(snapshot_repo)
+            path = Path(snapshot)
+            cached_model_pin = (snapshot_repo, snapshot)
         else:
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
@@ -1534,6 +1583,49 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     if entry.get("supported", True):
         return None
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+async def _await_core_lora_precision(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Let the checks below see Core's verdict on an explicit pick: nothing may have asked for it before this start."""
+    from core.training import low_precision
+    from utils.hardware import hardware
+
+    picked = request.lora_base_precision == "fp8_lora" or (
+        request.gguf_int8_base == "on" and training_kwargs.get("gguf_file")
+    )
+    if picked and hardware.DEVICE == hardware.DeviceType.CUDA:
+        await asyncio.to_thread(low_precision.wait_for_lora_precision_support)
+
+
+def _validate_regularizers(request: TrainingStartRequest) -> None:
+    """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
+    active = [
+        name
+        for name, value in (
+            ("label_smoothing_factor", request.label_smoothing_factor),
+            ("neftune_noise_alpha", request.neftune_noise_alpha),
+        )
+        if value
+    ]
+    if not active:
+        return
+    from core.training.training import should_use_mlx_training_backend
+
+    if should_use_mlx_training_backend():
+        where = "MLX training"
+    elif request.is_embedding:
+        where = "embedding model training"
+    elif request.is_decision:
+        where = "decision model training"
+    elif request.rl_method is not None:
+        where = f"{str(request.rl_method).upper()} training"
+    else:
+        return
+    raise HTTPException(
+        status_code = 400,
+        detail = f"{' and '.join(active)} applies to supervised text, vision and audio training; "
+        f"{where} does not use it. Leave it unset.",
+    )
 
 
 def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -2373,8 +2465,11 @@ async def cancel_training_start_request(
 def _background_video_generation_active() -> bool:
     """POST /video/generate returns early, so the in-flight count misses it; ask the backend."""
     try:
-        from core.inference.video import get_video_backend
-        return bool(get_video_backend().generate_progress().get("active"))
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+
+        video = engine_if_imported(VIDEO)
+        return video is not None and bool(video.generate_progress().get("active"))
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not check video generation state for training guard: %s", e)
         return False
@@ -2411,7 +2506,7 @@ def _grpo_refusal(detail: str) -> HTTPException:
 
 
 def _validate_grpo_request(request: TrainingStartRequest) -> None:
-    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    """GRPO: LoRA of a text or vision model from text prompts, on one GPU process; everything else is a clear 400."""
     if request.rl_method != "grpo":
         return
     from core.training import grpo as _grpo
@@ -2524,7 +2619,7 @@ def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict
 
 
 def _validate_preference_request(request: TrainingStartRequest) -> None:
-    """DPO / ORPO / KTO: text LoRA in one GPU process, no eval yet; everything else is a clear 400."""
+    """DPO / ORPO / KTO: LoRA of a text or vision model from text pairs, in one GPU process, no eval yet; else a 400."""
     from models.training import PREFERENCE_METHODS
 
     if request.rl_method not in PREFERENCE_METHODS:
@@ -2545,8 +2640,7 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
         )
     if request.is_dataset_image or request.is_dataset_audio:
         raise _grpo_refusal(
-            f"{label} in Studio trains on text pairs only; image and audio datasets (and vision models) are "
-            "not supported yet."
+            f"{label} in Studio trains on text pairs only; image and audio datasets are not supported yet."
         )
     if request.dataset_streaming:
         raise _grpo_refusal(
@@ -2565,10 +2659,6 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
     if request.drafter is not None and request.drafter.enabled:
         raise _grpo_refusal(
             f"Drafter training follows supervised fine-tuning; it is not available with {label}."
-        )
-    if request.offload_layers:
-        raise _grpo_refusal(
-            f"Layer offloading is not planned for {label} yet; set offload_layers to 0."
         )
     if request.lora_base_precision != "default" or request.qat_scheme is not None:
         raise _grpo_refusal(
@@ -2997,6 +3087,9 @@ async def _admit_training_request(
         "async_checkpoint": request.async_checkpoint,
         "nvtx_ranges": request.nvtx_ranges,
         "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
+        "block_cuda_graphs": request.block_cuda_graphs,
+        "label_smoothing_factor": request.label_smoothing_factor,
+        "neftune_noise_alpha": request.neftune_noise_alpha,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -3096,9 +3189,11 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
+    await _await_core_lora_precision(request, training_kwargs)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
     _validate_lora_init_and_loraplus(request, training_kwargs)
+    _validate_regularizers(request)
     _validate_grpo_admitted(request, training_kwargs)
     _validate_preference_admitted(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
@@ -3125,6 +3220,8 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "optim",
         "gpu_ids",
         "offload_layers",
+        "offload_vram_gb",
+        "offload_vram_gb_per_device",
         "packing",
         "is_dataset_image",
         "is_dataset_audio",
@@ -3210,6 +3307,8 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if "offload_layers" in plan:
+        training_kwargs["offload_layers"] = plan["offload_layers"]
     if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
         from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 
@@ -3900,18 +3999,10 @@ def _build_training_status(
     )
 
 
-@router.get("/status")
 async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status.
-
-    Redacted for an API-key caller like every other route that can name a host path: the
-    worker's own progress line quotes the model it is loading, and for a local model that is
-    an absolute path, which would hand back what the inventory took the trouble to hide.
-    """
     try:
         backend = get_training_backend()
         for _ in range(3):
@@ -3922,7 +4013,9 @@ async def get_training_status(
                 continue
             status = _build_training_status(backend, identity, is_active)
             if _training_status_identity(backend) == identity:
-                return redact_host_paths(status, via_api_key = via_api_key)
+                return await asyncio.to_thread(
+                    lambda: redact_host_paths(status, via_api_key = via_api_key)
+                )
         raise HTTPException(status_code = 409, detail = "Training state changed during status read")
     except HTTPException:
         raise
@@ -3934,6 +4027,18 @@ async def get_training_status(
             event = "training.status_failed",
             log = logger,
         )
+
+
+# name= pins the OpenAPI operation id and summary; the function name does not.
+@router.get("/status", name = "get_training_status")
+async def read_training_status(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Get the current training status; host paths are redacted for API-key callers."""
+    status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
+    body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
+    return Response(body, media_type = "application/json")
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)

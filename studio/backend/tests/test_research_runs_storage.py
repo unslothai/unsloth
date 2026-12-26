@@ -1470,6 +1470,21 @@ def test_research_budget_defaults_support_long_runs():
     )
 
 
+def test_a_run_takes_an_assistants_whole_prompt():
+    from core.characters.cards import MAX_FIELD_CHARS
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    prompt = "x" * (MAX_FIELD_CHARS + 1_000)
+    payload = CreateResearchRun(
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        inferenceRequest = {"model": "local-model"},
+        instructions = prompt,
+    )
+
+    assert _sanitize_config(payload, {"modelId": "local-model"})["instructions"] == prompt
+
+
 def test_research_budget_limits_allow_unlimited_model_requests():
     from fastapi import HTTPException
     from routes.research_runs import CreateResearchRun, _sanitize_config
@@ -1777,16 +1792,12 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     assert research_db.retry("run-1") == "planning"
 
 
+@pytest.mark.parametrize("model", ["Marco-DeepResearch-8B", "local-model"])
 @pytest.mark.parametrize(
-    "model,recovers,attempts,expected_status",
-    [
-        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
-        ("Marco-DeepResearch-8B", False, 2, "failed"),
-        ("local-model", True, 1, "failed"),
-    ],
+    "recovers,expected_status", [(True, "awaiting_approval"), (False, "failed")]
 )
-def test_planner_retries_marco_placeholder_steps(
-    research_home, monkeypatch, model, recovers, attempts, expected_status
+def test_planner_retries_placeholder_steps(
+    research_home, monkeypatch, model, recovers, expected_status
 ):
     supervisor, _ = _shared_setup_1()
     planning = research_db.claim_next(supervisor.worker_id)
@@ -1803,11 +1814,10 @@ def test_planner_retries_marco_placeholder_steps(
     asyncio.run(supervisor._process(planning))
     planned = research_db.get_run("run-1")
 
-    assert len(prompts) == attempts
+    assert len(prompts) == 2
     assert planned["status"] == expected_status
-    if attempts == 2:
-        assert prompts[1].startswith(prompts[0])
-        assert "Do not use punctuation placeholders." in prompts[1]
+    assert prompts[1].startswith(prompts[0])
+    assert "Do not use punctuation placeholders." in prompts[1]
     if expected_status == "awaiting_approval":
         assert planned["plan"] == _plan()
 
@@ -3105,6 +3115,60 @@ def test_terminal_sse_event_contains_report_and_complete_snapshot(research_home)
     assert payload["run"]["status"] == "completed"
     assert payload["run"]["report"] == report
     assert payload["run"]["sources"][0]["url"] == "https://example.com/final"
+
+
+def _replay(after = 0) -> list[tuple[str, dict]]:
+    from routes.research_runs import research_events
+
+    class FakeRequest:
+        async def is_disconnected(self):
+            return False
+
+    async def consume():
+        response = await research_events(
+            "run-1", FakeRequest(), after = after, last_event_id = None, current_subject = "alice"
+        )
+        return "".join([chunk async for chunk in response.body_iterator])
+
+    events = []
+    for block in asyncio.run(consume()).split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "data" in lines:
+            events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+@pytest.mark.parametrize("batch", [1000, 7])
+def test_a_replay_sends_the_run_once_per_batch(research_home, monkeypatch, batch):
+    """Every event carried the whole run, so opening a finished research downloaded it dozens of times."""
+    from routes.research_runs import _DELTA_ONLY_EVENTS
+
+    _shared_setup_2()
+    for n in range(12):
+        research_db.append_event("run-1", "reasoning.updated", {"delta": "x", "offset": n})
+        research_db.upsert_source("run-1", 0, f"https://example.com/{n}", f"Source {n}", "Evidence")
+    research_db.finish("run-1", "worker-1", "completed", event_payload = {"report": "Done"})
+    run = json.loads(json.dumps(research_db.get_run("run-1")))
+    real = research_db.list_events
+    monkeypatch.setattr(
+        research_db, "list_events", lambda run_id, after = 0: real(run_id, after, batch)
+    )
+
+    events = _replay()
+
+    assert len(events) == run["lastEventSeq"]
+    # What followResearchRun makes of it: an event without a run keeps the last one.
+    current = None
+    for kind, data in events:
+        current = data.get("run", current)
+        if kind not in _DELTA_ONLY_EVENTS:
+            assert current == run, kind
+    assert events[-1][0] == "run.completed" and events[-1][1]["run"] == run
+    batches = -(-len(events) // batch)
+    assert sum("run" in data for _, data in events) <= batches + 1
+    # A reader that comes back halfway gets it at once too.
+    later = next(data for kind, data in _replay(9) if kind not in _DELTA_ONLY_EVENTS)
+    assert later["run"] == run
 
 
 @pytest.mark.parametrize(
@@ -4842,3 +4906,124 @@ def test_insert_server_chat_message_indexes_entries_like_a_rebuild():
     finally:
         conn.close()
     assert _inventory_snapshot() == (0, rows)
+
+
+@pytest.mark.parametrize("generation", ["stale", None])
+def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generation):
+    _create()
+    _cancel_run()
+    assert (
+        research_db.rebind_cancelled(
+            thread_id = "thread-1",
+            user_message_id = "user-1",
+            assistant_message_id = "assistant-1",
+            recovered_generation_id = generation,
+            config = {},
+        )
+        is None
+    )
+    assert research_db.get_run("run-1")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("started", [True, False])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
+def test_recovered_preamble_requires_the_generations_successful_handoff(
+    research_home, started, status, recovered_id
+):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            """INSERT INTO chat_generation_runs
+               (id, owner_subject, thread_id, user_message_id, assistant_message_id,
+                request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
+               VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
+                       'hash', '{}', 'token', ?, 3, 4, 4)""",
+            (status,),
+        )
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started on that question." if started else "Denied",
+        }
+        conn.execute(
+            """INSERT INTO chat_generation_events (run_id, seq, event_type, payload_json, created_at)
+               VALUES ('gen-1', 2, 'chunk', ?, 4)""",
+            (json.dumps({"_toolEvent": event}),),
+        )
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json=?, content_json=? WHERE id='assistant-1'",
+            (
+                json.dumps({"generationRunId": "gen-1", "generationSettled": False}),
+                json.dumps(
+                    [
+                        {"type": "text", "text": "I'll research that."},
+                        {
+                            "type": "source",
+                            "id": "https://docs.example/",
+                            "url": "https://docs.example/",
+                        },
+                    ]
+                ),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    kwargs = dict(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        recovered_generation_id = recovered_id,
+        config = {},
+    )
+    if not started or status == "cancelled":
+        with pytest.raises(research_db.ResearchConflictError):
+            research_db.create_run(**kwargs)
+        assert not research_db.has_thread_claim("thread-1")
+        return
+    research_db.create_run(**kwargs)
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationSettled"] is True
+    assert metadata["generationStatus"] == status
+    assert metadata["generationSeq"] == 3
+    assert metadata["researchRunId"] == "run-1"
+
+
+def test_delayed_stop_does_not_cancel_a_rebound_attempt(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    current = _rebind(_new_user_message(), assistant_message_id = "assistant-2")
+    assert current["retryCount"] == 1
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run("run-1", request, "alice", expected_attempt = 0)
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
+
+
+def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    research_db.retry("run-1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run(
+            "run-1", request, "alice", expected_attempt = 1, original_attempt_only = True
+        )
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )

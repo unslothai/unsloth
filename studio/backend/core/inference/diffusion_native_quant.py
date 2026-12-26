@@ -52,6 +52,11 @@ NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 NATIVE_QUANT_ON_DEVICE_ENV = "UNSLOTH_NATIVE_QUANT_ON_DEVICE"
 # Unstaged ROCm uploads read a shared view: a copy from the private mapping makes its pages anonymous (+24 GiB).
 NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
+# "0": layers built on a Radeon that shares the PC's memory go back to RAM and up again with the rest of the model.
+NATIVE_QUANT_KEEP_ENV = "UNSLOTH_NATIVE_QUANT_KEEP_ON_CARD"
+_KEEP_BUILT: contextvars.ContextVar = contextvars.ContextVar(
+    "native_quant_keep_built", default = False
+)
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
 )
@@ -131,6 +136,9 @@ def _median_call_s(
 ) -> float:
     import time
 
+    from . import card_room_ahead
+
+    card_room_ahead.settle()
     times = []
     for _ in range(reps):
         sync()
@@ -623,6 +631,7 @@ def native_linear_class():
     from torch.nn import functional as F
 
     from . import diffusion_int8_cutlass as cut16
+    from . import diffusion_native_rotq_sm75 as rotq75
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -1083,9 +1092,41 @@ def native_linear_class():
                 start = stop
             return out
 
+        def _forward_rotq75(self, x2: Any, rows: int, bias: Any) -> Any:
+            """sm75 fp32, rotated: one-pass codes + CUTLASS GEMM; None keeps the compiled ``_w8a8_rows``."""
+            if x2.dtype != torch.float32 or not self.rot_group:
+                return None
+            if _autocast_on(x2):
+                return None
+            ws = self.weight_scale.view(torch.float32)
+
+            def run(part: Any) -> Any:
+                return rotq75.linear_fp32(self, part, self.rot_group, self.weight_q, ws, bias)
+
+            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+                out = run(x2)
+            else:
+                out = None
+                start = 0
+                for part in torch.tensor_split(x2, -(-rows // chunk)):
+                    got = run(part)
+                    if got is None:
+                        return None
+                    if out is None:
+                        out = got.new_empty(rows, self.out_features)
+                    stop = start + part.shape[0]
+                    out[start:stop].copy_(got)
+                    del got
+                    start = stop
+            if out is not None:
+                _FUSED_STATE["calls"] = _FUSED_STATE.get("calls", 0) + 1
+            return out
+
         def _cutlass16_rows(self, codes: Any, x2: Any, rot_h: Any, _cut: Any) -> Any:
             try:
-                xq, xs = codes(x2, rot_h)
+                fused = rotq75.codes(x2, self.rot_group) if rot_h is not None else None
+                xq, xs = codes(x2, rot_h) if fused is None else fused
             except torch.cuda.OutOfMemoryError:
                 raise
             except Exception:  # noqa: BLE001 - a compile failure keeps the compiled ``_w8a8_rows``
@@ -1137,6 +1178,9 @@ def native_linear_class():
             if out is not None:
                 return out.reshape(*x.shape[:-1], self.out_features)
             bias = self.bias.detach() if self.bias is not None else None
+            out = self._forward_rotq75(x2, rows, bias)
+            if out is not None:
+                return out.reshape(*x.shape[:-1], self.out_features)
             chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(in_f, self.out_features)
             try:
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
@@ -1319,10 +1363,12 @@ def apply_native_weight_quant(
 
     device = _HOST_QUANT_DEVICE.get()
     mover = _HostLinearMover(device) if device is not None else None
-    for name in names:
+    for at, name in enumerate(names):
         parent_name, _, leaf = name.rpartition(".")
         parent = transformer.get_submodule(parent_name) if parent_name else transformer
         linear = getattr(parent, leaf)
+        if mover is not None:
+            mover.read_ahead(transformer, names, at)
         setattr(parent, leaf, mover.build(linear, build) if mover is not None else build(linear))
     if mover is not None:
         mover.close(logger)
@@ -1358,8 +1404,32 @@ def quantise_host_linears_on(device: Any):
         _HOST_QUANT_DEVICE.reset(token)
 
 
+@contextlib.contextmanager
+def keep_built_layers_on_card(resident: bool):
+    """Inside, with ``resident`` (the whole model ends up on the card), ``quantise_host_linears_on`` leaves its layers
+    on a Radeon that shares the PC's memory: the way back filled as much new RAM as the model has, and the placement
+    copied it up again."""
+    token = _KEEP_BUILT.set(bool(resident))
+    try:
+        yield
+    finally:
+        _KEEP_BUILT.reset(token)
+
+
+def _keeps_built_layers(device: Any) -> bool:
+    if not _KEEP_BUILT.get():
+        return False
+    if (os.environ.get(NATIVE_QUANT_KEEP_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    from .host_pinning import rocm_is_integrated
+
+    return rocm_is_integrated(device)
+
+
 class _HostLinearMover:
     """A card failure builds that layer and the rest on the host, as without this."""
+
+    _AHEAD_BYTES = 2 << 30
 
     def __init__(self, device: Any) -> None:
         import torch
@@ -1371,6 +1441,33 @@ class _HostLinearMover:
         self.started = time.perf_counter()
         self.failed: Optional[str] = None
         self._sources: Any = None
+        self.keep = _keeps_built_layers(self.device)
+        self._ahead: dict = {}  # id(weight) -> its copy on the card
+        self._ahead_to = 0
+
+    def read_ahead(self, transformer: Any, names: list, at: int) -> None:
+        """Windows, kept layers: the next weights come up together, read from their file on several threads
+        (``.to()`` faults a mapped file in on one)."""
+        if not self.keep or self.failed is not None or at < self._ahead_to:
+            return
+        import torch
+
+        from .diffusion_fast_load import upload_mapped
+
+        group, size = [], 0
+        for name in names[at:]:
+            weight = getattr(transformer.get_submodule(name), "weight", None)
+            nbytes = (
+                weight.numel() * weight.element_size() if isinstance(weight, torch.Tensor) else 0
+            )
+            if group and size + nbytes > self._AHEAD_BYTES:
+                break
+            group.append(weight)
+            size += nbytes
+        self._ahead_to = at + len(group)
+        self._ahead = upload_mapped(
+            [w for w in group if w is not None], self.device, windows_igpu = True
+        )
 
     def _staging(self, slot: str, nbytes: int) -> Any:
         import torch
@@ -1442,18 +1539,22 @@ class _HostLinearMover:
             return make(linear)
         cuda = self.device.type == "cuda"
         try:
-            linear.weight = torch.nn.Parameter(
-                self._to_device(weight.detach()), requires_grad = False
-            )
+            up = self._ahead.pop(id(weight), None)
+            if up is None:
+                up = self._to_device(weight.detach())
+            linear.weight = torch.nn.Parameter(up, requires_grad = False)
+            del up
             built = make(linear)
-            for key, buf in list(built._buffers.items()):
-                if buf is not None and buf.device.type != "cpu":
-                    built._buffers[key] = self._to_host(buf)
+            if not self.keep:
+                for key, buf in list(built._buffers.items()):
+                    if buf is not None and buf.device.type != "cpu":
+                        built._buffers[key] = self._to_host(buf)
             # The next upload reuses the pinned buffer.
             if cuda:
                 torch.cuda.synchronize(self.device)
         except Exception as exc:  # noqa: BLE001 -- out of memory or a device fault: the host build, as before
             self.failed = f"{type(exc).__name__}: {exc}".splitlines()[0][:200]
+            self._ahead.clear()
             linear.weight = weight
             if cuda:
                 torch.cuda.empty_cache()
@@ -1467,6 +1568,7 @@ class _HostLinearMover:
 
     def close(self, logger: Any = None) -> None:
         self._pinned.clear()
+        self._ahead.clear()
         shared = self._sources.views if self._sources else 0
         shared_bytes = self._sources.bytes if self._sources else 0
         if self._sources:
@@ -1474,11 +1576,12 @@ class _HostLinearMover:
         if logger is None or not (self.layers or self.failed):
             return
         logger.info(
-            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s",
+            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s%s",
             self.layers,
             self.device,
             self.up_bytes / 1e9,
             time.perf_counter() - self.started,
+            ", kept there" if self.keep else "",
             f"; {shared} uploads ({shared_bytes / 1e9:.1f} GB) read a shared read-only mapping of the checkpoint"
             if shared
             else "",

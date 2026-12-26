@@ -169,6 +169,11 @@ test("an exhausted budget only implies truncation on the MLX route", () => {
     }),
     false,
   );
+  // The parts of a finished reply can add up to more than the cap.
+  assert.equal(
+    budgetImpliesTruncation({ isMlx: true, ...capped, finishReason: "stop" }),
+    false,
+  );
 });
 
 test("incomplete metadata round-trips and unknown reasons are ignored", () => {
@@ -717,6 +722,16 @@ test("a turn whose fit only missed the reply reserve is not resumed either", () 
     shouldAutoContinue("length", "parent-1", { fits: false }),
     false,
   );
+});
+
+test("a checkpoint replaces oversized reasoning and keeps the continuation limit", () => {
+  resetAutoContinue();
+  const saved = { reasoningCheckpoint: true, partialTokens: 2048, promptTarget: 1536, fits: false };
+  assert.equal(shouldAutoContinue("length", "p", saved), true);
+  assert.equal(shouldAutoContinue("cancelled", "p", saved), false);
+  assert.equal(shouldAutoContinue("length", "p", { reasoningCheckpoint: false }), false);
+  for (let i = 0; i < AUTO_CONTINUE_LIMIT; i++) recordAutoContinue("p");
+  assert.equal(shouldAutoContinue("length", "p", saved), false);
 });
 
 test("a partial that already fills the budget is not resumed", () => {

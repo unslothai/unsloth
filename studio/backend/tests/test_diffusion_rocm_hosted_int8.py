@@ -38,6 +38,7 @@ QWEN = ("Qwen/Qwen-Image", "qwen-image")
 GPU_BF16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 0)
 ENVS = (
     RH.ROCM_IMAGE_HOSTED_INT8_ENV,
+    RH.ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV,
     "UNSLOTH_NATIVE_INT8_ACT",
     "UNSLOTH_NATIVE_INT8_ROT",
     "UNSLOTH_DIFFUSION_INT8_CONVROT",
@@ -151,14 +152,27 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
     assert RH.rocm_image_hosted_int8_reason(_fam(), "int8", GPU_BF16) is None
 
 
-@pytest.mark.parametrize("pair", [FLUX3, QWEN21])
 @pytest.mark.parametrize(
-    "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1201", False), ("gfx1101", False), ("", False)],
+    "pair, arch, engaged",
+    [
+        (FLUX3, "gfx1151", True),
+        (FLUX3, "gfx1100", False),
+        (FLUX3, "gfx1200", True),
+        (FLUX3, "gfx1201", True),
+        (FLUX3, "gfx1101", False),
+        (FLUX3, "", False),
+        (QWEN21, "gfx1151", True),
+        (QWEN21, "gfx1100", False),
+        (QWEN21, "gfx1200", True),
+        (QWEN21, "gfx1201", True),
+        (QWEN21, "gfx1101", False),
+        (QWEN21, "", False),
+        (ZIMAGE, "gfx1151", True),
+        (ZIMAGE, "gfx1201", False),
+    ],
 )
 def test_only_measured_archs_read_the_hosted_file(monkeypatch, pair, arch, engaged):
-    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; only gfx1151 was measured, so the others (and an
-    # unreadable arch) keep quantising the dense shards at load. The arch is the target card's, by its ordinal.
+    # The arch is the target card's, by its ordinal; an unreadable one keeps the dense shards.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     reason = RH.rocm_image_hosted_int8_reason(_fam(pair), "int8", card)
@@ -346,19 +360,24 @@ def test_planner_seeds_auto_where_auto_picks_w8a8_on_gfx1151(planner_host):
     assert planner.calls == ["int8"]
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201"])
-def test_planner_keeps_auto_off_the_hosted_file_off_gfx1151(planner_host, monkeypatch, arch):
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101"])
+def test_planner_keeps_auto_off_the_hosted_file_on_unmeasured_archs(
+    planner_host, monkeypatch, arch
+):
     _host(monkeypatch, rocm = True, arch = arch)
     planner = _Planner(types.SimpleNamespace(offload_policy = OFFLOAD_NONE))
     assert _seed(planner, raw = None) is None
 
 
-def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible):
+def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible, monkeypatch):
     args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **args) is not None
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, "auto", **args) is not None
-    # Qwen-Image 2.1 has an arch-free AUTO row and a hosted file: AUTO keeps its own build
+    # Qwen-Image 2.1 has an rdna_auto_w8a8 row and a hosted ConvRot file: AUTO seeds it on gfx1151 unless switched off.
+    assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is not None
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", "0")
     assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is None
+    monkeypatch.delenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", raising = False)
     for off in (dict(speed_mode = "off"), dict(speed_mode = "eager"), dict(memory_mode = "low_vram")):
         assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **{**args, **off}) is None
 

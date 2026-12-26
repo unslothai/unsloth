@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { sanitizeHubErrorMessage } from "../lib/network";
 
 interface HfPaginatedState<T> {
@@ -25,7 +25,7 @@ const INITIAL: HfPaginatedState<never> = {
   hasMore: false,
   error: null,
 };
-// listModels returns up to 500 per fetch, so a larger batch just walks the in-memory page.
+// A listing's first request covers one whole scan, so a larger batch just walks the in-memory page.
 const BATCH = 48;
 export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
@@ -38,6 +38,7 @@ const MIN_FETCH_INTERVAL_MS = 350;
 
 // Mirrors the modelInfo TTL in hf-cache.ts.
 const STALE_AFTER_MS = 5 * 60 * 1000;
+const nextRetry = (n: number) => n + 1;
 
 export async function pullBatch<T>(
   iter: AsyncGenerator<unknown>,
@@ -91,7 +92,7 @@ export function useHubPaginatedSearch<T>(
   needsRestart: () => boolean;
 } {
   const enabled = options?.enabled ?? true;
-  const [retryNonce, setRetryNonce] = useState(0);
+  const [retryNonce, retry] = useReducer(nextRetry, 0);
   const [refreshTick, setRefreshTick] = useState(0);
   const staleFailedRef = useRef(false);
   const revalidatingRef = useRef(false);
@@ -287,10 +288,6 @@ export function useHubPaginatedSearch<T>(
   ]);
 
   const needsRestart = useCallback(() => iterDeadRef.current, []);
-
-  const retry = useCallback(() => {
-    setRetryNonce((n) => n + 1);
-  }, []);
 
   const fetchMore = useCallback(function fetchMoreInner(): boolean {
     if (!enabled) {

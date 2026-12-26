@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 import zipfile
 
 import pytest
@@ -22,6 +23,7 @@ from woa_ps_harness import (
     JOIN_URL_PATH,
     NV_GA,
     NV_NIGHTLY,
+    PACKAGE_ROOT,
     SETUP_SRC,
     _function_source,
     _ps_kv,
@@ -30,6 +32,7 @@ from woa_ps_harness import (
     functions,
     native_probe_script,
     requires_pwsh,
+    slice_between,
 )
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures" / "woa_torch_index"
@@ -180,6 +183,13 @@ class TestTheRecordedIndexPairsTheNewestTorch:
         out = _native({NV_GA: "stable"}, _stable_wheels(tmp_path), driver = "@(13, 4)")
         assert (out["TORCH"], out["VISION"]) == ("2.15.0+cu134", "0.29.2+cu134"), out["MSG"]
 
+    @pytest.mark.parametrize("driver, build", [("@(13, 5)", "cu135"), ("@(13, 4)", "cu134")])
+    def test_a_torch_without_a_flash_attn_build_is_passed_over(self, tmp_path, driver, build):
+        """The index gained torch 2.16.0, which torchvision 0.29.2's torch>=2.14.0 admits too."""
+        out = _native({NV_GA: "stable-2.16"}, _stable_wheels(tmp_path), driver = driver)
+        assert out["NATIVE"] == "True", out["MSG"]
+        assert (out["TORCH"], out["VISION"]) == (f"2.15.0+{build}", f"0.29.2+{build}"), out["MSG"]
+
     def test_nightly_listing_pairs_by_stamp_without_reading_any_wheel(self, tmp_path):
         out = _native({NV_NIGHTLY: "nightly"}, {})
         assert out["NATIVE"] == "True", out["MSG"]
@@ -211,8 +221,8 @@ class TestTheRecordedIndexPairsTheNewestTorch:
     def test_unreadable_metadata_falls_back_to_the_offset_rule(self, tmp_path):
         out = _native({NV_GA: "stable"}, _stable_wheels(tmp_path), fail = True)
         assert out["HTTP"], "the metadata read was never attempted"
-        # Offset: torch 2.15 wants torchvision 0.30, absent, so the walk ends at 2.14 / 0.29.
-        assert (out["TORCH"], out["VISION"]) == ("2.14.0+cu134", "0.29.2+cu134"), out["MSG"]
+        # torchvision 0.29.2 is the build for torch 2.15 and later, so the pair is found without its metadata.
+        assert (out["TORCH"], out["VISION"]) == ("2.15.0+cu135", "0.29.2+cu135"), out["MSG"]
 
 
 @requires_pwsh
@@ -309,7 +319,7 @@ def test_the_torch_requirement_is_read_from_the_header(metadata, expected):
     [
         ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0", True),
         ("2.15.0+cu135", "0.29.2+cu134", ">=2.14.0", False),
-        ("2.15.0+cu135", "0.29.2+cu135", "", False),
+        ("2.15.0+cu135", "0.29.2+cu135", "", True),
         ("2.14.0+cu134", "0.29.0+cu134", "", True),
         ("2.15.0+cu135", "0.29.2+cu135", "<2.15,>=2.14.0", False),
         ("2.15.0+cu135", "0.29.2+cu135", "==2.15.*", True),
@@ -318,7 +328,7 @@ def test_the_torch_requirement_is_read_from_the_header(metadata, expected):
         ("2.15.0+cu135", "0.30.0+cu135", "!=2.15.0", False),
         # A clause this cannot read falls back to the offset rule rather than guessing.
         ("2.14.0+cu134", "0.29.0+cu134", ">=2.14.0rc1", True),
-        ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0rc1", False),
+        ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0rc1", True),
         # Nightlies keep the stamp rule whatever the metadata says.
         ("2.16.0.dev20261127+cu135", "0.30.0.dev20261127+cu135", "==9.9", True),
         ("2.16.0.dev20261127+cu135", "0.30.0.dev20261126+cu135", ">=2.0", False),
@@ -431,3 +441,79 @@ def test_the_repair_keeps_an_installed_pair_its_own_metadata_admits():
     with contextlib.redirect_stdout(out):
         exec(code.split("; ", 1)[1], {"m": Meta, "re": re})
     assert out.getvalue().strip() == "2.15.0+cu135|0.29.2+cu135|>=2.14.0"
+
+
+def test_the_torch_ceiling_follows_the_flash_attn_releases():
+    """install.ps1 and setup.ps1 stop below the first torch minor with no win_arm64 flash-attn."""
+    wheel_utils = PACKAGE_ROOT / "studio" / "backend" / "utils" / "wheel_utils.py"
+    table = wheel_utils.read_text(encoding = "utf-8")
+    default = re.search(r'NVIDIA_WOA_FLASH_ATTN_TORCH_MM = "2\.(\d+)"', table).group(1)
+    block = table[table.index("NVIDIA_WOA_FLASH_ATTN_RELEASES: ") :]
+    minors = [int(default)] + [int(m) for m in re.findall(r'^    "2\.(\d+)": \(', block, re.M)]
+    ceiling = f'WoaTorchCeiling = "2.{max(minors) + 1}.0.dev0"'
+    assert INSTALL_SRC.count(ceiling) == 1
+    assert SETUP_SRC.count(ceiling) == 1
+
+
+@requires_pwsh
+@pytest.mark.parametrize(
+    "index, folder, expected",
+    [
+        (NV_GA, "stable-2.16", ("2.15.0+cu135", "0.29.2+cu135")),
+        (NV_GA, "stable", ("2.15.0+cu135", "0.29.2+cu135")),
+        (NV_NIGHTLY, "nightly", ("2.16.0.dev20261127+cu135", "0.30.0.dev20261127+cu135")),
+    ],
+)
+def test_the_update_path_in_setup_picks_the_same_torch(tmp_path, index, folder, expected):
+    """setup.ps1's own block, run over the recorded pages."""
+    block = slice_between(
+        SETUP_SRC, "        # Same ceiling as install.ps1", "            $_woaBacktracks = 0"
+    )
+    script = _script(
+        _pages({index: folder}),
+        _http(_stable_wheels(tmp_path)),
+        functions(
+            SETUP_SRC,
+            "Test-WoaWheelTagsParity",
+            "Test-WoaWheelTagsUsableParity",
+            "Test-WoaPairsWithTorchParity",
+            "Get-WoaMetadataTorchRequirementParity",
+            "Get-WoaWheelTorchRequirementParity",
+            "Get-WoaCudaWheelVersionParity",
+        ),
+        f"$WinArm64EffectiveTorchIndexUrl = '{index}'",
+        "$_woaPyTag = 'cp313'; $_woaAbi = 'cp313'; $_woaMaxCuda = '13.5'",
+        block + "}",
+        "Write-Output ('SPEC=' + $WinArm64TorchSpec)",
+        "Write-Output ('VISION=' + $_woaVisionV)",
+    )
+    out = _ps_kv(script.replace("torch==$", "torch:$"))
+    assert (out["SPEC"], out["VISION"]) == (f"torch:{expected[0]}", expected[1])
+
+
+@requires_pwsh
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        (INSTALL_SRC, "Test-WoaWheelPairsWithTorch"),
+        (SETUP_SRC, "Test-WoaPairsWithTorchParity"),
+    ],
+    ids = ["install.ps1", "setup.ps1"],
+)
+def test_unread_metadata_pairs_torch_215_and_216_with_torchvision_0_29_2(source, name):
+    cases = [
+        ("2.14.0", "0.29.0", True),
+        ("2.14.1", "0.28.0", False),
+        ("2.15.0", "0.29.2", True),
+        ("2.16.0", "0.29.2", True),
+        ("2.16.0", "0.29.3", True),
+        ("2.15.0", "0.29.1", False),
+        ("2.15.0", "0.30.0", False),
+        ("2.16.0", "0.31.0", False),
+    ]
+    call = "; ".join(
+        f"{name} -TorchVersion '{t}+cu135' -OtherVersion '{o}+cu135' -Project 'torchvision'"
+        for t, o, _ in cases
+    )
+    out = _ps_last(_script(_function_source(source, name), f"Write-Output (@({call}) -join ',')"))
+    assert out.split(",") == [str(ok) for _, _, ok in cases]

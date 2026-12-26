@@ -23,6 +23,7 @@ from core.inference.external_provider import (
     _is_kimi_k3,
     with_studio_timings,
 )
+from core.inference.providers import is_deepseek_api
 
 
 # The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
@@ -47,6 +48,7 @@ class OAICompatTransport:
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    grammar_tools: list[dict[str, Any]] | None = None
     before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
@@ -66,6 +68,7 @@ class OAICompatTransport:
         reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
         | None = None,
         native_tool_format: Any = None,
+        prompt_usage = None,
         thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
@@ -74,6 +77,7 @@ class OAICompatTransport:
         before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
         no max_tokens) sizes it from the fitted prompt's leftover window."""
         self._client = client
+        self.prompt_usage = prompt_usage
         self._model = model
         self._continue_final_message = continue_final_message
         self._message_fitter = message_fitter
@@ -92,13 +96,11 @@ class OAICompatTransport:
         self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None
         # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
-        self.preserves_reasoning = client.provider_type in (
-            "llama_cpp",
-            "unsloth_studio",
-            "vllm",
-            "minimax",
-            "deepseek",
-        ) or _is_kimi_k3(client.provider_type, model)
+        self.preserves_reasoning = (
+            client.provider_type in ("llama_cpp", "unsloth_studio", "vllm", "minimax")
+            or is_deepseek_api(client.provider_type, getattr(client, "base_url", None))
+            or _is_kimi_k3(client.provider_type, model)
+        )
 
     def stream(
         self,
@@ -146,6 +148,8 @@ class OAICompatTransport:
     ) -> AsyncIterator[str]:
         request_kwargs = dict(self._request_kwargs)
         unfitted = messages
+        if self.prompt_usage is not None:
+            self.prompt_usage.prepare(self._client, self._model, tools, tool_choice)
         if self._first_turn_overrides:
             request_kwargs.update(self._first_turn_overrides)
             self._first_turn_overrides = {}
@@ -189,6 +193,8 @@ class OAICompatTransport:
                         self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
+            if tools and self.grammar_tools:
+                request_kwargs = {**request_kwargs, "grammar_tools": self.grammar_tools}
             lines = self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,
@@ -205,6 +211,8 @@ class OAICompatTransport:
             return with_studio_timings(lines)
 
         async def _recover(send_tools = tools, send_choice = tool_choice):
+            if self.prompt_usage is not None:
+                self.prompt_usage.prefix = None
             fit = None
             async for step in _fit_steps(self._overflow_refitter(unfitted, send_tools)):
                 if not isinstance(step, str):
@@ -233,6 +241,8 @@ class OAICompatTransport:
             return _resend
 
         async def _withdraw_tools():
+            if self.prompt_usage is not None:
+                self.prompt_usage.prepare(self._client, self._model, None, None)
             fit = None
             async for step in _fit_steps(self._tools_refused_refitter(unfitted)):
                 if not isinstance(step, str):

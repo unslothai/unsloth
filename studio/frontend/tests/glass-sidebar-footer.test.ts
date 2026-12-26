@@ -23,8 +23,9 @@ const NOT_FLAT_SIDEBAR = [...GLASS_SIDEBAR, ...PATTERNED_SIDEBAR];
 test("the sidebar footer fade paints nothing over a glass or patterned sidebar", () => {
 	const sidebar = readFileSync(new URL("../src/components/app-sidebar.tsx", import.meta.url), "utf8");
 	const [, slot, classes] = /ref=\{attachFade\}\s*data-slot="([^"]+)"[\s\S]*?className=\{cn\(\s*(?:\/\/[^\n]*\n\s*)*"([^"]+)"/.exec(sidebar) ?? [];
-	assert.match(classes ?? "", /from-\[var\(--sidebar-surface\)\]/);
+	assert.doesNotMatch(classes ?? "", /bg-gradient/, "the eased fade lives in index.css");
 	const fade = `[data-slot="${slot}"]`;
+	assert.ok(rules.some((r) => r.selector.trim() === fade && /var\(--sidebar-surface\) 8px/.test(r.body)));
 	for (const scope of NOT_FLAT_SIDEBAR) {
 		const hidden = rules.find((r) => r.selector.split(",").some((s) => s.trim() === `${scope} ${fade}`));
 		assert.ok(hidden && /display:\s*none/.test(hidden.body), scope);

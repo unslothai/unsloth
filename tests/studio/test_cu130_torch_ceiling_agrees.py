@@ -44,3 +44,17 @@ def test_cu130_ceiling_copies_match_install_ps1():
         _read("tests/studio/test_cu130_torch213_route.ps1"),
         r'^\s*\$script:Cu130TorchCeiling\s*=\s*"([\d.]+)"',
     )
+
+
+def test_every_installer_keeps_the_same_newer_torch():
+    ceiling = _ceiling_minor(_read("install.sh"), r'^_KEPT_TORCH_CEILING="([\d.]+)"')
+    window = re.search(
+        r'\$script:KeptNewerTorchWindow = "torch>=2\.15\.0,<2\.(\d+)\.0"', _read("install.ps1")
+    )
+    assert window and int(window.group(1)) == ceiling
+    stack = _read("studio/install_python_stack.py")
+    assert re.search(rf"^_KEPT_TORCH_CEILING_MINOR = {ceiling}$", stack, re.M)
+    setup = _read("studio/setup.ps1")
+    for leaf in ("cu132", "cu134"):
+        kept = re.search(rf'"{leaf}"\s*=\s*@\((\d+),\s*(\d+)\)', setup)
+        assert kept and int(kept.group(2)) == ceiling - 1, leaf

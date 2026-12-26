@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { BrushCleaningIcon } from "@/lib/brush-cleaning-icon";
+import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { useIsAccountOwner } from "@/features/auth";
 import { resolveSettingsTab, settingsTabVisible } from "./settings-tab-visibility";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
   Download01Icon,
+  Refresh01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -263,6 +265,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>
@@ -620,6 +623,17 @@ export function SettingsDialog() {
   const activeTab = resolveSettingsTab(requestedTab, isOwner);
   const setActiveTab = useSettingsDialogStore((s) => s.setActiveTab);
   const closeDialog = useSettingsDialogStore((s) => s.closeDialog);
+  const browsing = useSettingsDialogStore((s) => s.browsing);
+  const browseTabs = useSettingsDialogStore((s) => s.browseTabs);
+  const listShown = !stacked || browsing;
+  const panelShown = !stacked || !browsing;
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  // A window that narrows (a turned phone) keeps its open panel.
+  useEffect(() => {
+    if (open && browsing && !stacked) {
+      setActiveTab(activeTab);
+    }
+  }, [open, browsing, stacked, activeTab, setActiveTab]);
   const opener = useSettingsDialogStore((s) => s.opener);
   const openerFallback = useSettingsDialogStore((s) => s.openerFallback);
   const reduced = useReducedMotion();
@@ -791,12 +805,14 @@ export function SettingsDialog() {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      if (document.activeElement !== tabButtonRefs.current[activeTab]) {
+      if (!listShown) {
+        backRef.current?.focus({ preventScroll: true });
+      } else if (document.activeElement !== tabButtonRefs.current[activeTab]) {
         focusTabButton(activeTab);
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, activeTab, focusTabButton]);
+  }, [open, activeTab, listShown, focusTabButton]);
 
   const renderNavTab = (tab: TabDef) => {
     const active = activeTab === tab.id;
@@ -815,12 +831,13 @@ export function SettingsDialog() {
           // Otherwise the flex item shrinks to its text when the list scrolls.
           "shrink-0",
           "focus-visible:outline-none",
-          active
+          "group-data-stacked/settings:h-[calc(44px*var(--ui-space-scale,1))] group-data-stacked/settings:gap-3.5 group-data-stacked/settings:text-ui-16",
+          active && !stacked
             ? "text-accent-foreground"
             : "text-[#383835] dark:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
-        {active && (
+        {active && !stacked && (
           <motion.span
             layoutId="settings-active-pill"
             className="absolute inset-0 rounded-full bg-accent"
@@ -854,6 +871,13 @@ export function SettingsDialog() {
             {t(tab.badgeKey)}
           </span>
         ) : null}
+        {stacked && (
+          <HugeiconsIcon
+            icon={ChevronRightStandardIcon}
+            strokeWidth={1.75}
+            className={cn("size-4 shrink-0 text-muted-foreground/60", !tab.badgeKey && "ml-auto")}
+          />
+        )}
       </button>
     );
   };
@@ -866,6 +890,10 @@ export function SettingsDialog() {
           onEscapeKeyDown={(event) => {
             const input = event.target;
             if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+            // Escape closes the suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
               event.preventDefault();
             }
           }}
@@ -908,24 +936,25 @@ export function SettingsDialog() {
           </DialogDescription>
           <div
             data-stacked={stacked || undefined}
-            className="group/settings flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
+            className="group/settings relative flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
             {/* Match the app shell: tabs on the sidebar fill, content on the
                 page fill, so both track the active palette. */}
             <aside
+              hidden={!listShown}
               className={cn(
-                "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:w-full group-data-stacked/settings:border-r-0 group-data-stacked/settings:border-b group-data-stacked/settings:border-sidebar-border",
+                "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:min-h-0 group-data-stacked/settings:w-full group-data-stacked/settings:flex-1 group-data-stacked/settings:border-r-0",
                 !stacked && "md:max-lg:w-[min(calc(208px*var(--ui-space-scale,1)),50%)]",
               )}
             >
               {/* Visual only: the dialog's sr-only DialogTitle already names it. */}
               <p
                 aria-hidden={true}
-                className="shrink-0 px-3 pt-3 pb-3 text-lg font-semibold text-sidebar-foreground group-data-stacked/settings:hidden"
+                className="shrink-0 px-3 pt-3 pb-3 text-lg font-semibold text-sidebar-foreground group-data-stacked/settings:pt-2 group-data-stacked/settings:text-xl"
               >
                 {t("settings.dialog.title")}
               </p>
-              <div className="relative mx-1 mb-3 shrink-0 group-data-stacked/settings:hidden">
+              <div className="relative mx-1 mb-3 shrink-0">
                 <HugeiconsIcon
                   icon={Search01Icon}
                   strokeWidth={2}
@@ -960,7 +989,7 @@ export function SettingsDialog() {
                 )}
               </div>
               {results ? (
-                <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1 group-data-stacked/settings:hidden">
+                <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1 group-data-stacked/settings:[&_button]:h-[calc(40px*var(--ui-space-scale,1))]">
                   {results.length === 0 ? (
                     <p className="px-3 py-2 text-sm text-muted-foreground">
                       {t("settings.dialog.searchNoResults")}
@@ -1018,32 +1047,30 @@ export function SettingsDialog() {
                   // widens to match.
                   "hover-scrollbar settings-rail-fade -mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-1 pl-[max(calc(var(--spacing)*3),var(--rail-scrollbar,0px))] pr-[max(0px,calc(var(--spacing)*3-var(--rail-scrollbar,0px)))]",
                   railFadeClass,
-                  "group-data-stacked/settings:mx-0 group-data-stacked/settings:flex-none group-data-stacked/settings:flex-row group-data-stacked/settings:overflow-x-auto group-data-stacked/settings:px-1 group-data-stacked/settings:py-0",
-                  results !== null && "group-data-stacked/settings:flex hidden",
+                  results !== null && "hidden",
                 )}
               >
                 {navGroups.map((group, index) => {
                   const headingId = group.headingKey ? `settings-nav-group-${index}` : undefined;
                   return (
-                    // Stacked, the rail is one tab row: groups and headings drop out.
                     <div
                       key={group.headingKey ?? `group-${index}`}
-                      className="flex flex-col gap-0.5 [&:not(:first-child)]:mt-4 group-data-stacked/settings:contents"
+                      className="flex flex-col gap-0.5 [&:not(:first-child)]:mt-4"
                     >
                       {headingId && group.headingKey ? (
                         <h3
                           id={headingId}
-                          className="px-3 pb-1 text-ui-12 font-medium text-muted-foreground group-data-stacked/settings:hidden"
+                          className="px-3 pb-1 text-ui-12 font-medium text-muted-foreground"
                         >
                           {t(group.headingKey)}
                         </h3>
                       ) : null}
                       {/* The heading stays outside the group it names, so screen readers say it once. */}
                       <div
-                        // biome-ignore lint/a11y/useSemanticElements: stacked, the group is display: contents; a fieldset's default box would break the tab row.
+                        // biome-ignore lint/a11y/useSemanticElements: a fieldset brings a default box and min-width.
                         role="group"
                         aria-labelledby={headingId}
-                        className="flex flex-col gap-0.5 group-data-stacked/settings:contents"
+                        className="flex flex-col gap-0.5"
                       >
                         {group.tabs.map(renderNavTab)}
                       </div>
@@ -1053,22 +1080,36 @@ export function SettingsDialog() {
               </nav>
             </aside>
 
-            <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+            <button
+              type="button"
+              onClick={closeDialog}
+              className="absolute top-3 end-3 z-10 flex size-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full text-[#383835] dark:text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-stacked/settings:top-2 group-data-stacked/settings:size-[calc(40px*var(--ui-space-scale,1))]"
+              aria-label={t("settings.dialog.closeAriaLabel")}
+            >
+              <HugeiconsIcon icon={Cancel01Icon} className="size-4 group-data-stacked/settings:size-4.5" />
+            </button>
+
+            <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background" hidden={!panelShown}>
               {/* The pane is the page colour, not the dialog's card, so its dropdowns glow in --background. */}
               <DropdownGlowContext.Provider value={null}>
-                <button
-                  type="button"
-                  onClick={closeDialog}
-                  className="absolute top-3 end-3 z-10 flex size-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full text-[#383835] dark:text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-label={t("settings.dialog.closeAriaLabel")}
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
-                </button>
+                {stacked && (
+                  <div className="flex h-[calc(54px*var(--ui-space-scale,1))] shrink-0 items-center px-2">
+                    <button
+                      ref={backRef}
+                      type="button"
+                      onClick={browseTabs}
+                      className="flex h-[calc(40px*var(--ui-space-scale,1))] items-center gap-1 rounded-full pr-3.5 pl-2 font-heading text-ui-16 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-5" />
+                      {t("settings.dialog.title")}
+                    </button>
+                  </div>
+                )}
                 <div
                   ref={mainScrollRef}
                   data-settings-main-scroll=""
                   // Native bar hidden (index.css); the drawn thumb overlays the edge.
-                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-12 py-6"
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-12 py-6 group-data-stacked/settings:px-5 group-data-stacked/settings:pt-2"
                 >
                   <SettingsPanelPane
                     activeTab={activeTab}

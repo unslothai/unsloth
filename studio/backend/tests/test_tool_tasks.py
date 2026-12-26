@@ -19,7 +19,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from core.inference import tool_tasks  # noqa: E402
-from core.inference.tools import execute_tool  # noqa: E402
+from core.inference.tools import LaterRoom, execute_tool  # noqa: E402
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shell commands")
 
@@ -84,10 +84,18 @@ def _pid_alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    return True
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
+
+
+@pytest.mark.parametrize("empty", [0, "", None])
+def test_an_option_sent_empty_has_its_default(empty):
+    assert tool_tasks._int_arg(empty, 40, 1, 200) == 40
 
 
 @posix_only
@@ -122,6 +130,18 @@ def test_long_call_moves_to_background_and_keeps_running(thread_id):
 
 
 @posix_only
+@pytest.mark.parametrize("command, asked", [("echo hello", 0), ("sleep 3", 1)])
+def test_a_task_that_outlives_its_call_keeps_the_room_of_that_call(thread_id, command, asked):
+    calls = []
+    room = LaterRoom(2048, lambda: calls.append(1) or 4096)
+    result, _ = _run(
+        "terminal", {"command": command}, thread_id, timeout = 1, result_budget_tokens = room
+    )
+    # The chat goes on after this, and the room would be that of a later prompt.
+    assert len(calls) == asked, result
+
+
+@posix_only
 def test_nonzero_exit_is_reported(thread_id):
     result, _ = _run("terminal", {"command": "sleep 1.5; echo bad; exit 3"}, thread_id, timeout = 1)
     label = _label(result)
@@ -129,6 +149,30 @@ def test_nonzero_exit_is_reported(thread_id):
     status = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
     assert "exit code 3" in status
     assert "bad" in status
+
+
+@posix_only
+def test_wait_links_the_original_output(thread_id, tmp_path, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
+    result, _ = _run(
+        "terminal",
+        {"command": "sleep 1.5; echo FIRST; seq 30000; echo LAST"},
+        thread_id,
+        session_id = thread_id,
+        timeout = 1,
+        result_budget_tokens = 700,
+    )
+    task = _task(thread_id, _label(result))
+    assert task.done.wait(10)
+    status = execute_tool(
+        "background_task", {"task_id": task.label}, thread_id = thread_id, result_budget_tokens = 700
+    )
+    link = re.search(r"\.unsloth_tool_output/\w+\.txt", status)
+    assert link and link[0] in task.result
+    saved = (tmp_path / link[0]).read_text()
+    assert "FIRST" in saved and "LAST" in saved
 
 
 @posix_only
@@ -798,3 +842,14 @@ def test_the_handoff_keeps_to_the_tool_output_limit(thread_id, monkeypatch):
     label = _label(result)
     assert len(result) <= 900, len(result)
     assert "Output so far" in result and label in result
+
+
+@posix_only
+def test_a_chat_lists_only_its_own_tasks(thread_id):
+    import asyncio
+    from routes.tool_tasks import list_tool_tasks
+
+    result, _ = _run("terminal", {"command": "sleep 20"}, thread_id, timeout = 1)
+    listed = asyncio.run(list_tool_tasks(thread_id, "unsloth"))["tasks"]
+    assert [task["label"] for task in listed] == [_label(result)]
+    assert asyncio.run(list_tool_tasks("other", "unsloth")) == {"tasks": []}

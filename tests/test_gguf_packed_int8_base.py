@@ -302,6 +302,28 @@ def test_prepare_rolls_back_on_oom(monkeypatch, fake, capsys):
         assert type(b.mxfp4_quant_state()) is gp.GgufPackedState
 
 
+def test_prepare_leaves_the_writer_of_the_huge_activation_packed(monkeypatch, fake):
+    from unsloth.models import float8_training as f8t
+
+    bases = [_packed_linear(prepared = False) for _ in range(2)]
+    monkeypatch.setattr(f8t, "int8_exact_linears", lambda model: frozenset({id(bases[0])}))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
+    assert "_unsloth_gguf_int8_codes" not in bases[0].__dict__
+    assert "_unsloth_gguf_int8_codes" in bases[1].__dict__
+
+
+def test_codes_that_do_not_fit_cost_no_probe(monkeypatch, fake):
+    from unsloth.models import float8_training as f8t
+
+    def never(model):
+        raise AssertionError("no probe expected here")
+
+    monkeypatch.setattr(f8t, "int8_exact_linears", never)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (0, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(_packed_linear(prepared = False))])) == 0
+
+
 def test_prepare_budgets_the_largest_layer_decode(monkeypatch, fake, capsys):
     base = _packed_linear(prepared = False)
     codes = 256 * (256 + 4)
@@ -374,11 +396,15 @@ def test_lora_first_fallback_keeps_the_packed_order(fake):
     m = _packed_linear()
     st = m.mxfp4_quant_state()
     X, XA, Bt = torch.randn(2, 256), torch.randn(2, 4), torch.randn(4, 256)
-    # under the row floor: base product, then the LoRA term by addmm
+    # Under the row floor, training: the LoRA term first, the base GEMM adds onto it.
+    delta = torch.empty(2, 256).addmm_(XA, Bt, alpha = 0.5, beta = 0)
+    expected = torch.nn.functional.linear(X, m.dequantize_weight(X.dtype), delta)
+    assert torch.equal(st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected)
+    # Outside training: base product, then the LoRA term by addmm.
+    m.eval()
     expected = gp.GgufPackedState(m).matmul(X, m.weight_packed).addmm_(XA, Bt, alpha = 0.5)
-    torch.testing.assert_close(
-        st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected, rtol = 0, atol = 0
-    )
+    assert torch.equal(st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected)
+    assert fake.calls == []
 
 
 def test_fake_tensors_keep_the_packed_path(monkeypatch):
@@ -452,6 +478,37 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     forced = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
+
+
+@pytest.mark.parametrize("hidden, prepared", [(1024, 0), (2048, 1), (2560, 1), (None, 1)])
+def test_auto_skips_models_below_the_int8_hidden_floor(monkeypatch, fake, hidden, prepared):
+    # Qwen3-0.6B (hidden 1024): the codes cost a byte per weight and the int8 GEMMs were measured slower there, as
+    # for the 16-bit int8 LoRA base, so auto keeps the packed path; an unknown width is not refused.
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (7, 5), 1 << 40, total = 16 << 30)
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    model.config = types.SimpleNamespace(hidden_size = hidden)
+    assert gp.prepare_gguf_int8(model) == prepared
+    assert fake.calls == (["quantize"] if prepared else [])
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+    assert "_unsloth_gguf_packed_home" not in base.__dict__  # blocks stay put (CPU stand-in)
+    if not prepared:
+        # UNSLOTH_GGUF_LORA_INT8=1 still forces a narrow model.
+        monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+        assert gp.prepare_gguf_int8(model) == 1
+
+
+def test_auto_hidden_floor_reads_the_config_through_wrappers(monkeypatch, fake):
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    inner = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    inner.config = types.SimpleNamespace(text_config = types.SimpleNamespace(hidden_size = 1024))
+    wrapper = nn.Module()
+    wrapper.base_model = inner
+    assert gp.prepare_gguf_int8(wrapper) == 0
 
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
@@ -1818,3 +1875,235 @@ def test_prepare_reports_once_across_an_inference_switch(monkeypatch, fake, caps
     other = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
     assert gp.prepare_gguf_int8(other) == 1
     assert capsys.readouterr().out.count("runs as int8 in 1 layers") == 1
+
+
+def _tight(monkeypatch, short = 0):
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: 1 << 40)
+    base = _packed_linear(prepared = False)
+    out_features, in_features = base.shape
+    codes, blocks = out_features * (in_features + 4), base._parameters["weight_packed"].numel()
+    _auto(monkeypatch, (12, 0), codes - blocks + (8 << 30) - short, total = 32 << 30)
+    return nn.ModuleList([_Lora(base)]), base
+
+
+def _trainer(model, name = "SFTTrainer"):
+    trainer = type(name, (), {})()
+    trainer.model = model
+    trainer.state = types.SimpleNamespace(global_step = 0)
+    trainer.args = types.SimpleNamespace(optim = "adamw_8bit", gradient_accumulation_steps = 1)
+    return trainer
+
+
+def _first_step(trainer):
+    from unsloth.models import _utils
+    return gp.settle_tight_gguf_int8(trainer.model, not _utils._step_runs_once(trainer))
+
+
+@pytest.mark.parametrize(
+    "trainer, world, prepared",
+    [
+        ("SFTTrainer", 1, 1),
+        ("DPOTrainer", 1, 1),
+        ("GRPOTrainer", 1, 0),
+        ("RLOOTrainer", 1, 0),
+        ("SFTTrainer", 2, 0),
+        (None, 1, 0),
+    ],
+)
+def test_less_room_is_enough_only_for_a_step_that_can_run_again(
+    monkeypatch, fake, trainer, world, prepared
+):
+    if world > 1:
+        monkeypatch.setenv("WORLD_SIZE", str(world))
+    model, base = _tight(monkeypatch)
+    assert gp.prepare_gguf_int8(model) == 0
+    assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
+    if trainer is not None:
+        assert _first_step(_trainer(model, trainer)) == prepared
+    gp.drop_gguf_int8_codes(model)
+    assert gp.prepare_gguf_int8(model) == prepared
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+
+
+def test_one_byte_less_keeps_the_packed_blocks(monkeypatch, fake):
+    model, _ = _tight(monkeypatch, short = 1)
+    assert gp.prepare_gguf_int8(model) == 0 and _first_step(_trainer(model)) == 0
+
+
+@pytest.mark.parametrize("short, prepared", [(0, 1), (1, 0)])
+def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepared):
+    size = 1 << 14
+    model, base = _tight(monkeypatch, short = short - 4 * size)
+    monkeypatch.setattr(
+        gp,
+        "_trainable_bytes",
+        lambda model, device, count = gp._trainable_bytes: count(model, torch.device("cpu")),
+    )
+    model.lora = nn.Parameter(torch.zeros(size))
+    model.frozen = nn.Parameter(torch.zeros(size), requires_grad = False)
+    assert gp.prepare_gguf_int8(model) == 0
+    assert _first_step(_trainer(model)) == prepared
+
+
+@pytest.mark.parametrize("trainer", ["SFTTrainer", "GRPOTrainer"])
+def test_memory_freed_before_training_keeps_every_layer_on_int8(monkeypatch, fake, trainer, capsys):
+    model, first = _tight(monkeypatch)
+    bases = [first, _packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model.extend([_Lora(b) for b in bases[1:]])
+    codes = sum(b.shape[0] * (b.shape[1] + 4) for b in bases)
+    blocks = sum(b._parameters["weight_packed"].numel() for b in bases)
+    _auto(monkeypatch, (12, 0), codes - blocks + (8 << 30), total = 32 << 30)
+    assert gp.prepare_gguf_int8(model) == 0
+    gp.drop_gguf_int8_codes(model)
+    _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+    assert gp.prepare_gguf_int8(model) == 3
+    held = [b.__dict__["_unsloth_gguf_int8_codes"] for b in bases]
+    monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: "weight not on a CUDA device")
+    capsys.readouterr()
+    _first_step(_trainer(model, trainer))
+    assert "stays as is" not in capsys.readouterr().out
+    assert all(b.__dict__["_unsloth_gguf_int8_codes"] is h for b, h in zip(bases, held))
+    x = torch.randn(8, 256)
+    fake.calls.clear()
+    for b in bases:
+        b.mxfp4_quant_state().matmul(x, b.weight_packed)
+    assert fake.calls == ["fwd"] * 3
+
+
+def test_blocks_that_stay_on_the_card_are_counted(monkeypatch, fake):
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "0")
+    model, _ = _tight(monkeypatch)
+    assert gp.prepare_gguf_int8(model) == 0 and _first_step(_trainer(model)) == 0
+
+
+def test_grpo_after_sft_goes_back_to_the_cautious_rule(monkeypatch, fake, capsys):
+    model, base = _tight(monkeypatch)
+    gp.prepare_gguf_int8(model)
+    assert _first_step(_trainer(model)) == 1
+    capsys.readouterr()
+    assert _first_step(_trainer(model, "GRPOTrainer")) == 0
+    assert "the packed GGUF base stays as is" in capsys.readouterr().out
+    assert "_unsloth_gguf_int8_codes" not in base.__dict__
+    assert gp.prepare_gguf_int8(model) == 0
+    assert _first_step(_trainer(model)) == 1
+
+
+@pytest.mark.parametrize("mode", ["auto", "1", "GRPOTrainer"])
+def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, capsys):
+    from unsloth.models import _utils
+
+    if mode == "1":
+        monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
+    model, base = _tight(monkeypatch)
+    before = base.dequantize_weight(torch.float32).clone()
+    _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+    if mode == "1":
+        monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
+    assert gp.prepare_gguf_int8(model) == 1
+    seen = []
+
+    def step(self, model, inputs):
+        seen.append("_unsloth_gguf_int8_codes" in base.__dict__)
+        if seen[-1]:
+            raise torch.cuda.OutOfMemoryError("no room")
+        return "loss"
+
+    run = _utils._retry_step_on_oom(step)
+    trainer = _trainer(model, mode if mode == "GRPOTrainer" else "SFTTrainer")
+    if mode != "auto":
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            run(trainer, model, {})
+        assert seen == [True] and "_unsloth_gguf_int8_codes" in base.__dict__
+        return
+    assert run(trainer, model, {}) == "loss" and seen == [True, False]
+    out = capsys.readouterr().out
+    assert "Running this step again on the packed blocks" in out
+    assert "UNSLOTH_GGUF_LORA_INT8 = 0" in out and "= 1 always on int8" in out
+    assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
+    assert torch.equal(base.dequantize_weight(torch.float32), before)
+    assert gp.prepare_gguf_int8(model) == 0
+    gp.drop_gguf_int8_codes(model)
+    assert gp.prepare_gguf_int8(model) == 0 and "_unsloth_gguf_int8_codes" not in base.__dict__
+
+
+@pytest.mark.parametrize("sizes", [(3, 4, 5), (5, 4, 3)], ids = ["growing", "shrinking"])
+@pytest.mark.parametrize("fail_at", [0, 1, 2])
+def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at, sizes):
+    from unsloth.models import _utils
+
+    def train(fails):
+        model, base = _tight(monkeypatch)
+        _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+        torch.manual_seed(0)
+        model.extra = nn.ParameterList([nn.Parameter(torch.randn(6)) for _ in range(2)])
+        assert gp.prepare_gguf_int8(model) == 1
+        trainer = _trainer(model)
+        trainer._metrics = {"train": {"loss": []}}
+        batches = [{"x": torch.full((n,), i + 1.0)} for i, n in enumerate(sizes)]
+        seen, failed = [], []
+
+        def step(self, model, inputs):
+            i = int(inputs["x"][0]) - 1
+            seen.append((i, inputs["x"].clone()))
+            self._metrics["train"]["loss"].append(i)
+            first, second = model.extra
+            mask = torch.nn.functional.dropout(torch.ones(6), 0.5)
+            (first * mask * inputs["x"].sum()).sum().backward()
+            if fails and i == fail_at and "_unsloth_gguf_int8_codes" in base.__dict__:
+                failed.append(i)
+                raise torch.cuda.OutOfMemoryError("no room")
+            (
+                second * torch.nn.functional.dropout(torch.ones(6), 0.5) * inputs["x"].sum()
+            ).sum().backward()
+            return "loss"
+
+        run = _utils._retry_step_on_oom(step)
+        torch.manual_seed(7)
+        for batch in batches:
+            assert run(trainer, model, batch) == "loss"
+        assert failed == ([fail_at] if fails else [])
+        return [p.grad.clone() for p in model.extra], seen, trainer._metrics, torch.get_rng_state()
+
+    grads, seen, metrics, rng = train(True)
+    want, plain, want_metrics, want_rng = train(False)
+    assert all(torch.equal(a, b) for a, b in zip(grads, want))
+    assert metrics == want_metrics and torch.equal(rng, want_rng)
+    again = [x for i, x in seen if i == fail_at]
+    assert len(again) == 2 and torch.equal(*again) and len(seen) == len(plain) + 1
+
+
+@pytest.mark.parametrize("name, prepared", [("SFTTrainer", True), ("GRPOTrainer", False)])
+def test_the_trainer_decides_at_its_first_step(monkeypatch, fake, name, prepared):
+    from unsloth.models import _utils
+
+    class Trainer:
+        def training_step(
+            self,
+            model,
+            inputs,
+            num_items_in_batch = None,
+        ):
+            self.int8.append("_unsloth_gguf_int8_codes" in self.base.__dict__)
+            return "loss"
+
+    monkeypatch.setattr(Trainer.training_step, "__name__", "_unsloth_training_step", raising = False)
+    Trainer._unsloth_init_wrapped_for_accelerate_gas = True
+    _utils.patch_gradient_accumulation_fix(Trainer)
+    assert Trainer._unsloth_settles_int8_lora_auto and Trainer._unsloth_retries_oom_step
+    model, base = _tight(monkeypatch)
+    gp.prepare_gguf_int8(model)
+    trainer = type(name, (Trainer,), {})()
+    trainer.model, trainer.base, trainer.int8 = model, base, []
+    trainer.state = types.SimpleNamespace(global_step = 0)
+    trainer.args = types.SimpleNamespace(optim = "adamw_8bit", gradient_accumulation_steps = 1)
+    for _ in range(2):
+        assert trainer.training_step(model, {"input_ids": torch.ones(1, 4)}) == "loss"
+    assert trainer.int8 == [prepared, prepared]
+
+
+def test_a_trainer_without_a_model_still_steps():
+    from unsloth.models import _utils
+    run = _utils._retry_step_on_oom(lambda self, model, inputs: "loss")
+    assert run(types.SimpleNamespace(), None, {}) == "loss"

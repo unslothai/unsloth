@@ -71,10 +71,10 @@ def _kernel():
         L,
         R,
         scale,
-        HAS_VISIBLE: tl.constexpr,
-        D: tl.constexpr,
-        BM: tl.constexpr,
-        BN: tl.constexpr,
+        HAS_VISIBLE: tl.constexpr,  # VISIBLE is a [B, L, R] mask; else band + finite lse gate P
+        D: tl.constexpr,  # head dim, loaded whole as one tile (must be a power of two)
+        BM: tl.constexpr,  # query rows per program
+        BN: tl.constexpr,  # key columns per inner band step
     ):
         pid_m = tl.program_id(0)
         bh = tl.program_id(1)
@@ -220,6 +220,7 @@ def rel_bias_grad(
             BN = block_n,
             num_warps = 4,
             num_stages = 2,
+            enable_fp_fusion = True,
         )
     return drel
 

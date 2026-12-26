@@ -13,7 +13,7 @@ import time
 import uuid
 import weakref
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from utils.process_lifetime import pid_is_running
 
@@ -88,6 +88,10 @@ def _safetensors_dtype(name: str) -> Any:
         "BOOL": torch.bool,
         "F8_E4M3": getattr(torch, "float8_e4m3fn", None),
         "F8_E5M2": getattr(torch, "float8_e5m2", None),
+        "F8_E8M0": getattr(torch, "float8_e8m0fnu", None),
+        "U64": torch.uint64,
+        "U32": torch.uint32,
+        "U16": torch.uint16,
     }.get(str(name))
 
 
@@ -178,9 +182,11 @@ class TextEncoderReleaser:
         encoders: list[tuple[str, Any]],
         *,
         logger: Any = None,
+        should_release: Optional[Callable[[int], tuple[bool, str]]] = None,
     ) -> None:
         self._encoders = encoders
         self._logger = logger
+        self._should_release = should_release
         self._lock = threading.RLock()
         self._released = False
         self._snapshot: Optional[Path] = None
@@ -322,16 +328,23 @@ class TextEncoderReleaser:
                     if candidates:
                         break
                 tensor = self._tensor(key).detach()
+                # diffusion_te_fp32 holds bf16 weights as fp16 and converts them again after a reload.
+                held = tensor.dtype == torch.float16 and hasattr(
+                    self._slots[key][0], "_unsloth_te_fp16_state"
+                )
+                dtypes = (tensor.dtype, torch.bfloat16) if held else (tensor.dtype,)
                 for index, name in candidates[:_MAX_CANDIDATES]:
                     handle = self._source_handles[index]
                     try:
                         meta = handle.get_slice(name)
-                        if _safetensors_dtype(meta.get_dtype()) != tensor.dtype or tuple(
+                        if _safetensors_dtype(meta.get_dtype()) not in dtypes or tuple(
                             meta.get_shape()
                         ) != tuple(tensor.shape):
                             continue
                         with torch.no_grad():
-                            if _same_bytes(handle.get_tensor(name), tensor.to("cpu")):
+                            if _same_bytes(
+                                handle.get_tensor(name).to(tensor.dtype), tensor.to("cpu")
+                            ):
                                 self._from_source[key] = (index, name)
                                 break
                     except Exception:  # noqa: BLE001 - unreadable: snapshot this tensor instead
@@ -409,6 +422,14 @@ class TextEncoderReleaser:
         with self._lock:
             if self._released or not self._slots:
                 return 0
+            why = ""
+            if self._should_release is not None:
+                try:
+                    wanted, why = self._should_release(self.releasable_bytes)
+                except Exception:  # noqa: BLE001 - optional predicate
+                    return 0
+                if not wanted:
+                    return 0
             started = time.monotonic()
             try:
                 for _, encoder in self._encoders:
@@ -440,6 +461,8 @@ class TextEncoderReleaser:
             from_source = sum(
                 self._tensor_bytes(key) for key in self._from_source if key in self._slots
             )
+            if why:
+                self._note("info", "diffusion.text_encoder_release: %s", why)
             self._note(
                 "info",
                 "diffusion.text_encoder_release: released %.2f GB of text-encoder weights for the denoise (%.2f s; "
@@ -511,6 +534,25 @@ def _empty_device_cache() -> None:
             pass
 
 
+def _gguf_dense_cache_predicate(
+    pipe: Any, plan: Any
+) -> Optional[Callable[[int], tuple[bool, str]]]:
+    if release_override() is not None:
+        return None
+    if getattr(getattr(plan, "device_memory", None), "memory_kind", None) != "unified_memory":
+        return None
+    transformer = getattr(pipe, "transformer", None)
+    if transformer is None:
+        return None
+    from . import diffusion_gguf_dense_cache
+
+    if not diffusion_gguf_dense_cache.has_installed_cache(transformer):
+        return None
+    return lambda nbytes, model = transformer: diffusion_gguf_dense_cache.needs_extra_bytes(
+        model, nbytes
+    )
+
+
 def maybe_install(
     pipe: Any,
     plan: Any,
@@ -520,8 +562,12 @@ def maybe_install(
     """A releaser for ``pipe`` when ``plan`` calls for one (see ``release_wanted``), else None. Never raises."""
     try:
         wanted, reason = release_wanted(plan)
+        should_release: Optional[Callable[[int], tuple[bool, str]]] = None
         if not wanted:
-            return None
+            should_release = _gguf_dense_cache_predicate(pipe, plan)
+            if should_release is None:
+                return None
+            reason = "armed for unified-memory GGUF dense cache headroom"
         encoders = [
             (attr, getattr(pipe, attr))
             for attr in TEXT_ENCODER_ATTRS
@@ -529,13 +575,14 @@ def maybe_install(
         ]
         if not encoders:
             return None
-        releaser = TextEncoderReleaser(encoders, logger = logger)
+        releaser = TextEncoderReleaser(encoders, logger = logger, should_release = should_release)
         if not releaser._slots:
             releaser.close()
             return None
         if logger is not None:
             logger.info(
-                "diffusion.text_encoder_release: on for %s (%.2f GB): %s",
+                "diffusion.text_encoder_release: %s for %s (%.2f GB): %s",
+                "on" if wanted else "armed",
                 ", ".join(a for a, _ in encoders),
                 releaser.releasable_bytes / 1e9,
                 reason,

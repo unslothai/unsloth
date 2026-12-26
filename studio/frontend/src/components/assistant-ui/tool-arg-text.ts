@@ -36,8 +36,43 @@ export const isToolCallCancelled = (
   status?: ToolCallMessagePartStatus,
 ): boolean => status?.type === "incomplete" && status.reason === "cancelled";
 
-export function toolFallbackLabel(status?: ToolCallMessagePartStatus): string {
+const APPROVAL_OUTCOME_LABELS = {
+  cancelled: "Cancelled tool",
+  connection_changed: "Cancelled tool",
+  denied: "Denied tool",
+  expired: "Approval expired",
+  unattended: "Skipped tool",
+} as const;
+
+export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
+
+const unansweredApprovals = new Set<string>();
+
+// The server's outcome can miss a stopped reply, and never reaches a temporary chat.
+export function noteUnansweredApproval(approvalId: string | undefined): void {
+  if (approvalId) unansweredApprovals.add(approvalId);
+}
+
+export function approvalOutcomeOf(part: unknown): ApprovalOutcome | null {
+  const call = part as {
+    result?: unknown;
+    toolApprovalId?: string;
+    provenance?: { approval_outcome?: unknown };
+  } | null;
+  const outcome = call?.provenance?.approval_outcome;
+  if (typeof outcome === "string" && Object.hasOwn(APPROVAL_OUTCOME_LABELS, outcome))
+    return outcome as ApprovalOutcome;
+  return call?.result === undefined && unansweredApprovals.has(call?.toolApprovalId ?? "")
+    ? "cancelled"
+    : null;
+}
+
+export function toolFallbackLabel(
+  status?: ToolCallMessagePartStatus,
+  approvalOutcome?: ApprovalOutcome | null,
+): string {
   if (isToolCallCancelled(status)) return "Cancelled tool";
+  if (approvalOutcome) return APPROVAL_OUTCOME_LABELS[approvalOutcome];
   return isToolCallRunning(status) ? "Using tool" : "Used tool";
 }
 

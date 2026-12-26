@@ -595,7 +595,7 @@ async def transcribe(
             ),
             expected_text,
         )
-    # Without a model the multipart route runs its Transformers default, not the loaded one.
+    # Without a model the multipart route runs its default, not the loaded one.
     model, engine = await _resident_stt(caller, model)
     # A whisper.cpp id is shared with Transformers, so only the stored-audio route keeps that engine.
     if engine == "gguf" and not translate:

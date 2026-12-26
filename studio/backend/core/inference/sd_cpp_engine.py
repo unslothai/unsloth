@@ -27,7 +27,10 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils import binary_scan
+from utils.gpu_stop import begin_work, end_work, wake_card
 from utils.native_path_leases import child_env_without_native_path_secret
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -261,6 +264,7 @@ def _terminate(proc: "subprocess.Popen") -> None:
     # reap the killed child: callers raise right after _terminate
     try:
         proc.wait(timeout = 5)
+        wake_card()
     except Exception:  # noqa: BLE001 -- best-effort reap; never block teardown
         pass
 
@@ -295,16 +299,21 @@ def _lib_path_var() -> str:
 def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Child env with the binary dir on the library path for bundled libs; also strips the native-path lease secret so the child cannot mint grants."""
     env = child_env_without_native_path_secret(os.environ if base_env is None else base_env)
+    strip_torch_blas_env(env)
     var = _lib_path_var()
     bindir = str(Path(binary).resolve().parent)
     dirs = [bindir]
+    # After the caller's PATH, so an SDK or toolkit the user put on PATH still wins.
+    last = host_hip_sdk_dirs(bindir)
     if _needs_host_cuda_runtime(bindir):
-        dirs.extend(d for d in host_cuda_runtime_dirs() if d not in dirs)
+        llama = _llama_server_binary()
+        cuda = [d for d in host_cuda_runtime_dirs(llama or binary) if d != bindir]
+        if llama:
+            dirs += cuda
+        else:
+            last = [*cuda, *last]
     existing = env.get(var, "")
-    # After the caller's PATH, so an SDK the user put on PATH still wins.
-    env[var] = os.pathsep.join(
-        [*dirs, *([existing] if existing else []), *host_hip_sdk_dirs(bindir)]
-    )
+    env[var] = os.pathsep.join([*dirs, *([existing] if existing else []), *last])
     return env
 
 
@@ -334,12 +343,9 @@ def _llama_server_binary() -> Optional[str]:
         return None
 
 
-def host_cuda_runtime_dirs() -> list[str]:
-    """llama-server's CUDA runtime dirs. Its build dir is dropped off Windows: its libggml*.so share
-    sonames with the bundle's (Windows searches the executable's dir first)."""
-    binary = _llama_server_binary()
-    if not binary:
-        return []
+def host_cuda_runtime_dirs(binary: str) -> list[str]:
+    """CUDA runtime dirs llama-server's env gives ``binary`` (PyTorch's and the toolkit's). Its own dir is dropped off
+    Windows: llama.cpp's libggml*.so share sonames with the bundle's (Windows searches the executable's dir first)."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend, _llama_lib_dir
 
@@ -357,7 +363,7 @@ def host_cuda_runtime_dirs() -> list[str]:
             out.append(d)
         return out
     except Exception as exc:  # noqa: BLE001 -- a launch must not fail on a path lookup
-        logger.debug("sd.cpp: CUDA runtime dirs from llama.cpp unavailable: %s", exc)
+        logger.debug("sd.cpp: CUDA runtime dirs unavailable: %s", exc)
         return []
 
 
@@ -425,13 +431,9 @@ _IDENTITY_MEMO_MAX = 32
 _IDENTITY_MEMO_TTL_S = 60.0
 
 
-def _identity_key(binary: str) -> Optional[tuple[str, int, int, int]]:
-    """Keyed on st_mtime and st_ctime, since restored mtimes hide same-size replacements on POSIX; None when unreadable, so that candidate is never memoized."""
-    try:
-        st = os.stat(binary)
-    except OSError:
-        return None
-    return (str(Path(binary).resolve(strict = False)), st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity_key(binary: str) -> Optional[tuple]:
+    """(realpath, dev, ino, size, mtime_ns, ctime_ns), since restored mtimes hide same-size replacements; None when unreadable, so that candidate is never memoized."""
+    return binary_scan.file_identity(binary)
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:
@@ -641,6 +643,28 @@ def find_sd_server_binary() -> Optional[str]:
     )
 
 
+def _run_version(binary: str, env: dict, timeout: float) -> Optional[str]:
+    try:
+        with windows_loader_error_boxes_suppressed():
+            res = subprocess.run(
+                [binary, "--version"],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = timeout,
+                check = False,
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return text.splitlines()[0] if text else ""
+
+
 class SdCppEngine:
     """A thin handle over a located ``sd-cli`` binary. Holds no process: each generation is an
     independent one-shot run, so there is nothing to leak or clean up."""
@@ -660,25 +684,16 @@ class SdCppEngine:
             return None
         if self._version is not None:
             return self._version
-        try:
-            with windows_loader_error_boxes_suppressed():
-                res = subprocess.run(
-                    [self.binary, "--version"],
-                    capture_output = True,
-                    text = True,
-                    encoding = "utf-8",
-                    errors = "replace",
-                    timeout = timeout,
-                    check = False,
-                    env = runtime_env(self.binary),
-                    **windows_hidden_subprocess_kwargs(),
-                )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if res.returncode != 0:
-            return None
-        text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        self._version = text.splitlines()[0] if text else ""
+        env = runtime_env(self.binary)
+        # Shared across instances (the router builds a fresh engine per check); keyed on the
+        # binary's version and env, and only a success is kept so a repaired install is seen at once.
+        self._version = binary_scan.probe(
+            self.binary,
+            "sd_cli_version",
+            lambda: _run_version(self.binary, env, timeout),
+            extra = binary_scan.env_key(env),
+            keep = lambda value: value is not None,
+        )
         return self._version
 
     def generate(
@@ -879,6 +894,7 @@ class SdCppEngine:
 
         reader = threading.Thread(target = _drain, daemon = True)
         reader.start()
+        begin_work(proc.pid)
 
         deadline = None if timeout is None else time.monotonic() + float(timeout)
         stdout_done = False
@@ -909,6 +925,7 @@ class SdCppEngine:
         finally:
             if proc.poll() is None:
                 _terminate(proc)
+            end_work(proc.pid)
             if proc.poll() is not None:
                 forget_pid(proc.pid)
 

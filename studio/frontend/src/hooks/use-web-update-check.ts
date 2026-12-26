@@ -4,6 +4,7 @@
 import { getAuthToken } from "@/features/auth";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useState } from "react";
+import { create } from "zustand";
 
 // Once per launch, no polling.
 const WEB_UPDATE_CHECK_DELAY_MS = 5000;
@@ -28,21 +29,16 @@ const CHECKED_AT_KEY = "checked_at";
 
 type ApiObject = Record<string, unknown>;
 
-export type WebUpdateInstallSource =
-  | "pypi"
-  | "editable"
-  | "local_path"
-  | "vcs"
-  | "local_repo"
-  | "docker"
-  | "unknown";
-
 export interface WebUpdateStatus {
   currentVersion: string;
   latestVersion: string;
   installSource: "pypi";
   checkedAt: string;
 }
+
+export const useWebUpdateOffer = create<{ offer: WebUpdateStatus | null }>(
+  () => ({ offer: null }),
+);
 
 interface UseWebUpdateCheckOptions {
   enabled?: boolean;
@@ -140,9 +136,9 @@ export function useWebUpdateCheck({
     const timer = window.setTimeout(() => {
       fetchDisplayableUpdateStatus()
         .then((next) => {
-          if (!canceled && next && !isDismissed(next)) {
-            setStatus(next);
-          }
+          if (canceled) return;
+          useWebUpdateOffer.setState({ offer: next });
+          if (next && !isDismissed(next)) setStatus(next);
         })
         .catch(() => {});
       // Wins over delayMs too; the only caller passing one is a unit test not setting the global.

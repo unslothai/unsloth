@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
@@ -27,6 +29,8 @@ _MEDIA_KIND = {arb.DIFFUSION: "image", arb.VIDEO: "video"}
 image_swap_owns_chat_load_gate: ContextVar[bool] = ContextVar(
     "image_swap_owns_chat_load_gate", default = False
 )
+# Set by a chat load: kept chat models it evicts are claimed into it, to save off the arbiter lock.
+kept_to_save: ContextVar[Optional[list]] = ContextVar("kept_to_save", default = None)
 
 
 class MediaNeed(dict):
@@ -152,6 +156,210 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
+def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
+    """Host RAM the other models still hold that an image or video load (``owner``) unloads first (0 once they are
+    gone), for a download plan made before it. Only with one model at a time: the other modes may keep them. Never
+    raises. ``own_pipe``: ``owner``'s loaded pipeline, which the caller counts itself, with the staging pool both
+    engines share (a video caller its server processes too)."""
+    if current_policy() != "off":
+        return 0
+    try:
+        held = arb.residents()
+        total = 0
+        other = arb.VIDEO if owner == arb.DIFFUSION else arb.DIFFUSION
+        if other in held:
+            from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
+            total += pipeline_host_mib(_media_pipe(other))
+            if own_pipe is not None:
+                total = max(0, total - _idle_pinned_pool_mib())
+        if owner == arb.DIFFUSION:
+            # An idle H3 server ends as well when an image model loads.
+            return total + server_host_mib({*held, owner}, idle_h3 = True)
+        return total + server_host_mib({*held} - {owner})
+    except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
+        logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
+        return 0
+
+
+# Held while a poll walks a loaded pipeline's weights: its references would keep them through the unload's empty_cache().
+_sizing_lock = threading.Lock()
+
+
+def wait_for_sizing() -> None:
+    """For an unload that already dropped its state: returns once no poll holds the model's weights."""
+    with _sizing_lock:
+        pass
+
+
+def media_load_frees_host_mib() -> int:
+    """Host RAM an image or video load picked now gives back before it loads, for the model list. Nothing while several
+    models may stay loaded. Never raises; imports no engine."""
+    with _sizing_lock:
+        return _media_load_frees_host_mib()
+
+
+def _media_load_frees_host_mib() -> int:
+    try:
+        own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+        others = outgoing_host_mib(own)
+        if own is None or current_policy() != "off":
+            return others
+        from core.inference.diffusion_memory import pipeline_host_mib
+
+        return others + pipeline_host_mib(own)
+    except Exception as exc:  # noqa: BLE001 - unsized: the list judges by what is free now, as before
+        logger.debug("gpu_residency: could not size what a media load frees: %s", exc)
+        return 0
+
+
+# Rough CUDA context cost, paid on whichever card loads; uncounted, two identical cards would take turns.
+_CUDA_CONTEXT_MIB = 400
+
+
+def media_load_frees_vram_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} an image/video load frees first. Never raises; imports no engine, opens no CUDA context."""
+    freed: dict[int, int] = {}
+
+    def add(report: Any, scale: int = 1) -> None:
+        for gpu, amount in (report or {}).items():
+            if amount > 0:
+                freed[int(gpu)] = freed.get(int(gpu), 0) + int(float(amount) * scale)
+
+    try:
+        held = arb.residents()
+        if not held or current_policy() != "off":
+            return {}
+        routes = sys.modules.get("routes.inference")
+        if arb.CHAT in held and routes is not None:
+            slots = sys.modules.get("core.inference.model_slots")
+            kept = slots.resident() if slots else ()
+            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in kept)]
+            for llama in {id(llama): llama for llama in llamas}.values():
+                if llama.is_loaded:
+                    add(llama.gpu_footprint_gb(), 1024)
+        if any(owner in held for owner in MEDIA_OWNERS):
+            add(_own_cuda_mib())
+        for owner in MEDIA_OWNERS:
+            state = getattr(_media_engine(owner), "_state", None) if owner in held else None
+            server = getattr(state, "server", None)
+            if server is not None:
+                card = getattr(state, "physical_gpu_id", None)
+                if card is None:
+                    card = getattr(state, "split_physical_gpu_id", None)
+                add(server.reclaimable_params_vram_gb(card), 1024)
+        return {gpu: mib + _CUDA_CONTEXT_MIB for gpu, mib in freed.items()}
+    except Exception as exc:  # noqa: BLE001 - unsized: rank by what is free now, as before
+        logger.debug("gpu_residency: could not size the VRAM a media load frees: %s", exc)
+        return {}
+
+
+def _own_cuda_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} this process reserves for image/video models, less the document embedder (always loaded)."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return {}
+    from utils.hardware import hardware as hw
+
+    cards = hw.get_parent_visible_gpu_ids()[: int(torch.cuda.device_count())]
+    kept: dict[int, int] = {}
+    embedder = getattr(sys.modules.get("core.rag.embeddings"), "_model", None)
+    for weight in embedder.parameters() if embedder is not None else ():
+        if weight.device.type == "cuda":
+            kept[weight.device.index] = kept.get(weight.device.index, 0) + weight.nbytes
+    return {
+        int(card): max(0, int(torch.cuda.memory_reserved(o)) - kept.get(o, 0)) >> 20
+        for o, card in enumerate(cards)
+    }
+
+
+def outgoing_server_host_bytes() -> int:
+    """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
+    at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
+    added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
+    alone = current_policy() == "off"
+    try:
+        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
+    except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
+        logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
+        return 0
+
+
+def _media_pipe(owner: str) -> Any:
+    return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
+
+
+def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
+    """Private RAM of the server processes that end with the ``owners``' loaded models, each process once."""
+    servers = []
+    if arb.DIFFUSION in owners:
+        servers.append(
+            getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)
+        )
+    if arb.VIDEO in owners:
+        servers.append(getattr(_media_pipe(arb.VIDEO), "_unsloth_ltx25_encoder", None))
+    if arb.VIDEO in owners or idle_h3:
+        h3 = sys.modules.get("core.inference.video_minimax_h3")
+        servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
+    routes = sys.modules.get("routes.inference")
+    if arb.CHAT in owners and routes is not None:
+        servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
+        slots = sys.modules.get("core.inference.model_slots")
+        for slot in slots.resident() if slots else ():
+            servers += [slot.llama, slot.orchestrator]
+    return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
+
+
+def _server_pid(server: Any) -> Optional[int]:
+    return getattr(getattr(server, "_process", None) or getattr(server, "_proc", None), "pid", None)
+
+
+def _private_host_mib(server: Any) -> int:
+    """MiB of RAM the exit of ``server``'s process frees. Not its file pages: those already count as available."""
+    pid = _server_pid(server)
+    if not pid:
+        return 0
+    try:
+        if sys.platform.startswith("linux"):
+            # RssShmem has the weights the driver page-locked (measured: a llama-server without memory mapping).
+            with open(f"/proc/{pid}/status", encoding = "utf-8") as status:
+                rss = {
+                    ln.split(":")[0]: int(ln.split()[1]) for ln in status if ln.startswith("Rss")
+                }
+            shared = rss.get("RssShmem", 0)
+            try:
+                shared -= _ram_disk_kib(pid) if shared else 0
+            except Exception:  # noqa: BLE001 - the maps are unreadable: count only what is surely its own
+                shared = 0
+            return (rss["RssAnon"] + max(0, shared)) >> 10
+        import psutil
+
+        info = psutil.Process(pid).memory_info()
+        # Windows: committed and in RAM, so neither free RAM nor the commit limit is promised more than it gets.
+        # macOS has no such split (rss includes file pages): nothing.
+        return min(int(info.rss), int(getattr(info, "private", 0))) >> 20
+    except Exception:  # noqa: BLE001 - gone or unreadable
+        return 0
+
+
+def _ram_disk_kib(pid: int) -> int:
+    """KiB of files on a RAM disk that ``pid`` maps: they count as its shared memory and stay when it ends."""
+    from core.inference.diffusion_small_host import _RAM_FILESYSTEMS, _fs_type
+
+    sizes: dict[str, int] = {}
+    with open(f"/proc/{pid}/maps", encoding = "utf-8", errors = "replace") as maps:
+        for line in maps:
+            parts = line.split(None, 5)
+            path = parts[5].rstrip("\n") if len(parts) == 6 else ""
+            # "/dev/zero (deleted)" is page-locked memory, no file.
+            if not path.startswith("/") or path.endswith(" (deleted)"):
+                continue
+            if not path.startswith("/dev/") or path.startswith("/dev/shm/"):
+                start, end = parts[0].split("-")
+                sizes[path] = sizes.get(path, 0) + (int(end, 16) - int(start, 16) >> 10)
+    big = {path: kib for path, kib in sizes.items() if kib >= 16 << 10}
+    return sum(kib for path, kib in big.items() if _fs_type(path) in _RAM_FILESYSTEMS)
+
+
 def _media_engine(owner: str) -> Any:
     from core.inference.media_keepwarm import engine_if_imported
     return engine_if_imported(owner)
@@ -172,29 +380,6 @@ def _media_busy(owner: str) -> tuple[bool, bool]:
         return loading, bool(progress.get("active")) or outstanding
     except Exception:  # noqa: BLE001
         return True, True
-
-
-def summarize_resident_media() -> dict[str, Any]:
-    """Report the resident image and video models. Never raises."""
-    summary: dict[str, Any] = {}
-    records = {}
-    try:
-        records = _media_records()
-        resident = arb.residents()
-    except Exception:  # noqa: BLE001
-        resident = {}
-    for owner in MEDIA_OWNERS:
-        loading, generating = _media_busy(owner) if owner in resident else (False, False)
-        summary[owner] = {
-            "resident": owner in resident,
-            "gpus": sorted(resident.get(owner) or ()),
-            "loading": loading,
-            "generating": generating,
-            "priced": owner in records,
-        }
-    summary["loading"] = any(summary[owner]["loading"] for owner in MEDIA_OWNERS)
-    summary["held_mib"] = media_held_mib()
-    return summary
 
 
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
@@ -252,33 +437,240 @@ def _pipeline_complete(
     root: Any,
     *,
     without_transformer: bool = False,
+    root_text_encoder_files: Any = (),
 ) -> bool:
     """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
+    excluded = ("transformer",) if without_transformer else ()
+    # Pricing only: a cached pre-cast encoder this request loads stands in for the text_encoder/ shards.
+    fixed = _fixed_component_folders(fam)
+    if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
+        if fixed is None:
+            # The check below skips an excluded component entirely, but its config is still read.
+            import json
+            from pathlib import Path
+
+            try:
+                payload = json.loads(
+                    (Path(root) / "text_encoder" / "config.json").read_text(encoding = "utf-8")
+                )
+            except (OSError, ValueError):
+                return False
+            if not isinstance(payload, dict):
+                return False
+        excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
         _base_manifest_name(fam),
-        excluded_components = ("transformer",) if without_transformer else (),
-        fixed_component_folders = _fixed_component_folders(fam),
+        excluded_components = excluded,
+        fixed_component_folders = fixed,
     )
 
 
-def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
-    """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
-    its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
-    from core.inference.diffusion import DiffusionBackend as DB
+def _te_quant_request(request: Any) -> Optional[str]:
+    """The encoder precision the loader resolves: a pinned cached encoder replaces the requested one."""
+    return getattr(request, "require_cached_text_encoder", None) or getattr(
+        request, "text_encoder_quant", None
+    )
 
+
+def _planned_root_text_encoder_files(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+    base: Any = None,
+) -> dict:
+    """Candidate filenames (lowercased) of the pre-cast root text encoder this request resolves
+    to, each mapped to the cached copy the loader reads (None when the source has no location
+    to check); empty when it loads dense.
+
+    The resolved source's own candidates, so an automatic int8 pick (which drops the fp8
+    fallbacks) prices only the int8 file, never an fp8 checkpoint the loader will not read."""
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import (
+        TE_PREQUANT_SCHEMES,
+        _cache_only_scope,
+        te_candidate_filenames,
+        te_prequant_sources_for_base,
+    )
+
+    try:
+        planned, _auto = resolve_te_quant_request(
+            _te_quant_request(request),
+            getattr(fam, "te_quant_auto", None),
+        )
+        if planned not in TE_PREQUANT_SCHEMES:
+            return {}
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        with _cache_only_scope(True):
+            sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        source = sources.get("text_encoder") if isinstance(sources, dict) else None
+        if source is None:
+            return {}
+        names = te_candidate_filenames(source)
+        if not names and getattr(source, "kind", None) == "path":
+            names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
+        kind = getattr(source, "kind", None)
+        location = getattr(source, "location", None)
+        if kind == "path":
+            from pathlib import Path
+
+            path = Path(os.path.expanduser(str(location or "")))
+            if not location or not path.is_file():
+                return {}
+            return {str(name).lower(): str(path) for name in names if name}
+        if kind == "repo":
+            from core.inference.diffusion_prequant import _first_mirrored
+            from core.inference.diffusion_te_prequant import (
+                _cached_pick_path,
+                _cached_qwen_encoder,
+                te_candidate_is_readable,
+                te_prequant_mirror_path,
+            )
+
+            if getattr(request, "require_cached_text_encoder", None):
+                source = _cached_qwen_encoder(source, base, planned) or source
+            if getattr(source, "cached_snapshot_path", None):
+                # The loader pins this copy even after refs/main moved to a snapshot without it.
+                pinned = _cached_pick_path(source)
+                return {str(source.filename).lower(): pinned} if pinned else {}
+            found = {}
+            for name in names:
+                if not name or not te_candidate_is_readable(name):
+                    continue
+                hit = (
+                    te_prequant_mirror_path(location, name)
+                    or _first_mirrored(location, [name], te_candidate_is_readable)
+                    or _cached_pick(str(location), name)
+                )
+                if hit is not None:
+                    found[str(name).lower()] = str(hit)
+            return found
+        return {str(name).lower(): None for name in names if name}
+    except Exception as exc:  # noqa: BLE001 - an unresolvable request stays unpriced on dense side
+        logger.warning("gpu_residency: could not resolve root text encoder files: %s", exc)
+        return {}
+
+
+def _root_text_encoder_bytes(
+    fam: Any,
+    root: Any,
+    candidates: Any = None,
+) -> int:
+    """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
+    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached. With ``candidates``,
+    only those resolved-source filenames count, sized at the resolved copy when one is known."""
+    from pathlib import Path
+
+    if isinstance(candidates, dict):
+        resolved = [path for path in candidates.values() if path]
+        if resolved:
+            try:
+                return max(Path(path).stat().st_size for path in resolved)
+            except OSError:
+                return 0
+    if candidates is not None:
+        names = {str(name).lower() for name in candidates if name}
+    else:
+        from core.inference.diffusion_te_prequant import (
+            TE_INT8_CONVROT_FILES,
+            te_prequant_repo_stem,
+        )
+
+        names = {
+            (te_prequant_repo_stem(str(row[2]), "text_encoder", scheme) + ext).lower()
+            for row in getattr(fam, "te_prequant_repos", ()) or ()
+            if len(row) >= 3 and row[1] == "text_encoder"
+            for scheme in ("fp8", "int8")
+            for ext in (".safetensors", ".pt")
+        }
+        convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
+        if convrot:
+            names.add(str(convrot[1]).lower())
+    try:
+        return max(
+            (
+                f.stat().st_size
+                for f in Path(root).iterdir()
+                if f.name.lower() in names and f.is_file()
+            ),
+            default = 0,
+        )
+    except OSError:
+        return 0
+
+
+def _auto_te_may_keep_bf16(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+) -> bool:
+    """Whether an automatic encoder pick may keep the dense bf16 encoder on this card. The loader does that only on
+    discrete VRAM (te_bf16_auto_fits); an unanswerable probe reads as True."""
+    from core.inference.diffusion_precision import te_bf16_auto_wanted
+
+    if not te_bf16_auto_wanted(
+        _te_quant_request(request),
+        getattr(fam, "name", None),
+        getattr(fam, "te_quant_auto", None),
+        "pipeline",
+    ):
+        return False
+    try:
+        from core.inference.diffusion_device import (
+            diffusion_device_scope,
+            resolve_diffusion_device_target,
+        )
+        from core.inference.diffusion_memory import snapshot_device_memory
+
+        # The memory read follows the current CUDA device.
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if gpu_ordinal is not None
+                else resolve_diffusion_device_target()
+            )
+            return snapshot_device_memory(target).memory_kind == "discrete_vram"
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _prequant_transformer_bytes(
+    fam: Any, request: Any, dirs: list, gpu_ordinal: Optional[int]
+) -> Optional[int]:
+    """Bytes of the denoiser a load reads for a base pipeline without its own transformer: the prequantized file its
+    plan seeds from, else the bf16 weights. None for a LoRA or a bf16 request, or when no seed is on disk."""
     quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
-    repos = dict(getattr(fam, "prequant_repos", ()) or ())
-    if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
+    path = (getattr(request, "transformer_prequant_path", None) or "").strip()
+    if quant not in ("auto", "int8", "fp8") or getattr(request, "loras", None):
+        return None
+    if not (path or getattr(fam, "prequant_repos", ())):
         return None
     if not any(_pipeline_complete(fam, d, without_transformer = True) for d in dirs):
         return None
+    scheme = _planned_seed_scheme(fam, request, gpu_ordinal)
+    if scheme and path:
+        return os.path.getsize(os.path.expanduser(path))
+    seed = _cached_seed_bytes(fam, request, scheme) if scheme else None
+    if seed or (quant != "auto" and not path):
+        return seed
+    seed = _cached_seed_bytes(fam, request, "int8") or _cached_seed_bytes(fam, request, "fp8")
+    bf16 = _bf16_component_bytes(fam, request.model_path, 0)
+    return max(seed, bf16) if seed and bf16 else None
+
+
+def _cached_seed_bytes(fam: Any, request: Any, scheme: str) -> Optional[int]:
+    """Bytes of the family's hosted ``scheme`` denoiser on disk, None when it is not."""
+    from core.inference.diffusion import DiffusionBackend as DB, _transformer_folder_complete
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
-    scheme = "int8" if quant == "auto" else quant
     try:
         source = resolve_prequant_source(
             fam, scheme, base_repo = getattr(request, "model_path", None)
@@ -288,12 +680,14 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     location = (
         getattr(source, "location", None) if getattr(source, "kind", None) == "repo" else None
     )
-    location = location or repos.get(scheme)
+    location = location or dict(getattr(fam, "prequant_repos", ()) or ()).get(scheme)
     # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
     names = set(candidate_filenames_of(source)) if source is not None else set()
     sizes: dict[str, int] = {}
+    complete: list[bool] = []
 
     def grab(d):
+        complete.append(_transformer_folder_complete(d / "transformer"))
         found = {
             rel: size
             for rel, size in DB._local_dir_weight_sizes(d, exclude_transformer = False).items()
@@ -305,9 +699,74 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
 
     if location:
         DB._union_over_cached_revs(location, grab)
-    folder = sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
+    # A shard left by an interrupted download is not a denoiser.
+    folder = (
+        sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
+        if any(complete)
+        else 0
+    )
     # The loader reads one root checkpoint (a .pt and its .safetensors successor may both be cached).
     return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
+
+
+def _bf16_component_bytes(fam: Any, repo: str, index: int) -> Optional[int]:
+    """Loaded bf16 bytes of an uncached component (0 denoiser, 1 text encoders) from Studio's size table."""
+    from core.inference.diffusion_auto_policy import family_bf16_components_gb
+
+    sizes = family_bf16_components_gb(fam, repo)
+    return int(sizes[index] * 1e9) if sizes else None
+
+
+def _mac_computes_in_fp32(gpu_ordinal: Optional[int]) -> bool:
+    """Whether the load runs on a Mac without bf16, where a pre-cast file's dense tensors double."""
+    try:
+        import torch
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+    except Exception:  # noqa: BLE001 - unresolved: the engine choice already priced or refused it
+        return False
+    return (
+        getattr(target, "device", None) == "mps" and getattr(target, "dtype", None) is torch.float32
+    )
+
+
+def _planned_seed_scheme(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> Optional[str]:
+    """The pre-cast denoiser scheme the loader's own plan reads here (int8 or fp8); None when it fetches bf16
+    (Speed off, ROCm families without an int8 row)."""
+    raw = getattr(request, "transformer_quant", None)
+    path = getattr(request, "transformer_prequant_path", None)
+    explicit = str(raw or "auto").strip().lower()
+    if explicit != "auto" and not path:
+        return explicit
+    from core.inference.diffusion import get_diffusion_backend
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import _cache_only_scope
+
+    local_files_only = bool(getattr(request, "local_files_only", False))
+    with _cache_only_scope(local_files_only):
+        te_quant, _auto = resolve_te_quant_request(
+            _te_quant_request(request), getattr(fam, "te_quant_auto", None)
+        )
+        scheme = get_diffusion_backend()._pipeline_planned_denoiser_scheme(
+            fam,
+            base = request.model_path,
+            kind = "pipeline",
+            transformer_quant = raw,
+            speed_mode = getattr(request, "speed_mode", None),
+            memory_mode = getattr(request, "memory_mode", None),
+            cpu_offload = bool(getattr(request, "cpu_offload", False)),
+            transformer_prequant_path = path,
+            gpu_ordinal = gpu_ordinal,
+            repo_id = request.model_path,
+            fast_accum = getattr(request, "transformer_quant_fast_accum", None),
+            text_encoder_quant = te_quant,
+            local_files_only = local_files_only,
+        )
+    return scheme if scheme in ("int8", "fp8") else None
 
 
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
@@ -337,6 +796,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
@@ -346,6 +806,21 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     fam = detect_family_for_pick(repo, name, request.family_override)
     if fam is None:
         return None
+    blocker = mlx_load_blocker(
+        transformer_quant = getattr(request, "transformer_quant", None),
+        text_encoder_quant = getattr(request, "text_encoder_quant", None),
+    )
+    outgrows_mac = gguf_outgrows_mac(
+        fam,
+        repo,
+        name,
+        model_kind = kind,
+        base_repo = request.base_repo,
+        with_loras = has_active_loras(getattr(request, "loras", None)),
+        load_blocker = blocker,
+        allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
+        allow_network = False,
+    )
     engine = predict_engine(
         fam,
         model_kind = kind,
@@ -353,10 +828,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         gguf_filename = name,
         engine = getattr(request, "engine", None),
         with_loras = has_active_loras(getattr(request, "loras", None)),
-        mlx_blocker = mlx_load_blocker(
-            transformer_quant = getattr(request, "transformer_quant", None),
-            text_encoder_quant = getattr(request, "text_encoder_quant", None),
-        ),
+        mlx_blocker = blocker,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
     )
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)
@@ -378,12 +851,82 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        if not any(_pipeline_complete(fam, d) for d in dirs):
-            prequant = _prequant_transformer_bytes(fam, request, dirs)
+        root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+        if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
+            prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal)
             if prequant is None:
+                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        te_root = max(
+            (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
+            default = 0,
+        )
+        if (prequant or (root_te_files and te_root)) and _mac_computes_in_fp32(gpu_ordinal):
+            logger.info("gpu_residency: %s widens a pre-cast file to fp32 here; unpriced", repo)
+            return None
+        if root_te_files:
+            if te_root:
+                # At loaded width, like the rest of the base: Lumina's files are fp32.
+                dense_te = (
+                    resident_bytes_from_declared(
+                        repo,
+                        [item for item in files.items() if item[0].startswith("text_encoder/")],
+                    )
+                    or 0
+                )
+                files = {
+                    rel: size
+                    for rel, size in files.items()
+                    if "/" in rel and not rel.startswith("text_encoder/")
+                }
+                encoder_bytes = te_root
+                try:
+                    from core.inference.diffusion_precision import (
+                        resolve_te_quant_request,
+                        te_bf16_auto_can_fetch,
+                    )
+                    from core.inference.diffusion_te_prequant import te_dense_sibling_gb
+
+                    _planned, _auto = resolve_te_quant_request(
+                        _te_quant_request(request),
+                        getattr(fam, "te_quant_auto", None),
+                    )
+                    # The loader can fall back to a cached dense encoder for any request.
+                    dense_cached = any(
+                        _pipeline_complete(fam, d, without_transformer = True) for d in dirs
+                    )
+                    keep_bf16 = (
+                        _auto
+                        and not dense_cached
+                        and te_bf16_auto_can_fetch(getattr(request, "local_files_only", False))
+                        and _auto_te_may_keep_bf16(fam, request, gpu_ordinal)
+                    )
+                except Exception as exc:  # noqa: BLE001 - conservative fallback on resolver error
+                    logger.warning(
+                        "gpu_residency: could not resolve text encoder quant for %s: %s", repo, exc
+                    )
+                    dense_cached, keep_bf16 = True, False
+                if dense_cached:
+                    encoder_bytes = max(te_root, dense_te)
+                elif keep_bf16:
+                    # The loader may fetch and keep the uncached bf16 encoder here.
+                    bf16 = _bf16_component_bytes(fam, repo, 1)
+                    if bf16 is None:
+                        logger.info(
+                            "gpu_residency: %s may load an unsized dense text encoder; unpriced",
+                            repo,
+                        )
+                        return None
+                    # The table counts every encoder; the dense siblings are still in ``files``.
+                    bf16 -= int(te_dense_sibling_gb(fam, "int8") * 1e9)
+                    encoder_bytes = max(te_root, bf16)
+                prequant += encoder_bytes
+        elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
+            logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
+            return None
+        files = {rel: size for rel, size in files.items() if "/" in rel}
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib
@@ -919,7 +1462,7 @@ def foreign_on(owner: str, account_id: Optional[str]) -> int:
             return active_generations.foreign_count(account_id)
         if owner == arb.DIFFUSION:
             from hub.services.models import account_access
-            if account_access.generation_is_foreign("diffusion"):
+            if account_access.generation_is_foreign("diffusion", riders = True):
                 return 1
             return 0
         if owner == arb.VIDEO:
@@ -1055,7 +1598,12 @@ def _free_steps(
         if victims:
             reports = {id(victim): _kept_slot_report(victim) for victim in victims}
             # A slot a request reached since it was picked stays loaded, so it isn't reported.
-            dropped = model_slots.evict_these(victims) or []
+            to_save = kept_to_save.get()
+            if to_save is None:
+                dropped = model_slots.evict_these(victims) or []
+            else:
+                dropped = model_slots.claim_to_save(victims)
+                to_save += dropped
             _record_evicted([reports[id(victim)] for victim in dropped], evicted, freed)
             if dropped and done():
                 return freed
@@ -1218,6 +1766,18 @@ def _claim_holds_anything(name: str) -> bool:
     return arb._chat_occupied() if name == arb.CHAT else arb._media_occupied(name)
 
 
+def _release_video_dense_weights(owner: str) -> None:
+    """Apple MPS: a video GGUF's kept dequantised weights are in no admitted price, so they go before another model is
+    fitted beside it. A clip already rendering finishes without them; an idle model refills on its next clip."""
+    dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
+    if dense is None:
+        return
+    try:
+        dense.release_kept(f"{owner} is loading", refill = not _media_busy(arb.VIDEO)[1])
+    except Exception as exc:  # noqa: BLE001 - the fit check then prices what is left
+        logger.warning("gpu_residency: could not release the video dense weights: %s", exc)
+
+
 def coreside_locked(
     owner: str,
     *,
@@ -1261,6 +1821,7 @@ def coreside_locked(
 
     if not kept:
         return
+    _release_video_dense_weights(owner)
     if owner in MEDIA_OWNERS and arb.CHAT in kept and chat_load_in_flight():
         # Its size isn't known until it launches.
         if policy == "always":

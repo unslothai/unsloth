@@ -1262,7 +1262,9 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        return None
+        from core.inference.science_packages import add_what_model_code_imports
+        refusal = add_what_model_code_imports(decision)
+        return {"error": refusal} if refusal else None
     return {
         "error": (
             f"{decision.blocked_message()}\n\n{decision.findings_summary}"
@@ -2645,7 +2647,7 @@ def _mlx_audio_rows(
 
     if not ensure_audio_decoding():
         raise RuntimeError(
-            "No audio decoder is available: install the audio runtime (librosa and soundfile)."
+            "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
     columns = resolve_audio_columns(dataset, custom_format_mapping)
     audio_col, text_col = columns["audio_col"], columns["text_col"]
@@ -2693,8 +2695,9 @@ def _adapt_for_mlx_vlm(
     resize = None,
     image_layout = None,
     hub = None,
+    turn_fields = False,
 ):
-    """mlx-vlm needs images at top level to build pixel_values, not inside message content."""
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
     adapted = []
     for item in items:
         images = []
@@ -2727,10 +2730,13 @@ def _adapt_for_mlx_vlm(
                         )
                     else:
                         new_content.append(part)
-                messages.append({"role": msg["role"], "content": new_content})
+                turn = msg if turn_fields else {"role": msg["role"]}
+                messages.append({**turn, "content": new_content})
             else:
                 messages.append(msg)
         out = {"messages": messages}
+        if turn_fields and item.get("tools"):
+            out["tools"] = item["tools"]
         placeholders = sum(
             1
             for msg in messages
@@ -3140,7 +3146,7 @@ def _prepare_mlx_output_dir(
     )
 
 
-def _setup_mlx_tracking(trainer, config, output_dir, send):
+def _setup_mlx_tracking(trainer, config, send):
     wandb_run = None
     tb_writer = None
     if config.get("enable_wandb", False):
@@ -3181,8 +3187,8 @@ def _setup_mlx_tracking(trainer, config, output_dir, send):
                 )
                 return None
             try:
-                tb_dir = config.get("tensorboard_dir") or f"{output_dir}/runs"
-                return SummaryWriter(log_dir = tb_dir)
+                from core.training.training import tensorboard_run_dir
+                return SummaryWriter(log_dir = str(tensorboard_run_dir(config)))
             except Exception as e:
                 send("status", status_message = f"tensorboard init failed: {e}")
                 return None
@@ -3849,6 +3855,7 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
+                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3877,6 +3884,12 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
+                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                    )
+                else:
+                    eval_errors = ev_info.get("errors", [])
+                    raise ValueError(
+                        f"Eval VLM dataset format conversion failed: {'; '.join(eval_errors)}"
                     )
 
         elif format_type:
@@ -4208,7 +4221,7 @@ def _run_mlx_training(
                 ),
             )
 
-    wandb_run, tb_writer = _setup_mlx_tracking(trainer, config, output_dir, _send)
+    wandb_run, tb_writer = _setup_mlx_tracking(trainer, config, _send)
 
     _send("status", status_message = f"Training {model_name}...")
 
@@ -4523,6 +4536,26 @@ _TRAINING_ENV_TOGGLES = (
 )
 
 
+# "auto" sets nothing, so a user-set UNSLOTH_BLOCK_CUDAGRAPHS or Unsloth's auto mode applies.
+_BLOCK_CUDA_GRAPHS_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_block_cuda_graphs(config: dict) -> None:
+    choice = str(config.get("block_cuda_graphs") or "auto").strip().lower()
+    value = _BLOCK_CUDA_GRAPHS_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = value
+
+
+def _apply_grpo_kl_cap(config: dict) -> None:
+    """GRPO only; unset leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
+    if config.get("rl_method") != "grpo":
+        return
+    kl_cap = (config.get("grpo") or {}).get("kl_cap")
+    if kl_cap:
+        os.environ["UNSLOTH_GRPO_KL_CAP"] = str(kl_cap)
+
+
 def _apply_training_env_toggles(config: dict) -> None:
     for key, env in _TRAINING_ENV_TOGGLES:
         if config.get(key) is True:
@@ -4577,6 +4610,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
+    _apply_block_cuda_graphs(config)
+    _apply_grpo_kl_cap(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -4886,10 +4921,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     install_torchao_windows_rocm_stub()
 
-    # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
-    from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+    # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256 (Gemma 4 global layers): use math.
+    from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-    install_windows_rocm_wide_head_sdpa_guard(logger)
+    install_rocm_wide_head_sdpa_guard(logger)
 
     # Single-GPU never inits the process group, but transformers/trl import these torch.distributed attrs anyway.
     _td_stubs = {
@@ -5420,9 +5455,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if is_preference
         else None
     )
-    if is_preference:
-        # Not planned for paired forwards yet; the route refuses it, this keeps a stale config safe.
-        config["offload_layers"] = 0
     if is_grpo:
         # Layer offload is not planned for generation, and vLLM must be loaded with the model.
         config["offload_layers"] = 0
@@ -6019,6 +6051,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             max_grad_norm = config.get("max_grad_norm"),
             adam_beta1 = config.get("adam_beta1"),
             adam_beta2 = config.get("adam_beta2"),
+            label_smoothing_factor = config.get("label_smoothing_factor"),
+            neftune_noise_alpha = config.get("neftune_noise_alpha"),
             is_cpt = is_cpt,
             resume_from_checkpoint = resume_from_checkpoint,
         )
@@ -6118,11 +6152,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
 
 def _grpo_model_error(trainer, label: str = "GRPO") -> Optional[str]:
-    """GRPO and DPO / ORPO / KTO train text causal LMs; the probe has already classified the model."""
+    """GRPO and DPO / ORPO / KTO train text and vision models from text; the probe has already classified the run."""
     if getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False):
-        return f"{label} in Studio trains text-only models for now; this is a vision / multimodal model."
+        return f"{label} in Studio trains vision models on text only; this dataset has images or audio."
     if getattr(trainer, "_audio_type", None) or getattr(trainer, "is_audio", False):
-        return f"{label} in Studio trains text-only models for now; this is an audio model."
+        return f"{label} in Studio trains text and vision models; this is an audio model."
     if getattr(trainer, "diffusion_lm_profile", None):
         return f"{label} is not available for text-diffusion models."
     return None

@@ -31,8 +31,11 @@ from core.inference.sd_cpp_engine import (
     _sd_cpp_command_summary,
     _verbose_native_logs,
     binary_accelerator,
+    iter_sd_cpp_records,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
+from utils import gpu_stop
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
     adopt_pid,
@@ -69,6 +72,12 @@ _TOTAL_PARAMS_VRAM_RE = re.compile(
 _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
+
+# Its line per module: "[I]  DiT  params N MiB, compute reserve M MiB -> compute MTL0, params MTL0" (or cpu, disk).
+_AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
+
+# Short of RAM, a CPU decode drops the model first; the next request reads it from disk again.
+_MODEL_DROPPED_RE = re.compile(r"\breleased \S+ MB of idle weights from RAM before VAE decoding\b")
 
 _TERMINAL_OK = "completed"
 _TERMINAL_FAIL = "failed"
@@ -175,6 +184,8 @@ class SdCppServer:
         self._process: Optional[subprocess.Popen] = None
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
+        self._weights_on_device: Optional[bool] = None
+        self.model_dropped = False  # by the last request, for its decode
         # Bounded tail buffer shared by the drain thread (appends) and readers (diagnostics).
         self._tail: deque[str] = deque(maxlen = 200)
         self._lines_seen = 0
@@ -189,10 +200,13 @@ class SdCppServer:
         # trust_env=False: loopback-only client must not route through HTTP(S)_PROXY.
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
         self._scratch_dir: Optional[str] = None
+        self.lora_copies = KeptLoraCopies()
         self._vid_gen_features: Optional[dict] = None
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
         self._stopped = False
+        # This client ended a healthy process to stop a job: the backend may start it again.
+        self.ended_for_job = False
         atexit.register(self.stop)
 
     @property
@@ -312,6 +326,8 @@ class SdCppServer:
             self._tail.clear()
             self._resident_params_vram_gb = None
             self._planned_free_vram_mib = {}
+            self._weights_on_device = None
+            self.model_dropped = False
             self._spawn_error: Optional[Exception] = None
             spawned = threading.Event()
 
@@ -371,6 +387,8 @@ class SdCppServer:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     pass
+                # Nobody stops a server that exited by itself.
+                self.lora_copies.close()
 
             self._stdout_thread = threading.Thread(
                 target = _own_process, daemon = True, name = "sd-server-owner"
@@ -502,7 +520,8 @@ class SdCppServer:
         """Drains stdout (no deadlock); keeps a tail, feeds each line to the step callback."""
         try:
             assert proc.stdout is not None
-            for raw in proc.stdout:
+            # By record: the engine ends a progress text without a line break, so a line read gets it one step late.
+            for raw in iter_sd_cpp_records(proc.stdout):
                 line = raw.rstrip()
                 if not line:
                     continue
@@ -516,6 +535,12 @@ class SdCppServer:
                 match = _AUTO_FIT_DEVICE_FREE_RE.search(line)
                 if match is not None:
                     self._planned_free_vram_mib[match.group(1)] = int(match.group(2))
+                match = _AUTO_FIT_MODULE_RE.search(line)
+                if match is not None:
+                    same = match.group(1) == match.group(2)
+                    self._weights_on_device = same and self._weights_on_device is not False
+                if _MODEL_DROPPED_RE.search(line) is not None:
+                    self.model_dropped = True
                 logger.debug("[sd-server] %s", line)
                 cb = self._step_listener
                 if cb is not None:
@@ -538,6 +563,11 @@ class SdCppServer:
     def planned_free_vram_mib(self) -> dict[str, int]:
         """Free VRAM per device (``{"CUDA0": 6666}``) from sd.cpp's startup auto-fit plan; empty without one."""
         return dict(self._planned_free_vram_mib)
+
+    @property
+    def weights_on_device(self) -> Optional[bool]:
+        """Whether that plan keeps every module's weights on the device that computes it; None without a plan."""
+        return self._weights_on_device
 
     def reclaimable_params_vram_gb(
         self, physical_gpu_id: Optional[int]
@@ -575,6 +605,7 @@ class SdCppServer:
         if self._scratch_dir:
             shutil.rmtree(self._scratch_dir, ignore_errors = True)
             self._scratch_dir = None
+        self.lora_copies.close()
 
     def _kill_locked(self) -> None:
         proc = self._process
@@ -595,6 +626,7 @@ class SdCppServer:
             logger.warning("error terminating sd-server: %s", exc)
         finally:
             forget_pid(pid)
+            gpu_stop.wake_card_if_it_worked(pid)
             self._process = None
             self.port = None
             if self._stdout_thread is not None:
@@ -692,7 +724,10 @@ class SdCppServer:
                 raise SdCppCancelled("sd-server generation was cancelled.")
             raise RuntimeError("sd-server is not running.")
 
+        pid = getattr(self._process, "pid", None)
+        gpu_stop.begin_work(pid)
         self._step_listener = on_step
+        self.model_dropped = False
         job_mark = self._lines_seen
         job_id: Optional[str] = None
         # Before submit, so a line logged while the POST is in flight already counts.
@@ -704,6 +739,8 @@ class SdCppServer:
                 )
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
                 raise RuntimeError(self._died_message(f"{kind} submit", exc)) from exc
+            if resp.status_code not in (200, 202):
+                gpu_stop.end_work(pid)
             if resp.status_code == 429:
                 raise RuntimeError("sd-server job queue is full (HTTP 429).")
             if resp.status_code not in (200, 202):
@@ -737,7 +774,8 @@ class SdCppServer:
                         self.cancel(job_id)
                         cancel_sent_at = time.monotonic()
                     elif time.monotonic() - cancel_sent_at > _CANCEL_GRACE_S:
-                        # sd-server will not interrupt the job; stop it so the GPU is freed with the generate lock.
+                        # sd-server only looks for a cancel between steps: stop it, so the device is free with the generate lock.
+                        self.ended_for_job = self.is_alive()
                         self.stop()
                         raise SdCppCancelled("sd-server generation was cancelled.")
                 if not self.is_alive():
@@ -748,6 +786,7 @@ class SdCppServer:
                 if time.monotonic() > deadline:
                     # sd-server will not interrupt an in-flight job; the backend reloads on the next generate.
                     self.cancel(job_id)
+                    self.ended_for_job = self.is_alive()
                     self.stop()
                     raise RuntimeError(f"sd-server generation timed out after {total_timeout}s")
                 try:
@@ -774,6 +813,8 @@ class SdCppServer:
                         f"sd-server job status returned an unexpected response type: {type(jd)}"
                     )
                 status = jd.get("status")
+                if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
+                    gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:
                     return decode(jd)
                 if status == _TERMINAL_FAIL:

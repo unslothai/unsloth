@@ -618,6 +618,50 @@ def _arrow_lengths(dataset):
     return lengths
 
 
+def _stored_lengths(dataset):
+    """`_arrow_lengths` of a plain `datasets.Dataset` whose rows show the stored `input_ids`, else None."""
+    from datasets import Dataset
+
+    # Rows of a table format are not dicts, which Transformers refuses.
+    if type(dataset) is not Dataset or dataset._format_type in ("arrow", "pandas", "polars"):
+        return None
+    shown = getattr(dataset, "_format_columns", None)
+    if shown is not None and "input_ids" not in shown:
+        return None
+    return _arrow_lengths(dataset)
+
+
+def patch_length_grouped_samplers():
+    """`group_by_length` read every full row of the dataset for its length, at train() and at each evaluate()."""
+    import functools
+    from transformers import trainer_pt_utils
+
+    def patched(init):
+        signature = inspect.signature(init)
+
+        @functools.wraps(init)
+        def __init__(self, *args, **kwargs):
+            try:
+                call = signature.bind(self, *args, **kwargs).arguments
+                known = call.get("lengths") is not None
+                if not known and call.get("model_input_name") in (None, "input_ids"):
+                    lengths = _stored_lengths(call.get("dataset"))
+                    if lengths:
+                        call["lengths"] = lengths
+                        args, kwargs = (), {k: v for k, v in call.items() if k != "self"}
+            except Exception:
+                pass  # Transformers reads the rows, or raises its own error.
+            init(self, *args, **kwargs)
+
+        __init__._unsloth_stored_lengths = True
+        return __init__
+
+    for name in ("LengthGroupedSampler", "DistributedLengthGroupedSampler"):
+        sampler = getattr(trainer_pt_utils, name, None)
+        if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
+            sampler.__init__ = patched(sampler.__init__)
+
+
 def _dataset_lengths(dataset):
     column_names = getattr(dataset, "column_names", None)
     if column_names is None or "input_ids" not in column_names:
@@ -937,12 +981,24 @@ def attention_cost_weight(config):
         except Exception:
             pass
 
+    def usable(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    def read(name):
+        # One value, or a list with one per layer: Gemma 4 raises on a global read of a size that differs by layer.
+        try:
+            return getattr(config, name, None)
+        except Exception:
+            return [getattr(c, name, None) for c in getattr(config, "per_layer_config", None) or ()]
+
     def positive(*names):
-        for name in names:
-            value = getattr(config, name, None)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                return value
-        return None
+        return next((value for value in map(read, names) if usable(value)), None)
+
+    def each_layer(name, default):
+        values = read(name)
+        if not isinstance(values, list) or len(values) != layers:
+            values = [values] * layers
+        return [value if usable(value) else default for value in values]
 
     hidden = positive("hidden_size")
     layers = positive("num_hidden_layers")
@@ -950,8 +1006,8 @@ def attention_cost_weight(config):
     vocab = positive("vocab_size")
     if None in (hidden, layers, heads, vocab):
         return None
-    head_dim = positive("head_dim") or hidden // heads
-    kv_heads = positive("num_key_value_heads") or heads
+    head_dims = each_layer("head_dim", hidden // heads)
+    kv_heads = each_layer("num_key_value_heads", heads)
     inter = positive("intermediate_size")
     routed = positive("num_experts_per_tok")
     expert = positive("moe_intermediate_size")
@@ -964,23 +1020,23 @@ def attention_cost_weight(config):
     ):
         # Mixtral / gpt-oss style: intermediate_size is one expert's width.
         inter = routed * inter
-    if inter is None or head_dim <= 0:
+    if inter is None or min(head_dims) <= 0:
         return None
     layer_types = getattr(config, "layer_types", None)
     if isinstance(layer_types, (list, tuple)) and len(layer_types) > 0:
-        full = sum(1 for kind in layer_types if kind == "full_attention")
+        full = [dim for kind, dim in zip(layer_types, head_dims) if kind == "full_attention"]
     elif getattr(config, "use_sliding_window", False) and getattr(config, "sliding_window", None):
-        full = 0
+        full = []
     else:
-        full = layers
-    if full == 0:
+        full = head_dims
+    if not full:
         return None
     linear = (
-        layers
-        * (2 * hidden * heads * head_dim + 2 * hidden * kv_heads * head_dim + 3 * hidden * inter)
+        sum(2 * hidden * (heads + kv) * dim for kv, dim in zip(kv_heads, head_dims))
+        + layers * 3 * hidden * inter
         + vocab * hidden
     )
-    return full * heads * head_dim / linear
+    return heads * sum(full) / linear
 
 
 def _packed_square_sums(dataset, lengths):

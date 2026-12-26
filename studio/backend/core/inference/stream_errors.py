@@ -32,6 +32,7 @@ _TOOL_PARSE_REJECTIONS = (
     "the model produced output that does not match the expected",
     "failed to parse input at pos",
     "failed to parse tool call arguments as json",
+    "invalid diff: now finding less tool calls",
 )
 
 # llama-server failing on an attached image or audio clip.
@@ -104,6 +105,18 @@ def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
         server_message = message or None,
         kv_starvation = starvation,
         context_oversize = is_context_oversize(message),
+    )
+
+
+def is_generation_limit(chunk: dict, error: LlamaStreamError) -> bool:
+    detail = chunk.get("error")
+    return not error.kv_starvation and (
+        error.context_oversize
+        or isinstance(detail, dict)
+        and (
+            detail.get("code") == "context_length_exceeded"
+            or detail.get("type") == "exceed_context_size_error"
+        )
     )
 
 

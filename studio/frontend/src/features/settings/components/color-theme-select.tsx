@@ -126,16 +126,25 @@ function GlassThemeSub() {
   );
 }
 
-export function ColorThemeSelect() {
+function usePaletteNameOf(): (id: ColorThemeId) => string {
   const t = useT();
-  const { resolved } = useTheme();
-  const { palette, setPalette } = usePalette();
-
-  const nameOf = (id: ColorThemeId) =>
+  return (id) =>
     COLOR_THEMES[id].name ??
     t(
       `settings.appearance.palette.${id as (typeof UNSLOTH_THEME_IDS)[number]}`,
     );
+}
+
+export function usePaletteName(): string {
+  const nameOf = usePaletteNameOf();
+  return nameOf(usePalette().palette);
+}
+
+export function ColorThemeSelect() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const { palette, setPalette } = usePalette();
+  const nameOf = usePaletteNameOf();
 
   const holidayPhase = useCalendarHolidayPhase();
   const renderItem = (id: ColorThemeId) => (

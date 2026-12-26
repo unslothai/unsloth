@@ -3,28 +3,25 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 // Avatar removed — caused circular crop on image thumbnails
-import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   AttachmentCardPreview,
   attachmentPreview,
 } from "@/components/assistant-ui/attachment-card-preview";
 import { AttachmentPreviewDialog } from "@/components/assistant-ui/attachment-preview";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
+import { longAttachmentTokens } from "@/features/chat/attachment-length";
+import { isExternalModelId } from "@/features/chat/external-providers";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { useAttachmentImageSrc } from "@/components/assistant-ui/use-attachment-source";
 import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import {
   ATTACHMENT_KIND_ICON_CLASS,
   ATTACHMENT_KIND_ICONS,
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   attachmentFileKind,
   attachmentKindLabel,
   COMPOSER_ATTACHMENT_MAX_ROWS,
@@ -33,14 +30,20 @@ import {
   type AttachmentFileKind,
   type SentAttachmentLayout,
   type DocumentAnnotations,
+  annotationPlace,
   annotationsOfFile,
+  createPastedTextFile,
+  attachmentFailure,
   isAnnotationsContent,
   isPastedTextContent,
   isPastedTextFile,
   parseAnnotationsContent,
   pastedTextContentBytes,
-  pastedTextContentPreview,
-  pastedTextPreview,
+  pastedTextContentBody,
+  pastedTextOf,
+  pastedTextOpening,
+  pastedTextTitle,
+  showPasteInBox,
 } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
 import { useAppearanceCustomStore } from "@/features/settings";
@@ -63,12 +66,12 @@ import {
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import {
   createContext,
   type FC,
-  type PropsWithChildren,
+  type MouseEvent,
   type ReactNode,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -76,7 +79,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { ScrollPane } from "./scroll-pane";
+import { PdfPasswordForm } from "@/components/file-viewer/pdf-password-form";
+import { Spinner } from "@/components/ui/spinner";
 
 export const CARD_SLOT =
   "shrink-0 w-[calc((100%_-_var(--spacing)*6)/4.15)] min-w-[calc(7.5rem*var(--ui-space-scale,1))]";
@@ -157,7 +161,9 @@ const CardImageOrBody: FC<{
   src: string | undefined;
   /** Width over height, once the image has decoded. */
   onRatio?: (ratio: number) => void;
-}> = ({ name, kind, src, onRatio }) => {
+  busy?: boolean;
+  failed?: boolean;
+}> = ({ name, kind, src, onRatio, busy = false, failed = false }) => {
   const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
   if (src) {
     return (
@@ -172,11 +178,12 @@ const CardImageOrBody: FC<{
       />
     );
   }
-  const preview = attachmentPreview(file, kind);
+  const preview = failed ? null : attachmentPreview(file, kind);
   return (
     <FileCardBody
       name={name}
       kind={kind}
+      icon={busy ? <Spinner className="size-3.25 shrink-0 text-muted-foreground" /> : undefined}
       preview={
         file && preview ? (
           <AttachmentCardPreview file={file} preview={preview} fallback={<CardCenter />} />
@@ -208,18 +215,6 @@ const usePastedTextAttachment = (): PastedTextAttachment | null => {
       return { file, sentText, sentBytes: pastedTextContentBytes(sentText) };
     }),
   );
-};
-
-const readPastedText = async ({ file }: PastedTextAttachment): Promise<string> =>
-  file ? await file.text() : "";
-
-const readPastedTextPreview = async (
-  attachment: PastedTextAttachment,
-): Promise<{ text: string; remaining: number }> => {
-  if (attachment.sentText !== undefined) {
-    return pastedTextContentPreview(attachment.sentText);
-  }
-  return pastedTextPreview(await readPastedText(attachment));
 };
 
 const useAnnotationsAttachment = (): DocumentAnnotations | null => {
@@ -272,6 +267,8 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                 <span className="flex min-w-0 items-center gap-2 text-ui-13 text-primary">
                   {annotations.url ? (
                     <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
+                  ) : annotations.chat ? (
+                    <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
                   ) : (
                     <AttachmentKindIcon kind={kind} className={cn("size-4", ATTACHMENT_KIND_ICON_CLASS[kind])} />
                   )}
@@ -279,8 +276,13 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                     {annotations.file}
                   </span>
                 </span>
-                <span className="truncate text-ui-13 text-muted-foreground">{item.quote}</span>
-                <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                <span className="truncate text-ui-13 text-muted-foreground">
+                  {[annotationPlace(item.location, t), item.quote].filter(Boolean).join(": ")}
+                </span>
+                {/* Add to chat may leave a passage without a comment. */}
+                {item.request ? (
+                  <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                ) : null}
               </div>
             ))}
           </div>
@@ -291,144 +293,84 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
   );
 };
 
-const PastedTextPreviewDialog: FC<
-  PropsWithChildren<{ name: string; attachment: PastedTextAttachment }>
-> = ({ attachment, children, name }) => {
-  const [open, setOpen] = useState(false);
-  const [preview, setPreview] = useState<{
-    text: string;
-    remaining: number;
-  } | null>(null);
+type PastedTextVariant = "card" | "row" | "pill";
 
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    // Laying out megabytes in one text node locks the page, so show only an opening.
-    readPastedTextPreview(attachment)
-      .then((value) => {
-        if (!cancelled) setPreview(value);
-      })
-      .catch(() => {
-        if (!cancelled) setPreview({ text: "", remaining: 0 });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, attachment]);
+const PastedTextIcon: FC<{ className: string }> = ({ className }) => (
+  <HugeiconsIcon
+    icon={TextAlignLeft01Icon}
+    strokeWidth={2}
+    className={cn("shrink-0 text-muted-foreground", className)}
+  />
+);
 
+const ShowInTextField: FC<{ attachment: PastedTextAttachment }> = ({ attachment }) => {
+  const t = useT();
+  const aui = useAui();
+  const show = (event: MouseEvent<HTMLButtonElement>) => {
+    const { file, sentText } = attachment;
+    const text = pastedTextOf(file) ?? pastedTextContentBody(sentText ?? "");
+    const input = event.currentTarget.form?.querySelector("textarea");
+    if (!input || text.length === 0) return;
+    const composer = aui.composer();
+    const card = file ?? createPastedTextFile(text);
+    const attached = () => composer.getState().attachments.find((item: { file?: File }) => item.file === card);
+    void aui.attachment().remove();
+    showPasteInBox(input, text, (next) => composer.setText(next), {
+      attached: () => attached() !== undefined,
+      restore: () => void composer.addAttachment(card).catch(() => undefined),
+      remove: () => {
+        const shown = attached();
+        if (shown) void composer.attachment({ id: shown.id }).remove();
+      },
+    });
+  };
+  const label = t("chatComposer.attachment.showInTextField");
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild={true}>{children}</DialogTrigger>
-      <DialogContent className="aui-pasted-text-dialog flex max-h-[88dvh] w-[min(68rem,94vw)] max-w-none flex-col gap-3 overflow-hidden">
-        <DialogTitle className="truncate pr-8 text-sm">{name}</DialogTitle>
-        <ScrollPane
-          className="aui-pasted-text-dialog-body rounded-lg border bg-muted/40 p-3"
-          scrollerClassName="max-h-[72dvh] overflow-auto whitespace-pre-wrap break-words text-left font-mono text-xs leading-relaxed"
-        >
-          {preview?.text ?? "Loading…"}
-        </ScrollPane>
-        {preview && preview.remaining > 0 ? (
-          <p className="text-muted-foreground text-xs">
-            {`First ${PASTED_TEXT_PREVIEW_MAX_CHARS.toLocaleString()} characters shown. ${preview.remaining.toLocaleString()} more were sent with the message.`}
-          </p>
-        ) : null}
-      </DialogContent>
-    </Dialog>
+    <button
+      type="button"
+      title={label}
+      onClick={show}
+      className="flex max-w-full items-center self-start rounded-sm text-ui-11 font-semibold leading-ui-15 text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <span className="truncate underline underline-offset-2">{label}</span>
+      <HugeiconsIcon icon={ChevronRightStandardIcon} strokeWidth={2.5} className="ml-px size-2.5 shrink-0" />
+    </button>
   );
 };
-
-type PastedTextVariant = "card" | "row" | "pill";
 
 const PastedTextAttachmentUI: FC<{
   attachment: PastedTextAttachment;
   isComposer: boolean;
-  name: string;
   variant: PastedTextVariant;
-}> = ({ attachment, isComposer, name, variant }) => {
-  const aui = useAui();
-  const attachmentId = useAuiState(({ attachment: state }) => state.id);
-  const [inlining, setInlining] = useState(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  // Read off the header, never measured: the paste can be megabytes.
-  const bytes = attachment.file?.size ?? attachment.sentBytes;
-  // A sent paste reopened for editing has no File to read back, so it previews instead.
-  const canInline = isComposer && attachment.file !== undefined;
-
-  const showInTextField = useCallback(() => {
-    if (inlining) return;
-    setInlining(true);
-    void readPastedText(attachment)
-      .then((text) => {
-        // A slow read can outlive the send that cleared the composer and leave a stray draft.
-        if (!mountedRef.current || text.length === 0) return;
-        const composer = aui.composer();
-        if (
-          !composer
-            .getState()
-            .attachments.some((item) => item.id === attachmentId)
-        ) {
-          return;
-        }
-        const current = composer.getState().text;
-        composer.setText(current.length > 0 ? `${current}\n\n${text}` : text);
-        aui.attachment().remove();
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (mountedRef.current) setInlining(false);
-      });
-  }, [attachment, attachmentId, aui, inlining]);
-
-  const sizeLabel = bytes === undefined ? "Pasted text" : formatBytes(bytes);
-  const ariaLabel = canInline
-    ? `Pasted text: ${name}. Show in text field`
-    : `Pasted text: ${name}. Show contents`;
-  const textIcon = (className: string) => (
-    <HugeiconsIcon
-      icon={TextAlignLeft01Icon}
-      strokeWidth={2}
-      className={cn("shrink-0 text-muted-foreground", className)}
-    />
-  );
+}> = ({ attachment, isComposer, variant }) => {
+  const t = useT();
+  const { file, sentText } = attachment;
+  const longNote = useLongFileNote();
+  const opening = useMemo(() => pastedTextOpening(file, sentText), [file, sentText]);
+  const title = pastedTextTitle(opening) || t("chatComposer.attachment.pasted");
+  const bytes = file?.size ?? attachment.sentBytes;
+  const sizeLabel = bytes === undefined ? t("chatComposer.attachment.pasted") : formatBytes(bytes);
+  const label = { title, "aria-label": `${t("chatComposer.attachment.pasted")}: ${title}` };
   const chip =
     variant === "card" ? (
       <button
         className={cn(
-          "aui-pasted-text-card group flex cursor-pointer overflow-hidden rounded-[14px] text-left transition-colors",
+          "aui-pasted-text-card flex cursor-pointer overflow-hidden rounded-[14px] text-left transition-colors",
           CARD_SIZE,
           CARD_EDGE,
           CARD_SURFACE,
         )}
         type="button"
-        title={name}
-        aria-label={ariaLabel}
-        onClick={canInline ? showInTextField : undefined}
+        aria-label={label["aria-label"]}
       >
-        <FileCardBody
-          name={name}
-          kind="text"
-          icon={textIcon("size-3.25")}
-          center={
-            <span className="flex flex-col items-center gap-1 text-ui-11">
-              {textIcon("size-6")}
-              <span className={canInline ? "group-hover:hidden" : undefined}>
-                {sizeLabel}
-              </span>
-              {canInline ? (
-                <span className="hidden items-center gap-0.5 underline underline-offset-2 group-hover:inline-flex">
-                  Show in text field
-                  <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
-                </span>
-              ) : null}
-            </span>
-          }
-        />
+        <span
+          className={cn(
+            "mx-2.5 mt-2.5 min-w-0 flex-1 overflow-hidden whitespace-pre-wrap break-words text-ui-11 leading-ui-15 text-foreground [mask-image:linear-gradient(to_bottom,black_45%,transparent)]",
+            longNote ? "mb-11" : "mb-7",
+          )}
+        >
+          {opening.slice(0, 500).trimStart().replace(/\n\s*\n/g, "\n")}
+        </span>
       </button>
     ) : variant === "row" ? (
       <button
@@ -439,12 +381,11 @@ const PastedTextAttachmentUI: FC<{
           "hover:bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]",
         )}
         type="button"
-        title={name}
-        aria-label={ariaLabel}
+        {...label}
       >
-        {textIcon("size-7")}
+        <PastedTextIcon className="size-7" />
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-medium text-sm">{name}</span>
+          <span className="truncate font-medium text-sm">{title}</span>
           <span className="truncate text-muted-foreground text-xs">
             {sizeLabel}
           </span>
@@ -458,11 +399,10 @@ const PastedTextAttachmentUI: FC<{
           "hover:bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]",
         )}
         type="button"
-        title={name}
-        aria-label={ariaLabel}
+        {...label}
       >
-        {textIcon("size-4")}
-        <span className="truncate">{name}</span>
+        <PastedTextIcon className="size-4" />
+        <span className="truncate">{title}</span>
       </button>
     );
 
@@ -473,25 +413,33 @@ const PastedTextAttachmentUI: FC<{
         variant === "card" && cn("group/attachment-card", CARD_SLOT),
       )}
     >
-      {canInline ? (
-        chip
-      ) : (
-        <PastedTextPreviewDialog attachment={attachment} name={name}>
-          {chip}
-        </PastedTextPreviewDialog>
-      )}
+      <AttachmentPreviewDialog redactFromReload={isComposer}>{chip}</AttachmentPreviewDialog>
+      {variant === "card" ? (
+        <div className="absolute right-1 bottom-2 left-[calc(var(--spacing)*2.5+1px)] flex flex-col">
+          {longNote ? (
+            <span
+              title={longNote}
+              className="truncate text-ui-10 leading-ui-15 text-amber-700 dark:text-amber-300"
+            >
+              {longNote}
+            </span>
+          ) : null}
+          <ShowInTextField attachment={attachment} />
+        </div>
+      ) : null}
       {isComposer && <AttachmentCardRemove />}
     </AttachmentPrimitive.Root>
   );
 };
 
 const AttachmentCardRemove: FC = () => {
+  const t = useT();
   return (
     <AttachmentPrimitive.Remove asChild={true}>
       <Button
         variant="ghost"
         size="icon"
-        aria-label="Remove file"
+        aria-label={t("chatComposer.removeAttachment")}
         className="aui-attachment-card-remove absolute top-1.5 right-1.5 size-5 rounded-full bg-white p-0 opacity-0 shadow-sm ring-1 ring-black/15 transition-opacity hover:bg-white! dark:bg-black dark:ring-white/20 dark:hover:bg-black! focus-visible:opacity-100 group-hover/attachment-card:opacity-100 group-focus-within/attachment-card:opacity-100 [@media(pointer:coarse)]:opacity-100 [&_svg]:text-black dark:[&_svg]:text-white"
       >
         <HugeiconsIcon icon={Cancel01Icon} className="aui-attachment-remove-icon size-3 stroke-[2.5px]" />
@@ -500,7 +448,95 @@ const AttachmentCardRemove: FC = () => {
   );
 };
 
+const READING_DELAY_MS = 250;
+
+function useReadingFile(): boolean {
+  const reading = useAuiState(({ attachment }) => attachment.status.type === "running");
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!reading) return;
+    const timer = setTimeout(() => setShown(true), READING_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      setShown(false);
+    };
+  }, [reading]);
+  return reading && shown;
+}
+
+const FailedFile: FC = () => {
+  const t = useT();
+  const aui = useAui();
+  const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
+  const failure = useAuiState(({ attachment }) => attachmentFailure(attachment));
+  if (!failure) return null;
+  const readAgain = async () => {
+    if (!file) return;
+    const composer = aui.composer();
+    await aui.attachment().remove();
+    await composer.addAttachment(file).catch(() => undefined);
+  };
+  return (
+    <div className="pointer-events-none absolute inset-x-px top-px bottom-7.5 flex flex-col items-center justify-center gap-1.5 rounded-t-[13px] bg-background px-2 text-center text-ui-11 leading-tight text-muted-foreground">
+      {failure.password && file ? (
+        <PdfPasswordForm
+          file={file}
+          wrong={failure.password === "wrong"}
+          onSubmit={() => void readAgain()}
+          compact={true}
+          className="pointer-events-auto"
+        />
+      ) : (
+        <>
+          <span title={failure.message || undefined}>{t("chatComposer.attachment.failed")}</span>
+          {file ? (
+            <button
+              type="button"
+              onClick={() => void readAgain()}
+              className="pointer-events-auto rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("chatComposer.attachment.retry")}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+};
+
+function useLongFileNote(): string | null {
+  const t = useT();
+  const locale = useLocale();
+  const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
+  const limit = useChatRuntimeStore((s) =>
+    s.params.checkpoint && !isExternalModelId(s.params.checkpoint) ? s.loadedContextLength : null,
+  );
+  const waiting = useAuiState(({ attachment }) => attachment.status.type === "requires-action");
+  const tokens = waiting ? longAttachmentTokens(file, limit) : null;
+  if (tokens === null) return null;
+  const short = (count: number) =>
+    new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 0 }).format(count);
+  return limit !== null && tokens > limit
+    ? t("chatComposer.attachment.longerThanModel", { limit: short(limit) })
+    : t("chatComposer.attachment.long", { tokens: short(tokens) });
+}
+
+const LongFile: FC = () => {
+  const note = useLongFileNote();
+  return note === null ? null : (
+    <p
+      title={note}
+      className="absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11 leading-tight text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+    >
+      {note}
+    </p>
+  );
+};
+
 const ComposerAttachmentCard: FC = () => {
+  const t = useT();
+  const reading = useReadingFile();
+  const failed = useAuiState(({ attachment }) => attachmentFailure(attachment) !== null);
   const pastedText = usePastedTextAttachment();
   const annotations = useAnnotationsAttachment();
   const src = useAttachmentImageSrc();
@@ -522,7 +558,6 @@ const ComposerAttachmentCard: FC = () => {
         key={attachmentId}
         attachment={pastedText}
         isComposer={true}
-        name={name || "Pasted text"}
         variant="card"
       />
     );
@@ -555,10 +590,15 @@ const ComposerAttachmentCard: FC = () => {
           type="button"
           title={name}
           aria-label={name ? `${label} attachment: ${name}` : `${label} attachment`}
+          aria-busy={reading}
         >
-          <CardImageOrBody name={name} kind={kind} src={src} onRatio={setRatio} />
+          <CardImageOrBody name={name} kind={kind} src={src} onRatio={setRatio} busy={reading} failed={failed} />
         </button>
       </AttachmentPreviewDialog>
+      {failed ? <FailedFile /> : <LongFile />}
+      <span role="status" className="sr-only">
+        {reading ? `${name}: ${t("chatComposer.attachment.reading")}` : ""}
+      </span>
       <AttachmentCardRemove />
     </AttachmentPrimitive.Root>
   );
@@ -630,7 +670,6 @@ const SentFileItem: FC = () => {
         key={attachmentId}
         attachment={pastedText}
         isComposer={false}
-        name={name || "Pasted text"}
         variant={layout === "list" ? "row" : "pill"}
       />
     );

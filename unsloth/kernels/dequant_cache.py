@@ -44,6 +44,8 @@ they take the cached tensor; traced (per-block compile) they call an opaque op t
 same GEMM, so the compiled graph does not depend on what is cached and nothing recompiles."""
 
 import collections
+import contextlib
+import gc
 import os
 import sys
 import threading
@@ -228,6 +230,10 @@ def _put(key, entry):
         _HELD[old[4].device.index] -= _nbytes(old[4])
     _CACHE[key] = entry
     _HELD[entry[4].device.index] += _nbytes(entry[4])
+    # After the insert, so a clear from a finalizer in between cannot leave an entry without its sweep.
+    # Only while something is cached: any gc callback makes _gc_passes.collect_garbage run every pass.
+    if _sweep_after_gc not in gc.callbacks:
+        gc.callbacks.append(_sweep_after_gc)
 
 
 def _pop(key):
@@ -247,6 +253,8 @@ def clear_dequant_cache(oom = False, release = False):
         held = bool(_CACHE)
         shrunk = [index for index, size in _HELD.items() if size > 0]
         _CACHE.clear()
+        with contextlib.suppress(ValueError):
+            gc.callbacks.remove(_sweep_after_gc)
         _SHARED.clear()
         _HELD.clear()
         _BUDGET.clear()
@@ -521,11 +529,6 @@ def _sweep_after_gc(phase, info):
             _pop(key)
             STATS["stale"] += 1
         STATS["bytes"] = _cached_bytes()
-
-
-import gc as _gc  # noqa: E402
-
-_gc.callbacks.append(_sweep_after_gc)
 
 
 def _guard(index):
@@ -995,7 +998,32 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     )
 
 
+try:
+    from unsloth_zoo import kept_outputs as _KEPT
+except Exception:
+    _KEPT = None
+
+# Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
+KEEPING = [False]
+
+
+def keeps_linear(inputs):
+    return KEEPING[0] and inputs >= _KEPT.LINEAR_MIN_INPUTS and GGUF_OPS_SYMBOLIC
+
+
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if transposed or not KEEPING[0]:
+        return _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    kind = _KEPT.linear_kind(shape[0], shape[1])
+    kept = _KEPT.take(kind, [(x.shape[0], shape[0])], x.dtype)
+    if kept is not None:
+        return kept[0].read()
+    y = _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    _KEPT.keep(kind, [y])
+    return y
+
+
+def _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed):
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
         if W is not None:
@@ -1024,6 +1052,7 @@ def _gguf_mm_setup(ctx, inputs, output):
     ctx.save_for_backward(packed, inverse)
     ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
     ctx.bias_grad = bias is not None and bias.requires_grad
+    ctx.bias_rows = bias is not None and bias.dim() == 2
 
 
 def _gguf_mm_backward(ctx, grad):
@@ -1035,7 +1064,7 @@ def _gguf_mm_backward(ctx, grad):
             grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
         )
     if ctx.bias_grad:
-        grad_bias = grad.sum(0)
+        grad_bias = grad if ctx.bias_rows else grad.sum(0)
     return grad_x, None, None, None, None, grad_bias, None
 
 

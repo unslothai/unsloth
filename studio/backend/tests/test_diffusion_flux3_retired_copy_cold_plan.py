@@ -20,6 +20,8 @@ from core.inference.diffusion import DiffusionBackend
 from core.inference.diffusion_families import _RETIRED_FULL_COPIES, detect_family, mirror_repo
 from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
+from ._sparse_file import extend_sparse
+
 REV = "0" * 40
 MIB = 1024 * 1024
 # The tester's simulated 12 GB card (ballast to 11904 MiB free, total capped at 12288 MiB), as the failing run logged.
@@ -35,7 +37,7 @@ def _safetensors(path: Path, mib: int) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as fh:
         fh.write(len(header).to_bytes(8, "little") + header)
-        fh.truncate(8 + len(header) + numel * 2)
+        extend_sparse(fh, 8 + len(header) + numel * 2)
 
 
 def _partial_snapshot(hub: Path, repo_id: str, mib: int) -> None:

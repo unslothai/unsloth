@@ -297,13 +297,10 @@ def test_statistics_install_after_packing_keeps_both(restore_globals):
     base = getattr(base, "_unsloth_statistics_original", base)
     scope["load_balancing_loss_func"] = base
     assert _install(model)
-    installed = moe_router_aux.install_statistics_load_balancing_loss(_model())
+    assert moe_router_aux.install_statistics_load_balancing_loss(_model())
     current = scope["load_balancing_loss_func"]
     inner = current._unsloth_packed_mask_original
-    if "one_hot" in base.__code__.co_names:
-        assert installed and inner._unsloth_statistics_original is base
-    else:
-        assert not installed and inner is base
+    assert inner._unsloth_statistics_original is base
     assert modeling_qwen3_moe is not None
 
 
@@ -332,6 +329,7 @@ def test_context_parallel_shards_exclude_the_tail(monkeypatch):
     for rank in range(size):
         manager = SimpleNamespace(
             router_aux_scale = 1.0,
+            router_aux_full_mask = False,
             size = size,
             in_training_step = True,
             packed_seq_lengths = torch.tensor(_LENS, dtype = torch.int32),
@@ -795,3 +793,28 @@ def test_second_call_of_the_same_model_in_one_forward_keeps_its_rows(restore_glo
     torch.testing.assert_close(ref.aux_loss, base(ref.router_logits, _E, _K, None))
     rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
     torch.testing.assert_close(out.aux_loss, base(rows, _E, _K, None))
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_pad_document_gets_no_gradient_when_trl_turns_the_loss_on(
+    restore_globals, monkeypatch, cut
+):
+    """TRL passes output_router_logits per call. With an all zero pad embedding any gradient there grows in every norm."""
+    monkeypatch.setenv("UNSLOTH_MOE_AUX_PACKED_MASK", "1" if cut else "0")
+    model = _model().train()
+    model.config.output_router_logits = False
+    _install(model)
+    batch = _packed(_TAIL)
+    real = sum(_LENS)
+    batch["packed_seq_lengths"] = torch.tensor([*_LENS, _TAIL], dtype = torch.int32)
+    batch["position_ids"][0, real:] = torch.arange(_TAIL)
+    batch["labels"] = batch["input_ids"].clone()
+    batch["labels"][0, real:] = -100
+    batch[moe_router_aux.ROUTER_REAL_KEY] = real
+    embed = model.get_input_embeddings()
+    assert not embed.weight[0].any()
+    seen = []
+    embed.register_forward_hook(lambda m, a, out: out.register_hook(seen.append) and None)
+    model(**batch, output_router_logits = True).loss.backward()
+    assert seen[0][0, :real].any()
+    assert bool(seen[0][0, real:].any()) is not cut

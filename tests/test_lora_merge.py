@@ -146,8 +146,12 @@ def _nearest(W, delta):
     return W.to(torch.bfloat16) + delta.to(torch.bfloat16)
 
 
-def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
+@pytest.mark.parametrize("mode", [None, "stochastic"])
+def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert merged.dtype == torch.bfloat16
@@ -158,12 +162,8 @@ def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
     assert rows.mean().item() == pytest.approx(1.0, abs = 0.1)
 
 
-@pytest.mark.parametrize("mode", [None, "nearest"])
-def test_merge_and_unload_rounds_to_nearest_by_default(monkeypatch, mode):
-    if mode is None:
-        monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
-    else:
-        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+def test_merge_and_unload_rounds_to_nearest_on_request(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert torch.equal(merged, _nearest(W, delta))
@@ -251,3 +251,37 @@ def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
     merged = model.merge_and_unload()
     assert seen == [0, 0]
     assert not any(LM._FP8_MERGED in m.__dict__ for m in merged.modules())
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype):
+    # A trained LoRA is large enough for PEFT's own merge, which quantizes a float32 sum.
+    bnb = pytest.importorskip("bitsandbytes")
+    torch.manual_seed(0)
+    model = nn.Module()
+    model.is_loaded_in_4bit = True  # PEFT asks the model
+    model.q_proj = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = dtype, quant_type = "nf4")
+    model.q_proj.weight = bnb.nn.Params4bit(
+        torch.randn(64, 128, dtype = dtype) * 0.05, requires_grad = False, quant_type = "nf4"
+    )
+    try:
+        model.q_proj.weight = model.q_proj.weight.to("cpu")
+        assert model.q_proj.weight.quant_state.dtype == dtype
+    except (AssertionError, RuntimeError, AttributeError) as error:
+        pytest.skip(f"bitsandbytes does not quantize on the CPU here: {error}")
+    config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], init_lora_weights = False)
+    model = peft.get_peft_model(model, config)
+    layer = model.base_model.model.q_proj
+    with torch.no_grad():
+        want = layer.get_delta_weight("default").float()
+        want += bnb.functional.dequantize_4bit(
+            layer.base_layer.weight.data, layer.base_layer.weight.quant_state
+        ).float()
+    layer.merge()
+    state = layer.base_layer.weight.quant_state
+    assert state.dtype == dtype
+    merged = bnb.functional.dequantize_4bit(layer.base_layer.weight.data, state)
+    assert merged.dtype == dtype
+    assert (merged.float() - want).norm() < 0.2 * want.norm()
+    layer.unmerge()
+    assert layer.base_layer.weight.quant_state.dtype == dtype

@@ -86,22 +86,27 @@ async function ragUpload(
 }
 
 /** Not gated on sqlite-vec. Scanned pages past `maxChars` are not OCR'd. `boxes` asks for the
- *  text blocks of an image Tesseract read. */
+ *  text blocks of an image Tesseract read, `pageNumbers` for a heading over each PDF page. */
 export async function extractDocumentText(
   file: File,
   beforeRetry?: () => void,
   maxChars?: number,
   boxes?: boolean,
+  pageNumbers?: boolean,
+  comments?: boolean,
 ): Promise<{
   text: string;
   truncated: boolean;
   warning?: string;
+  unread_pages?: number[];
   blocks?: unknown[];
 }> {
   const form = new FormData();
   form.append("file", file);
   if (maxChars !== undefined) form.append("max_chars", String(maxChars));
   if (boxes) form.append("boxes", "true");
+  if (pageNumbers) form.append("page_numbers", "true");
+  if (comments) form.append("comments", "true");
   const response = await authFetch(
     `${RAG_BASE}/extract-text`,
     { method: "POST", body: form },
@@ -113,6 +118,7 @@ export async function extractDocumentText(
     text: string;
     truncated: boolean;
     warning?: string;
+    unread_pages?: number[];
     blocks?: unknown[];
   };
 }

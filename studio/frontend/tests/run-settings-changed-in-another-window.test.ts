@@ -89,7 +89,7 @@ test("remote research revokes full access and conflicting tools without echoing"
   assert.equal(state.bypassPermissions, false);
   assert.equal(state.confirmToolCalls, true);
   assert.deepEqual([state.toolsEnabled, state.codeToolsEnabled, state.mcpEnabledForChat,
-    state.webFetchToolsEnabled], [false, false, false, false]);
+    state.webFetchToolsEnabled], [false, false, false, true]);
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
   deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "true" }));
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
@@ -635,6 +635,8 @@ test("remote Search mirrors Kimi thinking without overriding a chat's own choice
   open("no-thinking", { reasoningEnabled: false });
   assert.deepEqual(search(false), [false, false]);
   open(null, null);
+  useChatRuntimeStore.setState({ supportsTools: true, reasoningEnabled: true, deepResearchEnabled: true });
+  assert.deepEqual(search(true), [true, false], "Search picked over Research");
   useExternalProvidersStore.setState({ providers: [] });
 });
 
@@ -1417,4 +1419,20 @@ test("received preset limits survive an unrelated edit and an external Max switc
   useChatRuntimeStore.getState().setCheckpoint(b, null);
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
   useExternalProvidersStore.setState({ providers: [] });
+});
+
+test("another tab changes the MCP default without switching off draft apps", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  const checkpoint = "draft-with-telegram";
+  useChatRuntimeStore.setState({ params: { ...state().params, checkpoint } });
+  state().selectMcpServers(["telegram"]);
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: 1, nonce: 1 }));
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  state().resetDraftChatSettings();
+  assert.equal(state().mcpEnabledForChat, false);
 });

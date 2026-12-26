@@ -220,7 +220,7 @@ test("the llama.cpp changelog uses the desktop update notes layout", () => {
       `${sharedClass} is not shared by both update panels`,
     );
   }
-  assert.match(NOTES_LAYOUT, /\bmax-h-64\b/);
+  assert.match(NOTES_LAYOUT, /\bmax-h-80\b/);
   assert.match(NOTES_LAYOUT, /\boverflow-y-auto\b/);
   assert.match(NOTES_LAYOUT, /\boverscroll-contain\b/);
 });
@@ -256,12 +256,12 @@ test("the collapsed notes summary scrolls, like the expanded notes", () => {
   const summary = classes(NOTES, "hover-scrollbar min-h-0 flex-1 space-y-1");
   assert.match(summary, /\boverflow-y-auto\b/);
   assert.match(summary, /\boverscroll-contain\b/);
-  const expanded = classes(NOTES_LAYOUT, "hover-scrollbar max-h-64");
+  const expanded = classes(NOTES_LAYOUT, "hover-scrollbar max-h-80");
   assert.match(expanded, /\boverflow-y-auto\b/);
   assert.match(expanded, /\boverscroll-contain\b/);
 });
 
-const RAIL_ANCHOR = '"pointer-events-none fixed bottom-0 right-0 ';
+const RAIL_ANCHOR = '"pointer-events-none modal-pe-live fixed bottom-0 right-0 ';
 
 function rails(): string[] {
   const parts = PROVIDER.split(RAIL_ANCHOR);
@@ -438,10 +438,15 @@ test("the rail is anchored to its corner, not placed from JS", () => {
 });
 
 test("a missing audio.cpp runtime reads as a first install, not unknown → latest", () => {
-  assert.match(
-    LLAMA,
-    /row\.component === "audio\.cpp" && row\.installedTag === null\s*\?\s*t\("runtimeUpdate\.installAudio"\)[\s\S]*\{lead \? `\$\{lead\} ` : null\}/,
-  );
+  const expression = LLAMA.match(/const lead =([^;]+);/)?.[1];
+  assert.ok(expression, "the version line has no lead text");
+  const lead = new Function("row", "t", "updateComponentName", `return (${expression});`);
+  const leadOf = (component: string, installedTag: string | null) =>
+    lead({ component, installedTag }, (key: string) => key, (name: string) => name);
+  assert.equal(leadOf("audio.cpp", null), "runtimeUpdate.installAudio");
+  assert.equal(leadOf("audio.cpp", "v1"), null);
+  assert.match(LLAMA, /\{lead \? `\$\{lead\} ` : null\}/);
+  assert.match(LLAMA, /\{lead \? null : <>\{from\} &rarr; <\/>\}/);
   assert.match(
     LLAMA,
     /title = firstInstall\s*\?\s*t\("runtimeUpdate\.installingAudio"\)/,

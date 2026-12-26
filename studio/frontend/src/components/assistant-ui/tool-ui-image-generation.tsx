@@ -4,7 +4,9 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { openImageViewer } from "@/components/image-viewer";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import {
@@ -24,6 +26,7 @@ import { downloadImagePart } from "./image";
 import {
   isSandboxToolResult,
   type SandboxFile,
+  folderSession,
   sandboxFilePath,
 } from "./sandbox-files";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
@@ -204,7 +207,14 @@ function SandboxMediaFigure({
   caption: string;
 }) {
   const { ref, state } = useSandboxImage<HTMLDivElement>(url, kind === "video" ? videoMimeForName(filename) : undefined);
+  const t = useT();
   const loaded = state.status === "loaded" ? state.url : null;
+  const handleOpen = () => {
+    if (state.status !== "loaded") return;
+    // The blob, not its URL: that is revoked when this card unmounts.
+    const { blob } = state;
+    openImageViewer([{ key: url, title, fileName: filename, load: () => Promise.resolve(blob) }]);
+  };
   const handleDownload = () => {
     if (!loaded) return;
     if (kind === "image") {
@@ -237,11 +247,19 @@ function SandboxMediaFigure({
             className="aspect-square w-full rounded-2xl bg-muted/20"
           />
         ) : kind === "image" ? (
-          <img
-            src={loaded}
-            alt={title}
-            className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
-          />
+          <button
+            type="button"
+            // On an overlay: the frame clips an outer ring, and the image covers an inset one.
+            className="relative block max-w-full cursor-zoom-in rounded-2xl after:pointer-events-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+            onClick={handleOpen}
+            aria-label={t("library.viewer.openImageNamed", { prompt: title })}
+          >
+            <img
+              src={loaded}
+              alt={title}
+              className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
+            />
+          </button>
         ) : (
           <video
             src={loaded}
@@ -468,6 +486,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Image generation"
         status={status}
         icon={ImageGlyph}
       />
@@ -478,7 +497,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && localImageName ? (
           <SandboxMediaFigure
             kind="image"
-            url={sandboxFilePath(localResult.sessionId, localImageName)}
+            url={sandboxFilePath(folderSession(localResult), localImageName)}
             filename={baseName(localImageName)}
             title={imageTitle}
             caption={captionPrompt}
@@ -622,6 +641,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Video generation"
         status={status}
         icon={VideoGlyph}
       />
@@ -632,7 +652,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && videoFile ? (
           <SandboxMediaFigure
             kind="video"
-            url={sandboxFilePath(localResult.sessionId, videoFile.name)}
+            url={sandboxFilePath(folderSession(localResult), videoFile.name)}
             filename={baseName(videoFile.name)}
             title={prompt || "Generated video"}
             caption={prompt}

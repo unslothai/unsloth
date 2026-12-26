@@ -1283,7 +1283,7 @@ def test_the_load_route_takes_the_gpu_arbiter_for_mlx_on_a_cpu_torch_host(monkey
     )
     monkeypatch.setattr("routes.inference._guard_diffusion_load_against_training", lambda: None)
 
-    async def _no_ordinal(_gpu_ids):
+    async def _no_ordinal(*_a, **_k):
         return None
 
     monkeypatch.setattr("routes.inference._selected_gpu_ordinal", _no_ordinal)
@@ -2689,3 +2689,34 @@ def test_the_base_fake_runtime_without_the_hook_loads_stock(env, monkeypatch):
     assert _load(backend)["phase"] == "ready"
     info, _st = _int8_status(backend)
     assert info["engaged"] is False and info["reason"] == "unsupported_runtime"
+
+
+def test_a_stopped_waiter_leaves_while_another_render_holds_the_engine(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    backend, runtime, _calls = env
+    _load(backend)
+    runtime.step_gate = threading.Event()
+    ticket = GenerationTicket()
+
+    def stopped_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "b", steps = 4, seed = 2, width = 256, height = 256)
+
+    with ThreadPoolExecutor(max_workers = 2) as workers:
+        holder = workers.submit(
+            backend.generate, prompt = "a", steps = 4, seed = 1, width = 256, height = 256
+        )
+        assert runtime.in_step.wait(5)
+        waiting = workers.submit(stopped_request)
+        time.sleep(0.3)
+        assert not waiting.done()
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert not holder.done()
+        runtime.step_gate.set()
+        assert holder.result(timeout = 10)["seeds"] == [1]

@@ -50,6 +50,10 @@ class FairOrder:
                 for stale in sorted(self._turn, key = self._turn.get)[:1024]:
                     self._turn.pop(stale, None)
 
+    def before(self, account_id: str, other: str) -> bool:
+        with self._lock:
+            return self._turn.get(account_id, -1) < self._turn.get(other, -1)
+
     def order(self, entries: Sequence[Any], account_of: Callable[[Any], str]) -> list[Any]:
         rounds: dict[str, int] = {}
         keyed = []
@@ -203,11 +207,6 @@ def notify() -> None:
 
 def clip_started(key: ClipKey, steps: Optional[int]) -> None:
     clock.started(key, steps)
-
-
-def clip_finished(ok: bool, steps: Optional[int] = None) -> None:
-    clock.finished(ok, steps)
-    notify()
 
 
 def reset() -> None:

@@ -3,8 +3,10 @@
 
 """Re-wrap /v1/* errors in OpenAI or Anthropic envelopes; other paths keep FastAPI's detail shape"""
 
+import logging
 import math
 import re
+import sqlite3
 from itertools import islice
 
 from fastapi.encoders import jsonable_encoder
@@ -14,6 +16,9 @@ from fastapi.utils import is_body_allowed_for_status_code
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from loggers.job_errors import log_job_error
+from storage.db_repair import DAMAGED_DETAIL, is_corruption_error, request_check_everywhere
+
+logger = logging.getLogger(__name__)
 
 # Use matched route templates so filenames and dataset names never become operation labels.
 _TRAINING_ACTIONS = {
@@ -310,6 +315,20 @@ def install_api_error_handlers(app) -> None:
             status_code = 422,
             content = {"detail": jsonable_encoder(safe_validation_errors(exc.errors()))},
         )
+
+    @app.exception_handler(sqlite3.DatabaseError)
+    def _handle_database_error(request, exc):
+        if not is_corruption_error(exc):
+            raise exc
+        logger.error("Damaged database on %s", request.url.path, exc_info = exc)
+        request_check_everywhere()
+        path = request.url.path
+        content = (
+            error_body_for_path(path, DAMAGED_DETAIL, status = 500)
+            if wants_api_error_envelope(path)
+            else {"detail": DAMAGED_DETAIL}
+        )
+        return JSONResponse(status_code = 500, content = content)
 
     @app.exception_handler(StarletteHTTPException)
     async def _handle_http_exception(request, exc):

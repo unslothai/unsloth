@@ -320,3 +320,102 @@ def uninstall(pipe: Any = None) -> None:
 
 def is_active() -> bool:
     return bool(_STATE["active"])
+
+
+# A Windows ROCm process's first conv loads MIOpen's CK grouped-conv library (MIOpenCKGroupedConv_<arch>.dll, ~2.0 s
+# on gfx1151) and creates the first MIOpen handle (~0.4 s), whatever solver the conv ends up on. One small conv on a
+# background thread during the load moves both off the first image. Only once the db is active: MIOpen reads
+# MIOPEN_USER_DB_PATH on the process's first conv, so a warm-up before the db would lock it out for the process.
+WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
+WARM_THREAD = "unsloth-miopen-warm"
+_WARM: dict = {"started": False, "thread": None}
+
+
+def _warm_conv(device: Any) -> None:
+    import torch
+    with torch.no_grad():
+        x = torch.randn(1, 16, 64, 64, device = device, dtype = torch.bfloat16)
+        w = torch.randn(128, 16, 3, 3, device = device, dtype = torch.bfloat16)
+        torch.nn.functional.conv2d(x, w, padding = 1)
+        torch.cuda.synchronize(device)
+
+
+def warm_ahead(device: Any = None, logger: Any = None) -> bool:
+    """The same warm-up before a load needs the card: when the Images page has done its imports, else once a load has
+    chosen its files.
+
+    HIP lets no other card work start while the libraries load: a warm-up beside the end of the load held the upload of
+    its weights back for up to 3 s (gfx1151). ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM=late`` keeps it there. Never raises."""
+    try:
+        if (
+            sys.platform != "win32"
+            or _WARM["started"]
+            or (os.environ.get(WARM_ENV) or "").strip().lower() == "late"
+        ):
+            return False
+        from .diffusion_speed import ROCM_AUTO_EAGER_ENV, _enable_miopen_immediate
+
+        # Off, an Auto load may drop the tables before its first conv.
+        if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        if not seed_process(device, logger):
+            return False
+        # Without it the conv takes MIOpen's Find path, which leaves the library to the first image.
+        if not _enable_miopen_immediate(logger):
+            return False
+        return start_conv_warmup(device, logger)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
+    """Start the once-per-process background conv on Windows when Studio's MIOpen db is active. Never raises."""
+    try:
+        if sys.platform != "win32" or (os.environ.get(WARM_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        if not is_active():
+            return False
+        with _LOCK:
+            if _WARM["started"]:
+                return False
+            _WARM["started"] = True
+        dev = device if device is not None else "cuda"
+
+        def _run() -> None:
+            import time
+
+            t0 = time.perf_counter()
+            try:
+                _warm_conv(dev)
+            except Exception as exc:  # noqa: BLE001 - the first VAE decode pays the load instead
+                if logger is not None:
+                    logger.info("diffusion.rocm_miopen_db: conv warm-up skipped (%s)", exc)
+                return
+            if logger is not None:
+                logger.info(
+                    "diffusion.rocm_miopen_db: MIOpen conv libraries loaded off the request path in %.1f s",
+                    time.perf_counter() - t0,
+                )
+
+        thread = threading.Thread(target = _run, name = WARM_THREAD, daemon = True)
+        thread.start()
+        _WARM["thread"] = thread
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def join_conv_warmup() -> None:
+    thread = _WARM.get("thread")
+    if thread is not None and thread is not threading.current_thread():
+        thread.join()

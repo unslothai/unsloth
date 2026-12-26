@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type * as Runner from "../src/features/translate/translate-runner.ts";
 import * as detect from "../src/features/translate/detect-language.ts";
 import * as names from "../src/features/translate/translate-names.ts";
+import * as overlap from "../src/features/translate/translate-overlap.ts";
 import * as subtitles from "../src/features/translate/translate-subtitles.ts";
 import * as text from "../src/features/translate/translate-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -100,7 +101,7 @@ async function translate(
       },
       "@/features/chat/stores/chat-runtime-store": {},
       "@/features/chat/utils/chat-title": {
-        buildTitleRequest: async (model: string) => ({
+        buildShortRequest: async (model: string) => ({
           model,
           messages: [],
           stream: true,
@@ -127,6 +128,7 @@ async function translate(
       },
       "./quant-on-disk": {},
       "./translate-names": names,
+      "./translate-overlap": overlap,
       "./translate-subtitles": subtitles,
       "./translate-text": text,
     },

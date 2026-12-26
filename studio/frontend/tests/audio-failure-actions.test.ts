@@ -128,7 +128,7 @@ test("generation hooks report failures and the page uses them only for the error
 
 test("CPU recovery after a generation failure reloads the resident model, not a failed attempt", () => {
   const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
-  const success = slot.indexOf("if (res.is_audio && isTtsAudioType(res.audio_type))");
+  const success = slot.indexOf("res.is_audio && isTtsAudioType(res.audio_type)");
   const failure = slot.indexOf("const failure = audioFailureOf(error);");
   assert.ok(success > 0 && failure > success);
   const records = [...slot.matchAll(/lastTtsLoad\.current = /g)].map((m) => m.index);

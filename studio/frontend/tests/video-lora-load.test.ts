@@ -9,11 +9,13 @@ import test from "node:test";
 
 import {
   bakedVideoLoraSpecs,
+  heldVideoLoraSpecs,
   MAX_VIDEO_LORAS,
   trainedLoraId,
   videoLoraCapable,
   videoLoraReloadNeeded,
   videoLoraSpecs,
+  videoLoraStrengthOnly,
 } from "../src/features/video/video-lora.ts";
 import type { VideoStatus } from "../src/features/video/api.ts";
 
@@ -88,9 +90,56 @@ test("the picker needs a reload exactly when it differs from what the resident b
   assert.equal(videoLoraReloadNeeded([{ id: "a", weight: 1 }], null), false);
 });
 
+test("only another strength of an unmerged LoRA is applied without a reload", () => {
+  const held = [
+    { id: "a", weight: 1 },
+    { id: "b", weight: 0.5 },
+  ];
+  const side = status({ baked_lora_specs: held, lora_strength_in_place: true });
+  const pick = (a: number, b = 0.5) => [
+    { id: "a", weight: a },
+    { id: "b", weight: b },
+  ];
+  assert.equal(videoLoraStrengthOnly(pick(0.7), side), true);
+  assert.equal(videoLoraStrengthOnly(held, side), false);
+  // 0 compares with and without, and stays in the picker for the way back; another set is another build.
+  assert.equal(videoLoraStrengthOnly(pick(0), side), true);
+  assert.equal(videoLoraStrengthOnly(pick(0, 0), side), true);
+  const off = status({ baked_lora_specs: pick(0, 0), lora_strength_in_place: true });
+  assert.deepEqual(heldVideoLoraSpecs(off), pick(0, 0));
+  assert.deepEqual(bakedVideoLoraSpecs(off), []);
+  assert.equal(videoLoraReloadNeeded(pick(0, 0), off), false);
+  // Removing one at 0 is a reload, and offered as one.
+  assert.equal(videoLoraReloadNeeded([{ id: "a", weight: 0 }], off), true);
+  assert.equal(videoLoraReloadNeeded([], off), true);
+  assert.equal(videoLoraStrengthOnly([], off), false);
+  assert.equal(videoLoraStrengthOnly(held, off), true);
+  assert.equal(videoLoraStrengthOnly([{ id: "a", weight: 0.7 }], side), false);
+  // A build that names them switchable drops and takes back its LoRAs without a reload, in their order.
+  const both = { lora_strength_in_place: true, switchable_loras: ["a", "b"] };
+  const on = status({ baked_lora_specs: held, ...both });
+  for (const some of [[], held.slice(0, 1), held.slice(1), [{ id: "b", weight: 0.2 }]]) {
+    assert.equal(videoLoraReloadNeeded(some, on), true);
+    assert.equal(videoLoraStrengthOnly(some, on), true);
+  }
+  const out = status({ baked_lora_specs: [], ...both });
+  assert.equal(videoLoraReloadNeeded([], out), false);
+  assert.equal(videoLoraStrengthOnly(held, out), true);
+  assert.equal(videoLoraStrengthOnly([...held].reverse(), out), false);
+  assert.equal(videoLoraStrengthOnly([...held, { id: "c", weight: 1 }], out), false);
+  // One at 0 is not computed there, so taking it out changes nothing.
+  assert.equal(videoLoraReloadNeeded([], status({ baked_lora_specs: pick(0, 0), ...both })), false);
+  // A GGUF keeps its LoRAs beside the weights too, but only a load changes them.
+  const gguf = status({ model_kind: "gguf", baked_lora_specs: held, lora_fuse: "side_branch" });
+  assert.equal(videoLoraReloadNeeded(pick(0.7), gguf), true);
+  assert.equal(videoLoraStrengthOnly(pick(0.7), gguf), false);
+});
+
 test("only a full pipeline load offers LoRAs; an older backend reads as none baked", () => {
   assert.equal(videoLoraCapable(status({})), true);
-  assert.equal(videoLoraCapable(status({ model_kind: "gguf" })), false);
+  // A GGUF takes them where the backend has no refusal (LTX-2.x); an older one always sends its reason.
+  assert.equal(videoLoraCapable(status({ model_kind: "gguf" })), true);
+  assert.equal(videoLoraCapable(status({ model_kind: "gguf", lora_refusal: "baked at load" })), false);
   assert.equal(videoLoraCapable(status({ model_kind: "single_file" })), false);
   assert.equal(videoLoraCapable(status({ loaded: false })), false);
   // A two-expert family refuses LoRAs at load, so the picker stays hidden.
@@ -106,7 +155,7 @@ test("a trained adapter deploys under its catalog stem", () => {
   assert.equal(trainedLoraId("plain"), "plain");
 });
 
-test("the video load and Reapply carry the selection; GGUF and single-file loads never do", () => {
+test("the video load and Reapply carry the selection; single-file loads never do", () => {
   const api = readSrc("features/video/api.ts");
   assert.match(api, /export interface VideoLoadRequest \{[\s\S]*?\n  loras\?: LoraSpecInput\[\];\n\}/);
   assert.match(api, /baked_loras\?: string\[\];\n  baked_lora_specs\?: LoraSpecInput\[\];/);
@@ -116,18 +165,18 @@ test("the video load and Reapply carry the selection; GGUF and single-file loads
   const load = page.slice(page.indexOf("const startRequest = loadVideoModel({"));
   assert.match(
     load.slice(0, 1500),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),/,
+    /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),/,
   );
   // The hub pick's download plan sees the same selection, so a LoRA load never stages a hosted quantized denoiser.
   const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
   assert.match(
     plan.slice(0, 1400),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),\n        \}\);/,
+    /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),\n        \}\);/,
   );
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
-    reapply.slice(0, 900),
-    /loras: l\.kind === "pipeline" \? videoLoraSpecs\(loraSelection\) : undefined,[\s\S]*?\}, \[handleLoad, loraSelection\]\);/,
+    reapply.slice(0, 1000),
+    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[handleLoad, loraSelection, status\]\);/,
   );
 });
 

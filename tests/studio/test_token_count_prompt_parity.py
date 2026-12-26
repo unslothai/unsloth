@@ -119,11 +119,23 @@ const state: any = {
 };
 
 const useChatRuntimeStore: any = { getState: () => state };
+// Only a chat forked from a Compare has a Max Tokens of its own.
+const withChatMaxTokens = (chat: any) => chat;
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 const useCharactersStore: any = { getState: () => state.characters };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// Follow-up questions on, as by default, and no Skip in these chats: askUserTool() then offers
+// ask_user to the count exactly as to the request.
+const useChatPreferencesStore: any = { getState: () => ({ followUpQuestions: true }) };
+const ASK_USER_TOOL_NAME = "ask_user";
+function askUserSkipped(_lastUserText: any, _skipMessage: any): boolean {
+  return false;
+}
+function translate(key: string): string {
+  return key;
+}
 // The composer's Create image switch (#23782), off as on a fresh install. The count and the
 // request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
 const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
@@ -317,9 +329,19 @@ def test_no_canvas_instruction_is_left_in_the_request_path():
             id = "effort_clamped_to_the_template_levels",
         ),
         pytest.param(
-            "{ supportsPreserveThinking: true, preserveThinking: true }",
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: true }",
             {"preserve_thinking": True},
             id = "preserve_thinking",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: false }",
+            {},
+            id = "preserve_thinking_left_to_the_server",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: false, autoCompactEnabled: false }",
+            {"preserve_thinking": False},
+            id = "preserve_thinking_turned_off",
         ),
     ],
 )
@@ -357,6 +379,13 @@ def test_the_request_path_clamps_the_effort_the_same_way():
     assert (
         calls[0] == calls[1]
     ), f"the request build and the token recount must clamp from the same store fields: {calls}"
+
+
+def test_the_request_and_the_recount_share_the_preserve_thinking_rule():
+    src = read(ADAPTER)
+    request = slice_between(src, "cancel_id: cancelId,", "confirm_tool_calls")
+    assert "...localPreserveThinkingField(runtime)," in request
+    assert "...localPreserveThinkingField(state)," in _reasoning_builder()
 
 
 RAG_ON = (

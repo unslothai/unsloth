@@ -133,10 +133,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { chatAboutTranslations } from "./chat-handoff";
 import { TranslateHistoryList } from "./history-list";
-import {
-  ImageOverlayDialog,
-  type ImageOverlaySource,
-} from "./image-overlay-dialog";
+import { ImageOverlayDialog } from "./image-overlay-dialog";
 import { isImageTextBlock } from "./translate-image-overlay";
 import {
   TranslateSettingsButton,
@@ -177,6 +174,7 @@ import {
   translatePromptKind,
   translatePromptModel,
 } from "./models";
+import { offerUndo } from "./offer-undo";
 import {
   type TranslatePhase,
   sharedCachedModelsListing,
@@ -187,7 +185,9 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  replaceText,
   samplingKey,
+  textWasPutBack,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -208,7 +208,7 @@ const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
   ".txt,.md,.markdown,.srt,.vtt,.csv,.tsv,.json,.html,.xml,.yaml,.yml,.log,.tex,.rst";
 const SERVER_FILE_EXTENSIONS = [
-  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf",
   SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
   ".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff",
 ].join(",");
@@ -785,6 +785,7 @@ function OtherModelPicker({
         isGguf,
       })),
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       externalConnections,
       connections: connectionsEnabled,
@@ -1276,12 +1277,15 @@ export function TranslatePage() {
   );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
-  // Names a downloaded subtitle file after the one it came from.
-  const [sourceFile, setSourceFile] = useState<string | null>(null);
-  // An image Tesseract read, while the box still holds its text.
-  const [imageSource, setImageSource] = useState<
-    (ImageOverlaySource & { text: string }) | null
-  >(null);
+  const sourceFile = useTranslateStore((state) => state.sourceFile);
+  const imageSource = useTranslateStore((state) => state.imageSource);
+  const setImageSource = (next: typeof imageSource) =>
+    useTranslateStore.setState({ imageSource: next });
+  useEffect(
+    () => () =>
+      useTranslateStore.setState({ sourceFile: null, imageSource: null }),
+    [],
+  );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
   const wholeSelected = useRef(false);
@@ -1328,6 +1332,7 @@ export function TranslatePage() {
   // getState: a hand-picked target sticks until detection changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
+    if (textWasPutBack()) return;
     const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
       translatesLanguage(code, dedicatedLanguages),
     );
@@ -1474,8 +1479,12 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text, true);
-    setSourceFile(fileName);
+    offerUndo(
+      replaceText(() => {
+        setSource(text, true);
+        useTranslateStore.setState({ sourceFile: fileName });
+      }),
+    );
   };
 
   const [readingFile, setReadingFile] = useState<string | null>(null);
@@ -1704,21 +1713,21 @@ export function TranslatePage() {
     <main
       ref={dropRef}
       {...dragHandlers}
-      className="translate-page mx-auto flex w-full min-w-0 flex-1 max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
+      className="translate-page mx-auto flex w-full min-w-0 flex-1 max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 page-top px-6 pb-10 font-heading max-sm:px-4 sm:px-8 lg:px-12"
     >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-4 max-sm:mb-0 max-sm:flex-nowrap max-sm:gap-1">
         <div className="flex items-center gap-3">
-          <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+          <h1 className="page-title">
             {t("translate.title")}
           </h1>
           <Badge
             variant="secondary"
-            className="h-6 -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
+            className="h-6 max-sm:hidden -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
           >
             {t("shell.beta")}
           </Badge>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <ModelMenu
             value={prefs.modelId}
             custom={prefs.customModel}
@@ -1870,7 +1879,10 @@ export function TranslatePage() {
                 ) : (
                   <IconAction
                     label={t("translate.dictate")}
-                    onClick={dictation.start}
+                    onClick={() => {
+                      stopReading();
+                      dictation.start();
+                    }}
                     disabled={readingFile !== null}
                     className={FOOTER_ICON}
                   >
@@ -2103,7 +2115,7 @@ export function TranslatePage() {
                       icon={ArrowLeft02Icon}
                       iconClassName="size-5"
                       label={t("translate.useAsSource")}
-                      onClick={outputToSource}
+                      onClick={() => offerUndo(replaceText(outputToSource))}
                       className={cn(FOOTER_ICON, "rtl:rotate-180")}
                     />
                   )}

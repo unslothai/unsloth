@@ -5,6 +5,7 @@
 
 import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
+import { jsonEqual } from "../../../features/hub/inventory/share-rows.ts";
 import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";
 import {
@@ -34,6 +35,27 @@ export const DEFAULT_PROVIDERS = [
   connect: string;
 }[];
 export const OFF_LEVEL = "off";
+
+/** `prev` with the changes (undefined removes a key), or `prev` itself when none differs, so a read that finds nothing new redraws nothing. */
+export function mergeChanged<T>(
+  prev: ReadonlyMap<string, T>,
+  changes: Iterable<readonly [string, T | undefined]>,
+): ReadonlyMap<string, T> {
+  let next: Map<string, T> | null = null;
+  for (const [key, value] of changes) {
+    const held: ReadonlyMap<string, T> = next ?? prev;
+    if (value === undefined) {
+      if (held.has(key)) {
+        next ??= new Map(prev);
+        next.delete(key);
+      }
+    } else if (!(held.has(key) && jsonEqual(held.get(key), value))) {
+      next ??= new Map(prev);
+      next.set(key, value);
+    }
+  }
+  return next ?? prev;
+}
 
 export type RowKind =
   | "gguf"
@@ -560,12 +582,16 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w in index.css. */
+/** Mirrors --composer-picker-w in index.css, or the Settings width override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,
   zoomOut = 1,
+  fixed: number | null = null,
 ): number {
+  if (fixed !== null) {
+    return Math.min(fixed * zoomOut, viewportWidth - 32);
+  }
   return Math.min(
     520 * scale * zoomOut,
     Math.max(360 * scale, viewportWidth * 0.3),
@@ -714,4 +740,13 @@ export function quantUpdateCachePath(
   return (
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
+}
+
+/** A local effort model has no Off stop: its lowest one is "none". */
+export function isThinkingOffLevel(level: string): boolean {
+  return level === OFF_LEVEL || level === "none";
+}
+
+export function mayThinkWithTools(checkpoint: string): boolean {
+  return /inkling-2-mini/i.test(checkpoint);
 }

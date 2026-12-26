@@ -11,15 +11,28 @@ import re
 import stat
 import threading
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
+from core.inference.sidecar_cache import SidecarCache
+from core.inference.video_color import (
+    copy_color_tags,
+    filter_graph,
+    sdr_image,
+    tagged_rgb_kwargs,
+)
+from core.inference.video_frames import (
+    decoded_frames,
+    frame_threads_first,
+    packet_frames,
+    square_pixels,
+)
 from loggers import get_logger
 from utils.account_context import is_owner_context
+from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -234,13 +247,15 @@ def first_frame_webp(
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
         raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     if isinstance(source, Path):
         target, protocols = str(source), "file"
     else:
         target, protocols = source, "none"
     options = {"protocol_whitelist": protocols} if container else {}
     try:
-        with av.open(target, format = container, options = options) as src:
+        with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
             stream = src.streams.video[0]
@@ -251,13 +266,16 @@ def first_frame_webp(
             frame = next(src.decode(stream), None)
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
-            image = frame.to_image()
+            image = square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream)
+            # Phone clips store portrait as a display matrix that to_image() ignores.
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(
                     (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
                     Image.LANCZOS,
                 )
+            image = sdr_image(image, stream)
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = 85, method = 4)
             return buf.getvalue()
@@ -271,6 +289,7 @@ def _frame_time(frame) -> float:
     return float(frame.time) if frame.time is not None else 0.0
 
 
+@frame_threads_first
 def frame_png(
     source: Path,
     at: str = "first",
@@ -317,7 +336,7 @@ def frame_png(
                         f"at={seconds:g} is past the end of the clip ({duration:.2f} s)."
                     )
                 src.seek(int((origin + seconds) / stream.time_base), stream = stream, backward = True)
-                for candidate in src.decode(stream):
+                for candidate in decoded_frames(src, stream):
                     if frame is not None and _frame_time(candidate) > origin + seconds + 1e-6:
                         break
                     frame = candidate
@@ -325,13 +344,13 @@ def frame_png(
                 # Seek close to the end and keep the final frame; a failed seek falls back to a full decode.
                 for start in (max(0.0, duration - 2.0), 0.0):
                     src.seek(int((origin + start) / stream.time_base), stream = stream, backward = True)
-                    for candidate in src.decode(stream):
+                    for candidate in decoded_frames(src, stream):
                         frame = candidate
                     if frame is not None or start == 0.0:
                         break
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
-            image = frame.to_image()
+            image = frame.to_image(**tagged_rgb_kwargs(frame))
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:
@@ -380,6 +399,7 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+@frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     """Transcode ``path`` to VP9 (+ Opus when the clip has audio) at ``dest``."""
     try:
@@ -387,7 +407,10 @@ def _transcode_webm(path: Path, dest: Path) -> None:
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
         raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
     try:
-        with av.open(str(path)) as src, av.open(str(dest), "w", format = "webm") as dst:
+        with (
+            av.open(str(path)) as src,
+            freed_encoders(av.open(str(dest), "w", format = "webm")) as dst,
+        ):
             if not src.streams.video:
                 raise RuntimeError("WebM export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
@@ -396,6 +419,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             out_v.width = in_v.codec_context.width
             out_v.height = in_v.codec_context.height
             out_v.pix_fmt = "yuv420p"
+            copy_color_tags(in_v.codec_context, out_v.codec_context)
             # VP9 realtime: cpu-used 8 + row-mt is much faster at a small quality cost.
             out_v.options = {"deadline": "realtime", "cpu-used": "8", "row-mt": "1"}
             # Keep LTX-2 audio (dropping it halves the WebM result); Opus needs 48 kHz and whole 960-sample frames via a FIFO
@@ -406,8 +430,8 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                     stereo = (getattr(in_a.codec_context.layout, "nb_channels", 1) or 1) > 1
                     layout = "stereo" if stereo else "mono"
                     out_a = dst.add_stream("libopus", rate = 48000, layout = layout)
-                    resampler = av.audio.resampler.AudioResampler(
-                        format = out_a.format.name, layout = layout, rate = 48000
+                    resampler = AudioResampler(
+                        av, format = out_a.format.name, layout = layout, rate = 48000
                     )
                     fifo = av.audio.fifo.AudioFifo()
                 except Exception:  # noqa: BLE001 -- a build without libopus still exports the video
@@ -426,7 +450,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             # demux both streams together so the muxer sees them interleaved rather than buffering every video packet
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
-                    for frame in packet.decode():
+                    for frame in packet_frames(packet):
                         for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
                             dst.mux(out_packet)
                     continue
@@ -484,7 +508,11 @@ def _gif_scaled_frames(path: Path, step: int, width: int, height: int):
                 break
             kept += 1
             yield frame.reformat(
-                width = width, height = height, format = "rgb24", interpolation = "LANCZOS"
+                width = width,
+                height = height,
+                format = "rgb24",
+                interpolation = "LANCZOS",
+                **tagged_rgb_kwargs(frame),
             )
 
 
@@ -520,19 +548,17 @@ def _transcode_gif_palette(
     import io
 
     import av
-    import av.filter
 
     hold = kept > 0 and kept * width * height * 3 <= _GIF_HOLD_BYTES
     held: Optional[list[Any]] = [] if hold else None
     time_base = Fraction(1, 100)
 
-    graph = av.filter.Graph()
-    buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
-    sink = graph.add("buffersink")
-    buffer.link_to(palettegen)
-    palettegen.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
+        palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
+        sink = graph.add("buffersink")
+        buffer.link_to(palettegen)
+        palettegen.link_to(sink)
     count = 0
     for frame in _gif_scaled_frames(path, step, width, height):
         frame.pts = count
@@ -551,17 +577,21 @@ def _transcode_gif_palette(
         raise RuntimeError("GIF export failed: palettegen produced no palette.")
     palette = palettes[-1]
 
-    graph = av.filter.Graph()
-    frames_in = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palette_in = graph.add_buffer(
-        width = palette.width, height = palette.height, format = palette.format.name, time_base = time_base
-    )
-    paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
-    sink = graph.add("buffersink")
-    frames_in.link_to(paletteuse, 0, 0)
-    palette_in.link_to(paletteuse, 0, 1)
-    paletteuse.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        frames_in = graph.add_buffer(
+            width = width, height = height, format = "rgb24", time_base = time_base
+        )
+        palette_in = graph.add_buffer(
+            width = palette.width,
+            height = palette.height,
+            format = palette.format.name,
+            time_base = time_base,
+        )
+        paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
+        sink = graph.add("buffersink")
+        frames_in.link_to(paletteuse, 0, 0)
+        palette_in.link_to(paletteuse, 0, 1)
+        paletteuse.link_to(sink)
     palette.pts = 0
     palette.time_base = time_base
     palette_in.push(palette)
@@ -689,50 +719,12 @@ def _parse_meta(raw: str) -> Optional[dict[str, Any]]:
     return meta
 
 
-# Raw text, not the dict: each call decodes its own copy, so callers cannot mutate later listings.
-_SIDECAR_CACHE_MAX = 8192
-_SIDECAR_CACHE_ITEM_MAX = 64 * 1024
-_SIDECAR_CACHE_BUDGET = 16 * 1024 * 1024
-_sidecar_cache: OrderedDict[str, tuple[tuple, str]] = OrderedDict()
-_sidecar_cache_chars = 0
-_sidecar_cache_lock = threading.Lock()
+_sidecar_cache = SidecarCache()
 
 
 def _listed_meta(sidecar: Path) -> Optional[dict[str, Any]]:
-    global _sidecar_cache_chars
-    try:
-        info = os.stat(sidecar)
-    except OSError:
-        return _read_meta(sidecar)
-    # Stat before the read: a write in between leaves a key that no longer matches.
-    key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    name = str(sidecar)
-    with _sidecar_cache_lock:
-        hit = _sidecar_cache.get(name)
-        if hit is not None and hit[0] == key:
-            _sidecar_cache.move_to_end(name)
-            raw = hit[1]
-        else:
-            raw = None
-    if raw is not None:
-        return _parse_meta(raw)
-    try:
-        raw = sidecar.read_text(encoding = "utf-8")
-    except (OSError, UnicodeError):
-        return None
-    if len(raw) <= _SIDECAR_CACHE_ITEM_MAX:
-        with _sidecar_cache_lock:
-            old = _sidecar_cache.pop(name, None)
-            if old is not None:
-                _sidecar_cache_chars -= len(old[1])
-            _sidecar_cache[name] = (key, raw)
-            _sidecar_cache_chars += len(raw)
-            while (
-                len(_sidecar_cache) > _SIDECAR_CACHE_MAX
-                or _sidecar_cache_chars > _SIDECAR_CACHE_BUDGET
-            ):
-                _sidecar_cache_chars -= len(_sidecar_cache.popitem(last = False)[1][1])
-    return _parse_meta(raw)
+    raw = _sidecar_cache.read(sidecar)
+    return None if raw is None else _parse_meta(raw)
 
 
 def get_record(video_id: str) -> Optional[dict[str, Any]]:
@@ -762,32 +754,44 @@ def _mtime(path: Path) -> float:
 _GLOB_FOLDS_CASE = os.name == "nt"
 
 
-def _listed_mp4s(directory: Path, keep: Callable[[str], bool]) -> list[tuple[str, float, bool]]:
-    """(stem, mtime, canonical regular file) per kept ``directory.glob("*.mp4")`` entry, in order."""
-    found: list[tuple[str, float, bool]] = []
-    with os.scandir(directory) as entries:
+def _listed_mp4s(
+    directory: Path, archived: bool
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, float, bool]]]:
+    """The flags, and (stem, mtime, canonical regular file) per ``*.mp4`` on that shelf, in order."""
+    with os.scandir(directory) as scan:
         try:
-            for entry in entries:
-                name = entry.name
-                if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
-                    continue
-                # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
-                stem = Path(name).stem if name.startswith(".") else name[:-4]
-                if not keep(stem):
-                    continue
-                try:
-                    mtime = entry.stat().st_mtime
-                except OSError:
-                    mtime = 0.0
-                try:
-                    plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
-                except OSError:
-                    plain = False
-                found.append((stem, mtime, plain))
+            entries = list(scan)
         except OSError:
             # Path.glob listed a failed read as empty.
-            return []
-    return found
+            entries = []
+    # Read after the scan: a clip saved in between must not show up without its hold.
+    flags = gallery_flags.read(directory)
+    found: list[tuple[str, float, bool]] = []
+    for entry in entries:
+        name = entry.name
+        if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
+            continue
+        # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
+        stem = Path(name).stem if name.startswith(".") else name[:-4]
+        if not gallery_flags.on_shelf(flags, stem, archived):
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        try:
+            plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
+        except OSError:
+            plain = False
+        found.append((stem, mtime, plain))
+    return flags, found
+
+
+def is_held(video_id: str) -> bool:
+    try:
+        return video_id in gallery_flags.held(gallery_dir())
+    except OSError:
+        return False
 
 
 def list_videos(
@@ -800,11 +804,8 @@ def list_videos(
     """Pinned then newest-first; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
     try:
         directory = gallery_dir()
-        flags = gallery_flags.read(directory)
         # Shelf split and pin sort use stems only, before any stat or sidecar read.
-        clips = _listed_mp4s(
-            directory, lambda stem: gallery_flags.is_archived(flags, stem) == archived
-        )
+        flags, clips = _listed_mp4s(directory, archived)
     except OSError:
         return []
     clips.sort(
@@ -925,7 +926,7 @@ def clear(include_archived: bool = False, *, return_ids: bool = False) -> int | 
         for path in paths:
             if _read_meta(_sidecar_path(path.stem, directory)) is None:
                 continue
-            if not include_archived and gallery_flags.is_archived(flags, path.stem):
+            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             try:
                 path.unlink()

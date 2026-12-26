@@ -4,9 +4,11 @@
 export type SandboxFile = {
   name: string;
   size: number | null;
+  modified?: number;
 };
 
 const FILES_MARKER = "\n__FILES__:";
+const FOLDER_MARKER = /\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|$)/;
 
 /** The tools that run code in the sandbox. Their result is always wrapped: the session is the only record of where it ran. */
 export const SANDBOX_RUN_TOOLS = new Set(["python", "terminal"]);
@@ -57,7 +59,10 @@ function isSandboxFile(entry: unknown): entry is SandboxFile {
 export function extractCreatedFiles(raw: string): {
   text: string;
   files: SandboxFile[];
+  folder?: number;
 } {
+  const ran = FOLDER_MARKER.exec(raw);
+  if (ran) return { ...extractCreatedFiles(raw.replace(ran[0], "")), folder: Number(ran[1]) };
   const start = raw.lastIndexOf(FILES_MARKER);
   if (start === -1) return { text: raw, files: [] };
 
@@ -87,9 +92,16 @@ export function isSandboxFileList(val: unknown): boolean {
   );
 }
 
+type RanIn = { sessionId: string; folder?: number };
+
+/** A project's session at the folder a call ran in; with none named, the first folder (@0). */
+export function folderSession({ sessionId, folder = 0 }: RanIn): string {
+  return sessionId.startsWith("project-") ? `${sessionId}@${folder}` : sessionId;
+}
+
 export function isSandboxToolResult(
   val: unknown,
-): val is { text: string; sessionId: string } {
+): val is RanIn & { text: string } {
   if (typeof val !== "object" || val === null) return false;
   const v = val as {
     text?: unknown;
@@ -116,7 +128,7 @@ export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
 }
 
 /** Ids a path segment can carry: ASGI decodes %2F before it matches a route. */
-const PATH_SAFE_SESSION = /^[A-Za-z0-9_-]{1,64}$/;
+const PATH_SAFE_SESSION = /^[A-Za-z0-9_-]{1,64}(?:@\d+)?$/;
 
 /** Shared with model-written markdown links, which carry this prefix back. */
 export const SANDBOX_ROUTE_PREFIX = "/api/inference/sandbox/";
@@ -135,6 +147,28 @@ export function sandboxRoutePrefix(sessionId: string): {
     prefix: "/api/inference/sandbox/_",
     query: `?session=${encodeURIComponent(sessionId)}`,
   };
+}
+
+/** For the files named in a reply's text: where the call before it ran, as the folder can change between two calls. */
+export function replySandboxSession(
+  message: { metadata?: { custom?: Record<string, unknown> }; parts: readonly unknown[] },
+  partIndex = message.parts.length,
+): string | undefined {
+  const details = message.metadata?.custom?.responseDetails as
+    | { sessionId?: unknown; folder?: number }
+    | undefined;
+  const ran = (message.parts as readonly { toolName?: unknown; result?: unknown }[]).map(
+    ({ toolName, result }) =>
+      typeof toolName === "string" && SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
+        ? result
+        : undefined,
+  );
+  const first = ran.find(Boolean);
+  const sessionId = typeof details?.sessionId === "string" ? details.sessionId : first?.sessionId;
+  if (sessionId === undefined) return undefined;
+  const before = ran.slice(0, partIndex).filter(Boolean).at(-1);
+  const folder = before ? (before.folder ?? details?.folder) : (details?.folder ?? first?.folder);
+  return folderSession({ sessionId, folder });
 }
 
 /** Threads inside a project share the project's workspace. */
@@ -266,10 +300,15 @@ export function markdownSandboxVideoSrc(src: string, ctx: SandboxScope): string 
 
 type SandboxScope = { threadId: string | undefined; projectId: string | null | undefined };
 
+function sessionForSrc(src: string, ctx: SandboxScope): string | undefined {
+  const scope = sandboxSessionIdFor(ctx.threadId, ctx.projectId);
+  const named = sandboxSessionInSrc(src);
+  return named === null || scope?.startsWith(`${named}@`) ? scope : named;
+}
+
 function sandboxRouteFor(src: string, file: string | null, ctx: SandboxScope): string | null {
   if (file === null) return null;
-  const sessionId =
-    sandboxSessionInSrc(src) ?? sandboxSessionIdFor(ctx.threadId, ctx.projectId);
+  const sessionId = sessionForSrc(src, ctx);
   return sessionId ? sandboxFilePath(sessionId, file) : null;
 }
 
@@ -290,6 +329,6 @@ export function markdownSandboxLinkHref(
 ): string | null {
   const file = sandboxFileForHref(href);
   if (file === null) return null;
-  const sessionId = sandboxSessionInSrc(href) ?? sandboxSessionIdFor(ctx.threadId, ctx.projectId);
+  const sessionId = sessionForSrc(href, ctx);
   return sessionId ? sandboxFilePath(sessionId, file) : null;
 }

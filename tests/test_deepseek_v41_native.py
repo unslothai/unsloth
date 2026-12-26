@@ -480,7 +480,12 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     assert experts.gate_up_proj.numel() * experts.gate_up_proj.element_size() * 4 == bf16_bytes
     with torch.no_grad():
         got = packed(input_ids = ids).logits
-    assert torch.equal(got, want)
+    # The weights are exact. The product may differ in its last digits on a CPU without AVX-512.
+    for mine, theirs in zip(packed.model.layers, model.model.layers):
+        for name in ("gate_up_proj", "down_proj"):
+            weight = getattr(mine.mlp.experts, name).dequantize(torch.float32)
+            assert torch.equal(weight, getattr(theirs.mlp.experts, name))
+    torch.testing.assert_close(got, want, rtol = 0, atol = 1e-5)
     # a config object read from the original repo (what Unsloth's loader passes) still builds packed experts
     via_config = dsv41.DeepseekV41ForCausalLM.from_pretrained(
         src, config = type(model.config).from_pretrained(src), dtype = torch.float32
@@ -514,7 +519,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     reloaded = load(tmp_path / "saved")
     assert is_mxfp4_expert_param(reloaded.model.layers[0].mlp.experts.gate_up_proj) != dense_save
     with torch.no_grad():
-        assert torch.equal(reloaded(input_ids = ids).logits, want)
+        assert torch.equal(reloaded(input_ids = ids).logits, want if dense_save else got)
     # transformers' own save_pretrained (no zoo save patch): packed blocks + scales on disk, reloaded packed
     plain = PreTrainedModel.save_pretrained
     while hasattr(plain, "__wrapped__"):
@@ -530,7 +535,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     again = load(tmp_path / "saved_packed")
     assert is_mxfp4_expert_param(again.model.layers[0].mlp.experts.gate_up_proj)
     with torch.no_grad():
-        assert torch.equal(again(input_ids = ids).logits, want)
+        assert torch.equal(again(input_ids = ids).logits, got)
     # load_state_dict into an already packed model
     fresh = load(src)
     assert is_mxfp4_expert_param(fresh.model.layers[0].mlp.experts.gate_up_proj)
@@ -540,7 +545,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
             p.mxfp4_scales.zero_()
     fresh.load_state_dict(packed.state_dict())
     with torch.no_grad():
-        assert torch.equal(fresh(input_ids = ids).logits, want)
+        assert torch.equal(fresh(input_ids = ids).logits, got)
 
 
 _RELEASE_FP8_LEAVES = (
@@ -1031,6 +1036,29 @@ def _alone(model, ids, width):
     mask = torch.cat([torch.ones(len(ids)), torch.zeros(pad)]).long().unsqueeze(0)
     with torch.no_grad():
         return model(input_ids = row, attention_mask = mask).logits[0, : len(ids)]
+
+
+def test_engram_tables_name_the_rows_of_a_later_batch(monkeypatch):
+    model, lengths = _tiny_model(), [3, 9, 1, 7]
+    ids = torch.randint(3, 500, (1, 20), generator = torch.Generator().manual_seed(0))
+    seen, forward = [], type(model.model.ngram_hash).forward
+    monkeypatch.setattr(
+        type(model.model.ngram_hash),
+        "forward",
+        lambda self, *a, **k: seen.append(forward(self, *a, **k)) or seen[-1],
+    )
+    with torch.no_grad():
+        model(input_ids = ids)
+    whole = seen[0]
+    with torch.no_grad():
+        model(input_ids = ids, position_ids = torch.cat([torch.arange(n) for n in lengths])[None])
+    relaid = torch.cat(seen[1:]) if len({h.shape for h in seen[1:]}) == 1 else None
+    for i, table in enumerate(model.model.engram_tables.values()):
+        assert torch.equal(table._unsloth_ids_of_tokens(ids), whole[:, :, i])
+        packed = table._unsloth_ids_of_tokens(ids, lengths)
+        assert packed.shape == whole[:, :, i].shape and not torch.equal(packed, whole[:, :, i])
+        if relaid is not None:
+            assert torch.isin(packed, relaid[:, :, i]).all()
 
 
 def test_packed_sequences_match_each_sequence_run_alone():
@@ -2215,7 +2243,10 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
 
     create = LoraModel.__dict__["_create_new_module"]
     func = getattr(create, "__func__", create)
-    while getattr(func, "_unsloth_dsv41_grouped", False):
+    # gguf_packed_head wraps it at first import, so it can sit above or below the grouped wrapper.
+    while getattr(func, "_unsloth_dsv41_grouped", False) or getattr(
+        func, "_unsloth_packed_head", False
+    ):
         func = func.__wrapped__  # back to PEFT's own dispatcher
     monkeypatch.setattr(LoraModel, "_create_new_module", staticmethod(func))
     monkeypatch.setattr(dsv41, "_GROUPED_LORA_READY", [False])
@@ -2308,3 +2339,30 @@ def test_sharded_loading_of_a_released_checkpoint_returns_the_model(
     for name, value in model.state_dict().items():
         assert not got[name].is_meta, name
         assert torch.equal(got[name], value), name
+
+
+def test_dense_expert_stacks_are_made_with_empty_and_initialized():
+    """The memory plan builds the model with large `torch.empty` tensors on meta; a zeros stack would ask for 36 GB."""
+    from torch.overrides import TorchFunctionMode
+
+    model = _tiny_model()
+    experts = next(m for m in model.modules() if type(m) is dsv41._DeepseekV41Experts)
+    assert (
+        experts.gate_up_proj.std() > 0 and experts.down_proj.std() > 0
+    )  # _init_weights filled them
+    made = []
+
+    class Record(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            made.append(func)
+            return func(*args, **(kwargs or {}))
+
+    with Record():
+        dsv41._DeepseekV41Experts(model.config, 4)
+    assert torch.empty in made and torch.zeros not in made

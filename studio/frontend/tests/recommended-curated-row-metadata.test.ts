@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { detectCapabilities } from "../src/features/model-picker/components/model-selector/model-capabilities.ts";
 import {
@@ -288,10 +288,10 @@ for (const declaration of ["recommendedMeta", "recommendedVramMap"]) {
     assert.ok(curatedAt >= 0, `${declaration} ignores the curated fit`);
     assert.ok(estimatorAt >= 0, `${declaration} no longer estimates VRAM at all`);
     assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-    // A task load uses one device and torch's inventory, so the budget must go through loadScopedGpu.
+    // A task load uses one device and torch's inventory: gpuFor is loadScopedGpu on the card the row loads on.
     assert.match(
       text,
-      /artifactBudget\(loadScopedGpu\(gpu, Boolean\(task\)\)\)|rowGpu = loadScopedGpu\(gpu, Boolean\(task\)\);[\s\S]{0,400}artifactBudget\(rowGpu\)/,
+      /rowGpu = gpuFor\((r\.)?id\);[\s\S]*artifactBudget\(rowGpu\)/,
     );
   });
 }

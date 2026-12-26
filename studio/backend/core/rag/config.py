@@ -21,6 +21,7 @@ RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
 # Whole-document context: a file under this budget is injected in full instead of top-K retrieval.
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"
 WHOLE_DOC_MAX_TOKENS = int(os.environ.get("RAG_WHOLE_DOC_MAX_TOKENS", "6000"))
+WHOLE_DOC_FILLS_CONTEXT = "RAG_WHOLE_DOC_MAX_TOKENS" not in os.environ
 
 # Off: evicted turns are dropped, no recall reserve taken. Applies once the window evicts (opt-in: context_overflow truncate_oldest).
 CONVERSATION_ARCHIVE = os.environ.get("RAG_CONVERSATION_ARCHIVE", "1") == "1"
@@ -45,7 +46,7 @@ SOURCE_TEXT_EXTS = frozenset(
     .srt .vtt .sbv .ass .ssa .sub .lrc
     .csv .tsv .psv .json .jsonl .ndjson .jsonc .json5 .geojson .kml .gpx .har .avsc .xml .yaml .yml .toml .ini
     .cfg .conf .cnf .env .properties .plist .edn .ron .cue .lock .mod .sum .reg .desktop .service
-    .po .pot .strings .resx .xliff .xlf .ics .vcf .eml .mbox .m3u8 .pls
+    .po .pot .strings .resx .xliff .xlf .ics .vcf .mbox .m3u8 .pls
     .css .scss .sass .less .styl .svg .vue .svelte .astro .pug .jade .haml .slim .ejs .erb .hbs
     .handlebars .mustache .njk .jinja .jinja2 .j2 .twig .liquid .cshtml .razor .aspx .jsp .tpl .qml
     .js .jsx .mjs .cjs .ts .tsx .mts .cts .py .pyi .pyx .pxd .ipynb
@@ -144,6 +145,8 @@ OCR_SCANNED = os.environ.get("RAG_OCR_SCANNED", "1") == "1"
 OCR_MIN_CHARS = int(os.environ.get("RAG_OCR_MIN_CHARS", "16"))
 OCR_MAX_PAGES = int(os.environ.get("RAG_OCR_MAX_PAGES", "20"))
 OCR_DPI = int(os.environ.get("RAG_OCR_DPI", "150"))
+# The largest picture decoded, or rendered from a page, for a model or OCR.
+IMAGE_MAX_PIXELS = 50_000_000
 OCR_TIMEOUT_S = float(os.environ.get("RAG_OCR_TIMEOUT_S", "60"))
 OCR_MAX_TOKENS = int(os.environ.get("RAG_OCR_MAX_TOKENS", "2048"))
 

@@ -12,6 +12,7 @@ import {
   type ProviderRegistryEntry,
   fetchCodexSubscriptionModels,
   fetchModelCatalog,
+  getClaudeAgentStatus,
   listProviderConfigs,
   listProviderModelCapabilities,
   listProviderModels,
@@ -19,6 +20,7 @@ import {
   migrateProviderApiKey,
   updateProviderConfig,
 } from "./api/providers-api";
+import { rememberClaudeAgentModels } from "./claude-agent";
 import { normalizeCustomReasoningConfig } from "./custom-reasoning";
 import {
   modelsDevCatalogFetchedAt,
@@ -34,6 +36,7 @@ import {
   normalizeCompactionMode,
 } from "./utils/auto-compaction";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_BACKEND_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
@@ -65,6 +68,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { refreshServedModelCatalog, reportsServedControls } from "./served-model-catalog";
 import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
@@ -236,6 +240,29 @@ export function mergeLocalProviderOptions(
 
 
 
+/** Claude Agent's saved connections stay unlisted while it is off or not offered. */
+export function connectionTypeListed(providerType: string, registryTypes: ReadonlySet<string>): boolean {
+  return providerType !== CLAUDE_AGENT_PROVIDER_TYPE || registryTypes.has(providerType);
+}
+
+export function usableRegistryTypes(rows: readonly ProviderRegistryEntry[]): Set<string> {
+  return new Set(rows.filter((entry) => !entry.available_but_off).map((entry) => entry.provider_type));
+}
+
+let claudeAgentNamesRequested = false;
+
+// Once per page load: the status starts the CLI, so focus re-syncs must not repeat it.
+function learnClaudeAgentModelNames(providers: readonly ExternalProviderConfig[]): void {
+  if (claudeAgentNamesRequested) return;
+  if (!providers.some((provider) => provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE)) return;
+  claudeAgentNamesRequested = true;
+  void getClaudeAgentStatus()
+    .then((status) => rememberClaudeAgentModels(status.models))
+    .catch(() => {
+      claudeAgentNamesRequested = false;
+    });
+}
+
 export async function syncExternalProvidersFromBackend(
   existingProviders: ExternalProviderConfig[],
   isCurrent?: () => boolean,
@@ -283,10 +310,14 @@ export async function syncExternalProvidersFromBackend(
   }
 
   const backfillTasks: Array<() => Promise<unknown>> = [];
-  const enabledIds = new Set(
-    configRows.filter((config) => config.is_enabled).map((config) => config.id),
+  const registryTypes = usableRegistryTypes(registryRows);
+  const listedRows = configRows.filter((config) =>
+    connectionTypeListed(config.provider_type, registryTypes),
   );
-  const syncedRows = configRows
+  const enabledIds = new Set(
+    listedRows.filter((config) => config.is_enabled).map((config) => config.id),
+  );
+  const syncedRows = listedRows
     .map((config) => {
       const existing = existingById.get(config.id);
       const uiProviderType = resolveUiProviderTypeFromConfig(
@@ -367,6 +398,7 @@ export async function syncExternalProvidersFromBackend(
         manualModels: config.manual_models ?? [],
         maxOutputTokens: config.max_output_tokens ?? undefined,
         autoCompactTokens: config.auto_compact_tokens ?? undefined,
+        firstTokenTimeoutMinutes: config.first_token_timeout_minutes ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
           config.auto_compact_percent_by_model,
@@ -380,6 +412,7 @@ export async function syncExternalProvidersFromBackend(
             : undefined,
         requestUsage:
           config.provider_type === "custom" ? config.request_usage === true : undefined,
+        remoteToolsOnly: config.remote_tools_only === true,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,
@@ -407,6 +440,7 @@ export async function syncExternalProvidersFromBackend(
 
   await settleTasksIfCurrent(backfillTasks, isCurrent);
   void refreshProviderModelCatalogs(syncedProviders, isCurrent);
+  learnClaudeAgentModelNames(syncedProviders);
   void tickNewlyListedModels(
     syncedProviders,
     registryRows.find((entry) => entry.provider_type === "openai_codex"),
@@ -469,7 +503,12 @@ export function autoTickLimit(providerId: string, limit?: number): number | unde
 }
 
 // Gateways list new third-party models every week; ticking each would flood the picker.
-const NO_AUTO_TICK_PROVIDER_TYPES = new Set(["openrouter", "huggingface", "vercel"]);
+const NO_AUTO_TICK_PROVIDER_TYPES = new Set([
+  "openrouter",
+  "huggingface",
+  "vercel",
+  CLAUDE_AGENT_PROVIDER_TYPE,
+]);
 export const MAX_AUTO_TICKED_MODELS = 3;
 
 export function autoTicksNewlyListedModels(
@@ -680,6 +719,12 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
+  // Not in the loop below, where an unreachable server would hold up the rest until it times out.
+  const served = Promise.all(
+    providers
+      .filter(reportsServedControls)
+      .map((provider) => refreshServedModelCatalog(provider, isCurrent)),
+  );
   for (const provider of providers) {
     const providerType = provider.providerType;
     if (providerType !== "openrouter") continue;
@@ -698,4 +743,5 @@ export async function refreshProviderModelCatalogs(
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }
   }
+  await served;
 }

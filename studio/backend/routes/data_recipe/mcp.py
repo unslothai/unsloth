@@ -25,6 +25,7 @@ from models.data_recipe import (
     McpToolsListResponse,
     McpToolsProviderResult,
 )
+from utils.code_integrity import refused_library_message
 from utils.utils import safe_error_detail
 
 logger = get_logger(__name__)
@@ -54,7 +55,8 @@ def list_mcp_tools(
             providers = [
                 McpToolsProviderResult(
                     name = "",
-                    error = "MCP dependencies unavailable.",
+                    error = refused_library_message(exc, "MCP tools")
+                    or "MCP dependencies unavailable.",
                 )
             ]
         )

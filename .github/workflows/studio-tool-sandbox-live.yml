@@ -47,12 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
-        unavailable: ['']
-        include:
-          # Structurally unable (no user namespaces in this container); run anyway so the summary shows it.
-          - os: ubuntu-slim
-            unavailable: 'unprivileged container without user namespaces'
+        # ubuntu-slim is a container that cannot remount /proc, so it covers the container layout.
+        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-slim]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -65,7 +61,6 @@ jobs:
       - name: Install bubblewrap and the AppArmor bwrap profile
         # Same steps as studio-backend-ci.yml.
         timeout-minutes: 25
-        continue-on-error: ${{ matrix.unavailable != '' }}
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
@@ -92,8 +87,6 @@ jobs:
 
       - name: Linux sandbox suites
         working-directory: studio/backend
-        # A documented-unable leg (ubuntu-slim) runs the suites for the record; its gate says what was not proven.
-        continue-on-error: ${{ matrix.unavailable != '' }}
         run: |
           shopt -s nullglob
           # shellcheck disable=SC2206
@@ -105,10 +98,9 @@ jobs:
         if: always()
         env:
           LEG: linux-${{ matrix.os }}
-          UNAVAILABLE: ${{ matrix.unavailable }}
         run: |
           python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
-            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID" --unavailable "$UNAVAILABLE"
+            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID"
 
   macos:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -160,7 +152,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2025, windows-2025-vs2026, windows-11-arm, windows-11-vs2026-arm]
+        # Image names, not aliases: windows-latest and windows-2025 are now this same Server 2025 image
+        # and windows-11-arm is this same ARM one, so each alias repeated a leg (up to 9 minutes).
+        os: [windows-2025-vs2026, windows-11-vs2026-arm]
         unavailable: ['']
         include:
           # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
@@ -202,8 +196,10 @@ jobs:
           $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
           $dir = Join-Path $studioHome "mxc-runtime\$arch"
           $env:UNSLOTH_STUDIO_HOME = $studioHome
+          $clock = [Diagnostics.Stopwatch]::StartNew()
           python studio/install_mxc_prebuilt.py --install-dir $dir
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC install failed ($LASTEXITCODE)"; exit 1 }
+          Write-Host ("MXC install took {0:N1} s" -f $clock.Elapsed.TotalSeconds)
           if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
             # No built-in container (Server, or an older 26100 UBR): MXC 1.0.1 needs its AppContainer tier and opt-in.
             python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
@@ -220,7 +216,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          files=(tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
+          files=(tests/test_install_mxc_prebuilt.py tests/test_sandbox_setup_plan.py tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
             tests/test_mxc_ffi_backend.py tests/test_mxc_native_escape.py tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
           # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
           # "did not complete cleanly" instead of their expected reasons; every other native test runs.

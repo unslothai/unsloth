@@ -245,6 +245,43 @@ def test_modelopt_nvfp4_loads_packed(ckpt, arm):
     assert torch.isfinite(out).all()
 
 
+def test_fp8_linears_of_a_mixed_repo_load_scaled(ckpt, tmp_path):
+    """Both transformers majors: per-expert Linears (4) and stacks (5) stay NVFP4 beside FP8 Linears."""
+    from safetensors.torch import load_file, save_file
+
+    path, ref = ckpt
+    ref = dict(ref)
+    state = load_file(os.path.join(path, "model.safetensors"))
+    fp8 = [f"model.layers.{l}.self_attn.{n}" for l in range(L) for n in ("o_proj", "q_proj")]
+    for name in fp8:
+        values = ref.pop(name)
+        scale = (values.abs().amax() / 448).float()
+        state[f"{name}.weight"] = (values / scale).to(torch.float8_e4m3fn)
+        state[f"{name}.weight_scale"] = scale
+        del state[f"{name}.weight_scale_2"]
+    save_file(state, str(tmp_path / "model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(path, "config.json")) as f:
+        config = json.load(f)
+    layers = {name: {"quant_algo": "NVFP4", "group_size": 16} for name in ref}
+    layers |= {name: {"quant_algo": "FP8"} for name in fp8}
+    config["quantization_config"] = {
+        "quant_method": "modelopt",
+        "quant_algo": "MIXED_PRECISION",
+        "quantized_layers": layers,
+        "ignore": ["lm_head"],
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    model, info = _load(str(tmp_path), "unsloth")
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    for name in fp8:
+        layer = model.get_submodule(name)
+        want = state[f"{name}.weight"].float() * state[f"{name}.weight_scale"]
+        assert set(layer._parameters) == {"weight", "bias"}
+        assert torch.equal(layer.weight, want.to(torch.bfloat16)), name
+    if TF5:
+        assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]]), use_cache = False).logits).all()
+
+
 def test_modelopt_nvfp4_reload_of_reused_config(ckpt):
     path, ref = ckpt
     config = transformers.AutoConfig.from_pretrained(path)
@@ -303,23 +340,48 @@ def test_merged_save_is_refused(ckpt):
         zoo_saving.determine_base_model_source(path, None, "merged_16bit")
 
 
+def test_merged_save_is_refused_when_vllm_reads_the_weights(ckpt, monkeypatch):
+    path, _ = ckpt
+    import unsloth_zoo.saving_utils as zoo_saving
+    from transformers import AutoConfig
+    from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
+
+    determine = zoo_saving.determine_base_model_source
+    monkeypatch.setattr(
+        zoo_saving,
+        "determine_base_model_source",
+        getattr(determine, "__wrapped__", determine),
+    )
+    check_and_disable_bitsandbytes_loading(
+        AutoConfig.from_pretrained(path),
+        load_in_4bit = False,
+        verbose = False,
+        rewrite_modelopt = False,
+    )
+    with pytest.raises(RuntimeError, match = "ModelOpt NVFP4"):
+        zoo_saving.determine_base_model_source(path, None, "merged_16bit")
+
+
 @fused
 def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
-    path, _ = ckpt
+    """Packed experts are saved in 16 bit, and then the whole folder is: attention too, no quantization_config."""
+    from safetensors.torch import load_file
+
+    path, ref = ckpt
     model, _ = _load(path, "rewrite")
     model.save_pretrained(tmp_path)
     with open(tmp_path / "config.json") as f:
-        quant = json.load(f)["quantization_config"]
-    assert (
-        quant["quant_method"] == "compressed-tensors" and quant["format"] == "nvfp4-pack-quantized"
-    )
+        assert "quantization_config" not in json.load(f)
+    saved = load_file(tmp_path / "model.safetensors")
+    for name, want in ref.items():
+        got = saved.pop(f"{name}.weight")
+        assert got.dtype == torch.bfloat16
+        torch.testing.assert_close(got.float(), want.float(), rtol = 2**-8 + 1e-6, atol = 0)
+    assert not [k for k in saved if k.endswith(("_packed", "_scale", "_scale_2"))]
     reloaded, info = transformers.AutoModelForCausalLM.from_pretrained(
         tmp_path, dtype = torch.bfloat16, output_loading_info = True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
-    a, b = model.model.layers[0].self_attn.q_proj, reloaded.model.layers[0].self_attn.q_proj
-    for name in ("weight_packed", "weight_scale", "weight_global_scale"):
-        assert torch.equal(getattr(a, name), getattr(b, name))
     x = torch.tensor([[1, 2, 3, 4]])
     assert torch.equal(model(x).logits, reloaded(x).logits)
 
@@ -333,3 +395,15 @@ def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):
     assert not modelopt_rewritten(config)
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = ckpt[0])
     assert modelopt_rewritten(config)
+
+
+def test_a_compiled_layer_runs_after_a_plain_transformers_load(ckpt, tmp_path):
+    # The first forward decompresses the model and must not leave wrapped layers, also after a save.
+    model, _ = _load(ckpt[0], "rewrite")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    gate = model.model.layers[0].mlp.gate
+    router = torch.compile(lambda x: gate(x), backend = "eager", fullgraph = True)
+    for _ in range(2):
+        model(ids)
+        router(torch.ones(3, H, dtype = torch.bfloat16))
+        model.save_pretrained(tmp_path)

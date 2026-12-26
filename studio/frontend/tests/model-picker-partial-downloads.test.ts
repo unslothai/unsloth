@@ -58,11 +58,15 @@ test("the picker inventory lists partial snapshots instead of dropping them", ()
 });
 
 test("the flag survives the mapping, or no row downstream could tell", () => {
-  assert.equal(
-    INVENTORY.split("partial: row.partial,").length - 1,
-    2,
-    "carried onto both cached repo shapes",
-  );
+  for (const mapper of ["toCachedGgufRepo", "toCachedModelRepo", "toLocalModelInfo"]) {
+    const start = INVENTORY.indexOf(`function ${mapper}(`);
+    assert.ok(start >= 0, mapper);
+    assert.match(
+      INVENTORY.slice(start, INVENTORY.indexOf("\n}", start)),
+      /partial: row\.partial,/,
+      `${mapper} carries the partial flag`,
+    );
+  }
 });
 
 test("a partial is marked the way the Hub marks one", () => {
@@ -120,7 +124,7 @@ test("the mark promises a resume only when the transport can give one", () => {
     PICKERS.split("partialResumable={c.partial_resumable}").length - 1,
     2,
   );
-  // /api/models/gguf-variants has no partial_resumable, so none is claimed there.
+  // Variant rows never offer a resume, so none is claimed there.
   assert.ok(!PICKERS.includes("partialResumable={variant."));
   const chatVariant = read("../src/features/chat/types/api.ts");
   const detail = chatVariant.slice(

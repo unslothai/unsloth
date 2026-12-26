@@ -4,14 +4,18 @@
 """Dependency-light wrapper around tokenizer.apply_chat_template, dropping reasoning/tools kwargs
 for templates that reject them; shared native fallback for transformers and MLX."""
 
+import contextlib
 import copy
+import ctypes
 import functools
 import hashlib
 import inspect
 import json
+import operator
 import logging
 import re
 import string
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -303,7 +307,51 @@ def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
     environment.globals.update(
         raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
     )
+    # 9 ** (9 ** 9) is one C call that holds the GIL, so no deadline can stop it.
+    environment.intercepted_binops = frozenset({"**"})
+    environment.binop_table["**"] = _bounded_power
     return environment.from_string(template)
+
+
+def _bounded_power(base, exponent):
+    if abs(base) > 2**64 or abs(exponent) > 64:
+        raise ValueError("power too large for a chat template")
+    return base**exponent
+
+
+class _ProbeExpired(BaseException):
+    pass
+
+
+def render_template_probe(
+    template: str,
+    timeout: float = 3.0,
+    **context,
+) -> str:
+    """Render an untrusted template, raising TimeoutError once ``timeout`` passes: a loop in it must
+    not hold up a load."""
+    result: dict = {}
+
+    def run():
+        try:
+            compiled = compile_runtime_chat_template(template, trim_blocks = True)
+            result["text"] = compiled.render(**context)
+        except _ProbeExpired:
+            pass
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target = run, name = "chat-template-probe", daemon = True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(worker.ident), ctypes.py_object(_ProbeExpired)
+        )
+        raise TimeoutError("the chat template did not finish rendering")
+    if "error" in result:
+        raise result["error"]
+    return result["text"]
 
 
 @functools.lru_cache(maxsize = 1)
@@ -1370,9 +1418,9 @@ def renderer_reasoning_flags(target) -> Optional[dict]:
     dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
     if kept is not None and dropped is not None and kept != dropped:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = (
-            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
-        )
+        flags["preserve_thinking_default"] = True
+        if render(_RENDERER_PROBE_HISTORY, enable_thinking = True) != kept:
+            flags["adds_earlier_thoughts"] = True
     return flags
 
 
@@ -1651,6 +1699,36 @@ def _evaluated_spans(template: str) -> tuple:
 
 
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
+
+
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
+_INKLING_EFFORT_MACRO = "emit_thinking_effort()"
+_INKLING_HEADER_PREFIX = re.compile(
+    r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
+    + re.escape(_INKLING_ROLE_OPEN)
+    + r"\"\s*-?\}\}\s*\{%-?\s*endif\s*-?%\}\s*\Z"
+)
+
+
+def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
+    if not template or not (
+        _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
+    ):
+        return None
+    if _INKLING_HEADER_PREFIX.search(template):
+        opening = _INKLING_TEXT_OPEN
+    elif "add_generation_prompt" not in template:
+        opening = _INKLING_ROLE_OPEN + _INKLING_TEXT_OPEN
+    else:
+        return None
+    return (
+        template.rstrip()
+        + '\n{%- if add_generation_prompt and not tools and reasoning_effort is defined and reasoning_effort == "none" -%}'
+        + '{{- "'
+        + opening
+        + '" -}}{%- endif -%}'
+    )
 
 
 def repair_numeric_member_access(template) -> Optional[str]:
@@ -2923,6 +3001,7 @@ def last_user_text(messages: list) -> str:
 
 _STRUCTURED_IMAGE_TYPES = ("image", "image_url", "input_image")
 _STRUCTURED_VIDEO_TYPES = ("video", "video_url", "input_video")
+_STRUCTURED_AUDIO_TYPES = ("audio",)
 
 
 def _count_structured_parts(content, types) -> int:
@@ -2939,9 +3018,13 @@ def count_structured_images(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_IMAGE_TYPES)
 
 
-def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Optional[list]:
+def flatten_part_lists(
+    messages: list,
+    image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
+) -> Optional[list]:
     """String content for a template that concatenates ``message['content']``: parts in order, an
-    image as ``image_marker``. None when nothing is a part list or a part has nowhere to go."""
+    image as ``image_marker``, a clip as ``audio_marker``. None when a part has nowhere to go."""
 
     def typed(text):
         # The template never names the marker, so the sweep left a typed one; only images may mark.
@@ -2967,6 +3050,8 @@ def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Op
                 text = typed(part.get("text"))
             elif str(part.get("type", "")).lower() in _STRUCTURED_IMAGE_TYPES and image_marker:
                 text = image_marker
+            elif str(part.get("type", "")).lower() in _STRUCTURED_AUDIO_TYPES and audio_marker:
+                text = audio_marker
             else:
                 return None
             if isinstance(text, str) and text:
@@ -2980,8 +3065,12 @@ def count_structured_videos(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_VIDEO_TYPES)
 
 
+def count_structured_audios(content) -> int:
+    return _count_structured_parts(content, _STRUCTURED_AUDIO_TYPES)
+
+
 def structured_media_reprs(content) -> set:
-    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES
+    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES + _STRUCTURED_AUDIO_TYPES
     if isinstance(content, list):
         values = (
             {str(content), json.dumps(content, ensure_ascii = False)}
@@ -3139,6 +3228,123 @@ def coalesce_consecutive_user_turns(
     return out
 
 
+def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
+    """Adjacent replies as one, and an empty question before a chat that opens with a reply. A reply whose
+    calls wait for their results stays. Without ``into_calls`` an empty question parts a reply from calls."""
+    out: list = []
+    for message in messages:
+        assistant = message.get("role") == "assistant"
+        last = out[-1] if out else {}
+        in_a_row = assistant and last.get("role") == "assistant" and not last.get("tool_calls")
+        parted = in_a_row and not into_calls and last.get("content") and message.get("tool_calls")
+        if in_a_row and not parted:
+            joined = {**last, **message}
+            if not joined.get("tool_calls"):
+                joined.pop("tool_calls", None)
+            before, after = last.get("content"), message.get("content")
+            joined["content"] = (
+                merge_user_content(before, after, join_text_seam = True)
+                if before and after
+                else before or after or ""
+            )
+            thoughts = [
+                m["reasoning_content"] for m in (last, message) if m.get("reasoning_content")
+            ]
+            if thoughts:
+                joined["reasoning_content"] = "\n\n".join(thoughts)
+            if last.get("name") != message.get("name"):
+                joined.pop("name", None)
+            out[-1] = joined
+            continue
+        if parted or assistant and all(m.get("role") in ("system", "developer") for m in out):
+            out.append({"role": "user", "content": ""})
+        out.append(message)
+    return out
+
+
+def _with_parted_users(messages: list) -> list:
+    """A short reply between a tool result and a user turn, and two user turns in a row as one."""
+    out: list = []
+    for message in messages:
+        if message.get("role") == "user" and out and out[-1].get("role") == "tool":
+            out.append({"role": "assistant", "content": "I have the result."})
+        out.append(message)
+    return coalesce_consecutive_user_turns(out, join_text_seam = True)
+
+
+@functools.lru_cache(maxsize = 256)
+def _template_takes(template: str, turns: tuple) -> Optional[bool]:
+    """None when ``template`` refuses the turns, else whether it shows the text beside every call."""
+    for parts, arguments in ((False, {}), (False, "{}"), (True, {})):
+        call = {
+            "id": "probecall",
+            "type": "function",
+            "function": {"name": "probe", "arguments": arguments},
+        }
+        messages = []
+        for i, (role, calls) in enumerate(turns):
+            text = f"turn {i}."
+            message = {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+            if calls is not None:
+                message["tool_calls"] = [call] * calls
+            elif role == "tool":
+                message.update(tool_call_id = "probecall", name = "probe")
+            messages.append(message)
+        try:
+            prompt = compile_runtime_chat_template(template, trim_blocks = True).render(
+                messages = messages, bos_token = "", eos_token = "", add_generation_prompt = True
+            )
+        except Exception:
+            continue
+        return all(f"turn {i}." in prompt for i, (_role, calls) in enumerate(turns) if calls)
+    return None
+
+
+_BEFORE_A_USER_TURN = {
+    ("tool", "user"): (("user", None), ("assistant", 1), ("tool", None), ("user", None)),
+    ("user", "user"): (("user", None), ("user", None)),
+}
+
+
+def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
+    """Changes the turns only where ``template`` refuses them, so other chats pass unchanged."""
+    from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
+
+    messages = date_as_own_turns(prepare_image_turn_boundaries(messages, template), template)
+    if not isinstance(template, str) or not all(isinstance(m, dict) for m in messages):
+        return messages
+    joined = _with_joined_replies(messages)
+    refused = any(
+        _template_takes(template, turns) is None
+        for pair, turns in _BEFORE_A_USER_TURN.items()
+        if pair in {(a.get("role"), b.get("role")) for a, b in zip(messages, messages[1:])}
+    )
+    if not refused and len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
+        return messages
+
+    def takes(chat):
+        # An empty list of calls is not a missing one: some templates only test that it is there.
+        calls = (m.get("tool_calls") for m in chat)
+        return _template_takes(
+            template,
+            tuple(
+                (m.get("role"), None if c is None else int(bool(c))) for m, c in zip(chat, calls)
+            ),
+        )
+
+    if takes(messages) is not None:
+        return messages
+    parted = _with_joined_replies(messages, into_calls = False)
+    for whole, split in ((joined, parted), map(_with_parted_users, (joined, parted))):
+        if takes(whole):
+            return whole
+        chat = next((chat for chat in (split, whole) if takes(chat) is not None), None)
+        if chat is not None:
+            return chat
+    return messages
+
+
 def messages_with_attached_image(
     messages: list,
     system_prompt: str = "",
@@ -3255,6 +3461,21 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    partial = trailing_assistant_text(messages) if continue_final_message else None
+    # An indentation that is no multiple of four may be cut inside: the reply's space completes it.
+    if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        yield from stream
+        return
+    with contextlib.closing(stream):
+        for item in stream:
+            row = isinstance(item, tuple)
+            text = item[1] if row else item
+            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+                item = (item[0], text[1:]) if row else text[1:]
+            yield item
+
+
 def strip_open_reasoning_prefill(prefix: str) -> str:
     """Drops an unclosed think opener the prompt ends on, else a spliced answer resumes as reasoning; a bare think tag in an earlier turn is kept."""
     open_at = prefix.rfind(_THINK_OPEN)
@@ -3292,6 +3513,12 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
     return f"{prefix}{_THINK_OPEN}{thought}"
 
 
+def _keep_partial_ending(prompt: str, partial: str) -> str:
+    """A template that trims its turns drops this whitespace, so the reply would write it a second time."""
+    ending = partial[len(partial.rstrip()) :]
+    return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
+
+
 def render_prompt_with_boundary(
     processor,
     messages: list,
@@ -3299,10 +3526,8 @@ def render_prompt_with_boundary(
     tools: Optional[list] = None,
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-
     for template in _selected_chat_template_strings(processor, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
+        messages = turns_the_template_takes(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3310,13 +3535,14 @@ def render_prompt_with_boundary(
             messages, add_generation_prompt = True, tokenize = False, **extra
         )
     try:
-        return processor.apply_chat_template(
+        prompt = processor.apply_chat_template(
             messages,
             add_generation_prompt = False,
             continue_final_message = True,
             tokenize = False,
             **extra,
         )
+        return _keep_partial_ending(prompt, partial)
     except TypeError:
         prefix = processor.apply_chat_template(
             messages[:-1], add_generation_prompt = True, tokenize = False, **extra
@@ -3351,12 +3577,13 @@ def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
             }
     if "reasoning_effort" in kwargs:
         from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-        kwargs = {
-            **kwargs,
-            "reasoning_effort": _fit_reasoning_effort_to_template(
-                template, kwargs["reasoning_effort"]
-            ),
-        }
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
     return kwargs
 
 
@@ -3370,13 +3597,12 @@ def apply_chat_template_for_generation(
     preserve_thinking: Optional[bool] = None,
     continue_final_message: bool = False,
     image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
 ) -> str:
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
-    A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-
+    A template that cannot take part lists is retried on flattened content, media as the markers."""
     for template in _selected_chat_template_strings(tokenizer, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
+        messages = turns_the_template_takes(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:
@@ -3508,7 +3734,8 @@ def apply_chat_template_for_generation(
         if _resumes_thought:
             return _render_thought_continuation(msgs, typeerror_fallback)
         try:
-            return _render(msgs, typeerror_fallback = typeerror_fallback)
+            prompt = _render(msgs, typeerror_fallback = typeerror_fallback)
+            return _keep_partial_ending(prompt, _continue_text) if _continuing else prompt
         except TypeError:
             if not _continuing:
                 raise
@@ -3538,7 +3765,7 @@ def apply_chat_template_for_generation(
                 return _render_with_fallback(_split_parallel_tool_calls(repaired))
             except Exception:
                 pass
-        flattened = flatten_part_lists(normalized, image_marker)
+        flattened = flatten_part_lists(normalized, image_marker, audio_marker)
         if flattened is not None:
             try:
                 return _render_with_fallback(flattened)
@@ -3601,14 +3828,16 @@ def resolve_native_chat_template(
     trust_remote_code = bool(model_info.get("trust_remote_code", False))
     pin_kwargs = reviewed_code_pin(model_info, template_source) if trust_remote_code else {}
     try:
+        from core.inference.template_capabilities import show_tools
         from transformers import AutoTokenizer
+
         nt = AutoTokenizer.from_pretrained(
             template_source,
             token = hf_token if hf_token and hf_token.strip() else None,
             trust_remote_code = trust_remote_code,
             **pin_kwargs,
         )
-        native_tpl = nt.chat_template or False
+        native_tpl = show_tools(nt.chat_template) or nt.chat_template or False
     except Exception as exc:
         logger.warning("Could not load native chat template for '%s': %s", template_source, exc)
         # Do not cache False on a failed fetch: it would pin the tool-dropping override.

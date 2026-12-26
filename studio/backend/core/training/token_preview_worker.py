@@ -30,12 +30,17 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
-def _load_gguf_tokenizer(gguf_file: str):
+def _load_gguf_tokenizer(gguf_file: str, token = None):
     """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
     from transformers import AutoTokenizer
-    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
+    from unsloth._gguf_load import (
+        _packed_config_scope,
+        cache_original_tokenizer,
+        load_gguf_tokenizer_if_missing,
+    )
 
     folder, name = os.path.split(gguf_file)
+    cache_original_tokenizer(gguf_file, token)
     # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
     with _packed_config_scope() or contextlib.nullcontext():
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
@@ -48,7 +53,7 @@ def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
     if config.get("gguf_file"):
-        return _load_gguf_tokenizer(config["gguf_file"])
+        return _load_gguf_tokenizer(config["gguf_file"], config.get("hf_token"))
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:
@@ -136,7 +141,7 @@ def _mask(
     """Labels for each row via apply_completion_masking, the call the training worker makes."""
     from datasets import Dataset
     from unsloth.chat_templates import train_on_responses_only
-    from utils.datasets.completion_masking import apply_completion_masking
+    from utils.datasets.completion_masking import apply_completion_masking, resolved_markers
 
     markers: dict[str, Any] = {}
     notes: list[str] = []
@@ -147,11 +152,9 @@ def _mask(
         response_part = None,
         **_ignored,
     ):
-        inner = getattr(trainer.processing_class, "tokenizer", trainer.processing_class)
-        markers["instruction_part"] = instruction_part or getattr(
-            inner, "_unsloth_input_part", None
+        markers["instruction_part"], markers["response_part"] = resolved_markers(
+            trainer.processing_class, instruction_part, response_part
         )
-        markers["response_part"] = response_part or getattr(inner, "_unsloth_output_part", None)
         label_fn = train_on_responses_only(
             None,
             instruction_part = instruction_part,

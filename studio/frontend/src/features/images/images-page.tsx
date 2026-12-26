@@ -7,6 +7,7 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
@@ -18,6 +19,7 @@ import type { CompareRun } from "./compare/compare-run";
 // the startup set shares out of their eager chunks (+3 startup chunks, measured with bundle:check).
 import ComparePanel from "./compare/compare-panel";
 import {
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   memo,
@@ -99,6 +101,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import { useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
+import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
@@ -125,10 +128,18 @@ import {
   useHostClass,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
+  useSlowMediaRows,
 } from "@/hooks/use-host-class";
+import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
-import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import {
+  type RestoredRecipe,
+  pickKeepsRestored,
+  recipeModelReloadNote,
+  recipeModelToReload,
+  restoredModelLanded,
+} from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
   activePrecisionDenials,
@@ -172,6 +183,7 @@ import {
   newRecordProbeBaseline,
   nextSelectedId,
   pinnedOrder,
+  recoveredGalleryItems,
   removeGalleryItem,
   restorePinOrder,
   serializeById,
@@ -207,6 +219,7 @@ import {
 import { ModelLoadCompactStatus, ModelLoadDescription } from "@/features/chat/components/model-load-status";
 import { cancelConnectionImageGeneration } from "./connection-cancel";
 import {
+  DEFAULT_PRESET_NAME,
   type ImageGenerationPresetParams,
   MediaGenerationPresetControl,
   useMediaGenerationPresets,
@@ -239,6 +252,7 @@ import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
+  engineWeightsPrompt,
   isNativeEngineStatus,
   engagedAttentionBackend,
   formatResolvedValue,
@@ -271,6 +285,7 @@ import {
   routedGgufLabel,
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -284,12 +299,16 @@ import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
+  DEFAULT_RESOLUTION,
   defaultSizeFor,
   defaultsFor,
   defaultsKeyFor,
   maxStepsFor,
   loadedRecipeFor,
   residentDefaultsKey,
+  type PageSize,
+  sameSize,
+  startSizeAfterPick,
   residentRecipeFor,
   resolutionFor,
   stepsSliderMax,
@@ -368,6 +387,7 @@ import {
   chatImageSwapSetting,
   clearDiffusionQueue,
   deleteGalleryImage,
+  endSequenceWithPage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
   fetchGalleryResponse,
@@ -392,6 +412,7 @@ import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
+import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
 import {
@@ -444,9 +465,10 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
-import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, loraReloadReason } from "./lib/lora-reload";
+import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
+import { controlnetFitNote } from "./lib/controlnet-note";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
   JSON_CAPTION_GUIDE_URL,
@@ -600,10 +622,11 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
 function useImageModels(
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows: SlowMediaRows,
 ): ModelOption[] {
   return useMemo(
-    () => catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes),
-    [host, denseQuantSchemes],
+    () => catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+    [host, denseQuantSchemes, slowRows],
   );
 }
 
@@ -817,6 +840,33 @@ function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
+const wholeStep = (p: DiffusionGenerateProgress | null) => p;
+const stepPreview = (p: DiffusionGenerateProgress | null) => p?.preview ?? null;
+const hasStepPreview = (p: DiffusionGenerateProgress | null) => Boolean(p?.preview);
+
+function LivePreviewImage({
+  progress,
+  ...props
+}: { progress: RunProgress<DiffusionGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
+  return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+function GenerateProgressStatus({
+  progress,
+  title,
+}: { progress: RunProgress<DiffusionGenerateProgress>; title: string | null }) {
+  const step = useRunProgress(progress, wholeStep);
+  return (
+    <ModelLoadDescription
+      className="min-h-0"
+      title={title}
+      message="Starting…"
+      progressPercent={step ? step.fraction * 100 : null}
+      progressLabel={step ? genStepLabel(step) : null}
+    />
+  );
+}
+
 const SETTLE_POLL_MS = 1000;
 const SETTLE_MAX_MS = 6 * 60 * 60 * 1000; // a native-CPU batch can run for hours
 const SETTLE_MAX_FAILS = 5;
@@ -825,10 +875,10 @@ const SETTLE_MAX_FAILS = 5;
 async function settleLostGeneration(
   isCurrent: () => boolean,
   baseline: NewRecordProbeBaseline,
+  sawActive: boolean,
 ): Promise<void> {
   const start = Date.now();
   let fails = 0;
-  let sawActive = false;
   while (Date.now() - start < SETTLE_MAX_MS) {
     await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
     if (!isCurrent()) return;
@@ -1867,7 +1917,8 @@ const GalleryStripTile = memo(function GalleryStripTile({
             className="size-full object-cover"
           />
         ) : (
-          <span className="flex size-full items-center justify-center">
+          // Rests the spinner while the tile is scrolled out of view.
+          <span className="flex size-full items-center justify-center [content-visibility:auto]">
             <Spinner className="size-4 text-muted-foreground" />
           </span>
         )}
@@ -1920,11 +1971,8 @@ export function ImagesPage({
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
   const { isMobile, pinned } = useSidebar();
-  const hostClass = useHostClass();
-  const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
-  const imageModels = useImageModels(hostClass, denseQuantSchemes);
   const connections = useExternalProvidersStore((s) => s.providers);
   const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const externalModels = useMemo<ExternalModelOption[]>(
@@ -2004,11 +2052,33 @@ export function ImagesPage({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   // The recipe the last pick applied, so a load that reveals the family can replace a fallback.
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
+  // A pick whose load has not landed yet: the load says which size it starts at.
+  const pickAwaitsSize = useRef(false);
+  // The size the page put into the form; null once the user chose another one.
+  const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
+  const formSize = useRef({ width, height });
+  useEffect(() => {
+    formSize.current = { width, height };
+    if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
+  }, [width, height]);
+  // Choosing the size already shown changes no state, so the effect above cannot see it.
+  const sizeChosen = useRef(false);
+  const chooseSize = useCallback(() => {
+    pageSize.current = null;
+    sizeChosen.current = true;
+  }, []);
+  const setPageSize = useCallback((size: PageSize | null) => {
+    pageSize.current = size;
+    sizeChosen.current = false;
+  }, []);
+  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
   // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
     pickDefaults.current = null;
+    pickAwaitsSize.current = false;
     // Equality alone cannot tell "nobody touched this" from "the user chose the same number": a
     // preset selected after the pick owns these fields.
     if (!pickRecipeSuperseded.current?.()) {
@@ -2251,7 +2321,9 @@ export function ImagesPage({
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [genStep, setGenStep] = useState<DiffusionGenerateProgress | null>(null);
+  const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
+  const setGenStep = genProgress.set;
+  const hasPreview = useRunProgress(genProgress, hasStepPreview);
   const genPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
@@ -2315,6 +2387,17 @@ export function ImagesPage({
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
   const [selectorOpen, setSelectorOpen] = useState(false);
+  const mediaCards = useMediaLoadCards("image", {
+    open: active && selectorOpen,
+    catalog: IMAGE_CATALOG,
+    gpu: selectedGpu,
+    transformerQuant,
+    textEncoderQuant,
+    speedMode,
+  });
+  const mediaCard = cardForRow(mediaCards.answer);
+  const hostClass = useHostClass(mediaCard);
+  const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [aspectOpen, setAspectOpen] = useState(false);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const promptBoundaries = useMemo(() => promptBoundaryIds(images), [images]);
@@ -2435,6 +2518,16 @@ export function ImagesPage({
     residentDefaults,
     status?.generation_defaults,
   );
+  const startWidth = status?.default_size?.width;
+  const startHeight = status?.default_size?.height;
+  const loadStartSize = useMemo(
+    () => (startWidth && startHeight ? { width: startWidth, height: startHeight } : null),
+    [startWidth, startHeight],
+  );
+  const loadedStartSize = useRef(loadStartSize);
+  useEffect(() => {
+    loadedStartSize.current = loadStartSize;
+  }, [loadStartSize]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
     // Reset restores the resident build's canvas, the same one the seed above applied. A constant
@@ -2443,6 +2536,7 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
+      defaultSize: loadStartSize,
     });
     return {
       negativePrompt: "",
@@ -2462,11 +2556,19 @@ export function ImagesPage({
     status?.model_kind,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
+    loadStartSize,
   ]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
+    restoredRecipe.current = null;
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
+    // 1024x1024 is what the page fills in by itself, unless the loaded model starts at another size.
+    setPageSize(
+      sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+        ? { ...DEFAULT_RESOLUTION, fromLoad: false }
+        : null,
+    );
     setWidth(params.width);
     setHeight(params.height);
     const matched = matchAspect(params.width, params.height);
@@ -2477,7 +2579,7 @@ export function ImagesPage({
     setBatchSize(params.batchSize);
     setCount(params.runs);
     return params;
-  }, []);
+  }, [setPageSize]);
   const imagePresets = useMediaGenerationPresets({
     kind: "image",
     defaultParams: imageDefaultRecipe,
@@ -2485,6 +2587,11 @@ export function ImagesPage({
     applyParams: applyImagePresetParams,
   });
   const claimImageRecipe = imagePresets.claimRecipe;
+  // A preset the user saved and selected carries its own size.
+  const namedPreset = useRef(false);
+  useEffect(() => {
+    namedPreset.current = imagePresets.activePreset !== DEFAULT_PRESET_NAME;
+  }, [imagePresets.activePreset]);
   const imageFormClaimId = imagePresets.formClaimId;
   const applyImageModelDefaults = useCallback(
     (
@@ -2495,6 +2602,7 @@ export function ImagesPage({
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -2504,8 +2612,21 @@ export function ImagesPage({
       pickRecipeSuperseded.current = () => imageFormClaimId() !== claimedAt;
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
       const recommended = defaultsFor(recipeKey);
-      pickDefaults.current = recommended;
       setPendingModelDefaults(recommended);
+      if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
+        // Nor may an earlier pick's rollback land on it.
+        pickRecipeSuperseded.current = () => true;
+        pickDefaults.current = null;
+        pickAwaitsSize.current = false;
+        heldLoraRecipe.current = null;
+        return;
+      }
+      pickDefaults.current = recommended;
+      pickAwaitsSize.current = true;
+      // Still at the loaded model's start size (a page reload or a reset forgets who set it): that is no choice.
+      if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
+        pageSize.current = { ...formSize.current, fromLoad: true };
+      }
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
@@ -2514,6 +2635,7 @@ export function ImagesPage({
       setGuidance(applied.guidance);
       const nativeSize = defaultSizeFor(recipeKey);
       if (nativeSize) {
+        setPageSize({ ...nativeSize, fromLoad: false });
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
       }
@@ -2522,7 +2644,7 @@ export function ImagesPage({
         revert.appliedGuidance = applied.guidance;
       }
     },
-    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
+    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
   );
 
   const [loadToast] = useState(() =>
@@ -2581,6 +2703,8 @@ export function ImagesPage({
   // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
   const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
+  // The LoRA box needs a loaded model, so without one a kept selection is shown here, with a way to drop it.
+  const loraWaitNote = external || !status || status.loaded ? null : waitingLorasNote(loras);
   const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
   const bakedLorasOnLoad = useRef(false);
@@ -2655,6 +2779,7 @@ export function ImagesPage({
   // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);
   const controlnetCapable = !external && controlnetSupported;
+  const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
   const controlnetEngaged =
     controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
@@ -2663,7 +2788,9 @@ export function ImagesPage({
   const guidanceFixed = !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = !external && status?.loaded === true ? maxStepsFor(status.family) : null;
   useEffect(() => {
-    if (maxSteps !== null && steps > maxSteps) setSteps(maxSteps);
+    if (maxSteps === null || steps <= maxSteps) return;
+    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
+    setSteps(maxSteps);
   }, [maxSteps, steps]);
   const effectiveGuidance = guidanceFixed
     ? (status?.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
@@ -2810,9 +2937,8 @@ export function ImagesPage({
   );
   const selectedSrc = selected ? srcById[selected.id] : undefined;
   const selectedThumb = selected ? thumbById[selected.id] : undefined;
-  const livePreviewSrc =
-    busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
-  const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
+  const livePreviewShown = busy === "generating" && livePreview && hasPreview;
+  const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const [viewerId, setViewerId] = useState<string | null>(null);
   const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? null) : null;
   const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
@@ -2992,6 +3118,8 @@ export function ImagesPage({
     })();
   }, [selected, ensureSrc]);
 
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
+
   // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
   // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
   const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
@@ -3038,6 +3166,7 @@ export function ImagesPage({
         toast.error(err instanceof Error ? err.message : "Failed to delete image");
         return;
       }
+      pendingGallery.current?.remove(id);
       dropFromStrip(id, true);
       pendingShelfMutations.current -= 1;
     },
@@ -3076,7 +3205,7 @@ export function ImagesPage({
     [ensureThumb],
   );
 
-  const refreshLoadedGallery = useCallback(() => {
+  const refreshLoadedGallery = useCallback((select?: string) => {
     const ticket = (refreshSeq.current += 1);
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
@@ -3087,7 +3216,11 @@ export function ImagesPage({
         if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
-        if (await resyncWindow(galleryCache.images.length, fresh)) return;
+        if (await resyncWindow(galleryCache.images.length, fresh)) {
+          const loaded = galleryCache.images.some((image) => image.id === select);
+          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          return;
+        }
       }
     })().catch(() => void loadGallery());
   }, [loadGallery, resyncWindow]);
@@ -3199,7 +3332,9 @@ export function ImagesPage({
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
       try {
-        await setGalleryImageFlags(id, { archived: true });
+        const archived = await setGalleryImageFlags(id, { archived: true });
+        // A concurrent refresh may already have removed the record from the strip.
+        pendingGallery.current?.remove(id, archived);
       } catch (err) {
         pendingShelfMutations.current -= 1;
         toast.error(err instanceof Error ? err.message : "Failed to archive image");
@@ -3234,6 +3369,9 @@ export function ImagesPage({
       });
       return false;
     }
+    restoredRecipe.current = null;
+    // Newer than a pick still loading, whose defaults and rollback must not land on it.
+    if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = image.model_kind === "connection";
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
@@ -3266,6 +3404,7 @@ export function ImagesPage({
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
     setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
     setUpscaleModel(image.upscale_model ?? null);
+    chooseSize();
     setWidth(restored.width);
     setHeight(restored.height);
     setBatchSize(image.batch_size ?? 1);
@@ -3330,10 +3469,10 @@ export function ImagesPage({
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // sd.cpp has no off switch for (word:1.2) syntax, so a literal-prompt run would replay weighted.
+    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
     const literal =
       via === "restore"
-        ? literalPromptNotApplied(image, Boolean(status?.loaded && isNativeEngineStatus(status)), sdCaps)
+        ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)
         : null;
     // Generate omits (or clamps) the SD controls this load lacks, so name them rather than claim a full restore.
     const notApplied = [
@@ -3350,10 +3489,11 @@ export function ImagesPage({
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
+      restoredRecipe.current = { recipe: image, step: "waiting" };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3470,8 +3610,9 @@ export function ImagesPage({
         ...importNotApplied(
           recipe,
           status?.loaded ? status.family : null,
-          Boolean(status?.loaded && isNativeEngineStatus(status)),
+          engineWeightsPrompt(status),
           sdCaps,
+          Boolean(status?.loaded && isNativeEngineStatus(status)),
         ),
         ...tagged.unmatched.map((name) => `LoRA ${name} (not installed)`),
         ...lorasOverLimit(merged).map((id) => `LoRA ${id} (over the ${MAX_LORAS} adapter limit)`),
@@ -3623,24 +3764,28 @@ export function ImagesPage({
   // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
   const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
   const changeAspect = (key: string) => {
+    chooseSize();
     setAspect(key);
     if (key === "custom") return;
     const [a, b] = ASPECT_RATIOS[key];
     setHeight(snapDim(width * ratioHW(a, b), sizeLimits));
   };
   const changeWidth = (v: number) => {
+    chooseSize();
     setWidth(v);
     if (aspect === "custom") return;
     const [a, b] = ASPECT_RATIOS[aspect];
     setHeight(snapDim(v * ratioHW(a, b), sizeLimits));
   };
   const changeHeight = (v: number) => {
+    chooseSize();
     setHeight(v);
     if (aspect === "custom") return;
     const [a, b] = ASPECT_RATIOS[aspect];
     setWidth(snapDim(v / ratioHW(a, b), sizeLimits));
   };
   const flipDimensions = () => {
+    chooseSize();
     setWidth(height);
     setHeight(width);
     setPortrait((p) => !p);
@@ -3794,6 +3939,12 @@ export function ImagesPage({
         pendingEvicted.current = [];
         dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         // An incomplete retired-copy snapshot loaded as the base it copies: Reapply and the recall name that base now.
@@ -3812,9 +3963,41 @@ export function ImagesPage({
           loaded.generation_defaults,
         );
         pickDefaults.current = null;
+        const restored = restoredRecipe.current;
+        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
+          restoredRecipe.current = null;
+          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
+          // Its LoRAs are this family's, so the family change must not drop them.
+          prevLoraFamilyRef.current = loaded.family ?? null;
+        } else if (restored?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+        }
+        // The load tells where it renders: a pick that landed on the CPU starts at the smaller size it names.
+        const awaitsSize = pickAwaitsSize.current;
+        pickAwaitsSize.current = false;
+        if (awaitsSize && !namedPreset.current && !pickRecipeSuperseded.current?.()) {
+          const start = startSizeAfterPick(
+            formSize.current,
+            pageSize.current,
+            loaded.default_size,
+            resolutionFor(loaded.base_repo ?? loaded.repo_id ?? "", {
+              modelKind: loaded.model_kind,
+              transformerQuant: loaded.transformer_quant,
+              transformerQuantSource: loaded.resolved?.transformer_quant?.source,
+            }),
+          );
+          if (start) {
+            setPageSize(start);
+            setWidth(start.width);
+            setHeight(start.height);
+            toast.info(`Picture size set to ${start.width}x${start.height}`, {
+              description: start.fromLoad
+                ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
+                : "This is the usual size for this model.",
+            });
+          }
         }
         // Load succeeded: the optimistic quant is now the real one, so drop the pending revert.
         quantRevert.current?.commitRecipeClaim?.();
@@ -3899,11 +4082,13 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (isMounted.current) watchFinished(p.finished);
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -3934,7 +4119,7 @@ export function ImagesPage({
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
-  }, [refreshLoadedGallery, refreshStatus]);
+  }, [setGenStep, refreshLoadedGallery, refreshStatus]);
 
   const imageQueue = useImageQueue(active, (finished) => {
     if (finished.some((job) => job.status === "done")) refreshLoadedGallery();
@@ -3999,7 +4184,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
+  }, [setGenStep, queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
 
   useEffect(() => {
     void (async () => {
@@ -4053,7 +4238,7 @@ export function ImagesPage({
       }
       dismissLoadToast();
     };
-  }, [refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
+  }, [setGenStep, refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
 
   // Seed from a resident model's recipe, else flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
@@ -4079,7 +4264,10 @@ export function ImagesPage({
     // A stored recipe is the user's own choice, so it outranks the resident model's defaults on the first seed.
     if (!residentSeeded.current) {
       residentSeeded.current = true;
-      if (imagePresets.storedRecipe) return;
+      if (imagePresets.storedRecipe) {
+        if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        return;
+      }
     }
     const d = { steps: residentSteps, guidance: residentGuidance };
     setPendingModelDefaults(null);
@@ -4090,7 +4278,9 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
+      defaultSize: loadStartSize,
     });
+    setPageSize({ ...size, fromLoad: loadStartSize !== null });
     setWidth(size.width);
     setHeight(size.height);
     const matched = matchAspect(size.width, size.height);
@@ -4111,6 +4301,9 @@ export function ImagesPage({
     status?.component_files,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
+    loadStartSize,
+    chooseSize,
+    setPageSize,
   ]);
 
   const loadedEngineKey =
@@ -4217,11 +4410,13 @@ export function ImagesPage({
     (repoId: string, preserveSelection = false): LoraSpecInput[] => {
       const sameTarget = repoId === (lastLoad.current?.repoId ?? status?.repo_id ?? null);
       if (!sameTarget && !preserveSelection) return [];
+      // The engine refuses an adapter on a family it cannot adapt, so a kept selection could not be cleared.
+      if (sameTarget && status?.loaded && status.engine === "sd_cpp" && !status.supports_lora) return [];
       return loras
         .map((l) => ({ id: l.id.trim(), weight: l.weight }))
         .filter((l) => l.id && l.weight > 0);
     },
-    [loras, status?.repo_id],
+    [loras, status?.repo_id, status?.loaded, status?.engine, status?.supports_lora],
   );
 
   const currentLoadAdvanced = useCallback(
@@ -4270,6 +4465,18 @@ export function ImagesPage({
       textEncoderFiles,
       vaeFile,
     ],
+  );
+
+  // With the picker hidden, a restored selection the engine refuses would block every retry.
+  const dropRefusedLoras = useCallback(
+    (err: unknown) => {
+      if (loraCapable || !(err instanceof Error) || !isLoraEngineRefusal(err.message)) return;
+      setLoras([]);
+      toast.info("LoRA selection cleared", {
+        description: "Load the model or press Generate again to continue without LoRAs.",
+      });
+    },
+    [loraCapable],
   );
 
   const handleLoad = useCallback(
@@ -4405,6 +4612,7 @@ export function ImagesPage({
         setEngineSeed("");
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
@@ -4431,7 +4639,7 @@ export function ImagesPage({
       void pollLoadProgress();
       return settle(true);
     },
-    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, status],
+    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, dropRefusedLoras, status],
   );
 
   const handleInitChange = useCallback((dataUrl: string | null) => {
@@ -4932,6 +5140,7 @@ export function ImagesPage({
           toast.error("Could not plan the download", {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
+          dropRefusedLoras(error);
           return true;
         }
         // A dialog or staging error must never fall through to an unapproved inline download.
@@ -4970,7 +5179,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5508,6 +5717,7 @@ export function ImagesPage({
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
       setQuant(null);
+      restoredRecipe.current = null;
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // Sent with the load: an int8 / fp8 build takes adapters only at load time and refuses one picked after.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
@@ -5872,6 +6082,7 @@ export function ImagesPage({
             onValueChange={(v) => {
               const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
               if (!preset) return;
+              chooseSize();
               setWidth(preset.width);
               setHeight(preset.height);
               const m = matchAspect(preset.width, preset.height);
@@ -6164,11 +6375,18 @@ export function ImagesPage({
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
+    // As the response does at the end: the first image of the batch is the one on the stage.
+    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
+        const pending = pendingGallery.current;
         const p = await getGenerateProgress();
+        // A slow poll can outlive its POST or land during the next run.
+        if (!isMounted.current || pending !== pendingGallery.current) return;
+        pending?.poll(p.active);
+        watchFinished(p.finished);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -6189,9 +6407,11 @@ export function ImagesPage({
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
+    // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
+    const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
+    let runsLeft = runTotal;
     try {
-      // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
-      const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       for (let i = 0; i < runTotal; i++) {
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
         // cancel only reaches the denoise in flight, so a count > 1 request would run on.
@@ -6202,7 +6422,8 @@ export function ImagesPage({
           })
         )
           break;
-        // Frozen BEFORE the POST so both halves of the probe describe the same moment.
+        // Include pages loaded during earlier runs before freezing this POST's baseline.
+        galleryCache.images.forEach((image) => knownIds.add(image.id));
         const probeBaseline = newRecordProbeBaseline(
           galleryCache.images,
           galleryCache.hasMore,
@@ -6212,20 +6433,21 @@ export function ImagesPage({
         // would regenerate batch-mates.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
+        const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
+        pendingGallery.current = pending;
         try {
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
-          await settleLostGeneration(() => isMounted.current, probeBaseline);
+          runsLeft -= 1;
+          await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
-          const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
+          const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
-          // loadGallery refreshes the module cache synchronously, so this run's records are folded in
-          // before the next run.
-          galleryCache.images.forEach((image) => knownIds.add(image.id));
+          gained.forEach((image) => knownIds.add(image.id));
           // No records came back: Reuse last seed takes the sent seed, unless a later queued run already set one.
           const gainedAt = Math.max(0, ...gained.map((image) => image.created_at));
           if (!external && gainedAt >= sessionSeedAt.current) {
@@ -6234,14 +6456,19 @@ export function ImagesPage({
           }
           setGenDone(i + 1);
           continue;
+        } finally {
+          // Archive and delete requests can finish while a lost response is settling.
+          pendingGallery.current = null;
         }
+        runsLeft -= 1;
         if (!isMounted.current) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
-        setImages((prev) => mergeGenerated(prev, res.images));
+        const visibleImages = pending.remaining(res.images);
+        setImages((prev) => mergeGenerated(prev, visibleImages));
         res.images.forEach((image) => knownIds.add(image.id));
-        if (res.images[0] && !pickedDuringRunRef.current) setSelectedId(res.images[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -6254,7 +6481,7 @@ export function ImagesPage({
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
-        res.images.forEach((image) => void ensureSrc(image));
+        visibleImages.forEach((image) => void ensureSrc(image));
         const detailFailed = detailerErrors(res.images);
         if (detailFailed.length > 0) {
           toast.warning("The Detailer did not run on this image", {
@@ -6262,10 +6489,12 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        compare?.onImages(i, res.images);
+        compare?.onImages(i, pending.available(res.images));
         setGenDone(i + 1);
       }
     } catch (err) {
+      // A stopped or failed batch keeps the images it had finished.
+      if (batchSize > 1 && isMounted.current) refreshLoadedGallery();
       const msg = err instanceof Error ? err.message : "Image generation failed";
       // Only a Stop the backend confirmed explains an error away.
       const report = shouldReportGenerateError({
@@ -6300,6 +6529,7 @@ export function ImagesPage({
       } else if (report)
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
+      endSequence?.(runsLeft === 0);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
       if (genVisibilityListener.current) {
@@ -6314,7 +6544,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [setGenStep, external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -6763,7 +6993,7 @@ export function ImagesPage({
       {gpuChoices.length > 0 && (
         <AdvancedSelect
           label="GPU"
-          hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={`Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onValueChange={setSelectedGpu}
           options={[
@@ -6929,7 +7159,7 @@ export function ImagesPage({
       <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
@@ -6971,6 +7201,7 @@ export function ImagesPage({
                 task={IMAGE_GEN_TASKS}
                 catalog={IMAGE_CATALOG}
                 opaqueKind={opaqueKind}
+                mediaCards={mediaCards}
                 hubCapability="image-gen"
                 placeholder="Select image model"
                 open={active && selectorOpen}
@@ -6985,7 +7216,7 @@ export function ImagesPage({
                     variant="outline"
                     size="sm"
                     aria-label="Cancel load"
-                    className="!h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full text-xs"
+                    className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
                     onClick={() => void handleCancelLoad()}
                   >
                     Cancel load
@@ -7000,7 +7231,7 @@ export function ImagesPage({
           </div>
         </div>
         <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[var(--studio-chat-header-padding-top,11px)]">
+          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
             <PillTabs
               dataTour="images-mode"
               ariaLabel="Page mode"
@@ -7687,6 +7918,14 @@ export function ImagesPage({
             {loraOffNote && (
               <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">{loraOffNote}</div>
             )}
+            {loraWaitNote && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                <span className="min-w-0 break-words">{loraWaitNote}</span>
+                <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={() => setLoras([])}>
+                  Remove
+                </Button>
+              </div>
+            )}
             {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
             {loraCapable && (
               <Field
@@ -7811,10 +8050,12 @@ export function ImagesPage({
                       {availableControlNets.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.display_name}
+                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                   {controlnetId && (
                     <>
                       <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
@@ -8181,9 +8422,9 @@ export function ImagesPage({
             </MediaViewer>
           )}
           <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]">
-            {stagePreviewSrc ? (
-              <img
-                src={stagePreviewSrc}
+            {stagePreviewShown ? (
+              <LivePreviewImage
+                progress={genProgress}
                 alt="Live preview of the image being generated"
                 data-testid="images-live-preview"
                 style={{ maxWidth: width, maxHeight: height }}
@@ -8330,12 +8571,12 @@ export function ImagesPage({
               <div
                 className={cn(
                   "pointer-events-none absolute flex justify-center px-4",
-                  selectedSrc || livePreviewSrc ? "inset-x-0 bottom-4" : "inset-0 items-center",
+                  selectedSrc || livePreviewShown ? "inset-x-0 bottom-4" : "inset-0 items-center",
                 )}
               >
                 <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <ModelLoadDescription
-                    className="min-h-0"
+                  <GenerateProgressStatus
+                    progress={genProgress}
                     title={
                       compareRun && genDone != null
                         ? compareRun.title(genDone)
@@ -8343,9 +8584,6 @@ export function ImagesPage({
                           ? `Run ${genDone + 1}/${count}`
                           : null
                     }
-                    message="Starting…"
-                    progressPercent={genStep ? genStep.fraction * 100 : null}
-                    progressLabel={genStep ? genStepLabel(genStep) : null}
                   />
                 </div>
               </div>
@@ -8371,8 +8609,8 @@ export function ImagesPage({
                   onClick={() => setPickedDuringRun(false)}
                   className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
                 >
-                  {livePreviewSrc ? (
-                    <img src={livePreviewSrc} alt="" className="size-full object-cover" />
+                  {livePreviewShown ? (
+                    <LivePreviewImage progress={genProgress} alt="" className="size-full object-cover" />
                   ) : (
                     <Spinner className="size-5 text-muted-foreground" />
                   )}
@@ -8383,7 +8621,7 @@ export function ImagesPage({
                   key={image.id}
                   image={image}
                   src={thumbById[image.id] ?? srcById[image.id]}
-                  selected={!stagePreviewSrc && image.id === selected?.id}
+                  selected={!stagePreviewShown && image.id === selected?.id}
                   menuOpen={tileMenuId === image.id}
                   active={active}
                   favorite={isFavorite(`image:${image.id}`)}

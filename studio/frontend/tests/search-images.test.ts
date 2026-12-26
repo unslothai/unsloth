@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   SEARCH_IMAGES_MARKER,
@@ -18,6 +18,7 @@ import {
   missingListSubjects,
   parseSearchImagesSignature,
   placeSubjectImages,
+  placedImageTokens,
   precedingTextForMessagePart,
   rewriteSearchImageTokens,
   searchImagePath,
@@ -25,6 +26,7 @@ import {
   searchResultText,
   stripSearchImageTokens,
 } from "../src/features/chat/search-images/search-images.ts";
+import { replayTextWithoutClips } from "../src/features/chat/utils/audio-player-tag.ts";
 import { toolArgText } from "../src/components/assistant-ui/tool-arg-text.ts";
 import {
   markdownSandboxImageSrc,
@@ -528,15 +530,16 @@ test("a token in a later text part prevents an earlier duplicate card", () => {
   const images = new Map([[pug.id, pug]]);
   const first = "A Pug is small.";
   const later = "Here it is.\n\n[[img:cccccccccccc]]";
-  assert.equal(placeSubjectImages(first, images, false, "", [first, later]), first);
+  const tokens = (...parts: string[]) => parts.map(placedImageTokens).join("");
+  assert.equal(placeSubjectImages(first, images, false, "", tokens(first, later)), first);
   const codeOnly = "```\n[[img:cccccccccccc]]\n```";
   assert.equal(
-    placeSubjectImages(first, images, false, "", [first, codeOnly]),
+    placeSubjectImages(first, images, false, "", tokens(first, codeOnly)),
     `${first}\n\n[[img:cccccccccccc]]`,
   );
   const unclosedFence = `${first}\n\n\`\`\``;
   assert.equal(
-    placeSubjectImages(unclosedFence, images, false, "", [unclosedFence, later]),
+    placeSubjectImages(unclosedFence, images, false, "", tokens(unclosedFence, later)),
     unclosedFence,
   );
 });
@@ -677,10 +680,10 @@ test("turning the search-images setting off stops automatic placement at render 
   assert.ok(start > 0, "the search-images derivation moved");
   const gate = markdownSource.slice(start, start + 600);
   assert.match(gate, /useChatRuntimeStore\(\s*\(state\) => state\.searchImages,?\s*\)/);
-  assert.match(gate, /searchImagesEnabled \? parsedSearchImages : EMPTY_SEARCH_IMAGES/);
+  assert.match(gate, /allowSearchImages && searchImagesEnabled \? partsSearchImagesSignature\(message.parts\) : ""/);
   assert.match(
     markdownSource,
-    /EMPTY_SEARCH_IMAGES/,
+    /searchImagesKey \? parseSearchImagesSignature\(searchImagesKey\) : EMPTY_SEARCH_IMAGES/,
     "the off branch must reuse one empty map, not allocate per render",
   );
 });
@@ -782,8 +785,9 @@ const sanitizeAssistantReplayJs = ts.transpileModule(
 
 const sanitizeAssistantReplayText = new Function(
   "stripSearchImageTokens",
+  "replayTextWithoutClips",
   sanitizeAssistantReplayJs,
-)(stripSearchImageTokens) as (text: string) => string;
+)(stripSearchImageTokens, replayTextWithoutClips) as (text: string) => string;
 
 test("a token from an earlier turn is unresolvable in the message that repeats it", () => {
   const earlier = [

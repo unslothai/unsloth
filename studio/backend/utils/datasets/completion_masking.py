@@ -151,6 +151,31 @@ def _lengths(seq_lengths):
     return [int(length) for length in _ints(seq_lengths)]
 
 
+def _any_row(dataset, check):
+    """False only if ``check(ids, starts)`` is False for every stored batch: ``ids`` are the token ids of its rows
+    one after the other, ``starts`` where each row begins. NumPy over the stored table, no Python lists."""
+    import numpy as np
+    import pyarrow as pa
+    from datasets import Dataset
+
+    if not isinstance(dataset, Dataset) or dataset.format["type"] == "custom":
+        return True
+    try:
+        batches = dataset.select_columns(["input_ids"]).with_format("arrow")
+        for table in batches.iter(batch_size = 1000):
+            # Selected rows come as one chunk each.
+            rows = pa.concat_arrays(table.column("input_ids").chunks)
+            values = rows.flatten()
+            if rows.null_count or values.null_count or not pa.types.is_integer(values.type):
+                return True
+            lengths = np.diff(rows.offsets.to_numpy())
+            if check(values.to_numpy(), np.cumsum(lengths) - lengths):
+                return True
+    except (AttributeError, TypeError, ValueError, pa.ArrowException):
+        return True  # an unusual column: look at every row
+    return False
+
+
 def _batch_lengths(batch):
     lengths = batch.get("seq_lengths")
     return [None] * len(batch["input_ids"]) if lengths is None else list(lengths)
@@ -198,6 +223,14 @@ def _mask_tool_responses(
             all_labels.append(labels)
         return {"labels": all_labels}
 
+    def has_tool_result(ids, _starts):
+        return bool((ids == start_id).any())
+
+    names = [
+        name
+        for name in (_SPLITS if names is None else names)
+        if _any_row(getattr(trainer, name, None), has_tool_result)
+    ]
     return _map_labels(trainer, mask, names)
 
 
@@ -253,7 +286,44 @@ def _forged_marker_finder(inner, instruction, response):
             for i in find_document(ids[start:stop])
         ]
 
+    def may_find(ids, starts):
+        """Whether find() can return anything for these rows. Packed documents are not told apart: it may say yes
+        where find() says no, never the other way round."""
+        import numpy as np
+
+        hits = np.flatnonzero(np.isin(ids, list(openers)))
+        if not len(hits):
+            return False
+        if any((ids == start_id).any() for start_id, _ in tool_pairs):
+            return True
+        first = starts[np.searchsorted(starts, hits, side = "right") - 1]
+        k = hits - 1
+        while len(k):
+            inside = k >= first
+            k, first = k[inside], first[inside]
+            tokens = ids[k]
+            text = ~np.isin(tokens, list(specials))
+            k, first, tokens = k[text], first[text], tokens[text]
+            blank = [token for token in np.unique(tokens).tolist() if is_blank(token)]
+            spaces = np.isin(tokens, blank)
+            if not spaces.all():
+                return True
+            k = k - 1
+        return False
+
+    find.may_find = may_find
     return find
+
+
+def resolved_markers(processor, instruction, response):
+    if instruction is not None:
+        return instruction, response
+    inner = getattr(processor, "tokenizer", processor)
+    if hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part"):
+        return inner._unsloth_input_part, inner._unsloth_output_part
+    from unsloth_zoo.dataset_utils import get_chat_template_parts
+
+    return get_chat_template_parts(processor)
 
 
 def _ignore_forged_markers(train_fn, processor, inner, get_probe):
@@ -269,12 +339,11 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
             and "labels" in after[n]
             and ("seq_lengths" in after[n] or "seq_lengths" not in before[n])
         ]
-        preset = hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part")
-        if preset:
-            pair = (inner._unsloth_input_part, inner._unsloth_output_part)
-        else:
-            pair = (kwargs.get("instruction_part"), kwargs.get("response_part"))
-        if not targets or not all(isinstance(part, str) and part for part in pair):
+        if not targets:
+            return masked
+        instruction, response = kwargs.get("instruction_part"), kwargs.get("response_part")
+        pair = resolved_markers(processor, instruction, response)
+        if not all(isinstance(part, str) and part for part in pair):
             return masked
         find = _forged_marker_finder(inner, *pair)
         probe = get_probe()
@@ -284,13 +353,17 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
         filler = list(inner(".", add_special_tokens = False)["input_ids"])
         if not filler:
             return masked
+        targets = [name for name in targets if _any_row(getattr(masked, name), find.may_find)]
+        if not targets:
+            return masked
         from unsloth_zoo.dataset_utils import train_on_responses_only
 
         relabel = train_on_responses_only(
             None,
             tokenizer = processor,
             return_function = True,
-            **({} if preset else {"instruction_part": pair[0], "response_part": pair[1]}),
+            instruction_part = instruction,
+            response_part = response,
         )
 
         def mask(batch):
@@ -782,7 +855,7 @@ def apply_completion_masking(
         )
         return trainer, True
 
-    def apply(instruction, response, message):
+    def apply(instruction, response, message, auto):
         notify("info", message)
         header_ids = _emitted_header_ids(probe, inner, response)
         if type(trainer).__name__ == "MLXTrainer":
@@ -797,12 +870,9 @@ def apply_completion_masking(
             if header_ids
             else set()
         )
-        masked = train_fn(
-            trainer,
-            instruction_part = instruction,
-            response_part = response,
-            **kwargs,
-        )
+        if not auto:
+            kwargs.update(instruction_part = instruction, response_part = response)
+        masked = train_fn(trainer, **kwargs)
         # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
         targets = (
             [
@@ -822,6 +892,7 @@ def apply_completion_masking(
             )
         return masked, True
 
+    use_zoo = detect_fn is None
     auto_instruction = auto_response = None
     try:
         if detect_fn is None:
@@ -857,7 +928,9 @@ def apply_completion_masking(
         for pair in filter(
             None, (_role_only(instruction, response, probe), (instruction, response))
         ):
-            problems = marker_problems(processor, probe, *pair)
+            # Explicit markers disable Zoo's assistant tool-call handling on Harmony templates.
+            auto = use_zoo and source == "auto-detected" and pair == (instruction, response)
+            problems = marker_problems(processor, probe, *((None, None) if auto else pair))
             # Only a pair the probe confirmed may differ from the candidate as given.
             if problems == [] or (
                 problems is None and verified and pair == (instruction, response)
@@ -867,20 +940,16 @@ def apply_completion_masking(
                     if verified and pair == (instruction, response)
                     else f" ({pair[0]!r} / {pair[1]!r})"
                 )
-                return apply(*pair, f"Train on responses only configured {how}{shown}")
+                return apply(*pair, f"Train on responses only configured {how}{shown}", auto)
         if verified and problems:
             warn_rejected(source, instruction, response, problems)
 
-    fallback = next((c for c in candidates if c[0] != "template probe"), None)
-    if fallback is not None:
-        source, (instruction, response), how = fallback
-        notify(
-            "objective_warning",
-            f"'Train on completions': no marker pair passed the chat template check, so the "
-            f"{source} markers ({instruction!r} / {response!r}) are used as before. Check the "
-            f"token preview: the trained tokens may be wrong.",
+    if probe is not None:
+        raise ValueError(
+            f"'Train on completions': no marker pair passed the chat template check for "
+            f"{model_name}. Check the dataset format and chat template, or turn off "
+            "'Train on completions' to train on full sequences."
         )
-        return apply(instruction, response, f"Train on responses only configured {how}")
 
     notify(
         "warning",

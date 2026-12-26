@@ -737,13 +737,18 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        main_source = inspect.getsource(Q.main)
-        assert "compressed_ignore_patterns(config)" in main_source
-        assert "re:.*mtp.*" not in main_source, "main() must not rebuild the list"
+        export_source = inspect.getsource(Q._export)
+        assert "compressed_ignore_patterns(config)" in export_source
+        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:
     """Torchao staging and the redirect target share /tmp; one too small for both is refused."""
+
+    @pytest.fixture(autouse = True)
+    def kaggle(self, monkeypatch):
+        """Only there the temporary merge is made in the temp folder."""
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
 
     @pytest.fixture
     def redirected(self, monkeypatch, tmp_path):
@@ -933,6 +938,8 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         staging.mkdir()
         # `tempfile.gettempdir()` caches its answer, so setting the env var alone is not enough.
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
+        # Elsewhere the merge is made beside the output.
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         free = {"staging": 0, "other": 1000 * GB}
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: self._STAGING)
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: (a[0], None))
@@ -998,7 +1005,7 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
-        assert 'tempfile.mkdtemp(prefix = "unsloth-torchao-")' in source
+        assert 'tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)' in source
         assert "save_pretrained_merged" in source or "merge" in source.lower()
 
 
@@ -1027,6 +1034,7 @@ class TestTheStagingWarningSurvivesAFreshDestination:
         staging = tmp_path / "tmp"
         staging.mkdir()
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
         monkeypatch.setenv("TMPDIR", str(staging))
 
@@ -1395,7 +1403,7 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
     @staticmethod
     def _dict(numel = 4096):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_floats_are_charged_at_two_bytes_whatever_they_arrived_as(self):
         """The writer casts every floating entry to bf16/fp16 before saving."""
@@ -2715,7 +2723,7 @@ class TestTheGenericFallbackCopiesWhatItHolds:
     @staticmethod
     def _fp32_dict(numel = 4 * 1024**3 // 4):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_the_dispositions_split_on_the_layout(self):
         import torch
@@ -2814,7 +2822,9 @@ class TestASpecialExportStagesFromTheSuppliedDict:
     def _dict(gigabytes = 8):
         import torch
         return {
-            "model.embed_tokens.weight": torch.zeros(gigabytes * 1024**3 // 2, dtype = torch.float16)
+            "model.embed_tokens.weight": torch.zeros(
+                gigabytes * 1024**3 // 2, dtype = torch.float16, device = "meta"
+            )
         }
 
     def test_a_compressed_export_measures_the_dict(self, sized):

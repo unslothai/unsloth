@@ -139,6 +139,11 @@ export function generationIsSettled(
   return status !== null && TERMINAL.has(status) && cursor >= lastEventSeq;
 }
 
+/** Seqs have no gaps, so a jump means chunks were dropped, once another client saved the reply. */
+export function generationChunksWereDropped(cursor: number, seq: number): boolean {
+  return seq > cursor + 1;
+}
+
 export function createRecoveryPublishSchedule(
   intervalMs: number,
   now: () => number = Date.now,
@@ -254,6 +259,10 @@ export function recoveredGenerationFinalMetadata(options: {
 
   if (next.serverTimings === undefined && timings !== undefined) {
     next.serverTimings = timings;
+  }
+  // Failed runs share the same incomplete stamp, even for ordinary provider errors.
+  if (run.finishReason === "interrupted") {
+    next.generationInterrupted = true;
   }
   // Only the stream's own vocabulary: "cancelled" / "interrupted" are run states the reply already shows.
   if (next.stopReason === undefined && RECOVERED_STOP_REASONS.has(run.finishReason ?? "")) {

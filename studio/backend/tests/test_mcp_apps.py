@@ -75,7 +75,7 @@ def test_envelope_carries_template_seed_and_meta_and_the_model_never_sees_it():
         "structuredContent": {"cpu": 12},
         "content": [{"type": "text", "text": "cpu 12%"}],
     }
-    assert strip_result_for_model(flat) == "cpu 12%\n{'cpu': 12}"
+    assert strip_result_for_model(flat) == 'cpu 12%\n{"cpu": 12}'
 
 
 def test_every_block_is_seeded_in_order_and_images_carry_no_second_copy():
@@ -455,6 +455,36 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
     calls.clear()
     _call(routes, **fields, approved = True, thread_id = "t-1", session_id = "p")
     assert calls == [(tool_name, "s=p:t=t-1")]
+
+
+def test_a_widget_s_remembered_allow_stops_at_a_changed_connection(routes, monkeypatch):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes, "call_tool_structured_sync", lambda **kw: {"content": [], "is_error": False}
+    )
+    fields = {"tool_name": "get_stats", "permission_mode": "ask", "approved": True}
+    granted = _call(routes, **fields).connection
+    assert _call(routes, **fields, connection = granted).connection == granted
+    assert granted != mcp_servers_db.approval_identity(mcp_servers_db.get_server("s1")).hex()
+
+    mcp_servers_db.update_server("s1", {"url": "https://elsewhere/mcp"})
+    with pytest.raises(HTTPException) as exc:
+        _call(routes, **fields, connection = granted)
+    assert (exc.value.status_code, exc.value.detail) == (409, routes.UI_TOOL_APPROVAL_REQUIRED)
+    assert _call(routes, **fields).connection not in ("", granted)
+
+
+@pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
+def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes,
+        "call_tool_structured_sync",
+        lambda **kw: _structured_result(_result(structured = value)),
+    )
+    response = _call(routes, tool_name = "get_stats", permission_mode = "ask", approved = True)
+    encoded = json.loads(response.model_dump_json())["structured_content"]
+    assert type(encoded) is type(value) and encoded == value
 
 
 def test_a_widget_call_rides_the_conversation_stdio_session(routes, monkeypatch):

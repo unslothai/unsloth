@@ -359,7 +359,9 @@ def _free_mib(
 
     if getattr(z, "device", None) is None or z.device.type != "cuda":
         return None
-    free, total = torch.cuda.mem_get_info(z.device)
+    from .rocm_card_room import mem_get_info
+
+    free, total = mem_get_info(z.device)
     if cached:
         free += cuda_reusable_cache_bytes(z.device)
     free -= user_budget_reserve_bytes(z.device, total)
@@ -467,6 +469,42 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         return None
 
 
+# Measured on an RX 9060 XT: ~1.85 MiB per latent for the Qwen-Image-2.1 decode.
+ROCM_WIDE_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE"
+ROCM_WIDE_TILE_LATENTS = 40
+_ROCM_QWEN21_DECODE_MIB_PER_LATENT = 1.85
+_ROCM_WIDE_TILE_MIN_CARD_MIB = 15 << 10
+
+
+def _card_total_mib(device: Any) -> Optional[float]:
+    import torch
+    try:
+        return torch.cuda.mem_get_info(device)[1] / 2**20
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
+    if (os.environ.get(ROCM_WIDE_TILE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from .host_pinning import device_integrated_status
+
+        if device_integrated_status(z.device) is not False:
+            return False
+        total = _card_total_mib(z.device)
+        if total is None or total < _ROCM_WIDE_TILE_MIN_CARD_MIB:
+            return False
+        free = _free_mib(vae, z)
+        if free is None:
+            return False
+        mib, scale = free
+        need = ROCM_WIDE_TILE_LATENTS**2 * _ROCM_QWEN21_DECODE_MIB_PER_LATENT * scale
+        return need <= FREE_FRACTION * mib
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
     """The decode tile area (latents) a platform pins regardless of free memory, else None."""
     # CUDA-calibrated coefficients under-predict Qwen-Image-2.1 decode on ROCm (40x40, 64x32 and 96x56 OOM at
@@ -478,6 +516,8 @@ def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
         and is_rocm_torch(torch)
         and type(vae).__name__ == "AutoencoderKLQwenImage21"
     ):
+        if _rocm_wide_tile_ok(vae, z):
+            return ROCM_WIDE_TILE_LATENTS**2
         return TILE_LATENTS**2
     return None
 
@@ -847,12 +887,20 @@ def _stock_whole(vae: Any, z: Any) -> Any:
     return rows[0] if len(rows) == 1 else torch.cat(rows)
 
 
+def _full_map_fraction() -> float:
+    """The share of free memory the whole map may take. All of it for a picture whose weights stay in a Ryzen AI PC's
+    RAM: a stock tile of 1024 px takes as much there (a 4.5 GiB convolution workspace in one piece, on top of its maps)
+    and can fail where the whole 2048 px map in row strips (3.8 GB in use) fits."""
+    from .rocm_card_room import ram_is_limited
+    return 1.0 if ram_is_limited() else FREE_FRACTION
+
+
 def full_map_decode(
     vae: Any,
     z: Any,
     return_dict: bool = True,
 ) -> Any:
-    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
+    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``_full_map_fraction`` of free
     memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
         from . import diffusion_vae_strips as strips
@@ -871,11 +919,12 @@ def full_map_decode(
             return None
         stock_need = stock_whole_mib(vae, z, free[1]) if _stock_whole_first(z) else None
         stock = stock_need is not None and stock_need <= FREE_FRACTION * free[0]
-        if not stock and need > FREE_FRACTION * free[0]:
+        fraction = _full_map_fraction()
+        if not stock and need > fraction * free[0]:
             _log_full_map_once(
                 vae,
                 False,
-                f"its peak ~{need:.0f} MiB exceeds {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
+                f"its peak ~{need:.0f} MiB exceeds {fraction:.0%} of the {free[0]:.0f} MiB free",
             )
             return None
     except Exception:  # noqa: BLE001 - unknown figures: the tiles
@@ -911,7 +960,7 @@ def full_map_decode(
         vae,
         True,
         ("in one stock forward, " if stock else "")
-        + f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
+        + f"peak ~{need:.0f} MiB fits {fraction:.0%} of the {free[0]:.0f} MiB free",
     )
     if not return_dict:
         return (dec,)

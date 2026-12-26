@@ -24,6 +24,7 @@ const QUEUED_SETTING_KEYS = [
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -31,6 +32,7 @@ const QUEUED_SETTING_KEYS = [
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
+  "pillsUnderResearch",
   "researchWebsitePolicy",
   "researchMcpSources",
   "researchModelTimeoutSeconds",
@@ -51,6 +53,10 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
   // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
@@ -191,12 +197,6 @@ export function discardQueuedChatRunSettingsForThread(
       pendingSettings.splice(index, 1);
     }
   }
-}
-
-export function hasQueuedChatRunSettings(threadId?: string | null): boolean {
-  return Boolean(
-    threadId && pendingSettings.some((entry) => entry.threadIds.has(threadId)),
-  );
 }
 
 export function consumeQueuedChatRunSettings(

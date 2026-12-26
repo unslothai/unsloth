@@ -87,6 +87,23 @@ def _received(tmp_path: Path) -> list[str]:
     return (tmp_path / "argv").read_text(encoding = "utf-8").split()
 
 
+@pytest.mark.parametrize("channel, package", [("stable", "opencode-ai"), ("v2", "@opencode/cli")])
+def test_opencode_installs_the_released_cli(tmp_path, channel, package):
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            'npm() { echo "$@" >> argv; }\nOPENCODE_CHANNEL="$1" source "$2" opencode',
+            "bash",
+            channel,
+            str(SCRIPT),
+        ],
+        cwd = tmp_path,
+        check = True,
+    )
+    assert _received(tmp_path) == ["install", "-g", package]
+
+
 def test_the_hermes_recipe_installs_once_the_vendor_drops_no_skills(tmp_path: Path) -> None:
     installer = _installer(
         tmp_path,

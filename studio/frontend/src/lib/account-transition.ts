@@ -82,14 +82,20 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
   "unsloth_plus_menu_intro_dismissed:",
+  "unsloth_side_panel_intro_dismissed:",
   "unsloth_plus_menu_hint:",
 ] as const;
 /** Per-tab flags about the browser session, not the account. Never add content. */
 export const ACCOUNT_SESSION_CHROME_KEYS = new Set([USER_STOPPED_KEY]);
 /** Purged on an account change; durable stores are named per account (`accountDatabaseName`). */
+export const DRAFT_FILES_DATABASE = "unsloth-chat-draft-files";
+export const SIDE_CHATS_DATABASE = "unsloth-side-chats";
+
 export const ACCOUNT_DATABASES = [
   // Legacy store: its one-shot import would push these threads into the next account.
   "unsloth-chat",
+  DRAFT_FILES_DATABASE,
+  SIDE_CHATS_DATABASE,
 ] as const;
 
 export type AccountTransitionBrowser = Pick<

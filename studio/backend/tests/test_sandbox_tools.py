@@ -2755,6 +2755,15 @@ class TestSandboxEnvIsolation:
         for key in self._SECRET_KEYS:
             assert key not in env, f"parent env var {key!r} leaked into sandbox env"
 
+    _TORCH_SAFETY_ENV = (
+        "ONEDNN_MAX_CPU_ISA",
+        "DNNL_MAX_CPU_ISA",
+        "GPU_PINNED_MIN_XFER_SIZE",
+        "UNSLOTH_ROCM_PIN_COPIES",
+        "PAL_DISABLE_SDMA",
+        "AMD_SERIALIZE_COPY",
+    )
+
     def test_sandbox_env_is_minimal_whitelist(self, monkeypatch, tmp_path):
         from core.inference.tools import _build_safe_env
 
@@ -2766,6 +2775,8 @@ class TestSandboxEnvIsolation:
             "HOME",
             "TMPDIR",
             "LANG",
+            "TZ",
+            "TZDIR",
             "TERM",
             "PYTHONIOENCODING",
             "PYTHONUNBUFFERED",
@@ -2780,12 +2791,30 @@ class TestSandboxEnvIsolation:
             "TMP",
             "HOMEDRIVE",  # Windows only; Path.home() at the workdir, never inherited
             "HOMEPATH",
+            *self._TORCH_SAFETY_ENV,  # only when Studio or the user set them
         }
         extras = set(env.keys()) - allowed
         assert not extras, f"sandbox env added unexpected keys: {extras}"
         assert env["MPLBACKEND"] == "Agg"
         assert env["PYTHONPATH"].endswith("sandbox_site")
         assert "leak-me" not in env["PYTHONPATH"]
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    @pytest.mark.parametrize("name", _TORCH_SAFETY_ENV)
+    def test_a_tool_call_keeps_the_settings_that_keep_torch_right(
+        self, monkeypatch, tmp_path, name, platform
+    ):
+        """Studio sets them where torch would crash or read wrong bytes; a value the user set arrives as it is."""
+        import core.inference.tools as tools_mod
+
+        for other in self._TORCH_SAFETY_ENV:
+            monkeypatch.delenv(other, raising = False)
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(tools_mod.shutil, "which", lambda *a, **k: None)
+        unset = tools_mod._build_safe_env(str(tmp_path))
+        assert not set(self._TORCH_SAFETY_ENV) & set(unset)
+        monkeypatch.setenv(name, "the user's")
+        assert tools_mod._build_safe_env(str(tmp_path)) == {**unset, name: "the user's"}
 
     def _trusted_git_bash(
         self,

@@ -141,6 +141,8 @@ def _model(
 ):
     from peft import LoraConfig, get_peft_model
 
+    # CI sets it for the whole run; the compiled tests here would then run their blocks eager.
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     config, model_cls, layer_forward, kernel = _family(family)
     config.hidden_size = H
     config.intermediate_size = I

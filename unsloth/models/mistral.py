@@ -41,10 +41,14 @@ from .llama import (
     resolve_logit_scaling,
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
+    output_head_ce_not_fusable,
+    one_token_logits,
     output_head_weight,
+    output_head_device,
     lm_head_needs_forward,
     output_head_not_fusable,
     _cache_as_legacy_tuple,
+    _cached_decode_position_ids,
     _cached_prefill_defaults,
     _run_backbone,
     _scoring_output_hidden_states,
@@ -75,7 +79,7 @@ from unsloth_zoo.utils import Version
 
 
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def MistralAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -147,7 +151,9 @@ def MistralAttention_fast_forward(
 
     # Packed rows always take varlen: dense flash would let a document attend into the one before it.
     use_varlen = seq_info is not None and not had_cache
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -214,6 +220,8 @@ def MistralForCausalLM_fast_forward(
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+        position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
     if (
         past_key_values is not None
         and input_ids is not None
@@ -348,7 +356,7 @@ def MistralForCausalLM_fast_forward(
     bsz, q_len, hd = hidden_states.shape
     unsloth_fsdp_unshard(self.lm_head)
     lm_head, lm_head_meta = output_head_weight(self.lm_head)
-    lm_head_device = lm_head_meta.device
+    lm_head_device = output_head_device(lm_head_meta, hidden_states)
 
     hidden_states = hidden_states.to(lm_head_device)
     if labels is not None:
@@ -391,11 +399,11 @@ def MistralForCausalLM_fast_forward(
     elif (
         bsz == 1
         and q_len == 1
+        and lm_head is not None
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head_meta.dtype))
-        logits = logits.unsqueeze(0).unsqueeze(0)
+        logits = one_token_logits(lm_head, hidden_states.to(lm_head_meta.dtype))
     elif num_logits_to_keep != 0:
         logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head_meta.dtype))
     else:
@@ -412,7 +420,7 @@ def MistralForCausalLM_fast_forward(
         if (
             not RETURN_LOGITS
             and (labels is not None or shift_labels is not None)
-            and not output_head_not_fusable(self.lm_head)
+            and not output_head_ce_not_fusable(self.lm_head)
         ):
             n_items = kwargs.get("num_items_in_batch", None)
             if n_items is None:
@@ -505,6 +513,9 @@ def MistralForCausalLM_fast_forward(
         hidden_states = outputs.hidden_states,
         attentions = outputs.attentions,
     )
+
+
+MistralForCausalLM_fast_forward._unsloth_decode_step = LlamaModel_fast_forward_inference
 
 
 # Honours UNSLOTH_RETURN_HIDDEN_STATES itself, so GRPO's hidden-state fallback wrapper must not wrap it. The marker

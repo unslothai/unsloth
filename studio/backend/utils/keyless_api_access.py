@@ -12,6 +12,7 @@ import weakref
 from typing import Any, Optional
 
 from utils.account_context import OWNER, is_owner_context, run_as
+from utils.bool_settings import coerce_bool as _coerce_bool
 
 KEYLESS_API_ACCESS_SETTING_KEY = "keyless_api_access_scope"
 KEYLESS_API_TOOLS_SETTING_KEY = "keyless_api_access_tools"
@@ -41,6 +42,8 @@ _INFERENCE_ROUTES = frozenset(
         ("GET", "/api/inference/loaded-models"),
         ("POST", "/v1/responses"),
         ("POST", "/v1/systemone"),
+        # Safe only because the handler holds these callers to the resident model and its built-in voices.
+        ("POST", "/v1/audio/speech"),
         # Discovery probes, read-only. A keyless client that may list models and chat but gets 401 on /props reads that as an auth wall in front of the whole surface and stops, which is the opposite of what the scope grants.
         ("GET", "/props"),
         ("GET", "/v1/props"),
@@ -63,18 +66,6 @@ def is_empty_bearer(header: str) -> bool:
 def _coerce_scope(value: Any) -> Optional[str]:
     if isinstance(value, str) and value.strip().lower() in KEYLESS_SCOPES:
         return value.strip().lower()
-    return None
-
-
-def _coerce_bool(value: Any) -> Optional[bool]:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
     return None
 
 

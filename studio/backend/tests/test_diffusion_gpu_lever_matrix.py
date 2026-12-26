@@ -45,6 +45,12 @@ from typing import Any, Callable, Optional
 
 import pytest
 
+# The child process below puts this directory on sys.path and imports this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _TESTS = Path(__file__).resolve().parent
 _BACKEND = _TESTS.parent
 for _p in (str(_BACKEND), str(_TESTS)):
@@ -1142,7 +1148,7 @@ _H3_GATE_CODES = (
 
 @probe
 def probe_h3_video_attention(p: GpuProfile) -> dict:
-    """H3 video's default load (Auto attention, speed on, hosted INT8 denoiser, no adapters): does Auto race INT8
+    """H3 video's default load (Auto attention, speed on, hosted INT8 denoiser): does Auto race INT8
     attention (and with which exact start), and which SDPA backend the strided processor runs."""
     keys = (
         "minimax-h3.int8_attn_auto",
@@ -1174,7 +1180,6 @@ def probe_h3_video_attention(p: GpuProfile) -> dict:
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = False,
         capability = cuda_capability("cuda:0"),
     )
     on = gate.auto or gate.forced
@@ -2820,7 +2825,6 @@ def _h3_video_default_gate(p: GpuProfile):
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = bool(fields["loras"].default),
         capability = capability,
     )
     return gate, capability
@@ -3030,6 +3034,7 @@ INT8_ATTENTION_AUTO_TABLES = {
         }
     ),
     "AUTO_QUANTIZED_ONLY": frozenset({"MOSSImageTransformer"}),
+    "FP16_CARD_NATIVE_DITS": frozenset({"Krea2Transformer2DModel"}),
     "AUTO_SINGLE_EXPERT_ONLY": frozenset({"WanTransformer3DModel"}),
     "AUTO_CUDA_ONLY": frozenset(
         {
@@ -3043,10 +3048,21 @@ INT8_ATTENTION_AUTO_TABLES = {
         {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel", "ZImageTransformer2DModel"}
     ),
     "ROCM_AUTO_DITS": {
-        ("gfx1100", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
-        ("gfx1200", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
-        ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
-        ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1100", "linux"): frozenset(
+            {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
+        ),
+        ("gfx1200", "linux"): frozenset(
+            {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
+        ),
+        ("gfx1151", "linux"): frozenset(
+            {
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImage21Transformer2DModel",
+                "WanTransformer3DModel",
+            }
+        ),
+        ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
         ("gfx1201", "linux"): frozenset(
             {
                 "Flux3Transformer2DModel",
@@ -3308,7 +3324,7 @@ def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeyp
 
     model = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
     with open(model, "wb") as fh:
-        fh.truncate(6 * 1024**3)  # sparse: only its size is read
+        extend_sparse(fh, 6 * 1024**3)
     state = {"free": 0, "argv": []}
 
     class _Started(Exception):

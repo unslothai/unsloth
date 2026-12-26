@@ -10,16 +10,24 @@ import { Spinner } from "@/components/ui/spinner";
 import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
+import { CustomIconPicker } from "@/components/custom-icon-picker";
+import {
+  type ProviderIconShape,
+  appIconKey,
+  useProviderIcon,
+  useProviderIconShape,
+} from "@/features/chat/stores/provider-icons-store";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import {
-  canParseUrl, completeConnectorUrl, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
+  canParseUrl, completeConnectorUrl, connectorClientReady, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
 } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
@@ -29,9 +37,18 @@ export interface ConnectValues {
   auth: ConnectorAuth;
   tokenHeader: string;
   token: string;
+  headers?: Record<string, string>;
   clientId: string;
   clientSecret: string;
   slackPermissions?: SlackPermission[];
+  isEnabled?: boolean;
+  disabledTools?: string[];
+  allowedTools?: string[] | null;
+  oauthScopes?: string[] | null;
+  oauthResource?: string | null;
+  /** undefined = unchanged, null = default. */
+  icon?: string | null;
+  iconShape?: ProviderIconShape;
 }
 
 export function SecretInput({ id, value, placeholder, token, onChange }: {
@@ -157,19 +174,21 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
           <Button
             type="button" size="sm" variant="ghost" data-connector-copy-link=""
             onClick={() => {
-              navigator.clipboard.writeText(link).then(
-                () => toast.success(t("linkMenu.linkCopied")),
-                () => toast.error(t("linkMenu.copyFailed")),
+              void copyToClipboard(link).then((ok) =>
+                ok ? toast.success(t("linkMenu.linkCopied")) : toast.error(t("linkMenu.copyFailed")),
               );
             }}
           >
             {t("linkMenu.copyLink")}
           </Button>
         )}
-        {state.status === "waiting" && (
-          <Button type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"} onClick={onReopen}>
+        {link && (
+          <Button
+            type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"}
+            onClick={state.openInTab ? () => openExternalLink(link) : onReopen}
+          >
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-start" />
-            {t("shell.search.footer.open")} · {t("settings.connectors.signIn")}
+            {state.openInTab ? t("browser.suggestedMenu.openInNewTab") : t("settings.connectors.signIn")}
           </Button>
         )}
         <Button type="button" size="sm" variant="outline" onClick={onCancel} disabled={finishing}>
@@ -180,9 +199,12 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   );
 }
 
-export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
+export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
   entry: ConnectorEntry | null;
   editing: McpServerConfig | null;
+  draft?: { name: string; url: string; clientId: string } | null;
+  another?: { name: string; from: McpServerConfig } | null;
+  kindSwitch?: ReactNode;
   signIn: SignInState | undefined;
   busy: boolean;
   error: string | null;
@@ -196,15 +218,21 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     ([key]) => !entry || key.toLowerCase() === entry.token_header?.toLowerCase(),
   );
   const [values, setValues] = useState<ConnectValues>(() => ({
-    name: editing?.display_name ?? entry?.name ?? "",
-    url: editing?.url ?? entry?.url ?? "",
+    name: editing?.display_name ?? another?.name ?? entry?.name ?? draft?.name ?? "",
+    url: editing?.url ?? entry?.url ?? draft?.url ?? "",
     auth: editing ? (editing.use_oauth ? "oauth" : editingHeader ? "token" : "none") : (entry?.auth ?? "oauth"),
     tokenHeader: editingHeader?.[0] ?? entry?.token_header ?? "Authorization",
     token: "",
-    clientId: editing?.oauth_client_id ?? "",
+    clientId: editing?.oauth_client_id ?? another?.from.oauth_client_id ?? draft?.clientId ?? "",
     clientSecret: "",
-    slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
+    slackPermissions: entry?.slack_scopes ? (editing ?? another?.from)?.slack_permissions ?? [] : undefined,
   }));
+  const iconKey = editing ? appIconKey(editing.id) : null;
+  const storedIcon = useProviderIcon(iconKey);
+  const storedShape = useProviderIconShape(iconKey);
+  const [iconDraft, setIconDraft] = useState<string | null | undefined>(undefined);
+  const [shapeDraft, setShapeDraft] = useState<ProviderIconShape | undefined>(undefined);
+  const shownIcon = iconDraft === undefined ? (storedIcon ?? null) : iconDraft;
   const [slackAppOpened, setSlackAppOpened] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
   const [advancedToggled, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
@@ -212,13 +240,13 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
-  const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
-  const name = custom ? values.name.trim() || "MCP" : entry.name;
+  const named = custom || Boolean(editing) || Boolean(another);
+  const name = named ? values.name.trim() || entry?.name || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
   const dropbox = entry?.id === "dropbox";
-  const needsClient = Boolean(entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
-  const newSlack = !editing && slack;
+  const needsClient = Boolean(signIn?.needsClient || entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
+  const newSlack = !editing && !another?.from.oauth_client_id && slack;
   const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
   const url = completeConnectorUrl(values.url);
   const urlOk = /^https?:\/\//i.test(url) && canParseUrl(url);
@@ -230,16 +258,11 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const canSubmit =
     !busy &&
     !waiting &&
-    (custom ? values.name.trim().length > 0 && urlOk : true) &&
+    (!named || values.name.trim().length > 0) &&
+    (!custom || urlOk) &&
     (values.auth !== "token" || values.token.trim().length > 0 || keepsSavedToken) &&
-    (values.auth !== "oauth" || !values.clientSecret || Boolean(values.clientId.trim())) &&
-    (!needsClient ||
-      Boolean(
-        values.clientId.trim() &&
-          (dropbox || values.clientSecret ||
-            (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
-      ));
-  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
+    connectorClientReady(values, needsClient, entry, editing ?? another?.from ?? null);
+  const hasFields = newSlack ? slackAppOpened : named || needsClient || Boolean(slack) || values.auth === "token";
   const guidedToken = entry?.id === "discord" || entry?.id === "github" || entry?.id === "telegram";
   const guided = (dropbox && needsClient) || guidedToken;
   const tokenLabel = entry?.id === "discord" ? t("settings.connectors.discordBotToken") : t("settings.connectors.token");
@@ -289,7 +312,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   );
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
-    : custom ? t("settings.connectors.custom") : entry.name;
+    : custom ? t("settings.connectors.custom") : another ? `${entry.name} · ${t("settings.connectors.addAccount")}` : entry.name;
 
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-connector-connect={entry?.id ?? "custom"}>
@@ -298,17 +321,29 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onConnect(custom ? { ...values, url } : values);
+          const icon = { icon: iconDraft, iconShape: shapeDraft };
+          if (canSubmit) onConnect(custom ? { ...values, url, ...icon } : { ...values, ...icon });
         }}
       >
         <div className="flex items-start gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
-            {entry ? (
-              <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
-            ) : (
-              <HugeiconsIcon icon={ConnectorPlugIcon} className="size-6 text-muted-foreground" />
-            )}
-          </span>
+          <CustomIconPicker
+            src={shownIcon}
+            shape={shapeDraft ?? storedShape}
+            onSrc={setIconDraft}
+            onShape={setShapeDraft}
+            label="Change app icon"
+            className="size-12"
+            fallbackClassName="rounded-[10px]"
+            fallback={
+              <span className="flex size-full items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+                {entry ? (
+                  <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
+                ) : (
+                  <HugeiconsIcon icon={ConnectorPlugIcon} className="size-6 text-muted-foreground" />
+                )}
+              </span>
+            }
+          />
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="font-heading text-xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
@@ -325,6 +360,17 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5"
           >
+            {named && (
+              <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
+                <Input
+                  id="connector-name"
+                  value={values.name}
+                  placeholder={entry?.name ?? "MCP"}
+                  onChange={(event) => set({ name: event.target.value })}
+                  className="h-10 text-sm"
+                />
+              </FieldRow>
+            )}
             {dropbox && needsClient && (
               <ol className="divide-y divide-border/60 rounded-xl border border-border/80 px-5 @max-[420px]:px-3.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
                 <SetupStep n={1} title="Dropbox App Console"
@@ -366,17 +412,9 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                 callback={connectorCallbackUrl()}
               />
             )}
+            {custom && kindSwitch}
             {custom && (
               <>
-                <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
-                  <Input
-                    id="connector-name"
-                    value={values.name}
-                    placeholder="MCP"
-                    onChange={(event) => set({ name: event.target.value })}
-                    className="h-10 text-sm"
-                  />
-                </FieldRow>
                 <FieldRow stacked id="connector-url" label="MCP URL">
                   <Input
                     id="connector-url"
@@ -389,11 +427,16 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                       setUrlTouched(true);
                       if (url !== values.url) set({ url });
                     }}
-                    disabled={advancedHeaders}
                     value={values.url}
                     placeholder="https://example.com/mcp"
                     spellCheck={false}
-                    onChange={(event) => set({ url: event.target.value })}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (signIn?.status === "failed" && completeConnectorUrl(next) !== url) {
+                        onCancelSignIn();
+                      }
+                      set({ url: next });
+                    }}
                     className="h-10 font-mono text-sm"
                   />
                   {invalidUrl && (
@@ -407,15 +450,12 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                   id="connector-auth"
                   label={t("settings.connectors.authentication")}
                   description={
-                    advancedHeaders
-                      ? t("shell.commandPalette.manageMcpServers")
-                      : values.auth === "none" && editingHeader
-                        ? `${t("common.delete")} ${t("settings.connectors.header")} · ${editingHeader[0]}`
-                        : undefined
+                    values.auth === "none" && editingHeader
+                      ? `${t("common.delete")} ${t("settings.connectors.header")} · ${editingHeader[0]}`
+                      : undefined
                   }
                 >
                   <Select
-                    disabled={advancedHeaders}
                     value={values.auth}
                     onValueChange={(value) => set({ auth: value as ConnectorAuth })}
                   >
@@ -429,7 +469,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     </SelectContent>
                   </Select>
                 </FieldRow>
-                {!guided && values.auth === "token" && !advancedHeaders && (
+                {!guided && values.auth === "token" && (
                   <FieldRow stacked id="connector-header" label={t("settings.connectors.header")}>
                     <Input
                       id="connector-header"
@@ -443,7 +483,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
               </>
             )}
 
-            {!guided && values.auth === "token" && !advancedHeaders && (
+            {!guided && values.auth === "token" && (
               <FieldRow
                 stacked
                 id="connector-token"

@@ -27,6 +27,55 @@ def enabled() -> bool:
     return (os.environ.get(EMBED_HOST_ENV) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
+def merge_tied_token_tables(model: Any) -> int:
+    """Point T5/UMT5's duplicate embedding modules at the table owner ``get_input_embeddings`` returns. Call before hooks go on; never raises."""
+    if not enabled():
+        return 0
+    try:
+        import torch
+
+        emb = model.get_input_embeddings()
+        if type(emb) is not torch.nn.Embedding:
+            return 0
+
+        def plain(module: Any) -> bool:
+            return not (
+                "forward" in module.__dict__
+                or module._forward_hooks
+                or module._forward_pre_hooks
+                or module._buffers
+                or hasattr(module, "_diffusers_hook")
+                or hasattr(module, "_hf_hook")
+            )
+
+        def lookup(module: Any) -> tuple:
+            return (
+                module.padding_idx,
+                module.max_norm,
+                module.norm_type,
+                module.scale_grad_by_freq,
+                module.sparse,
+            )
+
+        if not plain(emb):
+            return 0
+        twins = [
+            (parent, name)
+            for parent in model.modules()
+            for name, child in parent._modules.items()
+            if type(child) is torch.nn.Embedding
+            and child is not emb
+            and child.weight is emb.weight
+            and plain(child)
+            and lookup(child) == lookup(emb)
+        ]
+        for parent, name in twins:
+            parent._modules[name] = emb
+        return len(twins)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def file_mapped(tensor: Any) -> bool:
     """Whether a contiguous CPU tensor's bytes lie inside one file-backed mapping (Linux ``/proc/self/maps``)."""
     if not sys.platform.startswith("linux"):
@@ -55,8 +104,22 @@ def is_host_embedding(module: Any) -> bool:
     return bool(getattr(module, "__dict__", {}).get(ATTR))
 
 
-def keep_on_host(model: Any) -> int:
+def plain_host_table(tensor: Any) -> bool:
+    try:
+        return (
+            tensor.device.type == "cpu"
+            and tensor.is_contiguous()
+            and not tensor.is_pinned()
+            and tensor.numel() > 0
+        )
+    except (RuntimeError, AttributeError):
+        return False
+
+
+def keep_on_host(model: Any, mapped_only: bool = True) -> int:
     """Pin ``model``'s input embedding to its file mapping; returns the table's bytes, 0 when not applicable.
+
+    ``mapped_only=False`` also keeps a plain host table (any table off Linux), for callers making no host copy.
 
     The ids go to wherever the table is at call time and the rows to the encode device the caller last named with
     ``set_device``. That device is never inferred from another parameter: a layer-streamed encode leaves every decoder
@@ -78,7 +141,7 @@ def keep_on_host(model: Any) -> int:
             or type(weight.data) is not torch.Tensor
         ):
             return 0  # a quantized / wrapped table: not a plain file view
-        if not file_mapped(weight.data):
+        if not (file_mapped(weight.data) if mapped_only else plain_host_table(weight.data)):
             return 0
 
         def before(module: Any, args: Any) -> Any:

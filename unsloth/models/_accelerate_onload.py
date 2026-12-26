@@ -3,10 +3,16 @@
 
 """Onload accelerate-offloaded weights for fast paths; their hooks are disarmed while onloaded."""
 
+import contextlib
+import functools
+
 import torch
 
 __all__ = [
+    "adapters_on_execution_device",
+    "call_tuned_model_with_its_hooks",
     "install_accelerate_onload",
+    "keep_loaded_adapters_on_execution_device",
     "onloaded_call",
     "onload_offloaded",
     "release_offloaded",
@@ -43,6 +49,130 @@ def _offloaded_modules(root, skip = ()):
             found.append(module)
         stack.extend(reversed(list(module.children())))
     return tuple(found)
+
+
+def _has_offloaded(model):
+    return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
+
+
+@contextlib.contextmanager
+def adapters_on_execution_device(model):
+    """Onload offloaded targets while PEFT wraps them, so new adapters are created on the execution device, not meta."""
+    if model is None or not _has_offloaded(model):
+        yield
+        return
+    from peft.tuners.lora.model import LoraModel
+
+    original = LoraModel.__dict__.get("_create_and_replace")
+    if original is None:
+        yield
+        return
+
+    def _create_and_replace(self, lora_config, adapter_name, target, *args, **kwargs):
+        base = target.get_base_layer() if hasattr(target, "get_base_layer") else target
+        held = _onload(_offloaded_modules(base))
+        if not held:
+            return original(self, lora_config, adapter_name, target, *args, **kwargs)
+        # Keyed by (module, name), not dotted path: wrappers (Gemma4 ClippableLinear) rename paths in place.
+        before = [
+            (m, n, p.data_ptr())
+            for m in base.modules()
+            for n, p in m.named_parameters(recurse = False)
+        ]
+        try:
+            original(self, lora_config, adapter_name, target, *args, **kwargs)
+            rewritten = any(
+                getattr(getattr(m, n, None), "data_ptr", lambda: None)() != ptr
+                for m, n, ptr in before
+            )
+        finally:
+            release_offloaded(held)
+        if rewritten:
+            raise ValueError(
+                f"Unsloth: init_lora_weights = {lora_config.init_lora_weights!r} rewrites the base weights of its "
+                "target layers, but this layer is offloaded by the device_map (cpu / disk), so the rewrite would be "
+                "lost. Load those layers on the GPU or use the default init_lora_weights."
+            )
+
+    LoraModel._create_and_replace = _create_and_replace
+    try:
+        yield
+    finally:
+        LoraModel._create_and_replace = original
+
+
+def keep_loaded_adapters_on_execution_device():
+    """On an offloaded model, PEFT's load_adapter (also Trainer's resume and load_best_model_at_end) and add_adapter
+    leave the LoRA of the offloaded layers on meta: it neither trains nor saves."""
+    from peft import PeftModel
+
+    if getattr(PeftModel.load_adapter, "_unsloth_keeps_adapters", False):
+        return
+    load, add = PeftModel.load_adapter, PeftModel.add_adapter
+
+    @functools.wraps(load)
+    def load_adapter(self, model_id, adapter_name, *args, **kwargs):
+        device_map = getattr(self, "hf_device_map", None)
+        places = {str(d) for d in device_map.values()} if isinstance(device_map, dict) else ()
+        if not {"cpu", "disk"} & set(places):
+            return load(self, model_id, adapter_name, *args, **kwargs)
+        if _has_offloaded(self):
+            # Already dispatched (resume, best model, a second adapter): only the adapter is new.
+            own = {k: v for k, v in vars(self).items() if k == "hf_device_map"}
+            self.hf_device_map = None
+            try:
+                return load(self, model_id, adapter_name, *args, **kwargs)
+            finally:
+                del self.hf_device_map
+                vars(self).update(own)
+        try:
+            result = load(self, model_id, adapter_name, *args, **kwargs)
+        except KeyError as error:
+            if "disk" not in places:
+                raise
+            raise RuntimeError(
+                "Unsloth: PEFT cannot load an adapter onto a model with layers on disk, where they are because "
+                "neither the GPU nor the system RAM holds them. Free system RAM, or load with load_in_4bit = True "
+                'or offload_layers = "auto".'
+            ) from error
+        from accelerate.hooks import remove_hook_from_module
+
+        for name, module in self.named_modules():
+            if "lora_" in name or ".modules_to_save." in name:
+                for hook in filter(_is_offloading, _hooks_of(module)):
+                    remove_hook_from_module(module)
+                    module.to(hook.execution_device)
+        base = self.get_base_model()
+        if any(_MODULES in vars(module) for module in base.modules()):
+            install_accelerate_onload(base)  # other layers may be offloaded now
+        return result
+
+    @functools.wraps(add)
+    def add_adapter(self, *args, **kwargs):
+        with adapters_on_execution_device(self):
+            return add(self, *args, **kwargs)
+
+    load_adapter._unsloth_keeps_adapters = True
+    PeftModel.load_adapter, PeftModel.add_adapter = load_adapter, add_adapter
+
+
+def call_tuned_model_with_its_hooks():
+    """PEFT before 0.21 calls model.forward, skipping the hook that onloads the final norm and lm_head for the fused
+    kernels (illegal memory access)."""
+    from peft.tuners.tuners_utils import BaseTuner
+
+    original = BaseTuner.forward
+    if getattr(original, "_unsloth_calls_hooks", False):
+        return
+
+    @functools.wraps(original)
+    def forward(self, *args, **kwargs):
+        if _MODULES in vars(self.model):
+            return self.model(*args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    forward._unsloth_calls_hooks = True
+    BaseTuner.forward = forward
 
 
 def _onload(modules):
@@ -149,7 +279,7 @@ def _decoder_layers(model):
 
 
 def install_accelerate_onload(model):
-    if model is None or not any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m)):
+    if model is None or not _has_offloaded(model):
         return 0
     layers = _decoder_layers(model)
     hooked = 0
@@ -160,3 +290,7 @@ def install_accelerate_onload(model):
     embeddings = tuple(m for m in model.modules() if isinstance(m, torch.nn.Embedding))
     hooked += _attach(model, _offloaded_modules(model, skip = (*layers, *embeddings)))
     return hooked
+
+
+keep_loaded_adapters_on_execution_device()
+call_tuned_model_with_its_hooks()

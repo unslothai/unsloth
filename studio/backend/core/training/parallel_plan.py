@@ -67,10 +67,10 @@ class ParallelPlanError(ValueError):
 # --------------------------------------------------------------------------------------------- host
 
 
-def _core_file(*parts: str) -> Optional[str]:
-    """Found without importing unsloth (that patches torch)."""
+def _package_file(package: str, *parts: str) -> Optional[str]:
+    """Found without importing the package (that patches torch)."""
     try:
-        spec = importlib.util.find_spec("unsloth")
+        spec = importlib.util.find_spec(package)
     except (ImportError, ValueError):
         return None
     if spec is None or not spec.submodule_search_locations:
@@ -82,14 +82,19 @@ def _core_file(*parts: str) -> Optional[str]:
     return None
 
 
+def _core_file(*parts: str) -> Optional[str]:
+    return _package_file("unsloth", *parts)
+
+
 _CORE_MODULES: dict = {}
 
 
-def _core_module(name: str):
+def _core_module(name: str, package: str = "unsloth"):
     if name in _CORE_MODULES:
         return _CORE_MODULES[name]
     module = None
-    path = _core_file(f"{name}.py")
+    file = f"{name}.py"
+    path = _core_file(file) if package == "unsloth" else _package_file(package, file)
     if path is not None:
         try:
             spec = importlib.util.spec_from_file_location(f"_studio_unsloth_{name}", path)
@@ -370,10 +375,11 @@ def model_facts(
         facts["family"] = str(getattr(config, "model_type", "") or "")
         facts["multimodal"] = getattr(config, "vision_config", None) is not None
         facts.update(_config_traits(config))
+        # The estimate reads the raw config.json as a namespace: a multimodal MoE keeps its counts in text_config.
         text = (
             config.get_text_config()
             if callable(getattr(config, "get_text_config", None))
-            else config
+            else getattr(config, "text_config", None) or config
         )
         experts = next(
             (
@@ -578,6 +584,9 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         "is_moe": False,
         "vocab": 0,
         "lora_in_out": 0,
+        "architecture": None,
+        "experts": None,
+        "expert_bytes": 0,
     }
     try:
         from gguf.constants import GGML_QUANT_SIZES
@@ -605,9 +614,9 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         dense = _gguf_dense_blocks(tensors)
         from utils.models.gguf_metadata import read_gguf_architecture
 
-        tables = _gguf_table_gpu_bytes(
-            read_gguf_architecture(str(shards[0])), str(shards[0]), tensors
-        )
+        sizes["architecture"] = read_gguf_architecture(str(shards[0]))
+        tables = _gguf_table_gpu_bytes(sizes["architecture"], str(shards[0]), tensors)
+        stacks = set()
         for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
             if name in tables:
                 sizes["held_bytes"] += tables[name]
@@ -617,8 +626,12 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 and ggml_type not in _GGUF_UNPACKED_TYPES
                 and name not in dense
             )
-            sizes["held_bytes"] += n_bytes if packed else max(n_bytes, elements * 2)
+            held = n_bytes if packed else max(n_bytes, elements * 2)
+            sizes["held_bytes"] += held
             sizes["elements"] += elements
+            if name.endswith("_exps.weight") and len(dims_of[name]) == 3:
+                stacks.add(int(dims_of[name][2]))
+                sizes["expert_bytes"] += held
             sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
             if name == "token_embd.weight" and dims_of.get(name):
                 sizes["vocab"] = int(dims_of[name][-1])
@@ -627,6 +640,8 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 sizes["lora_in_out"] += (int(dims[2]) if len(dims) == 3 else 1) * (
                     int(dims[0]) + int(dims[1])
                 )
+        if len(stacks) == 1:
+            sizes["experts"] = stacks.pop()
         # The loader concatenates ffn_gate_exps and ffn_up_exps into one gate_up_proj: one adapter input, not two.
         for name in tensors:
             # The loader splits a fused attn_qkv_gate into in_proj_qkv and in_proj_z: two adapter inputs.
@@ -661,6 +676,13 @@ def gguf_required_gb(
 @functools.lru_cache(maxsize = 1)
 def _zoo_training_reserve():
     """unsloth_zoo's reserve estimate, as offload_layers = "auto" plans with, so the GGUF price matches the planner."""
+    alone = (
+        getattr(_core_module("block_swap", "unsloth_zoo"), "estimate_training_reserve_bytes", None),
+        getattr(_core_module("device_map_planner", "unsloth_zoo"), "_lora_training_bytes", None),
+    )
+    if all(alone):
+        return alone
+    # A zoo whose files do not load on their own: import it.
     previous = os.environ.get("UNSLOTH_IS_PRESENT")
     os.environ["UNSLOTH_IS_PRESENT"] = "1"
     try:
@@ -765,6 +787,16 @@ def _gguf_facts(
     if sizes is None:
         return facts
     facts["is_moe"] = sizes["is_moe"]
+    family = getattr(_core_module("parallel_auto"), "_EP_AUTO_GGUF", {}).get(
+        sizes.get("architecture")
+    )
+    if family and sizes.get("experts"):
+        facts.update(
+            family = family,
+            num_experts = sizes["experts"],
+            expert_gb = round(sizes["expert_bytes"] / 1024**3, 3),
+            gguf = True,
+        )
     reserve = _gguf_reserve_bytes(
         gguf_file,
         sizes,
@@ -820,6 +852,8 @@ def _single_process_feature(request: dict) -> Optional[str]:
 
 
 _OFFLOAD_LABEL = "Offload layers (block swap)"
+# The axis each mode cuts the model along (_offload_refusal); the other modes stream as one process does.
+_OFFLOAD_AXIS_OF_MODE = {FSDP2: "fsdp", TP: "tp", PP: "pp", CP: "cp", EP: "ep"}
 
 
 def _offload_layers(request: dict):
@@ -849,15 +883,36 @@ def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
     )
 
 
+def _core_offload_axes() -> list:
+    """Every axis the installed Core streams layers under (parallel_capabilities.SWAP_AXES); DDP alone before it."""
+    swaps = getattr(_core_module("parallel_capabilities"), "SWAP_AXES", None) or ("dp",)
+    return sorted("fsdp" if axis == "fsdp2" else axis for axis in swaps)
+
+
+def _zoo_keeps_shards() -> bool:
+    """Core refuses offload layers under tensor parallel with an unsloth_zoo before block_swap._KeepShards."""
+    return _zoo_source_has("class _KeepShards", "block_swap.py")
+
+
+def offload_axes() -> list:
+    """The axes of a layout this install can train with offload layers."""
+    return [a for a in _core_offload_axes() if a != "tp" or _zoo_keeps_shards()]
+
+
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
-    """Why `mode` cannot stream layers from host RAM: only DDP can (Core's RULES refuse FSDP2 / EP block swap)."""
-    if mode == DDP:
-        return None
+    """Why `mode` cannot stream layers from host RAM with the installed Core and unsloth_zoo, else None."""
     if mode == CUSTOM and sizes is not None:
-        if not sizes.get("fsdp") and all(
-            int(sizes.get(a) or 1) == 1 for a in ("tp", "pp", "cp", "ep")
-        ):
-            return None
+        used = {a for a in ("tp", "pp", "cp", "ep") if int(sizes.get(a) or 1) > 1}
+        used |= {"fsdp"} if sizes.get("fsdp") else set()
+    else:
+        used = {_OFFLOAD_AXIS_OF_MODE.get(mode)} - {None}
+    if used <= set(offload_axes()):
+        return None
+    if used <= set(_core_offload_axes()):
+        return (
+            f"{_OFFLOAD_LABEL} under tensor parallel needs a newer unsloth_zoo: run `pip install --upgrade "
+            "unsloth_zoo`, or use DDP."
+        )
     return f"{_OFFLOAD_LABEL} trains in one process or with DDP; use One GPU, Layer split or DDP."
 
 
@@ -891,8 +946,8 @@ def _ep_size(
 _ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
 
 
-def _zoo_one_expert_shards() -> bool:
-    """Whether the installed unsloth_zoo has moe_utils._is_one_expert_stack, read without importing it."""
+def _zoo_source_has(text: str, *parts: str) -> bool:
+    """Whether a file of the installed unsloth_zoo contains `text`, read without importing it."""
     try:
         spec = importlib.util.find_spec("unsloth_zoo")
         origin = spec.origin if spec is not None else None
@@ -900,12 +955,15 @@ def _zoo_one_expert_shards() -> bool:
         origin = None
     if not origin:
         return False
-    path = os.path.join(os.path.dirname(origin), "temporary_patches", "moe_utils.py")
     try:
-        with open(path, encoding = "utf-8") as f:
-            return "def _is_one_expert_stack(" in f.read()
+        with open(os.path.join(os.path.dirname(origin), *parts), encoding = "utf-8") as f:
+            return text in f.read()
     except OSError:
         return False
+
+
+def _zoo_one_expert_shards() -> bool:
+    return _zoo_source_has("def _is_one_expert_stack(", "temporary_patches", "moe_utils.py")
 
 
 def _ep_min_per_rank(model: dict, request: dict) -> int:
@@ -1153,10 +1211,8 @@ def plain_training_error(text: str) -> str:
     so it is reworded from its layout and model family."""
     if not (isinstance(text, str) and _UNVERIFIED in text):
         return text
-    family = re.search(r"family='([^']+)'", text) or re.search(
-        r"cell '(?:MoE )?([a-z0-9_.]+) x ", text
-    )
     layout = re.search(r"\(layout ([^)]*)\)", text)
+    family = re.search(r", model ([^\s;]+)", layout.group(1) if layout else "")
     sizes = dict(re.findall(r"\b(ep|tp|pp|cp) (\d+)", layout.group(1) if layout else ""))
     words = " with ".join(label for axis, label in _AXIS_WORDS if int(sizes.get(axis, 1)) > 1)
     subject = (words or "this multi-GPU layout") + (f" for {family.group(1)}" if family else "")
@@ -1214,16 +1270,15 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
         return None, None
-    # Core's auto sizes only 16-bit and bitsandbytes safetensors experts and refuses adapters, which load whole
-    # per rank (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
     if (
         model.get("adapter")
-        or model.get("safetensors") is not True
+        or not (model.get("safetensors") is True or model.get("gguf"))
         or model.get("quant_method") not in (None, "bitsandbytes")
     ):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
-    if str(model.get("family") or "") not in families:
+    # A packed GGUF has its own table in Core, read by _gguf_facts ("gguf" is set only for a file of that table).
+    if not model.get("gguf") and str(model.get("family") or "") not in families:
         return None, None
     if tuple(host.get("transformers") or (0, 0))[0] < 5:
         return None, None
@@ -1464,6 +1519,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         reason: str,
         spec: Optional[str] = None,
         cpu_offload: Optional[dict] = None,
+        offload_off: bool = False,
     ) -> dict:
         multi = mode in MULTI_PROCESS_MODES
         n = len(chosen)
@@ -1547,6 +1603,8 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             "modes": _mode_rows(host, model or None, request, gpus),
             "error": None,
             "env": env if multi else {},
+            # 0 where Auto has nothing to stream; /start trains with it.
+            **({"offload_layers": 0} if offload_off else {}),
         }
 
     def _legacy(why: str) -> dict:
@@ -1601,7 +1659,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     DDP,
                     gpus,
                     f"Offload layers keeps the same {offload} decoder layers in host RAM on every GPU, so each "
-                    "GPU trains a copy (DDP); FSDP2 cannot stream layers.",
+                    "GPU trains a copy (DDP).",
                     _spec_for(DDP, world, None),
                 )
             if ddp and streams and not (host.get("pins_gpu_ids", True) and _fits(need, [largest])):
@@ -1847,15 +1905,24 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     # An FSDP2 request whose shards do not fit gets the CPU offload Automatic would plan.
     offload_fit = (
         _fsdp2_cpu_offload_fit(model, host, gpus, request.get("optim"))
-        if requested == FSDP2 and offload is None
+        if requested == FSDP2 and (offload is None or model.get("mode") == "full")
         else None
     )
+    # Auto streams only what does not fit, and FSDP2 can shard frozen weights instead of streaming them.
+    # A GGUF has no sharded estimate, but one that fits whole has nothing to stream either.
+    shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"], need)
+    # The worker applies a VRAM budget only with Auto, so 0 would drop it.
+    budget = request.get("offload_vram_gb") or any(request.get("offload_vram_gb_per_device") or [])
     return _result(
         requested,
         gpus,
         f"{_LABEL[requested].capitalize()} on {world} GPUs, as requested.",
         spec,
         cpu_offload = offload_fit,
+        offload_off = offload == "auto"
+        and not budget
+        and bool(sizes.get("fsdp"))
+        and _fits(shard, gpus),
     )
 
 
@@ -1874,6 +1941,7 @@ def capabilities(host: Optional[dict] = None) -> dict:
         "gpus": gpus,
         "identical_gpus": len({(g["name"], round(g["total_gb"])) for g in gpus}) <= 1,
         "core": dict(host.get("core") or {}),
+        "offload_axes": offload_axes(),
         "modes": _mode_rows(host, None, {}, gpus),
     }
 

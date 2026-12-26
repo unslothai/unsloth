@@ -9,22 +9,24 @@ import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { McpPermission } from "../chat/api/mcp-servers-api";
 import { ConnectionStatusLine, RemoteToolsPausedNotice } from "@/features/chat";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import { useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
 import {
-  ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
+  ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader, serverLogoId,
 } from "./connector-layout";
-import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, maskAccount, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorProbe, type ConnectorStatus, type ToolChoice, discordInstallUrl, filterTools, isLocalServer, maskAccount, serverLabel, toolChoice, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
-function ToolRow({ tool, enabled, disabled, onChange }: {
+function ToolRow({ tool, choice, disabled, onChange }: {
   tool: McpServerToolInfo;
-  enabled: boolean;
+  choice: ToolChoice;
   disabled: boolean;
-  onChange: (enabled: boolean) => void;
+  onChange: (choice: ToolChoice) => void;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
@@ -71,19 +73,29 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
           </p>
         )}
       </div>
-      <Switch className="mt-0.5 shrink-0" checked={enabled} disabled={disabled} onCheckedChange={onChange} aria-label={label} />
+      <Select value={choice} disabled={disabled} onValueChange={(value) => onChange(value as ToolChoice)}>
+        <SelectTrigger size="sm" className={choice === "off" ? "h-8 w-auto shrink-0 text-xs text-muted-foreground" : "h-8 w-auto shrink-0 text-xs"} aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          <SelectItem value="allow">{t("settings.connectors.toolAllow")}</SelectItem>
+          <SelectItem value="ask">{t("settings.connectors.toolAsk")}</SelectItem>
+          <SelectItem value="off">{t("settings.mcp.status.off")}</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
   );
 }
 
 export function ConnectorDetail({
-  server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, telegramWebhook, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
-  onDelete, onToolsChange, onReopen, onCancelSignIn,
+  onDelete, onClearData, onAddAccount, onToolsChange, onReopen, onCancelSignIn, onAllSettings, onPermissionChange, onToolChoice,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
   discordApp?: ConnectorProbe["discordApp"];
+  telegramWebhook?: boolean;
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
   account?: string;
@@ -100,11 +112,17 @@ export function ConnectorDetail({
   onCheck: () => void;
   onEdit: () => void;
   onDelete: () => void;
-  onToolsChange: (disabled: string[]) => void;
+  onClearData: () => void;
+  onAddAccount?: () => void;
+  onToolsChange: (tools: McpServerToolInfo[], enabled: boolean) => void;
   onReopen: () => void;
   onCancelSignIn: () => void;
+  onAllSettings: () => void;
+  onPermissionChange: (tool: string, choice: McpPermission) => void;
+  onToolChoice: (tool: McpServerToolInfo, choice: ToolChoice) => void;
 }) {
   const t = useT();
+  const local = isLocalServer(server);
   const disabled = new Set(server.disabled_tools ?? []);
   const signedIn = authState === "signed_in";
   const waiting = signIn && signIn.status !== "failed";
@@ -119,14 +137,14 @@ export function ConnectorDetail({
   const headers = Object.keys(server.headers);
   const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
   const installUrl = entry?.id === "discord" && discordApp && discordInstallUrl(discordApp.application_id);
-  const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
+  const tokenRow = !local && headers.length < 2 && Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
       <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
-            <ConnectorLogo connectorId={entry?.id ?? null} name={server.display_name} className="size-6" />
+            <ConnectorLogo connectorId={serverLogoId(server.url, entry?.id)} name={server.display_name} serverId={server.id} className="size-6" />
           </span>
           <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -135,7 +153,11 @@ export function ConnectorDetail({
               </h1>
               <ConnectionStatusLine status={{ ...status, detail: undefined }} />
             </div>
-            <ConnectorAddress url={server.url} docs={entry?.docs_url} />
+            {local ? (
+              <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {t("settings.connectors.runsHere", { program: serverLabel(server) })}
+              </span>
+            ) : <ConnectorAddress url={server.url} docs={entry?.docs_url} />}
           </div>
           <div className="flex flex-wrap gap-2">
             {(!entry || entry.id === "slack" ||
@@ -146,7 +168,7 @@ export function ConnectorDetail({
             )}
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               {t("settings.connectors.use")}
-              <Switch checked={server.is_enabled} disabled={busy} onCheckedChange={onEnabledChange} />
+              <Switch checked={server.is_enabled} disabled={accountBusy} onCheckedChange={onEnabledChange} />
             </label>
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
@@ -164,6 +186,12 @@ export function ConnectorDetail({
         ) : null}
 
         {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
+        {telegramWebhook && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This bot delivers messages to a webhook. Only sending is available here.
+            To read messages, use a bot without a webhook and check the connection again.
+          </p>
+        )}
         {installUrl && discordApp && (
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={() => openExternalLink(installUrl)}>
@@ -180,13 +208,13 @@ export function ConnectorDetail({
           </div>
         )}
         <RemoteToolsPausedNotice />
-        {(server.use_oauth || tokenRow || headers.length > 1) && (
+        {(server.use_oauth || tokenRow) && (
           <section className="flex flex-col divide-y divide-border/60 rounded-xl border border-border/80 px-4 py-0.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             {server.use_oauth ? (
               <FieldRow
                 label={t("settings.tabs.profile")}
                 description={
-                  signedIn
+                  !authState ? t("settings.resources.environment.unknown") : signedIn
                     ? account ? (
                       <>
                         {t("settings.connectors.signedIn")} ·{" "}
@@ -210,7 +238,11 @@ export function ConnectorDetail({
                 }
               >
                 <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
-                  {signedIn ? (
+                  {!authState ? (
+                    <Button type="button" size="sm" variant="outline" onClick={onCheck}>
+                      {t("desktopStartup.retry")}
+                    </Button>
+                  ) : signedIn ? (
                     <>
                       <Button type="button" size="sm" variant="ghost" disabled={accountBusy} onClick={() => onSignIn(true)}>
                         {t("settings.connectors.switchAccount")}
@@ -242,13 +274,27 @@ export function ConnectorDetail({
                 </div>
               </FieldRow>
             ) : null}
-            {headers.length > 1 && (
-              <p className="text-xs text-muted-foreground">
-                {t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}
-              </p>
-            )}
           </section>
         )}
+
+        <section className="rounded-xl border border-border/80 px-4 py-0.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <FieldRow id="app-permission" label={t("settings.connectors.permission")} description={t("settings.connectors.permissionHint", { mode: t("shell.commandPalette.permissionAuto") })}>
+            <Select
+              value={server.tool_permissions?.["*"] ?? "changes"}
+              disabled={busy}
+              onValueChange={(value) => onPermissionChange("*", value as McpPermission)}
+            >
+              <SelectTrigger id="app-permission" className="h-9 w-auto text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="changes">{t("settings.connectors.askChanges")}</SelectItem>
+                <SelectItem value="ask">{t("settings.connectors.askAlways")}</SelectItem>
+                <SelectItem value="allow">{t("settings.connectors.allowAlways")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </FieldRow>
+        </section>
 
         {canCheck && (
           <section className="flex min-w-0 flex-col gap-3" data-settings-label={t("settings.mcp.tools.title")}>
@@ -266,7 +312,7 @@ export function ConnectorDetail({
                   type="button" variant="ghost" size="sm"
                   className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                   disabled={busy || toolsLoading || checking}
-                  onClick={() => onToolsChange(setToolsEnabled(disabled, visible, allOff))}
+                  onClick={() => onToolsChange(visible, allOff)}
                 >
                   {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
                   {filter && ` (${visible.length})`}
@@ -295,9 +341,9 @@ export function ConnectorDetail({
                   <ToolRow
                     key={tool.name}
                     tool={tool}
-                    enabled={!disabled.has(tool.name)}
+                    choice={toolChoice(server, tool)}
                     disabled={busy || toolsLoading || checking}
-                    onChange={(on) => onToolsChange(setToolsEnabled(disabled, [tool], on))}
+                    onChange={(choice) => onToolChoice(tool, choice)}
                   />
                 ))}
               </div>
@@ -305,11 +351,26 @@ export function ConnectorDetail({
           </section>
         )}
 
-        <div className="flex justify-start border-t border-border/60 pt-4">
+        <div className="flex justify-between border-t border-border/60 pt-4">
           <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={busy} onClick={onDelete}>
             <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             {t("settings.connectors.remove")}
           </Button>
+          <div className="flex flex-wrap justify-end gap-1">
+            {onAddAccount && (
+              <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onAddAccount} data-connector-add-account="">
+                {t("settings.connectors.addAccount")}
+              </Button>
+            )}
+            <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onClearData}>
+              {t("settings.connectors.clearData")}
+            </Button>
+            {!local && (
+              <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onAllSettings}>
+                {t("settings.connectors.allSettings")}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </div>

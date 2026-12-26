@@ -7,6 +7,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
@@ -90,10 +91,12 @@ def _terminal_delta(lines):
     raise AssertionError("no terminal chunk in the stream")
 
 
-def test_a_tool_call_turn_hands_its_reasoning_items_to_the_caller(monkeypatch):
+@pytest.mark.parametrize("end_event", [b"response.completed", b"response.incomplete"])
+def test_a_tool_call_turn_hands_its_reasoning_items_to_the_caller(monkeypatch, end_event):
     """A tool-call turn must hand its reasoning items to the caller, or the loop has nothing to replay."""
     captured: dict = {}
-    lines = _run(_client(monkeypatch, captured), [{"role": "user", "content": "search"}])
+    stream = _TOOL_CALL_STREAM.replace(b"response.completed", end_event)
+    lines = _run(_client(monkeypatch, captured, stream), [{"role": "user", "content": "search"}])
 
     items = _terminal_delta(lines)["extra_content"]["openai_responses_reasoning"]
     assert [item["id"] for item in items] == ["rs_1"]

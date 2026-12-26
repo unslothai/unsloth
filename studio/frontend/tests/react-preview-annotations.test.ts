@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import React from "react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 function component(source: string, context: Record<string, unknown>) {
@@ -25,6 +25,7 @@ test("a rendered React file registers its artifact iframe and returns the cleanu
   const TextFile = component(source.slice(source.indexOf("function TextFile("), source.indexOf("export function FileView(")), {
     useState: (initial: unknown) => [initial === null ? "demo" : initial],
     useBrowserStore: (select: (state: unknown) => unknown) => select({ fileViews: { tab1: { mode: "preview" } } }),
+    useT: () => () => "",
     textFileKind: () => "react",
     useCallback: (callback: unknown) => callback,
     useMemo: (callback: () => unknown) => callback(),

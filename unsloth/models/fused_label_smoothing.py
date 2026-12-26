@@ -132,6 +132,9 @@ def output_head_not_fusable(head):
     # labelled forward: a plain nn.Linear head (no children, so no tuner layer) returns before any walk.
     if getattr(head, "bias", None) is not None:
         return True
+    weight = head._parameters.get("weight")
+    if weight is not None and weight.device.type == "meta":
+        return True  # accelerate keeps it in RAM or on disk: only the head's own call loads it
     if not head._modules:
         return False
     if (

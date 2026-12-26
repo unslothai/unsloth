@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   notifyChatHistoryUpdated,
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { applyTemporaryChatDefault } from "../utils/temporary-chat-default";
 import type { ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
@@ -130,7 +132,11 @@ export function useChatSidebarItems(options?: {
   enabled?: boolean;
   requireMessages?: boolean;
 }) {
-  const [allThreads, setAllThreads] = useState<ThreadRecord[]>([]);
+  // Same object while nothing changed: effects that depend on it and set state would loop forever.
+  const [chats, setChats] = useState<{ items: SidebarItem[]; archivedItems: SidebarItem[] }>({
+    items: [],
+    archivedItems: [],
+  });
   const [loaded, setLoaded] = useState(false);
   const enabled = options?.enabled ?? true;
   const requireMessages = options?.requireMessages ?? true;
@@ -154,7 +160,13 @@ export function useChatSidebarItems(options?: {
           projectId: options?.projectId,
         });
         if (cancelled || seq !== requestSeq) return;
-        setAllThreads(threads);
+        setChats((before) => {
+          const items = keepUnchanged(groupThreads(threads), before.items);
+          const archivedItems = keepUnchanged(groupThreads(threads, true), before.archivedItems);
+          return items === before.items && archivedItems === before.archivedItems
+            ? before
+            : { items, archivedItems };
+        });
         setLoaded(true);
         void repairLegacyChatTitles(threads).catch(() => undefined);
       } catch (error) {
@@ -184,15 +196,9 @@ export function useChatSidebarItems(options?: {
     };
   }, [enabled, options?.projectId, requireMessages]);
 
-  // Memoised for identity: dependent effects re-run each render and loop forever if they set state.
-  const items = useMemo(() => groupThreads(allThreads ?? []), [allThreads]);
-  const archivedItems = useMemo(
-    () => groupThreads(allThreads ?? [], true),
-    [allThreads],
-  );
   const canCompare = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
 
-  return { items, archivedItems, canCompare, loaded };
+  return { ...chats, canCompare, loaded };
 }
 
 function cancelIfRunning(threadId: string): void {
@@ -259,6 +265,7 @@ export async function archiveChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -306,6 +313,7 @@ export async function archiveAllChatItems(
     );
   if (archivedActive) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect?.({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -331,6 +339,7 @@ export async function sleepChatItems(
   );
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
   notifyChatHistoryUpdated();
@@ -394,6 +403,7 @@ export async function deleteChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 

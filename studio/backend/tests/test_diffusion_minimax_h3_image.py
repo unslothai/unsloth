@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND = Path(__file__).resolve().parents[1]
 for p in (_BACKEND, Path(__file__).resolve().parent):
     if str(p) not in sys.path:
@@ -93,6 +95,74 @@ def release(h3i, tmp_path_factory):
 def pipe(h3i, release):
     root, _ref, te = release
     return h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
+
+
+def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release, monkeypatch):
+    """Ryzen AI Max, Windows: the encoder and the decoder take their card memory before their files are read, and the
+    picture's own memory gets pages of its own (42 instead of 46 to 64 s per 2048 px picture)."""
+    import contextlib
+
+    events = []
+
+    def upload(
+        modules,
+        device,
+        logger = None,
+        shared_radeon = False,
+    ):
+        events.append((type(modules[0]).__name__, shared_radeon))
+        return contextlib.nullcontext(0)
+
+    monkeypatch.setattr(h3i, "mapped_upload", upload)
+    monkeypatch.setattr(
+        h3i, "make_room_for_load", lambda mib, *_a, check, **_k: events.append(round(mib))
+    )
+    root, _ref, te = release
+    pipe = h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
+    plan = pipe._unsloth_h3_plan
+    mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
+    assert plan.placement == h3i.PLACE_RESIDENT
+    assert events[1:] == [
+        (type(te).__name__, True),
+        mib(plan.vae_gb + h3i.activation_gb(2048, 2048)),
+        (type(pipe.vae).__name__, True),
+    ]
+    assert events[0] > events[2]  # all weights first
+    # an encoder that is read again for each prompt keeps the copy it had
+    events.clear()
+    h3i._place_text_encoder(pipe, te, plan, "cpu", per_prompt = True)
+    assert events == [(type(te).__name__, False)]
+
+
+def test_a_stop_while_pages_are_freed_again_lets_go_of_the_model(h3i, release, monkeypatch):
+    import gc
+    import weakref
+
+    from core.inference.diffusion_failed_load_cleanup import clear_exception_frames
+
+    calls, built = [], []
+    vae_of = h3i.load_h3_image_vae
+
+    def vae(*args, **kwargs):
+        module = vae_of(*args, **kwargs)
+        built.append(weakref.ref(module))
+        return module
+
+    def room(*_args, check, **_kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("Diffusion load was cancelled.")
+
+    monkeypatch.setattr(h3i, "load_h3_image_vae", vae)
+    monkeypatch.setattr(h3i, "make_room_for_load", room)
+    root, _ref, te = release
+    with pytest.raises(RuntimeError, match = "cancelled") as stopped:
+        h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
+    assert len(calls) == 2
+    clear_exception_frames(stopped.value)
+    del stopped
+    gc.collect()
+    assert [ref() for ref in built] == [None]
 
 
 def test_vendored_files_match_the_manifest():
@@ -1621,7 +1691,7 @@ def test_a_local_dense_encoder_is_refused_before_it_allocates_when_the_host_cann
     folder.mkdir(exist_ok = True)
     (folder / "config.json").write_text("{}")
     with open(folder / "model.safetensors", "wb") as f:  # sparse: 66 GB on paper, no disk used
-        f.truncate(66 * 10**9)
+        extend_sparse(f, 66 * 10**9)
     calls = []
     monkeypatch.setattr(
         transformers.Qwen3VLForConditionalGeneration,

@@ -9,6 +9,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -114,15 +115,6 @@ function blockedHost(uri: string): string | null {
   }
 }
 
-export type ArtifactViewMode = "preview" | "source";
-export const ARTIFACT_VIEW_MODES: readonly ArtifactViewMode[] = [
-  "preview",
-  "source",
-];
-
-export function isArtifactViewMode(value: string): value is ArtifactViewMode {
-  return (ARTIFACT_VIEW_MODES as readonly string[]).includes(value);
-}
 
 export function buildArtifactSrcDoc(code: string): string {
   const resizeScript = `<script>(()=>{const post=()=>parent.postMessage({chatArtifactHeight:document.documentElement.scrollHeight},"*");new ResizeObserver(post).observe(document.documentElement);window.addEventListener("load",post);post();})();</script>`;
@@ -143,6 +135,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel,
   onFrameReady,
   kind = "html",
+  chatPreview = false,
 }: {
   code: string;
   title?: string;
@@ -157,6 +150,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel?: (prompt: string) => void;
   // A React preview runs compiled code, so its runtime line numbers aren't shown.
   kind?: "html" | "react";
+  chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
 }) {
   const t = useT();
@@ -493,7 +487,12 @@ export function ArtifactHtmlFrame({
                   <Button
                     size="xs"
                     className={NOTICE_PRIMARY}
-                    onClick={() => onFixWithModel(buildCanvasFixPrompt(title, errors, kind))}
+                    onClick={() => {
+                      const preview = chatPreview
+                        ? browserAgentToolsForTurn().includes("browser_read_file") ? "browser" : "chat"
+                        : undefined;
+                      onFixWithModel(buildCanvasFixPrompt(title, errors, kind, preview));
+                    }}
                     title={t("settings.chat.artifacts.errorHint")}
                   >
                     {t("settings.chat.artifacts.errorBannerAction")}

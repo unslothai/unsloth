@@ -113,6 +113,7 @@ class CreateChatGenerationRun(BaseModel):
     userMessageId: str = Field(min_length = 1, max_length = 256)
     assistantMessageId: str = Field(min_length = 1, max_length = 256)
     requestPayload: dict[str, Any]
+    researchSettings: dict[str, Any] | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py) rather than letting it finish in the background.
     stopWhenUnattended: bool = False
@@ -218,14 +219,20 @@ def _admit_saved_connection(raw: dict[str, Any], request: Request | None) -> Non
     ):
         raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
     # The proxy's subscription gate is narrower than the saved-key one: an `unsloth start` key passes the latter.
-    if (
-        provider["provider_type"] == "openai_codex"
-        and _request_has_api_key(request)
-        and not _request_is_saved_credential_workflow(request)
-    ):
+    via_agent_key = _request_has_api_key(request) and not _request_is_saved_credential_workflow(
+        request
+    )
+    if provider["provider_type"] == "openai_codex" and via_agent_key:
         raise HTTPException(
             status_code = 403,
             detail = "ChatGPT subscriptions are available only to Unsloth UI and internal workflows.",
+        )
+    if provider["provider_type"] == "claude_agent" and (
+        via_agent_key or account_access.managed_account()
+    ):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
         )
     account_access.require_connection_model_allowed(provider, external_model)
 
@@ -337,6 +344,25 @@ def _sanitize_request(
     sanitized["thread_id"] = payload.threadId
     sanitized["cancel_id"] = payload.runId
     sanitized["generation_run_id"] = payload.runId
+    if payload.researchSettings is not None:
+        settings = payload.researchSettings
+        allowed = {
+            "inferenceRequest",
+            "instructions",
+            "ragScope",
+            "mcpSources",
+            "budgets",
+            "websitePolicy",
+            "stopWhenUnattended",
+        }
+        if (
+            not request.deep_research_armed
+            or set(settings) - allowed
+            or not isinstance(settings.get("instructions"), (str, type(None)))
+            or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
+        ):
+            raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
+        sanitized["research_handoff"] = settings
     return sanitized
 
 
@@ -346,6 +372,21 @@ def _timezone_headers(request: Request) -> dict[str, str]:
         for name in (CURRENT_DATE_TIMEZONE_HEADER, CURRENT_DATE_TIMEZONE_OFFSET_HEADER)
         if 0 < len(value := request.headers.get(name, "").strip()) <= 64
     }
+
+
+def _answer(run: dict[str, Any]) -> dict[str, Any]:
+    """Of the messages sent, only a reply being continued: a reload of the page reads that one back."""
+    request = run["requestPayload"]
+    messages = request.get("messages") if isinstance(request, dict) else None
+    if not isinstance(messages, list):
+        return run
+    kept = [m for m in messages[-1:] if isinstance(m, dict) and m.get("role") == "assistant"]
+    return {**run, "requestPayload": {**request, "messages": kept}}
+
+
+def _run_frame(run_id: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    run = db.get_run(run_id)
+    return run, None if run is None else _encode_json(_answer(run))
 
 
 def _require_run(run_id: str) -> dict[str, Any]:
@@ -443,9 +484,16 @@ async def create_chat_generation_run(
     sanitized = _sanitize_request(payload, request)
     # Large attachments can stall other requests if hashed on the event loop.
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
-    from routes.inference import _request_used_api_key
+    from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 
     sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
+    if (
+        request.headers.get(CHAT_MODEL_HEADER) == "1"
+        and not sanitized.get("provider_id")
+        and not current_account().via_api_key
+        and not _request_has_api_key(request)
+    ):
+        sanitized[db.CHAT_MODEL_FIELD] = True
     if timezone_headers := _timezone_headers(request):
         sanitized[db.TIMEZONE_HEADERS_FIELD] = timezone_headers
     # Serialize with model lifecycle so a run never registers mid-swap.
@@ -485,19 +533,19 @@ async def create_chat_generation_run(
             )
     if payload.stopWhenUnattended and run["status"] not in db.TERMINAL_STATUSES:
         _watch_unattended(request, run["id"])
-    return {**run, "created": created}
+    return {**_answer(run), "created": created}
 
 
 @router.get("/active")
 def active_chat_generation_runs(
     thread_id: str = Query(alias = "threadId"), current_subject: str = Depends(get_current_subject)
 ):
-    return {"runs": db.list_active(thread_id)}
+    return {"runs": [_answer(run) for run in db.list_active(thread_id)]}
 
 
 @router.get("/{run_id}")
 def get_chat_generation_run(run_id: str, current_subject: str = Depends(get_current_subject)):
-    return _require_run(run_id)
+    return _answer(_require_run(run_id))
 
 
 @router.post("/{run_id}/cancel")
@@ -515,7 +563,10 @@ def cancel_chat_generation_run(
         or policy.installation_has_managed_accounts()
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
-    return run
+    if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
+        from routes.research_runs import cancel_bound_research
+        cancel_bound_research(request, run)
+    return _answer(run)
 
 
 @router.post("/{run_id}/events")
@@ -557,11 +608,9 @@ async def chat_generation_events(
                 15,
                 True,
             )
-            # Only non-chunk events carry the run, spliced in as already encoded text.
             run_json = None
             if any(event["type"] != "chunk" for event in events):
-                frame = await asyncio.to_thread(db.get_run_frame, run_id)
-                snapshot, run_json = frame if frame is not None else (None, None)
+                snapshot, run_json = await asyncio.to_thread(_run_frame, run_id)
             else:
                 snapshot = await asyncio.to_thread(db.get_run_state, run_id)
             if snapshot is None:

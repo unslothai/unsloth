@@ -167,6 +167,34 @@ def test_the_pool_is_off_with_the_switch(fake_card, monkeypatch):
     assert fake_card == []
 
 
+def test_a_stop_during_the_builds_decides_nothing(fake_card, monkeypatch):
+    stop = threading.Event()
+    kern = rdna._kernels()
+    monkeypatch.setattr(kern.w8a8_mm, "warmup", lambda *a, grid, **k: stop.set())
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "2")
+    stats = rdna._build_probe_kernels(torch.device("cpu"), stop)
+    assert 0 < stats["built"] <= 2 < stats["jobs"]
+    order = []
+    _ready(monkeypatch, order)
+    assert rdna.prepare(stop = stop) is False
+    assert [kind for kind, _ in order] == ["build"] and rdna.state() == {}
+    assert rdna.prepare() is True and order[-1][0] == "probe"
+
+
+def test_the_card_libraries_load_before_the_pool_starts(fake_card, monkeypatch):
+    order, build_one = [], rdna._build_one
+
+    def build(job, device):
+        order.append("build")
+        build_one(job, device)
+
+    monkeypatch.setattr(rdna, "load_card_libraries", lambda: order.append("library"))
+    monkeypatch.setattr(rdna, "_build_one", build)
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
+    assert rdna._build_probe_kernels(torch.device("cpu"))["built"]
+    assert order.count("library") == 1 and order[0] == "library"
+
+
 def test_builds_run_on_the_pool_threads(fake_card, monkeypatch):
     names = set()
     kern = rdna._kernels()
@@ -205,7 +233,7 @@ def _ready(
     monkeypatch.setattr(
         rdna,
         "_build_probe_kernels",
-        lambda key: order.append(("build", str(key)))
+        lambda key, stop = None: order.append(("build", str(key)))
         or {"built": 3, "jobs": 3, "threads": 2, "s": 0.5},
     )
     monkeypatch.setattr(rdna, "_probe", lambda key: order.append(("probe", str(key))))

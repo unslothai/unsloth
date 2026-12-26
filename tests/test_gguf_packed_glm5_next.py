@@ -683,11 +683,15 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
 
     from safetensors.torch import load_file, save_file
 
-    from unsloth.models.gguf_packed_archs import glm5_next_lora_gguf_adapter
-    from unsloth.save import _live_base_config_dir
+    from unsloth.save import (
+        _converter_base_config,
+        _live_base_config_dir,
+        _lora_gguf_split_kv_b_adapter,
+    )
 
     config = _config()
     base_dir = _live_base_config_dir(types.SimpleNamespace(config = config))
+    base_dir, _ = _converter_base_config(base_dir, base_dir)
     try:
         with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
             base = json.load(f)
@@ -724,7 +728,7 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     adapter.mkdir()
     save_file(weights, str(adapter / "adapter_model.safetensors"))
     (adapter / "adapter_config.json").write_text(json.dumps({"r": rank, "lora_alpha": 2 * rank}))
-    out = glm5_next_lora_gguf_adapter(str(adapter), config, str(tmp_path / "converted"))
+    out = _lora_gguf_split_kv_b_adapter(str(adapter), config, str(tmp_path / "converted"))
     got = load_file(os.path.join(out, "adapter_model.safetensors"))
     assert not any("kv_b_proj" in k or "forget_gate" in k for k in got)
     assert torch.equal(

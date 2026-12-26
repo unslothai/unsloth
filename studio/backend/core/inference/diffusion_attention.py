@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import weakref
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
@@ -275,13 +275,47 @@ def _sdpa_child_store() -> Any:
     if not _SDPA_CHILD_STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+            _SDPA_CHILD_STORE.append(
+                Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES, quant_sources = False)
+            )
         except Exception:  # noqa: BLE001
             _SDPA_CHILD_STORE.append(None)
     return _SDPA_CHILD_STORE[0]
 
 
+# One set of children per card and dtype: a load that comes meanwhile takes their answer, also none after 90 s.
+_SDPA_CHILD_TURNS: dict = {}
+
+
+def rocm_sdpa_answer_ahead(device: str, dtype: Any) -> bool:
+    """Have the children's answer stored before a load asks; no flag of this process changes."""
+    try:
+        return bool(_rocm_sdpa_children_stored(device, dtype))
+    except Exception:  # noqa: BLE001 - the load asks for itself
+        return False
+
+
 def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
+    with _SDPA_CHILD_STORE_LOCK:
+        turn, unanswered = _SDPA_CHILD_TURNS.setdefault(
+            (str(device), str(dtype)), (threading.Lock(), threading.Event())
+        )
+    waited = not turn.acquire(blocking = False)
+    if waited:
+        turn.acquire()
+    try:
+        if waited and unanswered.is_set():
+            return ()
+        unanswered.clear()
+        answer = _rocm_sdpa_children_answer(device, dtype)
+        if not answer:
+            unanswered.set()
+        return answer
+    finally:
+        turn.release()
+
+
+def _rocm_sdpa_children_answer(device: str, dtype: Any) -> tuple[str, ...]:
     """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
     source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
     arch = _rocm_device_arch(device)
@@ -462,13 +496,15 @@ def _mps_sdpa_kernels() -> tuple[str, ...]:
 def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     """Probe execution; ROCm runs in fresh children so launch errors stay isolated."""
     import torch
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.nn.attention import SDPBackend
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     candidates = (
-        (SDPA_FLASH, getattr(SDPBackend, "FLASH_ATTENTION", None)),
-        (SDPA_MEM_EFFICIENT, getattr(SDPBackend, "EFFICIENT_ATTENTION", None)),
-        (SDPA_CUDNN, getattr(SDPBackend, "CUDNN_ATTENTION", None)),
-        (SDPA_MATH, getattr(SDPBackend, "MATH", None)),
+        (SDPA_FLASH, FLASH, "FLASH_ATTENTION"),
+        (SDPA_MEM_EFFICIENT, EFFICIENT, "EFFICIENT_ATTENTION"),
+        (SDPA_CUDNN, CUDNN, "CUDNN_ATTENTION"),
+        (SDPA_MATH, MATH, "MATH"),
     )
     from core._torchao_stub import _module_is_rocm
 
@@ -479,12 +515,11 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     # Cheap, yet realistic: fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
-    for name, backend in candidates:
-        if backend is None:
+    for name, kind, backend in candidates:
+        if not hasattr(SDPBackend, backend):
             continue
         try:
-            with sdpa_kernel([backend]):
-                out = torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            out = pinned_sdpa(kind, q, q, q)
             # Windows ROCm raises a failed fused launch only at the next checked kernel: take it here.
             out.float().sum().item()
             available.append(name)
@@ -726,7 +761,11 @@ ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
 # gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
 # 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
-ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+# gfx1200 (RX 9060 XT), same stride rule: 1.8x at 67.2 MiB, 2.9x at 96, 5.4x at 220; none at 64 MiB and below.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {
+    "gfx1200": (67 * 1024**2, 8 * 1024),
+    "gfx1201": (136 * 1024**2, 8 * 1024),
+}
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
     int, tuple[int, int]
 ] = {}  # device index -> (k + v byte floor, stride floor)
@@ -942,7 +981,7 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1200 / gfx1201: large k/v with a power-of-two
     token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -1728,6 +1767,21 @@ def _time_rocm_flash_block(
     }
 
 
+def _rocm_flash_verdicts_known(pipe: Any, target: Any) -> bool:
+    try:
+        device = _indexed_cuda_device(
+            str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
+        )
+        dtype = getattr(target, "dtype", None)
+        geometries = _dit_attention_geometries(pipe)
+        return bool(geometries) and all(
+            _rocm_flash_geometry_admitted(device, dtype, geometry, stored_only = True) is not None
+            for geometry in geometries
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _rocm_flash_block_admitted(
     pipe: Any,
     target: Any,
@@ -1804,8 +1858,6 @@ def _sync_rocm_flash_baseline() -> None:
         ROCM_FLASH_ADMISSIONS.clear()
         _ROCM_FLASH_BUCKETS.clear()
         _ROCM_FLASH_STORED_MISSES.clear()
-        _ROCM_FLASH_SEGMENTS_MEMO.clear()
-        _ROCM_FLASH_TRACED_KEYS.clear()
         _ROCM_FLASH_BASELINE[0] = current
 
 
@@ -1923,7 +1975,30 @@ def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
     )
 
 
-def _rocm_flash_traced_reason(
+def _once_per_trace(fn: Any, *args: Any) -> Any:
+    """``fn(*args)``, answered once per compile. After a graph break Dynamo traces the frame again and every call must
+    answer as before (else SpeculationLogDivergence), though the trace itself, or another thread, has found new
+    verdicts since. The answers live on torch's compile context: one object for all attempts, gone after the last."""
+    try:
+        from torch._guards import CompileContext
+
+        context = CompileContext.try_get()
+        if context is None:
+            return fn(*args)
+        answers = context.__dict__.setdefault("_unsloth_trace_answers", {})
+    except Exception:  # noqa: BLE001 - torch moved it: ask every time
+        return fn(*args)
+    key = (fn, args)
+    if key not in answers:
+        answers[key] = fn(*args)
+    return answers[key]
+
+
+def _rocm_flash_traced_reason(*args: Any) -> Optional[str]:
+    return _once_per_trace(_rocm_flash_traced_reason_now, *args)
+
+
+def _rocm_flash_traced_reason_now(
     raw_device: str,
     dtype_name: str,
     heads: int,
@@ -1946,28 +2021,9 @@ def _rocm_flash_traced_reason(
         dtype = getattr(torch, dtype_name.rpartition(".")[2], None)
         if not isinstance(dtype, torch.dtype):
             return "compiled or captured"
-        before = set(_ROCM_FLASH_BUCKETS)
-        try:
-            return _rocm_flash_bucket_reason(
-                device, dtype, geometries, q_bucket, kv_bucket, b_bucket
-            )
-        finally:
-            _ROCM_FLASH_TRACED_KEYS.update(set(_ROCM_FLASH_BUCKETS) - before)
+        return _rocm_flash_bucket_reason(device, dtype, geometries, q_bucket, kv_bucket, b_bucket)
     except Exception:  # noqa: BLE001
         return "compiled or captured"
-
-
-# Dynamo replays a frame after a graph break, so segments must answer as on the first pass (else
-# SpeculationLogDivergence, Wan2.2 on gfx1151). Key excludes verdicts added by traced calls.
-_ROCM_FLASH_TRACED_KEYS: set = set()
-_ROCM_FLASH_SEGMENTS_MEMO: dict = {}
-
-
-def _rocm_flash_segments_key(args: tuple) -> tuple:
-    known = frozenset(
-        (k, v) for k, v in _ROCM_FLASH_BUCKETS.items() if k not in _ROCM_FLASH_TRACED_KEYS
-    )
-    return (*args, id(_active_rocm_flash_gate()), known)
 
 
 # Traced query lengths are routed by segments up to this many tokens; longer ones guard on their own bucket.
@@ -2006,7 +2062,11 @@ def _rocm_flash_bucket_known(
     return verdict
 
 
-def _rocm_flash_traced_segments(
+def _rocm_flash_traced_segments(*args: Any) -> tuple:
+    return _once_per_trace(_rocm_flash_traced_segments_now, *args)
+
+
+def _rocm_flash_traced_segments_now(
     raw_device: str,
     dtype_name: str,
     heads: int,
@@ -2020,30 +2080,6 @@ def _rocm_flash_traced_segments(
     own (``known`` False). ``kv_bucket`` None means keys are as long as queries. Run in plain Python while Dynamo
     traces (constant-marked like ``_rocm_flash_traced_reason``); ``()`` when anything is odd (the caller falls back
     to the per-bucket route)."""
-    args = (raw_device, dtype_name, heads, head_dim, geometries, kv_bucket, b_bucket)
-    try:
-        key = _rocm_flash_segments_key(args)
-        if key in _ROCM_FLASH_SEGMENTS_MEMO:
-            return _ROCM_FLASH_SEGMENTS_MEMO[key]
-        segments = _rocm_flash_traced_segments_uncached(*args)
-        # Under both keys: reading stored verdicts while building the segments moves the key itself.
-        _ROCM_FLASH_SEGMENTS_MEMO[key] = _ROCM_FLASH_SEGMENTS_MEMO[
-            _rocm_flash_segments_key(args)
-        ] = segments
-        return segments
-    except Exception:  # noqa: BLE001
-        return ()
-
-
-def _rocm_flash_traced_segments_uncached(
-    raw_device: str,
-    dtype_name: str,
-    heads: int,
-    head_dim: int,
-    geometries: tuple,
-    kv_bucket: Optional[int],
-    b_bucket: int,
-) -> tuple:
     try:
         import torch
 
@@ -2254,7 +2290,11 @@ def _rocm_flash_geometry_admitted(
         )
     toolchain = _rocm_flash_toolchain_key(device)
     path = _rocm_flash_cache_path(toolchain)
-    size = (str(tokens) if kv == tokens else f"{tokens}x{kv}") + ("" if batch == 1 else f"b{batch}")
+    # Timings of a batch in one launch say nothing about one launch per row: their own slot, single images keep theirs.
+    rows = "rows" if batch != 1 and _install_rocm_flash_rows() else ""
+    size = (str(tokens) if kv == tokens else f"{tokens}x{kv}") + (
+        "" if batch == 1 else f"b{batch}{rows}"
+    )
     slot = "|".join((str(dtype), *(str(v) for v in geometry), size))
     stored = _load_rocm_flash_verdicts(path, toolchain).get(slot)
     if (
@@ -2703,6 +2743,69 @@ def _run_rocm_flash_probe(device: str, dtype: Any) -> bool:
     return bool(torch.isfinite(err).item() and err.item() <= _ROCM_FLASH_PROBE_TOL)
 
 
+_ROCM_FLASH_ENV_PREFIXES = ("HSA_", "HIP_", "ROCR_", "ROCM_", "TRITON_", "FLASH_ATTENTION_")
+
+
+def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
+    """What the check depends on beyond the toolchain key: the check itself, this very card, the kernel, torch's commit
+    and the ROCm / Triton overrides. None where the driver is the Windows one, whose updates cannot be seen."""
+    import hashlib
+    import inspect
+    import platform
+
+    import torch
+
+    if os.name == "nt" or os.path.exists("/dev/dxg"):  # WSL runs on the Windows driver
+        return None
+    props = torch.cuda.get_device_properties(device)
+    card = [str(getattr(props, n, "")) for n in ("uuid", "pci_domain_id", "pci_bus_id")]
+    env = sorted(kv for kv in os.environ.items() if kv[0].startswith(_ROCM_FLASH_ENV_PREFIXES))
+    check = hashlib.sha1(inspect.getsource(_run_rocm_flash_probe).encode("utf-8")).hexdigest()
+    parts = (device, str(dtype), card, platform.release(), torch.version.git_version, env)
+    return repr((*parts, check, _ROCM_FLASH_PROBE_TOL))
+
+
+def _rocm_flash_runs_note(device: str, dtype: Any) -> tuple[Optional[str], Optional[str]]:
+    """``(path, content)`` of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
+    try:
+        toolchain = _rocm_flash_toolchain_key(device)
+        path = _rocm_flash_cache_path(toolchain)
+        context = None if path is None else _rocm_flash_check_context(device, dtype)
+        if context is None:
+            return None, None
+        folder, name = os.path.split(path)
+        slot = f"{device}_{dtype}".replace("torch.", "").replace(":", "")
+        return os.path.join(folder, f"runs_{slot}_{name}"), f"{toolchain}|{context}"
+    except Exception:  # noqa: BLE001 - unidentifiable: checked at every start
+        return None, None
+
+
+def _rocm_flash_known_to_run(path: Optional[str], content: Optional[str]) -> bool:
+    if path is None:
+        return False
+    try:
+        with open(path, encoding = "utf-8") as f:
+            return f.read() == content
+    except (OSError, ValueError):
+        return False
+
+
+def _note_rocm_flash_runs(path: Optional[str], content: Optional[str]) -> None:
+    if path is None:
+        return
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(tmp, "w", encoding = "utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - a read-only cache: checked again at the next start
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _rocm_flash_attn_runs(target: Any) -> bool:
     """True only when flash_attn imports and its kernel ran and matched on this ROCm card at this dtype."""
     device = _indexed_cuda_device(
@@ -2725,10 +2828,16 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
                 _ROCM_FLASH_HINT,
             )
         return False
+    # A kernel that ran and matched is not checked again at every start (2 s on an R9700). A failure is.
+    note = _rocm_flash_runs_note(device, dtype)
+    if _rocm_flash_known_to_run(*note):
+        return _ROCM_FLASH_PROBE_CACHE.setdefault(key, True)
     try:
         ok = _run_rocm_flash_probe(device, dtype)
     except Exception:  # noqa: BLE001 - OOM / device trouble: no answer, keep native this time
         return False
+    if ok:
+        _note_rocm_flash_runs(*note)
     if not ok:
         _module_logger().warning(
             "diffusion.attention: flash_attn did not run or did not match SDPA on %s (%s); using the default backend",
@@ -3086,8 +3195,78 @@ def _rocm_flash_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any)
     return _rocm_flash_length_reason(query, key)
 
 
+# flash_attn's Triton AMD kernel numbers its work groups batch first, so in a batch neighbouring groups read other
+# images' keys / values and evict each other's cache (gfx1151, per image: 10.1 ms alone, 22.7 in a batch of 4, one launch
+# per row 10.9, bit-identical). 0 keeps the package's own launch.
+ROCM_FLASH_ROWS_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH_ROWS"
+_ROCM_FLASH_ROWS_ATTR = "_unsloth_rocm_flash_rows"
+_ROCM_FLASH_ROWS_LOGGED = [False]
+
+
+def _rocm_flash_rows_on() -> bool:
+    return os.environ.get(ROCM_FLASH_ROWS_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _rocm_flash_rows_fwd(stock: Any) -> Any:
+    """flash_attn's ``fwd`` with one kernel launch per batch row, each written into its slice of the output. It runs
+    inside flash_attn's custom op, so compiled graphs do not change. Dropout, attention scores, ALiBi and calls that need
+    a gradient keep ``stock``."""
+
+    def fwd(
+        q: Any, k: Any, v: Any, out: Any, alibi_slopes: Any, dropout_p: Any, *args: Any, **kw: Any
+    ) -> Any:
+        scores = kw.get("return_softmax", args[5] if len(args) > 5 else False)
+        batch = q.shape[0]
+        plain = not (scores or dropout_p or alibi_slopes is not None)
+        if batch < 2 or not plain or any(t.requires_grad for t in (q, k, v)):
+            return stock(q, k, v, out, alibi_slopes, dropout_p, *args, **kw)
+        import torch
+
+        if not _ROCM_FLASH_ROWS_LOGGED[0]:
+            _ROCM_FLASH_ROWS_LOGGED[0] = True
+            _module_logger().info(
+                "diffusion.attention: ROCm flash runs a batch one row per launch (%d rows of %d tokens)",
+                batch,
+                q.shape[1],
+            )
+        if out is None:
+            out = torch.empty_like(q)
+        rows = [
+            stock(q[r], k[r], v[r], out[r], None, dropout_p, *args, **kw)
+            for r in (slice(i, i + 1) for i in range(batch))
+        ]
+        return (out, torch.cat([row[1] for row in rows]), *rows[0][2:])
+
+    setattr(fwd, _ROCM_FLASH_ROWS_ATTR, True)
+    fwd.__wrapped__ = stock  # type: ignore[attr-defined]
+    return fwd
+
+
+def _install_rocm_flash_rows() -> bool:
+    """Wraps the Triton AMD build's ``fwd`` once per process; True when it is (now) in place. CK builds are left alone."""
+    try:
+        import importlib
+
+        if not _rocm_flash_rows_on():
+            return False
+        gpu = importlib.import_module("flash_attn.flash_attn_interface").flash_attn_gpu
+        if "flash_attn_triton_amd" not in str(getattr(gpu, "__name__", "")):
+            return False
+        if not getattr(gpu.fwd, _ROCM_FLASH_ROWS_ATTR, False):
+            gpu.fwd = _rocm_flash_rows_fwd(gpu.fwd)
+        return True
+    except Exception:  # noqa: BLE001 - no flash_attn, or another layout: its own launch
+        return False
+
+
 def _install_rocm_flash_dispatch_guard() -> bool:
     _resolve_statically_known_true()
+    _install_rocm_flash_rows()
     try:
         import torch
         torch.compiler.assume_constant_result(_rocm_flash_traced_reason)
@@ -4034,13 +4213,19 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
         if module == "kernels":
             from utils.kernels_compat import hidden_reason
             reason = hidden_reason() or reason
+        remedy = "restart Unsloth once the installer has removed it"
+        if module == "xformers":
+            from core._torchao_stub import xformers_hidden_reason
+            if xformers_hidden_reason():
+                reason, remedy = xformers_hidden_reason(), "then restart Unsloth"
         if logger is not None:
             logger.warning(
-                "diffusion.attention: not installing %s for backend=%s: %s; restart Unsloth "
-                "once the installer has removed it. Using the default backend",
+                "diffusion.attention: not installing %s for backend=%s: %s; %s. Using the "
+                "default backend",
                 package,
                 backend,
                 reason,
+                remedy,
             )
         return reason
     # Policy refusal, checked before _INSTALL_ATTEMPTED so a fixed env can still install.
@@ -4234,14 +4419,13 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
         # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
         # makes the bare op safe to ask (alone it accepts head_dim 256).
         direct = torch._scaled_dot_product_cudnn_attention
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     try:
         if direct is not None:
             direct(q, q, q, None, False)
         else:
-            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            pinned_sdpa(CUDNN, q, q, q)
     except (torch.cuda.OutOfMemoryError, TypeError):
         raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
@@ -4499,8 +4683,26 @@ def apply_attention_backend(
     that could not engage.
 
     ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+
+    def int8_settles() -> bool:
+        if not _auto_request(requested):
+            return False
+        from .diffusion_int8_attention_dispatch import settles_without_flash
+        return settles_without_flash(
+            pipe,
+            target,
+            policy = int8_policy,
+            speed_active = speed_active,
+            speed_unset_only = speed_unset_only,
+        )
+
     engaged = _apply_attention_backend(
-        pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+        pipe,
+        backend,
+        logger = logger,
+        target = target,
+        strided_processors = strided_processors,
+        int8_settles = int8_settles,
     )
     if fallback is not None and _status_name(engaged) == ATTN_NATIVE:
         first = attention_decline(pipe)
@@ -4588,13 +4790,19 @@ def _apply_attention_backend(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
         engaged = _apply_attention_backend_impl(
-            pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+            pipe,
+            backend,
+            logger = logger,
+            target = target,
+            strided_processors = strided_processors,
+            int8_settles = int8_settles,
         )
     finally:
         why = getattr(_APPLY_NOTES, "why", None)
@@ -4613,7 +4821,10 @@ def _apply_attention_backend_impl(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
+    from .diffusion_sdpa_pin import install as install_sdpa_pin
+
     native_kernel = False
     if target is not None:
         try:
@@ -4626,6 +4837,7 @@ def _apply_attention_backend_impl(
             install_mps_large_attention_guard(logger)
     from .diffusion_tp2 import is_installed as _tp_installed
 
+    install_sdpa_pin()
     tp = [t for t in _attention_dits(pipe) if _tp_installed(t)]
     if tp:
         # diffusers' setter walks modules(), which cannot reach the TP shards' processors: the shards keep the
@@ -4655,7 +4867,19 @@ def _apply_attention_backend_impl(
             pass
     auto_pick = False
     if backend == ROCM_FLASH_CANDIDATE:
-        backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
+        if (
+            int8_settles is not None
+            and _rocm_flash_mode() == "auto"
+            and not _rocm_flash_verdicts_known(pipe, target)
+            and int8_settles()
+        ):
+            backend = None
+            if logger is not None:
+                logger.info(
+                    "diffusion.attention: ROCm flash not timed; INT8 attention is far ahead of native on this card"
+                )
+        else:
+            backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
     if backend is not None:
         _ensure_attention_backend_installed(backend, logger)
         if backend == "sage":

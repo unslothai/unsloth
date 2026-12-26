@@ -3,15 +3,17 @@
 
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
+import type { ThreadScopedSettings } from "@/features/chat/utils/thread-scoped-settings";
 import {
   getChatIndex,
   getChatScene,
-  listCharacters,
+  listCharactersSince,
   listPersonas,
   updateChatScene,
   type ScenePatch,
 } from "./api";
 import { mergeCharacters } from "./meta";
+import { applyScenePatch } from "./temporary-chat";
 import type { Character, ChatScene, Persona } from "./types";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
@@ -27,6 +29,8 @@ interface CharactersState {
   indexLoaded: boolean;
   /** threadId -> the chat's scene; null = the thread is an ordinary chat. */
   scenes: Record<string, ChatScene | null>;
+  /** Unsaved character chats and the chat settings they opened with; their scenes live only here. */
+  temporaryChats: Record<string, ThreadScopedSettings>;
   refresh: () => Promise<void>;
   refreshPersonas: () => Promise<void>;
   refreshIndex: () => Promise<void>;
@@ -36,6 +40,7 @@ interface CharactersState {
   removePersona: (id: string) => void;
   loadScene: (threadId: string, force?: boolean) => Promise<ChatScene | null>;
   setScene: (scene: ChatScene) => void;
+  setTemporaryScene: (scene: ChatScene, settings: ThreadScopedSettings) => void;
   patchScene: (threadId: string, patch: ScenePatch) => Promise<ChatScene>;
 }
 
@@ -44,6 +49,8 @@ const sceneWrites = new Map<string, Promise<unknown>>();
 // Bumped by every saved scene write, so a read that started before one never replaces its result.
 const sceneWriteGen = new Map<string, number>();
 let refreshPromise: Promise<void> | null = null;
+// The map the last listing left and its tag. Any edit here replaces the map, and the next refresh reads it all again.
+let listed: { characters: Record<string, Character>; etag: string | null } | null = null;
 let personasPromise: Promise<void> | null = null;
 let indexPromise: Promise<void> | null = null;
 // Bumped on sign-out: an answer to a request made before it belongs to the previous account.
@@ -68,15 +75,24 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
   chatIndex: {},
   indexLoaded: false,
   scenes: {},
+  temporaryChats: {},
   refresh: () => {
     if (refreshPromise) return refreshPromise;
     if (get().status === "idle") set({ status: "loading" });
     const started = epoch;
-    refreshPromise = listCharacters()
-      .then((list) => {
+    refreshPromise = listCharactersSince(listed?.characters === get().characters ? listed.etag : null)
+      .then((result) => {
         if (started !== epoch) return;
-        const characters = mergeCharacters(get().characters, list);
-        if (characters === get().characters) set({ status: "ready" });
+        if (!result) {
+          set({ status: "ready" });
+          return;
+        }
+        const known = get().characters;
+        const characters = mergeCharacters(known, result.characters);
+        listed = { characters, etag: result.etag };
+        // Deleted in another tab: a temporary chat still holding one could never be saved.
+        for (const id of Object.keys(known)) if (!(id in characters)) get().remove(id);
+        if (characters === known) set({ status: "ready" });
         else set({ characters, order: sortIds(characters), status: "ready" });
       })
       .catch((error) => {
@@ -151,7 +167,7 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     }),
   removePersona: (id) => set((state) => ({ personas: state.personas.filter((p) => p.id !== id) })),
   loadScene: (threadId, force = false) => {
-    if (!force && threadId in get().scenes) return Promise.resolve(get().scenes[threadId] ?? null);
+    if ((!force || threadId in get().temporaryChats) && threadId in get().scenes) return Promise.resolve(get().scenes[threadId] ?? null);
     // A queued write answers with the newest scene, so a re-read waits for it instead.
     const write = sceneWrites.get(threadId);
     if (force && write) {
@@ -177,11 +193,30 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     return request;
   },
   setScene: (scene) =>
+    set((state) => {
+      const temporaryChats = { ...state.temporaryChats };
+      delete temporaryChats[scene.threadId];
+      return {
+        scenes: { ...state.scenes, [scene.threadId]: scene },
+        chatIndex: { ...state.chatIndex, [scene.threadId]: scene.cast.map((m) => m.characterId) },
+        temporaryChats,
+      };
+    }),
+  setTemporaryScene: (scene, settings) =>
     set((state) => ({
       scenes: { ...state.scenes, [scene.threadId]: scene },
-      chatIndex: { ...state.chatIndex, [scene.threadId]: scene.cast.map((m) => m.characterId) },
+      temporaryChats: { ...state.temporaryChats, [scene.threadId]: settings },
     })),
   patchScene: (threadId, patch) => {
+    const { scenes, temporaryChats } = get();
+    const temporary = threadId in temporaryChats ? scenes[threadId] : null;
+    if (temporary) {
+      return Promise.resolve().then(() => {
+        const scene = applyScenePatch(get().scenes[threadId] ?? temporary, patch);
+        set((state) => ({ scenes: { ...state.scenes, [threadId]: scene } }));
+        return scene;
+      });
+    }
     // One write at a time per chat, so the scene kept here answers the latest edit.
     const previous = sceneWrites.get(threadId) ?? Promise.resolve();
     const write = previous
@@ -213,6 +248,7 @@ if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     epoch += 1;
     refreshPromise = null;
+    listed = null;
     personasPromise = null;
     indexPromise = null;
     inflightScenes.clear();
@@ -227,6 +263,7 @@ if (typeof window !== "undefined") {
       chatIndex: {},
       indexLoaded: false,
       scenes: {},
+      temporaryChats: {},
     });
   });
 }

@@ -22,6 +22,7 @@ import {
   useNpuDisplayName,
   useNpuStatus,
 } from "@/features/npu";
+import type { MediaListCards } from "@/hooks/use-media-load-cards";
 import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -130,6 +131,7 @@ interface ModelSelectorProps {
   communityModelPolicy?: CommunityModelPolicy;
   /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
+  mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
   cpuLoad?: boolean;
@@ -328,6 +330,7 @@ function ModelSelectorContent({
   catalog,
   communityModelPolicy,
   opaqueKind,
+  mediaCards,
   rowFilter,
   cpuLoad,
   moreModels,
@@ -351,6 +354,7 @@ function ModelSelectorContent({
   catalog?: CatalogGroup[];
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
+  mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   cpuLoad?: boolean;
   moreModels?: {
@@ -605,6 +609,7 @@ function ModelSelectorContent({
               catalog={catalog}
               communityModelPolicy={communityModelPolicy}
               opaqueKind={opaqueKind}
+              mediaCards={mediaCards}
               rowFilter={rowFilter}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
@@ -656,6 +661,7 @@ export function ModelSelector({
   catalog,
   communityModelPolicy = "none",
   opaqueKind,
+  mediaCards,
   rowFilter,
   cpuLoad,
   moreModels,
@@ -691,6 +697,7 @@ export function ModelSelector({
         icon: (
           <ApiProviderLogo
             providerType={externalModel.providerType}
+            providerId={externalModel.providerId}
             className="size-4"
             title={externalModel.providerName}
           />
@@ -848,6 +855,7 @@ export function ModelSelector({
         catalog={catalog}
         communityModelPolicy={communityModelPolicy}
         opaqueKind={opaqueKind}
+        mediaCards={mediaCards}
         rowFilter={rowFilter}
         cpuLoad={cpuLoad}
         moreModels={moreModels}

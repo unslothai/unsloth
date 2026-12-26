@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
+import { listChatMcpServers, setMcpEnabledForChat } from "./mcp-chat-selection";
+import { mcpServerScope } from "./api/chat-adapter";
 import "@/i18n/en/surfaces";
+import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -14,25 +18,21 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, McpServerIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
 
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,79 +59,50 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
+  connectorNeedsSignIn,
+  hiddenActiveConnectors,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
   menuConnectors,
   menuSuggestedConnectors,
-  rankMenuConnectors,
+  openAppsPage,
   useConnectorsDeepLink,
+  rankMenuConnectors,
 } from "@/features/connectors";
 
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
   type McpServerConfig,
   createMcpServer,
-  listMcpServers,
-  updateMcpServer,
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
-import { BlenderMcpSetup } from "./blender-mcp-setup";
-import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
+import { EditorLogo } from "./editor-preview/editor-logo";
+import { StudioMcpToolsDialog } from "@/features/settings/components/studio-mcp-tools-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
-import { EditorMcpSetup } from "./editor-mcp-setup";
+import { ManagedAppDialog, type ManagedAppId } from "./managed-app-dialog";
+import { MCP_PRESETS, type McpPreset } from "./mcp-presets";
 import { mcpSigninName, usePendingMcpSignins } from "./mcp-oauth-signins";
-import {
-  UNSLOTH_STUDIO_TOOLS_MCP_URL,
-  normalizeMcpUrl,
-} from "./mcp-server-url";
+import { normalizeMcpUrl } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { noteConnectorUse, newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
-import {
-  useEnabledMcpServersStore,
-  useMcpServersDialogStore,
-} from "./stores/mcp-servers-dialog-store";
+import { useEnabledMcpServersStore } from "./stores/enabled-mcp-servers-store";
 
-type McpPreset = {
-  id: string;
-  displayName: string;
-  url: string;
-  label?: string;
-  hint?: string;
-  disablesWebSearch?: boolean;
-};
-
-// Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PINNED_PRESET = "unsloth-studio";
-const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "context7", "huggingface", "blender", "unreal"];
+const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "huggingface", "blender", "unreal"];
 const MCP_RECENT_EXAMPLES = 3;
 const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
 const MCP_SUGGEST_UNTIL = 1;
 
-const MCP_PRESETS: readonly McpPreset[] = [
-  {
-    id: "unsloth-studio",
-    displayName: "Unsloth",
-    url: UNSLOTH_STUDIO_TOOLS_MCP_URL,
-  },
-  {
-    id: "unsloth-docs",
-    displayName: "Unsloth Docs",
-    url: "https://unsloth.ai/docs/~gitbook/mcp",
-  },
-  {
-    id: "context7",
-    displayName: "Context7",
-    url: "https://mcp.context7.com/mcp",
-    label: "Context7 (Realtime Docs)",
-  },
-  {
-    id: "huggingface",
-    displayName: "Hugging Face",
-    url: "https://huggingface.co/mcp",
-  },
-] as const;
+const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";
+
+const PRESET_LOGOS: Partial<Record<string, string>> = {
+  "unsloth-studio": "rounded.png",
+  "unsloth-docs": "sticker.png",
+  context7: "connector-logos/context7.svg",
+  huggingface: "hub/profile/logo/hf.svg",
+};
 
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
@@ -150,6 +121,55 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
   );
 }
 
+/** Taken when a list expands, so a pick moves no row until the menu closes. */
+type HeldApps = Partial<Record<"menu" | "submenu", { recent: readonly string[]; revealed: readonly string[] }>>;
+
+function MoreAppsOn({
+  count,
+  list,
+  open,
+  onExpand,
+  setHeldApps,
+}: {
+  count: number;
+  list: keyof HeldApps;
+  open: boolean;
+  onExpand: () => void;
+  setHeldApps: Dispatch<SetStateAction<HeldApps>>;
+}) {
+  const t = useT();
+  const handoff = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (open) handoff.current?.();
+  }, [open]);
+  useEffect(() => () => setHeldApps((now) => (now[list] ? { ...now, [list]: undefined } : now)), [list, setHeldApps]);
+  if (open) return null;
+  return (
+    <DropdownMenuItem
+      aria-expanded={false}
+      onSelect={(event) => {
+        event.preventDefault();
+        const item = event.currentTarget as HTMLElement;
+        const before = item.previousElementSibling;
+        const keyboard = item.hasAttribute("data-plus-active");
+        const focused = item === document.activeElement;
+        handoff.current = () => {
+          const row = before?.nextElementSibling;
+          if (!(row instanceof HTMLElement)) return;
+          if (keyboard) row.setAttribute("data-plus-active", "");
+          if (focused) row.focus();
+        };
+        onExpand();
+      }}
+      className="text-muted-foreground"
+    >
+      <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} />
+      {/* Wraps: truncating a long translation would cut off the count. */}
+      <span className="min-w-0">{t("settings.connectors.moreAppsOn", { count })}</span>
+    </DropdownMenuItem>
+  );
+}
+
 export function useMcpMenu({
   watch = true,
   openDialog = (open) => open(),
@@ -161,22 +181,20 @@ export function useMcpMenu({
   );
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
   const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const chatEpoch = useChatRuntimeStore((s) => s.mcpChatEpoch);
+  const projectId = useChatRuntimeStore((s) => s.activeProjectId);
+  const selected = useChatRuntimeStore((s) => s.mcpChatServerIds);
+  const [projectIds, setProjectIds] = useState<string[] | null>(null);
+  const assistantIds = mcpServerScope(threadId).mcp_server_ids;
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const setMcpEnabledForChat = useChatRuntimeStore(
-    (s) => s.setMcpEnabledForChat,
-  );
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
 
   const [servers, setServers] = useState<McpServerConfig[]>([]);
-  const dialogOpen = useMcpServersDialogStore((s) => s.open);
-  const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
   const settingsOpen = useSettingsDialogStore((s) => s.open);
-  const [blenderOpen, setBlenderOpen] = useState(false);
-  const [blenderBusy, setBlenderBusy] = useState(false);
-  const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
-  // Labels keep the last editor while the dialog fades out after editorOpen is cleared.
-  const [editorShown, setEditorShown] = useState<EditorMcpId>("unity");
-  const [editorBusy, setEditorBusy] = useState(false);
+  const [managedApp, setManagedApp] = useState<ManagedAppId | null>(null);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
+  const isOwner = useIsAccountOwner();
   const [serversLoaded, setServersLoaded] = useState(false);
   const [pendingUrls, setPendingUrls] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -184,9 +202,11 @@ export function useMcpMenu({
   const pendingUrlsRef = useRef(new Set<string>());
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const [heldApps, setHeldApps] = useState<HeldApps>({});
   const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
@@ -214,11 +234,11 @@ export function useMcpMenu({
         },
       );
       try {
-        const rows = await listMcpServers({
-          waitForPendingMutations,
-          minimumMutationEpoch,
-        });
+        const [rows, project] = await listChatMcpServers(
+          threadId, projectId, waitForPendingMutations, minimumMutationEpoch,
+        );
         if (listRefreshGenerationRef.current !== generation) return;
+        setProjectIds(project?.mcpServerIds ?? null);
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
@@ -228,10 +248,14 @@ export function useMcpMenu({
           return [];
         });
         void connectorCatalog.then(setCatalog);
-        if (rows.some((row) => row.use_oauth)) {
-          void listConnectorAuthState().then((states) => {
-            if (listRefreshGenerationRef.current === generation) setAuthState(states);
-          }, () => undefined);
+        const needsAuth = rows.some((row) => row.use_oauth);
+        setCheckingAuth(needsAuth);
+        if (needsAuth) {
+          void listConnectorAuthState().catch(() => ({})).then((states) => {
+            if (listRefreshGenerationRef.current !== generation) return;
+            setAuthState(states);
+            setCheckingAuth(false);
+          });
         }
         return rows;
       } catch {
@@ -239,11 +263,13 @@ export function useMcpMenu({
           listRefreshGenerationRef.current === generation &&
           hasLoadedServerSnapshotRef.current
         ) {
+          setProjectIds([]);
+          setCheckingAuth(false);
           setServersLoaded(true);
         }
       }
     },
-    [],
+    [threadId, projectId],
   );
 
   useEffect(
@@ -308,7 +334,7 @@ export function useMcpMenu({
   const signins = usePendingMcpSignins(
     watch &&
       replying &&
-      !dialogOpen &&
+      !settingsOpen &&
       servers.some(
         (server) =>
           server.is_enabled && server.use_oauth && server.oauth_flow !== "web",
@@ -333,17 +359,15 @@ export function useMcpMenu({
           label: "Sign in",
           onClick: () => {
             openExternalLink(signin.authorization_url);
-            setDialogOpen(true);
+            openAppsPage();
           },
         },
       });
     }
-  }, [signins, servers, setDialogOpen]);
+  }, [signins, servers]);
 
-  // Load the server list on mount, and again when the dialog closes: it can be opened from the
-  // chord as well as from this menu.
   useEffect(() => {
-    if (!watch || dialogOpen || settingsOpen) return;
+    if (!watch || settingsOpen) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) void refresh();
@@ -351,7 +375,11 @@ export function useMcpMenu({
     return () => {
       cancelled = true;
     };
-  }, [refresh, dialogOpen, settingsOpen, watch]);
+  }, [refresh, settingsOpen, watch]);
+
+  useEffect(() => {
+    if (!settingsOpen) useConnectorsDeepLink.setState({ chatEpoch: null });
+  }, [settingsOpen]);
 
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
@@ -363,8 +391,12 @@ export function useMcpMenu({
         },
       ]
     : MCP_PRESETS;
+  const available = (id: string) =>
+    (!projectIds || projectIds.includes(id)) && (!assistantIds || assistantIds.includes(id));
+  const checked = (server: McpServerConfig) => server.is_enabled && available(server.id) &&
+    mcpEnabledForChat && (!selected || selected.includes(server.id));
   const enabledUrls = new Set(
-    servers.filter((s) => s.is_enabled).map((s) => normalizeMcpUrl(s.url)),
+    servers.filter(checked).map((s) => normalizeMcpUrl(s.url)),
   );
   const customServers = servers.filter(
     (s) =>
@@ -374,18 +406,27 @@ export function useMcpMenu({
       !presets.some((p) => normalizeMcpUrl(p.url) === normalizeMcpUrl(s.url)),
   );
   const blenderEnabled = servers.some(
-    (server) => server.builtin_id === "blender" && server.is_enabled,
+    (server) => server.builtin_id === "blender" && checked(server),
   );
-  const enabledCount = servers.filter(
+  const enabledServers = servers.filter(
     (s) =>
-      s.is_enabled &&
+      checked(s) &&
+      !s.all_chat_tools_off &&
+      !connectorNeedsSignIn(s, authState[s.id]) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
-  ).length;
+  );
+  const enabledCount = enabledServers.length;
+  const enabledNames = enabledServers.map((s) => s.display_name || s.url).join("\u0000");
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
 
   useEffect(() => {
-    if (serversLoaded) useEnabledMcpServersStore.setState({ count: enabledCount });
-  }, [serversLoaded, enabledCount]);
+    if (serversLoaded) {
+      useEnabledMcpServersStore.setState({
+        count: enabledCount,
+        names: enabledNames ? enabledNames.split("\u0000") : [],
+      });
+    }
+  }, [serversLoaded, enabledCount, enabledNames]);
 
   function renderEditorRow(id: EditorMcpId) {
     const enabled = editorEnabled(id);
@@ -394,13 +435,11 @@ export function useMcpMenu({
         key={id}
         onSelect={() => {
           closeRef.current();
-          openDialog(() => {
-            setEditorShown(id);
-            setEditorOpen(id);
-          });
+          openDialog(() => setManagedApp(id));
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
+        <EditorLogo editor={id} />
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
           <HugeiconsIcon
@@ -411,6 +450,19 @@ export function useMcpMenu({
         ) : null}
       </DropdownMenuItem>
     );
+  }
+
+  function selectServer(target: McpServerConfig, enabled: boolean) {
+    if (!available(target.id) || !target.is_enabled) return false;
+    const store = useChatRuntimeStore.getState();
+    if (store.mcpChatEpoch !== chatEpoch || store.activeProjectId !== projectId) return false;
+    if (enabled) {
+      return store.includeMcpServer(target.id);
+    } else {
+      const ids = store.mcpChatServerIds ?? servers.filter(checked).map((server) => server.id);
+      store.selectMcpServers(ids.filter((id) => id !== target.id));
+    }
+    return true;
   }
 
   async function toggleServer(args: {
@@ -425,29 +477,12 @@ export function useMcpMenu({
     pendingUrlsRef.current.add(norm);
     setPendingUrls(new Set(pendingUrlsRef.current));
     try {
-      if (args.checked) {
-        if (args.existing) {
-          if (!args.existing.is_enabled) {
-            applyServer(
-              await updateMcpServer(args.existing.id, { isEnabled: true }),
-            );
-          }
-        } else {
-          applyServer(
-            await createMcpServer({
-              displayName: args.displayName,
-              url: args.url,
-              isEnabled: true,
-            }),
-          );
-        }
-        setMcpEnabledForChat(true);
-        if (args.disablesWebSearch) setToolsEnabled(false);
-      } else if (args.existing) {
-        applyServer(
-          await updateMcpServer(args.existing.id, { isEnabled: false }),
-        );
+      let target = args.existing;
+      if (!target) {
+        target = await createMcpServer({ displayName: args.displayName, url: args.url, isEnabled: true });
+        applyServer(target);
       }
+      if (selectServer(target, args.checked) && args.checked && args.disablesWebSearch) setToolsEnabled(false);
     } catch (err) {
       toast.error("Failed to update MCP server", {
         description: err instanceof Error ? err.message : String(err),
@@ -460,14 +495,12 @@ export function useMcpMenu({
 
   function openConnectors(serverId?: string, signIn = false) {
     closeRef.current();
-    if (serverId) useConnectorsDeepLink.setState({ serverId, signIn });
-    useSettingsDialogStore.getState().openDialog("connectors");
+    openAppsPage(serverId ? { serverId, signIn, chatEpoch } : { add: true, chatEpoch });
   }
 
   function openConnectorEntry(entryId: string) {
     closeRef.current();
-    useConnectorsDeepLink.setState({ entryId });
-    useSettingsDialogStore.getState().openDialog("connectors");
+    openAppsPage({ entryId, chatEpoch });
   }
 
   const renderRow = (opts: {
@@ -481,20 +514,24 @@ export function useMcpMenu({
     disablesWebSearch?: boolean;
     icon?: ReactNode;
     description?: string;
+    trailing?: ReactNode;
   }) => {
-    const signIn =
-      opts.existing?.use_oauth &&
-      (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
+    const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
+    const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
+    const waiting = unknown && checkingAuth;
+    const toolsOff = opts.existing?.all_chat_tools_off;
+    const signIn = opts.existing && connectorNeedsSignIn(opts.existing, authState[opts.existing.id]);
     return (
     <DropdownMenuItem
       key={opts.key}
-      disabled={!serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
+      disabled={excluded || waiting || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
         if (opts.existing) noteConnectorUse(opts.existing.id);
-        if (signIn && opts.existing) {
-          openConnectors(opts.existing.id, true);
+        const needsSetup = !opts.enabled && (signIn || toolsOff);
+        if (opts.existing && (unknown || !opts.existing.is_enabled || needsSetup)) {
+          openConnectors(opts.existing.id, Boolean(opts.existing.is_enabled && signIn));
           return;
         }
         void toggleServer({
@@ -512,7 +549,7 @@ export function useMcpMenu({
           : undefined
       }
       className={
-        opts.enabled ? "relative text-primary font-medium" : "relative"
+        opts.enabled && !toolsOff ? "relative text-primary font-medium" : "relative"
       }
     >
       {opts.icon}
@@ -521,15 +558,26 @@ export function useMcpMenu({
       ) : (
         <span className="truncate">{opts.label}</span>
       )}
-      {signIn ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
+      {excluded || unknown || (opts.existing && !opts.existing.is_enabled) ? (
+        <span className="ml-auto text-xs text-muted-foreground">
+          {excluded ? "Outside this chat" : waiting ? t("common.loading") : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
+        </span>
+      ) : signIn ? (
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {opts.enabled ? t("settings.connectors.signedOut") : t("settings.connectors.signIn")}
+          {opts.enabled && <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} />}
+        </span>
+      ) : toolsOff ? (
+        <span className="ml-auto text-xs text-muted-foreground">
+          {t("settings.mcp.tools.title")} · {t("settings.mcp.status.off")}
+        </span>
       ) : opts.enabled ? (
-        <HugeiconsIcon
-          icon={MenuTickIcon}
-          strokeWidth={2}
-          className="ml-auto"
-        />
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs font-normal text-destructive">
+          {opts.existing?.probe_error ? t("skills.notWorking") : null}
+          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="text-primary" />
+        </span>
       ) : null}
+      {opts.trailing}
       {opts.hint ? (
         <Tooltip
           open={hintKey === opts.key}
@@ -552,7 +600,7 @@ export function useMcpMenu({
 
   const editorIds = Object.keys(EDITOR_MCP) as EditorMcpId[];
   const editorEnabled = (id: EditorMcpId) =>
-    servers.some((server) => server.builtin_id === id && server.is_enabled);
+    servers.some((server) => server.builtin_id === id && checked(server));
   const localServers = customServers.filter((server) => !isRemoteServer(server));
   const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
   // Unsloth always stays; the suggestions give way to More once another server is on.
@@ -560,7 +608,7 @@ export function useMcpMenu({
     presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
     (blenderEnabled ? 1 : 0) +
     editorIds.filter(editorEnabled).length +
-    localServers.filter((server) => server.is_enabled).length;
+    localServers.filter(checked).length;
   const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;
   const exampleIds = [...presets.map((preset) => preset.id), "blender", ...editorIds];
   const exampleOn = (id: string) => {
@@ -592,10 +640,11 @@ export function useMcpMenu({
     const added = newlyEnabledExamples(before, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
     if (added.length > 0) noteMcpExamples(added);
   }, [examplesOnKey, serversLoaded]);
-  const renderPresetRow = (preset: McpPreset) => {
+  const renderPresetRow = (preset: McpPreset, inApps?: { key: string; description: string }) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({
-      key: preset.id,
+      key: inApps?.key ?? preset.id,
+      description: inApps?.description,
       label: preset.label ?? preset.displayName,
       url: preset.url,
       displayName: preset.displayName,
@@ -603,6 +652,48 @@ export function useMcpMenu({
       existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
       hint: preset.hint,
       disablesWebSearch: preset.disablesWebSearch,
+      trailing:
+        preset.id === MCP_PINNED_PRESET && isOwner ? (
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label={t("settings.mcp.tools.title")}
+                data-plain-action=""
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRef.current();
+                  openDialog(() => setStudioToolsOpen(true));
+                }}
+                // Translucent, so it reads over the row highlight and glass.
+                className={cn(
+                  "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]",
+                  !presetOn(preset) && "ml-auto",
+                )}
+              >
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="tooltip-compact">
+              {t("settings.mcp.tools.title")}
+            </TooltipContent>
+          </Tooltip>
+        ) : undefined,
+      icon: PRESET_LOGOS[preset.id] ? (
+        <img
+          src={`${import.meta.env.BASE_URL}${PRESET_LOGOS[preset.id]}`}
+          alt=""
+          className={cn(
+            inApps ? "size-[calc(16px*var(--ui-space-scale,1))]" : "size-(--icon-size)",
+            "shrink-0",
+            preset.id === MCP_PINNED_PRESET && "rounded-[35%]",
+          )}
+        />
+      ) : undefined,
     });
   };
   const renderBlenderRow = () => (
@@ -610,10 +701,11 @@ export function useMcpMenu({
       key="blender"
       onSelect={() => {
         closeRef.current();
-        openDialog(() => setBlenderOpen(true));
+        openDialog(() => setManagedApp("blender"));
       }}
       className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
     >
+      <EditorLogo editor="blender" />
       <span className="truncate">Blender</span>
       {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
@@ -629,6 +721,11 @@ export function useMcpMenu({
     const appRows = renderAppRows("", true);
     return (
       <>
+        <DropdownMenuItem onSelect={() => void setMcpEnabledForChat(!mcpEnabledForChat)}>
+          <HugeiconsIcon icon={PowerIcon} strokeWidth={2} />
+          {mcpEnabledForChat ? "Turn off MCP" : "Turn on MCP"}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
         {usable && paused ? (
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
@@ -647,9 +744,16 @@ export function useMcpMenu({
             label: server.display_name,
             url: server.url,
             displayName: server.display_name,
-            enabled: server.is_enabled,
+            enabled: checked(server),
             existing: server,
             hint: server.probe_error ?? undefined,
+            icon: (
+              <ConnectorLogo
+                name={server.display_name}
+                serverId={server.id}
+                className="size-[calc(16px*var(--ui-space-scale,1))]"
+              />
+            ),
           }),
         )}
         <DropdownMenuSub>
@@ -661,56 +765,101 @@ export function useMcpMenu({
         {appRows.length > 0 ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel>{t("settings.tabs.connectors")}</DropdownMenuLabel>
+            <DropdownMenuLabel>{t("settings.chat.menu.connectedApps")}</DropdownMenuLabel>
             {appRows}
           </>
         ) : null}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            openAppsPage({ tab: "apps", chatEpoch });
+          }}
+          data-mcp-connectors=""
+        >
           <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} />
-          {t("settings.connectors.manageApps")}
+          {t("settings.connectors.manageConnectedApps")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
             closeRef.current();
-            openDialog(() => setDialogOpen(true));
+            openAppsPage({ tab: "servers", chatEpoch });
           }}
         >
           <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-          {t("shell.commandPalette.manageMcpServers")}
+          {t("settings.connectors.manageMcpServers")}
         </DropdownMenuItem>
       </>
     );
   };
-  /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
-    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
+    const all = menuConnectors(servers, catalog, query);
+    const list = compact ? "submenu" : "menu";
+    const held = heldApps[list];
+    const shown = rankMenuConnectors(all, held?.recent ?? recentConnectorIds, query);
+    const hidden = hiddenActiveConnectors(
+      all,
+      shown,
+      (server) => checked(server) && !server.all_chat_tools_off,
+      held?.revealed,
+    );
+    const renderApp = ({ server, entry, description }: (typeof all)[number]) =>
       renderRow({
         key: server.id,
         label: server.display_name,
         url: server.url,
         displayName: server.display_name,
-        enabled: server.is_enabled && mcpEnabledForChat,
+        enabled: checked(server),
         existing: server,
         hint: server.probe_error ?? undefined,
         icon: (
           <ConnectorLogo
             connectorId={entry?.id}
             name={server.display_name}
+            serverId={server.id}
             className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
         description: compact ? undefined : description,
-      }),
-    );
+      });
+    const rows = (held ? [...shown, ...hidden] : shown).map(renderApp);
+    if (query || (hidden.length === 0 && !held)) return rows;
+    return [
+      ...rows,
+      <MoreAppsOn
+        key="apps-more-on"
+        count={hidden.length}
+        list={list}
+        open={!!held}
+        onExpand={() =>
+          setHeldApps((now) => ({
+            ...now,
+            [list]: { recent: recentConnectorIds, revealed: hidden.map(({ server }) => server.id) },
+          }))
+        }
+        setHeldApps={setHeldApps}
+      />,
+    ];
   }
 
   const renderConnectors = (query: string, onClose: () => void) => {
     closeRef.current = onClose;
     const addLabel = t("chatComposer.addConnectors");
     const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const unsloth = presets.find((preset) => preset.id === MCP_PINNED_PRESET);
+    // Listed with the apps too: few people know chat can drive Unsloth itself.
+    const unslothRow =
+      unsloth && matchesPlusQuery("unslothApp", query, `${unsloth.label ?? unsloth.displayName} ${UNSLOTH_APP_DESCRIPTION}`)
+        ? renderPresetRow(unsloth, { key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION })
+        : null;
+    const appIds = rankMenuConnectors(
+      menuConnectors(servers, catalog, query),
+      heldApps.menu?.recent ?? recentConnectorIds,
+      query,
+    ).map(({ entry }) => entry?.id);
+    const suggestedEntries = menuSuggestedConnectors(servers, catalog, query);
     const rows = renderAppRows(query);
-    const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
+    const suggested = suggestedEntries.map((entry) => (
       <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
         <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />
         <PlusItemText label={entry.name} description={entry.description.split(". ")[0].replace(/\.$/, "")} />
@@ -719,12 +868,17 @@ export function useMcpMenu({
         </span>
       </DropdownMenuItem>
     ));
-    if (rows.length === 0 && suggested.length === 0 && !add) return null;
+    const items = [...rows, ...suggested];
+    if (unslothRow) {
+      // Right under Gmail, connected or suggested; first when Gmail is not listed.
+      const gmail = [...appIds, ...suggestedEntries.map((entry) => entry.id)].indexOf("gmail");
+      items.splice(gmail + 1, 0, unslothRow);
+    }
+    if (items.length === 0 && !add) return null;
     return (
       <>
-        {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
-        {rows}
-        {suggested}
+        {query ? null : <PlusMenuSection>{t("settings.connectors.apps")}</PlusMenuSection>}
+        {items}
         {add ? (
           <DropdownMenuItem onSelect={() => openConnectors()}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
@@ -734,75 +888,44 @@ export function useMcpMenu({
       </>
     );
   };
+  function managedChatToggle(builtin: string, busy: boolean) {
+    const server = servers.find((s) => s.builtin_id === builtin && s.is_enabled);
+    if (!server) return null;
+    const allowed = available(server.id);
+    const on = checked(server);
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!allowed || !serversLoaded || busy}
+        onClick={() => selectServer(server, !on)}
+      >
+        {!allowed ? "Outside this chat" : on ? "Remove from this chat" : "Use in this chat"}
+      </Button>
+    );
+  }
+
   const dialogs = (
     <>
-      <Dialog
-        open={blenderOpen}
-        onOpenChange={(open) => {
-          if (!open && blenderBusy) return;
-          setBlenderOpen(open);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!blenderBusy}
-        >
-          <DialogHeader>
-            <DialogTitle>Blender MCP</DialogTitle>
-            <DialogDescription>
-              Let the model control Blender through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {blenderOpen && (
-            <BlenderMcpSetup
-              servers={servers}
-              disabled={false}
-              onBusyChange={setBlenderBusy}
-              onClose={() => setBlenderOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={editorOpen !== null}
-        onOpenChange={(open) => {
-          if (!open && editorBusy) return;
-          if (!open) setEditorOpen(null);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!editorBusy}
-        >
-          <DialogHeader>
-            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
-            <DialogDescription>
-              Let the model control {EDITOR_MCP[editorShown].name} through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {editorOpen && (
-            <EditorMcpSetup
-              key={editorOpen}
-              editorId={editorOpen}
-              servers={servers}
-              onBusyChange={setEditorBusy}
-              onClose={() => setEditorOpen(null)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      {isOwner ? (
+        <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} />
+      ) : null}
+      <ManagedAppDialog app={managedApp} servers={servers} onClose={() => setManagedApp(null)}>
+        {managedChatToggle}
+      </ManagedAppDialog>
     </>
   );
-  return { usable, active, refresh, setMcpEnabledForChat, renderBody, renderConnectors, dialogs };
+  return { usable, active, refresh, renderBody, renderConnectors, dialogs };
 }
 
-export function McpComposerButton({
-  side = "bottom",
-}: {
-  side?: "top" | "bottom";
-} = {}) {
-  const { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs } =
-    useMcpMenu();
+/** Mounts nothing while MCP is off, so such a chat never reads the server list. */
+export function McpComposerButton({ side = "bottom" }: { side?: "top" | "bottom" } = {}) {
+  const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
+  return mcpEnabledForChat ? <McpPill side={side} /> : null;
+}
+
+function McpPill({ side }: { side: "top" | "bottom" }) {
+  const { usable, active, refresh, renderBody, dialogs } = useMcpMenu();
   const [menuOpen, setMenuOpen] = useState(false);
   return (
     <>
@@ -819,26 +942,20 @@ export function McpComposerButton({
             className={`composer-pill-btn ${usable ? "" : "opacity-40"}`}
             data-pill-label="MCP"
             data-active={active ? "true" : "false"}
-            aria-label={
-              usable
-                ? "MCP servers"
-                : "MCP servers, unavailable for the loaded model"
-            }
+            aria-label={usable ? "MCP servers" : "MCP servers, unavailable for the loaded model"}
           >
             <span
               role="button"
               aria-label="Turn off MCP"
               tabIndex={-1}
               onPointerDown={(e) => {
-                if (e.currentTarget.closest('[data-pill-compact="true"]'))
-                  return;
+                if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
                 e.stopPropagation();
               }}
               onClick={(e) => {
-                if (e.currentTarget.closest('[data-pill-compact="true"]'))
-                  return;
+                if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
                 e.stopPropagation();
-                setMcpEnabledForChat(false);
+                void setMcpEnabledForChat(false);
               }}
               className="composer-pill-glyph cursor-pointer"
             >
@@ -872,19 +989,8 @@ export function McpComposerButton({
   );
 }
 
-/** Mounted independently so its shortcut works while MCP is disabled. */
-export function McpServersDialogMount() {
-  const open = useMcpServersDialogStore((s) => s.open);
-  const setOpen = useMcpServersDialogStore((s) => s.setOpen);
+export function AppsPageShortcut() {
   const chatActive = useChatActive();
-  useShortcut("openMcpServers", () => setOpen(true), { enabled: chatActive });
-  useEffect(() => {
-    if (!chatActive && open) setOpen(false);
-  }, [chatActive, open, setOpen]);
-  useEffect(() => {
-    return () => useMcpServersDialogStore.getState().setOpen(false);
-  }, []);
-  return (
-    <ChatMcpServersDialog open={chatActive && open} onOpenChange={setOpen} />
-  );
+  useShortcut("openMcpServers", () => openAppsPage(), { enabled: chatActive });
+  return null;
 }

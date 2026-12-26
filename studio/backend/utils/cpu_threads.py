@@ -3,6 +3,8 @@
 
 """Early CPU thread-pool configuration for Unsloth processes."""
 
+import contextlib
+import functools
 import importlib.abc
 import importlib.util
 import os
@@ -10,6 +12,7 @@ import sys
 import threading
 from typing import MutableMapping, Optional
 
+from utils.host_memory import cgroup_path_in_mount
 
 _THREAD_POOL_ENV_VARS = (
     "OMP_NUM_THREADS",
@@ -82,6 +85,32 @@ def default_openblas_threads() -> int:
     """About one thread per physical core, at most 8, fewer when memory is short."""
     threads = max(1, min(_OPENBLAS_DEFAULT_MAX, _usable_cpus() // 2))
     return _threads_that_fit(threads, _OPENBLAS_THREAD_COST)
+
+
+CUDA_BUILD_THREADS_ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
+_CUDA_BUILD_THREADS_MAX = 8
+
+
+def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
+    """Returns the count it set, else None. One thread left RTX 50 (driver 620) with a partial GPU-code cache, so the first three starts were slow."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
+        return None
+    cpus = _usable_cpus()
+    quota = _cpu_quota_cpus()
+    if quota is not None:
+        cpus = min(cpus, quota)
+    if cpus >= 12:
+        threads = min(_CUDA_BUILD_THREADS_MAX, cpus * 2 // 3)
+    else:
+        threads = max(2, cpus * 3 // 8) if cpus >= 4 else 1
+    configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
+    if configured.isdigit():
+        threads = min(threads, int(configured))
+    if threads < 2:
+        return None
+    environ[CUDA_BUILD_THREADS_ENV] = str(threads)
+    return threads
 
 
 def _openblas_memory_headroom() -> Optional[int]:
@@ -221,7 +250,7 @@ def _cgroup_v2_cpu_quota(
     except (OSError, StopIteration):
         rel = "/"
     limit: Optional[float] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+    path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
     while True:
         try:
             with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
@@ -236,12 +265,12 @@ def _cgroup_v2_cpu_quota(
         path = os.path.dirname(path)
 
 
-def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: str = _PROC_CGROUP) -> Optional[float]:
+def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) -> Optional[float]:
     """Tightest cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us over this cgroup's cpu path and its parents, in CPUs
     (fractional); None if unlimited (-1) or absent. A namespaced mount has no such path and falls back to its root."""
     rel = "/"
     try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
+        with open(proc_cgroup or _PROC_CGROUP, encoding = "utf-8") as f:
             for line in f:
                 parts = line.rstrip("\n").split(":", 2)
                 if len(parts) == 3 and "cpu" in parts[1].split(","):
@@ -254,7 +283,7 @@ def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: str = _PROC_CGROUP) -> O
             continue
         limit: Optional[float] = None
         found = False
-        path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+        path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
         while True:
             try:
                 with open(os.path.join(path, "cpu.cfs_quota_us"), encoding = "utf-8") as f:
@@ -295,19 +324,24 @@ def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[in
     return len(cores) or None
 
 
-def _cpu_quota_cpus() -> Optional[int]:
-    """Whole CPUs this process's cgroup CPU quota pays for (v2 cpu.max, else v1 cfs): floored, so a 30.6-CPU
-    quota runs 30 threads that never queue for the fraction, at least 1; None when unlimited or unreadable."""
+def _cpu_quota() -> Optional[float]:
+    """This process's cgroup CPU quota in CPUs, fractional (v2 cpu.max, else v1 cfs); None when unlimited or unreadable."""
     if not sys.platform.startswith("linux"):
         return None
-    quota: Optional[float] = None
     for reader in (_cgroup_v2_cpu_quota, _cgroup_v1_cpu_quota):
         try:
             quota = reader()
         except Exception:  # noqa: BLE001 -- an unreadable quota means no cap
             quota = None
         if quota is not None:
-            break
+            return quota
+    return None
+
+
+def _cpu_quota_cpus() -> Optional[int]:
+    """Whole CPUs ``_cpu_quota`` pays for: floored, so a 30.6-CPU quota runs 30 threads that never queue for the
+    fraction, at least 1; None when unlimited or unreadable."""
+    quota = _cpu_quota()
     return None if quota is None else max(1, int(quota))
 
 
@@ -516,6 +550,61 @@ def fit_threads_to_affinity() -> None:
         if allowed != _fitted_affinity:
             _fitted_affinity = allowed
             apply_openblas_runtime_cap()
+
+
+def fit_torch_to_physical_cores() -> None:
+    """AMD's Linux wheels have no MKL and take every logical CPU: one thread per physical core instead, for the
+    calling thread's torch pool. A set OMP_NUM_THREADS stays."""
+    torch = sys.modules.get("torch")
+    if torch is None or os.environ.get("OMP_NUM_THREADS", "").strip():
+        return
+    try:
+        # MKL picks its own count, or takes the user's MKL_NUM_THREADS.
+        if not getattr(torch.version, "hip", None) or torch.backends.mkl.is_available():
+            return
+        cores = _linux_physical_cores()
+        if cores:
+            cores = min(cores, _cpu_quota_cpus() or cores)
+        if cores and cores < torch.get_num_threads():
+            torch.set_num_threads(cores)
+    except Exception:  # noqa: BLE001 -- a thread cap must never break a load
+        return
+
+
+@functools.lru_cache(maxsize = 1)
+def _amd_torch_openblas():
+    """The OpenBLAS AMD's torch wheels bring, once torch has loaded it, else None."""
+    import ctypes
+    try:
+        if sys.platform == "win32":
+            if not runtime_capped_openblas_loaded():
+                return None
+            lib = ctypes.CDLL(_RUNTIME_CAPPED_OPENBLAS[0])
+        elif sys.platform.startswith("linux"):
+            lib = ctypes.CDLL("librocm-openblas.so.0", mode = os.RTLD_NOLOAD | os.RTLD_LAZY)
+        else:
+            return None
+        lib.openblas_get_num_threads, lib.openblas_set_num_threads  # noqa: B018 -- both, or not at all
+        return lib
+    except Exception:  # noqa: BLE001 -- another BLAS
+        return None
+
+
+@contextlib.contextmanager
+def one_blas_thread():
+    """Torch already splits a CPU batch over its own threads; those of AMD's OpenBLAS compete with them. The count is
+    process-wide, so callers must not overlap. A user's thread count stays."""
+    ours = os.environ.get("OPENBLAS_NUM_THREADS") == os.environ.get(_OPENBLAS_DEFAULT_MARKER, "")
+    lib = _amd_torch_openblas() if ours else None
+    before = lib.openblas_get_num_threads() if lib else 1
+    if before <= 1:
+        yield
+        return
+    lib.openblas_set_num_threads(1)
+    try:
+        yield
+    finally:
+        lib.openblas_set_num_threads(before)
 
 
 class _TorchLoader(importlib.abc.Loader):

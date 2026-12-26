@@ -7,14 +7,34 @@ import ast
 import fnmatch
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "studio-backend-ci.yml"
-# The multi-rank Repo tests shards moved here; their parallel runs need the same isolation checks.
-DISTRIBUTED = WORKFLOW.with_name("distributed-cpu-ci.yml")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from ci_run_elsewhere import ALSO_HERE, named_paths  # noqa: E402
+
+WORKFLOWS = [
+    REPO_ROOT / ".github" / "workflows" / name
+    for name in (
+        "studio-backend-ci.yml",
+        "distributed-cpu-ci.yml",
+        "core-repo-tests-ci.yml",
+        "studio-cross-tests-ci.yml",
+        "studio-contract-tests-ci.yml",
+        "studio-installer-tests-ci.yml",
+    )
+]
+REPO_JOBS = (
+    "core-repo-tests",
+    "distributed-cpu-tests",
+    "studio-cross-tests",
+    "studio-contract-tests",
+    "studio-installer-tests",
+)
 
 # (ignored path, why it cannot share a worker)
 ISOLATED = [
@@ -27,10 +47,11 @@ ISOLATED = [
 
 
 def _jobs() -> dict:
-    jobs = dict(yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"])
-    moved = yaml.safe_load(DISTRIBUTED.read_text(encoding = "utf-8"))["jobs"]
-    assert not set(jobs) & set(moved), f"job ids shared by both workflows: {set(jobs) & set(moved)}"
-    jobs.update(moved)
+    jobs = {}
+    for path in WORKFLOWS:
+        more = yaml.safe_load(path.read_text(encoding = "utf-8"))["jobs"]
+        assert not set(jobs) & set(more), f"job ids shared by workflows: {set(jobs) & set(more)}"
+        jobs.update(more)
     return jobs
 
 
@@ -54,11 +75,15 @@ def _expand(line: str, entry: dict) -> str:
     return _WORKERS.sub(lambda match: str(entry.get("workers", match.group(1))), line)
 
 
-def _commands_in(job_name: str) -> list[str]:
-    """Expands `${{ matrix.selection }}` from this job's own matrix, not the other parallel job's."""
+def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
+    """Expands `${{ matrix.selection }}` from this job's matrix; `backend` keeps studio/backend (True) or root (False) steps."""
     job = _jobs()[job_name]
     commands = []
+    elsewhere = " ".join(f"--ignore={path}" for path in sorted(set(named_paths()) - ALSO_HERE))
     for step in job.get("steps", []):
+        in_backend = step.get("working-directory") == "studio/backend"
+        if backend is not None and in_backend is not backend:
+            continue
         joined = re.sub(r"\\\s*\n\s*", " ", str(step.get("run", "")))
         for line in joined.splitlines():
             line = line.strip()
@@ -67,13 +92,31 @@ def _commands_in(job_name: str) -> list[str]:
             if "${{ matrix.selection }}" in line:
                 commands.extend(_expand(line, entry) for entry in _entries(job_name))
             else:
-                commands.append(line)
+                commands.append(line.replace("$elsewhere", elsewhere))
     return commands
 
 
+# Jobs that run some of another job's test files with that job's steps, picked by .github/scripts/distributed_ci_plan.py.
+PLANNED = {
+    "affected-cpu-tests": "distributed-cpu-tests",
+    "affected-cp-floor-pins": "cp-floor-pins",
+    "affected-core-repo-tests": "core-repo-tests",
+    "record-core-repo-tests": "core-repo-tests",
+}
+
+
 def _pytest_commands() -> list[str]:
-    """Every pytest invocation in the workflow, across every job."""
-    return [command for job_name in _jobs() for command in _commands_in(job_name)]
+    return [
+        command
+        for job_name in _jobs()
+        if job_name not in PLANNED
+        for command in _commands_in(job_name)
+    ]
+
+
+def test_a_planned_job_has_the_steps_checked_here():
+    for planned, full in PLANNED.items():
+        assert _jobs()[planned]["steps"] == _jobs()[full]["steps"], planned
 
 
 def _collects(command: str, path: str) -> bool:
@@ -118,11 +161,7 @@ def _ignore_glob_hits(pattern: str, path: str) -> bool:
 
 
 def _over_the_repo_tests(command: str) -> bool:
-    return any(
-        selection in command
-        for job_name in ("repo-cpu-tests", "distributed-cpu-tests")
-        for selection in _selections(job_name)
-    )
+    return any(command in _commands_in(job_name, backend = False) for job_name in REPO_JOBS)
 
 
 # Ignored in the parallel run and rerun serially; dropping the rerun would be silent.
@@ -182,28 +221,24 @@ def _over_the_backend(command: str) -> bool:
 
 
 def _backend_parallel() -> list[str]:
-    """Every -n run in the backend job: the five matrix shards and any step that names its own files.
-
-    A step such as "Backend tests that need unsloth_zoo" runs a fixed file list under -n 4 on the
-    same four vCPUs, so the backend isolation rules apply to it exactly as to a matrix shard.
-    """
-    return [command for command in _commands_in("pytest") if " -n " in f" {command} "]
+    """Every -n backend run, matrix shards and named-file steps alike; they share the same four vCPUs."""
+    return [
+        command
+        for job_name in ("pytest", "studio-cross-tests")
+        for command in _commands_in(job_name, backend = True)
+        if " -n " in f" {command} "
+    ]
 
 
 BACKEND_TESTS = Path(__file__).resolve().parents[2] / "studio" / "backend" / "tests"
 _CLOCKS = ("monotonic", "perf_counter", "process_time", "time")
+_CLOCK_CALL = re.compile(rf"\.\s*(?:{'|'.join(_CLOCKS)})\s*\(")
 
 
 # Scan hits a human has read and found benign: sandwiches (`before <= t <= after`), poll
 # deadlines, and sentinels. Keyed on the enclosing function, not a line number.
 BENIGN_TIMING = {
     ("test_media_auto_switch.py", "_until"),
-    # A 600 s poll deadline while llama-server loads the model: descheduling only delays the poll.
-    ("test_decision_native_gpu.py", "_bare_llama_server"),
-    # A 10 s poll deadline: descheduling only delays the poll, it cannot make the condition false.
-    ("test_npu_chat_route.py", "_wait_for"),
-    # A poll deadline for a Tk window and the file it writes: descheduling only delays the poll.
-    ("test_computer_use_live.py", "_wait_for"),
     ("test_openai_auto_switch.py", "test_any_finished_download_drops_the_resolver_cache"),
     # A 600-second expiry vs the wall clock; late reads cannot make it false.
     (
@@ -217,14 +252,8 @@ BENIGN_TIMING = {
     ),
     # A poll deadline with a 30s budget.
     ("test_gpu_query_cache.py", "wait_for_call"),
-    # 10 to 20 s poll deadlines for a child to reach its transfer barrier: descheduling only delays the poll.
-    ("test_hf_download_fallback_and_kill.py", "_wait_for_transfer"),
-    ("test_hf_download_reclaim_race.py", "test_gguf_reclaim_preserves_publication_and_active_peer"),
-    ("test_hf_download_ref_concurrency.py", "test_peer_completion_survives_an_older_process"),
     # A 5 s poll deadline for a request to reach the admission queue: descheduling only delays the poll.
     ("test_anthropic_admission.py", "_until_queued"),
-    # A 5 s poll deadline for two image requests to join one batch: descheduling only delays the poll.
-    ("test_openai_images_load_swap.py", "test_a_batch_waiting_through_a_reload_carries_the_pin"),
     # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
     ("test_video_batch.py", "_wait_idle"),
     ("test_video_batch_ltx25.py", "_wait_idle"),
@@ -301,12 +330,48 @@ def _is_timed(node: ast.AST, names: set, helpers: set) -> bool:
     return False
 
 
+def _is_clock_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and getattr(node.func, "attr", "") in _CLOCKS
+
+
+def _allowance(node: ast.AST, holder: ast.AST | None) -> float | None:
+    """Seconds a deadline (`clock() + 240`, inline or by name) allows; None if not one or bound other than by `=`."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        for clock, extra in ((node.left, node.right), (node.right, node.left)):
+            if _is_clock_call(clock) and isinstance(extra, ast.Constant):
+                return extra.value if isinstance(extra.value, (int, float)) else None
+        return None
+    if not isinstance(node, ast.Name) or holder is None:
+        return None
+    stored = [
+        inner
+        for inner in ast.walk(holder)
+        if (isinstance(inner, ast.arg) and inner.arg == node.id)
+        or (
+            isinstance(inner, ast.Name) and inner.id == node.id and isinstance(inner.ctx, ast.Store)
+        )
+    ]
+    values = [
+        _allowance(inner.value, None)
+        for inner in ast.walk(holder)
+        if isinstance(inner, ast.Assign)
+        and len(inner.targets) == 1
+        and getattr(inner.targets[0], "id", None) == node.id
+    ]
+    if not values or len(values) != len(stored) or None in values:
+        return None
+    return min(values)
+
+
 _FRAGILE_CACHE: dict = {}
 
 
 def _fragile_timing_asserts(path: Path) -> list:
     """Scheduler-sensitive: absolute bounds at or below TIGHT_BOUND_S, or one duration vs another."""
     source = path.read_text(encoding = "utf-8", errors = "replace")
+    # A finding needs a clock call somewhere in the file, and most files have none.
+    if not _CLOCK_CALL.search(source):
+        return []
     key = (str(path.resolve()), source)
     cached = _FRAGILE_CACHE.get(key)
     if cached is not None:
@@ -322,12 +387,13 @@ def _fragile_timing_asserts(path: Path) -> list:
     for holder in ast.walk(tree):
         if isinstance(holder, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for inner in ast.walk(holder):
-                enclosing.setdefault(inner, holder.name)
+                enclosing.setdefault(inner, holder)
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assert):
             continue
-        where = enclosing.get(node, "<module>")
+        holder = enclosing.get(node)
+        where = holder.name if holder is not None else "<module>"
         if (path.name, where) in BENIGN_TIMING:
             continue
         for cmp_node in ast.walk(node.test):
@@ -343,7 +409,11 @@ def _fragile_timing_asserts(path: Path) -> list:
                     continue
                 if not _is_timed(lower, names, helpers):
                     continue
-                if _is_timed(upper, names, helpers):
+                allowed = _allowance(upper, holder) if _is_clock_call(lower) else None
+                if allowed is not None:
+                    if allowed <= TIGHT_BOUND_S:
+                        found.append(f"{path.name}:{node.lineno} deadline of {allowed}")
+                elif _is_timed(upper, names, helpers):
                     found.append(f"{path.name}:{node.lineno} one duration against another")
                 elif isinstance(upper, ast.Constant) and isinstance(upper.value, (int, float)):
                     if upper.value <= TIGHT_BOUND_S:
@@ -358,8 +428,8 @@ def test_an_isolated_path_is_ignored_by_every_parallel_pytest_run(path, reason):
         if " -n " not in f" {command} " or not _over_the_repo_tests(command):
             continue
         assert not _collects(command, path), (
-            f"{path} ({reason}) is collected by a parallel pytest run in "
-            f"{WORKFLOW.name}, so it shares four workers on the runner's four vCPUs: {command}"
+            f"{path} ({reason}) is collected by a parallel pytest run, so it shares four "
+            f"workers on the runner's four vCPUs: {command}"
         )
 
 
@@ -374,7 +444,7 @@ def test_an_isolated_path_still_runs_in_a_serial_step(path, reason):
     ]
     assert serial, (
         f"{path} is ignored from the parallel run ({reason}) and no serial pytest step runs "
-        f"it, so it runs nowhere in {WORKFLOW.name} while the job stays green."
+        f"it, so it runs nowhere while the job stays green."
     )
 
 
@@ -383,24 +453,29 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
     # From the matrices, so a shard split needs no edit here; the scan must still find every one.
-    shards = len(_entries("repo-cpu-tests")) + len(_entries("distributed-cpu-tests"))
+    shards = sum(len(_entries(job_name)) for job_name in REPO_JOBS)
     assert shards > 2, shards
-    # Backend steps outside the matrix that run their own file list under -n (the unsloth_zoo step).
+    whole = ("studio-cross-tests", "studio-contract-tests", "studio-installer-tests")
+    shards += len(whole)
+    cells = len(_entries("pytest"))
+    assert cells > 2, cells
     backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]
-    assert len(parallel) == shards + 5 + len(backend_steps) + 1, (
-        f"expected {shards + 6 + len(backend_steps)} parallel pytest runs, five shards of the "
+    assert len(parallel) == shards + cells + len(backend_steps) + 1, (
+        f"expected {shards + cells + 1 + len(backend_steps)} parallel pytest runs, {cells} shards of the "
         f"backend matrix, {len(backend_steps)} backend steps with their own file list, {shards} "
-        f"repo-root shards and cp-floor-pins' one, got {parallel}. If a job stopped running in "
+        f"repo-root runs and cp-floor-pins' one, got {parallel}. If a job stopped running in "
         f"parallel, say so here rather than letting this scan quietly cover fewer runs."
     )
     root = [command for command in parallel if _over_the_repo_tests(command)]
     assert len(root) == shards, (
-        f"expected the {shards} repo-root shards, got {root}. The isolation checks above apply "
+        f"expected the {shards} repo-root runs, got {root}. The isolation checks above apply "
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]
-    assert len(backend) == 5, (
-        f"expected the five backend shards, got {backend}. Same reason: the backend "
+    # Two in studio-cross-tests-ci.yml, and the narrowed run of a shard.
+    assert len(backend_steps) == 3, backend_steps
+    assert len(backend) == cells, (
+        f"expected the {cells} backend shards, got {backend}. Same reason: the backend "
         f"isolation checks apply to those."
     )
     # The two jobs' sets must be disjoint or each job's isolation rules apply to the other.
@@ -420,7 +495,7 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert all("${{" not in command for command in root + backend)
     assert any("--ignore=" in command for command in root)
     assert {command for command in root} == set(root), "a shard selection appears twice"
-    assert len(set(backend)) == 5, "a backend shard selection appears twice"
+    assert len(set(backend)) == cells, "a backend shard selection appears twice"
     assert any(_collects(command, "tests/test_account_contract.py") for command in backend)
     assert any(_collects(command, "tests/test_model_registry.py") for command in root)
     assert len(commands) > 1, "no serial pytest steps found; the ignore checks cannot fail"
@@ -463,7 +538,7 @@ def test_a_backend_isolated_path_still_runs_serially(path, reason):
     ]
     assert serial, (
         f"{path} is ignored from the backend parallel run ({reason}) and no serial step "
-        f"runs it, so it runs nowhere in {WORKFLOW.name} while the job stays green."
+        f"runs it, so it runs nowhere while the job stays green."
     )
 
 
@@ -486,7 +561,7 @@ def test_every_tight_elapsed_bound_is_isolated():
         f"the parallel run and the serial step that reruns it.\n"
         f"  2. If descheduling cannot falsify it, add (file, enclosing function) to "
         f"BENIGN_TIMING with a one-line reason. A sandwich (`before <= x <= after`), a "
-        f"poll deadline, and a sentinel comparison are all already there. This net is "
+        f"poll deadline the scan cannot read, and a sentinel comparison are all already there. This net is "
         f"cast wide on purpose, so landing here does not mean the test is wrong.\n"
         f"  3. If it is an absolute bound that is simply too tight, give it enough "
         f"headroom to survive being descheduled."
@@ -541,6 +616,54 @@ def test_the_scan_finds_all_three_shapes(tmp_path):
         encoding = "utf-8",
     )
     assert not _fragile_timing_asserts(roomy), _fragile_timing_asserts(roomy)
+
+    deadlines = {
+        "roomy, by name": (
+            "    deadline = time.monotonic() + 240\n",
+            "time.monotonic() < deadline",
+            False,
+        ),
+        "roomy, other way round": (
+            "    end = time.monotonic() + 9\n",
+            "ready() and end > time.monotonic()",
+            False,
+        ),
+        "tight": ("    deadline = time.monotonic() + 0.05\n", "time.monotonic() < deadline", True),
+        "tight after roomy": (
+            "    deadline = time.monotonic() + 240\n    deadline = time.monotonic() + 0.05\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "shortened later": (
+            "    deadline = time.monotonic() + 240\n    deadline -= 239.99\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "from a measurement": (
+            "    deadline = time.monotonic() + small\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "from a parameter": (
+            "    deadline = time.monotonic() + 240\n"
+            "    def wait(deadline):\n"
+            "        assert time.monotonic() < deadline\n"
+            "    wait(time.monotonic() + 0.05)\n",
+            "deadline",
+            True,
+        ),
+        "a stored reading": (
+            "    done = time.monotonic()\n    deadline = time.monotonic() + 240\n",
+            "done < deadline",
+            True,
+        ),
+    }
+    for label, (setup, check, fragile) in deadlines.items():
+        sample = tmp_path / f"test_deadline_{re.sub('[^a-z]+', '_', label)}.py"
+        sample.write_text(
+            f"import time\ndef test_x():\n{setup}    work()\n    assert {check}\n", encoding = "utf-8"
+        )
+        assert bool(_fragile_timing_asserts(sample)) is fragile, label
 
     # Nothing about the live suite: cleaning the last offender must not fail this.
 
