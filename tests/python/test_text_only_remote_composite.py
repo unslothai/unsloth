@@ -1645,7 +1645,11 @@ def test_cached_shards_require_known_checkpoint_order(
 
     download = hub.hf_hub_download
 
-    def cache_only(*args, **kwargs):
+    def cache_only(
+        *args,
+        dry_run = False,
+        **kwargs,
+    ):
         try:
             return download(*args, **{**kwargs, "local_files_only": True})
         except LocalEntryNotFoundError:
