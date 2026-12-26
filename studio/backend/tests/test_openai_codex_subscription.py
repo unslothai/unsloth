@@ -2386,6 +2386,85 @@ def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
     assert "The selected category is jazz." in str(retry["messages"])
 
 
+def test_codex_http_overflow_after_a_tool_retries_without_repeating_it(codex_chat, monkeypatch):
+    from core.inference import studio_tool_loop
+
+    executed = []
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            event = {
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "python",
+                    "arguments": '{"code":"print(6 * 7)"}',
+                },
+            }
+        elif len(requests) == 2:
+            return httpx.Response(
+                400,
+                json = {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Please reduce the input.",
+                    }
+                },
+            )
+        else:
+            event = {
+                "type": "response.output_text.delta",
+                "delta": "Jazz won." if body["tool_choice"] == "none" else "The score is 42.",
+            }
+        return httpx.Response(
+            200,
+            text = f'data: {json.dumps(event)}\n\ndata: {{"type":"response.completed","response":{{}}}}\n\n',
+        )
+
+    # Exercise the HTTP error translation instead of raising an already classified exception.
+    monkeypatch.setattr(codex_client, "OpenAICodexClient", OpenAICodexClient)
+    monkeypatch.setattr(
+        codex_client,
+        "_create_http_client",
+        lambda: httpx.AsyncClient(transport = httpx.MockTransport(respond)),
+    )
+    monkeypatch.setattr(
+        studio_tool_loop,
+        "execute_tool",
+        lambda name, *_args, **_kwargs: executed.append(name) or "42",
+    )
+    codex_chat(
+        messages = [
+            {"role": "user", "content": "Which category won?"},
+            {"role": "assistant", "content": "Earlier scoring notes. " * 300},
+            {"role": "user", "content": "Calculate the winning score."},
+        ],
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
+    )
+    assert executed == ["python"]
+    _, refused, summary, retry = requests
+    assert "Earlier scoring notes" in str(refused["input"])
+    assert summary["tool_choice"] == "none"
+    prompt = str(retry["input"])
+    assert "Earlier scoring notes" not in prompt
+    assert "Jazz won." in prompt
+    assert "Calculate the winning score." in prompt
+    assert any(
+        item.get("type") == "function_call_output"
+        and item["call_id"] == "call_1"
+        and item["output"] == "42"
+        for item in retry["input"]
+    )
+
+
 def test_chat_accepts_a_plan_listed_slug(monkeypatch):
     listed = "gpt-5.7-nova"
 
