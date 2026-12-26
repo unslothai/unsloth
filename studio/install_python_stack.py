@@ -8605,8 +8605,7 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
-# No pin or limit moves these, so an update kept the release an old installation came with. Each limit is
-# the first release without a serious flaw that a picture, a web server or a request can reach.
+# Nothing else raises these in an old installation. Each limit is the first release without the flaw.
 _SECURITY_FLOORS = (
     "pillow>=13.0.0",  # code execution by a picture (GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782)
     "brotli>=1.2.1",  # memory corruption by a web page (GHSA-9v8h-qqgm-4m35)
@@ -8617,7 +8616,6 @@ _SECURITY_FLOORS = (
 
 
 def _security_floor_specs() -> list[str]:
-    """The security floors an installed package is below. A missing package stays missing."""
     # Without its own environment this is the Python of a Colab notebook, which may have Pillow loaded already.
     if sys.version_info < (3, 10) or sys.prefix == sys.base_prefix:
         return []
@@ -8625,7 +8623,6 @@ def _security_floor_specs() -> list[str]:
     below = []
     for spec in _SECURITY_FLOORS:
         name, floor = spec.split(">=")
-        # Pillow 13 needs Python 3.11.
         if name == "pillow" and sys.version_info < (3, 11):
             continue
         installed = _installed_distribution_version(name)
@@ -8635,14 +8632,13 @@ def _security_floor_specs() -> list[str]:
 
 
 def _ensure_security_floors() -> None:
-    """Raises what an old installation still has below a security floor; nothing to do on a new one."""
     for spec in _security_floor_specs():
         if not pip_install_try(f"Raising {spec} (security)", spec):
             _note(f"warning: could not install {spec}; retrying on the next update")
 
 
 def _retry_security_floors() -> None:
-    """For an update that skips the dependency pass: tries again what the last one could not install."""
+    """For an update that skips the dependency pass."""
     global USE_UV
     if _uv_is_offline() or not _security_floor_specs():
         return

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An update raises packages with a known serious flaw that an old installation came with."""
-
 from __future__ import annotations
 
 import pathlib
@@ -26,7 +24,6 @@ OLD = {
 
 @pytest.fixture
 def venv(monkeypatch):
-    """A pretended installation in which pip_install_try installs the lowest version a spec allows."""
     installed: dict[str, str] = {}
     calls: list[str] = []
 
@@ -62,7 +59,6 @@ def test_newer_and_missing_packages_stay_as_they_are(venv) -> None:
 
 
 def test_a_colab_notebook_keeps_its_packages(venv, monkeypatch) -> None:
-    """Colab has no environment of its own: the notebook runs in this Python and may have imported Pillow."""
     installed, calls = venv
     installed.update(OLD)
     monkeypatch.setattr(ips.sys, "prefix", "/usr")
@@ -121,7 +117,7 @@ def test_both_scripts_try_again_when_they_skip_the_pass(script) -> None:
 
 
 def test_the_limits_agree_with_the_versions_windows_gets() -> None:
-    """Windows installs only versions that Smart App Control accepted: a higher limit could never be met."""
+    """A limit above the pin in constraints.txt could never be met there."""
     text = (ips.SINGLE_ENV / "constraints.txt").read_text(encoding = "utf-8")
     for spec in ips._SECURITY_FLOORS:
         name, floor = spec.split(">=")
