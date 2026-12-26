@@ -77,13 +77,18 @@ def test_other_launches_stay_as_they_are(cmd, own):
     assert lc._cuda_own_context_argv(cmd, own) == cmd
 
 
+@pytest.mark.parametrize("wsl", [False, True])
 @pytest.mark.parametrize("pending", [0, 768])
 @pytest.mark.parametrize("free", [1, 1512, 2048, 2300, 2560, 9000])
-def test_the_own_context_never_takes_the_floor_left_for_placement(small_card, free, pending):
+def test_the_own_context_never_takes_the_floor_left_for_placement(
+    monkeypatch, small_card, free, pending, wsl
+):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: wsl)
+    full = lc._CUDA_FIT_OWN_CONTEXT_WSL_MIB if wsl else OWN
     extra = lc._windows_cuda_fit_extra_mib(TOTAL, free, 0, [], pending)
     own = lc._cuda_own_context_room_mib(free, pending)
     assert CUDA_FREE - (1024 + pending + extra + own) >= lc._VRAM_FLOOR_RESERVE_MIB
-    assert own == OWN or free < 1024 + pending + lc._VRAM_FLOOR_RESERVE_MIB + OWN
+    assert own == full or free < 1024 + pending + lc._VRAM_FLOOR_RESERVE_MIB + full
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
@@ -153,3 +158,37 @@ def test_only_a_refusal_withdraws_the_margin(tmp_path, monkeypatch, small_card, 
         total, output = 16303, REFUSED
     cmds = _spawned(tmp_path, refuses_above = 0, output = output, total = total)
     assert {_fit_target(c) for c in cmds if _fit_target(c)} == {str(1024 + CUDA_FREE - 3000)}
+
+
+@pytest.mark.parametrize("total, cuda_free", [(TOTAL, CUDA_FREE), (24456, 22994)])
+def test_wsl_counts_another_process_on_every_card(
+    tmp_path,
+    monkeypatch,
+    windows_cuda,  # noqa: F811
+    total,
+    cuda_free,
+):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False))
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: [cuda_free])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    free = cuda_free - 5000
+    _b, linux = _launch(tmp_path, [(0, free, total)], 40 * GIB)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    _b, wsl = _launch(tmp_path, [(0, free, total)], 40 * GIB)
+    assert float(_fit_target(linux) or 1024) <= 1024
+    assert _fit_target(wsl) == "6024"  # 1024 + 5000
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_launch_measured_in_wsl(tmp_path):
+    import _launch_plan_harness as harness
+
+    # RTX 5090 with an 18 GB model on it: 299 MiB stayed free at a full context.
+    card = {"free_mib": 13834, "cuda_free_mib": 30927}
+    profiles = {"wsl": {**card, "wsl": True}, "linux": card}
+    cells = [f"cuda-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|{p}" for p in profiles]
+    [plans] = harness.plan_variants(tmp_path, [(cells, {"CUDA_VISIBLE_DEVICES": "0"})], profiles)
+    wsl, linux = (plans[c][2] for c in cells)
+    assert "--moe-cache-mib" in wsl
+    assert _fit_target(wsl) == str(1024 + 30927 - 13834 + 704)
+    assert float(_fit_target(linux) or 1024) <= 1024
