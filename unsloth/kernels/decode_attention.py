@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""softmax(Q K^T) V for one new token per row, straight from the decode cache [rows, 2, bsz, n_kv_heads, head_dim].
-
-The kernel reads the number of cached rows on the GPU while it runs. A CUDA graph that contains it therefore fits every
-length: one graph per decode step, with nothing to launch from Python between the layers."""
+"""One-token attention: the kernel reads the cached length on the GPU, so one CUDA graph fits every length."""
 
 import torch
 
@@ -20,7 +17,7 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows one program reads per step, programs that share the rows of one K / V head, warps of each.
+# Cache rows per step; programs that share the rows of one K / V head; warps of each.
 BLOCK = 32
 PARTS = 4
 WARPS = 2
@@ -49,7 +46,6 @@ if triton is not None:
         """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
-        # The query heads that share this K / V head: [PAD, D].
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
         # Q * scale before the product: it overflows later than (Q K^T) * scale.
         q = tl.load(q_at, mask = heads[:, None] < GROUPS, other = 0).to(tl.float32) * scale
@@ -89,7 +85,6 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
     ):
-        """One query head: its parts on the scale of the largest score, divided once."""
         head, group = tl.program_id(0) // GROUPS, tl.program_id(0) % GROUPS
         dims, parts = tl.arange(0, D), tl.arange(0, PARTS)
         row = part_ptr + ((head * PARTS + parts) * PAD + group) * (D + 2)
@@ -108,8 +103,7 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
 
 
 def decode_attention(Q, cache, keep, slot, scale):
-    """Q [bsz, n_heads, 1, head_dim]; cache [rows, 2, bsz, n_kv_heads, head_dim]; keep bool [bsz, rows], False for
-    padding; slot the cache row this step wrote, a device tensor. Returns [bsz, n_heads, 1, head_dim]."""
+    """keep: bool [bsz, rows], False for padding; slot: device tensor, the cache row this step wrote."""
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
