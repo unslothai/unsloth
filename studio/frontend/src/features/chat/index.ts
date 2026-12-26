@@ -643,7 +643,6 @@ export {
   subscribeDraft,
   composerDraftKey,
   draftMemoryIsOff,
-  keepDraftMemoryOff,
   moveDraftMemoryOff,
   composerPasteDraftKey,
   readComposerDraft,

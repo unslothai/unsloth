@@ -431,7 +431,6 @@ import {
   snapshotQueuedChatRunSettings,
   draftMemoryIsOff,
   flushComposerDraft,
-  keepDraftMemoryOff,
   moveDraftMemoryOff,
   latestDraft,
   NEW_CHAT_DRAFT_ID,
@@ -636,7 +635,7 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { useDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
+import { returnDraftMemoryOff, useDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
@@ -5409,7 +5408,7 @@ const Composer: FC<{
         justSentRef.current = null;
         const shown = stillOnScreen(unsentFrom.composer);
         const putBackIn = shown ? draftKeyRef.current : unsentFrom.draftKey;
-        if (putBackIn && unsentFrom.memoryOff && !unsentFrom.temporary) keepDraftMemoryOff(putBackIn, true);
+        if (putBackIn && unsentFrom.memoryOff && !unsentFrom.temporary) returnDraftMemoryOff(putBackIn);
         if (!shown) {
           const { draftKey } = unsentFrom;
           if (!draftKey || unsentFrom.temporary) return;

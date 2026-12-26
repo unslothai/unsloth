@@ -44,7 +44,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
         react,
         "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select(chat.getState()), chat) },
         "../utils/composer-draft": drafts,
-        "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles) },
+        "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles), draftFilesRead: () => !reading },
       })
     : {};
   const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "" };
@@ -115,7 +115,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       };
       return new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
     },
-    seedLink: async (link: string, text: string) => drafts.writeComposerDraft(drafts.composerDraftKey(link), text),
+    fillSlot: async (link: string, text: string) => drafts.writeComposerDraft(drafts.composerDraftKey(link), text),
     type: async (text: string) => {
       box.composerText = text;
       await settle();
@@ -500,7 +500,7 @@ test("text that waits in a new chat with Memory on does not take the choice of a
 test("a link opened from a new chat with Memory off still has it off, until it is switched on there", async () => {
   const tab = await openTab();
   await tab.switchMemory(true);
-  await tab.seedLink("query-1", "hello link");
+  await tab.fillSlot("query-1", "hello link");
   await tab.show({ link: "query-1" });
   assert.equal(tab.isOff(), true);
   await tab.switchMemory(false);
@@ -643,4 +643,61 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
   assert.equal(await switchOn(old), false, "the first tab has another file since");
   assert.equal(await switchOn(first), true);
+});
+
+test("a private file added while older files are still read keeps Memory off", async () => {
+  const tab = await openTab();
+  await tab.write({ file: "recipe.pdf" });
+  await tab.show({ link: "query-1" });
+  await tab.switchMemory(true);
+  const read = holdFiles();
+  await tab.show();
+  await tab.write({ file: "lease.pdf" });
+  assert.equal(tab.isOff(), true);
+  await read();
+  await tab.settle();
+  assert.equal(tab.isOff(), true);
+  assert.equal((await openTab()).isOff(), true);
+});
+
+test("a shared draft that a failed send puts back keeps its choice over what another tab saved", async () => {
+  const tab = await openTab({ share: true });
+  const other = await openTab({ share: true });
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  const fail = tab.failLater();
+  await tab.write({});
+  await tab.show({ thread: "the sent chat" });
+  await other.write({ text: "Written in another tab" });
+  fail();
+  await tab.show({ thread: "another chat" });
+  const late = await openTab({ share: true });
+  assert.deepEqual([late.text(), late.isOff()], ["Something private", true]);
+});
+
+test("a failed send switches Memory off in the new chat that gets its files back", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ file: "lease.pdf" });
+  const fail = tab.failLater();
+  await tab.write({});
+  await tab.show({ thread: "the sent chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), false);
+  fail();
+  await tab.settle();
+  await tab.write({ text: "Something else", file: "lease.pdf" });
+  assert.equal(tab.isOff(), true);
+  await tab.show({ thread: "another chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), true);
+});
+
+test("dictated words that arrive after the chat was left keep its choice", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.show({ thread: "another chat" });
+  await tab.fillSlot("__new__", "Something private");
+  await tab.show();
+  assert.deepEqual([tab.text(), tab.isOff()], ["Something private", true]);
 });

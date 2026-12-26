@@ -136,7 +136,7 @@ export function keepDraftMemoryOff(key: string, off: boolean): void {
   storeMemoryOff(key);
 }
 
-// Another tab may have stored a newer draft: its choice stays until this tab's draft replaces it.
+// Off is stored at once. On is stored only over this tab's own draft: another tab may have stored a private one.
 function storeMemoryOff(key: string): void {
   const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
@@ -145,7 +145,7 @@ function storeMemoryOff(key: string): void {
   const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
   const pastesAreOurs = () => JSON.stringify(readPasteDraft(pasteKey)) === JSON.stringify(latestPasteDraft(pasteKey));
   try {
-    if (off && textIsOurs()) storageFor(stored).setItem(stored, "1");
+    if (off) storageFor(stored).setItem(stored, "1");
   } catch {
     // This tab still has it.
   }
