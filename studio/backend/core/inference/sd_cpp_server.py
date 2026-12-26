@@ -228,6 +228,9 @@ class SdCppServer:
 
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:
         if self._vid_gen_features is None:
+            if self.port is None:
+                # Stopped: the render itself reports that, and restarts it.
+                return None
             try:
                 resp = self._client.get(f"{self.base_url}{_CAPABILITIES_PATH}", timeout = 10.0)
                 data = resp.json() if resp.status_code == 200 else {}
