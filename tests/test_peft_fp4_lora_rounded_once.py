@@ -273,7 +273,7 @@ def test_the_wider_packed_nvfp4_kernel_hands_over_its_float32_sum(monkeypatch):
         dtype = None,
     ):
         asked.append(dtype)
-        return exact[: X.shape[0]].to(dtype or X.dtype)
+        return exact[: X.shape[0]].to(dtype or X.dtype, copy = True)
 
     def no_decode(*_, **__):
         raise AssertionError("built the 16-bit weight")
