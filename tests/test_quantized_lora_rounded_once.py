@@ -168,7 +168,7 @@ def test_block_and_tensor_scales_keep_the_old_order(kind):
 
 def test_decoding_and_short_batches_keep_the_old_order(monkeypatch):
     W, state, dense = _base("row")
-    x, _, A, B = _tensors(dense)
+    x, _, A, B = (t.detach() for t in _tensors(dense))
     calls = []
     real = U.fp8_linear_add
     monkeypatch.setattr(
