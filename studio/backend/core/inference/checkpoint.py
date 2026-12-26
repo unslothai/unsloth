@@ -89,7 +89,11 @@ _TASK_UPDATE = re.compile(
 )
 _WORD = re.compile(rf"[{UNSPACED}]+|[{LATIN}]+|[^\W\d_{LATIN}{UNSPACED}]+")
 _ASKS = re.compile("[?？؟]")
+# A sentence with its end; a point inside a name or a number ends nothing.
+_SENTENCE = re.compile(r"(?:[^.!?\n。！？؟।]|[.!](?!\s|$))+([.!?\n。！？؟।]|$)")
 _NO_SPACES = re.compile(rf"[{UNSPACED}]")
+# Of the later statements on a line's subject: how many count, and the share of their words that must be about it.
+_MAX_ABOUT, _ABOUT = 3, 0.1
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 _CONTINUATION = "  "
@@ -160,22 +164,50 @@ def _subjects(text: str) -> list[str]:
     return found
 
 
-def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[int]]:
-    """For each reserved request the later ones on its subject, newest first."""
-    subjects = {index: _subjects(texts[index]) for index in sorted(texts, reverse = True)}
-    uses = Counter(word for words in subjects.values() for word in set(words))
-    most = max(3, len(subjects) // 4)
-    found: dict[int, list[int]] = {}
-    for request in reserved:
-        words = subjects[request]
-        found[request] = []
-        for index, others in subjects.items():
-            if index <= request or texts[index] == texts[request]:
-                break
-            shared = {word for word in set(words) & set(others) if uses[word] <= most}
-            if shared.difference(words[:1] if words[:1] == others[:1] else ()):
-                found[request].append(index)
-    return found
+def _only_asks(text: str) -> bool:
+    return _ASKS.search(text) is not None and all(
+        _ASKS.match(sentence.group(1))
+        for sentence in _SENTENCE.finditer(text)
+        if re.search(r"\w", sentence.group())
+    )
+
+
+def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
+    """For a request the later statements on its subject, the one that is most about it first."""
+    first: dict[int, set[str]] = {}
+    subjects: dict[int, set[str]] = {}
+    mentions: dict[str, list[int]] = {}
+    for index in sorted(texts, reverse = True):
+        words = _subjects(texts[index])
+        first[index], subjects[index] = set(words[:1]), set(words)
+        for word in subjects[index]:
+            mentions.setdefault(word, []).append(index)
+    most = max(3, len(texts) // 4)
+
+    @cache
+    def find(request: int) -> list[int]:
+        shared: dict[int, set[str]] = {}
+        for word in subjects[request]:
+            if len(mentions[word]) <= most:
+                for index in mentions[word]:
+                    if index > request:
+                        shared.setdefault(index, set()).add(word)
+        about: list[tuple[float, int]] = []
+        seen: set[str] = set()
+        for index in sorted(shared, reverse = True):
+            words = shared[index]
+            if texts[index] == texts[request]:
+                return []
+            if words <= first[index] & first[request] or _only_asks(texts[index]):
+                continue
+            share = len(words) / len(subjects[index])
+            # An older one counts when it tells of something else or is more about the subject.
+            if share >= _ABOUT and (words - seen or share > max(about)[0]):
+                about.append((share, index))
+                seen |= words
+        return [index for _, index in sorted(about, reverse = True)[:_MAX_ABOUT]]
+
+    return find
 
 
 def _pick(
@@ -184,77 +216,42 @@ def _pick(
     max_tokens: int,
     max_items: int,
     reserve_oldest: bool = False,
-    reserve_leading: int = 0,
+    worked: frozenset[int] = frozenset(),
 ) -> list[str]:
-    """The opening and its successor are reserved both or neither; a leading block is held whole."""
-
-    def _item(index: int) -> Optional[tuple[str, int]]:
-        return entries[index]
-
-    newest_position: dict[str, int] = {}
-    for index in range(len(entries)):
-        found = _item(index)
-        if found is not None:
-            newest_position[found[0]] = index
+    """With ``reserve_oldest`` by rank: the newest request, the opening, what changed it, the second one,
+    other statements, finished requests. No line stays without the later one that changes it."""
+    newest_position = {found[0]: index for index, found in enumerate(entries) if found}
 
     def _walk(order: list[int]) -> list[str]:
-        # Sort by position: with a reserved item, reversed(chosen) would invert supersession.
-        picked: list[tuple[int, str]] = []
-        seen: set[str] = set()
+        picked: dict[str, int] = {}
         spent = 0
         for index in order:
             if len(picked) >= max_items:
                 break
-            found = _item(index)
-            if found is None:
-                # Dedupe before charging cost, so a restated rule cannot exhaust the slots or budget.
+            item, cost = entries[index]
+            # Dedupe before charging cost, so a restated rule cannot exhaust the slots or budget.
+            if item in picked or spent + cost > max_tokens:
                 continue
-            item, cost = found
-            if item in seen:
-                continue
-            if spent + cost > max_tokens:
-                continue
-            picked.append((newest_position[item], item))
-            seen.add(item)
+            picked[item] = newest_position[item]
             spent += cost
-        return [item for _, item in sorted(picked)]
+        # By position: the order of the walk would invert supersession.
+        return sorted(picked, key = picked.__getitem__)
 
-    plain = list(reversed(range(len(entries))))
+    present = [index for index, found in enumerate(entries) if found]
+    if not reserve_oldest or not present:
+        return _walk(present[::-1])
 
-    def _takeable(index: int) -> bool:
-        found = _item(index)
-        return found is not None and found[1] <= max_tokens
+    @cache
+    def _sets_rule(index: int) -> bool:
+        return _CUMULATIVE_RULE.search(entries[index][0]) is not None
 
-    # If a partner exceeds the whole budget, still keep the opening: dropping it could leave the block empty.
-    if reserve_leading > 0:
-        unit = [index for index in range(reserve_leading) if _item(index) is not None]
-        spend = list(reversed(unit))
-    elif reserve_oldest:
-        oldest = next((i for i in range(len(entries)) if _item(i)), None)
-        successor = (
-            None
-            if oldest is None
-            else next((i for i in range(oldest + 1, len(entries)) if _item(i)), None)
-        )
-        unit = [] if oldest is None else [oldest] if successor is None else [oldest, successor]
-        spend = unit
-    else:
-        unit = []
-        spend = unit
-    if not unit:
-        return _walk(plain)
-
-    def _recent_first(indices: list[int], newest: list[int]) -> list[int]:
+    def _recent_first(order: list[int]) -> list[int]:
         """Defer older variants only after three requests vary the same number or calendar label."""
-        order = [i for i in indices if _takeable(i)]
-        if len(newest) + len(order) < 3:
-            return order
-
         samples: list[tuple[list[str], dict[int, tuple[str, str]]]] = []
         deferred: set[str] = set()
-        for index in newest + order:
+        for index in order:
             text = entries[index][0]
-            if _CUMULATIVE_RULE.search(text):
+            if _sets_rule(index):
                 continue
             words = re.findall(r"\d+|[^\d\s]+", text.casefold())
             if len(words) < 2:
@@ -284,47 +281,47 @@ def _pick(
 
         return sorted(order, key = lambda i: entries[i][0] in deferred)
 
-    latest = set(newest_position.values())
+    opening = present[0]
+    takeable = _recent_first(
+        [i for i in sorted(newest_position.values(), reverse = True) if entries[i][1] <= max_tokens]
+    )
+    texts = {index: entries[index][0] for index in {*present[:2], *takeable}}
+    about = _later_about(texts)
+    updates = [index for index in takeable if _TASK_UPDATE.search(texts[index])]
 
-    def _after(index: int) -> list[int]:
-        # On retry, rank fresh and carried requests together so repeats spanning both still count.
-        return _recent_first([i for i in plain if i > index and i in latest], [])
-
-    recent = _after(unit[-1])
-    if reserve_leading:
-        # The newest fresh request can complete a series in the prior block.
-        spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
-    updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
-    order = recent[:1] + spend + updates + recent[1:]
-    chosen = _walk(order)
-
-    def _lacks(index: int, needed: list[int]) -> bool:
-        return _item(index)[0] in chosen and any(
-            _takeable(i) and _item(i)[0] not in chosen for i in needed
+    def _finished(index: int) -> bool:
+        """An answered question, or a request the tools were used for that sets no rule."""
+        return _only_asks(texts[index]) or (
+            index in worked and not _sets_rule(index) and index not in updates
         )
 
-    # Whole or nothing: half a unit carries the abandoned request without its correction.
-    if _lacks(unit[0], unit[1:]):
-        order = _after(unit[0])
-        chosen = _walk(order)
-    needs: dict[int, list[int]] = {}
-    owed: list[int] = []
-    for i, later in _later_about(unit, {i: entries[i][0] for i in unit + recent}).items():
-        # A question may only ask about the subject, so the newest non-question counts too.
-        newest = later[:1] + [j for j in later if not _ASKS.search(entries[j][0])][:1]
-        if _item(i)[0] in chosen:
-            owed += newest
-        needs[i] = newest + [j for j in later if _item(j)[0] in chosen]
-    if all(_item(i)[0] in chosen for i in owed):
-        return chosen
-    order = recent[:1] + owed + order
-    needs[unit[0]] += unit[1:]
+    finished = {index for index in takeable if _finished(index)}
+    statements = [index for index in takeable if index not in finished]
+    # A change ranks with the statement that it changes, whatever else it asked for.
+    changes = {i for index in (opening, *statements[: 2 * max_items]) for i in about(index)}
+    recent = takeable[:1] + sorted(takeable[1:], key = lambda i: i in finished and i not in changes)
+    first = [*recent[:1], opening]
+    for index in (*about(opening), *updates[:1], *(i for i in present[1:2] if i not in finished)):
+        first += [*about(index), index]
+    first += updates
+    left_out: set[str] = set()
+
+    def _outdated(text: str, chosen: list[str]) -> bool:
+        later = about(opening if text == texts[opening] else newest_position[text])
+        needed = {texts[i] for i in later if entries[i][1] <= max_tokens}
+        missing = needed.difference(chosen)
+        # Not waiting for a change that is outdated itself, unless the opening would stand without any.
+        return not missing <= left_out or text == texts[opening] and missing == needed != set()
+
     while True:
-        chosen = _walk(order)
-        stale = [i for i in needs if i in order and _lacks(i, needs[i])]
+        chosen = _walk([index for index in (*first, *recent) if texts[index] not in left_out])
+        if first and texts[opening] not in chosen:
+            first = []
+            continue
+        stale = {text for text in chosen if _outdated(text, chosen)}
         if not stale:
             return chosen
-        order = [i for i in order if i not in stale]
+        left_out |= stale
 
 
 def _select_items(
@@ -351,11 +348,17 @@ def _select_items(
         item = _neutralise(text)
         return item, estimate_message({"role": "user", "content": item})
 
+    groups = group_turns(evicted)
     return _pick(
-        [_entry(group) for group in group_turns(evicted)],
+        [_entry(group) for group in groups],
         max_tokens = max_tokens,
         max_items = max_items,
         reserve_oldest = reserve_oldest,
+        worked = frozenset(
+            index - 1
+            for index, group in enumerate(groups)
+            if group[0].get("tool_calls") and groups[index - 1][-1].get("role") == "user"
+        ),
     )
 
 
@@ -448,8 +451,7 @@ def _recap(
         [(item, estimate_message({"role": "user", "content": item})) for item in items],
         max_tokens = max_tokens,
         max_items = max_items,
-        reserve_oldest = client_history,
-        reserve_leading = 0 if client_history else carried,
+        reserve_oldest = client_history or carried > 0,
     )
 
 
