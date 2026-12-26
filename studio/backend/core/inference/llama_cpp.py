@@ -60214,6 +60214,17 @@ class LlamaCppBackend:
                 _kv_resident_pair: list = []
                 _spill_chain_batch_pair: list = []
 
+                def _tensor_crash_loads_layer() -> bool:
+                    # A crash reload calls load_model without the route's layer fallback; Auto brings its own.
+                    return (
+                        self._tensor_parallel
+                        and tensor_split_fallback_enabled()
+                        and (
+                            self._auto_tensor_parallel
+                            or not getattr(_AUTO_RECOVERY_LOAD, "active", False)
+                        )
+                    )
+
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to five launches (first, ROCm env correction, no-MoE-cache retry, --fit
                     recovery, mmap after a system-memory refusal); separate flags keep a library mix from spending the fit slot, so a
@@ -61954,7 +61965,7 @@ class LlamaCppBackend:
                             )
                             if (
                                 _studio_chose_ctx
-                                and not self._tensor_parallel  # the layer split keeps the context
+                                and not _tensor_crash_loads_layer()  # it keeps the context
                                 and _startup_crashed
                                 and not _capability_crash
                                 and _ctx_halvings < _CTX_HALVE_MAX
@@ -63042,15 +63053,14 @@ class LlamaCppBackend:
                     kv_cache_unified = _kv_unified_from_args(cmd)
                     healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
-                # The retries below turn flash attention off, which --split-mode tensor refuses, or drop
-                # the drafter; a layer split keeps both. Not latched: the cause is unknown.
+                # A layer split keeps the drafter, which the retries below drop. Not latched: the cause is unknown.
                 def _raise_tensor_crash(what: str) -> NoReturn:
                     self._kill_process()
                     raise RuntimeError(
                         f"llama-server {what} with --split-mode tensor; retrying with layer split."
                     )
 
-                if not healthy and self._tensor_parallel and not _load_cancelled():
+                if not healthy and _tensor_crash_loads_layer() and not _load_cancelled():
                     _proc_ts = self._process  # snapshot: re-reading races the teardown
                     _ts_crash_rc = _proc_ts.poll() if _proc_ts is not None else None
                     _ts_crash_out = "\n".join(self._stdout_lines)
@@ -63096,6 +63106,7 @@ class LlamaCppBackend:
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
                         if self._is_signal_crash(_fa_rc)
+                        and not self._tensor_parallel  # needs flash attention
                         and not self._is_gpu_memory_start_failure(_crash_out)
                         and not _projector_refused
                         else None
@@ -63177,7 +63188,9 @@ class LlamaCppBackend:
                 ):
                     _proc_snap4 = self._process  # snapshot: re-reading races the teardown
                     _probe_rc = _proc_snap4.poll() if _proc_snap4 is not None else None
-                    if self._is_signal_crash(_probe_rc) or self._is_abort_exit(_probe_rc):
+                    if _tensor_crash_loads_layer() and (
+                        self._is_signal_crash(_probe_rc) or self._is_abort_exit(_probe_rc)
+                    ):
                         _raise_tensor_crash("crashed on the first MTP decode")
                     healthy = False
                     logger.warning(
