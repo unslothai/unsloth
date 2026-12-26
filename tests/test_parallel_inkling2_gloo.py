@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 LoRA (attention Linears + routed experts through PEFT target_parameters) on a 2-rank gloo CPU world
-vs one process, fp32: DDP and native FSDP2 (fsdp2_native.shard_model, every decoder layer a unit; Inkling-2-Mini's
-looped layers run three times per forward under the FSDP2 hooks) match the reference losses and step-0 LoRA
-gradients (tensor parallel: tests/test_tp_inkling2_gloo.py; pipeline parallel: tests/test_pp_inkling2_gloo.py)."""
 
 import multiprocessing
 import os
@@ -12,9 +8,7 @@ if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    # A spawned rank runs without the conftest's CUDA spoof but inherits its UNSLOTH_DISABLE_CPU_FALLBACK=1, and
-    # the UNSLOTH_ZOO_DISABLE_GPU_INIT=1 earlier tests in the worker leave set (zoo then answers "cpu" without
-    # its CPU fallback): the Inkling 2 residual kernels import unsloth.kernels, whose device check refuses both.
+    # Spawned ranks lack the CUDA spoof, so these env values would make unsloth.kernels' device check fail.
     os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "0"
     os.environ.pop("UNSLOTH_ZOO_DISABLE_GPU_INIT", None)
 
@@ -125,7 +119,6 @@ def build(loop, reentrant = None):
     torch.manual_seed(1)
     model = get_peft_model(model, lora)
     if reentrant is not None:
-        # Gradient checkpointing with Unsloth's checkpointed loop message residual (Mini).
         model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs = {"use_reentrant": reentrant}
         )
@@ -282,7 +275,6 @@ def _worker(rank, world, port, tmp, kwargs):
     except Exception as exc:
         import traceback
 
-        # The innermost frames and the device route variables, so a rank's refusal names its cause.
         route = {k: os.environ.get(k) for k in _DEVICE_ROUTE_ENV}
         frames = "".join(traceback.format_exc().splitlines(keepends = True)[-12:])
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + f"\n{route}\n{frames}"}
@@ -332,16 +324,13 @@ def test_data_parallel_matches_one_process(mode, loop):
         assert results[0]["units"] > 12  # one unit per decoder layer plus the root
 
 
-# DDP with reentrant checkpointing is left out: the looped layers run each parameter several times per forward, which
-# stock DDP rejects ("mark a variable ready only once") with or without the message checkpoint.
+# DDP rejects reentrant checkpointing here: looped layers reuse parameters ("ready only once").
 @pytest.mark.parametrize("mode,reentrant", [("ddp", False), ("fsdp2", False), ("fsdp2", True)])
 def test_data_parallel_message_checkpoint_matches_one_process(mode, reentrant):
-    # Inkling-2-Mini under gradient checkpointing, with the loop message residual checkpointed (recomputed in
-    # backward) on both ranks and in the reference.
     results = _spawn(mode = mode, loop = True, reentrant = reentrant)
     assert all(r is not None and "error" not in r for r in results), results
     (ref_losses, ref_grads), (losses, grads) = results[0]["ref"], results[0]["got"]
-    # 6 loop layers x 2 later passes, forward + backward recompute, 2 steps, reference and parallel model.
+    # Lower bound: 6 loop layers x 2 later passes, forward + recompute, 2 steps, 2 models.
     assert results[0]["recomputed"] >= 2 * 2 * 6 * 2 * 2, results[0]["recomputed"]
     assert losses == pytest.approx(ref_losses, rel = 1e-5)
     assert set(grads) == set(ref_grads) and any(".experts." in n for n in grads)

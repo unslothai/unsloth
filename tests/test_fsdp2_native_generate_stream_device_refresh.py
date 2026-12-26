@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 generate streams decoder blocks through a `layers._unsloth_block_swap` stand-in.
-
-refresh_moved_layer_devices used to skip any block swap, so rank 1 kept the stale load device
-(cuda:0) next to weights gathered on cuda:1. Only a swapper that parks weights off device may skip.
-CPU only: fake parameters report the devices."""
-
 import ast
 import os
 import sys
@@ -21,7 +15,7 @@ _FUNCS = ("refresh_moved_layer_devices", "_device_of_parameters")
 
 
 def _refresh_helper(calls):
-    """refresh_moved_layer_devices from _utils.py without importing the unsloth package (needs a GPU)."""
+    """Loaded from source because importing the unsloth package needs a GPU."""
     path = os.path.join(REPO, "unsloth", "models", "_utils.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in _FUNCS]
@@ -52,8 +46,6 @@ def _refresh_helper(calls):
 
 
 class _Layer:
-    """Published on cuda:0 at load; its (sharded) weights now live on cuda:1."""
-
     def __init__(self):
         self.__dict__["_per_layer_device"] = torch.device("cuda", 0)
 
@@ -62,7 +54,7 @@ class _Layer:
 
 
 class _HostSwap:
-    indices = (1,)  # offload_layers: block 1 lives in host RAM behind placeholders
+    indices = (1,)  # offload_layers: block 1 is in host RAM
 
 
 def test_streaming_stand_in_keeps_the_device_repair():
@@ -77,7 +69,7 @@ def test_streaming_stand_in_keeps_the_device_repair():
 
         calls.clear()
         layers = [_Layer() for _ in range(3)]
-        refresh(layers, _HostSwap())  # real host block swap: placeholders are left alone
+        refresh(layers, _HostSwap())
         assert calls == []
         refresh(layers, None)
         assert len(calls) == 3
@@ -86,10 +78,8 @@ def test_streaming_stand_in_keeps_the_device_repair():
 
 
 class _OffloadedUnit:
-    """A block unit whose shards sit on the host (CPUOffloadPolicy); unshard() gathers onto cuda:1."""
-
     def __init__(self):
-        self.__dict__["_per_layer_device"] = torch.device("cuda", 0)  # published at load
+        self.__dict__["_per_layer_device"] = torch.device("cuda", 0)
         self.__dict__["_per_layer_device_index"] = 0
         self.device = torch.device("cpu")
 
@@ -111,6 +101,4 @@ def test_streaming_enter_publishes_the_gathered_device():
     assert unit.__dict__["_per_layer_device"] == torch.device("cuda", 1)
     assert unit.__dict__["_per_layer_device_index"] == 1
     stream.leave(0)
-    assert unit.__dict__["_per_layer_device"] == torch.device(
-        "cuda", 1
-    )  # where the next gather lands
+    assert unit.__dict__["_per_layer_device"] == torch.device("cuda", 1)

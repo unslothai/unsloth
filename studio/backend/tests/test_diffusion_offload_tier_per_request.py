@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whole-module vs streamed offload chosen per request."""
-
 from __future__ import annotations
 
 import sys
@@ -50,7 +48,6 @@ def _whole(pipe, steps, **kw):
 
 
 def test_streamed_load_records_the_probe_for_requests(monkeypatch):
-    """RTX PRO 6000 at 4 steps streams and keeps the probe; a card that priced whole keeps the #15129 plan."""
     flat = _klein_above_floor(monkeypatch)
     refined, plan = _priced(monkeypatch, 12544, flat, steps = 4, card = "rtx_pro_6000")
     assert plan.offload_policy == dm.OFFLOAD_GROUP
@@ -80,7 +77,6 @@ def test_streamed_load_records_the_probe_for_requests(monkeypatch):
 
 
 def test_request_step_count_picks_the_tier():
-    """The measured RTX PRO 6000 calls: streamed at 2 and 4 steps, whole at 8."""
     pipe = _tier_pipe("rtx_pro_6000")
     assert [_whole(pipe, n) for n in (1, 2, 4, 8, 16)] == [False, False, False, True, True]
 
@@ -171,7 +167,7 @@ def _learned(monkeypatch):
 
 
 def test_request_gate_prices_and_reads_the_eager_peak(_learned):
-    """A deferred compile tier records no peak: the eager renders' pre-decode peak sizes the pinned call."""
+    """A deferred compile tier records no peak, so the eager renders' pre-decode peak is used."""
     state = _state()
     state.pipe._unsloth_peak_identity = LOADED
     whole, streamed, activation = _request(state)
@@ -224,7 +220,6 @@ def test_request_gate_without_a_learned_peak_streams(_learned, monkeypatch):
 
 
 def test_request_gate_declines_condition_images(_learned):
-    """Condition-image requests stream."""
     state = _state()
     state.pipe._unsloth_peak_identity = LOADED
     assert (
@@ -243,7 +238,6 @@ def test_request_gate_declines_condition_images(_learned):
 
 
 def test_request_gate_reads_the_workflow_peak(_learned):
-    """An img2img request is sized from the peak recorded under its own workflow, never the text-to-image one."""
     state = _state()
     state.pipe._unsloth_peak_identity = LOADED
     out = dif._whole_tier_for_request(
@@ -261,7 +255,7 @@ def test_request_gate_reads_the_workflow_peak(_learned):
 
 
 def test_the_request_gate_prices_the_largest_chunk():
-    """The tier is priced on the forward the request runs, not the activation guard's singleton floor."""
+    """Price the forward the request runs, not the activation guard's singleton floor."""
     import inspect
 
     src = inspect.getsource(dif)
@@ -309,7 +303,6 @@ def _cuda_net():
 
 
 def test_pin_for_call_is_bit_identical_and_streams_again():
-    """Every group resident for the call, same output, then the exact pre-call placement (same host tensors)."""
     torch, net, x, ref = _cuda_net()
     pipe = types.SimpleNamespace(transformer = net, components = {"transformer": net})
     hosts = {id(p): p.data for p in net.blocks.parameters()}
@@ -320,7 +313,7 @@ def test_pin_for_call_is_bit_identical_and_streams_again():
     for _ in range(2):
         assert torch.equal(net(x.cuda()).cpu(), ref)
     release()
-    release()  # idempotent
+    release()
     assert all(p.device.type == "cpu" for p in net.blocks.parameters())
     assert all(p.data.data_ptr() == hosts[id(p)].data_ptr() for p in net.blocks.parameters())
     assert not getattr(net, "_unsloth_resident_room", None)
@@ -349,7 +342,7 @@ def test_pin_for_call_needs_the_room(monkeypatch):
 def test_request_gate_keeps_the_eager_key_once_the_profile_rewrites_the_load_key(
     _learned, monkeypatch
 ):
-    """The deferred profile rewrites the load's key and nothing records after capture: the eager key is remembered."""
+    """The deferred profile rewrites the load's key and nothing records after capture."""
     live = {"id": ("flux.2-klein", *RECORDED)}
     monkeypatch.setattr(dif, "_live_peak_identity", lambda state: live["id"])
     state = _state()
@@ -375,7 +368,6 @@ def test_low_vram_never_runs_the_denoiser_whole_for_a_request(_learned, monkeypa
 
 
 def test_whole_module_offload_clears_a_graph_free_placement(monkeypatch):
-    """A graph-free group placement replaced by whole-module offload no longer keeps CUDA graphs off."""
     flat = _klein_above_floor(monkeypatch)
     refined, _ = _priced(monkeypatch, 12544, flat, steps = 4, card = "rtx_pro_6000")
     import torch

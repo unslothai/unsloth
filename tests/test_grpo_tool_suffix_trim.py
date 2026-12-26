@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL `_get_tool_suffix_ids` run through Unsloth's source edit (unsloth/gemma-4 EOS <turn|> dummy tool-call leak)."""
-
 import ast
 import os
 import re
@@ -13,7 +11,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RL_REPLACEMENTS = os.path.join(ROOT, "unsloth", "models", "rl_replacements.py")
 
-# TRL main / 1.14 - 1.18 `GRPOTrainer._get_tool_suffix_ids` (text-only branch; the VLM branch is unchanged).
+# TRL main / 1.14 - 1.18 GRPOTrainer._get_tool_suffix_ids, text-only branch.
 TRL_SOURCE = '''
 def _get_tool_suffix_ids(self, tool_messages):
     """Get token IDs for tool result formatting by using a minimal dummy conversation."""
@@ -53,7 +51,6 @@ def _get_tool_suffix_ids(self, tool_messages):
 
 
 def _load_edit():
-    """Load trainer__get_tool_suffix_ids and its regex from rl_replacements.py without importing unsloth."""
     src = open(RL_REPLACEMENTS, encoding = "utf-8").read()
     tree = ast.parse(src)
     keep = []
@@ -73,8 +70,7 @@ def _load_edit():
 
 
 class _ToyTokenizer:
-    """One token per piece. Two families: "chatml" (turn ends <|im_end|>\\n) and "gemma4" (turn ends <turn|>\\n,
-    a tool call ends <|tool_response> with no <turn|>, the tool result continues the same model turn)."""
+    """In "gemma4", <|tool_response> ends a tool call without <turn|>; the model turn continues."""
 
     def __init__(self, family, eos):
         self.family = family
@@ -163,7 +159,6 @@ def _bind(source):
 
 
 def _reference_suffix(tok, stop_ids):
-    """What the template itself renders after the sampled tool call (the first stop token of the assistant turn)."""
     prompt = [{"role": "user", "content": "weather in Paris?"}]
     call = {
         "role": "assistant",
@@ -203,7 +198,6 @@ def test_edited_suffix_matches_template(family, eos, stops):
 
 
 def test_unedited_trl_duplicates_the_dummy_call_for_turn_eos():
-    """The flip: TRL's own trim on unsloth/gemma-4's EOS puts a dummy tool call into the suffix."""
     tok = _ToyTokenizer("gemma4", "<turn|>")
     stop_ids = {tok._id(s) for s in ("<eos>", "<turn|>", "<|tool_response>")}
     tool, want = _reference_suffix(tok, stop_ids)
@@ -225,7 +219,6 @@ def test_registered_for_grpo_and_distillation():
 
 @pytest.mark.parametrize("filename", ["grpo_trainer.py", "distillation_trainer.py"])
 def test_edit_matches_installed_trl(filename):
-    """Where the installed TRL has the tool loop, the edit must still find TRL's trim (read from source, no import)."""
     import importlib.util
 
     spec = importlib.util.find_spec("trl")

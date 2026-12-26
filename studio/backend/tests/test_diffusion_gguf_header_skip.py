@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The diffusion header reader skips a tokenizer in one buffered walk and answers as an entry-by-entry skip."""
-
 from __future__ import annotations
 
 import struct
@@ -31,7 +29,7 @@ def _gguf(tokens: list[bytes], truncate: int = 0) -> bytes:
 
 
 def _per_entry_skip(f, vtype: int) -> bool:
-    """The reader's skip before the buffered walk: one read per string."""
+    """Reference entry-by-entry skip, one read per string."""
     if vtype == 9:
         atype, alen = struct.unpack("<IQ", f.read(12))
         if atype == 8:

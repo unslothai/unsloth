@@ -145,8 +145,9 @@ def test_an_idle_render_stops_for_a_request_and_leaves_no_trace():
 
 
 def test_a_teardown_waits_until_a_failed_pass_let_go_of_the_model(quick):
-    import gc
     import weakref
+
+    from utils.hardware.hardware import _collect_garbage
 
     started, go = threading.Event(), threading.Event()
 
@@ -169,7 +170,7 @@ def test_a_teardown_waits_until_a_failed_pass_let_go_of_the_model(quick):
     del state
     threading.Timer(0.1, go.set).start()
     bg.wait_after_load_pass()
-    gc.collect()
+    _collect_garbage()  # as an unload does: a plain gc.collect() does nothing while another thread collects
     assert gone() is None
     thread.join(10)
 
@@ -346,15 +347,16 @@ def test_stop_ends_the_users_image_that_waits_for_the_real_pass(passing):
 
 
 def test_a_teardown_during_the_pass_frees_the_model(passing):
-    import gc
     import weakref
+
+    from utils.hardware.hardware import _collect_garbage
 
     b = passing.b
     gone = [weakref.ref(b._state), weakref.ref(b._state.pipe.transformer.blocks[0])]
     threading.Timer(0.2, passing.go.set).start()
     with b._model_transition_slot():
         b._state = None
-        gc.collect()
+        _collect_garbage()
         assert [ref() is None for ref in gone] == [True, True]
 
 
@@ -504,8 +506,7 @@ def test_a_request_stops_a_compiling_pass_between_two_blocks_and_keeps_what_it_c
 
 
 def test_a_request_stops_the_pass_between_two_streamed_blocks(engine, compiles):
-    """Streamed blocks compile below their offload hook and have no compiled call of their own: the pass ran on to the
-    end of its step, about 3 s in which a request, Stop or an unload waited (FLUX.3 klein int8, RTX 4090)."""
+    """Streamed blocks have no compiled call of their own."""
     b, state = engine.b, engine.state
     state.after_load = "compile"
     count, backend = compiles

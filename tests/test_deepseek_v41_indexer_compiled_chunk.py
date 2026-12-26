@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 indexer under torch.compile: past one chunk's budget the score is still query-chunked (one opaque op
-runs the eager loop); within it the single traced chunk stays. Indices and candidate mask equal the eager path's
-either way (CPU, aot_eager)."""
 
 import os
 import sys
@@ -29,7 +26,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.parametrize("chunk", [None, 7])
 def test_compiled_indexer_is_chunked_and_matches_eager(monkeypatch, chunk, small_budget):
     if small_budget:
-        # A few rows per chunk, so the compiled forward takes the opaque chunked op.
         monkeypatch.setattr(dsv41_modeling, "_INDEXER_SCORE_BUDGET", 64 * 8)
     if chunk is None:
         monkeypatch.delenv(CHUNK_ENV, raising = False)
@@ -63,11 +59,9 @@ def test_compiled_indexer_is_chunked_and_matches_eager(monkeypatch, chunk, small
             compiled = torch.compile(module.forward, backend = "aot_eager", dynamic = True)(
                 *args, shared = shared_compiled
             )
-            # The compiled call reached the eager loop through the op, with the row chunks computed inside it.
             assert len(seen) == n_eager + 1
             assert seen[-1] > 1 if chunk is None else seen[-1] == -(-SEQ // chunk), seen
         else:
-            # Within the budget: the single chunk is traced (the recording wrapper is not called at run time).
             compiled = torch.compile(module.forward, backend = "aot_eager", dynamic = True)(
                 *args, shared = shared_compiled
             )
@@ -87,7 +81,7 @@ def test_row_ranges_follow_the_budget():
 
 @pytest.mark.parametrize("candidate_source", [True, False])
 def test_select_op_matches_its_fake(monkeypatch, candidate_source):
-    # 37 compressed positions with block size 4: a single chunk's candidate mask is a non-contiguous slice.
+    # 37 positions, block size 4: a single chunk's candidate mask is a non-contiguous slice.
     monkeypatch.delenv(CHUNK_ENV, raising = False)
     torch.manual_seed(0)
     q, k, w = torch.randn(1, 40, 2, 8), torch.randn(1, 37, 8), torch.randn(1, 40, 2)

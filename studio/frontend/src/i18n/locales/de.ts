@@ -109,6 +109,7 @@ export const de = {
     revealFolder: "Im Ordner anzeigen",
     pathCopied: "Pfad kopiert",
     contentsCopied: "Inhalt kopiert",
+    versionNotKept: "Die Version von {name} aus dieser Antwort wurde nicht aufbewahrt. Dies ist die, die jetzt im Projektordner liegt.",
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
@@ -3899,6 +3900,8 @@ export const de = {
             matplotlib: "Matplotlib-Schriften-Cache",
             vllm: "vLLM-Cache",
             unslothCompiled: "Kompilierte Unsloth-Module",
+            mlxDiffusion: "Für den Mac konvertierte Bildmodelle",
+            unslothFp8: "In FP8 umgewandelte Modelle",
             hfXet: "Hugging Face-Übertragungs-Cache",
             hfAssets: "Hugging Face-Asset-Cache",
             hfDatasets: "Hugging Face-Datensatz-Cache",
@@ -4281,6 +4284,8 @@ export const de = {
         size: "{used} / {max} KB",
         save: "Speichern",
         saved: "Gedächtnis gespeichert",
+        changedElsewhere: "Dieser Text wurde an anderer Stelle geändert, deshalb wurde deiner nicht gespeichert. Der gespeicherte Text steht unten. Speichere erneut, um ihn durch deinen zu ersetzen, oder brich ab, um ihn zu behalten.",
+        savedText: "Gespeicherter Text",
         loadError: "Gedächtnis konnte nicht geladen werden.",
         saveError: "Gedächtnis konnte nicht gespeichert werden.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md gedächtnis erinnern merken personalisierung profil notizen",
@@ -4985,6 +4990,8 @@ export const de = {
         dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Dateien in anderen Ordnern des Containers werden nicht kopiert. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
         dockerCopyDataCommand: "Docker-Kopierbefehl",
         dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
+        dockerModelsNotKept: "Heruntergeladene Modelle liegen weder auf einem benannten Volume noch in einem Ordner des Hosts und gehen deshalb verloren, wenn dieser Container entfernt wird. Mit der folgenden Volume-Option bleiben die Modelle erhalten, die Sie danach herunterladen. Das Volume ist anfangs leer und bringt Ihre jetzigen Modelle nicht zurück.",
+        dockerPullAndAddVolume: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu, ergänzt um die folgende Volume-Option:",
         dockerVolumeOption: "Volume-Option für docker run",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:
@@ -6317,7 +6324,7 @@ export const de = {
       presencePenalty: "Präsenzstrafe",
       modelDefaultHint: "Aus: Es gilt die Einstellung des Chats.",
       webFetch: "Webseiten lesen",
-      webFetchHint: "Lässt neue Chats Links öffnen und lesen.",
+      webFetchHint: "Lässt neue Chats Links öffnen und lesen. Schaltet „Suche“ ein, wenn das Modell sie braucht.",
       deepResearch: "Tiefenrecherche",
       deepResearchHint: "Schaltet Tiefenrecherche in neuen Chats ein.",
       settings: "Einstellungen",
@@ -7740,6 +7747,7 @@ export const de = {
     skippedUpdates: "Die Updates für {components} vorerst übersprungen",
     vulkanFaster: "Über 10 % schneller",
     noRestart: "Kein Neustart nötig",
+    takenBack: "{component} {version} hat einen Fehler und wurde zurückgezogen. Das Update kehrt zu {target} zurück.",
     downloadSize: "{size} Download",
     backendChange: "Backend {change}",
     updating: "{component} wird aktualisiert...",
@@ -8253,6 +8261,10 @@ export const de = {
         "Keine passende DFlash-Sidecar-Datei gefunden. Lege die zugehörige dflash-*.gguf neben das Modell und lade das Modell dann neu.",
       dflashNotFoundRemote:
         "Die DFlash-Sidecar-Datei konnte nicht heruntergeladen werden, daher läuft dieses Modell ohne spekulative Dekodierung. Prüfe das Netzwerk oder den Zugriff auf Hugging Face und lade es dann neu.",
+      drafterNotPublished:
+        "Das Repository dieses Modells enthält keinen {drafter}-Drafter, daher läuft es ohne spekulative Dekodierung. Wähle unter „Spekulative Dekodierung“ Auto oder eine andere Methode.",
+      mtpNotInModel:
+        "Dieses Modell hat weder einen MTP-Kopf noch einen MTP-Drafter, daher wird MTP nicht verwendet. Wähle unter „Spekulative Dekodierung“ Auto oder eine andere Methode.",
       mtpNotFoundLocal:
         "Dieses lokale Modell unterstützt MTP, aber es wurde keine passende Drafter-Datei gefunden. Lege die zugehörige mtp-*.gguf neben das Modell oder in dessen MTP-Ordner und lade das Modell dann neu.",
       mtpNotFoundRemote:
@@ -8816,6 +8828,7 @@ export const de = {
       fastVerifyHint: "Beschleunigt die spekulative Dekodierung durch schnellere Prüfung der Drafter-Tokens. Antworten können leicht von normaler Dekodierung abweichen, bei jedem Lauf auf dieselbe Weise. Gilt nur, wenn ein Drafter geladen wird; eine Änderung lädt neu.",
       ggufHint: "Schnellere Generierung. Auto wählt die beste Strategie für Modell und Plattform, oder wähle eine, um sie zu erzwingen. DSpark und DFlash laden eine Drafter-Sidecar-Datei herunter (etwa 11 GB bzw. 1,5 GB) und tauschen VRAM gegen Geschwindigkeit; MTP und ngram verändern die Ausgabe nicht.",
       ggufDraftTokensHint: "Max. Draft-Tokens pro Schritt. Leer lassen für den Standard (2 oder 3, je nach Strategie und Gerät).",
+      noDrafter: "Für dieses Modell gibt es keinen {drafter}-Drafter.",
     },
     npu: {
       powerSaver: "Energiesparen",
@@ -9766,11 +9779,13 @@ export const de = {
         contextWindow: "Die Antwort hat das Kontextfenster des Modells gefüllt.",
         empty: "Das Modell hat eine leere Antwort zurückgegeben.",
         quoteCut: "Diese Antwort wurde möglicherweise zu früh beendet.",
+        repeating: "Gestoppt, weil das Modell immer wieder denselben Text wiederholt hat.",
       },
       remedy: {
         contextWindow: "Starte einen neuen Chat oder kürze diesen, um weiterzumachen.",
         empty: "Versuche es erneut oder wähle ein anderes Modell.",
         quoteCut: "Das Modell hat beim Zitieren möglicherweise ein Spezial-Token ausgegeben. Schreibe Spezial-Tokens mit einem Leerzeichen darin, etwa < |im_end|> oder < end_of_turn>, bitte das Modell, dasselbe zu tun, und versuche es erneut.",
+        repeating: "Die bisherige Antwort bleibt erhalten. Versuche es erneut oder verringere den Denkaufwand.",
       },
     },
     infoHint: {
@@ -9833,6 +9848,27 @@ export const de = {
     newFolder: "Neuer Ordner",
     folderName: "Ordnername",
     confirm: "Diesen Ordner verwenden",
+  },
+  recipePackages: {
+    title: "Data Recipes wird eingerichtet",
+    body: "Data Recipes braucht noch einige Pakete. Das passiert nur einmal und dauert etwa eine halbe Minute, danach geht es mit deinem Rezept weiter.",
+    preparing: "Wird vorbereitet...",
+    waiting: "Eine andere Installation muss erst fertig werden...",
+    downloading: "{packages} wird heruntergeladen...",
+    installing: "Wird installiert...",
+    failedTitle: "Data Recipes konnte nicht eingerichtet werden",
+    offline: "Unsloth konnte den Paketserver nicht erreichen. Prüfe deine Internetverbindung.",
+    diskFull: "Es ist nicht genug Speicherplatz frei.",
+    failed: "Die Installation wurde nicht fertig. Einzelheiten stehen im Serverprotokoll.",
+    retry: "Erneut versuchen",
+    notInstalled: "Die Pakete für Data Recipes sind noch nicht installiert.",
+  },
+  recipeCommand: {
+    title: "Befehl dieses Rezepts ausführen?",
+    body: "Dieses Rezept wurde importiert und startet einen lokalen MCP-Server: Der Befehl unten läuft auf dem Computer, auf dem Unsloth läuft, außerhalb der Sandbox. Führe ihn nur aus, wenn du der Herkunft des Rezepts vertraust.",
+    env: "Umgebungsvariablen: {names}",
+    run: "Ausführen",
+    refused: "Der Befehl aus dem importierten Rezept wurde nicht genehmigt.",
   },
   projectDialog: {
     removeItem: "{name} entfernen",

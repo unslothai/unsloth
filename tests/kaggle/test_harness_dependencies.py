@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Modules the test files import must be in the CI pip line, or their tests vanish from the summary."""
-
 from __future__ import annotations
 
 import ast
@@ -14,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / "tests" / "kaggle"
 WORKFLOW = ROOT / ".github" / "workflows" / "kaggle-t4-notebook-ci.yml"
 
-# Import name -> distribution name, only where they differ.
+# Import name to distribution, where they differ.
 DISTRIBUTION = {
     "PIL": "pillow",
     "yaml": "pyyaml",
@@ -41,7 +39,6 @@ def _local_names() -> set[str]:
 
 
 def _imported_third_party() -> dict[str, set[str]]:
-    """Includes imports inside functions, not just module level; those fail only when their test runs."""
     local = _local_names()
     found: dict[str, set[str]] = {}
     for path in sorted(TESTS.glob("test_*.py")):
@@ -79,7 +76,6 @@ def _install_line() -> str:
 
 
 def test_every_unguarded_import_is_installed_by_the_workflow():
-    """The whole point. A module missing here costs tests silently."""
     line = _install_line()
     missing = {
         module: sorted(files)
@@ -94,7 +90,6 @@ def test_every_unguarded_import_is_installed_by_the_workflow():
 
 
 def test_the_import_scan_finds_something_at_all():
-    """A scan matching nothing passes the rule forever; datasets and torch must be found."""
     found = _imported_third_party()
     assert "datasets" in found, "the walk no longer sees the vision dataset imports"
     assert "torch" in found
@@ -102,7 +97,6 @@ def test_the_import_scan_finds_something_at_all():
 
 
 def test_the_scan_looks_inside_functions_and_not_only_at_module_level():
-    """A module-level scan would miss datasets, which test_vision_run.py imports only inside test bodies."""
     source = (TESTS / "test_vision_run.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     module_level = {
@@ -124,8 +118,6 @@ def test_the_scan_looks_inside_functions_and_not_only_at_module_level():
 
 
 def test_a_guarded_import_is_not_treated_as_a_requirement():
-    """`pytest.importorskip` is how this suite says a module is optional, and
-    demanding those on the runner would put a CUDA stack on an ubuntu box."""
     line = _install_line()
     assert "vllm" not in line
     assert "unsloth" not in line

@@ -5,7 +5,6 @@ import { type Ctx2D, surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 import { holidayHeld, holidayTime } from "./hold.ts";
 
-/** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
 export function emberDrag30(dt: number): [number, number, number] {
   const frames = dt * 30;
   return [0.96 ** frames, 0.995 ** frames, 0.97 ** frames];
@@ -132,9 +131,7 @@ function drifter(w: number, h: number, seed: boolean): Ember {
   };
 }
 
-// The sidebar fire's fade to the top, as [height from the bottom edge (0..1), alpha] stops: the stops of the mask on
-// .holiday-fireside-glow in index.css. The canvas fades its own sprites by it: a CSS mask over the animated canvas
-// made the software compositor redraw a masked offscreen surface on every frame.
+// [height from bottom, alpha] stops; keep equal to .holiday-fireside-glow mask in index.css.
 export const FIRESIDE_FADE: readonly [number, number][] = [
   [0, 1],
   [0.22, 0.85],
@@ -143,7 +140,6 @@ export const FIRESIDE_FADE: readonly [number, number][] = [
   [1, 0],
 ];
 
-/** The alpha of a [position, alpha] gradient at `up` (0 at the bottom edge, 1 at the top), linear between stops. */
 export function fadeAlpha(
   fade: readonly [number, number][],
   up: number,
@@ -171,10 +167,7 @@ export type DotPainter = (
   alpha: number,
 ) => void;
 
-/**
- * Dots that look like `arc()` + `fill()`, without a path: filling one makes Chromium keep a multisampled copy of the
- * whole canvas. Gradients are kept, since the browser frees them late. The caller restores transform and `globalAlpha`.
- */
+/** No path fills, which make Chromium copy the canvas; the caller restores transform and globalAlpha. */
 export function dotPainter(ctx: Ctx2D): DotPainter {
   const dots = new Map<number, { end: number; light: number; fill: CanvasGradient }>();
   return (x, y, radius, age, alpha) => {
@@ -190,7 +183,7 @@ export function dotPainter(ctx: Ctx2D): DotPainter {
       const [r, g, b] = color((shade + 0.5) / DOT_SHADES);
       fill.addColorStop(0, `rgb(${r | 0},${g | 0},${b | 0})`);
       fill.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      // `light` dims a dot smaller than its one-pixel edge to the light of its area.
+      // `light` dims a sub-pixel dot to the light of its area.
       dot = { end, light: Math.min(1, 3 * size * size), fill };
       dots.set(key, dot);
     }
@@ -241,7 +234,7 @@ export function createEmbers(
   });
   observer.observe(host);
 
-  // Each sprite's alpha takes the fade at its height (fadeAlpha), as the mask over this canvas did per pixel.
+  // Sprites are faded here: a CSS mask made software compositing redraw the canvas offscreen every frame.
   const fadeAt = (y: number): number =>
     fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();
@@ -260,7 +253,7 @@ export function createEmbers(
       return;
     }
     lastDraw = now;
-    // A frame's stamp can be just before `last`, and the canvas ignores a negative alpha.
+    // A frame's stamp can precede `last`, and the canvas ignores a negative alpha.
     const dt = Math.min(Math.max(0, now - last) / 1000, 0.1);
     last = now;
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Must drive unsloth's resolver; hf_hub_download alone passes even with the fix reverted."""
+"""hf_hub_download alone passes with the fix reverted, so drive unsloth's resolver."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _block_network(monkeypatch):
     def _guard(*args, **kwargs):
         raise OSError("network blocked for offline integration test")
 
-    # Patch the method, not the class: replacing socket.socket breaks isinstance checks.
+    # Patch the method: replacing socket.socket breaks isinstance checks.
     monkeypatch.setattr(socket.socket, "connect", _guard)
     monkeypatch.setattr(socket, "create_connection", _guard)
     monkeypatch.setattr(socket, "getaddrinfo", _guard)
@@ -72,7 +72,6 @@ def test_real_cached_snapshot_resolves_offline(monkeypatch):
 
 
 def test_real_cached_tokenizer_loads_from_snapshot_not_repo_id(monkeypatch):
-    """The #7481 fix: the loader hands transformers a snapshot dir, not a repo id."""
     _require_cached_repo()
     _offline_env(monkeypatch)
     _block_network(monkeypatch)

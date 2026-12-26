@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Q / K / V as one int8 GEMM (diffusion_int8_gemm.merge_payloads + diffusion_flux_convrot_fused): the
-weights become row slices of one buffer (no second copy), the merged GEMM's columns equal the three GEMMs bit for
-bit, and anything that is not the merged plain swapped Linear runs the three GEMMs. CPU, fake int8 weights."""
-
 import types
 
 import pytest
@@ -16,8 +12,6 @@ from core.inference import diffusion_int8_gemm as G  # noqa: E402
 
 
 class _W:
-    """A plain per-row int8 weight's payload (torchao ``Int8Tensor`` stand-in)."""
-
     def __init__(self, qdata, scale):
         self.qdata, self.scale = qdata, scale
 
@@ -85,7 +79,6 @@ def test_merge_shares_one_buffer_and_matches_three_gemms(monkeypatch):
     wq, ws, n, fused = merged
     assert (tuple(wq.shape), tuple(ws.shape), n, fused) == ((144, 64), (144,), 3, True)
     for i, (m, (q0, s0)) in enumerate(zip((attn.to_q, attn.to_k, attn.to_v), before)):
-        # the weights are row slices of the merged buffer: one copy in memory, values unchanged
         assert m.weight.qdata.untyped_storage().data_ptr() == wq.untyped_storage().data_ptr()
         assert m.weight.qdata.data_ptr() == wq[48 * i].data_ptr()
         assert m.weight.scale.untyped_storage().data_ptr() == ws.untyped_storage().data_ptr()
@@ -167,12 +160,11 @@ def test_merge_qkv_needs_the_switch_and_a_resident_flux3(monkeypatch):
     assert F.merge_qkv(t) == 0 and F.fused_qkv_count(t) == 0
     monkeypatch.delenv(F.FLUX3_FUSED_QKV_ENV)
     assert F.merge_qkv(t) == 2 and F.fused_qkv_count(t) == 2
-    assert F.merge_qkv(t) == 2  # idempotent
+    assert F.merge_qkv(t) == 2
 
 
 def test_int8_attention_route_keeps_three_gemms(monkeypatch):
-    """The INT8 attention kernel's quantisers read Q / K / V as the projections wrote them: on that route the merged
-    rows stay unused (L4: +2.3% per step merged); torch attention takes the merged GEMM."""
+    """On the INT8 attention route the merged rows stay unused; torch attention takes the merged GEMM."""
     monkeypatch.setattr(G, "_OP_HANDLE", _ref_gemm)
     attn = _Attn()
     merged = G.merge_payloads((attn.to_q, attn.to_k, attn.to_v))

@@ -35,15 +35,12 @@ def _isolate_stdio_env():
 
 @pytest.fixture
 def stdio_on(monkeypatch):
-    """The worst case for this gate: a host where stdio is allowed."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
 
 
 @pytest.fixture
 def no_probe(monkeypatch):
-    """Fail loudly if a refused request still reached the transport."""
     import routes.mcp_servers as routes_mcp
-
     async def _never(**kwargs):
         raise AssertionError("the stdio command must not be probed")
 
@@ -186,7 +183,6 @@ def test_update_refuses_http_to_stdio_conversion_from_api_key(tmp_path, monkeypa
 def test_update_refuses_any_edit_of_a_stdio_row_from_api_key(
     tmp_path, monkeypatch, stdio_on, payload_kwargs
 ):
-    """API keys may not edit a stdio row: env vars, name and enabled flag change what runs."""
     from models.mcp_servers import McpServerUpdate
     import routes.mcp_servers as routes_mcp
 
@@ -206,9 +202,7 @@ def test_update_refuses_any_edit_of_a_stdio_row_from_api_key(
 
 
 def test_update_regates_after_the_oauth_clear_await(tmp_path, monkeypatch, stdio_on):
-    """clear_oauth_tokens_async awaits, handing the loop to other requests. If
-    the owner converts the row to stdio in that window, the write that follows
-    must not land the API key's headers as the command's env."""
+    """clear_oauth_tokens_async yields the loop, so the row may become stdio before the write."""
     from models.mcp_servers import McpServerUpdate
     import routes.mcp_servers as routes_mcp
 
@@ -366,9 +360,7 @@ def test_ui_session_still_creates_and_imports_stdio(tmp_path, monkeypatch, stdio
 
 
 def test_default_is_ui_session_so_direct_calls_are_unaffected():
-    """The dependency is Annotated with a plain False default; a bare
-    `= Depends(...)` default would be a truthy object and 403 every direct
-    call (the existing suites call these handlers directly)."""
+    """A bare `= Depends(...)` default is truthy and would 403 every direct handler call."""
     import routes.mcp_servers as routes_mcp
 
     import inspect
@@ -435,8 +427,7 @@ def test_data_recipe_validate_refuses_stdio_recipe_from_api_key():
 
 
 def test_list_hides_stdio_rows_from_api_keys(tmp_path, monkeypatch, stdio_on):
-    """A key that may not define a command may not read one back: `url` is the
-    argv (carries credentials) and `headers` is the subprocess env."""
+    """A stdio row's url is argv and headers is env; both can carry credentials."""
     import routes.mcp_servers as routes_mcp
 
     _reset_db(tmp_path, monkeypatch)
@@ -485,9 +476,6 @@ def test_list_shows_stdio_rows_to_a_ui_session(tmp_path, monkeypatch, stdio_on):
 
 @pytest.mark.parametrize("mode", ["validate", "preview", "full"])
 def test_studio_mcp_surface_refuses_stdio_recipes(monkeypatch, mode):
-    """Studio MCP reaches the recipe routes as the agent's API key, so the routes' own
-    UI-session gate holds: a recipe that defines a local (stdio) MCP command is refused
-    with the route's 403 text, whichever mode runs it."""
     from auth.authentication import get_current_credential
     from routes.data_recipe import router as data_recipe_router
 

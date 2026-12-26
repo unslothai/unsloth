@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Growable KV cache (on by default, UNSLOTH_GROWABLE_KV=0 turns it off), checked on the host via test_generic_decode_graphs' stand-in graphs."""
-
 import contextlib
 import functools
 import os
@@ -43,8 +41,7 @@ def host(monkeypatch):
     for name in (ENV, "UNSLOTH_DECODE_GENERIC_GRAPHS", "UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
-    # As a real replay, which runs no Python: a growable layer must not grow while a step replays (the stand-in
-    # re-runs the step to fill the outputs). Every growth is logged with whether a capture or replay was running.
+    # A real replay runs no Python, so stand-in replays must not grow layers.
     backend.growths = []
     replaying = [False]
     real_replay = _FakeGraph.replay
@@ -83,7 +80,6 @@ def llama():
 
 @pytest.fixture
 def gemma3():
-    # A short window, so a short generation runs past it; one full-attention layer to grow.
     return _load(GEMMA3, sliding_window = 8, layer_types = ["sliding_attention", "full_attention"])
 
 
@@ -123,7 +119,6 @@ def _gen(
 
 
 def _both(model, monkeypatch, **kwargs):
-    """Tokens with a plain StaticCache, then with the growable one (same graph path)."""
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "0")
     GG.release(model)
     static = _gen(model, **kwargs)
@@ -189,7 +184,7 @@ def test_generate_matches_static_and_recaptures_once_per_bucket(host, llama, mon
     s = _stats(llama)
     cache = GG.kept_cache(llama)
     assert KV.is_growable(cache)
-    # prompt 6 + 39: buckets 16 -> 32 -> 45 (the limit), one capture per bucket.
+    # Prompt 6 + 39: buckets 16, 32, 45 (the limit), one capture per bucket.
     assert KV.capacity(cache) == 45, KV.capacity(cache)
     assert s["captures"] == 3 and s["graphs"] == 1 and not s["refusals"], s
 
@@ -219,7 +214,7 @@ def test_kept_cache_grows_for_a_longer_call(host, llama, monkeypatch):
     longer = _gen(llama, new = 30)
     if hasattr(
         llama, "_prepare_static_cache"
-    ):  # 5.x plans the call's cache; 4.x reuses model._cache itself
+    ):  # 5.x plans the call's cache; 4.x reuses model._cache
         assert GG.PLANS["reused kept cache"] == before + 1
     assert GG.kept_cache(llama) is kept and KV.capacity(kept) == 35
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "0")
@@ -316,9 +311,7 @@ def test_compiled_update_is_one_graph_per_bucket(monkeypatch):
     torch._dynamo.reset()
     layer = KV.GrowableLayer(max_cache_len = 64)
     k = torch.randn(1, 2, 4, 8)
-    layer.update(
-        k, k, {"cache_position": torch.arange(4)}
-    )  # eager prefill: allocates the first bucket
+    layer.update(k, k, {"cache_position": torch.arange(4)})
     counter = CompileCounter()
 
     @torch.compile(backend = counter, fullgraph = True)
@@ -331,13 +324,11 @@ def test_compiled_update_is_one_graph_per_bucket(monkeypatch):
         k1 = torch.randn(1, 2, 1, 8)
         step(layer, k1, torch.tensor([written]))
         layer.cumulative_length_int += (
-            1  # the decode graph path advances the host counter outside the graph
+            1  # the graph path advances this host counter outside the graph
         )
         written += 1
     assert counter.frame_count == 1, counter.frame_count
-    layer.get_mask_sizes(
-        torch.arange(written, written + 10) if _MASK_TAKES_POSITIONS else 10
-    )  # eager growth
+    layer.get_mask_sizes(torch.arange(written, written + 10) if _MASK_TAKES_POSITIONS else 10)
     assert layer.capacity == 32
     step(layer, torch.randn(1, 2, 1, 8), torch.tensor([written]))
     assert counter.frame_count == 2, counter.frame_count
@@ -353,14 +344,14 @@ def test_a_short_call_after_a_long_one_replays_the_kept_bucket(host, llama, monk
         llama, "_previous_max_cache_length", GG._kept_len(llama.__dict__[GG._ATTR]), raising = False
     )
     s2 = _stats(llama)
-    # 6 + 20 - 1 = 25 slots needed: the 45-slot bucket is within 2x, so its graphs replay.
+    # 25 slots needed: the 45-slot bucket is within 2x, so its graphs replay.
     outs = [_gen(llama, new = 20) for _ in range(2)]
     s3 = _stats(llama)
     assert torch.equal(outs[0], outs[1])
     assert GG.kept_cache(llama) is kept and KV.capacity(kept) == 45
     assert s3["captures"] == s2["captures"], (s2, s3)
     assert s3["replays"] - s2["replays"] == 2 * 19, (s2, s3)
-    # 15 slots needed: judged against this call, not transformers' longest-ever limit, so a smaller cache.
+    # Reuse is judged against this call, not transformers' longest-ever limit.
     _gen(llama, new = 10)
     assert GG.kept_cache(llama) is not kept and KV.capacity(GG.kept_cache(llama)) <= 30
 
@@ -370,17 +361,16 @@ def _no_growth_in_graphs(host):
 
 
 def test_no_growth_inside_a_capture(host, llama, monkeypatch):
-    # A 15-token prompt fills its 16-slot bucket on the first captured step: growing inside the capture is a bug.
+    # A 15-token prompt fills its 16-slot bucket on the first captured step.
     static, grown = _both(llama, monkeypatch, new = 30, length = 15)
     assert torch.equal(static, grown)
     _no_growth_in_graphs(host)
-    # That first step runs eagerly instead (a graph captured there could never replay); the next one captures.
+    # That step runs eagerly: a graph captured there could never replay.
     assert _stats(llama)["refusals"] == {"kv cache fills its bucket": 1}, _stats(llama)
     assert KV.capacity(GG.kept_cache(llama)) == 44
 
 
 def test_kept_cache_grows_from_a_clamped_bucket(host, llama, monkeypatch):
-    # The first call's bucket is clamped to its limit (15); the longer call grows it to 16, a step that fills it.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "1")
     _gen(llama, new = 10)
     kept = GG.kept_cache(llama)
@@ -395,7 +385,6 @@ def test_kept_cache_grows_from_a_clamped_bucket(host, llama, monkeypatch):
 
 
 def test_stale_host_counter_and_a_wrapped_prepare(host, llama, monkeypatch):
-    # A stale host counter and a foreign prepare_inputs wrapper: growth must follow generate's own lengths.
     real_update = KV.GrowableLayer.update
 
     def compiled_like(self, key_states, value_states, *args, **kwargs):
@@ -429,7 +418,7 @@ def _gen_embeds(model, new, length):
 
 
 def test_inputs_embeds_prompt_that_fills_its_bucket(host, llama, monkeypatch):
-    # inputs_embeds-only prompt (16 = first bucket) must still count, or decode writes past the bucket.
+    # An inputs_embeds-only prompt must still count, or decode writes past the bucket.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "0")
     static = _gen_embeds(llama, 10, 16)
     GG.release(llama)
@@ -441,7 +430,6 @@ def test_inputs_embeds_prompt_that_fills_its_bucket(host, llama, monkeypatch):
 
 
 def test_kept_cache_with_short_sliding_layers_is_not_reused(host, monkeypatch):
-    # Sliding layers sized min(window 32, limit 15) = 15 must not be reused by a longer call.
     model = _load(GEMMA3, sliding_window = 32, layer_types = ["sliding_attention", "full_attention"])
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "1")
     _gen(model, new = 10)
@@ -465,7 +453,6 @@ def _growable_cache(model, limit = 64):
 
 @pytest.mark.parametrize("version", ["5.x", "4.x"])
 def test_reserve_counts_tokens_held_only_by_the_cache(llama, monkeypatch, version):
-    # The host counter must match the device write position across 4.x / 5.x step inputs.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
 
     def step(
@@ -504,14 +491,13 @@ def test_reserve_counts_tokens_held_only_by_the_cache(llama, monkeypatch, versio
 
 
 def test_models_sizing_masks_by_the_max_cache_shape_keep_static_cache(monkeypatch):
-    # BLOOM-style (mask / ALiBi at get_max_cache_shape()) never get growable layers.
     class Old(torch.nn.Module):
         def _prepare_4d_causal_attention_mask_with_cache_position(self):
             pass
 
     assert not KV.supports(Old())
     assert KV.supports(_load(LLAMA))
-    # transformers 5.x BLOOM sizes its padded mask / ALiBi by past_key_values.get_max_length() (the full limit).
+    # transformers 5.x BLOOM sizes its mask / ALiBi by the full get_max_length() limit.
     from transformers import BloomConfig, BloomForCausalLM
 
     bloom = BloomForCausalLM(BloomConfig(vocab_size = 64, hidden_size = 16, n_layer = 2, n_head = 2))
@@ -520,7 +506,7 @@ def test_models_sizing_masks_by_the_max_cache_shape_keep_static_cache(monkeypatc
 
 
 def test_released_cache_frees_its_kv_without_a_gc_pass(monkeypatch):
-    # The group must not own its layers: a layer -> group -> layer cycle kept a dropped cache's KV until gc ran.
+    # The group must not own its layers: the cycle would keep a dropped cache's KV until gc.
     import gc
     import weakref
 
@@ -541,8 +527,7 @@ def test_released_cache_frees_its_kv_without_a_gc_pass(monkeypatch):
 
 
 def test_repeated_short_calls_after_a_long_one_keep_their_minimum_bucket(host, llama, monkeypatch):
-    # The smallest bucket (64) is over 2x a short call's need (15): judging reuse by 2x alone dropped and re-captured
-    # an equal bucket on every short call after a long one.
+    # Reuse by 2x alone would re-capture an equal minimum bucket on each short call.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "1")
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "64")
     _gen(llama, new = 80)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed capture_end leaves the host allocator recording to its pool, so Studio retires the pool."""
-
 from __future__ import annotations
 
 import pytest
@@ -31,7 +29,7 @@ class _Block(torch.nn.Module):
     ):
         y = self.lin(x)
         if self.sync and torch.cuda.is_current_stream_capturing():
-            y = y + float(y.sum().item()) * 0  # a host read: invalidates the recording
+            y = y + float(y.sum().item()) * 0  # a host read invalidates the recording
         return (y,) if return_dict is False else y
 
 

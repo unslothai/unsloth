@@ -126,7 +126,6 @@ export function serializeConfigToYaml(
   const config = {
     training,
     lora,
-    // Include every non-secret logging field read by parseYamlConfig.
     logging: {
       enable_wandb: state.enableWandb,
       wandb_project: state.wandbProject,

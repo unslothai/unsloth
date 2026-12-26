@@ -3,13 +3,8 @@
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 
-// Where the CPU draws the page, Chromium re-uploads every <canvas> on each main-frame commit, drawn or not; one handed
-// to an OffscreenCanvas is sent only when drawn. With a GPU nothing is copied and the hand-off only adds window-sized
-// textures.
-
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
-/** Where a canvas engine sets its pixel size and draws: the canvas itself, or the OffscreenCanvas it hands off to. */
 export type Surface2D = {
   ctx: Ctx2D;
   buffer: { width: number; height: number };
@@ -27,12 +22,10 @@ export function blinkOffscreen(
   hasTransfer: boolean,
   hasOffscreen2D: boolean,
 ): boolean {
-  // WebKit (Safari, WebKitGTK, WKWebView) composites canvases differently; only Blink has the per-commit copy.
   return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
-// A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
-// reuse that surface, since the transferred element itself can no longer give a context.
+// A canvas transfers only once, so a later engine must reuse its surface.
 const surfaces = new WeakMap<HTMLCanvasElement, Surface2D>();
 
 export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {

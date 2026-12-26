@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Log line for the MiniMax-H3 Q/K-norm kernel a card runs. Its own file: the stored races are keyed by the source of
-``video_minimax_h3_qknorm``, and a log line must not make a card race again."""
+"""H3 Q/K-norm log line, in its own file so that editing it does not make cards re-run the stored kernel race."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ _LOGGED: dict = {}
 
 
 def log_choice(logger: Any) -> None:
-    """After a render: one line per card and layout, one more when a re-timed race changed the entry."""
     mod = sys.modules.get(f"{__package__}.video_minimax_h3_qknorm")
     if mod is None or logger is None:
         return

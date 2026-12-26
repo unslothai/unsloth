@@ -9,16 +9,15 @@ export interface StripDropCue {
   edge: "before" | "after";
 }
 
-// Custom type so other drop targets do not read the drag as a file or link.
+// A custom type keeps drop targets from seeing a file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
 
-/** Ignore events from portalled menus or dialogs inside the tile. */
+/** Ignore events from portalled menus or dialogs */
 function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
   return event.currentTarget.contains(event.target as Node);
 }
 
-/** Tiles carry `data-reorder-id` in display order; a drop reports the id it now follows
- * (null = front). Alt + arrows move the focused tile one slot. */
+/** Tiles need `data-reorder-id` in display order; a null afterId means front. */
 export function useStripReorder(
   onMove: (id: string, afterId: string | null) => void,
   { axis = "x" }: { axis?: "x" | "y" } = {},
@@ -26,7 +25,7 @@ export function useStripReorder(
   const vertical = axis === "y";
   const backKey = vertical ? "ArrowUp" : "ArrowLeft";
   const forwardKey = vertical ? "ArrowDown" : "ArrowRight";
-  // A memoized tile may hold the props of an earlier render.
+  // A memoized tile may hold stale props.
   const latestMove = useRef(onMove);
   useLayoutEffect(() => {
     latestMove.current = onMove;

@@ -8,7 +8,6 @@ import {
 
 export type ZoomDirection = 1 | -1 | 0;
 
-/** A user shortcut bound to one of these wins. */
 export const ZOOM_CHORDS: Record<ZoomDirection, string> = {
   1: "Mod+Equal",
   [-1]: "Mod+Minus",
@@ -48,8 +47,7 @@ const ZOOM_CODES = new Set([
   "Numpad0",
 ]);
 
-// Digits keep their shortcut: Swiss and Turkish type "+" with Shift on 1 and 4, where Windows and
-// Linux put Ctrl+Shift+1-9 (the workspace chords).
+// Digits keep shortcuts: some layouts type "+" with Shift+digit; Windows/Linux use Ctrl+Shift+1-9.
 function keepsShortcut(code: string): boolean {
   return ZOOM_CODES.has(code) || code.startsWith("Digit");
 }
@@ -62,11 +60,6 @@ export function zoomTypedOffZoomKey(
   return !keepsShortcut(code) && zoomDirectionForKey(event, mac) !== null;
 }
 
-/**
- * Whether a user shortcut takes this press instead: one bound to the canonical chord, or to the
- * exact keys pressed (Mod+Shift+Equal, a keypad key). Not on punctuation: German and most of Europe
- * type "-" on the Slash key, and Mod+Slash there is a shortcut, not the zoom the user typed.
- */
 export function zoomChordTaken(
   event: ZoomKeyEvent,
   direction: ZoomDirection,

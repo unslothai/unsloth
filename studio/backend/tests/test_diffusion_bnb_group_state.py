@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Group offload keeps a bitsandbytes 4-bit weight's scales on the card.
-
-Ideogram 4 nf4 has 4-bit layers outside its blocks. Their group has no stream, so diffusers offloads it with
-``module.to("cpu")``, which also moves the scales, and onloads ``.data`` alone."""
+"""Group offload moves 4-bit scales via module.to but onloads only .data; keep scales on the card."""
 
 import types
 
@@ -18,8 +15,6 @@ from core.inference import diffusion_memory as dm  # noqa: E402
 
 
 class _State:
-    """Stands in for ``QuantState``: records where the scales were sent last."""
-
     def __init__(self):
         self.device = "cuda"
 

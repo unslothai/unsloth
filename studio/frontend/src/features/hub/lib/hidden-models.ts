@@ -4,18 +4,14 @@
 import { authFetch } from "@/features/auth";
 import { getInventoryVersion } from "../stores/inventory-events";
 
-// Hidden from browse, chat and on-device lists (RAG embedder, STT, llama.cpp probe), mirroring
-// backend utils.hidden_models; server-confirmed rows are trusted (variant-aware backend),
-// optimistic ones use needles; /api/hub/hidden-models matchers add the user's embedder and Decision
-// API models as exact repo ids or paths; per-repo views unfiltered so reinstalls show downloads.
+// Mirrors backend utils.hidden_models.
 const HIDDEN_NEEDLES = [
-  "bge-small-en-v1.5", // RAG embedder: unsloth/bge-small-en-v1.5[-GGUF]
-  "ggml-org/models", // llama.cpp validation probe repo
-  "stories260k.gguf", // probe filename (carries .gguf so it stays specific)
+  "bge-small-en-v1.5",
+  "ggml-org/models",
+  "stories260k.gguf",
 ];
 const HIDDEN_STT_REPOS = new Set([
-  // Transformers safetensors repos and their whisper.cpp GGUFs are STT-only; Qwen3-ASR GGUFs are
-  // listed since llama.cpp would load them as chat models answering with transcripts.
+  // Includes Qwen3-ASR GGUFs, which llama.cpp would otherwise load as chat.
   "unsloth/whisper-tiny",
   "unsloth/whisper-base",
   "unsloth/whisper-small",
@@ -28,7 +24,7 @@ const HIDDEN_STT_REPOS = new Set([
   "unslothai/whisper-large-v3-gguf",
   "unslothai/qwen3-asr-0.6b-gguf",
   "unslothai/qwen3-asr-1.7b-gguf",
-  // audio.cpp's umbrella repo, reached through audio.cpp catalog ids, never as a chat GGUF.
+  // audio.cpp's umbrella repo is never a chat GGUF.
   "audio-cpp/audio.cpp-gguf",
 ]);
 const HIDDEN_STT_CACHE_NAMES = [...HIDDEN_STT_REPOS].map((repo) =>

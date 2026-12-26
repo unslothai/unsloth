@@ -4,7 +4,7 @@
 import type { ChatSearch } from "../chat-search";
 import { normalizeModelRef } from "../lib/training-compare-handoff.ts";
 
-/** From the route, which holds while Chat is hidden; the runtime's open thread is cleared then. */
+/** Keyed by route: open thread clears when Chat hides. */
 export function hubAutoLoadChatKey(
   search: ChatSearch,
   drafts: { implicitKey: string | null; projectNonce: string },
@@ -24,7 +24,6 @@ export function hubAutoLoadChatKey(
   return drafts.implicitKey ?? "chat";
 }
 
-/** A draft's first save routes it to `?thread=<id>`; a pick made in the draft moves with it. */
 export function followDraftSave(
   pickKey: string | null,
   previous: ShownDraft | null,
@@ -44,7 +43,6 @@ export function followDraftSave(
 
 type ShownDraft = { key: string; threadId: string | null };
 
-/** Draft-to-thread links are only read on screen: hidden, the open thread can be a chat Library is opening. */
 export function stepShownDraft(
   pickKey: string | null,
   shown: ShownDraft | null,

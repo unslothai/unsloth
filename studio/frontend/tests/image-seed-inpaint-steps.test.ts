@@ -122,7 +122,6 @@ test("inpaint mask options send nothing at their defaults", () => {
       inpaint_padding: 32,
     },
   );
-  // A model whose inpaint pipeline cannot crop never gets the field (the backend would refuse it).
   assert.deepEqual(
     inpaintMaskRequestFields({ ...defaults, onlyMasked: true }, false),
     {},
@@ -162,7 +161,6 @@ test("restoring an inpaint record resets mask options it omitted at their defaul
     }),
     { maskBlur: 6, onlyMasked: true, padding: 48 },
   );
-  // Other workflows carry no mask options, so they leave the controls alone.
   assert.deepEqual(restoredInpaintMaskOptions({ workflow: "img2img" }), {});
   assert.deepEqual(restoredInpaintMaskOptions({ workflow: null }), {});
   const page = readSrc("features/images/images-page.tsx");
@@ -174,7 +172,6 @@ test("restoring an inpaint record resets mask options it omitted at their defaul
 
 test("a run whose response was lost still becomes the seed Reuse last seed picks", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // A variation run keeps one seed across runs (the variation seed advances instead).
   assert.match(page, /const runBaseSeed = varying \? baseSeed : baseSeed \+ i \* batchSize;/);
   assert.match(page, /seed: runBaseSeed,/);
   assert.match(
@@ -190,13 +187,12 @@ test("with more gallery pages unloaded, only this session's seed is offered", ()
     pinned: true,
   }));
   assert.equal(reusableSeed(null, pinned, true), null);
-  // The whole gallery is loaded: the newest record by creation time is the newest.
   assert.equal(reusableSeed(null, pinned, false), 49);
   assert.equal(
     reusableSeed(null, [...pinned, { seed: 7, created_at: 100 }], false),
     7,
   );
-  // Unpinned rows page in manual (drag) order, so a loaded unpinned row does not prove the newest is loaded.
+  // Unpinned rows page in manual drag order, so a loaded one does not prove the newest is loaded.
   assert.equal(
     reusableSeed(null, [...pinned, { seed: 7, created_at: 100 }], true),
     null,
@@ -231,13 +227,11 @@ test("an imported Only masked the loaded pipeline cannot crop is reported as not
 
 test("Only masked on with a model that cannot crop is reported once per model, however it got there", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // One effect over the status and the switch: an import, a restore, a toggle or a model switch.
   assert.match(
     page,
     /const key =\n\s+status\?\.loaded && inpaintOnlyMasked && status\.supports_inpaint_only_masked !== true\n\s+\? onlyMaskedKeyOf\(status\)\n\s+: null;\n\s+if \(key === null\) \{\n\s+onlyMaskedNotified\.current = null;\n\s+return;\n\s+\}\n\s+if \(onlyMaskedNotified\.current === key\) return;\n\s+onlyMaskedNotified\.current = key;/,
   );
   assert.match(page, /\}, \[status, inpaintOnlyMasked, inpaintPadding\]\);/);
-  // The import names it in its own toast, so the effect does not repeat it.
   assert.match(
     page,
     /if \(missed\.length > 0\) onlyMaskedNotified\.current = onlyMaskedKeyOf\(status\);/,
@@ -253,7 +247,6 @@ test("the gallery seed fallback waits until the archive is known to be empty", (
   );
   assert.match(page, /if \(!cancelled\) setArchivedEmpty\(false\);/);
   assert.match(page, /\}, \[sessionSeed, hasMore, images\.length, archiveChangeKey\]\);/);
-  // An archive change made elsewhere (Settings) re-runs the check even when the strip is unchanged.
   assert.match(
     page,
     /subscribeArchiveChanged\("images", \(\) => setArchiveChangeKey\(\(k\) => k \+ 1\)\)/,
@@ -261,7 +254,6 @@ test("the gallery seed fallback waits until the archive is known to be empty", (
   const dialog = readSrc("features/settings/components/archived-media-dialog.tsx");
   assert.match(dialog, /if \(!succeeded\) break;\n\s+changed = true;/);
   assert.match(dialog, /if \(changed\) notifyArchiveChanged\(kind\);/);
-  // The gallery event (which refetches the active strip) still fires only for a restore.
   assert.match(dialog, /if \(restored\) notifyGalleryChanged\(kind\);/);
   // Unknown or non-empty archive: no gallery seed, so an archived newest image is never skipped.
   assert.equal(reusableSeed(null, [{ seed: 7, created_at: 1 }], true), null);

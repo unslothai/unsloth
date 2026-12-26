@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A traced RoPE launch never passes a seq_len-dependent stride (dK as [b, h, d, s]) as a constexpr.
-
-CPU only: fake tensors with a symbolic seq dim and a recording launcher."""
+"""CPU only: a traced RoPE launch never passes a seq_len-dependent stride as a constexpr."""
 
 import pytest
 import torch

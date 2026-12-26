@@ -8,7 +8,6 @@ import type { ProjectPatch, ProjectRecord } from "../types";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { withSkillChoices } from "../utils/project-skill-rows";
 
-/** The project as shown: a change shows at once and saves behind it, one at a time. */
 export function useProjectDraft(project: ProjectRecord) {
   const [draft, setDraft] = useState(project);
   const [seen, setSeen] = useState(project);

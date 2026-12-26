@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-load n_parallel: omitted, it falls back to the server-wide --parallel launch default."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -28,7 +26,7 @@ _structlog_stub = _types.ModuleType("structlog")
 _structlog_stub.get_logger = lambda *a, **k: __import__("logging").getLogger("stub")
 sys.modules.setdefault("structlog", _structlog_stub)
 
-# Real httpx: a stub would poison a combined run (routes/inference reads attrs at def time).
+# Real httpx: a stub would poison a combined run.
 import httpx  # noqa: F401
 
 from core.inference import llama_cpp as llama_cpp_module
@@ -130,7 +128,7 @@ def test_cli_mirror_matches_shared_bounds():
 
 
 def test_frontend_mirror_matches_shared_bounds():
-    # The UI clamps with its own copy of PARALLEL_MAX; keep them in sync.
+    # The UI has its own copy of PARALLEL_MAX; keep them in sync.
     src = (
         Path(_BACKEND_DIR).parent
         / "frontend"
@@ -147,7 +145,7 @@ def test_frontend_mirror_matches_shared_bounds():
 
 
 def test_override_mirror_matches_shared_bounds():
-    # Mirrored, not imported: llama_server_args owns the allow-list that module stays out of.
+    # Mirrored, not imported: the module stays out of llama_server_args' allow-list.
     from utils.openai_auto_switch_settings import PARALLEL_SLOTS_MAX, PARALLEL_SLOTS_MIN
     assert (PARALLEL_SLOTS_MIN, PARALLEL_SLOTS_MAX) == (PARALLEL_MIN, PARALLEL_MAX)
 
@@ -203,7 +201,7 @@ def test_unload_resets_requested_parallel_slots(backend):
 
 
 def test_load_model_commits_requested_from_intent():
-    # n_parallel may be reduced before commit; read the immutable pre-reduction intent.
+    # n_parallel may be reduced before commit; read the pre-reduction intent.
     src = inspect.getsource(LlamaCppBackend.load_model)
     commit = src.find("self._requested_n_parallel = max(1, int(intent.n_parallel))")
     # Publish health first so a failed start cannot poison the next inheritance check.
@@ -278,14 +276,12 @@ def _route_source() -> str:
 
 
 def _load_impl_source() -> str:
-    """Only the _load_model_impl body, so an assertion cannot match a later function."""
     src = _route_source()
     body = src[src.index("async def _load_model_impl") :]
     return body[: body.index("\n@router.")]
 
 
 def _first_load_dispatch(load_impl: str) -> int:
-    """The GGUF load goes through a helper, so the first load dispatch is found by any of several names."""
     found = [pos for n in _LOAD_DISPATCH if (pos := load_impl.find(n)) != -1]
     assert found, f"no load dispatch in _load_model_impl; looked for {_LOAD_DISPATCH}"
     return min(found)
@@ -361,7 +357,7 @@ def test_clamp_sits_between_the_echo_and_the_fit():
 
 
 def _write_swa_gguf(path: Path) -> str:
-    """A DiffusionGemma header: a canvas marker routes it to diffusion, SWA dims make the KV slot-scaled."""
+    """A canvas marker routes it to diffusion; SWA dims make the KV slot-scaled."""
 
     def _kv_str(key: str, value: str) -> bytes:
         kb, vb = key.encode(), value.encode()
@@ -400,7 +396,6 @@ def _guard_required_gb(
     caps = None,
     llama_extra_args = None,
 ) -> float:
-    """Run the training guard over a local GGUF and return the size it budgeted."""
     import routes.inference as inf
 
     seen = {}
@@ -423,7 +418,7 @@ def _guard_required_gb(
     monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda *a, **k: False))
     monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *a, **k: 1))
     monkeypatch.setattr(LlamaCppBackend, "_diffusion_gpu_arg", staticmethod(lambda *a, **k: "0"))
-    # Pin the --kv-unified probe so the estimate does not depend on a local llama-server.
+    # Pin the --kv-unified probe so no local llama-server affects the estimate.
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
@@ -452,7 +447,6 @@ def _guard_required_gb(
 
 
 def test_training_guard_sizes_a_diffusion_gguf_at_one_slot(monkeypatch, tmp_path):
-    # Diffusion ignores --parallel, so slots must not inflate the estimate.
     gguf = _write_swa_gguf(tmp_path / "diffusion.gguf")
     one = _guard_required_gb(monkeypatch, gguf, n_parallel = 1, diffusion = True)
     many = _guard_required_gb(monkeypatch, gguf, n_parallel = 8, diffusion = True)
@@ -498,7 +492,7 @@ def test_training_guard_keeps_the_asked_slots_for_an_explicit_mtp_load(monkeypat
 
 
 def test_training_guard_keeps_slots_when_the_launch_scrubs_the_mtp_env(monkeypatch, tmp_path):
-    # llama.cpp appends spec types, but the launch scrubs LLAMA_ARG_SPEC_TYPE: size for the slots asked.
+    # The launch scrubs LLAMA_ARG_SPEC_TYPE, so size for the slots asked.
     monkeypatch.setenv("LLAMA_ARG_SPEC_TYPE", "draft-mtp")
     gguf = _write_swa_gguf(tmp_path / "chat.gguf")
     new = {"found": True, "supports_kv_unified": True}
@@ -516,7 +510,6 @@ def test_training_guard_keeps_slots_for_an_unclassified_gguf(monkeypatch, tmp_pa
 
 
 def test_the_unsloth_load_hands_its_requested_slots_to_the_runtime():
-    """The resolved width reaches the non-GGUF load too, not only llama-server's."""
     load_impl = _load_impl_source()
     call = load_impl.index("asyncio.to_thread(\n                backend.load_model,")
     kwargs = load_impl[call : load_impl.index("\n            )", call)]
@@ -526,7 +519,6 @@ def test_the_unsloth_load_hands_its_requested_slots_to_the_runtime():
 
 
 def test_a_load_reply_carries_the_two_window_facts_and_the_width_that_selects_them():
-    """The three window facts are read as a set, so a reply carrying some answers nothing."""
     from models.inference import LoadResponse, _InferenceRuntimeFields
     from routes.inference import _unsloth_serving_fields
 

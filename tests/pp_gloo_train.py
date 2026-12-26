@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One plain Unsloth training script, run in one process or as the ranks of a layout (UNSLOTH_PARALLEL), on CPU
-gloo and fp32 with tiny random checkpoints. Used by the test_pp_*_gloo.py files, which compare losses, gradients,
-weights and logged metrics of the two."""
+"""One training script for one process or UNSLOTH_PARALLEL ranks, whose results tests compare."""
 
 import json
 import os
@@ -14,6 +12,17 @@ import torch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOE = ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe")
+# Checkpoints with vision / audio towers, trained on text (tests/_tiny_mm.py).
+MULTIMODAL = (
+    "gemma3",
+    "qwen3_vl",
+    "qwen3_5",
+    "gemma4",
+    "gemma4_e2b",
+    "gemma4_moe",
+    "gemma4_unified",
+    "muse_glimmer",
+)
 DENSE = {
     "llama": ("Llama", {}),
     "qwen3": ("Qwen3", {"head_dim": 16}),
@@ -24,8 +33,10 @@ DENSE = {
 }
 
 RUN = r"""
-import faulthandler, json, os, sys
+import faulthandler, json, os, sys, time
+# A run that hangs says where, in its log, before train() ends it.
 faulthandler.enable()  # an abort shows its Python stack
+faulthandler.dump_traceback_later(float(os.environ.get("PP_TEST_STACKS_AFTER", "840")), exit = True)
 import torch
 torch.set_num_threads(1)
 import unsloth
@@ -34,25 +45,81 @@ from datasets import Dataset
 from transformers import TrainerCallback
 cfg = json.loads(sys.argv[1])
 path, out, kind = cfg["path"], cfg["out"], cfg["trainer"]
+if not cfg.get("whole_passes"):
+    from unsloth.models import pp_driver
+    pp_driver._PIECE_WORK = 1e-6  # these models are too small to be cut into micro-batches by default
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
-four = cfg.get("four", False)
-if four:
+four, gpu = cfg.get("four", False), torch.cuda.is_available()
+if four and not gpu:
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
         patch()
+from transformers import AutoConfig
+towers = hasattr(AutoConfig.from_pretrained(path), "vision_config")
+if towers and not gpu:  # the class a GPU run loads: on a CPU the loader prefers a text-only one where it exists
+    from transformers import AutoModelForImageTextToText
+    from unsloth_zoo.cpu import loader as cpu_loader
+    cpu_loader._causal_lm_from_pretrained = lambda name, load, kw: cpu_loader._load_with_its_weights(
+        AutoModelForImageTextToText, name, **load, **kw)
 gc = {} if cfg.get("gc") == "default" else {"use_gradient_checkpointing": cfg.get("gc", False)}
+if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU load leaves out
+    import importlib
+    from unsloth.models import llama as L
+    patcher = getattr(importlib.import_module("unsloth.models." + cfg["fast"][0]), cfg["fast"][1])
+    L.DEVICE_COUNT = 1
+    before = L._snapshot_transformers_modules(patcher)
+    patcher.pre_patch()
+    L._record_pre_patch_changes(before)
+    L._gate_pre_patch_to_unsloth_models(before)
+if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at the load; a CPU load has its own
+    from unsloth.models import tp_env
+    FastLanguageModel.from_pretrained = tp_env.tensor_parallel_env_load(FastLanguageModel.from_pretrained)
 model, tok = FastLanguageModel.from_pretrained(
-    path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
+    path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
+    dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
     full_finetuning = bool(cfg.get("full")), **gc,
 )
+assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
 if not cfg.get("full"):
     model = FastLanguageModel.get_peft_model(
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
-grads = {}
+for name, p in model.named_parameters():
+    if any(part in name for part in cfg.get("freeze", ())):
+        p.requires_grad_(False)
+if gc and not gpu:  # as a GPU load records it: Unsloth's trainers, forced here, read it over TRL's default
+    model._unsloth_gradient_checkpointing = gc["use_gradient_checkpointing"]
+if cfg.get("fast"):
+    L.mark_unsloth_fast_path(model)
+    decoder = next(m for m in model.modules() if hasattr(m, "embed_tokens"))
+    for m in model.modules():
+        if type(m).__name__.endswith("Attention"):
+            m.apply_qkv, m.apply_o, m.rotary_emb = L.original_apply_qkv, L.original_apply_o, decoder.rotary_emb
+if cfg.get("double"):
+    model.double()
+if cfg.get("words"):  # some model types pick a tokenizer class that does not read a word level file
+    from transformers import PreTrainedTokenizerFast
+    tok = PreTrainedTokenizerFast.from_pretrained(path)
+if cfg.get("compile") and not gpu:  # aot_eager stands in for inductor, no fused kernels
+    from unsloth.models import _block_compile as bc
+    real_compile, available = torch.compile, torch.cuda.is_available
+    def aot_eager(fn, **kwargs):
+        kwargs.pop("options", None)
+        return real_compile(fn, **{**kwargs, "backend": "aot_eager"})
+    bc.torch.cuda.is_available, bc.torch.compile = lambda: True, aot_eager
+    try:
+        assert bc.patch_block_compile(model)
+    finally:
+        bc.torch.cuda.is_available, bc.torch.compile = available, real_compile
+grads, times = {}, []
+def whole(tensor):
+    return (tensor.full_tensor() if hasattr(tensor, "full_tensor") else tensor).cpu().clone()
 def named():
-    return {n: p for n, p in model.named_parameters() if p.requires_grad}
+    towers = ("tower", "visual", "embed_vision", "embed_audio")  # text only: a pipeline leaves them out
+    return {
+        n: p for n, p in model.named_parameters() if p.requires_grad and not any(t in n for t in towers)
+    }
 layer_runs = {"asked": 0, "ran": 0}  # checkpointed decoder layers: a recompute runs the function again
 def counted(checkpoint):
     import torch.utils.checkpoint as tc
@@ -87,8 +154,14 @@ class Record(TrainerCallback):
         plain = non_reentrant_checkpointing_only(model)
         count_layers()
         assert non_reentrant_checkpointing_only(model) is plain
+    def on_step_begin(self, args, state, control, **kwargs):
+        torch.manual_seed(1000 + state.global_step)  # rollouts: the rank that samples has a rank's own seed
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
-        grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
+        if gpu:
+            torch.cuda.synchronize()
+        times.append(time.perf_counter())
+        grads[state.global_step] = {n: None if p.grad is None else whole(p.grad) for n, p in named().items()}
+evaluated = []
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
 rows = cfg.get("rows", 16)
@@ -100,8 +173,12 @@ common = dict(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 3,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False,
+    save_strategy = "no", fp16 = False, bf16 = False, per_device_eval_batch_size = 4,
+    dataset_num_proc = 1,  # KTO pairs its KL completions per map shard
 )
+if cfg.get("dtype", "float32") != "float32":
+    common["bf16"] = torch.cuda.is_bf16_supported(including_emulation = False)
+    common["fp16"] = not common["bf16"]
 common.update(cfg.get("args", {}))
 sft = [dict(prompt = prompt(i), completion = answer(i)) for i in range(rows)]
 pairs = [dict(prompt = prompt(i), chosen = answer(i), rejected = answer(i, 90)) for i in range(rows)]
@@ -117,10 +194,22 @@ elif kind == "kto":
     from trl import KTOConfig as Config, KTOTrainer as Trainer
     data = [dict(prompt = prompt(i), completion = answer(i), label = i % 3 != 0) for i in range(rows)]
 elif kind == "orpo":
-    from trl import ORPOConfig as Config, ORPOTrainer as Trainer
+    try:
+        from trl import ORPOConfig as Config, ORPOTrainer as Trainer
+    except ImportError:
+        from trl.experimental.orpo import ORPOConfig as Config, ORPOTrainer as Trainer
     data = pairs
-elif kind == "grpo":
-    from trl import GRPOConfig as Config, GRPOTrainer as Trainer
+elif kind == "cpo":
+    try:
+        from trl import CPOConfig as Config, CPOTrainer as Trainer
+    except ImportError:
+        from trl.experimental.cpo import CPOConfig as Config, CPOTrainer as Trainer
+    data = pairs
+elif kind in ("grpo", "rloo"):
+    if kind == "grpo":
+        from trl import GRPOConfig as Config, GRPOTrainer as Trainer
+    else:
+        from trl import RLOOConfig as Config, RLOOTrainer as Trainer
     data = [dict(prompt = prompt(i)) for i in range(rows)]
     def reward(completions, **kwargs):
         texts = [c if isinstance(c, str) else c[0]["content"] for c in completions]
@@ -135,6 +224,29 @@ trainer = Trainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(data), callbacks = [Record()],
     **extra,
 )
+if cfg.get("fail"):  # the last decoder layer runs out of memory once: in the forward or in the backward
+    last = [m for m in model.modules() if type(m).__name__.endswith("DecoderLayer")][-1]
+    left = [1]
+    class Fail(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x.view_as(x)
+        @staticmethod
+        def backward(ctx, grad):
+            if left:
+                left.pop()
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+            return grad
+    def failing(module, args):
+        if os.environ.get("RANK") != str(int(os.environ.get("WORLD_SIZE", 1)) - 1):
+            return None
+        if cfg["fail"] == "forward":
+            if left:
+                left.pop()
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+            return None
+        return (Fail.apply(args[0]), *args[1:]) if args[0].requires_grad else None
+    last.register_forward_pre_hook(failing)
 seen = []
 collate = trainer.data_collator
 def record(examples):
@@ -144,34 +256,75 @@ def record(examples):
     return batch
 if kind == "sft":
     trainer.data_collator = record
-trainer.train()
+cut_forwards = 0
+if cfg.get("cut"):  # one process whose training batches are cut as the pipeline driver cuts them
+    from unsloth.models.pp_driver import _hidden, cut, plan_cuts
+    from transformers.modeling_outputs import BaseModelOutputWithPast
+    decoder = next(m for m in model.modules() if hasattr(m, "embed_tokens") and hasattr(m, "layers"))
+    whole_forward = decoder.forward
+    def in_pieces(input_ids = None, **kwargs):
+        global cut_forwards
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        if kwargs.get("use_cache") or input_ids is None or {"past_key_values", "inputs_embeds"} & set(kwargs):
+            return whole_forward(input_ids = input_ids, **kwargs)
+        kwargs["input_ids"], rows = input_ids, input_ids.shape[0]
+        cuts = plan_cuts(kwargs, rows, input_ids.shape[1], 4)
+        pieces = [_hidden(whole_forward(**part)) for part in cut(kwargs, cuts, rows)]
+        cut_forwards += len(pieces) > 1
+        dim = 1 if cuts is not None and cuts[0] == "documents" else 0
+        return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
+    decoder.__dict__["forward"] = in_pieces
+trainer.train(resume_from_checkpoint = cfg.get("resume"))
 evals = {}
+predict = trainer.prediction_step
+def prediction_step(model, inputs, *a, **k):
+    evaluated.append({n: tuple(v.shape) for n, v in inputs.items() if torch.is_tensor(v)})
+    return predict(model, inputs, *a, **k)
+trainer.prediction_step = prediction_step
 if cfg.get("eval"):
     evals = {k: v for k, v in trainer.evaluate().items() if isinstance(v, float) and "runtime" not in k and "per_second" not in k}
-if cfg.get("save"):
+if cfg.get("save") == "model":
+    from unsloth.save import patch_saving_functions
+    patch_saving_functions(model)  # a CPU load leaves it out
+    model.save_pretrained(out + "_saved")
+elif cfg.get("save"):
     trainer.save_model(out + "_saved")
 stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
+from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
-        layer_runs = layer_runs,
-        loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen,
-        weights = {n: p.detach().cpu().clone() for n, p in named().items()},
+        times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
+        layer_runs = layer_runs, cut_forwards = cut_forwards,
+        loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
+        weights = {n: whole(p.detach()) for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
         driver = dict(getattr(stage, "__dict__", {}).get("_unsloth_driver_stats") or {}),
         packing = bool(getattr(trainer.args, "packing", False)), padding_free = bool(getattr(trainer.args, "padding_free", False)),
     ),
     out + "." + os.environ.get("RANK", "0"),
 )
+if torch.distributed.is_available() and torch.distributed.is_initialized():
+    torch.distributed.destroy_process_group()  # else a gloo thread still running at exit can abort the process
 """
+
+
+def two_cards():
+    """CUDA_VISIBLE_DEVICES for two pipeline ranks; one GPU is shared only with PP_TEST_SHARE_GPU=1."""
+    if not torch.cuda.is_available():
+        return None
+    if torch.cuda.device_count() >= 2:
+        return "0,1"
+    return "0" if os.environ.get("PP_TEST_SHARE_GPU") == "1" else None
 
 
 def checkpoint(
     family,
     path,
     layers = 4,
+    **wide,
 ):
-    """A tiny random checkpoint with a word tokenizer."""
     import transformers
 
     from tests.test_pp_moe_checkpoint_gloo import _checkpoint
@@ -180,6 +333,16 @@ def checkpoint(
         return _checkpoint(family, path)
     _checkpoint("qwen3_moe", path)  # its tokenizer
     os.unlink(os.path.join(path, "model.safetensors"))
+    if family in MULTIMODAL:
+        from tests import _tiny_mm
+
+        model = _tiny_mm.build(family, layers, lora = False)
+        model.generation_config = transformers.GenerationConfig(
+            pad_token_id = 1, eos_token_id = 2, bos_token_id = 3
+        )
+        model.save_pretrained(path)
+        open(os.path.join(path, "words"), "w").close()
+        return path
     prefix, extra = DENSE[family]
     extra = {k: v for k, v in extra.items() if v is not None}
     torch.manual_seed(0)
@@ -187,8 +350,6 @@ def checkpoint(
         transformers, prefix + ("TextConfig" if family == "gemma3_text" else "Config")
     )(
         vocab_size = 128,
-        hidden_size = 64,
-        intermediate_size = 64,
         num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
@@ -197,7 +358,7 @@ def checkpoint(
         eos_token_id = 2,
         bos_token_id = 3,
         max_position_embeddings = 256,
-        **extra,
+        **{"hidden_size": 64, "intermediate_size": 64, **extra, **wide},
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
@@ -212,19 +373,21 @@ def train(
     world = 1,
     env = None,
     timeout = 900,
+    gpus = "",
     **cfg,
 ):
-    """The script's result of every rank. `layout` is UNSLOTH_PARALLEL (empty: one process)."""
+    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FSDP2",
         "UNSLOTH_COMPILE_DISABLE",  # an earlier test's import of unsloth on a CPU leaves it at 1
+        "ACCELERATE_MIXED_PRECISION",  # a trainer config built earlier in this process leaves bf16 there
     )
     full = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     full.update(
-        CUDA_VISIBLE_DEVICES = "",
+        CUDA_VISIBLE_DEVICES = gpus,
         HIP_VISIBLE_DEVICES = "",
         TEST_REPO = REPO,
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
@@ -256,13 +419,22 @@ def train(
         {
             "path": path,
             "out": out,
+            "words": os.path.exists(os.path.join(path, "words")),
             "targets": "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
             **cfg,
         }
     )
     logs, procs = [], []
+    cards = gpus.split(",") if gpus else []
+    share = world > len(cards) > 0  # several ranks per card: correctness only
+    if share:
+        full.update(NCCL_MULTI_RANK_GPU_ENABLE = "1", LOCAL_WORLD_SIZE = "1")
     for rank in range(world):
-        ranked = dict(full, RANK = str(rank), LOCAL_RANK = str(rank)) if world > 1 else full
+        ranked = full
+        if world > 1:
+            ranked = dict(full, RANK = str(rank), LOCAL_RANK = "0" if share else str(rank))
+        if share:
+            ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
@@ -286,14 +458,16 @@ def train(
         text = []
         for log in logs:
             log.seek(0)
-            text.append(log.read()[-6000:])
+            whole = log.read()
+            first = whole.find("Traceback (most recent call last)")
+            text.append((whole[first:][:5000] + "\n...\n" if first >= 0 else "") + whole[-6000:])
             log.close()
     written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
     assert codes == [0] * world, f"{codes}, results written {written}\n" + "\n=== next rank\n".join(
         text
     )
     results = [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(world)]
-    if asked_gc:
+    if asked_gc and not gpus:
         for res in results:  # every layer really ran again in the backward
             assert res["layer_runs"]["ran"] > res["layer_runs"]["asked"] > 0, res["layer_runs"]
     return results
@@ -320,11 +494,14 @@ def merged(
     key,
     step = None,
 ):
-    """The stages' disjoint parameters as one dict."""
     out = {}
     for res in ranks:
         part = res[key] if step is None else res[key][step]
-        assert not set(out) & set(part), sorted(set(out) & set(part))[:4]
+        for name in set(out) & set(part):  # peers of one stage hold the same numbers
+            mine, theirs = out[name], part[name]
+            assert (mine is None) == (theirs is None), name
+            if mine is not None:  # CUDA adds an embedding's gradients in any order: not bitwise
+                assert (mine - theirs).norm() <= 1e-6 * theirs.norm(), name
         out.update(part)
     return out
 
@@ -335,7 +512,10 @@ def same_training(
     limit = 2e-5,
     loss = 1e-5,
 ):
+    """`limit`: one number, or one per update, the last for the weights too."""
     import pytest
+
+    limits = limit if isinstance(limit, tuple) else (limit,)
 
     assert one["loss"]
     for res in ranks:
@@ -346,5 +526,6 @@ def same_training(
         assert ("eval_loss" in res["evals"]) == ("eval_loss" in one["evals"])
     assert one["grads"]
     for step, want in one["grads"].items():
-        close(merged(ranks, "grads", step), want, limit, f"gradients of step {step}")
-    close(merged(ranks, "weights"), one["weights"], limit, "weights")
+        allowed = limits[min(step, len(limits) - 1)]
+        close(merged(ranks, "grads", step), want, allowed, f"gradients of step {step}")
+    close(merged(ranks, "weights"), one["weights"], limits[-1], "weights")

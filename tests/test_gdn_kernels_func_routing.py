@@ -72,13 +72,12 @@ def _install(
 ):
     gdn_op = types.ModuleType(f"{_PKG}._gdn_op")
     gdn_op._causal_depthwise_conv = lambda x, w: x
-    # The real `_gdn_op` surface _prepare_gdn imports: the packed layout is checked first and the
-    # dense check reports done (dense_ok True, nothing pending), as after a dense first batch.
+    # These values mimic the state after a dense first batch.
     gdn_op._fla_ops = lambda make_inputs, packed = False: True
     gdn_op.varlen_ok = lambda: False
     gdn_op.dense_ok = lambda make_inputs = None: True
     gdn_op.dense_pending = lambda: False
-    # A fake behind the real surface makes _prepare_gdn's catch-all turn routing off; say which name instead.
+    # A stale fake would make _prepare_gdn's catch-all turn routing off.
     assert not fake_surface_gaps(gdn_op), fake_surface_gaps(gdn_op)
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = []
@@ -294,7 +293,7 @@ def _packing_probe(namespace, name = "torch_chunk_gated_delta_rule"):
 
 @pytest.mark.parametrize("probe_first", [True, False])
 def test_packing_namespace_probe_counts_as_routed(monkeypatch, capsys, probe_first):
-    # Kwargs mixers (transformers >= 5.16): the routed kernel lives in packing's probe `_fn` default.
+    # transformers >= 5.16 kwargs mixers: the routed kernel is in packing's probe `_fn` default.
     M = _load()
     monkeypatch.setattr(M, "_GDN_OP", [None])
     monkeypatch.setattr(M, "_route_sm_count", lambda: None)
@@ -328,8 +327,68 @@ def test_packing_namespace_probe_counts_as_routed(monkeypatch, capsys, probe_fir
     assert seen == ["op"], seen
 
 
+def _grpo_tree_wrapper(namespace, name = "torch_chunk_gated_delta_rule"):
+    """What GRPO's PrefixGrouper does to the module that calls the kernel, with rl.py's own function."""
+    import ast
+
+    path = os.path.join(_DIR, "rl.py")
+    with open(path, encoding = "utf-8") as file:
+        tree = ast.parse(file.read())
+    body = [n for n in tree.body if getattr(n, "name", None) == "_patch_tree_recurrent_namespace"]
+    space = dict(
+        torch = torch,
+        record_tree_namespace_patch = lambda *args: None,
+        _ASYNC_GRPO_TREE_RECURRENT_COUNTS = {name: 0},
+    )
+    exec(compile(ast.Module(body, []), path, "exec"), space)
+    tree_op = lambda op, *args, **kwargs: op(*args, **kwargs)
+    assert space["_patch_tree_recurrent_namespace"](namespace, {name: tree_op})
+
+
+@pytest.mark.parametrize("kernels", [True, False])
+def test_grpo_tree_wrapper_over_a_routed_kernel_is_not_reported(monkeypatch, capsys, kernels):
+    """GRPO wraps the module global after the kernel was routed: the op still runs, so nothing may warn of graph breaks."""
+    M = _load()
+    monkeypatch.setattr(M, "_GDN_OP", [None])
+    monkeypatch.setattr(M, "_route_sm_count", lambda: None)
+    seen = []
+    modeling = _install(
+        monkeypatch,
+        f"tree_note_{kernels}",
+        seen,
+        global_fn = None if kernels else lambda kernel: _hub_wrapper(kernel, _HUB_PARAMS),
+    )
+
+    def layer():
+        out = modeling.Layer.__new__(modeling.Layer)
+        torch.nn.Module.__init__(out)
+        gdn = modeling.GatedDeltaNet.__new__(modeling.GatedDeltaNet)
+        torch.nn.Module.__init__(gdn)
+        gdn.num_v_heads, gdn.head_k_dim, gdn.head_v_dim = 2, 4, 4
+        out.linear_attn = gdn
+        return out
+
+    M._prepare_gdn(layer(), torch.zeros(1, 4, 8))
+    assert M._GDN_OP[0] is True
+    _grpo_tree_wrapper(modeling.__dict__)
+    second = layer()
+    M._prepare_gdn(second, torch.zeros(1, 4, 8))
+    _fake_compile(monkeypatch, M, seen)
+    second.linear_attn(torch.zeros(1, 4, 2, 4), torch.zeros(1, 4, 2))
+    assert seen == ["op"], seen
+    assert M.get_gdn_stats()["unrouted"] == 0
+    assert "could not route" not in capsys.readouterr().out
+
+
+def test_grpo_tree_wrapper_over_an_unrouted_kernel_is_still_reported():
+    """The wrapper itself proves nothing: what it holds decides."""
+    M = _load()
+    space = {"torch_chunk_gated_delta_rule": lambda query, key, value, g, beta: None}
+    _grpo_tree_wrapper(space)
+    assert M._gdn_call_target(space["torch_chunk_gated_delta_rule"]) is None
+
+
 def test_the_fake_surface_check_names_a_stale_fake():
-    """Not vacuous: the pre-#22868 fake (no dense_ok, a one-argument _fla_ops) is reported by name."""
     from gdn_op_fake_surface import routing_imports
 
     assert {"_fla_ops", "dense_ok", "varlen_ok"} <= routing_imports()

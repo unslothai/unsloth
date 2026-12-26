@@ -3,7 +3,6 @@
 
 
 def test_video_families_are_flagged_through_the_response_model():
-    """The images loader refuses video bases, so the Train panel hides Deploy to Create on this flag."""
     from core.training.diffusion_train_common import (
         TRAINABLE_VIDEO_FAMILIES,
         family_train_infos,

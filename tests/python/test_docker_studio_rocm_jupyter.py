@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The ROCm base has no JupyterLab or notebook tooling, so each piece is pinned to its CUDA source."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -34,7 +32,6 @@ def _read(path: Path) -> str:
 
 
 def _logical_lines(text: str) -> list[str]:
-    """Dockerfile instructions with their backslash continuations joined."""
     return [ln.strip() for ln in re.sub(r"\\\r?\n", " ", text).splitlines()]
 
 
@@ -96,7 +93,7 @@ def test_jupyterlab_is_pinned_to_the_cuda_core_image():
 
 
 NOT_MIRRORED = {
-    # No torchcodec wheel on any pytorch.org rocm leaf; notebook installs of it are forwarded.
+    # No torchcodec wheel exists on any pytorch.org rocm leaf.
     "torchcodec",
     # The ROCm base already carries a newer protobuf than the CUDA pin.
     "protobuf",
@@ -104,7 +101,6 @@ NOT_MIRRORED = {
 
 
 def test_the_notebook_runtime_pins_match_the_cuda_core_image():
-    """The ROCm image runs the same notebooks, so it must carry the same pins or the AMD notebooks fail."""
     cuda = _read(CUDA_BASE)
     cuda_runs = [
         r for r in _instructions(CUDA_BASE, "RUN") if '"soundfile==' in r or '"decord==' in r
@@ -129,8 +125,6 @@ def test_the_notebook_runtime_pins_match_the_cuda_core_image():
 
 
 def test_jupyterlab_goes_into_the_base_venv_and_leaves_torch_alone():
-    """The notebook kernel has to be the venv with the ROCm torch, and a resolve
-    against pypi alone must not be allowed to replace that torch with a CUDA one."""
     (install,) = [r for r in _instructions(ROCM_STUDIO, "RUN") if '"notebook==' in r]
     assert f"{VENV}/bin/uv pip install --python {VENV}/bin/python" in install
     assert (
@@ -166,9 +160,6 @@ def test_the_labextension_lands_where_the_branding_guard_looks():
 
 
 def test_the_branding_chain_matches_the_cuda_studio_image():
-    """Same assets, same destinations, same disable/lock pairs: the ROCm image is
-    the same product with a different torch, and the guard checks the same paths."""
-
     def branding(path: Path):
         copies = {
             (tuple(src), dest)
@@ -227,7 +218,7 @@ def test_every_supervisord_program_is_installed_by_the_dockerfile():
             assert "command -v sshd >/dev/null 2>&1" in _read(LAUNCH)
             assert _env(ROCM_STUDIO)["UNSLOTH_ENABLE_SSHD"] == "false"
         elif command == "jupyter":
-            pass  # the venv's, pinned above
+            pass
         else:
             raise AssertionError(f"unexpected supervisord command {command}")
     assert "supervisor" in apt.split()
@@ -248,7 +239,6 @@ def test_the_launcher_is_the_command_and_the_ports_are_exposed():
 
 
 def test_login_shells_keep_the_rocm_variables():
-    """Login shells need ROCBLAS_USE_HIPBLASLT and HSA_OVERRIDE_GFX_VERSION kept by the profile.d filter."""
     match = re.search(r'keep\s*=\s*re\.compile\(r"(.*?)"\)', _read(LAUNCH))
     assert match, "the profile.d keep pattern moved"
     keep = re.compile(match.group(1))
@@ -266,8 +256,6 @@ def test_login_shells_keep_the_rocm_variables():
 
 
 def test_the_entrypoint_links_the_studio_home_before_anything_reads_it():
-    """A volume on the home hides the build link, so relinking must precede the GPU checks on every
-    start."""
     body = _read(ENTRYPOINT)
     linker = body.index("/usr/local/bin/unsloth-studio-home")
     assert linker < body.index("Check 1"), "the home link has to precede the GPU checks"
@@ -293,8 +281,7 @@ def test_the_entrypoint_syncs_the_notebooks_before_every_exec():
 
 
 def test_the_publisher_passes_every_build_arg_the_final_stage_declares():
-    """Every ARG after the final FROM keys a RUN layer; one left at its default bakes a mutable main
-    ref that docker matches on the next run, so the image would carry old bits."""
+    """An ARG left at its default after the final FROM can reuse a cached layer with old bits."""
     import yaml
 
     text = _read(ROCM_STUDIO)
@@ -307,15 +294,13 @@ def test_the_publisher_passes_every_build_arg_the_final_stage_declares():
     assert step["with"]["file"] == "./docker/Dockerfile.studio-rocm"
     passed = dict(ln.split("=", 1) for ln in step["with"]["build-args"].splitlines() if ln)
     assert declared <= set(passed), declared - set(passed)
-    # Base pinned by digest so a newer :latest cannot slip under this build.
     assert "@${{ needs.build.outputs.digest }}" in passed["BASE_IMAGE"]
     for name in declared:
         assert passed[name].startswith("${{ needs.prepare.outputs."), (name, passed[name])
 
 
 def test_every_copy_source_is_allowed_by_the_dockerignore():
-    """docker/.dockerignore denies everything and allow-lists by name, so a file
-    COPY'd here but not listed there fails the build with 'not found'."""
+    """docker/.dockerignore denies everything and allow-lists by name."""
     allowed = [ln[1:].strip() for ln in _read(DOCKERIGNORE).splitlines() if ln.startswith("!")]
 
     def is_allowed(source: str) -> bool:

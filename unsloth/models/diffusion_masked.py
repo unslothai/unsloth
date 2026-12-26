@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Absorbing-mask diffusion (LLaDA, LLaDA-MoE, Dream, Nemotron-Labs-Diffusion); masked CE, 1/p weight."""
+"""Absorbing-mask diffusion (LLaDA, LLaDA-MoE, Dream, Nemotron-Labs-Diffusion)."""
 
 import functools
 from dataclasses import dataclass
@@ -79,8 +79,7 @@ def _accept_new_validate_kwargs(cls):
 
 
 def _default_diffusion_generate_config(model):
-    """Dream's diffusion_generate() without a generation_config rebuilds one through
-    GenerationConfig.from_model_config, which transformers 5 breaks on Dream-only fields (eps)."""
+    """transformers 5 breaks GenerationConfig.from_model_config on Dream-only fields (eps)."""
     generate = getattr(model, "diffusion_generate", None)
     if generate is None or getattr(generate, "_unsloth_default_config", False):
         return
@@ -94,7 +93,7 @@ def _default_diffusion_generate_config(model):
         if generation_config is None:
             import copy
             generation_config = copy.deepcopy(model.generation_config)
-            # from_model_config used to fill these from the model config; Dream ships mask_token_id null.
+            # Dream ships mask_token_id null, so fill these from the model config.
             for name in ("mask_token_id", "eos_token_id", "pad_token_id", "bos_token_id"):
                 if getattr(generation_config, name, None) is None:
                     setattr(generation_config, name, getattr(model.config, name, None))
@@ -105,8 +104,7 @@ def _default_diffusion_generate_config(model):
 
 
 def _expose_mask_signatures():
-    """unsloth_zoo wraps the transformers mask builders as (*args, **kwargs); remote code that filters its
-    arguments by inspect.signature (Nemotron-Labs-Diffusion's causal prefill) then passes nothing."""
+    """Remote code that filters arguments by signature passes nothing to unsloth_zoo's (*args, **kwargs) wrappers."""
     import inspect
 
     try:
@@ -151,9 +149,7 @@ def _bridge_native_checkpointing(model):
 class MaskedDiffusionProfile(DiffusionProfile):
     # Dream is adapted from an AR model: position i's logits predict token i + 1 (Dream src/trainer).
     shift_logits: bool = False
-    # "answer_length": LLaDA GUIDELINES.md SFT, each example / its answer length, mean over the batch.
-    # "masked_tokens": Dream, summed then divided by the number of masked tokens.
-    # "global_masked_tokens": Nemotron, using the whole accumulation window's masked-token count.
+    # LLaDA: answer_length; Dream: masked_tokens; Nemotron: global_masked_tokens over the accumulation window.
     loss_normalization: str = "answer_length"
     # LLaDA and Dream train on EOS-filled, attended padding so the model learns where answers stop.
     pad_with_eos: bool = True
@@ -188,7 +184,7 @@ class MaskedDiffusionProfile(DiffusionProfile):
             revision = getattr(config, "_commit_hash", None),
             **hub_kwargs,
         )
-        # transformers < 5.17 reruns a non-Auto hub class's _init_weights over the loaded checkpoint (LLaDA-MoE, Dream).
+        # transformers < 5.17 reruns a non-Auto hub class's _init_weights over the loaded checkpoint.
         if getattr(cls, "_auto_class", None) is None:
             cls.register_for_auto_class(auto_class)
         _accept_new_validate_kwargs(cls)
@@ -358,7 +354,7 @@ register_diffusion_profile(
         loss_normalization = "masked_tokens",
         auto_class = "AutoModel",
         compile_backbone = True,
-        # Dream q_sample draws t ~ U(0, 1) with no floor and weights by 1 / t (time_reweighting "original").
+        # Dream q_sample draws t ~ U(0, 1) with no floor and weights by 1 / t.
         defaults = {"diffusion_eps": 0.0},
     )
 )

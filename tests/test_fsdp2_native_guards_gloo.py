@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 guards, on a gloo CPU world of 2 where a process group is needed:
-
-* a resume restores every adapter PEFT saved (inactive ones under <ckpt>/<name>/ too);
-* TrainingArguments(deepspeed = ...) / a DeepSpeed plugin is refused before the model is sharded;
-* a model still on the CPU is sharded onto the local rank's GPU when CUDA is used (a deliberate
-  CPU / disk device_map and CPU 4-bit weights are refused);
-* replicated trainable parameters average their gradients once per backward on every rank, also
-  when one rank did not use a parameter (a per-parameter hook all_reduce hangs or mismatches)."""
-
 import multiprocessing
 import os
 
@@ -41,8 +32,7 @@ from test_fsdp2_native_trainer_args_gloo import (  # noqa: E402
 
 
 class _Replicated(torch.nn.Module):
-    """A sharded body plus three replicated (ignored_params) parameters: `rep` used by every rank,
-    `extra` used only where the forward says so, `never` used by no rank."""
+    """`rep` is used by every rank, `extra` only when the forward says so, `never` by none."""
 
     def __init__(self):
         super().__init__()
@@ -206,13 +196,10 @@ def test_replicated_grads_sync_when_one_rank_skips_a_parameter(tmp_path):
     results = _run("replicated_unused", tmp_path, timeout = 120)
     for rank, r in results.items():
         assert r["names"] == ["extra", "never", "rep"], (rank, r)
-        # (1 + 2) / 2 + (10 + 20) / 2, and (3 + 5) / 2 (each rank used `extra` in one micro-step).
+        # (1 + 2) / 2 + (10 + 20) / 2, and (3 + 5) / 2: each rank used `extra` once.
         assert r["rep"] == [16.5] * 3, (rank, r)
         assert r["extra"] == [4.0] * 5, (rank, r)
         assert r["never"] is None, (rank, r)
-
-
-# ---- CPU unit checks (no process group) -------------------------------------------------------
 
 
 @pytest.fixture

@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""CPU checks of patch_trl_async_grpo against the installed TRL (1.14+), with a tiny Qwen3.
-
-The backbone stands in for Unsloth's: it keeps sequences apart only by packed_seq_lengths and takes RoPE positions
-from position_ids, ignoring the attention implementation TRL sets, as Unsloth's fast forward does.
-"""
+"""The fake backbone isolates sequences only by packed_seq_lengths, like Unsloth's fast forward."""
 
 from __future__ import annotations
 
@@ -41,7 +23,6 @@ transformers = pytest.importorskip("transformers")
 
 
 def _empty_sampling_mask(n):
-    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
     import numpy
 
     try:
@@ -80,6 +61,7 @@ NAMES = (
     "_start_async_grpo_vllm_server",
     "_check_async_grpo_fast_inference",
     "_text_prepended_position_ids",
+    "_same_on_every_rank",
     "_packing_honored",
     "_align_vlm_text_config",
     "_hold_peft_requires_grad",
@@ -122,8 +104,7 @@ def _pg_kernel():
 
 
 class FakeUnslothBackbone(torch.nn.Module):
-    # Attention boundaries from packed_seq_lengths only (one sequence without it), positions from position_ids.
-    # A prefix_seg_info (tree) row runs as one sequence under the kernel's mask_mod, as Unsloth's flex path does.
+    # A prefix_seg_info (tree) row runs as one sequence under mask_mod, as in Unsloth's flex path.
     def __init__(self, inner):
         super().__init__()
         self.inner = inner
@@ -229,7 +210,7 @@ def _async_module():
 def patched(monkeypatch):
     module = _async_module()
     if getattr(module.add_fused_lm_head, "_unsloth_async_grpo_patched", False):
-        # tests/conftest.py imports unsloth, whose PatchFastRL already patched TRL: test that patch.
+        # tests/conftest.py imports unsloth, which already patched TRL: test that patch.
         rl = sys.modules.get("unsloth.models.rl")
         if rl is None or not os.path.samefile(rl.__file__, RL_SOURCE_PATH):
             pytest.skip("TRL was patched by an unsloth outside this tree")
@@ -286,8 +267,7 @@ def _reference(model, samples, token_order):
 
 
 def _head(model, module):
-    # The Unsloth stand-in backbone under TRL's fused head, as AsyncGRPOTrainer installs it.
-    # TRL <= 1.15 runs that head only through its Triton kernel, left None where Triton is absent (Windows, macOS).
+    # TRL <= 1.15 runs the fused head only through Triton, which is None on Windows and macOS.
     if getattr(sys.modules.get("trl.trainer.utils"), "_ChunkedLogProbFunction", True) is None:
         pytest.skip("this TRL's fused LM head needs Triton, which this platform lacks")
     fake = FakeUnslothBackbone(model.model)
@@ -308,13 +288,12 @@ def test_patch_installs_and_is_idempotent(patched):
     assert module.AsyncGRPOTrainer.__init__ is init
     assert module.create_model_from_path is create
     if module.__name__ == "trl.trainer.async_grpo_trainer":
-        # The class users instantiate from `trl`, and the deprecated shim subclassing it, both run the patch.
         assert trl.AsyncGRPOTrainer is module.AsyncGRPOTrainer
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             from trl.experimental.async_grpo import AsyncGRPOTrainer as Shim
         assert issubclass(Shim, module.AsyncGRPOTrainer) and "__init__" in vars(Shim)
-    # Unsloth's TRL-wide backwards-compatible __init__ (TRL >= 1.18 lists the trainer in trl.trainer) may wrap it.
+    # Unsloth's backwards-compatible __init__ may wrap the patched one, so walk __wrapped__.
     chain, init = [], module.AsyncGRPOTrainer.__init__
     while init is not None:
         chain.append(init)
@@ -327,7 +306,6 @@ def test_patch_installs_and_is_idempotent(patched):
 
 
 def test_packed_row_guard_engages(patched):
-    # Plain padding-free rows (TRL 1.14-1.15): position_ids restart at 0 per sequence.
     ns, module = patched
     model = _tiny_model()
     torch.manual_seed(0)
@@ -353,7 +331,6 @@ def test_packed_row_guard_engages(patched):
 
 
 def _tree_samples():
-    # Two prompt groups sharing a system prefix; in group 0 two completions share their first two tokens.
     system = [11, 12, 13]
     prompts = [system + [21, 22, 23, 24], system + [31, 32, 33]]
     completions = [
@@ -381,8 +358,7 @@ def _tree_samples():
 
 
 def _rollout(sample):
-    # RolloutSample carries numpy arrays (TRL builds them with np.asarray); TRL 1.19's TreeRow walks them with
-    # numpy ops (argmin, concatenate), so a torch tensor fails there. The references below stay in torch.
+    # RolloutSample needs numpy arrays: TRL 1.19's TreeRow fails on torch tensors.
     return {
         key: value.numpy() if isinstance(value, torch.Tensor) else value
         for key, value in sample.items()
@@ -390,7 +366,7 @@ def _rollout(sample):
 
 
 def _tree_kwargs(module, inputs):
-    # The tree_* forward kwargs AsyncGRPOTrainer.compute_loss sends: TRL >= 1.17 `unpad_tree`, TRL 1.16 inline.
+    # TRL >= 1.17 builds the tree_* kwargs with unpad_tree; TRL 1.16 does it inline.
     if hasattr(module, "unpad_tree"):
         return module.unpad_tree(inputs)
     tree = {
@@ -408,7 +384,6 @@ def _parents(ns, packed):
 
 
 def test_tree_packed_row_matches_unpacked(patched):
-    # TRL >= 1.16: a prefix-trie row through Unsloth's head equals each sample run alone.
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
@@ -446,7 +421,7 @@ def test_tree_packed_row_matches_unpacked(patched):
     assert out.log_probs.shape == packed["input_ids"][None].shape
     torch.testing.assert_close(out.log_probs.flatten()[index], ref_logps, atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(out.entropy.flatten()[index], ref_entropy, atol = 1e-5, rtol = 1e-5)
-    # Control: the same row read as one sequence lets samples attend to their siblings, which this test detects.
+    # Control: reading the row as one sequence must leak across siblings, proving the test detects it.
     with torch.no_grad():
         crossed = fake(
             input_ids = inputs["input_ids"],
@@ -505,8 +480,6 @@ def _tree_inputs(module):
 
 @pytest.mark.parametrize("tree_attention", [False, True])
 def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention):
-    # Fast backbones that apply prefix_seg_info run the trie once over its unique tokens (no unroll);
-    # per-token logprobs, entropies and gradients equal each sample run alone and the unrolled path.
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
@@ -553,7 +526,6 @@ def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention):
 
 
 def test_tree_attention_skips_rows_without_forks(patched, monkeypatch):
-    # No shared prefix: the row is plain packing and keeps the varlen path even when tree attention is on.
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
@@ -562,7 +534,7 @@ def test_tree_attention_skips_rows_without_forks(patched, monkeypatch):
     row = module.TreeRow()
     for i, sample in enumerate(_tree_samples()):
         sample["input_ids"] = sample["input_ids"].clone()
-        sample["input_ids"][0] = 100 + i  # nothing shared, not even the system prompt
+        sample["input_ids"][0] = 100 + i  # not even the system prompt is shared
         sample["group_id"] = i
         row.add(_rollout(sample))
     packed = row.pack()
@@ -610,8 +582,7 @@ def test_tree_attention_falls_back_on_compile_error(patched, monkeypatch):
 
 
 def test_segment_parents_follow_the_kv_paths(patched):
-    # TRL 1.16 packs the trie without tree_segment_parents: Unsloth derives them from the K/V paths, and on
-    # TRL >= 1.17 the derivation must equal the parents TRL sends.
+    # TRL 1.16 sends no tree_segment_parents, so Unsloth derives them from the K/V paths.
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")

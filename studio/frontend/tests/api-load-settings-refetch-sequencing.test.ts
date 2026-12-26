@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Overlapping forgets each refetch; responses can land out of order, so the last issued wins.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -32,7 +30,7 @@ test("a superseded refetch paints no rows", () => {
   assert.match(LOAD, /const next = await fetchModelOverrides\(\);/);
 });
 
-// The old-backend fallback diffs these keys against the returned map; [] would disable it.
+// The old-backend fallback diffs these keys; [] would disable it.
 test("a forget hands the panel's listed keys to the fallback", () => {
   const forget = SOURCE.slice(
     SOURCE.indexOf("const forget = useCallback("),

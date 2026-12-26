@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenMP / MKL pools default to a cgroup CPU quota below the visible CPUs (a container's --cpus): OpenMP sizes its
-pool by the cores it sees, and 128 threads on a 4-CPU quota turn a 1 ms CPU op into ~0.2 s."""
-
 import pytest
 
 import utils.cpu_threads as cpu_threads
@@ -47,7 +44,7 @@ def test_openblas_default_never_exceeds_the_quota(host, quota, want):
 
 @pytest.mark.parametrize("user", ["OMP_NUM_THREADS", "MKL_NUM_THREADS"])
 def test_a_users_own_pool_size_keeps_both_pools(host, user):
-    # torch reads MKL_NUM_THREADS over OMP_NUM_THREADS: seeding the other would override the user's count.
+    # torch reads MKL over OMP: seeding the other would override the user's count.
     host(255, 4)
     env = {user: "1"}
     configure_cpu_threads(env)
@@ -56,7 +53,7 @@ def test_a_users_own_pool_size_keeps_both_pools(host, user):
 
 @pytest.mark.parametrize("quota, seeded", [(48, False), (40, True)])
 def test_a_quota_above_the_physical_cores_leaves_torchs_default(host, monkeypatch, quota, seeded):
-    # 48 cores / 96 threads: torch already runs 48, so a 48-CPU quota must not raise it.
+    # Torch runs 48 on 48 physical cores; a 48-CPU quota must not raise it.
     host(96, quota)
     monkeypatch.setattr(cpu_threads, "_linux_physical_cores", lambda *a, **k: 48)
     env = {}
@@ -74,7 +71,7 @@ def test_cgroup_v1_walks_this_cgroups_cpu_path(tmp_path):
     proc = tmp_path / "cgroup"
     proc.write_text("5:memory:/x\n3:cpu,cpuacct:/system.slice/job.service\n0::/\n")
     assert cpu_threads._cgroup_v1_cpu_quota((str(root),), str(proc)) == pytest.approx(2.0)
-    # A namespaced mount shows the host path in /proc/self/cgroup but only its own cgroup at the root.
+    # A namespaced mount shows the host path but only its own cgroup at the root.
     proc.write_text("3:cpu,cpuacct:/docker/abc\n")
     (root / "cpu.cfs_quota_us").write_text("300000\n")
     assert cpu_threads._cgroup_v1_cpu_quota((str(root),), str(proc)) == pytest.approx(3.0)
@@ -131,7 +128,6 @@ def test_cgroup_v2_takes_the_tightest_level(tmp_path):
     [(30.6, None, 30), (None, 30.6, 30), (0.5, None, 1), (6.0, 2.0, 6), (None, None, None)],
 )
 def test_quota_is_floored_to_whole_cpus_and_prefers_v2(monkeypatch, v2, v1, want):
-    # The Vast RTX 4090 box: cgroup v1, cfs 3060000 / 100000 = 30.6 CPUs, 255 visible -> 30 threads.
     monkeypatch.setattr(cpu_threads.sys, "platform", "linux")
     monkeypatch.setattr(cpu_threads, "_cgroup_v2_cpu_quota", lambda: v2)
     monkeypatch.setattr(cpu_threads, "_cgroup_v1_cpu_quota", lambda: v1)
@@ -139,8 +135,6 @@ def test_quota_is_floored_to_whole_cpus_and_prefers_v2(monkeypatch, v2, v1, want
 
 
 def test_torch_reads_the_fitted_pool_size():
-    """End to end: configured before torch loads (as run.py / main.py do), torch's intra-op pool is sized as if the
-    quota had been exported as OMP / MKL_NUM_THREADS."""
     pytest.importorskip("torch")
     import subprocess
     import sys
@@ -178,8 +172,7 @@ def test_torch_reads_the_fitted_pool_size():
 
     lines = run(configured, {})
     assert "POOLS 3 3" in lines, lines
-    # torch itself may run fewer than 3: with MKL, at most one thread per physical core (a 2-core CI runner gives
-    # 2). The reference is torch given the same pools by hand, so the check holds on any runner.
+    # Torch may run fewer than 3 threads; compare with the same pools set by hand.
     reference = run(report, {"OMP_NUM_THREADS": "3", "MKL_NUM_THREADS": "3"})
     threads = [line for line in lines if line.startswith("THREADS")]
     assert threads == [line for line in reference if line.startswith("THREADS")], (lines, reference)

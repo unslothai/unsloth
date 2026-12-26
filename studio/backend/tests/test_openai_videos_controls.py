@@ -799,8 +799,6 @@ def test_seconds_auto_beside_num_frames_is_not_both(client, backend, monkeypatch
 
 
 def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monkeypatch):
-    # status() still reads LTX-2, but MiniMax-H3 committed before the reservation: the fps check
-    # must judge the state begin_generate is pinned to, not the earlier read.
     from core.inference.video_families import detect_video_family
 
     calls = _capture(monkeypatch, backend)
@@ -823,8 +821,7 @@ def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monke
 
 
 def test_resident_audio_the_decoder_cannot_open_is_a_400(client, backend):
-    # A WAV naming a codec FFmpeg has no decoder for fails with AttributeError, not ValueError,
-    # inside begin_generate. No switch runs the preflight here, so the route must.
+    # FFmpeg lacking a WAV's codec raises AttributeError, not ValueError; with no switch, the route must catch it.
     import struct
 
     from core.inference.video_families import detect_video_family

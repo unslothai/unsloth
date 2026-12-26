@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The default process group Unsloth creates itself (parallel_env's layout mesh, the UNSLOTH_EP_SIZE mesh, native
-FSDP2's trainer setup) is bound to this rank's GPU on torch 2.8 to 2.14 (init_process_group(device_id=...)), so
-torch splits sub-groups from it: DeviceMesh dims, and torch 2.14's per-direction pipeline P2P groups, which raise
-without a bound device. CPU only: init_process_group is replaced by a recorder."""
+"""Groups are device-bound on torch 2.8 to 2.14; 2.14's pipeline P2P groups raise without it."""
 
 import os
 import sys
@@ -86,7 +83,6 @@ def test_gloo_explicit_device_and_kill_switch(recorded, monkeypatch):
 
 
 def test_every_unsloth_created_group_is_bound(recorded, monkeypatch):
-    # parallel_env's layout mesh (UNSLOTH_PP_SIZE / UNSLOTH_TP_SIZE)
     _nccl_env()
     import unsloth.parallel_env as parallel_env
 
@@ -94,14 +90,12 @@ def test_every_unsloth_created_group_is_bound(recorded, monkeypatch):
     with pytest.raises(_Stop):
         layout.mesh()
     assert recorded[-1][1] == {"backend": "nccl", "device_id": torch.device("cuda", 1)}
-    # UNSLOTH_EP_SIZE
     ep_native = load_models_module("ep_native")
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
     monkeypatch.setattr(ep_native, "_ENV_MESH", [])
     with pytest.raises(_Stop):
         ep_native.ep_env_mesh()
     assert recorded[-1][1] == {"backend": "nccl", "device_id": torch.device("cuda", 1)}
-    # native FSDP2's trainer setup: its device (cuda:LOCAL_RANK), the trainer's timeout kept
     fsdp2_native = load_models_module("fsdp2_native")
     with pytest.raises(_Stop):
         fsdp2_native._ensure_process_group(torch.device("cuda", 1), timeout = 9)

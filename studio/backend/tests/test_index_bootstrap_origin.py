@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The seeded admin password ships only to same-origin callers, gated by _is_same_origin_request."""
-
 import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -53,7 +51,7 @@ def test_is_same_origin_request_port_mismatch_is_cross_origin():
 
 
 def test_is_same_origin_request_https_default_port_stripped_on_origin():
-    """RFC 6454 strips default ports on Origin; canonicalise both sides so this stays same-origin."""
+    """RFC 6454 strips default ports on Origin, so both sides are canonicalised."""
     from main import _is_same_origin_request
 
     req = _build_request("example.com:443", origin = "https://example.com", scheme = "https")
@@ -67,56 +65,42 @@ def test_is_same_origin_request_http_default_port_stripped_on_origin():
 
 
 def test_is_same_origin_request_default_port_present_on_origin():
-    """Mirror case: Origin carries the default port, netloc doesn't. Same-origin."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "https://example.com:443", scheme = "https")
     assert _is_same_origin_request(req) is True
 
 
 def test_is_same_origin_request_host_case_insensitive():
-    """Host portion is case-insensitive per RFC 3986."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "http://EXAMPLE.com")
     assert _is_same_origin_request(req) is True
 
 
 def test_is_same_origin_request_scheme_case_insensitive():
-    """Scheme portion is case-insensitive per RFC 3986."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "HTTP://example.com")
     assert _is_same_origin_request(req) is True
 
 
 def test_is_same_origin_request_null_origin_is_cross_origin():
-    """Sandboxed iframes / file:// pages send ``Origin: null``; cross-origin."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "null")
     assert _is_same_origin_request(req) is False
 
 
 def test_is_same_origin_request_unparseable_origin_is_cross_origin():
-    """Hostless garbage falls to cross-origin so a malformed header can't leak the bootstrap."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "not-a-url")
     assert _is_same_origin_request(req) is False
 
 
 def test_is_same_origin_request_userinfo_in_netloc_ignored():
-    """``user:pass@host:port`` netlocs (RFC 3986) must compare equal to the credentials-less Origin."""
     from main import _is_same_origin_request
-
     req = _build_request("user:pass@example.com:80", origin = "http://example.com")
     assert _is_same_origin_request(req) is True
 
 
 def test_is_same_origin_request_explicit_non_default_port_still_mismatch():
-    """Canonicalisation does NOT collapse non-default ports to default."""
     from main import _is_same_origin_request
-
     req = _build_request("example.com", origin = "https://example.com:9999", scheme = "https")
     assert _is_same_origin_request(req) is False

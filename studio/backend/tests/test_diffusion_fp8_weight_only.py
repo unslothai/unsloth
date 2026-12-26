@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FamilyProfile.fp8_weight_only_tokens: after fp8 quantisation the named Linears hold their dequantised fp8 weight as
-dense bf16 (no activation quant); other Linears, other schemes and other families are untouched."""
-
 from __future__ import annotations
 
 import os
@@ -30,8 +27,6 @@ def _fp8(w):
 
 
 class _Dit(torch.nn.Module):
-    """The Qwen-Image-2.1 names the tokens target, plus a block Linear that must stay fp8."""
-
     def __init__(self):
         super().__init__()
         g = torch.Generator().manual_seed(0)
@@ -73,7 +68,7 @@ def test_fp8_named_linears_become_dense_dequantised():
         assert type(w) is torch.nn.Parameter and w.dtype == torch.bfloat16 and not w.requires_grad
         assert torch.equal(w.data, want[n])
     assert type(mods["block.to_q"].weight).__name__ == "Float8Tensor"
-    # idempotent: a second post-quant pass (cache reload, re-finalise) finds nothing left to convert
+    # Idempotent: a second post-quant pass finds nothing left to convert.
     assert tq.apply_fp8_weight_only(dit, tq.TQ_FP8, FAMILY) == ()
 
 

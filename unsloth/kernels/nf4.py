@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# NF4 dequantization in one Triton launch on torch's current stream, bit-exact with bitsandbytes
-# kDequantizeBlockwise, which needs three launches for a double quantized weight:
-#   absmax = fp32(code2[absmax_u8[k]] * absmax2[k // blocksize2]) + offset   (two roundings)
-#   out[j] = T(code[nibble(j)] * absmax[j // blocksize])                     (high nibble first)
+# Bit-exact with bitsandbytes kDequantizeBlockwise.
 
 import contextlib
 import functools
@@ -15,8 +12,8 @@ from typing import List, Optional
 import torch
 import triton
 import triton.language as tl
+from packaging.version import Version
 from triton.language.extra import libdevice
-from unsloth_zoo.utils import Version
 
 from ..rocm_build import is_rocm_torch
 from .triton_launch import launch, relaunch, tag_compile_cache
@@ -26,8 +23,7 @@ __all__ = [
     "dequantize_nf4_planned",
 ]
 
-# libdevice mul_rn is never contracted into an FMA (Inductor re-emits kernels with fp fusion on) and
-# flushes subnormals like bitsandbytes. HIP / TRITON_INTERPRET=1 lack it: fusion off, opaque op.
+# libdevice mul_rn is never contracted into an FMA; HIP and TRITON_INTERPRET=1 lack it.
 _HAS_MUL_RN = not is_rocm_torch(torch) and os.environ.get("TRITON_INTERPRET", "0") != "1"
 
 
@@ -39,8 +35,7 @@ def _mul(a, b, USE_MUL_RN: tl.constexpr):  # libdevice mul_rn available (CUDA)
         return a * b
 
 
-# Triton's JIT resolves every attribute in a kernel body, even in a dead constexpr branch, so
-# tl.gather (absent on Triton 3.2, torch 2.6) lives in a helper defined only where it exists.
+# Triton resolves attributes even in dead constexpr branches, and Triton 3.2 has no tl.gather.
 if hasattr(tl, "gather"):
 
     @triton.jit
@@ -60,10 +55,8 @@ else:
 def _nf4_lut(lut_ptr, n, LUT_MODE: tl.constexpr):  # lookup strategy, per GPU config
     # n: int32 nibbles. Every mode returns the same fp32 table entry, so the choice is speed only.
     if LUT_MODE == 0:
-        # A 64-byte table gather stays in L1.
         return tl.load(lut_ptr + n, eviction_policy = "evict_last")
     elif LUT_MODE == 1:
-        # Select tree on the nibble bits over table values held as scalars.
         b0 = (n & 1) != 0
         b1 = (n & 2) != 0
         b2 = (n & 4) != 0
@@ -84,7 +77,6 @@ def _nf4_lut(lut_ptr, n, LUT_MODE: tl.constexpr):  # lookup strategy, per GPU co
         d1 = tl.where(b2, c3, c2)
         return tl.where(b3, d1, d0)
     else:
-        # Register-resident table, gathered along its only axis.
         return _lut_gather(lut_ptr, n)
 
 
@@ -165,7 +157,7 @@ def _nf4_dequant_kernel(
     tl.store(out_ptr + out_offs, vals, mask = out_offs < n_elements, eviction_policy = EVICT)
 
 
-# Per compute capability (prefix match, () default) launch knobs: speed only, all bit-exact.
+# Launch knobs per compute capability (prefix match, () default): speed only.
 _CONFIGS = {
     (): (
         # (max n_bytes, target bytes per program, num_warps, words, evict, lut_mode)
@@ -173,18 +165,18 @@ _CONFIGS = {
         (1 << 20, 1024, 2, False, False, 0),
         (None, 2048, 4, False, False, 0),
     ),
-    # Blackwell datacenter (B200): int32 loads + register table gather.
+    # B200
     (10,): (
         (1 << 16, 256, 2, True, True, 2),
         (None, 1024, 2, True, True, 2),
     ),
 }
 if Version(triton.__version__) >= Version("3.7.0"):
-    # T4: 5% to 7% faster on Triton 3.7, not on 3.6.
+    # T4
     _CONFIGS[(7, 5)] = ((None, 512, 8, True, True, 0),)
-# tl.gather on a register table fails to compile on Triton 3.3; older Triton uses the L1 load.
+# tl.gather on a register table fails to compile on Triton 3.3.
 _HAS_TL_GATHER = Version(triton.__version__) >= Version("3.6.0")
-# Tests and the sweep script set this to a (target, num_warps, words, evict, lut_mode) tuple.
+# (target, num_warps, words, evict, lut_mode)
 _CONFIG_OVERRIDE = None
 
 
@@ -229,7 +221,7 @@ def _launch(
     n_elements = out.numel()
     n_bytes = (n_elements + 1) // 2
     half = blocksize // 2
-    # Integer ceil division: triton.cdiv is a JIT function on recent Triton and costs microseconds.
+    # triton.cdiv is a JIT function on recent Triton and slow.
     n_blocks = -(-n_elements // blocksize)
     rows, num_warps, words, evict, lut_mode = _config_for(n_bytes, half, W.device)
     # int32 loads need every row to start on a word and no partial trailing word.
@@ -239,7 +231,7 @@ def _launch(
         and n_bytes % 4 == 0
         and (W.storage_offset() * W.element_size()) % 4 == 0
     )
-    # The nested-only pointers are never dereferenced for a flat state; absmax fills the slots.
+    # The nested-only pointers are never dereferenced for a flat state.
     args = (
         W,
         absmax,
@@ -287,7 +279,6 @@ def _rerun(entry, grid, args, device_index):
 
 
 if _HAS_MUL_RN:
-    # Inductor sees the Triton kernel itself and schedules it with the surrounding graph.
     _register = torch.library.triton_op
     _traced_kernel = lambda: torch.library.wrap_triton(_nf4_dequant_kernel)
     _traced_guard = lambda device: contextlib.nullcontext()
@@ -387,9 +378,7 @@ def dequantize_nf4(
     dtype: torch.dtype,
     out: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Dequantize a bitsandbytes NF4 weight into out (allocated when None); code is the fp32 [16]
-    NF4 codebook, and code2, absmax2 and offset are None when the absmax is not double quantized
-    (it is then fp32)."""
+    """code2, absmax2 and offset are None when absmax is fp32."""
     if dtype not in (torch.float16, torch.bfloat16, torch.float32):
         raise TypeError(f"Unsloth: dequantize_nf4 does not support dtype {dtype}")
     if not _is_pow2(blocksize) or blocksize < 2 or (code2 is not None and not _is_pow2(blocksize2)):
@@ -412,7 +401,6 @@ def dequantize_nf4(
         return out
     if out is None:
         out = torch.empty(shape, dtype = dtype, device = W.device)
-    # Eager launches skip the op dispatcher, which costs about as much as the kernel.
     same_device = W.device.index == torch.cuda.current_device()
     with contextlib.nullcontext() if same_device else torch.cuda.device(W.device):
         return _launch(
@@ -431,9 +419,7 @@ def dequantize_nf4(
 
 
 def dequantize_nf4_planned(W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, out):
-    """Eager dequantize_nf4 into out on the current device, returning a function that repeats
-    the launch into another buffer like out for this same weight, skipping the per-call argument
-    handling (decode dequantizes every weight once per token). None when that is unavailable."""
+    """Dequantizes into out now; returns a function repeating it into a buffer like out, or None if unavailable."""
     return _launch(
         _nf4_dequant_kernel,
         W,

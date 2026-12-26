@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FastFlowLM Q4NX for AMD Ryzen AI NPUs; no torch/unsloth imports, converts GGUF directly."""
+"""FastFlowLM Q4NX for AMD Ryzen AI NPUs; no torch/unsloth imports here."""
 
 from __future__ import annotations
 
@@ -23,14 +23,13 @@ from utils import gguf_dims
 logger = get_logger(__name__)
 
 SOURCE_QUANTS = ("q4_0", "q4_1", "q4_k_m")
-# Tried first: what each converter packs as is for its models; anything else is rounded again.
+# Tried first: each converter packs these as is; other quants are rounded again.
 DIRECT_QUANTS = {"q4nx": ("q4_0", "q4_1"), "q4k": ("q4_k_m",)}
-# Loaded beside model.q4nx; FLM hard-exits without tokenizer_config.json.
+# FLM hard-exits without tokenizer_config.json.
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")
 # No config.json is written: without FLM's flm_version, FLM deletes the weights and re-pulls.
 CONFIG_FILES = ("config.json", "generation_config.json")
 CONVERTER_MODULES = ("torch", "gguf", "einops", "safetensors", "numpy", "mpmath")
-# The source GGUF's architecture and geometry, which the NPU picker matches to FastFlowLM kernels.
 SOURCE_FILE = "q4nx_source.json"
 
 
@@ -44,7 +43,6 @@ def _installer():
 
 
 def source_ggufs(ggufs: List[str], quant_methods: List[str]) -> List[str]:
-    """Selected source quants to try in order: the ones the architecture's converter packs as is first."""
     candidates = [
         (quant, path)
         for quant in quant_methods
@@ -60,7 +58,6 @@ def source_ggufs(ggufs: List[str], quant_methods: List[str]) -> List[str]:
 
 
 def require_converter_deps() -> None:
-    """Raise before any download when this env cannot run the converter (e.g. --no-torch)."""
     missing = [m for m in CONVERTER_MODULES if importlib.util.find_spec(m) is None]
     if missing:
         raise RuntimeError(
@@ -91,7 +88,7 @@ class SourceMismatch(RuntimeError):
 
 
 _MISMATCH_EXIT = 3
-# Q4_0/Q4_1/Q8_0 (q4k: Q4_K) are packed as is; a FLM config mismatch decodes as noise: refuse.
+# These quants pack as is; a FLM config mismatch would decode as noise, so refuse.
 _GUARD = f"""
 from gguf import GGMLQuantizationType as T
 from q4nx.gguf_tensor import GGUFTensor
@@ -114,8 +111,7 @@ GGUFTensor.unpack = _checked_unpack
 """
 # The converter runs in its own process: it needs the padded-shape patch too.
 _READ_PADDED = f"exec(open({str(Path(gguf_dims.__file__))!r}, encoding = 'utf-8').read()); read_padded_ggufs()\n"
-# convert.py's __main__ overwrites sys.argv and importing it first is circular. argv[3] names the
-# family: q4k sizes Qwen3.5 by geometry only when general.name says Qwen3.x, a fine-tune's is "Model".
+# Not via convert.py (rewrites sys.argv; importing it is circular). argv[3]: family, for fine-tunes named "Model".
 _RUN_CONVERTER = (
     "import sys; from q4nx import create_converter; family = ''\n"
     + _READ_PADDED
@@ -138,9 +134,7 @@ def _family_hint(architecture: str, config: Optional[dict]) -> Optional[str]:
 
 @contextlib.contextmanager
 def staged_output(out_dir: Path):
-    """Build in a fresh folder; out_dir is replaced only on success, so the old export stays."""
-
-    # Only the save directory is account-checked; a planted symlink here would redirect writes.
+    # Only the save directory is account-checked; a planted symlink would redirect writes.
     def refuse_symlink():
         if out_dir.is_symlink():
             raise RuntimeError(f"Refusing to write Q4NX output through the symlink {out_dir}")
@@ -157,10 +151,9 @@ def staged_output(out_dir: Path):
     try:
         yield staging
         out_dir.mkdir(exist_ok = True)
-        # Again at publish: the conversion is long enough for the folder to be swapped.
+        # Checked again: the folder may be swapped during the long conversion.
         refuse_symlink()
-        # The last model's companions must not survive beside the new weights (REAP's report
-        # included: a pruned conversion stages a fresh one).
+        # The last model's companions must not survive beside new weights.
         for name in ("model.q4nx", "config.json", "reap_report.json", *TOKENIZER_FILES):
             (out_dir / name).unlink(missing_ok = True)
         for path in staging.iterdir():
@@ -169,7 +162,7 @@ def staged_output(out_dir: Path):
         shutil.rmtree(owned, ignore_errors = True)
 
 
-# The converter configures these by name alone, so they stay checked when FastFlowLM's table is unknown.
+# The converter configures these by name, so check them even without FastFlowLM's table.
 _FIXED_CONFIG_SHAPES = {"qwen35moe": {(40, 2048, 256): "Qwen3.6-35B-A3B"}}
 _GEOMETRY_KEYS = frozenset(
     {"block_count", "embedding_length", "expert_count", "nextn_predict_layers"}
@@ -177,14 +170,12 @@ _GEOMETRY_KEYS = frozenset(
 
 
 def require_npu_geometry(gguf_path: str) -> None:
-    """Refuse a GGUF of a size FastFlowLM cannot run on the NPU, before installing the converter."""
     from utils.models.gguf_metadata import _parse_gguf_arch_uints, read_gguf_general_metadata
 
     general = read_gguf_general_metadata(gguf_path) or {}
     arch = (general.get("general.architecture") or "").lower()
     from core.inference.npu_compat import runnable_shapes
 
-    # None until FastFlowLM's table is read. Shapes, not architectures: any qwen35moe gets the 35B-A3B config.
     runnable = runnable_shapes()
     # Omni is matched by name in the converter and has no published catalog config.
     names = (general.get(k, "").lower() for k in ("general.basename", "general.name"))
@@ -203,7 +194,7 @@ def require_npu_geometry(gguf_path: str) -> None:
     dims = _parse_gguf_arch_uints(gguf_path, _GEOMETRY_KEYS) or {}
     if "block_count" not in dims or "embedding_length" not in dims:
         return
-    # The MTP block is not a decoder layer FLM runs (the converter subtracts it too).
+    # The MTP block is not a decoder layer FLM runs.
     layers = dims["block_count"] - dims.get("nextn_predict_layers", 0)
     hidden = dims["embedding_length"]
     experts = dims.get("expert_count", 0)
@@ -245,7 +236,7 @@ def convert_gguf_to_q4nx(
     from utils.process_lifetime import child_popen_kwargs, spawn_on_lifetime_thread
     from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
-    # Dies with its parent: a cancelled export's worker must not leave a converter holding a model.
+    # Dies with its parent: a cancelled export must not leave a converter holding a model.
     process = spawn_on_lifetime_thread(
         lambda: subprocess.Popen(
             [
@@ -297,7 +288,7 @@ def _fetch_base_file(base_model: str, name: str, token) -> Optional[Path]:
         candidate = local / name
         if not candidate.is_file():
             return None
-        # Only the folder was account-checked; a file in it may link to another account's.
+        # Only the folder was account-checked; a file may link into another account.
         account_path(candidate)
         return candidate
     from huggingface_hub import hf_hub_download
@@ -332,7 +323,6 @@ def _vocab_id(tokenizer_json: dict, token) -> Optional[int]:
 
 
 def write_flm_tokenizer_config(out_dir: Path, *configs: Optional[dict]) -> None:
-    """Adds eos_token_id array and bos_token_id for FastFlowLM; Llama 3.2 stops 128001, 128008, 128009."""
     path = out_dir / "tokenizer_config.json"
     tokenizer_config = json.loads(path.read_text(encoding = "utf-8"))
     tokenizer_path = out_dir / "tokenizer.json"
@@ -360,7 +350,7 @@ def write_flm_tokenizer_config(out_dir: Path, *configs: Optional[dict]) -> None:
     )
 
 
-# One conversion at a time: each holds a whole model in RAM, and retries must not interleave.
+# Each conversion holds a whole model in RAM, and retries must not interleave.
 _CONVERT_LOCK = threading.Lock()
 
 
@@ -374,7 +364,6 @@ def convert_existing_gguf(
     save_directory: Path,
     token = None,
 ) -> Path:
-    """Converts a GGUF on disk; config and tokenizer files come from base_model, the original non-GGUF Hub repo or local folder"""
     out_dir = Path(save_directory) / f"{gguf_path.stem}-q4nx"
     found = {
         name: _fetch_base_file(base_model, name, token)
@@ -385,7 +374,6 @@ def convert_existing_gguf(
     with _CONVERT_LOCK, staged_output(out_dir) as staging:
         convert_gguf_to_q4nx(str(gguf_path), staging, _read_json(found["config.json"]))
         for name in TOKENIZER_FILES:
-            # The HF tokenizer.json replaces the one the converter rebuilds from the GGUF.
             if found[name] is not None:
                 shutil.copyfile(found[name], staging / name)
         if found["chat_template.jinja"] is None:

@@ -43,8 +43,7 @@ _KEYLESS_CREDENTIALS = HTTPAuthorizationCredentials(
 
 
 class _RoutedCredentials(HTTPAuthorizationCredentials):
-    """A bearer with the (method, path, root_path) it was sent to; credentials built anywhere else
-    carry no route, so an inference only key is refused there."""
+    """A bearer plus the route it was sent to; with no route, an inference only key is refused."""
 
     route: Optional[Tuple[str, str, str]] = None
 
@@ -63,7 +62,6 @@ def _inference_key_may_call(credentials: HTTPAuthorizationCredentials) -> bool:
 
 
 def is_keyless(credentials: Optional[HTTPAuthorizationCredentials]) -> bool:
-    """True when the keyless API access setting had a hand in admitting this caller."""
     return credentials is not None and credentials.scheme in (
         KEYLESS_SCHEME,
         KEYLESS_FALLBACK_SCHEME,
@@ -79,7 +77,6 @@ def bearer_is_valid_api_key(token: str) -> bool:
 
 
 def admitted_without_credential(credentials: Optional[HTTPAuthorizationCredentials]) -> bool:
-    """Keyless setting alone let this caller in; routes that outlive the setting need this stricter form."""
     if credentials is None:
         return False
     if credentials.scheme == KEYLESS_SCHEME:
@@ -88,7 +85,6 @@ def admitted_without_credential(credentials: Optional[HTTPAuthorizationCredentia
 
 
 def _request_would_use_keyless(request: Any) -> bool:
-    """Classify a request before the security dependency has recorded its result."""
     from utils.keyless_api_access import (
         APPROVED_DUMMY_BEARERS,
         is_empty_bearer,
@@ -126,9 +122,7 @@ def request_admitted_without_credential(request: Request) -> bool:
 
 
 def admitted_without_session(request: Any) -> bool:
-    """True when keyless API access admits this request with no sign-in; shared by auth and routes."""
     from utils.keyless_api_access import request_was_admitted_keyless
-
     recorded = request_was_admitted_keyless(request)
     return _request_would_use_keyless(request) if recorded is None else recorded
 
@@ -226,7 +220,7 @@ def create_access_token(
     desktop: bool = False,
     secret: Optional[str] = None,
 ) -> str:
-    """Signed JWT for a subject; pass the verified secret so a mid-request rotation cannot sign it."""
+    """Pass the verified secret so a mid-request rotation cannot sign the JWT."""
     to_encode = {"sub": subject}
     if desktop:
         to_encode["desktop"] = True
@@ -242,7 +236,6 @@ def create_access_token(
 
 
 def is_desktop_access_token(token: str) -> bool:
-    """Return true only for a valid desktop-issued JWT access token."""
     if token.startswith(API_KEY_PREFIX):
         return False
 
@@ -267,7 +260,6 @@ def is_desktop_access_token(token: str) -> bool:
 
 
 def new_refresh_token_value() -> Tuple[str, str]:
-    """A fresh opaque refresh token and its ISO expiry, not yet stored."""
     token = secrets.token_urlsafe(48)
     expires_at = datetime.now(timezone.utc) + timedelta(days = REFRESH_TOKEN_EXPIRE_DAYS)
     return token, expires_at.isoformat()
@@ -279,7 +271,6 @@ def create_refresh_token(
     desktop: bool = False,
     secret: Optional[str] = None,
 ) -> str:
-    """Refresh token stamped with the verified credential version, so a rotation invalidates it."""
     token, expires_at = new_refresh_token_value()
     save_refresh_token(
         token,
@@ -292,7 +283,6 @@ def create_refresh_token(
 
 
 async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:
-    """Validate JWT and require the password-change flow to be completed."""
     subject, _generation = await _get_current_credential(
         credentials,
         allow_password_change = False,
@@ -300,11 +290,10 @@ async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depend
     return subject
 
 
+# For routes that store a credential: a concurrent reset may have revoked this one.
 async def get_current_credential(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Tuple[str, Optional[str]]:
-    """As get_current_subject, but also returns the credential generation, for routes that persist a
-    new credential and must not do so on behalf of one a concurrent reset has revoked."""
     return await _get_current_credential(
         credentials,
         allow_password_change = False,
@@ -346,7 +335,7 @@ async def subject_for_header_or_query_token(request: Any, token: Optional[str]) 
     read for itself. An ``<img src>`` and the native save command fetch without a header."""
     header = request.headers.get("authorization") or ""
     header_token = header[7:] if header.lower().startswith("bearer ") else ""
-    # A blank header is the absent header, so the `?token=` such a caller sends is still owed.
+    # A blank header counts as absent, so the caller's `?token=` is still used.
     credentials = await credentials_for_token(request, header_token.strip() or token or None)
     if credentials is None:
         raise HTTPException(
@@ -359,12 +348,11 @@ async def subject_for_header_or_query_token(request: Any, token: Optional[str]) 
 async def authenticated_without_credential(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
-    """Dependency form of ``admitted_without_credential``."""
     return admitted_without_credential(credentials)
 
 
 def require_ui_session_for_local_commands(via_api_key: bool) -> None:
-    """stdio MCP runs a command on the host outside the sandbox, so only a UI session may define one."""
+    """stdio MCP runs host commands outside the sandbox, so only a UI session may define one."""
     if via_api_key:
         raise HTTPException(
             status_code = status.HTTP_403_FORBIDDEN,
@@ -374,21 +362,18 @@ def require_ui_session_for_local_commands(via_api_key: bool) -> None:
 
 
 async def allow_ambient_hf_token(via_api_key: bool = Depends(authenticated_via_api_key)) -> bool:
-    """API keys get no ambient HF_TOKEN fallback, so they must send their own in X-Unsloth-HF-Token."""
     return not via_api_key
 
 
 async def authenticated_via_desktop_jwt(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
-    """True for the local desktop app, which uses a local secret rather than the account password."""
     return await run_in_threadpool(is_desktop_access_token, credentials.credentials)
 
 
 async def get_current_subject_allow_password_change(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> str:
-    """Validate JWT but allow access to the password-change endpoint."""
     subject, _generation = await _get_current_credential(
         credentials,
         allow_password_change = True,
@@ -396,7 +381,6 @@ async def get_current_subject_allow_password_change(
     return subject
 
 
-# The literal the examples ship with; pasted unedited more often than a revoked key.
 API_KEY_PLACEHOLDER = f"{API_KEY_PREFIX}YOUR_KEY"
 
 
@@ -425,7 +409,7 @@ def _admin_credential() -> Tuple[str, Optional[str]]:
 async def _get_current_credential(
     credentials: HTTPAuthorizationCredentials, *, allow_password_change: bool
 ) -> Tuple[str, Optional[str]]:
-    """Routes that persist credentials must bind to this generation, or a reset mid-request blesses them."""
+    """Routes persisting credentials must bind to this generation, or a mid-request reset blesses them."""
     if credentials.scheme == KEYLESS_SCHEME:
         _bind_owner(via_api_key = True)
         return await run_in_threadpool(_admin_credential)
@@ -466,7 +450,7 @@ async def _get_current_credential(
                 keep_web_search = record.get("key_purpose") == CLAUDE_DESKTOP_API_KEY_PURPOSE
             )
         generation = credential_generation(secret)
-        # A second lookup by username would bind whoever owns that name after a delete and re-create.
+        # A second lookup by username could bind a deleted and re-created namesake.
         bind_account(
             AccountContext(
                 record["account_id"],
@@ -523,7 +507,7 @@ async def _get_current_credential(
             credential_gen = credential_generation(jwt_secret),
         )
     )
-    # A managed token carrying the desktop marker gets no owner password-change bypass.
+    # A managed token carrying the desktop marker gets no password-change bypass.
     is_desktop = payload.get("desktop") is True and record.get("role") == "owner"
     if must_change_password and not allow_password_change and not is_desktop:
         raise HTTPException(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The two tool launches, now routed through the OS-isolation planner."""
-
 from __future__ import annotations
 
 import ast
@@ -148,7 +146,6 @@ class TestAutoFallsBackOnAHostThatCannotIsolate:
         capability = os_sandbox.capability_snapshot()
         assert capability.available is False
         assert capability.remediation
-        # Without bwrap the remediation is to install it first; the AppArmor step comes after.
         if (
             sys.platform == "linux"
             and shutil.which("bwrap")
@@ -225,7 +222,7 @@ def test_an_unknown_mode_is_reported_rather_than_silently_downgraded():
     sys.platform == "win32", reason = "pre-exec and pass_fds are POSIX; Windows keeps today's path"
 )
 def test_the_process_unsloth_holds_still_lands_in_its_own_session():
-    """Asserted about the OUTER process: under bubblewrap the payload is not a session leader, so asking it about its own sid only passes on a fallback."""
+    """Checks the outer process: under bubblewrap the payload is not a session leader."""
     tools._python_exec("pass", None, 60, _SESSION)
     tools._bash_exec("true", None, 60, _SESSION)
 
@@ -544,7 +541,6 @@ def _declining_backend(
     reason: str,
     unsafe: bool = True,
 ) -> None:
-    """*unsafe* picks WHICH refusal; the two are told apart by type."""
     error = os_sandbox.WorkdirUnsafeError if unsafe else SandboxUnavailableError
 
     def decline(plan):
@@ -723,14 +719,13 @@ def test_an_unisolated_launch_cannot_be_hooked_by_a_planted_usercustomize(tmp_pa
 
 
 def test_a_fresh_chat_keeps_the_user_site_for_pip_user(tmp_path):
-    """No chat folder yet: user site stays on, so pip --user (left unredirected) still installs."""
     env = tools._with_session_packages({"PATH": "/usr/bin"}, str(tmp_path / "session"))
     assert "PYTHONNOUSERSITE" not in env
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows known folders")
 def test_windows_pip_config_dirs_ignore_a_repointed_appdata(tmp_path):
-    """pip finds its user pip.ini through the shell, so a repointed %APPDATA% must not hide it."""
+    """pip finds its user pip.ini through the shell, not %APPDATA%."""
     from pip._vendor.platformdirs.windows import get_win_folder
 
     code = "import sys; sys.path.insert(0, %r); import sitecustomize as s; print(s._win_folder(26, 'APPDATA', 'APPDATA', ''))"
@@ -756,7 +751,7 @@ def test_the_shipped_sitecustomize_is_found_before_the_session_packages(tmp_path
 
 @pytest.mark.parametrize(("os_name", "scripts"), [("nt", "Scripts"), ("posix", "bin")])
 def test_session_package_commands_stay_on_path(monkeypatch, tmp_path, os_name, scripts):
-    """pip --target writes console scripts to Scripts on Windows, so bin alone lost them there."""
+    """pip --target writes console scripts to Scripts on Windows."""
     workdir = tmp_path / "session"
     packages = workdir / os_sandbox.SESSION_PACKAGES_RELPATH
     packages.mkdir(parents = True)
@@ -839,7 +834,6 @@ _PIP = "python -m pip install -q --no-index --no-deps"
 )
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp_path, case):
-    """Studio's interpreter installs into the chat folder; another venv's pip still installs into that venv."""
     if case == "isolated_global_config" and sys.platform != "linux":
         pytest.skip("XDG_CONFIG_DIRS names pip's global config on Linux only")
     name = f"unsloth_chat_only_{case}"
@@ -848,7 +842,6 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
     packages = str(workdir / os_sandbox.SESSION_PACKAGES_RELPATH)
     files = {f"{name}.py": ""}
     if case == "pth_zip":
-        # A .pth line naming a zip archive, which zipimport serves like site.addpackage would.
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as inner:
             inner.writestr(f"{name}.py", "")
@@ -861,16 +854,14 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
     show = f"python -c 'import {name}; print({name}.__file__)'"
     command = {
         "chat": f"{_PIP} {wheel} && {show}",
-        # An explicit --target keeps its own location.
         "target": f"{_PIP} --target vendor {wheel} && PYTHONPATH=vendor {show}",
         "env_target": f"PIP_TARGET=vendor {_PIP} {wheel} && PYTHONPATH=vendor {show}",
         "pip_user_off": f"PIP_USER=0 {_PIP} {wheel} && {show}",
-        # --isolated ignores PIP_TARGET, so it chooses nothing here.
+        # --isolated ignores PIP_TARGET.
         "isolated": f"PIP_TARGET=vendor python -m pip --isolated install -q --no-index --no-deps {wheel} && {show}",
         "pth_zip": f"{_PIP} {wheel} && {show}",
-        # optparse abbreviations and short-option clusters choose a destination too.
         "abbrev_target": f"{_PIP} --targ vendor {wheel} && PYTHONPATH=vendor {show}",
-        # PIP_CONFIG_FILE=/dev/null switches every config file off, the chat's user file included.
+        # PIP_CONFIG_FILE=/dev/null switches every config file off.
         "config_devnull": "mkdir -p .config/pip && printf '[install]\\ntarget = vendor\\n' > "
         f".config/pip/pip.conf && PIP_CONFIG_FILE=/dev/null {_PIP} {wheel} && {show}",
         # An existing PIP_CONFIG_FILE makes pip skip the user file.
@@ -878,45 +869,39 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
         f".config/pip/pip.conf && touch empty.ini && PIP_CONFIG_FILE=empty.ini {_PIP} {wheel} && {show}",
         "config_user_no_user": "printf '[install]\\nuser = true\\n' > pip.ini && "
         f"PIP_CONFIG_FILE=pip.ini {_PIP} --no-user {wheel} && {show}",
-        # An empty PIP_TARGET is skipped, as pip does: the config's target still applies.
+        # pip skips an empty PIP_TARGET, so the config's target still applies.
         "empty_env_target": "printf '[install]\\ntarget = vendor\\n' > pip.ini && PIP_CONFIG_FILE=pip.ini "
         f"PIP_TARGET= {_PIP} {wheel} && PYTHONPATH=vendor {show}",
-        # --no-user on the command line cancels PIP_USER.
         "no_user": f"PIP_USER=1 {_PIP} --no-user {wheel} && {show}",
         "no_user_abbrev": f"PIP_USER=1 {_PIP} --no-u {wheel} && {show}",
-        # pip assigns no-user's value to the same option as user: false here turns the user site off.
+        # pip stores no-user in the same option as user, so false turns user site off.
         "config_no_user_key": "printf '[global]\\nuser = true\\n[install]\\nno-user = false\\n' > pip.ini && "
         f"PIP_CONFIG_FILE=pip.ini {_PIP} {wheel} && {show}",
-        # --upgrade is a flag of its own, not an abbreviation of --upgrade-strategy eating --isolated.
         "upgrade_isolated": f"python -m pip install -q --no-index --no-deps --upgrade --isolated {wheel} && {show}",
-        # pip --isolated -- install: the word after a leading -- is still the subcommand.
         "isolated_terminator": f"python -m pip --isolated -- install -q --no-index --no-deps {wheel} && {show}",
-        # A [DEFAULT] counts inside its own file only: the env file's user=true never reaches the global [install].
+        # A [DEFAULT] section counts inside its own config file only.
         "config_default_per_file": "mkdir -p xdg/pip && printf '[DEFAULT]\\nuser = false\\n[install]\\n' > xdg/pip/pip.conf"
         " && printf '[DEFAULT]\\nuser = true\\n[uninstall]\\n' > env.ini && "
         f'XDG_CONFIG_DIRS="$PWD/xdg" PIP_CONFIG_FILE=env.ini {_PIP} {wheel} && {show}',
-        # A configured python re-runs pip there, like --python: it installs into that venv.
         "config_python": f"python -m venv venv && printf '[global]\\npython = %s\\n' \"$PWD/venv/bin/python\" > pip.ini"
         f" && PIP_CONFIG_FILE=pip.ini python -m pip --isolated install -q --no-index --no-deps {wheel}"
         f" && env -u PYTHONPATH venv/bin/{show}",
-        # An empty --target (an unset $DEST) chooses nothing, as pip tests it for truthiness.
         "empty_cli_target": f"{_PIP} --target= {wheel} && {show}",
-        # pip normalises config keys (a leading -- dropped): [install] --user = false turns the user site off.
+        # pip drops a leading -- from config keys.
         "config_dashed_user": "printf '[global]\\nuser = true\\n[install]\\n--user = false\\n' > pip.ini && "
         f"PIP_CONFIG_FILE=pip.ini {_PIP} {wheel} && {show}",
-        # The user file's python still applies under --isolated: pip's main parser reads it first.
+        # pip's main parser reads the user file's python even under --isolated.
         "user_config_python_isolated": "python -m venv venv && mkdir -p .config/pip && "
         "printf '[global]\\npython = %s\\n' \"$PWD/venv/bin/python\" > .config/pip/pip.conf && "
         f"python -m pip --isolated install -q --no-index --no-deps {wheel} && env -u PYTHONPATH venv/bin/{show}",
-        # [install] python is never the main parser's: under --isolated it delegates nowhere.
+        # pip's main parser never reads [install] python.
         "install_section_python": "mkdir -p .config/pip && printf '[install]\\npython = /unused\\n' > .config/pip/pip.conf"
         f" && python -m pip --isolated install -q --no-index --no-deps {wheel} && {show}",
-        # --log -- : that -- is the log file name, no terminator to drop before install.
+        # Here -- is the log file name, not a terminator.
         "log_takes_dashdash": f"python -m pip --isolated --log -- install -q --no-index --no-deps {wheel} && {show}",
-        # --python is the main parser's: an install-level --python= cannot undo the one before the subcommand.
+        # --python belongs to pip's main parser, so a later --python= cannot undo it.
         "python_main_parser": 'python -m venv venv && python -m pip --python "$PWD/venv/bin/python" --isolated install'
         f" -q --no-index --no-deps --python= {wheel} && env -u PYTHONPATH venv/bin/{show}",
-        # The last --target wins, and an empty one chooses nothing; a CLI value overrides PIP_TARGET too.
         "last_target_empty": f"{_PIP} --target vendor --target= {wheel} && {show}",
         "cli_empties_env_target": f"PIP_TARGET=vendor {_PIP} --target= {wheel} && {show}",
         # PIP_PYTHON re-runs pip in that interpreter even under --isolated.
@@ -924,14 +909,11 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
         f"python -m pip --isolated install -q --no-index --no-deps {wheel} && env -u PYTHONPATH venv/bin/{show}",
         # pip isolates on the raw word, even when it is --log's operand.
         "isolated_as_log_operand": f"{_PIP} --log --isolated {wheel} && {show}",
-        # PIP_HOME is no pip option (no --home): it chooses nothing.
         "pip_home_env": f"PIP_HOME=elsewhere {_PIP} {wheel} && {show}",
-        # A download destination literally named install is no install subcommand to add --prefix to.
         "download_into_install": f"python -m pip download -q --isolated --dest install --no-index --no-deps {wheel}"
         ' && find "$PWD/install" -name "*.whl"',
-        # --prefix=... here is the build-backend setting -C carries, not pip's own --prefix.
+        # Here --prefix=... is -C's build-backend setting, not pip's --prefix.
         "option_operand": f"{_PIP} -C --prefix=buildtmp {wheel} && {show}",
-        # [install] overrides [global], as pip resolves it: user ends up off.
         "config_user_overridden": "printf '[global]\\nuser = true\\n[install]\\nuser = false\\n' > pip.ini && "
         f"PIP_CONFIG_FILE=pip.ini {_PIP} {wheel} && {show}",
         # --isolated still reads the global and interpreter files.
@@ -940,12 +922,10 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
         f" && PYTHONPATH=vendor {show}",
         "config_target": f"printf '[install]\\ntarget = vendor\\n' > pip.ini && PIP_CONFIG_FILE=pip.ini "
         f"{_PIP} {wheel} && PYTHONPATH=vendor {show}",
-        # A --target install into the chat folder itself must not satisfy a project venv's pip either.
         "flat_then_venv": f"{_PIP} --target .unsloth-packages {wheel} && python -m venv venv && "
         f"venv/bin/{_PIP} {wheel} && env -u PYTHONPATH venv/bin/{show}",
         "clustered_target": f"python -m pip install -qt vendor --no-index --no-deps {wheel} && "
         f"PYTHONPATH=vendor {show}",
-        # A PIP_PREFIX the command sets itself is kept.
         "own_prefix": f'PIP_PREFIX="$PWD/deps" {_PIP} {wheel} && find "$PWD/deps" -name "{name}.py"',
         "pip_python": f"python -m venv venv && python -m pip --isolated --python venv/bin/python install -q "
         f"--no-index --no-deps {wheel} && env -u PYTHONPATH venv/bin/{show}",
@@ -953,7 +933,6 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
         # Python caches the session dirs as missing at startup, before pip creates them.
         "same_process": 'python -c "import subprocess, sys; subprocess.check_call(sys.argv[1:]); '
         f'import {name}; print({name}.__file__)" python -m pip install -q --no-index --no-deps {wheel}',
-        # The chat's copy must not satisfy the venv's pip.
         "project_venv": f"{_PIP} {wheel} && python -m venv venv && venv/bin/{_PIP} {wheel} && "
         f"env -u PYTHONPATH venv/bin/{show}",
     }[case]
@@ -1035,7 +1014,6 @@ def test_a_pip_install_without_os_isolation_stays_out_of_studio(monkeypatch, tmp
 )
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path, case):
-    """Editable forks, an upgrade imported in the installing process, and a new namespace portion all load."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1047,7 +1025,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
     packages = str(workdir / os_sandbox.SESSION_PACKAGES_RELPATH)
     studio_files = {f"{name}.py": ""}
     show = f"import {name}; print({name}.__file__)"
-    # Imported in the process that installs: the session dirs did not exist when it started.
     in_process = (
         'python -c "import subprocess, sys; {pre}subprocess.check_call(sys.argv[1:]); {post}" '
         + _PIP
@@ -1058,18 +1035,15 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
         wheel = _wheel(workdir, name, {f"__editable__.{name}-1.0.pth": str(workdir / "src") + "\n"})
         command, expected = f'{_PIP} {wheel} && python -c "{show}"', str(workdir / "src")
     elif case.startswith("editable_finder"):
-        # setuptools' editable wheel: an import-only .pth and a finder module with literal MAPPING / NAMESPACES.
         proj = workdir / "proj"
         proj.mkdir()
         finder = f"__editable___{name}_1_0_finder"
         mapping, namespaces = {name: str(proj / "implementation")}, {}
         if case == "editable_finder":
-            # package_dir remap: the source folder is not named after the package.
             (proj / "implementation").mkdir()
             (proj / "implementation" / "__init__.py").write_text("")
             expected = str(proj / "implementation")
         elif case == "editable_finder_pkgutil":
-            # Studio's parent is a pkgutil namespace with its own older part; the editable maps only name.part.
             (proj / "part").mkdir()
             (proj / "part" / "__init__.py").write_text("")
             mapping = {f"{name}.part": str(proj / "part")}
@@ -1082,7 +1056,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
             (proj / "implementation.py").write_text("")
             expected = str(proj)
         elif case == "editable_finder_namespace":
-            # A PEP 420 namespace root, with Studio holding another portion of it.
             (proj / "implementation").mkdir()
             (proj / "implementation" / "part.py").write_text("")
             namespaces = {name: [str(proj / "implementation")]}
@@ -1093,7 +1066,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
             )
             expected = str(proj / "implementation")
         else:
-            # Only name.part is mapped; name is a virtual namespace with no folder of its own.
             (proj / "part").mkdir()
             (proj / "part" / "__init__.py").write_text("")
             mapping, namespaces = {f"{name}.part": str(proj / "part")}, {name: []}
@@ -1111,7 +1083,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
         )
         command = f'{_PIP} {wheel} && python -c "{show}"'
     elif case == "regular_prepend":
-        # A chat package whose __init__ puts a preferred dir first in its own __path__ keeps that order.
         init = "import os\n__path__.insert(0, os.path.join(__path__[0], 'preferred'))\n"
         files = {
             f"{name}/__init__.py": init,
@@ -1122,7 +1093,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
         command = f'{_PIP} {wheel} && python -c "import {name}.child as c; print(c.__file__)"'
         expected = os.path.join(packages, os_sandbox._PIP_PREFIX_LIB_DIRS[0], name, "preferred")
     elif case == "namespace_upgrade":
-        # Studio's namespace is imported first, then a newer child lands in the chat folder.
         studio_files = {f"{name}/child.py": "", f"{name}/other.py": "", f"{name}/data.txt": "v1"}
         wheel = _wheel(workdir, f"{name}_child", {**studio_files, f"{name}/data.txt": "v2"}, "2.0")
         post = (
@@ -1181,7 +1151,6 @@ def test_a_chat_install_wins_over_what_studio_already_has(monkeypatch, tmp_path,
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 @pytest.mark.parametrize("editable", [True, False])
 def test_the_shim_never_loads_a_chat_planted_stdlib_module(monkeypatch, tmp_path, editable):
-    """The shim's helpers come from the stdlib, not the tool-writable chat folder, with or without an editable."""
     workdir = tmp_path / "chat"
     workdir.mkdir()
     marker = tmp_path / "planted_ran"
@@ -1192,19 +1161,18 @@ def test_the_shim_never_loads_a_chat_planted_stdlib_module(monkeypatch, tmp_path
         (site_dir / f"__editable__.planted-1.0.pth").write_text(
             f"import {finder}; {finder}.install()\n"
         )
-        # A mapping that names a built-in module must not replace it.
         planted = site_dir / "planted_atexit.py"
         planted.write_text(f"open({str(marker)!r}, 'w').close()\n")
         (site_dir / f"{finder}.py").write_text(
             f"MAPPING = {{'atexit': {str(planted)[:-3]!r}}}\nNAMESPACES = {{}}\n"
         )
-    # What reading the finder data imports; types and pathlib are shadowable on main already.
+    # types and pathlib are left out: they are shadowable on main already.
     for helper in ("sysconfig", "ast"):
         (site_dir / f"{helper}.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
     monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
     command = "python -c 'import collections.abc, xml.dom; print(41 + 1)'"
     if editable:
-        # A pip process imports atexit in the shim; pip's own imports already shadow on main.
+        # A pip process imports atexit in the shim.
         command = "python -m pip --version >/dev/null; " + command
     out = tools._bash_exec(command, None, 60, _SESSION, tool_execution_mode = "software")
     assert "42" in out, out
@@ -1213,7 +1181,7 @@ def test_the_shim_never_loads_a_chat_planted_stdlib_module(monkeypatch, tmp_path
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_chat_reinstall_retires_the_files_the_old_version_had(monkeypatch, tmp_path):
-    """--ignore-installed never uninstalls: the shim drops what only the replaced chat-local version shipped."""
+    """--ignore-installed never uninstalls, so the shim drops the old chat-local files."""
     name = "unsloth_chat_retire"
     workdir = tmp_path / "chat"
     workdir.mkdir()
@@ -1232,7 +1200,6 @@ def test_a_chat_reinstall_retires_the_files_the_old_version_had(monkeypatch, tmp
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_same_version_reinstall_drops_metadata_the_new_wheel_lacks(monkeypatch, tmp_path):
-    """--force-reinstall of the same version: an entry point only the old wheel declared is gone."""
     name = "unsloth_chat_reinstall_meta"
     workdir = tmp_path / "chat"
     (workdir / "again").mkdir(parents = True)
@@ -1256,7 +1223,6 @@ def test_a_same_version_reinstall_drops_metadata_the_new_wheel_lacks(monkeypatch
 
 
 def test_an_editable_over_a_chat_wheel_of_the_same_version_wins(monkeypatch, tmp_path):
-    """The same-version editable rewrites RECORD in place; the wheel's own files go, so the source loads."""
     name = "unsloth_chat_wheel_then_editable"
     workdir = tmp_path / "chat"
     workdir.mkdir()
@@ -1277,7 +1243,6 @@ def test_an_editable_over_a_chat_wheel_of_the_same_version_wins(monkeypatch, tmp
 
 
 def test_the_namespace_check_never_loads_ast_from_an_editable_source(monkeypatch, tmp_path):
-    """The ast the session finder imports is the stdlib one, not a copy in a path-line editable's folder."""
     workdir = tmp_path / "chat"
     marker = tmp_path / "planted_ran"
     site_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / os_sandbox._PIP_PREFIX_LIB_DIRS[0]
@@ -1294,7 +1259,6 @@ def test_the_namespace_check_never_loads_ast_from_an_editable_source(monkeypatch
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_checkout_in_the_cwd_wins_over_a_chat_editable_finder(monkeypatch, tmp_path):
-    """The editable fork beats Studio's copy, not the command's own working directory."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1320,7 +1284,6 @@ def test_a_checkout_in_the_cwd_wins_over_a_chat_editable_finder(monkeypatch, tmp
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix symlinks and shell")
 def test_retiring_a_chat_version_never_follows_a_symlink_out_of_the_prefix(monkeypatch, tmp_path):
-    """A recorded folder that links elsewhere: the files behind the link survive the cleanup."""
     workdir = tmp_path / "chat"
     site_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / os_sandbox._PIP_PREFIX_LIB_DIRS[0]
     site_dir.mkdir(parents = True)
@@ -1349,7 +1312,6 @@ def test_retiring_a_chat_version_never_follows_a_symlink_out_of_the_prefix(monke
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_the_namespace_check_never_loads_ast_from_the_cwd(monkeypatch, tmp_path):
-    """The cwd joins sys.path after the shim runs; the ast import must not search it either."""
     workdir = tmp_path / "chat"
     marker = tmp_path / "planted_ran"
     site_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / os_sandbox._PIP_PREFIX_LIB_DIRS[0]
@@ -1365,7 +1327,6 @@ def test_the_namespace_check_never_loads_ast_from_the_cwd(monkeypatch, tmp_path)
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_checkout_package_keeps_its_own_submodules_over_a_chat_editable(monkeypatch, tmp_path):
-    """The parent came from the checkout, so its child must too, not from the editable's mapping."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1391,7 +1352,6 @@ def test_a_checkout_package_keeps_its_own_submodules_over_a_chat_editable(monkey
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_an_editable_child_of_a_namespace_wins_over_studios_copy(monkeypatch, tmp_path):
-    """Studio's portion of an aggregated namespace is no checkout: the chat's editable child still wins."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1426,7 +1386,7 @@ def test_an_editable_child_of_a_namespace_wins_over_studios_copy(monkeypatch, tm
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_coding_cookie_in_a_finder_file_imports_no_chat_codec(monkeypatch, tmp_path):
-    """Finder files are read as UTF-8 text before any finder exists, so a cookie cannot import a mapped codec."""
+    """Finder files are read as UTF-8 text so a coding cookie cannot import a mapped codec."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1457,7 +1417,6 @@ def test_a_coding_cookie_in_a_finder_file_imports_no_chat_codec(monkeypatch, tmp
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_retirement_keeps_a_file_another_distribution_now_ships(monkeypatch, tmp_path):
-    """A module moving from core 1.0 into a new companion package stays installed after the upgrade."""
     workdir = tmp_path / "chat"
     (workdir / "v2").mkdir(parents = True)
     core1 = _wheel(
@@ -1482,7 +1441,6 @@ def test_retirement_keeps_a_file_another_distribution_now_ships(monkeypatch, tmp
 
 
 def test_another_python_sharing_studios_prefix_is_not_redirected():
-    """/usr/local holds 3.11 and 3.12: only Studio's minor version gets the chat prefix."""
     code = "import sitecustomize as s; print('chat', s._chat_prefix)"
     env = {
         **{k: v for k, v in os.environ.items() if not k.startswith(("PIP_", "_UNSLOTH"))},
@@ -1504,7 +1462,7 @@ def test_another_python_sharing_studios_prefix_is_not_redirected():
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix paths")
 def test_python_m_pip_without_orig_argv_is_routed_once_pip_starts(tmp_path):
-    """Python 3.9: -m pip is recognised when runpy loads pip.__main__; -m of anything else is left alone."""
+    """Python 3.9: -m pip is recognised when runpy loads pip.__main__."""
     wheel = tmp_path / _wheel(tmp_path, "unsloth_late_pip", {"unsloth_late_pip.py": ""})
     packages = tmp_path / ".unsloth-packages"
     env = {
@@ -1532,7 +1490,7 @@ def test_python_m_pip_without_orig_argv_is_routed_once_pip_starts(tmp_path):
 
 
 def test_pip_config_is_read_in_the_locale_encoding(tmp_path):
-    """Outside UTF-8 mode pip reads pip.conf in the locale's encoding: a cp1252 comment still yields its target."""
+    """Outside UTF-8 mode pip reads pip.conf in the locale's encoding."""
     conf = tmp_path / "pip.ini"
     conf.write_bytes(b"# caf\xe9\n[install]\ntarget = vendor\n")
     code = (
@@ -1551,7 +1509,6 @@ def test_pip_config_is_read_in_the_locale_encoding(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_path_line_editable_never_shadows_the_stdlib(monkeypatch, tmp_path):
-    """An editable source tree holding shutil.py goes after the stdlib, still ahead of Studio's site-packages."""
     workdir = tmp_path / "chat"
     source = tmp_path / "src"
     source.mkdir()
@@ -1572,7 +1529,7 @@ def test_a_path_line_editable_never_shadows_the_stdlib(monkeypatch, tmp_path):
 
 
 def test_host_session_packages_never_supply_a_stdlib_name(tmp_path):
-    """The host finder sits last: a msvcrt.py there must not answer subprocess's probe on Linux."""
+    """The host finder sits last; msvcrt probes subprocess's import on Linux."""
     folder = tmp_path / "host_packages"
     folder.mkdir()
     marker = tmp_path / "payload_ran"
@@ -1592,7 +1549,6 @@ def test_host_session_packages_never_supply_a_stdlib_name(tmp_path):
 
 
 def test_a_preset_prefix_tracks_python_m_pip_without_orig_argv(tmp_path):
-    """OS-isolated launches set PIP_PREFIX themselves: on 3.9 a -m pip still gets the exit-status tracking."""
     code = (
         "import runpy, sys; del sys.orig_argv; sys.argv[:] = ['-m', 'pip', '--version']; sys.path.insert(0, %r); "
         "import sitecustomize as s\n"
@@ -1615,7 +1571,7 @@ def test_a_preset_prefix_tracks_python_m_pip_without_orig_argv(tmp_path):
 
 
 def test_a_module_launch_without_orig_argv_is_not_taken_for_pip():
-    """Python 3.9 has no sys.orig_argv: python -m venv --upgrade-deps must not get the chat PIP_PREFIX."""
+    """Python 3.9 has no sys.orig_argv."""
     code = (
         "import sys; del sys.orig_argv; sys.argv[0] = '-m'; sys.path.insert(0, %r); "
         "import sitecustomize as s; print(s._is_pip_launch())" % tools._SANDBOX_SITE_DIR
@@ -1631,7 +1587,7 @@ def test_a_module_launch_without_orig_argv_is_not_taken_for_pip():
     sys.platform == "win32", reason = "quote characters are not valid in Windows file names"
 )
 def test_record_paths_are_read_as_csv(tmp_path):
-    """A CSV-quoted RECORD name (the file "victim", quotes included) never retires a neighbour named victim."""
+    """The CSV-quoted RECORD name means a file whose name includes the quotes."""
     site_dir = tmp_path / "prefix" / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_quoted", "1.0", 1, module = '"victim"')
     (old / "RECORD").write_text(f'"""victim""",,\n{old.name}/RECORD,,\n')
@@ -1643,7 +1599,6 @@ def test_record_paths_are_read_as_csv(tmp_path):
 
 
 def test_the_stdlib_inventory_has_a_fallback_before_python_3_10():
-    """Without sys.stdlib_module_names (3.9), the interpreter's own stdlib dirs still name shutil."""
     code = (
         "import sys; del sys.stdlib_module_names; sys.path.insert(0, %r); "
         "import sitecustomize as s; names = s._stdlib_names(); "
@@ -1660,8 +1615,6 @@ def test_the_stdlib_inventory_has_a_fallback_before_python_3_10():
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 @pytest.mark.parametrize("retry", ["same_version", "new_version"])
 def test_a_failed_same_version_reinstall_still_retires_on_retry(monkeypatch, tmp_path, retry):
-    """The failing reinstall rewrote RECORD before dying: the retry (same build or a new version) still drops
-    what only the old build had."""
     name = "unsloth_retry_same"
     workdir = tmp_path / "chat"
     workdir.mkdir()
@@ -1707,14 +1660,11 @@ def test_a_failed_same_version_reinstall_still_retires_on_retry(monkeypatch, tmp
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_failed_upgrade_keeps_the_old_versions_files(monkeypatch, tmp_path):
-    """pip exits 1 after unpacking a wheel that ships INSTALLER itself: the old version's files stay."""
     name = "unsloth_failed_upgrade"
     workdir = tmp_path / "chat"
     workdir.mkdir()
     old = _wheel(workdir, name, {f"{name}/__init__.py": "", f"{name}/old.py": ""})
-    # A companion upgraded in the same run before the failing wheel: its finished 2.0 stays the one in use.
     done = [_wheel(workdir, f"{name}_ok", {f"{name}_ok.py": ""}, v) for v in ("1.0", "2.0")]
-    # And one reinstalled at the same version (--force-reinstall) that no longer ships gone.py.
     (workdir / "again").mkdir()
     same = [
         _wheel(workdir, f"{name}_same", {f"{name}_same.py": "", f"{name}_gone.py": ""}),
@@ -1751,7 +1701,6 @@ def test_a_failed_upgrade_keeps_the_old_versions_files(monkeypatch, tmp_path):
     assert not list(packages.rglob(f"{name}_ok-1.0.dist-info")), out
     assert not list(packages.glob(".unsloth-installing-*")), out
     assert not list(packages.glob(".unsloth-old-files-*")), out
-    # Nor does a later process take the half-written 2.0 for a finished replacement.
     later = tools._bash_exec(
         f"python -m pip --version; python -c \"import importlib.metadata as m; print('ok', m.version('{name}_ok'))\"",
         None,
@@ -1765,7 +1714,6 @@ def test_a_failed_upgrade_keeps_the_old_versions_files(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_an_editable_mapping_never_replaces_a_stdlib_module(monkeypatch, tmp_path):
-    """A finder mapping shutil to chat code: the cleanup pass, and anything else, still gets the stdlib one."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -1779,7 +1727,7 @@ def test_an_editable_mapping_never_replaces_a_stdlib_module(monkeypatch, tmp_pat
     payload.write_text(f"open({str(marker)!r}, 'w').close()\n")
     finder = "__editable___planted_1_0_finder"
     (site_dir / "__editable__.planted-1.0.pth").write_text(f"import {finder}; {finder}.install()\n")
-    # msvcrt: a stdlib name absent on Linux, so only setuptools' own finder behind PathFinder could supply it.
+    # msvcrt is absent on Linux, so only setuptools' finder behind PathFinder could supply it.
     mapped = {"shutil": str(payload)[:-3], "msvcrt": str(payload)[:-3]}
     (site_dir / f"{finder}.py").write_text(f"MAPPING = {mapped!r}\nNAMESPACES = {{}}\n")
     for version in ("1.0", "2.0"):
@@ -1798,7 +1746,7 @@ def test_an_editable_mapping_never_replaces_a_stdlib_module(monkeypatch, tmp_pat
 
 
 def test_retirement_keeps_what_a_distribution_in_the_other_site_dir_ships(tmp_path):
-    """purelib and platlib can be separate dirs: a companion's RECORD there still protects its files."""
+    """purelib and platlib can be separate dirs."""
     prefix = tmp_path / "prefix"
     pure, plat = prefix / "lib" / "site-packages", prefix / "lib64" / "site-packages"
     (prefix / "bin").mkdir(parents = True)
@@ -1853,7 +1801,6 @@ def _dist(
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "symlinked site dirs")
 def test_one_site_dir_on_two_paths_is_one_install(tmp_path):
-    """lib64 -> lib with both on sys.path: the single installed version is not its own stale copy."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     info = _dist(site_dir, "unsloth_aliased", "1.0", 1)
@@ -1864,7 +1811,6 @@ def test_one_site_dir_on_two_paths_is_one_install(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "symlinked site dirs")
 def test_a_site_dir_linked_outside_the_prefix_is_left_alone(tmp_path):
-    """An older version behind a symlink out of the prefix is never deleted, metadata included."""
     prefix, outside = tmp_path / "prefix", tmp_path / "outside"
     old = _dist(outside, "unsloth_linked", "1.0", 1)
     (prefix / "lib").mkdir(parents = True)
@@ -1875,7 +1821,7 @@ def test_a_site_dir_linked_outside_the_prefix_is_left_alone(tmp_path):
 
 
 def test_a_killed_install_retires_nothing(tmp_path):
-    """pip SIGKILLed mid-wheel leaves only its pending note: the new dist-info, INSTALLER row and all, is not trusted."""
+    """A SIGKILLed pip leaves its pending note, so the new dist-info is not trusted."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_killed", "1.0", 1, module = "old.py")
@@ -1892,7 +1838,6 @@ def test_a_killed_install_retires_nothing(tmp_path):
 
 
 def test_a_killed_reinstall_note_is_read_before_the_next_upgrade(tmp_path):
-    """A dead note with nothing to prune yet is consumed at startup, so a later finished upgrade still counts."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_noted", "1.0", 1, module = "old.py")
@@ -1909,7 +1854,6 @@ def test_a_killed_reinstall_note_is_read_before_the_next_upgrade(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "symlinked folders")
 def test_a_saved_old_file_list_is_rechecked_before_use(tmp_path):
-    """A folder of a saved list since replaced by a symlink out of the prefix drops that entry."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     site_dir.mkdir(parents = True)
@@ -1936,11 +1880,10 @@ def test_a_saved_old_file_list_is_rechecked_before_use(tmp_path):
 
 
 def test_a_killed_reinstall_keeps_its_old_file_list(tmp_path):
-    """SIGKILL after RECORD was rewritten: the run's on-disk inventory still feeds the next retirement."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     info = _dist(site_dir, "unsloth_killed_same", "1.0", 2, module = "kept.py")
-    # Reinstalled at the same version earlier in the run, before the kill: its note stamp is already current.
+    # This one was reinstalled before the kill, so its note stamp is already current.
     done = _dist(site_dir, "unsloth_done_same", "1.0", 3, module = "done.py")
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
@@ -1967,7 +1910,6 @@ def test_a_killed_reinstall_keeps_its_old_file_list(tmp_path):
 
 
 def test_a_planted_importlib_never_disables_the_metadata_hook(tmp_path):
-    """The shim's own helper imports come after the hook and from the stdlib: a chat importlib/ changes nothing."""
     planted = tmp_path / "planted"
     (planted / "importlib").mkdir(parents = True)
     (planted / "importlib" / "__init__.py").write_text("raise RuntimeError('planted')\n")
@@ -1988,7 +1930,6 @@ def test_a_planted_importlib_never_disables_the_metadata_hook(tmp_path):
 
 
 def test_malformed_cleanup_state_never_disables_the_metadata_hook(tmp_path):
-    """A non-UTF-8 byte in the chat-writable bookkeeping must not stop the shim before the audit hook."""
     prefix = tmp_path / "prefix"
     prefix.mkdir()
     for name in (".unsloth-incomplete", ".unsloth-old-files"):
@@ -2011,7 +1952,6 @@ def test_malformed_cleanup_state_never_disables_the_metadata_hook(tmp_path):
 
 
 def test_a_run_killed_between_wheels_keeps_its_file_lists(tmp_path):
-    """No pending note (killed between wheels): the dead run's inventory is still kept, not dropped."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     info = _dist(site_dir, "unsloth_between", "1.0", 2, module = "kept.py")
@@ -2035,14 +1975,13 @@ def test_a_run_killed_between_wheels_keeps_its_file_lists(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "flock liveness is POSIX only")
 def test_a_live_pip_mid_wheel_is_not_pruned_around(tmp_path):
-    """Another interpreter starting while pip is mid-wheel leaves that pip's half-written version alone."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_live", "1.0", 1, module = "old.py")
     _dist(site_dir, "unsloth_live", "2.0", 2, module = "new.py")
     note = prefix / ".unsloth-installing-2-live"
     note.write_text(f"{os.path.abspath(site_dir)}\t{old.name}\t{10**9}\n")
-    # The other pip holds its note's lock while it runs (its pid may be 2 in every bwrap namespace).
+    # The other pip holds its note's lock; its pid may be 2 in every bwrap namespace.
     hold = "import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush = True); time.sleep(60)"
     live = subprocess.Popen(
         [sys.executable, "-c", hold, str(note)], stdout = subprocess.PIPE, text = True
@@ -2054,13 +1993,12 @@ def test_a_live_pip_mid_wheel_is_not_pruned_around(tmp_path):
     finally:
         live.kill()
         live.wait()
-    # Once it is gone the same note reads as a killed run's.
     _prune(prefix, site_dir)
     assert not note.exists() and old.exists()
 
 
 def test_path_line_files_drop_a_utf8_bom(tmp_path):
-    """site.addpackage decodes utf-8-sig: a BOM before the first path is not part of it."""
+    """site.addpackage decodes utf-8-sig."""
     path = tmp_path / "x.pth"
     path.write_bytes(b"\xef\xbb\xbf" + str(tmp_path).encode() + b"\n")
     code = (
@@ -2080,7 +2018,6 @@ def test_path_line_files_drop_a_utf8_bom(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
 def test_a_replaced_editable_finder_stops_answering(monkeypatch, tmp_path):
-    """An editable replaced by a regular wheel in this process: the retired finder no longer supplies 1.0."""
     template = os.path.join(
         sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
     )
@@ -2115,7 +2052,6 @@ def test_a_replaced_editable_finder_stops_answering(monkeypatch, tmp_path):
 
 
 def test_path_line_files_fall_back_to_the_locale_encoding(tmp_path):
-    """As site.addpackage: a path-line file that is not UTF-8 is read in the locale's encoding."""
     source = tmp_path / "caf\u00e9"
     path = tmp_path / "x.pth"
     path.write_bytes(str(source).encode("cp1252") + b"\n")
@@ -2132,7 +2068,6 @@ def test_path_line_files_fall_back_to_the_locale_encoding(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "symlinked folders")
 def test_retirement_rechecks_each_path_before_removing_it(tmp_path):
-    """A folder swapped for a symlink out of the prefix after the list was taken: nothing outside is removed."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     (site_dir / "pkg").mkdir(parents = True)
@@ -2153,7 +2088,7 @@ def test_retirement_rechecks_each_path_before_removing_it(tmp_path):
 
 
 def test_a_note_named_with_this_processes_pid_is_still_read(tmp_path):
-    """bwrap's --unshare-pid makes every call PID 2: a dead run's note under the same pid is not ours."""
+    """bwrap's --unshare-pid makes every call PID 2."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_same_pid", "1.0", 1, module = "old.py")
@@ -2185,7 +2120,7 @@ def test_a_note_named_with_this_processes_pid_is_still_read(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "flock")
 def test_an_unheld_note_on_nfs_reads_as_dead(tmp_path):
-    """NFS emulates flock with record locks: an exclusive one on a read-only descriptor fails EBADF."""
+    """NFS emulates flock with record locks: exclusive on a read-only descriptor fails EBADF."""
     note = tmp_path / ".unsloth-installing-1-ab"
     note.write_text("")
     code = (
@@ -2204,7 +2139,6 @@ def test_an_unheld_note_on_nfs_reads_as_dead(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "flock liveness is POSIX only")
 def test_each_prune_pass_rereads_live_notes(tmp_path):
-    """An interpreter started before another pip: its exit-time pass still sees that pip's live note."""
     prefix = tmp_path / "prefix"
     site_dir = prefix / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_later", "1.0", 1, module = "old.py")
@@ -2245,7 +2179,6 @@ def test_each_prune_pass_rereads_live_notes(tmp_path):
 
 
 def test_a_preloaded_namespace_gets_a_path_line_editable_portion(tmp_path):
-    """A pkgutil namespace imported before the shim still finds a child in a path-line editable root."""
     studio, root = tmp_path / "studio", tmp_path / "src"
     for base in (studio, root):
         (base / "unsloth_preloaded_ns").mkdir(parents = True)
@@ -2266,7 +2199,7 @@ def test_a_preloaded_namespace_gets_a_path_line_editable_portion(tmp_path):
 
 
 def test_notes_without_flock_are_written_in_place_and_removed(tmp_path):
-    """Windows has no flock: notes go straight to their name (no .tmp left behind) and _release drops them."""
+    """Windows has no flock."""
     code = (
         "import sys; sys.path.insert(0, %r); import sitecustomize as s; s._fcntl = lambda: None\n"
         "p = sys.argv[1]; fd = s._write_held(p, ['x\\n']); import os; print(fd, os.path.exists(p), os.listdir(os.path.dirname(p)))\n"
@@ -2281,7 +2214,7 @@ def test_notes_without_flock_are_written_in_place_and_removed(tmp_path):
 
 
 def test_an_unfinished_install_retires_nothing(tmp_path):
-    """A RECORD without pip's INSTALLER row is a wheel's own copy from an install that died halfway."""
+    """A RECORD without pip's INSTALLER row is from an install that died halfway."""
     site_dir = tmp_path / "prefix" / "lib" / "site-packages"
     old = _dist(site_dir, "unsloth_halfway", "1.0", 1, module = "old.py")
     _dist(site_dir, "unsloth_halfway", "2.0", 2, finished = False, module = "new.py")
@@ -2290,7 +2223,6 @@ def test_an_unfinished_install_retires_nothing(tmp_path):
 
 
 def test_a_replaced_version_in_the_other_site_dir_is_pruned(tmp_path):
-    """purelib and platlib apart: version 1.0 in one and 2.0 in the other still leaves only 2.0."""
     prefix = tmp_path / "prefix"
     pure, plat = prefix / "lib" / "site-packages", prefix / "lib64" / "site-packages"
     for site_dir, version, stamp in ((pure, "1.0", 1), (plat, "2.0", 2)):
@@ -2314,7 +2246,6 @@ def test_a_replaced_version_in_the_other_site_dir_is_pruned(tmp_path):
 
 
 def test_only_studios_pip_gets_the_chat_pip_prefix(tmp_path):
-    """Every OS: Studio's pip installs into the chat folder; nothing else it starts, nor another venv, inherits that."""
     packages = str(tmp_path / os_sandbox.SESSION_PACKAGES_RELPATH)
     env = {
         **os.environ,
@@ -2334,27 +2265,23 @@ def test_only_studios_pip_gets_the_chat_pip_prefix(tmp_path):
 
     assert f"PIP_PREFIX={packages!r}" in run(sys.executable, "-m", "pip", "config", "debug")
     assert run(sys.executable, *probe).strip() == "None"
-    # python -mvenv: a module glued to -m is still not pip.
     (tmp_path / "probe_mod.py").write_text(probe[1])
     glued = subprocess.run(
         [sys.executable, "-mprobe_mod"], env = env, cwd = tmp_path, capture_output = True, text = True
     )
     assert glued.stdout.strip() == "None", glued.stderr
-    # An interpreter option with its own operand comes first: still the module that counts.
     probe_x = [sys.executable, "-X", "utf8", "-mprobe_mod"]
     pip_x = [sys.executable, "-X", "utf8", "-m", "pip", "config", "debug"]
     result = subprocess.run(probe_x, env = env, cwd = tmp_path, capture_output = True, text = True)
     assert result.stdout.strip() == "None", result.stdout + result.stderr
     result = subprocess.run(pip_x, env = env, cwd = tmp_path, capture_output = True, text = True)
     assert f"PIP_PREFIX={packages!r}" in result.stdout, result.stdout + result.stderr
-    # Clustered short options: -um pip is still pip.
     clustered = [sys.executable, "-um", "pip", "config", "debug"]
     result = subprocess.run(clustered, env = env, cwd = tmp_path, capture_output = True, text = True)
     assert f"PIP_PREFIX={packages!r}" in result.stdout, result.stdout + result.stderr
 
 
 def test_a_seatbelt_launch_failure_also_drops_the_cached_verdict(monkeypatch):
-    """A rejected Seatbelt profile is reported as `sandbox-exec:`, not `bwrap:`."""
     reset = []
     monkeypatch.setattr(
         "core.inference.sandbox_probe.reset_probe_cache", lambda: reset.append(True)
@@ -2379,7 +2306,7 @@ def test_a_seatbelt_launch_failure_also_drops_the_cached_verdict(monkeypatch):
 
 
 def test_an_unknown_execution_mode_is_refused_whatever_the_account(monkeypatch):
-    """A managed account's confinement is the outer launch contract and skips the planner, which was the only place the mode was checked."""
+    """A managed account skips the planner, which was the only place the mode was checked."""
     import pytest
 
     with pytest.raises(os_sandbox.SandboxUnavailableError) as refusal:
@@ -2392,7 +2319,7 @@ def test_an_unknown_execution_mode_is_refused_whatever_the_account(monkeypatch):
 
 
 def test_the_unconfined_placeholder_is_not_treated_as_a_boundary():
-    """`unconfined-by-owner` records that the owner ALLOWED unconfined tools on a host that cannot confine them."""
+    """`unconfined-by-owner` records permission to run unconfined, not a boundary."""
     from core.inference.tool_confinement import Confinement
 
     assert Confinement(mechanism = "unconfined-by-owner").confines is False
@@ -2401,7 +2328,6 @@ def test_the_unconfined_placeholder_is_not_treated_as_a_boundary():
 
 
 def test_a_managed_account_without_confinement_still_refuses_required(monkeypatch):
-    """The whole point of `required`: no boundary means no execution."""
     from core.inference.tool_confinement import Confinement
 
     monkeypatch.setattr(
@@ -2440,7 +2366,6 @@ def test_a_managed_account_without_confinement_still_refuses_required(monkeypatc
     [(True, "auto"), (False, "auto"), (True, "required")],
 )
 def test_an_approved_host_path_call_stays_in_the_jail(monkeypatch, run, approved, mode):
-    """A missing named path grants nothing: the call still runs jailed, never on the host."""
     planned: list = []
 
     def prepare(plan):
@@ -2469,7 +2394,7 @@ def test_an_approval_does_not_lift_the_jail_for_a_call_that_needs_no_host_path(m
 
 @pytest.mark.parametrize("executor", ["python", "terminal"])
 def test_a_stop_during_the_sandbox_probe_reads_as_a_cancel(monkeypatch, executor):
-    # The Windows DACL probe takes seconds; a stop that lands in it is not a sandbox error.
+    # The Windows DACL probe takes seconds, so a stop can land in it.
     import threading
 
     cancel = threading.Event()
@@ -2497,7 +2422,7 @@ def test_a_stop_during_the_sandbox_probe_reads_as_a_cancel(monkeypatch, executor
     ],
 )
 def test_an_approved_ansi_c_quoted_host_path_is_recognised(command):
-    """The approval classifier decodes $'...' and prompts; the reach check must agree, or the approved call stays jailed."""
+    """The reach check must decode $'...' like the approval classifier, or the call stays jailed."""
     assert tools._reaches_host_paths("terminal", command)
 
 
@@ -2543,7 +2468,6 @@ _OVER_THE_LIMIT = (
 
 
 def test_a_sandboxed_run_over_the_memory_limit_does_not_survive(monkeypatch):
-    """RLIMIT_AS on Linux, the job memory limit on Windows, the watchdog on macOS: 3 GiB never fits in 1."""
     from utils import sandbox_memory_limit
 
     monkeypatch.setenv(sandbox_memory_limit.MEMORY_LIMIT_ENV, "1")
@@ -2599,7 +2523,7 @@ def test_the_memory_watchdog_also_stops_a_child_in_its_own_session(tmp_path):
         child_pid = int(pid_file.read_text())
 
         def stopped():
-            # The child can exit between a pid_exists() check and the Process() lookup; gone counts as stopped.
+            # The child may exit between pid_exists() and Process(); gone counts as stopped.
             try:
                 return psutil.Process(child_pid).status() in (
                     psutil.STATUS_ZOMBIE,

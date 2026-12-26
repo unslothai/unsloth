@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Partial residency of a streamed torchao denoiser; planner inputs are what real FLUX.1-dev / Qwen-Image-2.1 int8
-auto loads logged."""
+"""Planner inputs are what real int8 auto loads logged."""
 
 from __future__ import annotations
 
@@ -90,7 +89,6 @@ def test_flux_and_z_image_have_a_measured_peak(monkeypatch):
 
 
 def test_flux_int8_16gb_keeps_most_blocks_resident(stub):
-    """The logged 16 GB FLUX.1-dev plan streamed all 58 groups."""
     pipe = stub(FLUX_LOADED, FLUX_WINDOW)
     plan = _plan(FLUX_FLAT, 13668, 16384)
     assert plan.offload_policy == dm.OFFLOAD_GROUP and plan.stream_text_encoders
@@ -180,7 +178,7 @@ def test_kill_switch_and_unsized_window_keep_the_flat_room(stub, monkeypatch):
 
 
 def test_dense_denoisers_keep_the_flat_room(stub, monkeypatch):
-    """The dense eager table was measured resident, not streamed: its partial room is unchanged."""
+    """The dense eager table was measured resident, not streamed."""
     pipe = stub(
         {
             "transformer": (22700, "dit"),

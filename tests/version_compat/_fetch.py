@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Shared helpers for version-compat suites: GitHub raw fetch + AST symbol lookup with regex fallback."""
 
 from __future__ import annotations
 
@@ -33,7 +32,7 @@ def read_url(request, timeout: float) -> bytes:
 
 @functools.lru_cache(maxsize = None)
 def fetch_text(repo: str, ref: str, path: str) -> str | None:
-    """Fetch a file from GitHub raw. None on 404; skips on transient network errors."""
+    """None on 404; skips on transient network errors."""
     url = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
     req = urllib.request.Request(url)
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -50,7 +49,6 @@ def fetch_text(repo: str, ref: str, path: str) -> str | None:
 
 
 def first_match(repo: str, ref: str, paths: list[str]) -> tuple[str, str] | None:
-    """Return (path, src) for the first existing candidate path, else None."""
     for p in paths:
         src = fetch_text(repo, ref, p)
         if src is not None:
@@ -140,7 +138,6 @@ def _re_function_params(src: str, name: str) -> tuple[str, ...] | None:
 
 
 def is_bound(src: str, name: str) -> bool:
-    """True if `name` is bound at module scope (def/class/assign/import-as)."""
     tree = _parse(src)
     if tree is None:
         return _re_is_bound(src, name)
@@ -152,7 +149,6 @@ def has_def(
     name: str,
     kind: str = "any",
 ) -> bool:
-    """`class name` / `def name` at any depth; with kind="any" also any module binding."""
     tree = _parse(src)
     if tree is None:
         return _re_has_def(src, name, kind)
@@ -176,7 +172,6 @@ def function_params(
     *,
     cls: str | None = None,
 ) -> tuple[str, ...] | None:
-    """Param names of the first `def name(...)`; scoped to `class cls:` if given. None if absent."""
     tree = _parse(src)
     if tree is None:
         if cls is not None:

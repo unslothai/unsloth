@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# $_setup_gfx is forwarded as --rocm-gfx to the llama and whisper installers, so a wrong
-# ordinal picks the wrong binary. Drives the real block.
+# $_setup_gfx becomes --rocm-gfx for the llama and whisper installers; a wrong ordinal picks a wrong binary.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -14,8 +13,6 @@ SKIP=0
 
 
 {
-    # Name an extraction that fell behind setup.sh the first time a missing helper is actually
-    # reached; helpers on arms this test never takes are not defects.
     cat <<'GUARD'
 command_not_found_handle() {
     printf '%s\n' "FATAL: the extracted block called '$1', which studio/setup.sh defines" >&2
@@ -28,13 +25,11 @@ GUARD
     sed -n '/^_setup_rocminfo_gpu_records()/,/^}/p' "$SETUP_SH"
     sed -n '/^_setup_amd_smi_gpu_records()/,/^}/p'  "$SETUP_SH"
     sed -n '/^_setup_amd_smi_hip_order()/,/^}/p'  "$SETUP_SH"
-    # Called from the selection block below, so they must come with it.
     sed -n '/^_amd_gfx_is_shadowing_integrated()/,/^}/p'  "$SETUP_SH"
     sed -n '/^_amd_prefer_discrete_gfx()/,/^}/p'  "$SETUP_SH"
     # The real initialiser group: under set -u a variable no arm assigns aborts the update.
     sed -n '/^_setup_amd_detected=false$/,/^_setup_amd_records=""$/p' "$SETUP_SH"
-    # NVIDIA is pinned false: this is about which AMD device gets picked. The guard's prefix, not the whole line:
-    # #19180 added "|| [ "$_setup_follow_rocm_torch" = true ]" for ROCm torch on a mixed NVIDIA + AMD host.
+    # Match only the guard's prefix: the full line may carry more conditions.
     echo '_setup_follow_rocm_torch=false'
     awk '/^if \[ "\$_setup_nvidia_usable" != true \]( |;)/ {on=1}
          on && /UNSLOTH_ROCM_GFX_ARCH env override/ {exit}
@@ -56,7 +51,6 @@ bash -n "$WORK/block.sh" || { echo "FATAL: extracted block does not parse" >&2; 
 
 sed -n '/^_setup_amd_detected=false$/,/^_setup_amd_records=""$/p' "$SETUP_SH" > "$WORK/init.sh"
 {
-    # Same missing-helper guard as above, for the split halves.
     cat <<'GUARD'
 command_not_found_handle() {
     printf '%s\n' "FATAL: the extracted block called '$1', which studio/setup.sh defines" >&2
@@ -93,8 +87,7 @@ echo "rocminfo" >> "$PROBE_LOG"
 [ -s "$STUB_ROCMINFO" ] || exit 1
 cat "$STUB_ROCMINFO"
 STUB
-# `amd-smi list` has no gfx token. `list -e` carries HIP_ID; an older CLI rejects -e
-# (STUB_AMDSMI_E="").
+# `amd-smi list` has no gfx token; an older CLI rejects `list -e` (STUB_AMDSMI_E="").
 cat > "$WORK/smi/amd-smi" <<'STUB'
 #!/bin/sh
 echo "amd-smi $*" >> "$PROBE_LOG"
@@ -108,8 +101,7 @@ esac
 STUB
 chmod +x "$WORK/roc/rocminfo" "$WORK/smi/amd-smi"
 
-# $1 rocminfo fixture ("-" = not installed), $2 amd-smi fixture, $3 mask. Prints "gfx|name";
-# the probe log stays in $WORK/probes.
+# $1 rocminfo fixture ("-" = not installed), $2 amd-smi fixture, $3 mask.
 summary() {
     _path="${PREPATH:+$PREPATH:}$WORK/base"
     [ "$1" != "-" ] && _path="$WORK/roc:$_path"
@@ -127,8 +119,7 @@ summary() {
         _ "$WORK/block.sh"
 }
 
-# The KFD sysfs arm needs a real /dev/kfd and sets only _setup_amd_detected, so drive the
-# selection block directly from that state.
+# The KFD sysfs arm needs a real /dev/kfd, so drive selection from the state it sets.
 kfd_shape_summary() {
     env -i PATH="$WORK/base" \
         /bin/bash -c 'set -euo pipefail
@@ -183,7 +174,6 @@ Agent 4
   Marketing Name:          AMD Radeon PRO W7900
   Device Type:             GPU
 EOF
-# Ryzen iGPU plus two identical R9700s.
 cat > "$WORK/roc_twins" <<'EOF'
 Agent 1
 *******
@@ -291,15 +281,13 @@ assert_eq "device 2, past a duplicated arch, keeps its own arch and name" \
     "gfx1100|AMD Radeon PRO W7900" "$(summary "$WORK/roc_three_dup" "$WORK/empty" 2)"
 assert_eq "an out-of-range mask falls back to device 0" \
     "gfx90a|AMD Instinct MI210" "$(summary "$WORK/roc_three_dup" "$WORK/empty" 9)"
-# Folding byte-identical records sends device 2 to the iGPU's gfx1036.
+# Folding byte-identical records would send device 2 to the iGPU.
 assert_eq "two identical cards are still two devices" \
     "gfx1201|AMD Radeon AI PRO R9700" "$(summary "$WORK/roc_twins" "$WORK/empty" 2)"
 
 echo "=== rocminfo names something but enumerates no device ==="
-# amd-smi owns the device list, so the CPU-only rocminfo record must be dropped.
 assert_eq "amd-smi supplies both the arch and the name" \
     "gfx1100|AMD Radeon RX 7900 XTX" "$(summary "$WORK/roc_cpu_only" "$WORK/smi_fixture")"
-# Probe counts are pinned: they move if an arm is reordered or the parse split.
 assert_eq "list is asked first, and carries no gfx" 2 "$(probe_count 'amd-smi list')"
 assert_eq "and list -e is asked once, for the HIP mapping" \
     1 "$(probe_count 'amd-smi list -e')"
@@ -310,7 +298,6 @@ echo "=== a device that reported no name of its own ==="
 assert_eq "keeps its arch and stays unnamed" \
     "gfx1030|" "$(summary "$WORK/roc_blank_name" "$WORK/smi_fixture")"
 
-# amd-smi discovery order is not HIP order; `amd-smi list -e` publishes HIP_ID as the map.
 cat > "$WORK/smi_e_reversed" <<'EOF'
 GPU: 0
     HIP_ID: 2
@@ -327,7 +314,6 @@ GPU: 1
 GPU: 2
     HIP_ID: 2
 EOF
-# hip_id reads N/A when a KFD node is unreachable; a partial map keeps discovery order.
 cat > "$WORK/smi_e_partial" <<'EOF'
 GPU: 0
     HIP_ID: 2
@@ -367,7 +353,6 @@ assert_eq "device 2" "gfx1201|AMD Radeon AI PRO R9700" \
 assert_eq "an out-of-range mask falls back to adapter 0" \
     "gfx90a|AMD Instinct MI210" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_identity" summary "$WORK/empty" "$WORK/smi_three" 9)"
-# With no gfx token the name feeds --rocm-gfx, so it must be the selected adapter's.
 assert_eq "a nameless-arch build still names the selected adapter" \
     "|AMD Radeon AI PRO R9700" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_two_identity" summary "$WORK/empty" "$WORK/smi_two_nogfx" 1)"
@@ -394,7 +379,6 @@ assert_eq "the middle device is unmoved" "gfx1100|AMD Radeon RX 7900 XTX" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_reversed" summary "$WORK/empty" "$WORK/smi_three" 1)"
 assert_eq "an identity map changes nothing" "gfx90a|AMD Instinct MI210" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_identity" summary "$WORK/empty" "$WORK/smi_three" 0)"
-# No usable map and unlike adapters: any ordinal would be a guess, so report nothing.
 assert_eq "an older CLI that rejects -e declines on unlike adapters" "|" \
     "$(summary "$WORK/empty" "$WORK/smi_three" 0)"
 assert_eq "a partial map is declined, not half-applied" "|" \
@@ -411,7 +395,6 @@ assert_eq "one adapter resolves without a map" \
 assert_eq "the rocminfo path is not reordered by a HIP map" "gfx1100|AMD Radeon RX 7900 XTX" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_reversed" summary "$WORK/roc_three_dup" "$WORK/empty" 1)"
 
-# ROCr already filtered and renumbered these.
 cat > "$WORK/roc_rocr_1_0" <<'EOF'
 Agent 1
 *******
@@ -483,7 +466,6 @@ assert_eq "amd-smi: a UUID in ROCR over unlike adapters declines instead of gues
     "$(STUB_ROCR=GPU-4b2c1a9f8d3e6f7a,1 STUB_AMDSMI_E="$WORK/smi_e_identity" summary "$WORK/empty" "$WORK/smi_three")"
 
 echo "=== detected, but no arm produced a record ==="
-# Under set -u an unassigned variable is fatal, killing `unsloth studio update`.
 assert_eq "the KFD-shaped path reaches the end instead of aborting on set -u" \
     "|" "$(kfd_shape_summary)"
 assert_eq "every variable the selection block reads is initialised up front" \

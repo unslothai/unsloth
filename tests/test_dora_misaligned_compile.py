@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) copy the base result
-through an opaque op under torch.compile: otherwise the padded output's strided slice is saved for backward, and with
-dynamic shapes the compiled backward asserted its stride from the first traced length ("expected size 2==2, stride
-376==512"). The layer stays in the graph (no graph break)."""
+"""An opaque base-result copy stops pad_mm's padded output breaking compiled dynamic-shape backward."""
 
 import importlib.util
 import os
@@ -12,7 +9,7 @@ import sys
 import pytest
 import torch
 import torch.nn.functional as F
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PATH = os.path.join(_ROOT, "unsloth", "kernels", "dora.py")
@@ -48,7 +45,6 @@ def _dora_layer(peft, out_features, dtype, device):
 
 def _fn(layer):
     def fn(x):
-        # PEFT's LoRA Linear.forward: the base result is computed in the same graph and passed to DoRA.
         base = layer.base_layer(x)
         out = layer.lora_magnitude_vector["default"](
             x,
@@ -161,7 +157,7 @@ def test_misaligned_peft_fallback_stays_traced_under_fullgraph(monkeypatch):
 
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
-    # PEFT's dequantize_module_weight is not traceable on every torch: read the plain weight.
+    # PEFT's dequantize_module_weight is not traceable on every torch.
     monkeypatch.setattr(peft_dora, "dequantize_module_weight", lambda module: module.weight)
     layer = _dora_layer(peft, 6, torch.float32, "cpu")
     x = torch.randn(2, 5, 64)
@@ -187,8 +183,7 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     def fn(h):
         return dora(F.silu(pre(h)))
 
-    # force_shape_pad makes pad_mm pad the 4-wide matmul on any GPU (otherwise it benchmarks first). On main the
-    # second length failed with "expected size 2==2, stride 376==512 at dim=0".
+    # force_shape_pad makes pad_mm pad on any GPU; otherwise it benchmarks first.
     torch._dynamo.reset()
     compiled = torch.compile(
         fn, dynamic = True, options = {"shape_padding": True, "force_shape_pad": True}
@@ -200,7 +195,7 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
 
 
 def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch):
-    # Same failure on CPU: let pad_mm pad CPU matmuls (it only pads CUDA / XPU) and take the copy path.
+    # pad_mm only pads CUDA / XPU, so patch it to pad CPU matmuls.
     pad_mm = pytest.importorskip("torch._inductor.fx_passes.pad_mm")
     if not hasattr(pad_mm, "check_device") or not hasattr(pad_mm, "has_triton"):
         pytest.skip(

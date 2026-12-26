@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on an fp16-only GPU widens to float32 in host RAM; small hosts are refused before the load. These price the
-float32 load, which runs where the low-RAM route cannot (test_video_ltx25_lowram covers the route)."""
-
 import pytest
 import torch
 
@@ -43,9 +40,9 @@ def host(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_HOST_RAM_LIMIT_MIB", raising = False)
 
-    # an automatic pick takes the hosted int8 encoder only when the Hub confirms it; never ask the Hub here
+    # Auto takes the hosted int8 encoder only if the Hub confirms it; never ask the Hub here.
     monkeypatch.setattr(tp, "te_prequant_sources_confirmed", lambda *a, **k: False)
-    # the float32 load's own pricing: the route is out (as on ROCm, where it cannot serve the load)
+    # Price the float32 load: the low-RAM route is out, as on ROCm.
     monkeypatch.setattr(lr, "lowram_ineligible", lambda *a, **k: "route out for these tests")
 
     def _set(dtype, host_gib):
@@ -93,7 +90,6 @@ def test_other_hosts_and_builds_are_not_refused(host, dtype, host_gib, fam, kind
 
 @pytest.mark.parametrize("te", [None, "auto", "none"])
 def test_96_gib_host_with_the_dense_encoder_is_refused(host, te):
-    """The worker reads the bf16 encoder at float32 (~44.5 GiB) into the host RAM the DiT also widens into."""
     host(torch.float16, 96)
     with pytest.raises(RuntimeError) as err:
         v.assert_video_precision_available(LTX25, model_kind = "pipeline", text_encoder_quant = te)

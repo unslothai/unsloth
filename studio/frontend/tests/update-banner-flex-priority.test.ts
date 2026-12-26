@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Only the notes may give up height (clipping); the card floors at its buttons; the rail scrolls.
-// Read from source: the node suite has no DOM.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -54,8 +51,7 @@ for (const [name, source] of CARDS) {
 
   test(`the ${name} card stops shrinking at its buttons`, () => {
     const stacked = classes(source, "pointer-events-auto flex ");
-    // The browser card names no height floor: a constant goes stale as spacing scales with font size,
-    // so its automatic minimum (no min-h-0, no overflow-hidden) is used instead.
+    // No height floor: a constant goes stale as spacing scales with font size.
     assert.ok(
       !/\bmin-h-0\b/.test(stacked),
       "min-h-0 lets the rail squeeze the card to nothing",
@@ -127,8 +123,6 @@ test("a floored card paints all the height its slot reserves", () => {
 });
 
 test("the desktop failure card can scroll to its own diagnostics", () => {
-  // The rail cannot scroll to what the card's viewport cap hides, so the clipboard fallback needs
-  // its own scroller.
   const region = classes(TAURI, "hover-scrollbar min-h-0 flex-1 ");
   assert.match(region, /\boverflow-y-auto\b/, "the report cannot be scrolled");
   assert.match(region, /\boverscroll-contain\b/);
@@ -139,7 +133,6 @@ test("the desktop failure card can scroll to its own diagnostics", () => {
 });
 
 test("the two update cards do not drift apart", () => {
-  // Desktop and browser cards are the same card; a fix applied to only one is the bug returning.
   assert.equal(
     classes(TAURI, "flex min-w-0 "),
     classes(WEB, "flex min-w-0 "),
@@ -245,7 +238,7 @@ test("the notes panel clips whatever height it gives up", () => {
     /\boverflow-hidden\b/,
     "the panel shrinks but its content still paints past the panel",
   );
-  // A scroll container on the inner surface collapses the notes, whose scroller is flex-basis-0.
+  // A scroll container here collapses the notes' flex-basis-0 scroller.
   assert.ok(
     !/overflow-hidden[^"]*rounded-\[14px\]/.test(NOTES_LAYOUT),
     "the inner surface clips, which empties the expanded notes",
@@ -272,13 +265,12 @@ function rails(): string[] {
 test("the rail scrolls rather than spilling its cards", () => {
   for (const rail of rails()) {
     const rules = rail.slice(0, rail.indexOf('"'));
-    // A cap without a scroller drops overflow off-screen at large type sizes.
     assert.match(
       rules,
       /\boverflow-y-auto\b/,
       "a capped rail spills its cards",
     );
-    // The scroller clips at its padding box, so shadow room is reserved in px, never rem.
+    // The scroller clips at its padding box, so reserve shadow room in px, never rem.
     assert.doesNotMatch(
       rules,
       /(^|\s)-?[mp][xlr]-/,
@@ -303,11 +295,10 @@ function gutter(name: string): number {
   return Number(seen[1]);
 }
 
-// The dark-mode shadow reaches 22px; a smaller reserved gutter clips the fade mid-gradient.
 test("the rail reserves enough room for the darkest card shadow", () => {
   for (const [name, source] of [...CARDS, ["llama", LLAMA]] as const) {
     const { y, blur, spread } = darkShadow(source);
-    // Chromium paints the blur about its radius past the spread rect; negative spread pulls it in.
+    // Chromium paints the blur about its radius past the spread rect.
     const reach = blur + spread;
     assert.ok(
       gutter("STACK_SHADOW_GUTTER_LEFT") >= reach,
@@ -320,7 +311,6 @@ test("the rail reserves enough room for the darkest card shadow", () => {
   }
 });
 
-// The cap grows by both gutters so the reserved padding costs the cards no room.
 test("the rail's block gutter costs the cards no room", () => {
   for (const rail of rails()) {
     const rules = rail.slice(0, rail.indexOf('"'));
@@ -330,7 +320,7 @@ test("the rail's block gutter costs the cards no room", () => {
       /max-h-\[(?:calc\()?100dvh(?:_-_\d+px\)|-var\(--studio-window-chrome-top,0px\)\))?\]/,
       "the rail lost the cap that pays for its gutters",
     );
-    // From the constants, not rem utilities, or cards drift off the corner at other root sizes.
+    // Rem utilities would drift cards off the corner at other root sizes.
     assert.match(
       style,
       /paddingTop: STACK_SHADOW_GUTTER_TOP/,
@@ -341,7 +331,6 @@ test("the rail's block gutter costs the cards no room", () => {
       /paddingBottom: STACK_SHADOW_GUTTER_BOTTOM/,
       "the bottom gutter can drift from the cap that pays for it",
     );
-    // Asymmetric: a left gutter where a cut halo shows; the right edge is the screen.
     assert.match(
       style,
       /paddingLeft: STACK_SHADOW_GUTTER_LEFT/,
@@ -352,15 +341,10 @@ test("the rail's block gutter costs the cards no room", () => {
       /paddingRight: STACK_CARD_INSET_RIGHT/,
       "the cards' right inset is back on a rem utility, or gone",
     );
-    // Shadows offset downward, so a zero bottom gutter clips the bottom card's shadow.
     assert.doesNotMatch(rules, /\bp[byt]-/, "a rem gutter is back on the rail");
   }
-  // The gutter drops the rail's box to the floor and it reaches the right edge,
-  // so it spans the window's resize grips, which are under it on Tailwind's scale.
-  // All eight: a narrow window spans the rail across the north and west targets too.
   const titlebar = readSrc("components/tauri/window-titlebar.tsx");
-  // A z-index on the toolbar would read as protection and give none: it sits inside a
-  // positioned, numbered header, which is a stacking context.
+  // A toolbar z-index gives no protection: its positioned header is a stacking context.
   const toolbar = titlebar.slice(
     titlebar.lastIndexOf(
       "<div",
@@ -400,11 +384,11 @@ test("the rail's block gutter costs the cards no room", () => {
   }
 });
 
-// JS placement drifted because every input changes independently; keep it anchored in CSS.
+// JS placement drifted; keep the rail anchored in CSS.
 test("the rail is anchored to its corner, not placed from JS", () => {
   for (const rail of rails()) {
     const branch = rail.slice(0, rail.indexOf("style={{"));
-    // Click-through in every state; the fold is reached by wheel over a card or by focus.
+    // The rail is click-through; the fold is reached by wheel over a card or by focus.
     assert.doesNotMatch(
       branch,
       /pointer-events-auto/,

@@ -12,8 +12,7 @@ from storage import rag_db
 
 import sqlite3
 
-# Every test here writes vectors. Same gate as the rag_conn fixture (the macos-15 runner's sqlite3
-# cannot load extensions, so RAG is unavailable there and the product reports it).
+# Every test writes vectors; some sqlite3 builds (macos-15 runner) cannot load extensions.
 pytestmark = pytest.mark.skipif(
     not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
     reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
@@ -340,8 +339,7 @@ def test_web_ranking_pinned_before_a_switch_keeps_the_new_index(models, tmp_path
 
 
 def _resize_attempt(old_model, identity = None):
-    """The selected model writes first; then ``old_model`` writes at another width. Returns the table
-    width and whether the second document was left for Re-embed."""
+    """The selected model writes, then old_model; returns table width and whether d2 awaits Re-embed."""
     with _connect() as c:
         for doc, model, width in (("d1", NEW, WIDTHS[NEW]), ("d2", old_model, WIDTHS[OLD])):
             store.create_document(
@@ -383,7 +381,7 @@ def test_a_connection_moved_to_another_server_never_resizes_the_table(models, mo
 
 
 def test_a_resize_cannot_slip_between_the_width_check_and_the_write(models, monkeypatch):
-    # The selected model switched to NEW after web ranking pinned OLD, whose width the table still has.
+    # The selected model became NEW after web ranking pinned OLD, whose width the table still has.
     with _connect() as c:
         rag_db.ensure_vec(c, WIDTHS[OLD])
         c.commit()
@@ -439,7 +437,7 @@ def test_documents_a_width_change_stripped_stay_stale_after_switching_back(model
 
 
 def test_cancel_and_retirement_stop_before_the_document_in_flight_is_written(models, tmp_path):
-    reembed.retire_account_reembed()  # no job yet
+    reembed.retire_account_reembed()
     document_id = _ingest(tmp_path, store.kb_scope("K6"), "a.txt", "alpha bravo")
     original = _row(document_id)
     models.update(model = NEW, fail = lambda texts: reembed.cancel() and False)

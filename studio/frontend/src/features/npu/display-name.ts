@@ -8,11 +8,10 @@ type NpuNamed = {
   local?: { folder: string } | null;
 };
 
-/** A Q4NX folder converted on the Export page, named by its folder. */
 export function npuLocalLabel(folder: string): string | null {
   const parts = folder.split("/").filter(Boolean);
   const last = parts.pop();
-  // A GGUF export with Q4NX on writes into <save folder>/npu-q4nx: name it by the save folder.
+  // Q4NX exports go to npu-q4nx, so use the parent.
   return (last === "npu-q4nx" ? parts.pop() : last) || null;
 }
 
@@ -20,14 +19,12 @@ export function npuRepoLabel(model: NpuNamed): string {
   return model.hf_repo?.trim() || model.id;
 }
 
-/** The repo name without its owner, as GGUF rows show theirs. */
 export function npuDisplayName(model: NpuNamed): string {
   if (model.local) return npuLocalLabel(model.local.folder) || model.id;
   const repo = model.hf_repo?.trim();
   return (repo && repo.slice(repo.lastIndexOf("/") + 1)) || model.id;
 }
 
-/** npuDisplayName of the catalog model with this id or `lemonade:` path, or null when none has it. */
 export function npuDisplayNameOf(
   models: readonly NpuNamed[] | null | undefined,
   idOrPath: string | null | undefined,

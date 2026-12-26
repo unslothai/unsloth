@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins strings shared with knobs.js: a misspelled counter or diff key reads as NOT RUN or VOIDED."""
+"""Strings shared with knobs.js must match, or arms read NOT RUN or VOIDED."""
 
 from __future__ import annotations
 
@@ -34,8 +34,6 @@ def test_the_injected_file_exists_and_is_not_a_stub(knobs_js: str):
 
 
 def test_every_potency_counter_name_exists_on_the_browser_side(knobs_js: str):
-    """A counter the browser never writes reads as NOT RUN for an arm that fired."""
-
     for arm in RUNTIME_ARMS:
         assert arm.potency.name in knobs_js, (
             f"arm {arm.arm_id} declares potency counter {arm.potency.name!r}, which does not "
@@ -44,8 +42,6 @@ def test_every_potency_counter_name_exists_on_the_browser_side(knobs_js: str):
 
 
 def test_every_declared_diff_key_exists_on_the_browser_side(knobs_js: str):
-    """A key the browser never emits voids the arm on every run."""
-
     for arm in RUNTIME_ARMS:
         if arm.declared_diff is None:
             continue
@@ -97,7 +93,7 @@ def test_init_scripts_are_ordered_config_then_knobs():
 
 
 def test_preboot_arms_are_the_ones_that_patch_a_prototype(knobs_js: str):
-    """D, E and F patch something the app captures during boot; the rest do not."""
+    """D, E and F patch something the app captures during boot."""
 
     assert PREBOOT_ARM_IDS == frozenset({"D", "E", "F"})
     for needle in (

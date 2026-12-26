@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-channel FP8 GEMV for 2..16 decode rows: routing, accuracy against fp64, split-K, kill switch."""
-
 import os
 import sys
 from contextlib import nullcontext
@@ -69,8 +67,8 @@ def test_rows_launch_widens_past_int32(F, monkeypatch, N, K, expected):
 @pytest.mark.parametrize(
     "dtype, N, K, split",
     [
-        (torch.bfloat16, 4096, 12288, 8),  # long K (down_proj)
-        (torch.float16, 1024, 4096, 8),  # narrow N (kv_proj)
+        (torch.bfloat16, 4096, 12288, 8),
+        (torch.float16, 1024, 4096, 8),
         (torch.bfloat16, 4096, 4096, 1),
         (torch.float16, 12288, 4096, 1),
         (torch.bfloat16, 512, 2048, 1),
@@ -119,13 +117,13 @@ def test_rows_accuracy(F, monkeypatch, dtype, M, N, K, cfg):
     ref = (X.double().reshape(M, K) @ Wref.t()).reshape(M, 1, N)
     y = F.fp8_rowwise_gemv(X, Wq, scale)
     assert y.shape == (M, 1, N) and y.dtype == dtype
-    # The dequantize-then-matmul path rounds W to 16 bits first; ours reads the exact fp8 values.
+    # Dequantize-then-matmul rounds W to 16 bits first; the kernel reads exact fp8.
     dq = X @ (Wq.float() * scale).to(dtype).t()
     err, err_dq = (y.double() - ref).abs(), (dq.double() - ref).abs()
     ulp = torch.finfo(dtype).eps * ref.abs().max().item()
     assert err.max().item() <= err_dq.max().item() + ulp
     assert err.mean().item() <= err_dq.mean().item() * 1.05
-    # Fixed reduction order: repeat calls are bitwise equal (split-K sums partials, no atomics).
+    # Repeat calls are bitwise equal: split-K sums partials in a fixed order, no atomics.
     assert torch.equal(y, F.fp8_rowwise_gemv(X, Wq, scale))
 
 

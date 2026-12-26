@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The file viewer with a .pptx picked by the test.
 import OfficeView from "@/components/file-viewer/office-view";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";

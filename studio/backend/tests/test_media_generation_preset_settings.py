@@ -261,7 +261,7 @@ def test_unreadable_presets_do_not_expand_the_readable_write_cap(monkeypatch):
 
 
 def test_a_blob_written_by_another_build_still_reads(monkeypatch):
-    # extra='forbid' is for submissions; one field from a newer build must not drop stored recipes.
+    # extra='forbid' is for submissions; a newer build's field must not drop stored recipes.
     client = _client(
         monkeypatch,
         {
@@ -306,7 +306,7 @@ def test_one_unreadable_preset_does_not_discard_the_rest(monkeypatch):
 
     body = client.get("/api/settings/generation-presets/image").json()
 
-    # Still saved, so the client does not mistake this for a fresh install and overwrite it.
+    # Still saved, so the client does not treat this as a fresh install and overwrite it.
     assert body["saved"] is True
     assert [preset["name"] for preset in body["customPresets"]] == ["Readable"]
     assert body["activePreset"] == "Broken"
@@ -314,7 +314,7 @@ def test_one_unreadable_preset_does_not_discard_the_rest(monkeypatch):
 
 
 def test_a_store_holding_only_presets_is_not_a_saved_recipe(monkeypatch):
-    # Reporting a failed state write as saved would hand the client schema defaults as user choices.
+    # Reporting a failed state write as saved hands the client defaults as user choices.
     client = _client(
         monkeypatch,
         {
@@ -331,7 +331,7 @@ def test_a_store_holding_only_presets_is_not_a_saved_recipe(monkeypatch):
 
 
 def test_a_preset_collection_that_is_not_a_list_reads_as_empty(monkeypatch):
-    # Recovery must not iterate a scalar, or the GET 500s and takes down the preset UI.
+    # Recovery must not iterate a scalar, or the GET 500s.
     client = _client(
         monkeypatch,
         {
@@ -397,7 +397,7 @@ def test_one_unreadable_nested_recipe_field_does_not_reset_its_siblings(
     assert body["currentParams"]["guidance"] == recovered_guidance
     assert [preset["name"] for preset in body["customPresets"]] == ["Keep"]
 
-    # The client echoes the recovered state; its synthesized default must not replace the raw value.
+    # The client echoes recovered state; its synthesized default must not replace the raw value.
     body["currentParams"]["steps"] = 30
     echoed = {"activePreset": body["activePreset"], "currentParams": body["currentParams"]}
     assert client.put(f"/api/settings/generation-presets/{kind}", json = echoed).status_code == 200
@@ -411,7 +411,7 @@ def test_one_unreadable_nested_recipe_field_does_not_reset_its_siblings(
 
 
 def test_preset_bounds_match_the_generation_request(monkeypatch):
-    # A preset the generate endpoint would refuse would make every following Generate fail.
+    # A preset the generate endpoint refuses would make every following Generate fail.
     client = _client(monkeypatch)
     for params in (
         {"steps": 500},
@@ -482,7 +482,7 @@ def test_a_downgraded_read_does_not_erase_newer_stored_fields(monkeypatch):
 
 
 def test_a_store_holding_load_options_is_read_without_them_and_keeps_them(monkeypatch):
-    """Older stores still hold load options: the read must ignore them and the write must keep them."""
+    """Older stores hold load options: reads ignore them, writes keep them."""
     stored = {
         "image_generation_presets": {
             "activePreset": "Landscape",
@@ -519,7 +519,6 @@ def test_a_store_holding_load_options_is_read_without_them_and_keeps_them(monkey
 
 
 def test_a_video_preset_keeps_its_frame_rate(monkeypatch):
-    # A Cosmos3 preset saved at 10 fps must render at 10 fps when loaded, not at whatever rate is picked.
     client = _client(monkeypatch)
     preset = {"name": "Nano slow", "params": {"durationSeconds": 7.875, "fps": 10}}
     assert (
@@ -561,7 +560,6 @@ def test_training_presets_round_trip_a_local_base_and_hyperparameters(monkeypatc
     )
     state = {"currentParams": _TRAINING_RECIPE, "activePreset": "My Z-Image LoRA"}
     assert client.put("/api/settings/generation-presets/training", json = state).status_code == 200
-    # Idempotent: the same writes again leave one preset and the same selection.
     client.put("/api/settings/generation-presets/training/custom", json = preset)
     client.put("/api/settings/generation-presets/training", json = state)
 
@@ -584,7 +582,7 @@ def test_training_presets_round_trip_a_local_base_and_hyperparameters(monkeypatc
 
 def test_training_state_accepts_mid_edit_numbers_but_rejects_unknown_fields(monkeypatch):
     client = _client(monkeypatch)
-    # The form autosaves while a field is being typed; Start validates the numbers, not this store.
+    # The form autosaves mid-typing; Start validates the numbers, not this store.
     mid_edit = {
         "currentParams": {"rank": 0, "learningRate": 0, "steps": 2.5},
         "activePreset": "Default",

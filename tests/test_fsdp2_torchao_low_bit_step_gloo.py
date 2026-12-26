@@ -21,7 +21,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CLASSES = ("AdamW8bit", "AdamW4bit", "AdamWFp8")
 _DTYPES = ("bfloat16", "float16", "float32")
 _RANK_TIMEOUT = 900
-# Both ranks compile the optimizer from a cold cache. Leave time to reap both after the shared deadline.
+# Both ranks compile from a cold cache; leave time to reap both after the shared deadline.
 pytestmark = pytest.mark.timeout(_RANK_TIMEOUT + 2 * 60 + 30)
 
 
@@ -163,7 +163,6 @@ def test_torchao_low_bit_steps_dtensor_weights(tmp_path):
 
 
 def test_unprepared_dtensor_step_fails(tmp_path):
-    """Negative control: the unprepared bfloat16/AdamW8bit step must fail, or the test above could pass vacuously."""
     _requirements()
     results = _run(tmp_path, fixed = False)
     assert set(results) == {0, 1}, results

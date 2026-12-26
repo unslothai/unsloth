@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_code_block_flicker.py: samples code block heights per frame
-// to catch the 200px contain-intrinsic-size fallback flicker at stream finalization.
-
 /* eslint-disable no-restricted-imports -- a measurement entry point, not app code. */
-// Import this store first: entering the import cycle from the renderer leaves a constant in TDZ.
+// Import this store first, else the import cycle leaves a constant in TDZ.
 import "@/features/chat/stores/sidebar-organization-store";
 /* eslint-enable no-restricted-imports */
 
@@ -29,7 +26,7 @@ import { type ReactElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "./src/index.css";
 
-// Stub fork-count GETs before mount so no round trip lands in a sampled region.
+// Stub /api/ before mount so no round trip lands in a sampled region.
 const realFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
   const url =
@@ -47,19 +44,16 @@ window.fetch = (input, init) => {
   return realFetch(input, init);
 };
 
-// ── CSS variants ──────────────────────────────────────────────────── Each variant is a stylesheet
-// CSS variants appended after src/index.css. Prefix is overspecific to beat the tree's scoped rules.
 const HERE = ".aui-thread-root.aui-thread-root.aui-thread-root";
 const BLOCK = '[data-streamdown="code-block"]';
 
 const CSS_VARIANTS: Record<string, string> = {
   tree: "",
-  // Positive control: streamdown defaults must flicker or the fixture reproduces nothing.
+  // Positive control: must flicker, or the fixture reproduces nothing.
   streamdown: `${HERE} ${BLOCK} {
       content-visibility: auto !important;
       contain-intrinsic-size: auto 200px !important;
     }`,
-  // Second positive control: override released always, must flicker too.
   released: `${HERE} ${BLOCK} {
       content-visibility: auto !important;
       contain-intrinsic-size: auto 200px !important;
@@ -93,7 +87,7 @@ if (variantCss === undefined) {
 if (variantCss) {
   const style = document.createElement("style");
   style.dataset.smokeVariant = CSS_MODE;
-  // Same layer as the tree's override: layered !important beats unlayered regardless of order.
+  // Layered like the tree's override: layered !important beats unlayered.
   style.textContent = `@layer utilities { ${variantCss} }`;
   document.head.append(style);
 }
@@ -105,7 +99,7 @@ const PROSE = [
   "Layout that is not contained propagates upward, so a change inside one message can force the entire column to be measured again.",
 ];
 
-/** Unique per index: the highlighter caches on the exact source string. */
+/** Unique per index: the highlighter caches on the exact source. */
 function fence(index: number, lines: number): string {
   const body = [
     `# block ${index}: a scorer long enough for the highlighter to have real work`,
@@ -152,7 +146,7 @@ function history(messages: number): ThreadMessageLike[] {
   return out;
 }
 
-/** Ends in a fence on purpose: the flicker is in trailing code blocks when streaming ends. */
+/** Ends in a fence on purpose: the flicker hits trailing code blocks. */
 function reply(fences: number, linesPerFence: number): string {
   const parts: string[] = [prose(100, 2)];
   for (let i = 0; i < fences; i += 1) {
@@ -270,7 +264,6 @@ function FlickerApi(): null {
     let handle = 0;
     const loop = (now: number) => {
       if (state.sampling) sample(now);
-      // `thread.append` returns void; completion is when the runtime clears isRunning.
       if (
         !state.done &&
         state.streamEndedAt !== null &&
@@ -316,7 +309,6 @@ function FlickerApi(): null {
         state.sampling = false;
         return state.frames.length;
       },
-      /** Scroll up while sampling: never-rendered blocks expand only when reached. */
       async sweepUp(
         steps: number,
         stepPx: number,
@@ -350,7 +342,7 @@ function FlickerApi(): null {
         state.sentChars = 0;
         state.done = false;
         state.error = null;
-        // From a later task, so the append is not attributed to the caller's task.
+        // Append from a later task so it is not attributed to the caller's task.
         setTimeout(() => {
           try {
             aui

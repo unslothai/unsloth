@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unopenable AMD device node must be named, not read as no GPU; the fix is group membership."""
-
 from __future__ import annotations
 
 import builtins
@@ -20,7 +18,7 @@ import types
 from pathlib import Path
 
 
-# grp/pwd are POSIX-only; a module-level import breaks collection on Windows.
+# Unguarded POSIX-only imports break Windows collection.
 try:
     import grp
     import pwd
@@ -30,7 +28,7 @@ except ModuleNotFoundError:
 
 
 def _running_as_root() -> bool:
-    """Root check that is safe on Windows: skipif decorators run at import, where os.geteuid is absent."""
+    """os.geteuid is absent on Windows."""
     return getattr(os, "geteuid", lambda: -1)() == 0
 
 
@@ -59,15 +57,13 @@ _GPU_MASK_VARS = (
 
 @pytest.fixture(autouse = True)
 def _no_inherited_gpu_mask(monkeypatch):
-    """Clear every GPU mask variable per test, including GPU_DEVICE_ORDINAL, which ROCm or OpenCL export."""
     for _var in _GPU_MASK_VARS:
         monkeypatch.delenv(_var, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def _the_account_this_process_runs_as(monkeypatch):
-    """Stubs passwd so the account is not the runner's own, which differs per machine."""
-    # Real struct_passwd: getpass.getuser() subscripts it if no LOGNAME/USER/LNAME/USERNAME is set.
+    # Real struct_passwd: getpass.getuser() subscripts it.
     _record = pwd.struct_passwd(("ada", "x", os.getuid(), os.getgid(), "", "/home/ada", "/bin/sh"))
     monkeypatch.setattr(pwd, "getpwuid", lambda _uid: _record)
 
@@ -94,40 +90,34 @@ _BUCKETS = (
 
 
 def _buckets(**named) -> tuple:
-    """The tuple ``_groups_that_own`` returns, naming only the buckets a case populates."""
     assert not set(named) - set(_BUCKETS), f"unknown bucket: {set(named) - set(_BUCKETS)}"
     return tuple(list(named.get(_name, [])) for _name in _BUCKETS)
 
 
-# Captured before _nodes() stubs it, so derivation tests can put the real one back.
 _REAL_GROUPS_THAT_OWN = amd._groups_that_own
 
 
 def _the_real_group_derivation(monkeypatch):
-    """Undo _nodes()'s stub, for a case whose point is what the nodes themselves say."""
     monkeypatch.setattr(amd, "_groups_that_own", _REAL_GROUPS_THAT_OWN)
 
 
 def _owning(monkeypatch, **named):
-    """Stubbed outside the derivation's own test, since patched node paths have no real groups to stat."""
+    """Stubbed: patched node paths have no real groups to stat."""
     _answer = _buckets(**named)
     monkeypatch.setattr(amd, "_groups_that_own", lambda paths: _answer)
 
 
 def _ggml(monkeypatch, backends):
-    """The ggml libraries this llama.cpp install ships, which decides whose node it opens."""
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _b: frozenset(backends))
     )
 
 
 def _empty_probe() -> str:
-    """The reason ``_explain_empty_gpu_probe`` gives for a GPU probe that found nothing."""
     return LlamaCppBackend._explain_empty_gpu_probe(_NO_SUCH_SERVER)
 
 
 def _capability_message(verdict: str, detail: "str | None" = None) -> str:
-    """The line Studio shows for a GPU it can see and cannot use, for a given verdict."""
     return hardware._gpu_present_but_unusable_message(
         "video generation",
         verdict = (verdict, detail),
@@ -135,7 +125,6 @@ def _capability_message(verdict: str, detail: "str | None" = None) -> str:
 
 
 def _mismatch_vendors(monkeypatch, vendors):
-    """Which vendors qualified for the capability mismatch, which is whose card raised it."""
     monkeypatch.setattr(hardware, "CHAT_ONLY_MISMATCH_VENDORS", frozenset(vendors))
 
 
@@ -149,8 +138,7 @@ def _nodes(
     topology: "bool | None | str" = "as-owned",
     gpu_count: "int | None | str" = "as-present",
 ):
-    """gpu_count is stubbed: a live KFD read reports the runner's GPUs, flipping selector verdicts."""
-    # Only /dev/dri: the Vulkan icd.d walk shares glob and must see the real directories.
+    # Only /dev/dri is faked: the Vulkan icd.d walk shares glob.
     _real_glob = amd.glob.glob
     monkeypatch.setattr(
         amd.glob,
@@ -179,7 +167,6 @@ def _nodes(
     _owning(monkeypatch)
 
 
-# Hand-wrapped tables, one case per row.
 # fmt: off
 _KFD_SHUT = dict(present = ["/dev/kfd"], openable = set())
 _RENDER_SHUT = dict(present = ["/dev/dri/renderD128"], openable = set())
@@ -197,12 +184,11 @@ _NVIDIA_KFD_OPEN = dict(present = ["/dev/kfd"], openable = {"/dev/kfd"}, amd_own
     pytest.param(("Linux", _BOTH_SHUT, _AMD_NODES), id = "a_node_this_user_cannot_open"),
     pytest.param(("Linux", _BOTH_OPEN, []), id = "a_host_whose_nodes_open"),
     pytest.param(("Linux", _NO_NODES, []), id = "a_host_with_no_amd_nodes"),
-    # Render nodes are root:render for every vendor; NVIDIA hosts must not be flagged.
+    # Render nodes are root:render for all vendors; NVIDIA must not be flagged.
     pytest.param(("Linux", _NVIDIA_RENDER_SHUT, []), id = "an_nvidia_hosts_closed_render_node"),
     pytest.param(("Windows", _KFD_SHUT, []), id = "the_probe_is_linux_only"),
 ])
 def test_which_nodes_are_reported_closed(monkeypatch, case):
-    """The closed list itself. What these hosts are then TOLD is the two families below."""
     system, layout, closed = case
     monkeypatch.setattr(amd.platform, "system", lambda: system)
     _nodes(monkeypatch, **layout)
@@ -210,7 +196,6 @@ def test_which_nodes_are_reported_closed(monkeypatch, case):
 
 
 def test_the_vendor_is_read_from_sysfs(monkeypatch):
-    """The reader the cases stub: sysfs is world-readable, so it needs no access under test."""
     real_open = builtins.open
 
     def _fake(path, *a, **k):
@@ -227,7 +212,6 @@ def test_the_vendor_is_read_from_sysfs(monkeypatch):
 
 
 def test_a_node_that_cannot_be_stat_ed_is_skipped(monkeypatch, linux):
-    """A probe that raises must not break a load; the caller is a diagnostic."""
 
     def _boom(_p):
         raise OSError("stale handle")
@@ -238,8 +222,6 @@ def test_a_node_that_cannot_be_stat_ed_is_skipped(monkeypatch, linux):
 
 
 def test_read_only_access_is_not_enough(monkeypatch, linux):
-    """HIP and the Vulkan loader both open the node read-write, so a node that only reads is
-    still unusable and answering "fine" here would restore the silence."""
     _nodes(monkeypatch, **_KFD_SHUT)
     monkeypatch.setattr(amd.os, "access", lambda p, mode: mode == os.R_OK)
     assert amd.amd_nodes_closed_to_this_user() == ["/dev/kfd"]
@@ -249,7 +231,6 @@ _USERMOD = "usermod -a -G render,video ada"
 
 
 def _asserts(text: str, says, does_not_say):
-    """Both directions: a positive-only check would pass a message that still says the forbidden thing."""
     for _wanted in says:
         assert _wanted in text
     for _unwanted in does_not_say:
@@ -270,7 +251,6 @@ def _asserts(text: str, says, does_not_say):
                  id = "a_closed_but_present_kfd_node_says_nothing_about_the_kernel_stack"),
     pytest.param((_RENDER_SHUT, {}, False, (), ("kernel stack",)),
                  id = "a_vulkan_caller_is_not_told_about_a_kernel_stack_it_does_not_need"),
-    # Groups are derived, not hard-coded render,video (containers, minimal distros).
     pytest.param((_BOTH_SHUT, dict(joinable = ["kfd", "gpu"]), True, ("usermod -a -G kfd,gpu ada",),
                   ("render,video",)),
                  id = "the_repair_names_the_groups_the_closed_nodes_belong_to"),
@@ -303,14 +283,12 @@ def _asserts(text: str, says, does_not_say):
                    "container device cgroup or an LSM"),
                   ("chmod", "is owned by this account")),
                  id = "the_external_denial_sentence_does_not_prescribe_a_mode_change"),
-    # docker --group-add takes one value, so the flag repeats.
     pytest.param((_BOTH_SHUT, dict(unnamed = [993, 994]), True,
                   ("--group-add 993 --group-add 994", "GIDs 993, 994"), ()),
                  id = "every_unnamed_gid_reaches_the_docker_repair"),
     pytest.param((_KFD_SHUT, dict(unnamed = [993]), True,
                   ("GID 993, which has", "--group-add 993."), ()),
                  id = "a_lone_unnamed_gid_is_still_named_in_the_singular"),
-    # Never prescribe joining root.
     pytest.param((_KFD_SHUT, dict(privileged = ["root"]), True, ("root", "udev"), ("usermod",)),
                  id = "the_hint_for_a_privileged_owner_says_it_is_not_the_repair"),
     pytest.param((_KFD_OPEN, {}, True, ("AMD render node", "--device /dev/dri"), ("usermod",)),
@@ -319,9 +297,6 @@ def _asserts(text: str, says, does_not_say):
                  id = "a_container_given_only_the_render_node_is_told_about_kfd"),
 ])
 def test_what_the_hint_says_about_a_host(monkeypatch, linux, case):
-    """The sentence a user reads, per host and per owning-group derivation. ``owning`` stubs
-    _groups_that_own, which _nodes defaults to the empty answer; the derivation itself is
-    exercised against real modes further down."""
     layout, owning, needs_kfd, says, does_not_say = case
     _nodes(monkeypatch, **layout)
     _owning(monkeypatch, **owning)
@@ -344,14 +319,12 @@ def test_what_the_hint_says_about_a_host(monkeypatch, linux, case):
                  id = "the_same_mapping_says_nothing_to_a_vulkan_caller"),
 ])
 def test_whether_the_hint_answers_at_all(monkeypatch, linux, case):
-    """Which hosts get a hint at all, before asking what it says."""
     layout, needs_kfd, answered = case
     _nodes(monkeypatch, **layout)
     assert (amd.amd_node_permission_hint(needs_kfd = needs_kfd) is not None) is answered
 
 
 def _no_passwd_entry(monkeypatch):
-    """A uid the passwd database does not know, which is where the environment is read."""
 
     def _missing(_uid):
         raise KeyError(_uid)
@@ -360,7 +333,7 @@ def _no_passwd_entry(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
-    # docker run --user <uid> has no passwd entry; usermod on USER fixes nothing.
+    # docker run --user has no passwd entry; usermod cannot help.
     pytest.param((dict(joinable = ["render"]), None, ("--group-add render",),
                   ("usermod -a -G", "root")),
                  id = "a_uid_with_no_passwd_entry_is_not_given_a_usermod"),
@@ -372,7 +345,6 @@ def _no_passwd_entry(monkeypatch):
                  id = "an_unnamed_gid_under_that_uid_drops_the_groupadd_half_too"),
 ])
 def test_which_account_the_repair_names(monkeypatch, linux, case):
-    """The account comes from the passwd entry, not USER, which is root in every test arm."""
     owning, account, says, does_not_say = case
     _nodes(monkeypatch, **_KFD_SHUT)
     monkeypatch.setenv("USER", "root")
@@ -390,7 +362,7 @@ def _pins(
     hip_runtime = None,
     other_vendor = None,
 ) -> dict:
-    """Runtime probes are pinned: live ones would read the runner's torch wheel, not the described host."""
+    """Pins runtime probes: live ones read the runner's torch."""
     _named = {
         "_expected_rocm_flavor_was_chosen": rocm_intent,
         "_torch_reports_a_hip_runtime": hip_runtime,
@@ -444,7 +416,6 @@ def _pins(
                  id = "a_label_that_names_no_vendor_still_lets_the_intent_speak"),
 ])
 def test_the_capability_message_for_a_host(monkeypatch, linux, case):
-    """The line Studio shows for a GPU it can see and cannot use."""
     layout, vendors, verdict, detail, pins, says, does_not_say = case
     _nodes(monkeypatch, **layout)
     _mismatch_vendors(monkeypatch, vendors)
@@ -467,7 +438,6 @@ _AMD_CARD = {"vendor": "amd", "index": 0, "name": "Radeon RX 7900 XTX", "memory_
                  id = "nodes_that_open_add_no_hint"),
 ])
 def test_the_system_tab_mismatch_names_a_closed_node(monkeypatch, linux, case):
-    """/api/system's ``gpu.mismatch`` carries the same hint the capability messages give."""
     layout, verdict, label, has_hint, hint_only = case
     _nodes(monkeypatch, **layout)
     _mismatch_vendors(monkeypatch, {"amd"})
@@ -494,14 +464,12 @@ def test_the_system_tab_mismatch_names_a_closed_node(monkeypatch, linux, case):
     pytest.param((_BOTH_OPEN, "torch_cuda_unavailable", "2.11.0+rocm7.0", False), id = "open_nodes_add_nothing"),
 ])
 def test_the_health_hint_for_the_train_tooltip(monkeypatch, linux, case):
-    """/api/health's ``chat_only_hint`` replaces the sidebar's reinstall advice only for a ROCm wheel."""
     layout, verdict, label, has_hint = case
     _nodes(monkeypatch, **layout)
     _mismatch_vendors(monkeypatch, {"amd"})
     for _probe, _answer in _pins(rocm_intent = False, hip_runtime = False).items():
         monkeypatch.setattr(hardware, _probe, lambda _a = _answer: _a)
     monkeypatch.setattr(hardware, "_CHAT_ONLY_HINT", None)
-    # Computed by detection (off the async health path), then only looked up.
     hardware._record_chat_only_hint(verdict, label)
     hint = hardware.chat_only_permission_hint(verdict, label)
     if has_hint:
@@ -512,7 +480,6 @@ def test_the_health_hint_for_the_train_tooltip(monkeypatch, linux, case):
 
 
 def test_the_system_tab_reads_vendors_from_the_cards_it_reports(monkeypatch, linux):
-    """An AMD card the inventory found after detection still gets the hint (stale global vendors)."""
     _nodes(monkeypatch, **_KFD_SHUT)
     _mismatch_vendors(monkeypatch, set())
     for _probe, _answer in _pins(rocm_intent = False, hip_runtime = False).items():
@@ -548,7 +515,6 @@ def test_the_system_tab_reads_vendors_from_the_cards_it_reports(monkeypatch, lin
                  id = "a_mask_is_reported_alongside_the_permission_hint"),
 ])
 def test_the_empty_probe_reason_for_an_install(monkeypatch, linux, case):
-    """Which reason the load-time explanation gives, per install and node layout."""
     layout, backends, env, says, does_not_say = case
     _nodes(monkeypatch, **layout)
     for _var, _value in env.items():
@@ -563,14 +529,12 @@ def test_the_empty_probe_reason_for_an_install(monkeypatch, linux, case):
     pytest.param(_ONLY_KFD_SHUT, id = "the_vulkan_reason_survives_a_closed_kfd_node"),
 ])
 def test_a_vulkan_host_whose_own_node_opens_keeps_its_own_reason(monkeypatch, linux, layout):
-    """Control: a Vulkan host whose node opens keeps its own reason, whole and unqualified."""
     _nodes(monkeypatch, **layout)
     _ggml(monkeypatch, {"vulkan"})
     assert _empty_probe() == "the Vulkan probe reported no device"
 
 
 def test_no_mask_leaves_the_hint_alone(monkeypatch, linux):
-    """Control: with no GPU mask set, the hint must not grow a trailing clause."""
     _nodes(monkeypatch, **_BOTH_SHUT)
     for var in _GPU_MASK_VARS:
         monkeypatch.delenv(var, raising = False)
@@ -586,7 +550,7 @@ def _kernel_stack_hint_runs(
     route: bool = True,
     nvidia: bool = False,
 ) -> bool:
-    """Lifted from install.sh by text, since a restated copy would pass whatever the installer prints."""
+    """Lifted from install.sh: a copy would pass whatever it prints."""
     lines = _install_sh_lines()
     end = _install_sh_anchor(lines, _PCI_SENTENCE)
     start = _install_sh_if_above(lines, end)
@@ -599,10 +563,9 @@ def _kernel_stack_hint_runs(
             "OS=linux",
             *_run_scope_defs(lines, nvidia = nvidia),
             f"_amd_node_diag_route={'true' if route else 'false'}",
-            # Stub substep and topology: undefined ones fall through or exit 127.
+            # Undefined stubs would fall through or exit 127.
             'substep() { echo "$1"; }',
             'C_WARN=""',
-            # Stubbed false so the third arm answers, even on a real gfx1151.
             "_kfd_topology_has_an_amd_gpu() { return 1; }",
             guard,
             "    echo FIRED",
@@ -610,7 +573,7 @@ def _kernel_stack_hint_runs(
         ]
     )
     script = _kfd_node_the_case_owns(script, tmp_path, present = False)
-    # Exported, not repr()'d into single quotes, which would make the newline a literal backslash-n.
+    # Exported: repr() would make the newline a literal backslash-n.
     out = subprocess.run(
         ["bash", "-c", script],
         capture_output = True,
@@ -630,20 +593,18 @@ def _kernel_stack_hint_runs(
     pytest.param(("", False, False), id = "the_route_gate_actually_suppresses_it"),
 ])
 def test_when_the_installers_kernel_stack_hint_fires(tmp_path, case):
-    """Which hosts install.sh tells to install a ROCm kernel stack."""
     closed_nodes, route, fires = case
     assert _kernel_stack_hint_runs(tmp_path, closed_nodes, route = route) is fires
 
 
 def _stat_nodes(monkeypatch, modes: dict, names: dict):
-    """The stat stub takes follow_symlinks, as pytest stats files while the patch is live."""
+    """Takes follow_symlinks, which pytest passes to stat while patched."""
 
     def _stat(path, *, follow_symlinks = True):
         if str(path) not in modes:
             raise OSError("gone")
         _entry = modes[str(path)]
         gid, mode = _entry[0], _entry[1]
-        # Default uid 0: real nodes are root-owned and the owner class is checked first.
         uid = _entry[2] if len(_entry) > 2 else 0
         if uid == amd.os.getuid():
             uid += 1
@@ -692,29 +653,25 @@ _THREE_NODES = {
                  id = "an_ordinary_owning_group_is_still_prescribed"),
 ])
 def test_the_group_derivation_over_a_node_set(monkeypatch, case):
-    """Unnamed buckets must be empty, or the hint offers a repair the node does not support."""
     modes, names, paths, buckets = case
     _stat_nodes(monkeypatch, modes, names)
     assert amd._groups_that_own(paths) == _buckets(**buckets)
 
 
-# Anchor on the printed sentence: the conditions change and the PCI predicate appears twice.
+# Anchored on text: the PCI predicate appears twice.
 _PCI_SENTENCE = "An AMD GPU is on the PCI bus but ROCm cannot see it"
 
 
 def _install_sh_lines() -> "list[str]":
-    """install.sh, split into lines. Every harness below lifts what it needs out of this."""
     install_sh = Path(__file__).resolve().parents[3] / "install.sh"
     return install_sh.read_text(encoding = "utf-8").splitlines()
 
 
-# `[ -e /dev/kfd ]` cannot be stubbed, so only that path is redirected inside existence tests;
-# the condition and printed sentences stay verbatim.
+# Only /dev/kfd is redirected: -e cannot be stubbed.
 _KFD_EXISTENCE_TEST = re.compile(r"(\[ +!? ?-e +)/dev/kfd\b")
 
 
 def _kfd_node_the_case_owns(script: str, tmp_path, *, present: bool) -> str:
-    """Point install.sh's `-e /dev/kfd` tests at a node this case creates or withholds."""
     node = tmp_path / "kfd"
     if present:
         node.write_bytes(b"")
@@ -726,26 +683,22 @@ def _kfd_node_the_case_owns(script: str, tmp_path, *, present: bool) -> str:
 
 
 def _install_sh_if_above(lines: "list[str]", i: int) -> int:
-    """Finds the if opening a multi-line condition; a miss raises rather than testing less."""
     while not lines[i].lstrip().startswith("if "):
         i -= 1
     return i
 
 
 def _install_sh_anchor(lines: "list[str]", text: str) -> int:
-    """The index of the line containing ``text``."""
     return next(i for i, line in enumerate(lines) if text in line)
 
 
 def _install_sh_if(lines: "list[str]", tail: str) -> int:
-    """The index of the `if` opening the block whose condition ENDS with ``tail``."""
     return _install_sh_if_above(
         lines, next(j for j, line in enumerate(lines) if line.rstrip().endswith(tail))
     )
 
 
 def _shell_fn(lines: "list[str]", name: str) -> str:
-    """Lifts one shell function by brace depth; a miss raises, since an undefined one fails the block."""
     start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}() {{"))
     depth = 0
     for end in range(start, len(lines)):
@@ -756,7 +709,6 @@ def _shell_fn(lines: "list[str]", name: str) -> str:
 
 
 def _run_scope_defs(lines: "list[str]", *, nvidia: bool = False) -> "list[str]":
-    """Lifted, so arms run the installer's own predicates; only the NVIDIA probe is stubbed."""
     return [
         _shell_fn(lines, "_requested_llama_backend"),
         _shell_fn(lines, "_torch_index_url_leaf"),
@@ -770,7 +722,6 @@ def _run_scope_defs(lines: "list[str]", *, nvidia: bool = False) -> "list[str]":
 
 
 def _install_sh_run(script: str, *, env: "dict | None" = None) -> str:
-    """Run a lifted script under bash and return its stdout, failing with its own stderr."""
     out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = env)
     assert out.returncode == 0, out.stderr
     return out.stdout
@@ -782,7 +733,6 @@ def _install_sh_env(
     backend: "str | None",
     torch_index: str = "https://download.pytorch.org/whl/rocm6.4",
 ) -> dict:
-    """Environment install.sh reads (closed set, account, request, torch index), defaulting to ROCm."""
     env = {
         **os.environ,
         "_closed_amd_nodes": closed_nodes,
@@ -796,7 +746,6 @@ def _install_sh_env(
 
 
 def _the_real_stat_derivation_runs_here() -> None:
-    """Skipped off Linux, since BSD stat rejects -c and every node would wrongly read as join-a-group."""
     if platform.system() != "Linux":
         pytest.skip(
             "install.sh's stat|awk node classifier needs GNU stat -c, and the installer "
@@ -820,7 +769,6 @@ def _install_sh_hint(
     id_user: "str | None" = "ada",
     nvidia: bool = False,
 ) -> str:
-    """Lifts the whole block, since the printed sentence is under test; the node list comes in via env."""
     if repairs is None:
         _the_real_stat_derivation_runs_here()
     lines = _install_sh_lines()
@@ -834,9 +782,8 @@ def _install_sh_hint(
         [
             'substep() { echo "$1"; }',
             'C_WARN=""',
-            # Stubbed: the real probes read /sys, /dev or run nvidia-smi on the runner.
             f"_amd_render_node_present() {{ return {0 if render_present else 1}; }}",
-            # Stub both id -u and id -un; id_user None mimics docker --user with no passwd entry.
+            # id_user None mimics docker --user with no passwd entry.
             (
                 # printf with a single-quoted value: echo would de-escape backslashes.
                 f'id() {{ case "$1" in -un) printf %s\\\\n {shlex.quote(id_user or "")} ;; '
@@ -858,7 +805,7 @@ def _install_sh_hint(
             _shell_fn(lines, "_requested_llama_backend"),
             _shell_fn(lines, "_torch_opens_amd_nodes"),
             _shell_fn(lines, "_run_may_open_kfd"),
-            # Lifted: without _shell_quote the substitutions come back empty.
+            # Without _shell_quote the substitutions come back empty.
             _shell_fn(lines, "_shell_quote"),
             helper if repairs is None else f"_amd_node_repairs() {{ printf '%s\\n' '{repairs}'; }}",
             block,
@@ -875,7 +822,7 @@ def _install_sh_hint(
 
 
 def _a_node_a_membership_would_open(tmp_path, *, mode: int = 0o660):
-    """Chooses a joinable group, since a root runner's inherited primary group is one the rule refuses."""
+    """A root runner's inherited primary group is one the rule refuses."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(mode)
@@ -900,7 +847,6 @@ def _a_node_a_membership_would_open(tmp_path, *, mode: int = 0o660):
 
 
 def test_the_group_fixture_never_hands_back_a_group_the_rule_refuses(tmp_path, monkeypatch):
-    """Guards the fixture: a privileged group pick would not fail, just assert the wrong sentence."""
     monkeypatch.setattr(
         amd,
         "_PRIVILEGED_GROUPS",
@@ -911,7 +857,6 @@ def test_the_group_fixture_never_hands_back_a_group_the_rule_refuses(tmp_path, m
 
 
 def test_the_installer_names_the_group_the_node_actually_has(tmp_path):
-    """The installer must name the node's actual owning group, never a fixed render,video pair."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     owner = subprocess.run(
         ["stat", "-c", "%G", str(node)],
@@ -925,13 +870,11 @@ def test_the_installer_names_the_group_the_node_actually_has(tmp_path):
 
 
 def test_the_installer_falls_back_when_the_node_is_gone(tmp_path):
-    """Control: a node that cannot be stat'd still gets advice, not an empty -G argument."""
     out = _install_sh_hint(str(tmp_path / "renderD128"))
     assert "usermod -a -G render,video ada" in out
 
 
 def _reason_with_mask(monkeypatch, var: str, value: str, backends: set) -> str:
-    """The empty-probe reason on a closed-node host carrying one visibility mask."""
     _nodes(monkeypatch, present = _AMD_NODES, openable = set())
     for other in _GPU_MASK_VARS:
         monkeypatch.delenv(other, raising = False)
@@ -951,7 +894,6 @@ def _reason_with_mask(monkeypatch, var: str, value: str, backends: set) -> str:
     # -1 names no device; an empty HIP mask is not a filter to clr.
     pytest.param(("HIP_VISIBLE_DEVICES", "-1", {"hip"}, (_USERMOD, "HIP_VISIBLE_DEVICES='-1'"), ()),
                  id = "a_mask_that_hides_everything_is_still_reported"),
-    # CUDA and HIP stop at the first entry naming no device, so a leading -1 hides all.
     pytest.param(("CUDA_VISIBLE_DEVICES", "-1", {"hip"},
                   ("CUDA_VISIBLE_DEVICES='-1'", "visibility mask is also in force"), ()),
                  id = "a_negative_first_entry_hides_everything"),
@@ -963,8 +905,6 @@ def _reason_with_mask(monkeypatch, var: str, value: str, backends: set) -> str:
                  id = "the_same_hiding_mask_still_counts_for_a_hip_build"),
 ])
 def test_which_lone_masks_are_reported(monkeypatch, linux, case):
-    """Whether one inherited visibility mask is named as a second blocker beside the groups.
-    Every arm runs on the same host, with every AMD node closed."""
     var, value, backends, says, does_not_say = case
     reason = _reason_with_mask(monkeypatch, var, value, backends)
     _asserts(reason, says, does_not_say)
@@ -977,7 +917,6 @@ def _installer_index_summary(
     *,
     nvidia: bool = False,
 ) -> str:
-    """Lifts the whole span; /dev/kfd and the KFD topology are stubbed so the host cannot decide the arm."""
     lines = _install_sh_lines()
     start = max(i for i, line in enumerate(lines) if line == 'case "$TORCH_INDEX_URL" in')
     anchor = next(i for i in range(start, len(lines)) if "needs a recent kernel" in lines[i])
@@ -1029,7 +968,6 @@ _GFX_INDEX = "https://repo.radeon.com/rocm/manylinux/gfx1151"
                  id = "a_closed_kfd_node_still_suppresses_it_after_the_case"),
 ])
 def test_which_index_summary_carries_the_kernel_stack_diagnosis(tmp_path, case):
-    """Which wheel index the diagnosis prints for, now that it sits after the case."""
     index_url, closed_nodes, says, does_not_say = case
     out = _installer_index_summary(index_url, closed_nodes, tmp_path)
     _asserts(out, says, does_not_say)
@@ -1041,7 +979,7 @@ def _reason_with_masks(
     backends: set,
     gpu_count: "int | None" = None,
 ) -> str:
-    """gpu_count is what KFD enumerates so selectors can be judged; None means an unreadable topology."""
+    """gpu_count is what KFD enumerates; None means an unreadable topology."""
     _nodes(monkeypatch, present = _AMD_NODES, openable = set())
     monkeypatch.setattr(amd, "amd_kfd_gpu_node_count", lambda: gpu_count)
     for var in (
@@ -1111,14 +1049,12 @@ _IN_FORCE = "visibility mask is also in force"
                  id = "an_unresolvable_rocr_entry_leaves_the_hip_ordinal_alone"),
 ])
 def test_which_stacked_masks_are_reported(monkeypatch, linux, case):
-    """Groups never clear a mask, so any mask named is a second repair the user also needs."""
     env, gpu_count, says, does_not_say = case
     reason = _reason_with_masks(monkeypatch, env, {"hip"}, gpu_count)
     _asserts(reason, says, does_not_say)
 
 
 def test_the_installer_says_the_same_thing_about_a_missing_render_node(tmp_path):
-    """Stubbed on both sides so only the answer differs; the real helper reads /sys and /dev."""
     node = tmp_path / "kfd"
     node.write_bytes(b"")
     node.chmod(0o660)
@@ -1133,7 +1069,6 @@ def _diag_route(
     backend: "str | None" = None,
     nvidia: bool = False,
 ) -> bool:
-    """Whether install.sh routes node diagnoses for this wheel index; lifted from the script."""
     lines = _install_sh_lines()
     start = next(i for i, line in enumerate(lines) if line.startswith("_amd_node_diag_leaf="))
     esac_at = next(i for i in range(start, len(lines)) if lines[i] == "esac")
@@ -1163,17 +1098,14 @@ def _diag_route(
     ("https://download.pytorch.org/whl/cpu", True),
     ("https://download.pytorch.org/whl/rocm7.0", True),
     ("https://repo.radeon.com/rocm/manylinux/rocm-rel-7.0/gfx1151", True),
-    # _has_amd_rocm_gpu is false with any usable NVIDIA GPU: CUDA routes must not get ROCm advice.
     ("https://download.pytorch.org/whl/cu128", False),
     ("https://download.pytorch.org/whl/xpu", False),
 ])
 def test_the_node_diagnoses_run_on_the_routes_the_case_reports(index_url, routed):
-    """Which wheel routes reach the two node diagnoses at all."""
     assert _diag_route(index_url) is routed
 
 
 def test_the_installer_makes_the_same_owner_versus_external_distinction(tmp_path):
-    """Reads install.sh's owner branch, which printed mode advice for owned nodes already granting rw."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
 
@@ -1181,7 +1113,7 @@ def test_the_installer_makes_the_same_owner_versus_external_distinction(tmp_path
     out = _install_sh_hint(str(node), self_uid = str(os.getuid()), repairs = None)
     assert "granted read and write by the" in out
     assert "is owned by this account and its owner bits" not in out
-    # Installer sentences wrap across lines, so match fragments that cannot straddle a break.
+    # Installer sentences wrap, so match fragments that cannot straddle a line break.
     assert "device cgroup or an LSM" in out
     assert "fix the mode" not in out
 
@@ -1193,11 +1125,10 @@ def test_the_installer_makes_the_same_owner_versus_external_distinction(tmp_path
 
 @pytest.mark.parametrize("mode, bucket", [
     pytest.param(0o600, "external", id = "owner_bits_that_already_grant_it_are_external"),
-    # POSIX resolves the owner class exclusively once the uid matches.
+    # POSIX applies only the owner bits once the uid matches.
     pytest.param(0o060, "owned", id = "a_node_this_account_owns_is_not_answered_with_a_group"),
 ])
 def test_how_a_node_this_account_owns_is_classified(monkeypatch, tmp_path, mode, bucket):
-    """Owned nodes land in one bucket by owner bits; no other bucket may name a group."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(mode)
@@ -1207,7 +1138,6 @@ def test_how_a_node_this_account_owns_is_classified(monkeypatch, tmp_path, mode,
 
 # fmt: off
 @pytest.mark.parametrize("mode, in_the_group, bucket", [
-    # The other class is also exclusive: rw other bits mean the mode is not what denies it.
     pytest.param(0o666, False, "external",
                  id = "other_bits_that_already_grant_it_are_external"),
     pytest.param(0o660, False, "joinable",
@@ -1219,7 +1149,6 @@ def test_how_a_node_this_account_owns_is_classified(monkeypatch, tmp_path, mode,
 def test_how_a_node_this_account_neither_owns_nor_shares_a_group_with_is_classified(
     monkeypatch, tmp_path, mode, in_the_group, bucket
 ):
-    """Which bucket the other-permission class lands in; the owner and group halves were already covered."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(mode)
@@ -1246,7 +1175,6 @@ def test_how_a_node_this_account_neither_owns_nor_shares_a_group_with_is_classif
 
 
 def test_the_installer_makes_the_same_other_class_distinction(tmp_path):
-    """Shell half of the other-class rule, read from install.sh: mode 0666 printed a group to join."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     _not_us = str(os.getuid() + 1)
@@ -1262,7 +1190,7 @@ def test_the_installer_makes_the_same_other_class_distinction(tmp_path):
 
 
 def test_a_node_carrying_an_acl_is_not_answered_with_usermod(monkeypatch, tmp_path):
-    """With an ACL, st_mode's group bits are only the ACL mask, so the mode cannot prescribe membership."""
+    """With an ACL, st_mode's group bits are only the ACL mask."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(0o660)
@@ -1281,7 +1209,7 @@ def test_a_node_carrying_an_acl_is_not_answered_with_usermod(monkeypatch, tmp_pa
     pytest.param(0o060, id = "the_same_node_owned_by_someone_else_is_still_a_group"),
 ])
 def test_an_ordinary_node_owned_elsewhere_is_still_prescribed_for(monkeypatch, tmp_path, mode):
-    """Guards against declining everywhere, which would remove the repair issue 10466 needs."""
+    """Declining everywhere would remove the repair that issue 10466 needs."""
     node, _group = _a_node_a_membership_would_open(tmp_path, mode = mode)
     _not_my_group = os.getgid() + 1
     monkeypatch.setattr(amd.os, "getgid", lambda: _not_my_group)
@@ -1297,8 +1225,6 @@ def test_an_ordinary_node_owned_elsewhere_is_still_prescribed_for(monkeypatch, t
 
 
 def test_the_installer_reports_an_acl_rather_than_prescribing_membership(tmp_path):
-    """The shell twin of the same rule: ls marks such a node with a trailing "+", which is the
-    marker available without getfacl."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(0o660)
@@ -1314,14 +1240,12 @@ def test_the_installer_reports_an_acl_rather_than_prescribing_membership(tmp_pat
 
 
 def test_the_installer_says_the_missing_render_node_with_nothing_closed():
-    """Installer half of the container case: no render node, nothing closed, an AMD GPU in KFD."""
     out = _install_sh_hint("", render_present = False, amd_present = True)
     assert "no AMD render node" in out
     assert "--device /dev/dri" in out
 
 
 def test_the_installer_stays_quiet_on_a_host_with_no_amd_gpu():
-    """Control: without the KFD topology test, other vendors' or no /dev/dri nodes would fire."""
     out = _install_sh_hint("", render_present = False, amd_present = False)
     assert out.strip() == ""
 
@@ -1337,19 +1261,17 @@ def test_the_installer_stays_quiet_on_a_host_with_no_amd_gpu():
                  id = "another_xattr_is_not_read_as_an_acl"),
 ])
 def test_what_the_acl_probe_answers(monkeypatch, tmp_path, case):
-    """The probe the bucket rule above consults."""
     create, xattrs, carries_one = case
     node = tmp_path / "renderD128"
     if create:
         node.write_bytes(b"")
     if xattrs is not None:
-        # raising=False: os.listxattr does not exist on macOS/Windows.
+        # os.listxattr does not exist on macOS/Windows.
         monkeypatch.setattr(amd.os, "listxattr", lambda path: xattrs, raising = False)
     assert amd._has_an_access_acl(str(node)) is carries_one
 
 
 def _vulkan_reason_with_open_sibling(monkeypatch, openable: set) -> str:
-    """The empty-probe reason for a Vulkan build with renderD128 closed."""
     _nodes(
         monkeypatch,
         present = ["/dev/dri/renderD128", "/dev/dri/renderD129"],
@@ -1374,14 +1296,12 @@ _VULKAN_REASON = "the Vulkan probe reported no device"
                  id = "no_open_sibling_still_gives_the_node_hint_alone"),
 ])
 def test_whether_a_vulkan_sibling_node_answers_the_empty_probe(monkeypatch, linux, case):
-    """Whether a closed render node is the reason, given what the loader could still open."""
     openable, says, does_not_say = case
     reason = _vulkan_reason_with_open_sibling(monkeypatch, openable)
     _asserts(reason, says, does_not_say)
 
 
 def _hip_reason_with_nodes(monkeypatch, present: list, openable: set) -> str:
-    """The empty-probe reason for a HIP build over a given node layout."""
     _nodes(monkeypatch, present = present, openable = openable)
     for var in _GPU_MASK_VARS:
         monkeypatch.delenv(var, raising = False)
@@ -1402,7 +1322,6 @@ _SEPARATELY = "Separately, and not why the probe is empty"
                  id = "a_closed_kfd_is_still_the_reason_for_a_hip_build"),
 ])
 def test_whether_a_hip_sibling_node_answers_the_empty_probe(monkeypatch, linux, case):
-    """The same sibling question asked of a ROCm build, over one three-node host."""
     openable, says, does_not_say = case
     reason = _hip_reason_with_nodes(
         monkeypatch,
@@ -1417,13 +1336,11 @@ def test_whether_a_hip_sibling_node_answers_the_empty_probe(monkeypatch, linux, 
     pytest.param(_BOTH_OPEN, False, id = "a_complete_open_mapping_still_does_not_block"),
 ])
 def test_whether_the_node_layout_blocks_the_runtime(monkeypatch, linux, layout, blocks):
-    """The predicate both callers gate their hints on."""
     _nodes(monkeypatch, **layout)
     assert amd.amd_closed_nodes_block_the_runtime() is blocks
 
 
 def test_the_installer_does_not_dangle_the_group_sentence(tmp_path):
-    """Without a named group, the installer must not print the dangling Add yourself to the sentence."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(0o600)
@@ -1438,7 +1355,7 @@ def _says(
     contains,
     absent = (),
 ):
-    """Assert what a lifted message says; ``contains = None`` means it says nothing at all."""
+    """contains None means the output must be empty."""
     if contains is None:
         assert out.strip() == "", out
         return
@@ -1449,12 +1366,10 @@ def _says(
 
 
 def _cases(*rows):
-    """Parametrize rows written id first, so one case of a family reads as one line."""
     return [pytest.param(*row[1:], id = row[0]) for row in rows]
 
 
 def test_the_installer_stops_at_the_owner_class_too(tmp_path):
-    """As owner, the installer prints no usermod line for a node no membership opens."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(0o060)
@@ -1478,7 +1393,6 @@ def _kernel_stack_hint_text(
     topology_readable: bool = True,
     nvidia: bool = False,
 ) -> str:
-    """Lifts the missing-/dev/kfd guard and body, so the printed repair text is what the test checks."""
     return _install_sh_missing_kfd(
         tmp_path,
         topology = topology,
@@ -1497,12 +1411,10 @@ def _kernel_stack_hint_text(
 ))
 # fmt: on
 def test_the_installers_missing_kfd_repair_follows_the_topology(tmp_path, topology, contains, absent):
-    """A KFD topology with no node means map the device; no topology means the kernel stack is missing."""
     _says(_kernel_stack_hint_text(tmp_path, topology = topology), contains, absent)
 
 
 def test_a_container_missing_kfd_is_told_to_map_it_rather_than_reinstall(monkeypatch, linux):
-    """A missing node is reported only once KFD names a GPU, so the kernel stack is already loaded there."""
     _nodes(monkeypatch, present = ["/dev/dri/renderD128"], openable = {"/dev/dri/renderD128"})
     hint = amd.amd_node_permission_hint()
     assert "--device /dev/kfd" in hint
@@ -1523,7 +1435,6 @@ def _install_sh_missing_kfd(
     backend: "str | None" = None,
     nvidia: bool = False,
 ) -> str:
-    """Lifts both branches to the closing fi; -e /dev/kfd runs for real on a path this case owns."""
     lines = _install_sh_lines()
     # Anchored on the kernel-stack sentence; the conditions are unstable anchors.
     end = _install_sh_anchor(lines, _PCI_SENTENCE)
@@ -1538,7 +1449,7 @@ def _install_sh_missing_kfd(
             "_amd_node_diag_route=true",
             *_run_scope_defs(lines, nvidia = nvidia),
             f"_kfd_topology_has_an_amd_gpu() {{ return {0 if topology else 1}; }}",
-            # Real helper lifted, inputs stubbed. State 0 = AMD, 1 = none, 2 = unreadable.
+            # States: 0 = AMD, 1 = none, 2 = unreadable.
             f"_kfd_topology_amd_state() {{ return {0 if topology else (1 if topology_readable else 2)}; }}",
             f"_a_confirmed_amd_render_node_exists() {{ return {0 if confirmed_drm else 1}; }}",
             _shell_fn(lines, "_amd_silicon_behind_a_missing_kfd"),
@@ -1582,7 +1493,6 @@ _ABSENT_KFD = "/dev/kfd is not present"
     ("a_no_torch_rocm_bundle_is_told_its_kfd_is_missing", _NO_TORCH, [_ABSENT_KFD], []),
     ("a_no_torch_vulkan_run_is_not_told_about_it", {**_NO_TORCH, "backend": "vulkan"}, None, []),
     ("a_no_torch_cuda_run_is_not_told_about_it_either", {**_NO_TORCH, "backend": "cuda"}, None, []),
-    # --device /dev/dri without /dev/kfd and masked sysfs: fall back to the AMD render node.
     ("an_unreadable_topology_with_a_confirmed_amd_render_node",
      {"topology": False, "amd_smi_sees_it": True, "topology_readable": False,
       "confirmed_drm": True}, ["--device /dev/kfd"], [_STACK]),
@@ -1595,7 +1505,6 @@ _ABSENT_KFD = "/dev/kfd is not present"
 ))
 # fmt: on
 def test_what_the_installer_says_when_the_kfd_node_is_absent(tmp_path, kwargs, contains, absent):
-    """A --no-torch ROCm bundle opens /dev/kfd, so the missing-node report keys on that, not SKIP_TORCH."""
     _says(_install_sh_missing_kfd(tmp_path, **kwargs), contains, absent)
 
 
@@ -1608,7 +1517,6 @@ def test_what_the_installer_says_when_the_kfd_node_is_absent(tmp_path, kwargs, c
 ))
 # fmt: on
 def test_a_diagnostic_cannot_take_the_install_down_with_it(assignment, needs):
-    """Under set -e a missing stat, awk or tr must yield no advice, never an aborted install."""
     line = next(_l for _l in _install_sh_lines() if _l.lstrip().startswith(assignment))
     assert "|| true" in line, f"{assignment} is unguarded under set -e: {line.strip()}"
 
@@ -1621,7 +1529,6 @@ def test_a_diagnostic_cannot_take_the_install_down_with_it(assignment, needs):
 ))
 # fmt: on
 def test_the_guard_actually_holds_when_those_tools_are_missing(helper, tools):
-    """Runs the script with every named tool stubbed to exit 127, so the || true guard must really hold."""
     lines = _install_sh_lines()
     _lifted, _seen, _queue = [], set(), [helper]
     while _queue:
@@ -1650,7 +1557,7 @@ def test_the_guard_actually_holds_when_those_tools_are_missing(helper, tools):
 
 
 def test_the_installer_denies_the_same_groups_the_runtime_does():
-    """The group list lives by hand in Python and install.sh; a group added to one half fails."""
+    """The group list is hand-copied into install.sh and must match."""
     install_sh = Path(__file__).resolve().parents[3] / "install.sh"
     text = install_sh.read_text(encoding = "utf-8")
     match = re.search(r"gname ~ /\^\(([a-z|]+)\)\$/", text)
@@ -1678,7 +1585,7 @@ _RENDER = "/dev/dri/renderD128"
 ))
 # fmt: on
 def test_the_installers_unnamed_gid_repair(closed_nodes, repairs, contains, absent):
-    """--group-add takes one value, so a comma-joined pair names no group; each GID needs its own pair."""
+    """--group-add takes one value; a comma-joined pair names no group."""
     _says(_install_sh_hint(closed_nodes, repairs = repairs), contains, absent)
 
 
@@ -1698,7 +1605,6 @@ _HIP_1_SURVIVES = ["HIP_VISIBLE_DEVICES='1'", "which the groups do not clear"]
 ))
 # fmt: on
 def test_how_a_rocr_selector_reads_on_a_two_gpu_host(monkeypatch, linux, env, contains, absent):
-    """ROCr stops at an illegal or repeated token, so an illegal first token leaves zero survivors."""
     _says(_reason_with_masks(monkeypatch, env, {"hip"}, gpu_count = 2), contains, absent)
 
 
@@ -1715,7 +1621,6 @@ _JOIN_THE_GROUPS = "usermod -a -G render,video ada"
 def test_an_untagged_label_is_settled_by_the_live_runtime(
     monkeypatch, linux, hip, contains, absent
 ):
-    """An untagged wheel names no vendor, so torch.version.hip and cuda decide, not the label."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     _mismatch_vendors(monkeypatch, {"amd"})
     monkeypatch.setattr(hardware, "TORCH_IMPORT_ERROR", None)
@@ -1744,7 +1649,6 @@ _THREE_NODE_PATHS = ["/dev/kfd", "/dev/dri/renderD128", "/dev/dri/renderD129"]
 def test_how_wide_a_claim_the_closed_set_supports(
     monkeypatch, linux, present, openable, contains, absent
 ):
-    """An open sibling node keeps the other GPU reachable, so the claim must narrow, not vanish."""
     _nodes(monkeypatch, present = present, openable = openable)
     _says(amd.amd_node_permission_hint(), contains, absent)
 
@@ -1773,7 +1677,6 @@ def test_the_unnamed_gid_hint(monkeypatch, linux, gids, contains, absent):
 
 
 def _install_sh_stat_format() -> str:
-    """The stat format install.sh reads its node records in, lifted rather than restated."""
     line = next(_l for _l in _install_sh_lines() if "stat -c '" in _l and '"$_anr_node"' in _l)
     return line.split("'")[1]
 
@@ -1787,7 +1690,6 @@ def _install_sh_classify(
     uid: str = "0",
     self_uid: str = "4242",
 ) -> str:
-    """Builds the stat record in install.sh's own field order, so the name field cannot shift the rest."""
     _by_spec = {"%a": mode, "%G": group, "%g": gid, "%n": path, "%u": uid}
     stat_line = "|".join(_by_spec[_spec] for _spec in _install_sh_stat_format().split("|"))
     lines = _install_sh_lines()
@@ -1804,7 +1706,6 @@ def _install_sh_classify(
 
 
 def _install_sh_diag_route(leaf: str) -> str:
-    """Lifts the case statement whole, so the shipped globs are tested; only the leaf is stubbed."""
     lines = _install_sh_lines()
     start = next(i for i, line in enumerate(lines) if line.startswith("_amd_node_diag_leaf="))
     end = next(i for i in range(start, len(lines)) if lines[i] == "esac")
@@ -1828,7 +1729,6 @@ def _install_sh_kfd_scope(
     torch_index: str = "https://download.pytorch.org/whl/rocm6.4",
     nvidia: bool = False,
 ) -> str:
-    """Lifts the KFD filter and the closed-node message it gates; the filter sits above the other lift."""
     lines = _install_sh_lines()
     _filter_start = next(
         i for i, line in enumerate(lines) if line == "if ! _run_may_open_kfd; then"
@@ -1901,7 +1801,6 @@ _KFD_REPORTED = [_CLOSED, "/dev/kfd"]
 def test_which_closed_nodes_reach_the_installers_diagnosis(
     closed, skip_torch, backend, index, contains, absent
 ):
-    """Only ROCm opens /dev/kfd, so SKIP_TORCH alone cannot decide it; a ROCm GGUF bundle still does."""
     out = _install_sh_kfd_scope(closed, skip_torch = skip_torch, backend = backend, torch_index = index)
     _says(out, contains, absent)
 
@@ -1917,7 +1816,6 @@ def test_which_closed_nodes_reach_the_installers_diagnosis(
 def test_an_unimportable_torch_is_read_from_its_markers_on_disk(
     monkeypatch, linux, error, hip, contains, absent
 ):
-    """An unimportable torch is read from on-disk markers, and hip is checked before cuda."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     _mismatch_vendors(monkeypatch, {"amd"})
     monkeypatch.setattr(hardware, "TORCH_IMPORT_ERROR", ImportError(error))
@@ -1941,7 +1839,6 @@ def test_an_unimportable_torch_is_read_from_its_markers_on_disk(
 def test_the_acl_sentence_runs_getfacl_on_every_node_it_lists(
     monkeypatch, linux, present, acl, expected
 ):
-    """The ACL sentence must run getfacl on every node it lists, not only the first."""
     _nodes(monkeypatch, present = present, openable = set())
     _owning(monkeypatch, acl = acl)
     assert expected in amd.amd_node_permission_hint()
@@ -1968,7 +1865,7 @@ _CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
 ))
 # fmt: on
 def test_which_runs_take_the_amd_node_diagnosis_route(index_url, kwargs, routes):
-    """Classifies the index leaf, since a raw */rocm* glob also matches custom mirror pins."""
+    """A raw */rocm* glob would also match custom mirror pins."""
     assert _diag_route(index_url, **kwargs) is routes
 
 
@@ -1982,7 +1879,6 @@ def test_which_runs_take_the_amd_node_diagnosis_route(index_url, kwargs, routes)
 def test_the_mapping_advice_names_the_nodes_the_caller_opens(
     monkeypatch, linux, needs_kfd, contains, absent
 ):
-    """Names only the nodes the caller opens, since Vulkan never opens /dev/kfd while HIP opens both."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = {"/dev/kfd"})
     _says(amd.amd_node_permission_hint(needs_kfd = needs_kfd), contains, absent)
 
@@ -1997,7 +1893,6 @@ def test_the_mapping_advice_names_the_nodes_the_caller_opens(
 ))
 # fmt: on
 def test_the_installers_device_pair_follows_the_run(tmp_path, kwargs, contains, absent):
-    """--no-torch with Vulkan opens no /dev/kfd, so the printed pair omits it; torch keeps it."""
     node = tmp_path / "renderD128"
     node.write_bytes(b"")
     node.chmod(0o660)
@@ -2015,7 +1910,7 @@ def test_the_installers_device_pair_follows_the_run(tmp_path, kwargs, contains, 
 def test_an_unreadable_render_node_vendor_reads_as_present(
     monkeypatch, linux, present, openable, vendor_readable, exists, hint_says
 ):
-    """Unreadable vendor counts as present; only a glob finding no node reports it missing."""
+    """An unreadable vendor counts as present; only an empty glob means missing."""
     _nodes(monkeypatch, present = present, openable = openable, vendor_readable = vendor_readable)
     assert amd._amd_render_node_exists() is exists
     if hint_says is None:
@@ -2025,7 +1920,6 @@ def test_an_unreadable_render_node_vendor_reads_as_present(
 
 
 def test_another_vendors_open_render_node_is_seen(monkeypatch, linux):
-    """A readable node naming another vendor that opens is evidence; an unreadable one is not."""
     monkeypatch.setattr(amd.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
         amd.glob, "glob", lambda pattern: ["/dev/dri/renderD128", "/dev/dri/renderD129"]
@@ -2051,7 +1945,7 @@ def _finding(
     contains = (),
     absent = (),
 ):
-    """True keeps the Vulkan probe sentence, False replaces it, None means the question is not asked."""
+    """True keeps the probe sentence, False replaces it, None skips the check."""
     if credited is True:
         assert reason.startswith(_PROBE_SENTENCE), reason
     elif credited is False:
@@ -2072,7 +1966,7 @@ def _finding(
 def test_whether_another_vendors_open_node_is_a_path_for_this_build(
     monkeypatch, linux, openable, other_open, backends, credited, contains, absent
 ):
-    """Another vendor's open node is a Vulkan path, but never a HIP one, which needs an AMD node."""
+    """Another vendor's open node is a Vulkan path, never a HIP one."""
     _nodes(monkeypatch, present = _AMD_NODES, openable = openable)
     monkeypatch.setattr(amd, "a_non_amd_render_node_is_open", lambda: other_open)
     _ggml(monkeypatch, backends)
@@ -2080,7 +1974,6 @@ def test_whether_another_vendors_open_node_is_a_path_for_this_build(
 
 
 def test_the_repair_names_the_account_the_access_tests_answered_for(monkeypatch, linux):
-    """USER is inherited, so a changed numeric user with a stale USER names the wrong account."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     monkeypatch.setenv("USER", "root")
     hint = amd.amd_node_permission_hint()
@@ -2089,7 +1982,6 @@ def test_the_repair_names_the_account_the_access_tests_answered_for(monkeypatch,
 
 
 def test_the_installer_names_the_account_id_reports(tmp_path):
-    """The shell twin: `id -un` is the account the mode tests above answered for."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     out = _install_sh_hint(str(node), env_user = "root", id_user = "ada")
     assert re.search(r"usermod -a -G \S+ ada", out)
@@ -2097,7 +1989,6 @@ def test_the_installer_names_the_account_id_reports(tmp_path):
 
 
 def test_the_installer_unnamed_gid_repair_is_runnable_too(tmp_path):
-    """Shell repair lines are parsed with bash -n, so a placeholder would fail the check."""
     out = _install_sh_hint("/dev/dri/renderD128", repairs = "gid:993")
     # Rejoin `&& \` continuations: bash 3.2 rejects a trailing backslash at EOF.
     _cmds: "list[str]" = []
@@ -2127,7 +2018,6 @@ def test_the_installer_unnamed_gid_repair_is_runnable_too(tmp_path):
 ))
 # fmt: on
 def test_what_the_installer_makes_of_a_render_node_vendor(tmp_path, vendor, verdict):
-    """An unreadable render-node vendor counts as present, but a readable non-AMD one does not."""
     lines = _install_sh_lines()
     fn = _shell_fn(lines, "_amd_render_node_present")
     fn = fn.replace("/dev/dri/renderD*", f"{tmp_path}/dev/dri/renderD*")
@@ -2166,7 +2056,6 @@ _SHUT_NO_KFD = dict(present = [_RENDER, "/dev/dri/renderD129"], openable = {"/de
 ))
 # fmt: on
 def test_whether_an_open_sibling_is_a_way_in(monkeypatch, linux, host, env, needs_kfd, blocks):
-    """A HIP selector can exclude the GPU behind an open sibling node; an empty variable narrows nothing."""
     _nodes(monkeypatch, **host)
     for _name, _value in env.items():
         monkeypatch.setenv(_name, _value)
@@ -2188,7 +2077,7 @@ def test_whether_an_open_sibling_is_a_way_in(monkeypatch, linux, host, env, need
 def test_which_bucket_the_owning_group_lands_in(
     monkeypatch, linux, gid, names, runner_uid, expected
 ):
-    """gid 0 is root even when unnamed, so it is refused by value, not by the name lookup failing."""
+    """gid 0 is refused by value, since its name lookup can fail."""
     if runner_uid is not None:
         monkeypatch.setattr(amd.os, "getuid", lambda: runner_uid)
     _stat_nodes(monkeypatch, {"/dev/kfd": (gid, 0o660, 0)}, names)
@@ -2197,7 +2086,6 @@ def test_which_bucket_the_owning_group_lands_in(
 
 # fmt: off
 @pytest.mark.parametrize("name, expected", _cases(
-    # usermod -G splits on commas, so render,sudo would add sudo.
     ("a_name_carrying_the_usermod_separator", "render,sudo", _buckets(unnamed = [993])),
     # The shell twin splits stat output on '|'.
     ("a_name_carrying_the_field_separator", "render|x", _buckets(unnamed = [993])),
@@ -2211,13 +2099,11 @@ def test_which_bucket_the_owning_group_lands_in(
 def test_a_group_name_usermod_would_read_as_structure_is_not_prescribed(
     monkeypatch, name, expected
 ):
-    """A name with a comma is not prescribed, since usermod reads it as a list; report the GID instead."""
     _stat_nodes(monkeypatch, {"/dev/kfd": (993, 0o660, 0)}, {993: name})
     assert amd._groups_that_own(["/dev/kfd"]) == expected
 
 
 def test_the_printed_command_never_names_a_group_it_did_not_mean(monkeypatch, linux):
-    """The pasted command never names an unintended group; this host gets the GID repair."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     _stat_nodes(monkeypatch, {"/dev/kfd": (993, 0o660, 0)}, {993: "render,sudo"})
     _the_real_group_derivation(monkeypatch)
@@ -2244,7 +2130,7 @@ def test_the_printed_command_never_names_a_group_it_did_not_mean(monkeypatch, li
 ))
 # fmt: on
 def test_how_the_installer_classifies_a_nodes_owner(record, classified):
-    """gid 0 must be classed privileged even when stat prints UNKNOWN, not as an unnamed GID to create."""
+    """gid 0 is privileged even when stat prints UNKNOWN."""
     assert _install_sh_classify(**record) == classified
 
 
@@ -2257,12 +2143,11 @@ def test_how_the_installer_classifies_a_nodes_owner(record, classified):
 ])
 # fmt: on
 def test_which_index_leaves_the_installer_reads_as_a_rocm_route(leaf, routes):
-    """rocm-rel leaves take digits and dots only, anchored like rocm[0-9]*; gfx suffixes are the norm."""
     assert _install_sh_diag_route(leaf) == ("true" if routes else "false"), leaf
 
 
 def test_the_passwd_stub_answers_a_positional_read(monkeypatch):
-    """The passwd stub must answer positionally: getpass.getuser() subscripts it when no USER env is set."""
+    """The passwd stub must answer positionally: getpass subscripts it."""
     for _var in ("LOGNAME", "USER", "LNAME", "USERNAME"):
         monkeypatch.delenv(_var, raising = False)
     assert getpass.getuser() == "ada"
@@ -2283,7 +2168,6 @@ _CUDA = "CUDA_VISIBLE_DEVICES"
 ))
 # fmt: on
 def test_how_the_hip_selector_chain_is_read(monkeypatch, linux, env, contains, absent):
-    """A non-numeric HIP token leaves zero agents, since clr rejects any token that is not its own index."""
     _says(_reason_with_masks(monkeypatch, env, {"hip"}), contains, absent)
 
 
@@ -2292,7 +2176,6 @@ _KFD_CPU_NODE = "vendor_id 0\nsimd_count 0\n"
 
 
 def _kfd_topology(monkeypatch, entries: dict):
-    """Stub /sys/class/kfd: entry name -> its properties text, or None for unreadable."""
     monkeypatch.setattr(amd.os, "listdir", lambda _path: list(entries))
 
     def _open(path, *_a, **_k):
@@ -2313,7 +2196,7 @@ def _kfd_topology(monkeypatch, entries: dict):
 ))
 # fmt: on
 def test_the_gpu_count_reads_the_topology(monkeypatch, entries, count):
-    """An unreadable topology entry must give unknown, not a smaller count that flags valid selectors."""
+    """An unreadable entry must give unknown, never a smaller count."""
     _kfd_topology(monkeypatch, entries)
     assert amd.amd_kfd_gpu_node_count() == count
 
@@ -2327,7 +2210,6 @@ def test_the_gpu_count_reads_the_topology(monkeypatch, entries, count):
 ))
 # fmt: on
 def test_how_wide_a_claim_the_installer_makes(tmp_path, render_open, contains, absent):
-    """The blanket claim that every backend is blocked holds only when no AMD node is open."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     _says(_install_sh_hint(str(node), render_open = render_open), contains, absent)
 
@@ -2337,7 +2219,6 @@ _AMD_MANIFEST_WITHOUT_ITS_LIBRARY = "@amd-manifest-without-its-library"
 
 
 def _icd_list_value(tmp_path, value):
-    """Resolve a parametrized driver-list value, writing a manifest for the two sentinels."""
     if value == _AMD_MANIFEST:
         return _icd_manifest(tmp_path, "radeon_icd.json")
     if value == _AMD_MANIFEST_WITHOUT_ITS_LIBRARY:
@@ -2359,7 +2240,7 @@ def _icd_list_value(tmp_path, value):
 def test_which_loader_variable_replaces_the_driver_search(
     monkeypatch, linux, tmp_path, var, value, credited, contains
 ):
-    """VK_DRIVER_FILES and VK_ICD_FILENAMES replace the search, VK_ADD_DRIVER_FILES adds; blank is unset."""
+    """VK_DRIVER_FILES/VK_ICD_FILENAMES replace the search, VK_ADD_DRIVER_FILES adds; blank is unset."""
     reason = _vulkan_reason_under_icd_list(monkeypatch, _icd_list_value(tmp_path, value), var = var)
     _finding(reason, credited = credited, contains = contains)
 
@@ -2387,7 +2268,6 @@ _BOTH_VENDORS = os.pathsep.join(
 def test_which_driver_lists_are_evidence_that_amd_is_all_the_loader_has(
     monkeypatch, linux, tmp_path, value, filters, credited, contains
 ):
-    """Only a list that is AMD-only is evidence; a manifest whose library is missing loads nothing."""
     reason = _vulkan_reason_under_icd_list(
         monkeypatch, _icd_list_value(tmp_path, value), filters = filters
     )
@@ -2395,13 +2275,11 @@ def test_which_driver_lists_are_evidence_that_amd_is_all_the_loader_has(
 
 
 def test_every_amd_icd_spelling_the_installer_knows_counts_here_too():
-    """Installer and diagnosis must agree on the AMD ICD list, or one host gets two answers."""
     import install_llama_prebuilt
     assert amd._AMD_VULKAN_ICD_NEEDLES == install_llama_prebuilt._AMD_VULKAN_ICD_NEEDLES
 
 
 def test_a_blocking_hip_mask_cancels_the_verdict_before_any_node_advice(monkeypatch):
-    """A mask hiding every accelerator cancels the chat-only verdict before any node advice is built."""
     monkeypatch.setattr(
         hardware,
         "get_physical_gpu_inventory",
@@ -2416,7 +2294,6 @@ def test_a_blocking_hip_mask_cancels_the_verdict_before_any_node_advice(monkeypa
 
 
 def test_a_blocking_mask_drops_amd_from_the_vendors_the_node_hint_needs(monkeypatch):
-    """On a hybrid host a mask drops the masked AMD card from the vendors, so the node hint is skipped."""
     devices = [{"vendor": "amd"}, {"vendor": "nvidia"}]
     monkeypatch.setattr(
         hardware,
@@ -2445,7 +2322,6 @@ def _icd_manifest(
     library = "libvulkan_radeon.so",
     present = True,
 ):
-    """Writes an ICD manifest, and its library only if present, since a bare path string proves nothing."""
     lib = tmp_path / library
     if present:
         lib.write_bytes(b"")
@@ -2470,7 +2346,6 @@ def _vulkan_reason_under_icd_list(
     search_dirs = None,
     filters = None,
 ):
-    """search_dirs replaces the loader's search, so the runner's installed ICDs cannot decide the arm."""
     _nodes(monkeypatch, present = _AMD_NODES, openable = set())
     monkeypatch.setattr(amd, "a_non_amd_render_node_is_open", lambda: True)
     for _var in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
@@ -2489,7 +2364,6 @@ def _vulkan_reason_under_icd_list(
 
 
 def test_the_loader_filter_rule_matches_the_installers(tmp_path):
-    """Both halves implement the loader's four globs, so a disagreeing host gets two answers."""
     import install_llama_prebuilt
 
     cases = [
@@ -2521,7 +2395,6 @@ def _blocks_under_selector(
     var = "HIP_VISIBLE_DEVICES",
     also = None,
 ):
-    """The also argument sets a second selector, because which of two the runtime reads is in question."""
     _nodes(
         monkeypatch,
         present = ["/dev/dri/renderD128", "/dev/dri/renderD129", "/dev/kfd"],
@@ -2554,7 +2427,6 @@ def _blocks_under_selector(
 ))
 # fmt: on
 def test_whether_a_selector_narrows_the_host(monkeypatch, linux, value, count, var, blocks):
-    """A UUID or unreadable GPU count stays narrowing; only a selector naming every GPU does not."""
     assert _blocks_under_selector(monkeypatch, value, count = count, var = var) is blocks
 
 
@@ -2572,7 +2444,6 @@ def test_whether_a_selector_narrows_the_host(monkeypatch, linux, value, count, v
 def test_whether_the_installer_repairs_a_card_the_run_will_not_use(
     tmp_path, kwargs, contains, absent
 ):
-    """Auto on a hybrid NVIDIA host opens no AMD node, but an explicit rocm request does."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     _says(_install_sh_hint(str(node), **kwargs), contains, absent)
 
@@ -2591,13 +2462,11 @@ def test_whether_the_installer_repairs_a_card_the_run_will_not_use(
 ))
 # fmt: on
 def test_the_installer_only_names_an_account_the_system_knows(tmp_path, kwargs, contains, absent):
-    """Names the account only when passwd knows it, since $USER may say root while nothing runs as it."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     _says(_install_sh_hint(str(node), **kwargs), contains, absent)
 
 
 def _assert_amd_only_loader(reason: str, amd_only: bool) -> None:
-    """AMD-only means another vendor's open node is no path, so the node repair stands."""
     if amd_only:
         assert "the Vulkan probe reported no device" not in reason
         assert "usermod" in reason
@@ -2621,7 +2490,6 @@ def _assert_scope(
     present = (),
     absent = (),
 ):
-    """What the KFD-scoped closed-node message did and did not say."""
     if silent:
         assert out.strip() == ""
     for _text in present:
@@ -2645,13 +2513,12 @@ _UNDER_CUDA = {"also": {"CUDA_VISIBLE_DEVICES": "0"}}
 ])
 # fmt: on
 def test_which_selector_lists_narrow_a_two_gpu_host(monkeypatch, linux, case):
-    """clr stops at the first unmappable token, so only the prefix before it counts; 0,-1 narrows to one."""
+    """clr ignores tokens from the first unmappable one, so 0,-1 narrows to one."""
     value, extra, blocks = case
     assert _blocks_under_selector(monkeypatch, value, count = 2, **extra) is blocks
 
 
 def _two_vendor_icd_dir(tmp_path) -> "list[str]":
-    """One search directory holding a loadable AMD manifest and a loadable foreign one."""
     _amd = _icd_manifest(tmp_path, "radeon_icd.x86_64.json", library = "libamd.so")
     _other = _icd_manifest(tmp_path, "nvidia_icd.json", library = "libnv.so")
     assert _amd and _other
@@ -2665,7 +2532,6 @@ def _two_vendor_icd_dir(tmp_path) -> "list[str]":
 ])
 # fmt: on
 def test_a_loader_search_is_read_through_its_filters(monkeypatch, linux, tmp_path, case):
-    """VK_LOADER_DRIVERS_SELECT also filters the search; a host with no forced list can be AMD-only."""
     filters, amd_only = case
     reason = _vulkan_reason_under_icd_list(
         monkeypatch, None, search_dirs = _two_vendor_icd_dir(tmp_path), filters = filters
@@ -2674,9 +2540,7 @@ def test_a_loader_search_is_read_through_its_filters(monkeypatch, linux, tmp_pat
 
 
 def test_a_search_that_enumerates_nothing_answers_nothing(monkeypatch, linux, tmp_path):
-    """Positive evidence only. An empty search is not "AMD alone", it is a loader this cannot
-    read -- and a loader with no driver explains the empty probe by itself, so the closed AMD
-    node is not the cause either and must not be suppressed."""
+    """An empty search is unreadable, not AMD-only, so it must not suppress the AMD node."""
     reason = _vulkan_reason_under_icd_list(
         monkeypatch, None, search_dirs = [str(tmp_path / "nothing-here")]
     )
@@ -2684,7 +2548,6 @@ def test_a_search_that_enumerates_nothing_answers_nothing(monkeypatch, linux, tm
 
 
 def test_the_search_dirs_follow_the_xdg_variables(monkeypatch):
-    """Defaults only for unset XDG variables; reading them regardless misses custom manifests."""
     monkeypatch.setenv("XDG_DATA_DIRS", "/opt/one:/opt/two")
     monkeypatch.setenv("XDG_CONFIG_DIRS", "/opt/conf")
     dirs = amd._vulkan_icd_search_dirs()
@@ -2697,7 +2560,6 @@ def test_the_search_dirs_follow_the_xdg_variables(monkeypatch):
 
 
 def test_the_search_dirs_match_the_installers(monkeypatch):
-    """A drifting copy of the search dirs would send the two halves to different drivers."""
     import install_llama_prebuilt
 
     monkeypatch.setenv("XDG_DATA_DIRS", "/opt/one:/opt/two")
@@ -2717,14 +2579,12 @@ def test_the_search_dirs_match_the_installers(monkeypatch):
 ])
 # fmt: on
 def test_where_the_automatic_route_reports_a_closed_kfd(case):
-    """A rejected backend value normalises to auto, so only real choices may count as a decision."""
     backend, nvidia, silent, present = case
     out = _install_sh_kfd_scope("/dev/kfd", skip_torch = True, backend = backend, nvidia = nvidia)
     _assert_scope(out, silent = silent, present = present)
 
 
 def _nvidia_probe_calls(backend = None):
-    """How many times the two scope predicates run the NVIDIA probe for one install."""
     lines = _install_sh_lines()
     script = "\n".join(
         [
@@ -2761,7 +2621,6 @@ def _nvidia_probe_calls(backend = None):
 ])
 # fmt: on
 def test_how_often_the_nvidia_probe_runs(case):
-    """The NVIDIA probe runs nvidia-smi on every call; nothing it reads changes in a run, so memoise it."""
     backend, calls = case
     assert _nvidia_probe_calls(backend) == calls
 
@@ -2775,7 +2634,7 @@ def test_how_often_the_nvidia_probe_runs(case):
 ])
 # fmt: on
 def test_whether_an_explicit_bundle_routes_the_node_diagnoses(case):
-    """A CUDA-pinned index must not hide a ROCm bundle request, which opens the nodes the diagnoses name."""
+    """A CUDA index must not hide a ROCm bundle request."""
     backend, routed = case
     assert _diag_route("https://download.pytorch.org/whl/cu128", backend = backend) is routed
 
@@ -2787,7 +2646,7 @@ def test_whether_an_explicit_bundle_routes_the_node_diagnoses(case):
 ])
 # fmt: on
 def test_the_kernel_stack_hint_on_a_hybrid_rocm_host(tmp_path, case):
-    """No NVIDIA veto here: the run already opens AMD nodes, so the rocminfo probe must still answer."""
+    """No NVIDIA veto: the run already opens AMD nodes, so rocminfo must still answer."""
     rocm_visible, says_rocm_cannot_see_it = case
     out = _install_sh_missing_kfd(
         tmp_path, topology = False, nvidia = True, backend = "rocm", rocm_visible = rocm_visible
@@ -2796,7 +2655,6 @@ def test_the_kernel_stack_hint_on_a_hybrid_rocm_host(tmp_path, case):
 
 
 def _search_plus_added_driver(tmp_path, name, library):
-    """An AMD-only search directory, and one more manifest registered from outside it."""
     search = tmp_path / "icd.d"
     search.mkdir()
     amd_manifest = _icd_manifest(search, "radeon_icd.x86_64.json", library = "libamd.so")
@@ -2814,7 +2672,6 @@ def _search_plus_added_driver(tmp_path, name, library):
 ])
 # fmt: on
 def test_how_an_added_driver_list_is_read(monkeypatch, linux, tmp_path, case):
-    """VK_ADD_DRIVER_FILES is read too, but ignored once a forced list is set; an AMD add stays AMD-only."""
     name, library, forced, amd_only = case
     search, amd_manifest, added = _search_plus_added_driver(tmp_path, name, library)
     reason = _vulkan_reason_under_icd_list(
@@ -2842,7 +2699,7 @@ def test_how_an_added_driver_list_is_read(monkeypatch, linux, tmp_path, case):
 ])
 # fmt: on
 def test_which_shut_nodes_are_credited_to_amd(monkeypatch, linux, case):
-    """Unknown vendor still counts as AMD given KFD evidence; the DRM fallback needs a confirmed one."""
+    """Unknown vendor counts as AMD given KFD evidence; the DRM fallback needs a confirmed one."""
     node_kwargs, vendor, closed, hint = case
     _nodes(monkeypatch, present = _AMD_NODES, openable = set(), **node_kwargs)
     if vendor is not None:
@@ -2870,7 +2727,7 @@ _RADEON_WHEEL = "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.0/gfx1151"
 ])
 # fmt: on
 def test_which_nodes_reach_the_kfd_scope(case):
-    """Only a ROCm wheel opens /dev/kfd, so a CUDA wheel must not pull it into the KFD scope."""
+    """Only a ROCm wheel opens /dev/kfd."""
     nodes, backend, wheel, nvidia, silent, present, absent = case
     out = _install_sh_kfd_scope(
         nodes, skip_torch = False, backend = backend, torch_index = wheel, nvidia = nvidia
@@ -2892,7 +2749,7 @@ def test_which_nodes_reach_the_kfd_scope(case):
 ])
 # fmt: on
 def test_which_registrations_a_64_bit_binary_can_load(monkeypatch, linux, tmp_path, case):
-    """A 32-bit manifest is no evidence of a rival vendor, since a 64-bit binary cannot load it."""
+    """A 64-bit binary cannot load a 32-bit manifest, so it is no rival vendor."""
     manifests, amd_only = case
     paths = [
         _icd_manifest(tmp_path, _name, **({"library": _library} if _library else {}))
@@ -2903,7 +2760,6 @@ def test_which_registrations_a_64_bit_binary_can_load(monkeypatch, linux, tmp_pa
 
 
 def test_the_32_bit_rule_matches_the_installers(tmp_path):
-    """Shares the 32-bit AMD ICD needles with the installer, so the two routes cannot disagree."""
     import install_llama_prebuilt
 
     assert set(amd._VULKAN_ICD_32_BIT_NEEDLES) == set(
@@ -2923,7 +2779,6 @@ def _vulkan_node_hint_under_icd_list(
     env = None,
     sibling_open = False,
 ):
-    """sibling_open demotes the node repair to a second finding when another vendor's node is open."""
     _nodes(monkeypatch, present = _AMD_NODES, openable = set())
     monkeypatch.setattr(amd, "a_non_amd_render_node_is_open", lambda: sibling_open)
     for _var in _VK_OVERRIDE_VARS:
@@ -2941,7 +2796,6 @@ def _vulkan_node_hint_under_icd_list(
 def test_the_no_driver_diagnosis_stays_primary_when_a_sibling_node_is_open(
     monkeypatch, linux, tmp_path
 ):
-    """With a sibling node open the no-driver diagnosis stays primary, since it alone is sufficient."""
     _icd_manifest(tmp_path, "radeon_icd.json", present = False)
     reason = (
         _vulkan_node_hint_under_icd_list(
@@ -2968,7 +2822,7 @@ def test_the_no_driver_diagnosis_stays_primary_when_a_sibling_node_is_open(
 ])
 # fmt: on
 def test_when_the_no_driver_sentence_joins_the_node_repair(monkeypatch, linux, tmp_path, case):
-    """Finding no manifests means the config is unreadable, not empty, so no driver sentence is printed."""
+    """Finding no manifests means an unreadable config, so no driver sentence is printed."""
     configuration, says_no_driver = case
     _kwargs = configuration(tmp_path)
     reason = _vulkan_node_hint_under_icd_list(monkeypatch, _kwargs.pop("value"), **_kwargs)
@@ -2989,7 +2843,7 @@ def test_when_the_no_driver_sentence_joins_the_node_repair(monkeypatch, linux, t
 ])
 # fmt: on
 def test_which_bucket_an_owning_group_lands_in(monkeypatch, linux, case):
-    """A group already held is not the denial, since os.access already failed; a cgroup or LSM may be."""
+    """A held group is not the denial, since os.access failed; a cgroup or LSM may be."""
     gid, names, held, expected = case
     _stat_nodes(monkeypatch, {"/dev/kfd": (gid, 0o660, 0)}, names)
     monkeypatch.setattr(amd.os, "getgroups", lambda: [gid] if held else [])
@@ -3000,7 +2854,6 @@ def test_which_bucket_an_owning_group_lands_in(monkeypatch, linux, case):
 
 
 def test_the_hint_for_a_group_already_held_names_the_cgroup_instead(monkeypatch, linux):
-    """For an already-held group the sentence omits usermod and says what is left to check."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     _owning(monkeypatch, already = ["render"])
     hint = amd.amd_node_permission_hint()
@@ -3017,7 +2870,7 @@ def test_the_hint_for_a_group_already_held_names_the_cgroup_instead(monkeypatch,
 ])
 # fmt: on
 def test_whether_the_installer_prescribes_the_owning_group(tmp_path, case):
-    """Matches id -G gids with padding, since 100 would otherwise match an account that only holds 1001."""
+    """The id -G match needs padding: 100 must not match an account holding only 1001."""
     gids_for, already = case
     node, _group = _a_node_a_membership_would_open(tmp_path)
     out = _install_sh_hint(str(node), self_gids = gids_for(os.stat(node).st_gid))
@@ -3032,7 +2885,6 @@ def _bare_soname_manifest(
     name,
     soname = "libvulkan_radeon.so",
 ):
-    """Writes a manifest that names its library by bare soname, which _icd_manifest cannot produce."""
     path = tmp_path / name
     path.write_text(
         json.dumps(
@@ -3063,7 +2915,7 @@ _NVIDIA_SONAME = "libGLX_nvidia.so.0"
 ])
 # fmt: on
 def test_when_a_bare_soname_registration_is_a_driver(monkeypatch, linux, tmp_path, case):
-    """A bare soname counts only if ld.so finds it; a missing ldconfig cache means unknown, not stale."""
+    """A bare soname counts only if ld.so finds it; no ldconfig cache means unknown."""
     name, soname, on_disk, cache, usable = case
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -3078,9 +2930,7 @@ def test_when_a_bare_soname_registration_is_a_driver(monkeypatch, linux, tmp_pat
 def test_the_loader_cache_reader_says_none_rather_than_empty_when_ldconfig_is_gone(
     monkeypatch, linux
 ):
-    """The distinction the arm above rests on, at its source: no ldconfig has to answer None,
-    because an empty set would read as "no library is installed" and call every bare
-    registration on the host stale."""
+    """A failed ldconfig must give None: an empty set would call bare registrations stale."""
     monkeypatch.setattr(amd, "_ld_cache_read", False)
     monkeypatch.setattr(amd, "_ld_cache_sonames_cached", None)
     monkeypatch.setattr(amd.shutil, "which", lambda _name: None)
@@ -3089,7 +2939,6 @@ def test_the_loader_cache_reader_says_none_rather_than_empty_when_ldconfig_is_go
 
 
 def test_a_stale_bare_registration_reaches_the_driver_sentence(monkeypatch, linux, tmp_path):
-    """A sole unresolvable registration means no driver; node repair alone is not enough."""
     manifest = _bare_soname_manifest(tmp_path, "radeon_icd.json")
     monkeypatch.setattr(amd, "_dynamic_loader_search_dirs", lambda: [str(tmp_path / "lib")])
     monkeypatch.setattr(amd, "_ld_cache_sonames", lambda: frozenset({"libc.so.6"}))
@@ -3099,7 +2948,6 @@ def test_a_stale_bare_registration_reaches_the_driver_sentence(monkeypatch, linu
 
 
 def test_the_mask_fixture_isolates_every_selector_the_rule_reads():
-    """Clears each selector the rule reads, taken from its source, so runner exports cannot narrow."""
     _source = inspect.getsource(amd._a_per_gpu_mask_narrows_the_runtime)
     _read = set(re.findall(r'"([A-Z_]+(?:VISIBLE_DEVICES|DEVICE_ORDINAL))"', _source))
     assert _read, "the rule named no selector, so this test proves nothing"
@@ -3107,18 +2955,16 @@ def test_the_mask_fixture_isolates_every_selector_the_rule_reads():
 
 
 def test_the_installer_chains_the_groupadd_pair(tmp_path):
-    """Chains groupadd and usermod with &&, so a name clash cannot let usermod act on the wrong group."""
+    """Without &&, a groupadd name clash would let usermod act on the wrong group."""
     out = _install_sh_hint("/dev/dri/renderD128", repairs = "gid:993")
     _lines = out.splitlines()
     _at = next(i for i, l in enumerate(_lines) if "groupadd" in l)
-    # && plus a continuation, so the pair pastes as one command across the two lines.
     assert _lines[_at].rstrip().endswith("&& \\"), _lines[_at]
     assert "993 amdgpu993" in _lines[_at]
     assert "usermod -a -G amdgpu993" in _lines[_at + 1]
 
 
 def test_the_python_half_chains_the_groupadd_pair_too(monkeypatch, linux):
-    """The Python half already chains groupadd; asserted so the halves cannot drift apart."""
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     _owning(monkeypatch, unnamed = [993])
     hint = amd.amd_node_permission_hint()
@@ -3126,7 +2972,6 @@ def test_the_python_half_chains_the_groupadd_pair_too(monkeypatch, linux):
 
 
 def test_the_named_group_repair_is_still_one_command(tmp_path):
-    """A named group needs no groupadd, so the repair stays one usermod with no chain."""
     out = _install_sh_hint("/dev/dri/renderD128", repairs = "join:render")
     assert "groupadd" not in out
     _line = next(l for l in out.splitlines() if "usermod" in l)
@@ -3134,7 +2979,6 @@ def test_the_named_group_repair_is_still_one_command(tmp_path):
 
 
 def _a_closed_node_file(tmp_path, name):
-    """A file standing in for a device node this account cannot open."""
     node = tmp_path / name
     node.write_bytes(b"")
     node.chmod(0o000)
@@ -3142,7 +2986,6 @@ def _a_closed_node_file(tmp_path, name):
 
 
 def _install_sh_closed_nodes(nodes, *, vendors, topology: bool) -> "list[str]":
-    """Runs the closed-node enumeration over real files, stubbing only the /dev and /sys seams it reads."""
     lines = _install_sh_lines()
     _vendor_cases = " ".join(
         f"{shlex.quote(str(_path))}) printf %s {shlex.quote(_vendor)} ;;"
@@ -3174,20 +3017,7 @@ def _install_sh_closed_nodes(nodes, *, vendors, topology: bool) -> "list[str]":
 ])
 # fmt: on
 def test_which_nodes_the_installer_enumerates_as_closed(tmp_path, case):
-    """The installer half of the closed-node walk, over a real mode 000 file.
-
-    A container can map /dev/dri and hide the sysfs attribute naming its vendor, the shape
-    #10466 is about; dropping the node left the installer printing no render-node repair at
-    all, while _amd_render_node_present reads the same unknown as PRESENT and withdraws the
-    missing-node sentence, so that host got no diagnosis. The vendor guard exists because
-    render nodes are root:render for EVERY vendor, so an NVIDIA-only box has the same closed
-    list and none of the problem. A readable non-AMD vendor stays excluded however the
-    topology reads, since positive evidence beats the fallback and a mixed box must not be
-    told to chgrp its NVIDIA node; a readable AMD one is kept, which is what the enumeration
-    is for.
-
-    Fails before the fix, which required a readable vendor. The Python half has answered this
-    since round twenty-five; this is the installer catching up."""
+    """Only a readable non-AMD vendor excludes a node; containers can hide the sysfs attribute."""
     vendor, topology, kept = case
     node = _a_closed_node_file(tmp_path, "renderD128")
     closed = _install_sh_closed_nodes(
@@ -3204,7 +3034,6 @@ def _icd_manifest_with(
     arch = None,
     elf = None,
 ):
-    """An ICD manifest with a declared architecture, an ELF library, or neither."""
     icd = {"api_version": "1.3.0"}
     if library is not None:
         lib = tmp_path / library
@@ -3235,7 +3064,6 @@ def _icd_manifest_with(
 ])
 # fmt: on
 def test_what_decides_an_icd_manifests_bitness(monkeypatch, linux, tmp_path, case):
-    """Bitness comes from library_arch, then ELF EI_CLASS byte 4, and the filename only as a last resort."""
     name, manifest_kwargs, is_32 = case
     manifest = _icd_manifest_with(tmp_path, name, **manifest_kwargs)
     monkeypatch.setattr(amd, "_dynamic_loader_search_dirs", lambda: [])
@@ -3243,7 +3071,6 @@ def test_what_decides_an_icd_manifests_bitness(monkeypatch, linux, tmp_path, cas
 
 
 def test_a_declared_32_bit_manifest_reaches_the_empty_probe_reason(monkeypatch, linux, tmp_path):
-    """A 32-bit other-vendor manifest is unusable, so the closed AMD node stays the answer."""
     _theirs = _icd_manifest_with(tmp_path, "nvidia_icd.json", library = "libGLX_nvidia.so", arch = "32")
     _ours = _icd_manifest(tmp_path, "radeon_icd.x86_64.json")
     _assert_amd_only_loader(
@@ -3261,9 +3088,7 @@ def test_a_declared_32_bit_manifest_reaches_the_empty_probe_reason(monkeypatch, 
 ])
 # fmt: on
 def test_the_pasted_command_quotes_the_names_that_need_it(monkeypatch, linux, case):
-    """Pasted commands need quoting for NSS names (winbind DOMAIN-prefixed names the shell
-    de-escapes, leaving usermod an absent account) and spaced group names, which would silently
-    split; shlex.quote quotes only when needed; fails before the raw-interpolation fix."""
+    """Unquoted winbind names lose their backslash and spaced group names split."""
     account, group, command, unquoted = case
     _nodes(monkeypatch, present = ["/dev/kfd"], openable = set())
     monkeypatch.setattr(amd, "_repair_account", lambda: account)
@@ -3275,14 +3100,12 @@ def test_the_pasted_command_quotes_the_names_that_need_it(monkeypatch, linux, ca
 
 
 def test_the_installer_quotes_the_account_the_same_way(tmp_path):
-    """Backslash account names must be quoted in the installer's printed command too."""
     node, _group = _a_node_a_membership_would_open(tmp_path)
     out = _install_sh_hint(str(node), id_user = "DOMAIN\\ada", env_user = "DOMAIN\\ada")
     assert "'DOMAIN\\ada'" in out
 
 
 def test_the_two_quoting_rules_are_the_same_rule(tmp_path):
-    """Both halves print the command, so quoting must agree; run the real shell _shell_quote."""
     lines = _install_sh_lines()
     helper = _shell_fn(lines, "_shell_quote")
     _values = ("ada", "render", "DOMAIN\\ada", "gpu users", "ada;reboot", "a'b", "user@host", "")
@@ -3315,7 +3138,6 @@ _ROCM_PROBE_CALLEES_THE_SH_HARNESSES_LIFT = frozenset(
 
 
 def _functions_called_by(lines: "list[str]", name: str) -> set:
-    """Which other functions defined in ``lines`` the named one calls."""
     defined = {line.split("(")[0] for line in lines if re.match(r"^_?[A-Za-z0-9_]+\(\) \{", line)}
     body = _shell_fn(lines, name).splitlines()[1:]
     return {
@@ -3327,20 +3149,17 @@ def _functions_called_by(lines: "list[str]", name: str) -> set:
 
 
 def test_the_rocm_probe_calls_nothing_the_shell_harnesses_do_not_lift():
-    """tests/sh lifts probes by name, so _has_amd_rocm_gpu may call only helpers those harnesses lift."""
     called = _functions_called_by(_install_sh_lines(), "_has_amd_rocm_gpu")
     assert called <= _ROCM_PROBE_CALLEES_THE_SH_HARNESSES_LIFT, called
 
 
 def test_the_harnesses_really_lift_every_name_the_allowlist_claims():
-    """Each tests/sh harness that lifts _has_amd_rocm_gpu must also lift every allowlisted callee."""
     sh_dir = Path(__file__).resolve().parents[3] / "tests" / "sh"
     harnesses = [
         path
         for path in sorted(sh_dir.glob("*.sh"))
         if "_has_amd_rocm_gpu" in path.read_text(encoding = "utf-8")
     ]
-    # Guard the guard: a glob that matched nothing would pass this vacuously.
     assert len(harnesses) >= 5, [p.name for p in harnesses]
     for path in harnesses:
         source = path.read_text(encoding = "utf-8")
@@ -3349,7 +3168,6 @@ def test_the_harnesses_really_lift_every_name_the_allowlist_claims():
 
 
 def test_that_check_sees_a_helper_the_harnesses_would_not_have():
-    """Control: without it the test above could pass vacuously if the scan matches nothing."""
     lines = (
         "_ensure_rocm_probe_env() {\n    :\n}\n"
         "_amd_rocm_gpu_visible() {\n    return 1\n}\n"
@@ -3362,7 +3180,6 @@ def test_that_check_sees_a_helper_the_harnesses_would_not_have():
 
 
 def _multilib_soname(tmp_path, *, bitnesses):
-    """Builds a 32-bit and 64-bit soname copy in Debian multilib order, since that order is under test."""
     dirs = []
     for _arch, _bits in (("i386-linux-gnu", 32), ("x86_64-linux-gnu", 64)):
         _dir = tmp_path / _arch
@@ -3392,7 +3209,6 @@ def _multilib_soname(tmp_path, *, bitnesses):
 ])
 # fmt: on
 def test_which_copy_of_a_multilib_soname_answers(monkeypatch, tmp_path, case):
-    """A multilib soname must resolve to the copy matching the process, not the first directory searched."""
     bitnesses, chosen, is_32 = case
     manifest, dirs = _multilib_soname(tmp_path, bitnesses = bitnesses)
     monkeypatch.setattr(amd, "_dynamic_loader_search_dirs", lambda: dirs)
@@ -3401,7 +3217,6 @@ def test_which_copy_of_a_multilib_soname_answers(monkeypatch, tmp_path, case):
 
 
 def _manifest_missing(tmp_path, name, *, drop):
-    """A manifest with one loader-required field removed, and its library on disk."""
     lib = tmp_path / f"{name}.so"
     lib.write_bytes(b"\x7fELF\x02" + b"\x00" * 11)
     icd = {"library_path": str(lib), "api_version": "1.3.0"}
@@ -3417,15 +3232,11 @@ def _manifest_missing(tmp_path, name, *, drop):
 
 @pytest.mark.parametrize("field", ["file_format_version", "api_version"])
 def test_a_manifest_the_loader_skips_is_not_a_driver(tmp_path, field):
-    """A manifest missing file_format_version or api_version is refused by the loader, so it is no
-    driver."""
     assert amd._icd_manifest_is_usable(_manifest_missing(tmp_path, field, drop = field)) is False
 
 
 def test_a_version_the_loader_does_not_recognise_is_still_a_driver(tmp_path):
-    """The control, and the line between the two. An unknown file_format_version major is the
-    one thing here the loader does NOT skip for: it logs "may cause errors" and carries on, so
-    refusing it would drop a driver that loads. Only absence decides."""
+    """An unknown file_format_version major still loads; the loader only warns."""
     lib = tmp_path / "libvk.so"
     lib.write_bytes(b"\x7fELF\x02" + b"\x00" * 11)
     path = tmp_path / "future_icd.json"
@@ -3442,7 +3253,6 @@ def test_a_version_the_loader_does_not_recognise_is_still_a_driver(tmp_path):
 
 
 def _ldconfig_answering(monkeypatch, *, returncode: int, stdout: str) -> None:
-    """A host whose only ldconfig answers exactly this, with the cache read state reset."""
     monkeypatch.setattr(amd, "_ld_cache_read", False)
     monkeypatch.setattr(amd, "_ld_cache_sonames_cached", None)
     monkeypatch.setattr(amd.shutil, "which", lambda _name: "/sbin/ldconfig")
@@ -3464,7 +3274,6 @@ _EMPTY_CACHE = "0 libs found in cache `/etc/ld.so.cache'\n"
 ])
 # fmt: on
 def test_what_an_ldconfig_answer_means(monkeypatch, linux, case):
-    """A non-zero ldconfig exit means the cache is absent, which must stay None, not an empty set."""
     returncode, stdout, sonames = case
     _ldconfig_answering(monkeypatch, returncode = returncode, stdout = stdout)
     if sonames is None:
@@ -3476,7 +3285,6 @@ def test_what_an_ldconfig_answer_means(monkeypatch, linux, case):
 def test_a_bare_soname_is_stale_when_the_readable_cache_does_not_carry_it(
     monkeypatch, linux, tmp_path
 ):
-    """A soname missing from a readable ld cache is a stale registration, not an unknown one."""
     manifest = _bare_soname_manifest(tmp_path, "radeon_icd.json", "libvulkan_radeon.so")
     monkeypatch.setattr(amd, "_dynamic_loader_search_dirs", lambda: [str(tmp_path / "lib")])
     _ldconfig_answering(monkeypatch, returncode = 0, stdout = _EMPTY_CACHE)
@@ -3484,7 +3292,6 @@ def test_a_bare_soname_is_stale_when_the_readable_cache_does_not_carry_it(
 
 
 def _kernel_stack_hint_block() -> str:
-    """The whole diagnosis chain, from its `if` through the closing `fi`."""
     lines = _install_sh_lines()
     end = _install_sh_anchor(lines, _PCI_SENTENCE)
     start = _install_sh_if_above(lines, end)
@@ -3493,7 +3300,6 @@ def _kernel_stack_hint_block() -> str:
 
 
 def test_the_kernel_stack_advice_is_gated_on_the_node_being_absent():
-    """Kernel-stack advice is gated on /dev/kfd being absent, since its presence proves the stack loaded."""
     block = _kernel_stack_hint_block()
     present = block.index("[ -e /dev/kfd ] && _kfd_node_is_amds")
     absent = block.index("[ ! -e /dev/kfd ] || ! _kfd_node_is_amds")
@@ -3502,7 +3308,6 @@ def test_the_kernel_stack_advice_is_gated_on_the_node_being_absent():
 
 
 def test_the_installer_names_the_userspace_when_the_node_is_already_there(tmp_path):
-    """Runs the -e /dev/kfd branch for real with a path this case owns, so it executes on every host."""
     out = _kernel_stack_hint_text(tmp_path, topology = True, kfd_present = True)
     assert "Install the ROCm kernel stack" not in out
     assert "kernel stack is already loaded" in out
@@ -3518,7 +3323,6 @@ def test_the_installer_names_the_userspace_when_the_node_is_already_there(tmp_pa
 
 
 def _backend_env(**env: str) -> dict:
-    """The runner's environment with both backend requests cleared, plus this case's."""
     _base = {
         k: v
         for k, v in os.environ.items()
@@ -3528,7 +3332,6 @@ def _backend_env(**env: str) -> dict:
 
 
 def _resolved_backend(**env: str) -> str:
-    """What install.sh resolves the backend request to, for one environment."""
     script = "\n".join(
         [
             _shell_fn(_install_sh_lines(), "_requested_llama_backend"),
@@ -3539,7 +3342,6 @@ def _resolved_backend(**env: str) -> str:
 
 
 def _gpu_node_scope(**env: str) -> str:
-    """On an NVIDIA --no-torch host only an explicit backend request can make the check fire."""
     lines = _install_sh_lines()
     script = "\n".join(
         [
@@ -3573,7 +3375,6 @@ _BACKEND = "UNSLOTH_LLAMA_CPP_BACKEND"
 ])
 # fmt: on
 def test_how_the_legacy_vulkan_flag_is_resolved(case):
-    """The legacy UNSLOTH_FORCE_VULKAN flag yields to any recognised backend value, including auto."""
     env, resolved, scope = case
     assert _resolved_backend(**env) == resolved
     assert _gpu_node_scope(**env) == scope
@@ -3592,7 +3393,7 @@ _VK_MASK = "GGML_VK_VISIBLE_DEVICES"
                  id = "an_unboundable_mask_on_a_vulkan_build"),
     pytest.param(({_VK_MASK: ""}, {"hip"}, (), (_VK_MASK,)), id = "the_same_mask_on_a_hip_build"),
     pytest.param(({}, {"vulkan"}, (), (_VK_MASK,)), id = "no_such_mask_at_all"),
-    # ggml extracts as size_t, so -1 wraps to 2**64-1 and always throws: a blocker.
+    # ggml extracts as size_t, so -1 wraps to 2**64-1 and always throws.
     pytest.param(({_VK_MASK: "-1"}, {"vulkan"},
                   ("visibility mask is also in force", f"{_VK_MASK}='-1'"),
                   ("names a device this cannot resolve",)),
@@ -3612,7 +3413,6 @@ _VK_MASK = "GGML_VK_VISIBLE_DEVICES"
 ])
 # fmt: on
 def test_when_the_vulkan_selector_is_named_beside_the_node(monkeypatch, linux, case):
-    """A Vulkan build reads GGML_VK_VISIBLE_DEVICES, not the HIP selectors; a negative ordinal blocks."""
     env, backends, present, absent = case
     reason = _reason_with_masks(monkeypatch, env, backends)
     for _text in present:
@@ -3622,7 +3422,6 @@ def test_when_the_vulkan_selector_is_named_beside_the_node(monkeypatch, linux, c
 
 
 def test_the_two_topology_readers_agree_on_this_host():
-    """The shell and Python KFD readers must agree, asserted rather than fixed so it holds on any host."""
     lines = _install_sh_lines()
     script = "\n".join(
         [
@@ -3653,7 +3452,7 @@ def test_the_two_confirmed_render_node_readers_agree_on_this_host():
 
 
 def test_the_installer_kfd_arm_consults_the_same_fallback():
-    """The installer's KFD arm must use the same DRM fallback, as the two nodes may differ in group."""
+    """The KFD arm needs the DRM fallback too, as the two nodes may differ in group."""
     lines = _install_sh_lines()
     body = _shell_fn(lines, "_amd_nodes_closed_to_this_user")
     _kfd = body.index("= /dev/kfd ]")
@@ -3670,7 +3469,6 @@ def _loader_blame(
     searched = (),
     **env: str,
 ) -> "str | None":
-    """Each manifest's value says whether it still resolves to a library, since test paths never exist."""
     for var in _VK_OVERRIDE_VARS:
         monkeypatch.delenv(var, raising = False)
     for var, value in env.items():
@@ -3725,7 +3523,6 @@ _ICD_GONE = "/gone/radeon.json"
 ])
 # fmt: on
 def test_which_override_a_driverless_loader_blames(monkeypatch, case):
-    """Blames the override whose clearing restores a loadable driver, or both where neither alone does."""
     manifests, searched, env, blamed = case
     _answer = _loader_blame(monkeypatch, manifests, searched = searched, **env)
     if blamed is None:
@@ -3744,7 +3541,6 @@ def test_which_override_a_driverless_loader_blames(monkeypatch, case):
 ])
 # fmt: on
 def test_which_repair_the_no_driver_sentence_prescribes(monkeypatch, linux, tmp_path, case):
-    """Says reinstall only when the library is missing; a filter over a good manifest needs clearing."""
     library_present, env, present, absent = case
     _icd_manifest(tmp_path, "radeon_icd.json", present = library_present)
     reason = _vulkan_node_hint_under_icd_list(
@@ -3757,7 +3553,6 @@ def test_which_repair_the_no_driver_sentence_prescribes(monkeypatch, linux, tmp_
 
 
 def _repair_user_under(id_stub: str) -> str:
-    """Runs install.sh's own _amd_repair_user assignment under a stubbed id, so reverting it fails."""
     lines = _install_sh_lines()
     i = _install_sh_anchor(lines, "_amd_repair_user=$(id -un")
     script = "\n".join([id_stub, lines[i].strip(), 'printf "%s" "$_amd_repair_user"'])
@@ -3772,13 +3567,12 @@ def _repair_user_under(id_stub: str) -> str:
 ])
 # fmt: on
 def test_which_account_the_installer_names(case):
-    """GNU id prints the uid and exits 1 for an unknown one, so an empty fallback never runs."""
     id_stub, named = case
     assert _repair_user_under(id_stub) == named
 
 
 def _topology_state(monkeypatch, tmp_path, entries: "dict[str, str | None]"):
-    """Redirects os.listdir and open on the module, since a global open patch recurses through pathlib."""
+    """Patches the module's os.listdir and open: a global open patch recurses via pathlib."""
     real = tmp_path / "nodes"
     for name, body in entries.items():
         node = real / name
@@ -3814,14 +3608,7 @@ def _topology_state(monkeypatch, tmp_path, entries: "dict[str, str | None]"):
 ])
 # fmt: on
 def test_what_an_unreadable_topology_node_answers(monkeypatch, tmp_path, case):
-    """The CPU node opens and the GPU node does not: one entry short of "names none". False
-    there drops /dev/kfd from the closed list, so a host whose KFD is owned by video and whose
-    render node is owned by render is told to join render alone and left with KFD shut -- the
-    node the ROCm caller actually needs. install.sh states the same rule for the same
-    decision: a topology that could not be READ is not one that named another vendor. The
-    controls keep the fix from becoming "never answer False", which would let an NVIDIA-only
-    host whose KFD nodes all read as 4318 claim an AMD card, and confirm that one AMD node
-    answers True however many siblings failed."""
+    """Unknown must be None: False would drop /dev/kfd."""
     entries, state = case
     assert _topology_state(monkeypatch, tmp_path, entries) is state
 
@@ -3840,7 +3627,6 @@ def test_what_an_unreadable_topology_node_answers(monkeypatch, tmp_path, case):
     ],
 )
 def test_the_loader_filters_are_an_allowlist_then_a_denylist(monkeypatch, select, disable, allowed):
-    """VK_LOADER_DRIVERS_DISABLE is checked before VK_LOADER_DRIVERS_SELECT, so a denylist wins."""
     monkeypatch.setenv("VK_LOADER_DRIVERS_SELECT", select)
     monkeypatch.setenv("VK_LOADER_DRIVERS_DISABLE", disable)
     assert amd._vulkan_loader_allows("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json") is allowed
@@ -3865,7 +3651,7 @@ def _lacking(monkeypatch, *, topology, confirmed_drm, kfd_present, render_presen
 ])
 # fmt: on
 def test_when_a_missing_kfd_is_reported_as_missing(monkeypatch, case):
-    """Confirmed DRM names an AMD render node even when sysfs hides KFD, so /dev/kfd is reported missing."""
+    """Confirmed DRM proves AMD even when sysfs hides KFD."""
     topology, confirmed_drm, lacks = case
     assert (
         _lacking(
@@ -3880,9 +3666,6 @@ def test_when_a_missing_kfd_is_reported_as_missing(monkeypatch, case):
 
 
 def test_the_wording_does_not_claim_a_loaded_driver_it_cannot_prove(monkeypatch):
-    """The masked-topology route has not read the amdkfd driver's own sysfs, so it must not
-    say the kernel driver is loaded and a reinstall is pointless. The confirmed-topology route
-    still does, which is the control."""
     monkeypatch.setattr(amd, "_amd_nodes_the_runtime_lacks", lambda **_k: [amd._KFD_NODE])
     monkeypatch.setattr(amd, "amd_nodes_closed_to_this_user", lambda **_k: [])
 
@@ -3903,7 +3686,6 @@ def test_the_wording_does_not_claim_a_loaded_driver_it_cannot_prove(monkeypatch)
 ])
 # fmt: on
 def test_the_message_ends_with_the_command_a_user_pastes(monkeypatch, case):
-    """The command ends the message, so a user copying it to end of line does not pick up the next word."""
     lacks, also_present = case
     monkeypatch.setattr(amd, "amd_nodes_closed_to_this_user", lambda **_k: ["/dev/dri/renderD128"])
     monkeypatch.setattr(amd, "_amd_nodes_the_runtime_lacks", lambda **_k: lacks)

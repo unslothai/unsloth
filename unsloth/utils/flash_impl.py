@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FA4/FA3 flash only inside trainer.train(), with no dropout, supported head dims and a probe
-matching torch flash (FA4 raises, not falls back); UNSLOTH_FLASH_ATTENTION_IMPL selects."""
 
 import contextlib
 import functools
@@ -42,13 +40,11 @@ _SUBCONFIG_KEYS = (
     "language_config",
 )
 FLASH_IMPL_STATE = {"active": None, "reason": None, "verdicts": {}, "logged": set()}
-# H100: FA3 / FA4 kernels are faster but cost ~60 / ~110 us more host time per forward; at 8K tokens / step
-# hidden 1024 trains 2 to 7% slower on FA3, hidden 2048 to 4096 0.3 to 1.8% faster.
+# On Hopper, FA3 / FA4 host overhead outweighs the faster kernels at small hidden sizes.
 _HOPPER_AUTO_MIN_HIDDEN = 2048
 _logger = logging.getLogger(__name__)
 
-# B200/FA4: ~0.1 ms extra host time per call makes short-document packed SFT 8-11% slower than bundled flash.
-# 1024 matches attention_dispatch._VARLEN_CUDNN_MAX_MEAN_LEN.
+# Must match attention_dispatch._VARLEN_CUDNN_MAX_MEAN_LEN.
 _BLACKWELL_AUTO_MIN_MEAN_DOC_LEN = 1024
 
 
@@ -170,8 +166,7 @@ except Exception:
 
 
 def active_flash_impl():
-    """ "FA4" / "FA3" while one is swapped in behind torch's flash op, else None. A plain attribute read:
-    traced code guards on the name, so activating or restoring an impl retraces instead of reusing a graph."""
+    """Must stay a plain attribute read so traced code guards on it and retraces."""
     active = getattr(_TORCH_FLASH_REGISTRY, "_FLASH_ATTENTION_ACTIVE", None)
     return None if active is None else active[0]
 
@@ -344,8 +339,7 @@ def _run_case(case, device):
         gqa, k_in, v_in = {"enable_gqa": True}, k, v
     else:
         gqa, k_in, v_in = {}, k.repeat_interleave(ratio, dim = 1), v.repeat_interleave(ratio, dim = 1)
-    # torch 2.15's varlen_attn takes cuDNN first wherever it is eligible (sm90 / sm100), and no impl
-    # replaces cuDNN: pin flash so the probe runs the op FA4 / FA3 take over (and the bundled reference).
+    # torch 2.15's varlen_attn prefers cuDNN, which no impl replaces, so pin flash.
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     with torch.enable_grad(), sdpa_kernel(SDPBackend.FLASH_ATTENTION):
@@ -429,8 +423,7 @@ def _probe_error(impl, cases, activate, restore):
 
 
 def maybe_activate_flash_attention_impl(model = None, mean_document_length = None):
-    """Returns the active impl or None. Never call while a backward is pending.
-    mean_document_length: float, lazy callable (sm100 auto only) or None if unknown."""
+    """Never call while a backward is pending."""
     requested = _requested()
     registry = _registry()
     if requested is None or registry is None:

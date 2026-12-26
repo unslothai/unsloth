@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tokenizer-based audio_type; lives in utils so the cache scanner avoids importing utils/models"""
-
 from __future__ import annotations
 
 import json
@@ -12,6 +10,8 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
+
+from utils.scan_listing import is_unlisted, scan_stat
 
 NATIVE_OUTPUT_AUDIO_TYPES = frozenset(
     {
@@ -33,15 +33,12 @@ VALID_AUDIO_TYPES = (
     "audio_vlm",
 )
 
-# Emit speech; a chat turn sent to one comes back as audio, never as text.
 TTS_AUDIO_TYPES = frozenset({"snac", "csm", "bicodec", "dac"})
 GGUF_TTS_AUDIO_TYPES = frozenset({"snac", "bicodec", "dac"})
 OUTPUT_AUDIO_TYPES = TTS_AUDIO_TYPES | NATIVE_OUTPUT_AUDIO_TYPES
 
 
 def _count_prefix_exceeds(tokens, prefix: str, threshold: int) -> bool:
-    """``sum(...) > threshold``, but stopping at the answer: summing counted all 28k of
-    Orpheus's codes to settle a question the first 10,001 decide."""
     count = 0
     for token in tokens:
         if token.startswith(prefix):
@@ -51,7 +48,7 @@ def _count_prefix_exceeds(tokens, prefix: str, threshold: int) -> bool:
     return False
 
 
-# ORDER MATTERS: first match wins, so codec fingerprints precede audio_vlm; Orpheus has a stray <|audio|> and would be typed audio-input.
+# First match wins: codecs precede audio_vlm, since Orpheus has a stray <|audio|>.
 AUDIO_TOKEN_PATTERNS = {
     "csm": lambda tokens: "<|AUDIO|>" in tokens and "<|audio_eos|>" in tokens,
     "whisper": lambda tokens: "<|startoftranscript|>" in tokens,
@@ -63,11 +60,10 @@ AUDIO_TOKEN_PATTERNS = {
         and "<|text_end|>" in tokens
     ),
     "snac": lambda tokens: _count_prefix_exceeds(tokens, "<custom_token_", 10000),
-    # Generic, so last. Gemma 3n <audio_soft_token>; Gemma 4 <|audio|>, not csm's <|AUDIO|>.
     "audio_vlm": lambda tokens: "<audio_soft_token>" in tokens or "<|audio|>" in tokens,
 }
 
-# Every substring a pattern needs so text with none skips parsing; a codec missing its marker here goes undetected (test_audio_token_detection.py).
+# A codec missing its marker here goes undetected.
 AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
@@ -81,32 +77,28 @@ AUDIO_TOKEN_MARKERS = (
 AUDIO_TOKENIZER_CONFIG_PATHS = (
     "tokenizer_config.json",
     "LLM/tokenizer_config.json",
-    # transformers 5 tokenizer_configs drop added_tokens_decoder (LFM3-Omni); the processor still names its audio_token.
+    # transformers 5 may drop added_tokens_decoder; the processor still names audio_token.
     "processor_config.json",
 )
 
-# A codebook tokenizer runs to a few MB, and the inventory scan reads one per repo.
 _MAX_TOKENIZER_CONFIG_BYTES = 32 * 1024 * 1024
 
 
 def may_hold_audio_tokens(raw: str) -> bool:
-    """Raw-text check: a false True only costs the parse anyway; a false False misclassifies."""
-    # '"audio_token"' too: a JSON-escaped placeholder hides the markers from this raw scan.
+    """A false True only costs a parse; a false False misclassifies."""
+    # A JSON-escaped placeholder hides the markers from this raw scan.
     return '"audio_token"' in raw or any(marker in raw for marker in AUDIO_TOKEN_MARKERS)
 
 
 def declares_audio_token(tok_config: dict) -> bool:
-    """Whether a transformers 5 tokenizer_config names an audio placeholder in its top-level
-    audio_token (Gemma 4) instead of added_tokens_decoder."""
     token = tok_config.get("audio_token")
     return isinstance(token, str) and bool(token)
 
 
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
-    """The audio_type a parsed tokenizer_config fingerprints, or None."""
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
-    # Only beside a processor that takes input: LFM3-Omni's image processor, LFM3-Audio's feature extractor.
+    # Count audio_token only beside an image_processor or feature_extractor, i.e. when the model takes input.
     if isinstance(tok_config.get("audio_token"), str) and (
         tok_config.get("image_processor") or tok_config.get("feature_extractor")
     ):
@@ -119,7 +111,7 @@ def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     return None
 
 
-# Keep token order and strictness aligned with LlamaCppBackend._detect_audio_type_strict.
+# Keep aligned with LlamaCppBackend._detect_audio_type_strict.
 SNAC_PROBE_TOKEN_IDS = (128258, 128259)
 
 GGUF_AUDIO_CLASSIFIER_TOKENS = frozenset(
@@ -144,7 +136,7 @@ def classify_gguf_vocab_audio_type(tokens: set, snac_probe_is_codes: bool) -> Op
         return "csm"
     if "<|startoftranscript|>" in tokens:
         return "whisper"
-    # Match the serving detector: audio-input markers take precedence over codecs.
+    # Audio-input markers precede codecs, as in the serving detector.
     if "<audio_soft_token>" in tokens or "<|audio|>" in tokens:
         return "audio_vlm"
     if "<|bicodec_semantic_0|>" in tokens and "<|bicodec_global_0|>" in tokens:
@@ -155,22 +147,18 @@ def classify_gguf_vocab_audio_type(tokens: set, snac_probe_is_codes: bool) -> Op
 
 
 def is_audio_input_type(audio_type: Optional[str]) -> bool:
-    """True if an audio_type accepts audio input: whisper (ASR), audio_vlm (Gemma3n)."""
     return audio_type in ("whisper", "audio_vlm")
 
 
 def is_tts_audio_type(audio_type: Optional[str]) -> bool:
-    """True for speech codecs; audio_vlm is left out since Gemma 3n answers in text."""
     return audio_type in TTS_AUDIO_TYPES
 
 
 def is_output_audio_type(audio_type: Optional[str]) -> bool:
-    """True for a model that emits audio instead of a text chat response."""
     return audio_type in OUTPUT_AUDIO_TYPES
 
 
 def detect_local_tts_audio_type(directory) -> Optional[str]:
-    """Local-only TTS codec fingerprint, or None; Whisper and audio_vlm give None: they chat."""
     try:
         root = Path(directory)
         if not root.is_dir():
@@ -180,7 +168,9 @@ def detect_local_tts_audio_type(directory) -> Optional[str]:
     for tok_path in AUDIO_TOKENIZER_CONFIG_PATHS:
         tok_file = root / tok_path
         try:
-            st = tok_file.stat()
+            if is_unlisted(tok_file):
+                continue
+            st = scan_stat(tok_file)
             if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_TOKENIZER_CONFIG_BYTES:
                 continue
         except Exception:
@@ -191,7 +181,6 @@ def detect_local_tts_audio_type(directory) -> Optional[str]:
     return None
 
 
-# Kept per file version: a rewrite moves mtime/ctime/size/inode and misses.
 _TOKENIZER_AUDIO_TYPE_CACHE: "OrderedDict[tuple, Optional[str]]" = OrderedDict()
 _TOKENIZER_AUDIO_TYPE_CACHE_MAX = 4096
 _TOKENIZER_AUDIO_TYPE_LOCK = threading.Lock()
@@ -214,10 +203,9 @@ def _tokenizer_config_audio_type(tok_file: Path, st: os.stat_result) -> Optional
         raw = tok_file.read_text(encoding = "utf-8-sig")
         audio_type = classify_audio_tokens(json.loads(raw)) if may_hold_audio_tokens(raw) else None
     except OSError:
-        # Not cached: a failed read (EMFILE, EIO, a Windows sharing lock) can clear with no change to the file's stat.
+        # Not cached: a failed read can clear with no change to the file's stat.
         return None
     except Exception:
-        # Cached too: a writer that finishes the file moves its mtime or size, so this key misses.
         audio_type = None
     with _TOKENIZER_AUDIO_TYPE_LOCK:
         _TOKENIZER_AUDIO_TYPE_CACHE[key] = audio_type

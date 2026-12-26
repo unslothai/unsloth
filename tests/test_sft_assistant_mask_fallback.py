@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""assistant_only_loss fallback for chat templates TRL cannot train; ast-loaded, CPU-only."""
-
 from __future__ import annotations
 
 import ast
@@ -125,7 +123,7 @@ def test_applies_to_installed_trl():
 
 
 def test_older_zoo_keeps_trl_error():
-    # Without a Zoo that masks from the flag, TRL's error must stand rather than train on every token.
+    # Without a Zoo that masks from the flag, TRL's error must stand, or every token is trained on.
     with pytest.raises(ValueError):
         _run(_load(zoo_reads_flag = False)("__init__", TRL_SHAPED_INIT), _unsupported)
 

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The per-chunk autosave must not write back a message the server owns (the backend 409s).
- * Source guard pinning ordering, since the call site is an inline closure with no seam.
- */
+/** Autosave must not write back a server-owned message (the backend 409s). */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

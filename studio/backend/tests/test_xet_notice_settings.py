@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Notice count must survive port changes: per-origin localStorage counts separately for each port."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ def test_three_are_granted_and_the_fourth_is_not():
 
 
 def test_the_count_outlives_the_process_that_wrote_it():
-    """A restart, on any port, must not hand out three more."""
     for _ in range(2):
         assert xet.reserve_xet_notice()["granted"] is True
 
@@ -36,7 +33,7 @@ def test_the_count_outlives_the_process_that_wrote_it():
 
 
 def test_concurrent_reservations_never_exceed_the_limit():
-    """Reserve is one transaction, since a split read and write lets both callers be granted."""
+    """A split read and write would let both callers be granted."""
     results: list[bool] = []
     lock = threading.Lock()
     start = threading.Barrier(8)
@@ -59,7 +56,7 @@ def test_concurrent_reservations_never_exceed_the_limit():
 
 
 def test_a_legacy_hint_raises_the_count_but_never_lowers_it():
-    """Migration from localStorage, upwards only: it must not win back sightings."""
+    """The localStorage hint only raises the count."""
     assert xet.reserve_xet_notice(seen_hint = 2)["shown"] == 3
     assert xet.reserve_xet_notice()["granted"] is False
 
@@ -74,7 +71,6 @@ def test_a_hint_at_or_over_the_limit_grants_nothing():
 
 
 def test_an_unreadable_stored_value_reads_as_a_fresh_install():
-    """A junk row must not wedge the notice off forever."""
     studio_db.upsert_app_settings({xet.XET_NOTICE_COUNT_KEY: "not a number"})
     assert xet.get_xet_notice_count() == 0
     assert xet.reserve_xet_notice()["granted"] is True
@@ -87,7 +83,6 @@ def test_an_unreadable_stored_value_reads_as_a_fresh_install():
 
 
 def test_the_stored_shape_is_a_plain_json_int():
-    """Other readers of app_settings should find a number, not a string."""
     xet.reserve_xet_notice()
     stored = studio_db.get_app_setting(xet.XET_NOTICE_COUNT_KEY, None)
     assert stored == 1

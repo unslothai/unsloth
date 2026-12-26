@@ -3,12 +3,10 @@
 
 function comparable(path: string): string {
   const slashed = path.replace(/\\/g, "/").replace(/\/+$/, "");
-  // Drive-letter and UNC paths are Windows, which ignores case.
+  // Windows drive and UNC paths ignore case.
   return /^([A-Za-z]:|\/\/)/.test(slashed) ? slashed.toLowerCase() : slashed;
 }
 
-/** Listed models per registered folder, counted from rows the inventory already holds. A model
- *  under two nested folders counts for the innermost one only. */
 export function countModelsPerFolder(
   folderPaths: readonly string[],
   modelPaths: readonly string[],

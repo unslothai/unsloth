@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""T4 and RTX 20 cards have no bf16. LTX-2.3 still takes its hosted fp8 text encoder there: the weights stay fp8
-and widen to the dtype the family computes in. CPU, tiny encoders."""
-
 from __future__ import annotations
 
 import json

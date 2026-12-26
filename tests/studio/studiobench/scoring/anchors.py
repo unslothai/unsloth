@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Declared anchor table, the only place a judgement of good is written; hashed into weights_id."""
-
 from __future__ import annotations
 
 import hashlib
@@ -13,8 +11,6 @@ from typing import Iterable, Mapping
 
 @dataclass(frozen = True)
 class MetricAnchor:
-    """One perceptual metric, its two anchors, its weight and its direction."""
-
     key: str
     unit: str
     good: float
@@ -93,11 +89,10 @@ METRIC_BY_KEY: Mapping[str, MetricAnchor] = {m.key: m for m in METRIC_ANCHORS}
 #: Log-spaced because aggregation integrates over log(tokens).
 RUNG_TOKENS: tuple[int, ...] = (1_000, 10_000, 100_000, 500_000, 1_000_000)
 
-#: Usable = clears this and no catastrophic metric; the onset rung is the portable headline.
 ONSET_SCORE_THRESHOLD = 50.0
 ONSET_METRIC_FLOOR = 10.0
 
-#: Below this weight coverage a rung is INCOMPLETE and scores 0, so crashing never outscores.
+# Below this weight coverage a rung scores 0, so crashing never outscores.
 MIN_WEIGHT_COVERAGE = 0.60
 
 DEFAULT_NOISE_FLOOR_PCT = 5.0
@@ -114,8 +109,6 @@ def _canonical_table() -> dict:
 
 
 def weights_id() -> str:
-    """Stable hash of every judgement in this file. Changing any of it changes the id."""
-
     blob = json.dumps(_canonical_table(), sort_keys = True, separators = (",", ":"))
     return "w-" + hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 

@@ -195,8 +195,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const switchLinkTo = "/login";
   const switchLinkText = t("auth.backToLogin");
   const currentPassword = password || window.__UNSLOTH_BOOTSTRAP__?.password || "";
-  // First boot reuses the injected bootstrap password; the Current password field is only for the
-  // admin-forced change path.
+  // First boot reuses the injected bootstrap password.
   const hasBootstrapPassword = Boolean(window.__UNSLOTH_BOOTSTRAP__?.password);
   const changingFromSetupCode =
     !isLoginMode && sessionAccount(getAuthToken())?.isOwner === false;
@@ -337,8 +336,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       if (replaced) return;
       navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
     } catch (err: unknown) {
-      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the
-      // Unsloth home dir.
+      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the Unsloth home dir.
       const msg = err instanceof Error ? err.message : t("auth.failed");
       setError(msg);
     } finally {

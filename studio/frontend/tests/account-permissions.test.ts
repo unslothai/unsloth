@@ -212,8 +212,7 @@ test("the stored values keep their order and their names", () => {
 const NO_OS_SANDBOX = { pythonOsIsolated: false, terminalOsIsolated: false, backend: "bubblewrap" };
 const OS_SANDBOX = { pythonOsIsolated: true, terminalOsIsolated: true, backend: "bubblewrap" };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
-// The pick resolves the capability, then defers the popup with setTimeout(0): on a busy runner
-// that lands after a fixed 5ms tick. Wait for the effect itself, bounded, instead of a guess.
+// The pick defers the popup with setTimeout(0), so wait for the effect, not a fixed tick.
 const until = async (done: () => boolean, ms = 2000) => {
   const deadline = Date.now() + ms;
   while (!done()) {
@@ -252,8 +251,7 @@ function sandboxPicker(ui: ReturnType<typeof permissionUi>, onOsSandboxMissing?:
   // Heading (with Learn more beside it), then the levels.
   const [pickerHeading, levels] = content.props.children as [StubElement, StubElement[]];
   const [, learnMore] = pickerHeading.props.children as [StubElement, StubElement];
-  // Listed weakest first; the stub JSX runtime drops keys, so rows go by position.
-  // Disabled leads the list only under Full access.
+  // Rows go by position.
   const order = levels.length === 3 ? ["off", "low", "high"] : ["low", "high"];
   assert.equal(levels.length, order.length);
   const level = (value: string) => levels[order.indexOf(value)];

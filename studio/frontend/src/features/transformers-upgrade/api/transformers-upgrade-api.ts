@@ -28,7 +28,6 @@ interface TransformersUpgradeCheckResponse {
   install_breaks_exact_resume?: boolean;
 }
 
-/** Pre-load consent gate for callers without chat's /validate; options pin the snapshot. */
 export async function checkTransformersUpgrade(
   modelName: string,
   hfToken?: string | null,
@@ -60,7 +59,6 @@ export async function checkTransformersUpgrade(
   return {
     upgrade,
     requiresTrustRemoteCode: Boolean(data.requires_trust_remote_code),
-    // Older backends send only the auto_map answer, which used to mean both.
     customCodeFallback: Boolean(
       data.custom_code_fallback ?? data.requires_trust_remote_code,
     ),
@@ -75,21 +73,13 @@ interface InstallLatestTransformersResponse {
   success: boolean;
   version: string;
   message: string;
-  /** Set even on a structured failure, so callers can restore their model state. */
   model_unloaded?: boolean;
-  /** On a version mismatch, the newer release Retry should use. */
   latest_version?: string | null;
-  /** On a version-mismatch failure: transformers main's current version. */
   latest_main_version?: string | null;
-  /** An automatic install was not attempted: ask the user; `message` says why. */
   requires_consent?: boolean;
-  /** Package scan verdict for a PyPI install; "flagged" installs are refused. */
   scan_status?: "clean" | "review" | "flagged" | null;
 }
 
-/** Synchronous, can take minutes. `forceCancelActive` carries the user's "stop N chats" answer;
- * without it the install 409s on those chats. `auto` installs without the user's confirmation,
- * which the server allows only for a PyPI release whose package scan is clean. */
 export async function installLatestTransformers(
   version: string,
   forceCancelActive = false,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel plan derivation, refusals, and a simulated-TP oracle (summed shard copies), fp32 CPU."""
-
 import copy
 import importlib.util
 import os
@@ -27,7 +25,7 @@ def _load_tp():
     models = types.ModuleType("unsloth.models")
     models.__path__ = [os.path.join(REPO, "unsloth", "models")]
     for package in (pkg, models):
-        # A spec, so a later importlib.util.find_spec("unsloth") in the same session does not raise.
+        # A spec, so a later importlib.util.find_spec("unsloth") in this session does not raise.
         package.__spec__ = importlib.machinery.ModuleSpec(package.__name__, None, is_package = True)
         package.__spec__.submodule_search_locations = package.__path__
     sys.modules.setdefault("unsloth", pkg)
@@ -45,7 +43,6 @@ tpn = _load_tp()
 
 
 def skip_unsupported(arch):
-    """transformers 4.x StableLmAttention reshapes with hidden_size (the global width): apply refuses it."""
     import transformers
     if arch == "stablelm" and int(transformers.__version__.split(".")[0]) < 5:
         pytest.skip("transformers 4.x StableLM attention is refused (test_stablelm_4x_is_refused)")
@@ -63,7 +60,6 @@ OLMO2 = "hf-internal-testing/tiny-random-Olmo2ForCausalLM"
 QWEN3_MOE = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
 DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
 
-# Archs that shard at tp = 2 (config overrides make every count divisible where the tiny repo is not).
 ARCHS = {
     "llama": (LLAMA, {}),
     "llama_bias": (LLAMA, {"attention_bias": True, "mlp_bias": True}),  # row biases: added once
@@ -97,7 +93,7 @@ def build(
         setattr(text, key, value)
     config._attn_implementation = "eager"
     torch.manual_seed(seed)
-    if model_class is None:  # a class name: families with no causal LM auto class (Qwen3-VL-MoE)
+    if model_class is None:  # A class name, for families with no causal LM auto class.
         model = AutoModelForCausalLM.from_config(config, torch_dtype = torch.float32)
     else:
         model = getattr(transformers, model_class)._from_config(config, torch_dtype = torch.float32)
@@ -109,6 +105,9 @@ def build(
                 p.add_(torch.randn_like(p) * 0.1)
     if not lora:
         return model.eval()
+    from unsloth.import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+    fix_peft_torchao_missing_tensor_subclass()  # The stub package runs no import fixes; PEFT 0.18 asks torchao for a class it lost.
     from peft import LoraConfig, get_peft_model
 
     kwargs = dict(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
@@ -134,8 +133,6 @@ def _batch(
 
 
 class _SimRegion(torch.nn.Module):
-    """tp shard copies of one region, outputs summed (reduce_from_tp) plus the row bias added once."""
-
     def __init__(self, copies, row_bias):
         super().__init__()
         self.copies = torch.nn.ModuleList(copies)
@@ -195,7 +192,6 @@ def simulate(
     tp,
     user_plan = None,
 ):
-    """A copy of `model` whose regions run as tp summed shard copies, and the plan used."""
     sim = copy.deepcopy(model)
     plan = tpn.derive_tp_plan(sim, tp, user_plan)
     for region in plan.regions:
@@ -212,7 +208,6 @@ def simulate(
 
 
 def _sim_grads(sim, plan, tp):
-    """{param path relative to the unwrapped model: full gradient} reassembled from the shard copies."""
     grads = {}
     inner = tpn._unwrap(sim)
     for region in plan.regions:
@@ -274,9 +269,7 @@ def test_simulated_tp_matches_unsharded(arch):
         if key in got:
             torch.testing.assert_close(got[key], ref[key], rtol = 1e-4, atol = 1e-6, msg = key)
     if arch == "qwen3":
-        assert any(
-            k.endswith("q_norm.weight") for k in got
-        )  # the per-head norm grad sum was compared
+        assert any(k.endswith("q_norm.weight") for k in got)
 
 
 @pytest.mark.parametrize("tp", [2, 4])
@@ -292,7 +285,6 @@ def test_simulated_tp_gqa_widths(tp):
 
 
 def test_mutation_unsummed_replicated_factor_fails():
-    """Dropping the tp sum of a replicated factor's gradient (taking one copy's partial) is caught."""
     model = build(LLAMA)
     ids = _batch(model)
     _loss(model, ids)[0].backward()
@@ -310,8 +302,7 @@ def test_mutation_unsummed_replicated_factor_fails():
 
 
 def _head_dim(text):
-    # An explicit head_dim wins over hidden_size // heads: the tiny Phi3 repo now sets head_dim = 8 with
-    # hidden_size 8 and 4 heads, so the fused qkv is (32, 16, 16), not (8, 4, 4).
+    # An explicit head_dim wins over hidden_size // heads, as in the tiny Phi3 repo.
     return getattr(text, "head_dim", None) or text.hidden_size // text.num_attention_heads
 
 
@@ -387,7 +378,6 @@ def test_user_plan_overrides():
     assert tpn.derive_tp_plan(model, 2, plan).source == "user"
     with pytest.raises(ValueError, match = "unknown tensor parallel style"):
         tpn.derive_tp_plan(model, 2, {**plan, "layers.*.mlp.down_proj": "diagonal"})
-    # A plan entry wins over the name rule; names fill what the plan leaves out.
     swapped = tpn.derive_tp_plan(model, 2, {**plan, "layers.*.mlp.up_proj": "rowwise"}).styles()
     assert swapped["model.layers.0.mlp.up_proj"] == "rowwise"
     missing = {k: v for k, v in plan.items() if "down_proj" not in k}
@@ -423,7 +413,7 @@ def test_local_heads_set_per_module_not_config():
     attn = tpn._unwrap(sim).get_submodule(plan.regions[0].path).copies[0]
     assert attn._unsloth_tp_heads == heads // 2 and attn._unsloth_tp_kv_heads == kv // 2
     assert attn.config.num_attention_heads == heads // 2  # Phi3 slices qkv with config heads
-    assert tpn._text_config(sim).num_attention_heads == heads  # shared config untouched
+    assert tpn._text_config(sim).num_attention_heads == heads
     assert tpn._text_config(model).num_attention_heads == heads
 
 
@@ -439,8 +429,7 @@ def test_shard_slice_unpermute_round_trip():
     "repo,overrides,tp,match",
     [
         (LLAMA, {"num_attention_heads": 4, "num_key_value_heads": 4}, 3, "num_attention_heads = 4"),
-        # num_key_value_heads that tp does not divide is replicated and spread over the query heads
-        # (test_tp_kv_replicated_gloo.py), except from a fused qkv projection.
+        # num_key_value_heads that tp does not divide is replicated, except from a fused qkv projection.
         (
             PHI3,
             {"hidden_size": 96, "num_attention_heads": 12, "num_key_value_heads": 6},
@@ -465,14 +454,14 @@ def test_moe_blocks_run_replicated():
 
 
 def test_attention_dropout_needs_the_eager_attention():
-    tpn.derive_tp_plan(build(LLAMA, {"attention_dropout": 0.1}), 2)  # eager: supported
+    tpn.derive_tp_plan(build(LLAMA, {"attention_dropout": 0.1}), 2)
     model = build(LLAMA, {"attention_dropout": 0.1})
     tpn._text_config(model)._attn_implementation = "sdpa"
     with pytest.raises(ValueError, match = "eager attention only"):
         tpn.derive_tp_plan(model, 2)
     model = build(LLAMA)
     model.get_base_model().model.layers[0].mlp.add_module("drop", torch.nn.Dropout(0.1))
-    tpn.derive_tp_plan(model, 2)  # dropout modules: supported
+    tpn.derive_tp_plan(model, 2)
 
 
 def test_refuses_dora_and_lora_bias():
@@ -492,8 +481,7 @@ def test_refuses_quantized_bases_and_accepts_trainable_ones():
     proj = region.projs[0].module
     weight, base = tpn._weight(proj)
     fp8 = weight.detach().to(torch.float8_e4m3fn)
-    # A float8 checkpoint weight shards on its scale blocks (tests/test_tp_fp8_gloo.py); one without a
-    # scale has nothing to cut with the weight and stays refused.
+    # A float8 weight shards on its scale blocks; without a scale it stays refused.
     with pytest.raises(
         ValueError, match = r"cannot shard the (fp8|float8) weight of 'p' .*no weight_scale_inv"
     ):
@@ -509,7 +497,6 @@ def test_refuses_quantized_bases_and_accepts_trainable_ones():
     gptq = type("QuantLinear", (torch.nn.Module,), {})()
     with pytest.raises(ValueError, match = "GPTQ"):
         tpn._refuse_base("p", proj, weight, gptq)
-    # Full finetuning: a trainable base weight shards like any other (tests/test_tp_full_finetune_gloo.py).
     tpn._refuse_base("p", proj, torch.nn.Parameter(weight.detach().clone()), base)
 
 
@@ -531,11 +518,11 @@ def test_stablelm_4x_is_refused():
     if int(transformers.__version__.split(".")[0]) >= 5:
         pytest.skip("transformers 5 StableLM attention follows the local heads")
     repo, overrides = ARCHS["stablelm"]
-    with pytest.raises(ValueError, match = "reshapes with hidden_size"):
+    with pytest.raises(ValueError, match = r"reshapes with (self\.)?hidden_size"):
         tpn.derive_tp_plan(build(repo, overrides), 2)
 
 
-# Phi3's fused qkv under a plan that calls it packed: the layout is still [q, kv, kv] (GQA: unequal parts).
+# Phi3's fused qkv planned as packed still has the [q, kv, kv] layout (unequal parts under GQA).
 PHI3_PACKED_PLAN = {
     "layers.*.self_attn.qkv_proj": "packed_colwise",
     "layers.*.self_attn.o_proj": "rowwise",
@@ -547,7 +534,7 @@ PHI3_PACKED_PLAN = {
 def test_fused_qkv_under_a_packed_plan_keeps_the_gqa_layout():
     model = build(PHI3)
     text = tpn._text_config(model)
-    assert text.num_key_value_heads < text.num_attention_heads  # the tiny Phi3 is GQA (4 / 2)
+    assert text.num_key_value_heads < text.num_attention_heads
     hd = _head_dim(text)
     q, kv = text.num_attention_heads * hd, text.num_key_value_heads * hd
     ids = _batch(model)
@@ -597,7 +584,7 @@ def test_refuses_forward_qat_and_activation_fake_quantizers():
     region = tpn.derive_tp_plan(model, 2).regions[0]
     proj = region.projs[0].module
     weight, base = tpn._weight(proj)
-    # torchao's NVFP4 / MX QAT linears fake-quantize inside forward() and carry no weight_fake_quantizer.
+    # torchao's NVFP4 / MX QAT linears fake-quantize in forward() and carry no weight_fake_quantizer.
     forward_qat = type("NVFP4FakeQuantizedLinear", (torch.nn.Linear,), {})(4, 4).requires_grad_(
         False
     )
@@ -613,7 +600,7 @@ def test_refuses_forward_qat_and_activation_fake_quantizers():
         ]
     except Exception:
         real_classes = []
-    for cls, cfg in real_classes:  # the real torchao classes (weights frozen, as under LoRA QAT)
+    for cls, cfg in real_classes:
         real = cls(32, 32, activation_config = cfg(), weight_config = cfg()).requires_grad_(False)
         assert getattr(real, "weight_fake_quantizer", None) is None
         with pytest.raises(ValueError, match = "QAT fake quantization"):
@@ -622,7 +609,7 @@ def test_refuses_forward_qat_and_activation_fake_quantizers():
     with pytest.raises(ValueError, match = "QAT fake quantization"):
         tpn._refuse_base("p", proj, weight, base)
     del proj.lora_A["default"].activation_fake_quantizer
-    tpn._refuse_base("p", proj, weight, base)  # plain LoRA passes
+    tpn._refuse_base("p", proj, weight, base)
 
 
 def test_refuses_modules_to_save_inside_a_region():
@@ -643,9 +630,9 @@ def test_region_hook_takes_the_forward_input_by_name():
     mlp._unsloth_tp_group = (
         None  # copy_to_tp's forward is the identity; the group is read in backward
     )
-    mlp._unsloth_tp_input = "x"  # what apply_tensor_parallel records for LlamaMLP.forward(self, x)
+    mlp._unsloth_tp_input = "x"
     h = torch.randn(1, 2, 16)
-    args, kwargs = tpn._region_pre_hook(mlp, (), {"x": h})  # mlp(x = h)
+    args, kwargs = tpn._region_pre_hook(mlp, (), {"x": h})
     assert args == () and torch.equal(kwargs["x"], h) and kwargs["x"] is not h
     attn = model.model.layers[0].self_attn
     assert tpn._input_name(mlp) == "x" and tpn._input_name(attn) == "hidden_states"
@@ -679,7 +666,6 @@ def _load_flex():
 
 
 def test_gemma2_softcapping_helpers_use_local_heads():
-    """Gemma2 softcapping helpers honour _unsloth_tp_heads over the config's global counts."""
     flex = _load_flex()
     import types as _types
 
@@ -717,15 +703,12 @@ def test_gemma2_softcapping_helpers_use_local_heads():
 
 
 def test_stub_packages_keep_valid_specs():
-    # Later tests in the same session (e.g. the fused-loss harness) call find_spec("unsloth").
     for name in ("unsloth", "unsloth.models"):
         assert sys.modules[name].__spec__ is not None, name
     importlib.util.find_spec("unsloth.models")
 
 
 def test_generated_trl_trainer_init_skips_for_inference_on_a_tp_model():
-    """The generated TRL trainers end __init__ with model.for_inference(); a tensor parallel trainer
-    (tp_native.tp_trainer_setup sets _unsloth_tensor_parallel) must skip it, every other trainer keeps it."""
     import re
     import textwrap
 

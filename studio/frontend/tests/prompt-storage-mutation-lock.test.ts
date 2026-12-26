@@ -33,11 +33,9 @@ test("locks are per row, so one row's save does not block another", () => {
   assert.deepEqual([...two].sort(), ["p1", "p2"]);
 });
 
-// The pane is keyed by row id, so a lock held inside it resets and a late PUT resurrects rows.
 test("a lock survives the row switch that unmounts the pane", () => {
   let held: LockSet = empty;
   [held] = acquire(held, "p1");
-  // Selecting p2 then p1 remounts the pane; the set does not.
   assert.equal(held.has("p1"), true, "the remounted pane would see no lock");
   const [, tookDelete] = acquire(held, "p1");
   assert.equal(tookDelete, false, "delete slipped past a save still in flight");
@@ -53,7 +51,6 @@ test("releasing an id nobody holds is a no-op on the same set", () => {
 });
 
 test("the detail panes do not own a mutation lock", async () => {
-  // Panes are keyed by entry.id, so a useState lock resets on every row switch.
   assert.doesNotMatch(
     PROMPT_STORAGE_DIALOG,
     /const \[pending, setPending\] = useState/,
@@ -68,7 +65,7 @@ test("the detail panes do not own a mutation lock", async () => {
   }
 });
 
-// React may defer a functional updater, so the ref, not the updater's outcome, decides.
+// React may defer a functional updater, so the ref decides the lock.
 test("the lock decides from the ref, not from a scheduled updater", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /const mutatingRef = useRef<ReadonlySet<string>>/);
   assert.match(
@@ -110,9 +107,7 @@ test("list drafts compare by items, not by identity", () => {
   assert.equal(sameListDraft({ name: "l", items: ["a"] }, submitted), false);
 });
 
-// Creates have no id to lock on yet; unguarded they duplicated and swallowed failures.
 test("both create paths are guarded and report failure", async () => {
-  // Forms are conditionally mounted, so the guard lives above them.
   assert.equal(
     PROMPT_STORAGE_DIALOG.split("= useCreateGuard();").length - 1,
     2,
@@ -138,7 +133,6 @@ test("both create paths are guarded and report failure", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /if \(creatingRef\.current\) return;/);
 });
 
-// Clearing the draft before refetch flashes the pre-save text.
 test("a save clears its draft only after the refreshed entry is in", async () => {
   assert.equal(
     PROMPT_STORAGE_DIALOG.split("await onRefresh();\n        onSaved(submitted);").length - 1,
@@ -170,7 +164,7 @@ test("a delete clears its selection only after the row is gone", async () => {
   );
 });
 
-// DialogContent is overflow-hidden, so a guessed min height clips controls on narrow dialogs.
+// DialogContent is overflow-hidden, so a guessed min height clips controls.
 test("the dialog body claims no height it has to guess", async () => {
   assert.doesNotMatch(
     PROMPT_STORAGE_DIALOG,
@@ -185,7 +179,6 @@ test("the dialog body claims no height it has to guess", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /grid-rows-\[minmax\(132px,30%\)_minmax\(272px,1fr\)\]/);
 });
 
-// Fields stay editable during a create, so only reset a draft that still matches.
 test("a create resets its draft only if it still holds what was sent", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /samePromptDraft\(prev, submitted\) \? emptyPromptDraft\(\) : prev/);
   assert.match(PROMPT_STORAGE_DIALOG, /sameListDraft\(prev, submitted\) \? emptyListDraft\(\) : prev/);
@@ -206,7 +199,6 @@ test("an empty draft does not match a submitted one", () => {
   assert.equal(sameListDraft({ name: "", items: ["", ""] }, { name: "l", items: ["a"] }), false);
 });
 
-// One textarea per item scales badly and lists hold 10000 items, so the editor must wait.
 test("an oversized list waits to be asked before mounting its editor", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /const EDITOR_ROW_LIMIT = \d+;/);
   const limit = Number(/const EDITOR_ROW_LIMIT = (\d+);/.exec(PROMPT_STORAGE_DIALOG)?.[1]);
@@ -229,7 +221,6 @@ test("an oversized list waits to be asked before mounting its editor", async () 
   }
 });
 
-// A create outlives its form, so completion only touches the view its form still owns.
 test("a finished create only moves the view its own form still owns", async () => {
   assert.equal(
     PROMPT_STORAGE_DIALOG.split("onCreated(id, submitted, mounted.current);").length - 1,
@@ -248,7 +239,6 @@ test("a finished create only moves the view its own form still owns", async () =
   );
 });
 
-// searchQuery is shared across tabs, so only correct the visible tab's selection.
 test("only the visible tab's selection is corrected", async () => {
   assert.match(PROMPT_STORAGE_DIALOG, /if \(activeTab === "prompts"\) \{\n\s+if \(filteredPrompts\.length === 0\)/);
   assert.match(PROMPT_STORAGE_DIALOG, /const selectTab = useCallback\(\(tab: Tab\) => \{/);
@@ -260,7 +250,7 @@ test("only the visible tab's selection is corrected", async () => {
   assert.doesNotMatch(PROMPT_STORAGE_DIALOG, /onClick=\{\(\) => setActiveTab\(tab\)\}/);
 });
 
-// StrictMode replays effect setup/cleanup, so the mounted flag must be set in setup.
+// StrictMode replays effect cleanup, so the mounted flag must be set in setup.
 test("the New form's mounted flag is set in effect setup", async () => {
   assert.equal(
     PROMPT_STORAGE_DIALOG.split("mounted.current = true;").length - 1,
@@ -274,7 +264,6 @@ test("the New form's mounted flag is set in effect setup", async () => {
   );
 });
 
-// Prompts and lists have independent ids, so lock keys are prefixed.
 test("a prompt and a list with one id do not share a lock", () => {
   let held: LockSet = new Set<string>();
   [held] = acquire(held, lockKey("prompt", "x"));

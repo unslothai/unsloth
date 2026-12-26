@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Colab OutStream lacks watch_fd_thread, so the console tee must survive logging.shutdown."""
-
 from __future__ import annotations
 
 import io
@@ -21,9 +19,7 @@ import run as run_mod  # noqa: E402
 
 
 class _ColabOutStream(io.TextIOBase):
-    """Stand-in for Colab's ipykernel OutStream built with ``watchfd=False``:
-    no ``watch_fd_thread`` and an unguarded ``close()`` that joins it
-    (ipython/ipykernel#867)."""
+    """Mimics Colab's OutStream with watchfd=False: close() raises (ipython/ipykernel#867)."""
 
     def __init__(self, name: str, sink: io.StringIO):
         self.name = name
@@ -42,18 +38,14 @@ class _ColabOutStream(io.TextIOBase):
         return False
 
     def close(self):
-        # Never set because watchfd=False -> AttributeError, exactly as Colab.
         self.watch_fd_thread.join()
 
     def __del__(self):
-        # Silence io.TextIOBase.__del__ calling the buggy close() at GC.
+        # Stops GC from calling the buggy close().
         pass
 
 
 class _WatchingOutStream(_ColabOutStream):
-    """OutStream with fd-watching ON: ``watch_fd_thread`` exists, close() is
-    well behaved and must keep working unchanged."""
-
     def __init__(self, name: str, sink: io.StringIO):
         super().__init__(name, sink)
         self.close_ran = False
@@ -65,9 +57,6 @@ class _WatchingOutStream(_ColabOutStream):
 
 
 class _AbslLikeHandler(logging.StreamHandler):
-    """Mirror of ``absl.logging.PythonHandler.close()``: close the captured
-    stream unless it is (still) one of the user-managed console streams."""
-
     def close(self):
         try:
             user_managed = (sys.stderr, sys.stdout, sys.__stderr__, sys.__stdout__)
@@ -84,7 +73,7 @@ class TestHardenConsoleClose:
     def test_neutralizes_watchfd_false_close(self):
         stream = _ColabOutStream("stdout", io.StringIO())
         with pytest.raises(AttributeError):
-            stream.close()  # baseline: the ipykernel #867 bug is real
+            stream.close()
 
         stream = _ColabOutStream("stdout", io.StringIO())
         run_mod._harden_console_close(stream)
@@ -107,7 +96,6 @@ class TestHardenConsoleClose:
             stream.close()
 
     def test_unrelated_attributeerror_still_propagates(self):
-        # Only ipykernel #867 is neutralized; a genuine missing attribute must still surface.
         class _Console:
             def close(self):
                 return self.not_a_real_attribute
@@ -169,8 +157,6 @@ class TestTeeStreamClose:
 
 
 class TestColabStartupRegression:
-    """An absl-style handler closing the orphaned OutStream in logging.shutdown must not crash startup."""
-
     def _make_console_and_handlers(self, monkeypatch):
         out_sink, err_sink = io.StringIO(), io.StringIO()
         out_stream = _ColabOutStream("stdout", out_sink)
@@ -205,7 +191,7 @@ class TestColabStartupRegression:
         monkeypatch.setattr(sys, "stdout", run_mod._TeeStream(sys.stdout, log_fh))
         monkeypatch.setattr(sys, "stderr", run_mod._TeeStream(sys.stderr, log_fh))
 
-        # uvicorn's dictConfig -> logging.shutdown closes the absl-like handlers over orphaned OutStreams.
+        # uvicorn's dictConfig runs logging.shutdown, which closes handlers over orphaned streams.
         logging.shutdown([weakref.ref(h) for h in handlers])
 
         print("post-startup-line")

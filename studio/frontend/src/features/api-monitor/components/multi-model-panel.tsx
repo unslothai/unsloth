@@ -25,7 +25,6 @@ const READ_FAILED = "Failed to read the multiple models setting";
 const SAVE_FAILED = "Failed to save the multiple models setting";
 const PANEL_OPEN_KEY = "unsloth_api_multi_model_panel_open";
 
-// Closed until opened: the switches sit out of the way on the API screen.
 function readPanelOpen(): boolean {
   try {
     return window.localStorage.getItem(PANEL_OPEN_KEY) === "1";
@@ -34,10 +33,7 @@ function readPanelOpen(): boolean {
   }
 }
 
-/**
- * The API screen's one-switch version of Settings > Keep multiple models loaded. Off by default.
- * Turning it on also lets requests pick the model, and lists the switching options beneath it.
- */
+/** Turning it on also lets requests pick the model. */
 export function MultiModelPanel(): ReactElement | null {
   const isOwner = useIsAccountOwner();
   const on = useChatRuntimeStore((state) => state.keepModelsLoaded);
@@ -87,7 +83,7 @@ export function MultiModelPanel(): ReactElement | null {
     setBusy(true);
     setError(null);
     try {
-      // "When they fit" is the safe on: it never evicts a model to make room for another.
+      // "fit" never evicts a model to make room for another.
       const saved = await updateMultiModelMode(
         next ? "fit" : "off",
         SAVE_FAILED,
@@ -113,7 +109,7 @@ export function MultiModelPanel(): ReactElement | null {
       <div className="flex flex-col">
         <SettingsRow
           label="Load multiple models"
-          // Always shown, so the options can be read before switching on; off, they show but are inert.
+          // Always shown so options are readable; while off they are inert.
           disclosure={{ open: panelOpen, onToggle: togglePanel }}
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={

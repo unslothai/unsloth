@@ -81,8 +81,7 @@ async def check(url, engine):
             await page.mouse.move(890, 50, steps = 6)
             await page.wait_for_timeout(300)
             assert await older.locator(TRIGGER).count() == 1, "focused reply lost its bar"
-            # Already focused (a click in the reply), then drag-select inside the card: the blur must not
-            # unmount it mid-selection.
+            # Drag-selecting in the card of an already focused reply must not unmount it on blur.
             await page.mouse.click(890, 50)
             await older.focus()
             await page.mouse.move(box["x"] + 20, box["y"] + 40, steps = 3)

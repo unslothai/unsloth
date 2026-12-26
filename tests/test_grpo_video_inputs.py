@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL builds forward kwargs from image / images only, so video prompts were scored as text."""
-
 import inspect
 import types
 
@@ -36,7 +34,6 @@ def test_arrow_none_keys_are_stripped_from_video_prompts_only():
         {"type": "text", "text": "What happens?"},
     ]
     assert video[0]["content"][1]["video"] is None, "the dataset row was mutated"
-    # a text row of a column that also holds videos carries the key too
     text_row = [{"role": "user", "content": [{"type": "text", "text": "hi", "video": None}]}]
     assert _unsloth_grpo_clean_video_prompts([text_row])[0][0]["content"] == [
         {"type": "text", "text": "hi"}
@@ -46,8 +43,7 @@ def test_arrow_none_keys_are_stripped_from_video_prompts_only():
 
 
 class _Processor:
-    """apply_chat_template stand in: video v of a prompt gets grid (1, 2, 2) * (v + 1) rows
-    filled with the prompt's id, so the expansion order can be read back."""
+    """Video v of a prompt gets grid (1, 2, 2) * (v + 1), rows filled with the prompt's id."""
 
     def __init__(self):
         self.calls = []
@@ -83,7 +79,6 @@ def _trainer(processor, use_vllm = False):
 
 @pytest.fixture
 def zoo_with_video_keys(monkeypatch):
-    """The helper refuses a zoo whose key tuple lacks video; present one that has it."""
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     keys = tuple(getattr(zoo, "GRPO_VISION_KEYS", ()))
     if "pixel_values_videos" not in keys:
@@ -125,7 +120,7 @@ def test_each_distinct_prompt_is_decoded_once_and_repeated_per_generation(zoo_wi
     ]
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     if hasattr(zoo, "grpo_video_bank_supported"):
-        # One copy per distinct prompt; every per-sample video indexes into it.
+        # The bank holds one copy per distinct prompt.
         assert out["pixel_values_videos"][:, 0].tolist() == [1.0] * 4 + [2.0] * 12
         assert out["video_bank_rows"].tolist() == [[0, 4], [0, 4], [4, 8], [8, 16], [4, 8], [8, 16]]
         owners = zoo.grpo_vision_chunks(out, 4, 4)[0]["pixel_values_videos"][:, 0].tolist()

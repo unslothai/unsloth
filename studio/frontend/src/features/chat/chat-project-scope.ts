@@ -3,7 +3,6 @@
 
 import { createContext, useContext } from "react";
 
-/** Read from context, not the store, so the composer's claim and the adapter's filing agree. */
 export const ChatProjectScopeContext = createContext<string | null>(null);
 
 export function useChatProjectScope(): string | null {

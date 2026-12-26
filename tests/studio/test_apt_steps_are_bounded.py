@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Each apt step must bound itself, since an unbounded one stalls silently until the job is cancelled."""
 
 from __future__ import annotations
 
@@ -14,32 +13,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 HELPER = ".github/scripts/retry-with-apt-lock.sh"
 
-# PyYAML reads the `on:` key as the boolean True.
+# PyYAML reads the `on:` key as True.
 ON = True
 
-# apt directly, or via `playwright install --with-deps` (scan_packages.py has an unrelated
-# flag of the same name).
 _APT = re.compile(r"\bapt-get\s+(?:update|install)\b|playwright\s+install\b[^\n]*--with-deps\b")
 
-# `release_dpkg_lock()` waits up to 24 * 5s, then kills the holder and sleeps 5.
+# release_dpkg_lock(): 24 * 5s wait, then kill and 5s sleep.
 LOCK_WAIT_SECONDS = 125
 
-# `prefer_fast_apt_mirror()` probes at most four mirrors for 5s each, once per job, and a
-# timed-out attempt costs a 2s pause to stop the orphaned apt-get.
+# Up to four mirror probes of 5s once per job; 2s to stop an orphaned apt-get.
 MIRROR_PROBE_SECONDS = 4 * 5
 ORPHAN_STOP_SECONDS = 2
 
-# Workflows whose apt calls cannot use the helper, each for a durable reason.
 EXEMPT_WORKFLOWS = {
-    # Runs apt in bare containers and WSL with no checkout, and deliberately without `sudo`.
+    # Runs apt in bare containers and WSL with no checkout, deliberately without `sudo`.
     "clean-machine-install-ci.yml",
 }
 
-# Steps that run apt as the thing under test.
 EXEMPT_STEPS = {
     ("clean-machine-install-ci.yml", "Take the transport away again"),
     ("desktop-app-clean-machine-ci.yml", "Install with NO dev tooling, only runtime libs"),
-    # Reads an apt command as data; never executes one.
+    # Reads an apt command as data; never executes it.
     ("release-desktop.yml", "Verify desktop updater and Linux package config"),
 }
 
@@ -51,7 +45,6 @@ def _workflows() -> list[Path]:
 
 
 def _steps(doc: dict) -> list[tuple[str, dict, dict]]:
-    """(job id, job, step) for every step with a `run:`, across every job."""
     out = []
     for job_id, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
@@ -72,17 +65,14 @@ def _apt_steps(path: Path) -> list[tuple[str, dict, dict]]:
 
 
 def _int_minutes(value: object) -> int | None:
-    """A `timeout-minutes:` that is an expression is not a number we can check."""
     return value if isinstance(value, int) else None
 
 
 def _worst_case_seconds(step: dict, run: str) -> int:
-    """Seconds the helper can burn before it gives up, from the step's own budget."""
     env = step.get("env") or {}
     attempts = env.get("RETRY_ATTEMPTS")
     per_attempt = env.get("RETRY_ATTEMPT_TIMEOUT")
 
-    # Also accepts inline `RETRY_ATTEMPTS=3 bash ...helper`.
     if attempts is None:
         inline = re.search(r"RETRY_ATTEMPTS=(\d+)", run)
         attempts = inline.group(1) if inline else None
@@ -90,7 +80,7 @@ def _worst_case_seconds(step: dict, run: str) -> int:
         inline = re.search(r"RETRY_ATTEMPT_TIMEOUT=(\d+)", run)
         per_attempt = inline.group(1) if inline else None
 
-    # The helper's defaults, kept in sync by test_helper_defaults_are_what_the_budgets_assume.
+    # Must match the helper's defaults.
     attempts = int(attempts) if attempts is not None else 3
     per_attempt = int(per_attempt) if per_attempt is not None else 480
 
@@ -126,7 +116,6 @@ def test_every_apt_step_bounds_itself(path: Path) -> None:
 
 @pytest.mark.parametrize("path", _workflows(), ids = lambda p: p.name)
 def test_the_retry_budget_fits_inside_the_step_timeout(path: Path) -> None:
-    """The retry budget must fit inside the step timeout, or the last attempt is silently cut off."""
     if path.name in EXEMPT_WORKFLOWS:
         return
     for job_id, _job, step in _apt_steps(path):
@@ -143,7 +132,6 @@ def test_the_retry_budget_fits_inside_the_step_timeout(path: Path) -> None:
 
 @pytest.mark.parametrize("path", _workflows(), ids = lambda p: p.name)
 def test_the_step_timeout_fits_inside_the_job_timeout(path: Path) -> None:
-    """The step timeout must fit inside the job timeout, or the job is killed before the step reports."""
     if path.name in EXEMPT_WORKFLOWS:
         return
     for job_id, job, step in _apt_steps(path):
@@ -161,7 +149,6 @@ def test_the_step_timeout_fits_inside_the_job_timeout(path: Path) -> None:
 
 @pytest.mark.parametrize("path", _workflows(), ids = lambda p: p.name)
 def test_a_workflow_that_calls_the_helper_reruns_when_the_helper_changes(path: Path) -> None:
-    """A paths-filtered workflow that calls the helper must list the helper in its paths filter."""
     doc = yaml.safe_load(path.read_text(encoding = "utf-8"))
     if not any(HELPER in step["run"] for _, _, step in _steps(doc)):
         return
@@ -182,7 +169,6 @@ def test_a_workflow_that_calls_the_helper_reruns_when_the_helper_changes(path: P
 
 
 def test_helper_defaults_are_what_the_budgets_assume() -> None:
-    """The helper's default retry and timeout values must match the worst-case budget arithmetic assumes."""
     source = (REPO_ROOT / HELPER).read_text(encoding = "utf-8")
     assert 'ATTEMPTS="${RETRY_ATTEMPTS:-3}"' in source
     assert 'ATTEMPT_TIMEOUT="${RETRY_ATTEMPT_TIMEOUT:-480}"' in source
@@ -193,7 +179,7 @@ def test_helper_defaults_are_what_the_budgets_assume() -> None:
 
 
 def test_the_helper_makes_apt_fail_fast() -> None:
-    """The helper must write apt's fail-fast options; an idle timeout never trips on a trickling socket."""
+    """An idle timeout never trips on a trickling socket."""
     source = (REPO_ROOT / HELPER).read_text(encoding = "utf-8")
 
     written = re.search(r'conf="(.*?)"\n', source, re.DOTALL)
@@ -208,7 +194,6 @@ def test_the_helper_makes_apt_fail_fast() -> None:
     ):
         assert option in conf, f"{HELPER} no longer sets {option}; it writes: {conf!r}"
 
-    # Well under apt's 120s default.
     match = re.search(r'APT_TIMEOUT="\$\{APT_ACQUIRE_TIMEOUT:-(\d+)\}"', source)
     assert match, f"{HELPER} does not define a default transfer timeout"
     assert int(match.group(1)) <= 30, (
@@ -216,8 +201,7 @@ def test_the_helper_makes_apt_fail_fast() -> None:
         f"default that a stalled mirror still eats the step budget"
     )
 
-    # Must be configured before the retry loop, or the first (stalling) attempt runs unconfigured.
-    # Bare call line, so the function definition and comment mentions don't match.
+    # The bare call line skips the function definition and comment mentions.
     configure = source.index("\nconfigure_apt_fail_fast\n")
     loop = source.index('for attempt in $(seq 1 "$ATTEMPTS")')
     assert configure < loop, (
@@ -225,7 +209,6 @@ def test_the_helper_makes_apt_fail_fast() -> None:
         f"attempt runs with apt's 120s idle timeout"
     )
 
-    # Best effort: a runner that cannot write the file must still run the command.
     assert "could not write" in source, (
         f"{HELPER} does not handle an unwritable apt config, so a runner that "
         f"refuses the write would fail before running the command at all"
@@ -233,7 +216,6 @@ def test_the_helper_makes_apt_fail_fast() -> None:
 
 
 def test_the_guard_is_not_vacuous() -> None:
-    """At least 10 workflows must match the apt detector, or the loops above pass by finding nothing."""
     found = {path.name: len(_apt_steps(path)) for path in _workflows() if _apt_steps(path)}
     assert (
         len(found) >= 10
@@ -242,7 +224,6 @@ def test_the_guard_is_not_vacuous() -> None:
 
 
 def test_install_deps_does_not_let_apt_retry_inside_the_attempt() -> None:
-    """`playwright install-deps` must not let apt retry; retries belong in the outer loop, not apt."""
     steps = [
         (f"{path.name}: {step.get('name', '<unnamed>')}", step)
         for path in _workflows()

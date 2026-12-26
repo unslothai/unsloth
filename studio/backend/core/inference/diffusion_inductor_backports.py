@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backport of torch 2.14 gcd multiple-of proof; probe-gated, not version-gated, and only turns
-False into True; UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS=0 disables."""
+"""Backports torch 2.14's gcd proof (probe-gated, only False to True); UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS=0 off."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ from typing import Any
 
 BACKPORTS_ENV = "UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS"
 
-# Mirrors torch 2.14 ``_MAX_SYMBOLS_FOR_EXPENSIVE_SYMPY_OPS`` / ``_MAX_ADD_TERMS_FOR_POLY_GCD``.
 _MAX_SYMBOLS = 20
 _MAX_ADD_TERMS = 20
 
@@ -30,7 +28,7 @@ def _gcd_proves_multiple(allocator: Any, numerator: Any, denominator: Any) -> bo
     if numerator == 0:
         return True
     try:
-        # sympy gcd is over the rationals: gcd((a + b) / 2, a + b) == a + b, so require integer polynomials.
+        # sympy gcd is over the rationals, so require integer polynomials.
         for expr in (numerator, denominator):
             if any(not number.is_integer for number in expr.atoms(sympy.Number)):
                 return False
@@ -71,7 +69,6 @@ def _gcd_proves_multiple(allocator: Any, numerator: Any, denominator: Any) -> bo
 
 
 def _stock_proves(allocator_cls: Any) -> bool:
-    """Whether this torch's own check already proves the canonical failing case (torch 2.14+)."""
     import sympy
 
     a, b = sympy.symbols("s0 s1", integer = True, positive = True)
@@ -80,7 +77,6 @@ def _stock_proves(allocator_cls: Any) -> bool:
 
 
 def install(logger: Any = None) -> bool:
-    """Idempotently patch ``SizeVarAllocator.statically_known_multiple_of``. True when the backport is active."""
     if backports_disabled():
         return False
     with _LOCK:
@@ -139,6 +135,5 @@ def is_installed() -> bool:
 
 
 def proof_available() -> bool:
-    """Whether inductor can prove the stream-merge divisibility: stock torch 2.14+ or this backport installed."""
     install()
     return is_installed() or bool(_STATE.get("not_needed"))

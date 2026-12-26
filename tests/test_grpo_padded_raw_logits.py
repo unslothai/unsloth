@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padded loop dispatches on width: real logits skip the lm_head matmul and scale/softcap."""
-
 from __future__ import annotations
 
 import ast
@@ -45,7 +43,6 @@ def _find_target_function(tree: ast.AST) -> ast.FunctionDef:
 
 
 def _find_padded_loop_with(function: ast.AST) -> ast.With:
-    """The ``with`` statement whose direct body holds the ``for ... in zipped_inputs`` loop."""
     found = [
         node
         for node in ast.walk(function)
@@ -75,7 +72,6 @@ def _extract_padded_loop_source() -> str:
 
 
 def _free_variables(block_source: str) -> set[str]:
-    """Names the block reads without ever binding them itself."""
     tree = ast.parse(block_source)
     loaded, stored = set(), set()
     for node in ast.walk(tree):
@@ -89,9 +85,6 @@ def _free_variables(block_source: str) -> set[str]:
 
 _BLOCK_SOURCE = _extract_padded_loop_source()
 _BLOCK_CODE = compile(_BLOCK_SOURCE, "<rl_replacements padded loop>", "exec")
-
-
-# The real unsloth_zoo helpers when available, eager mirrors when not.
 
 
 def _eager_chunked_hidden_states_selective_log_softmax(
@@ -148,7 +141,7 @@ def _eager_chunked_selective_log_softmax(
 
 
 def _load_helpers():
-    """Shipped helpers are torch.compiled, so each is smoke-called once on this file's shapes before use."""
+    """The shipped helpers are torch.compiled, so each is smoke-called before use."""
     try:
         from unsloth_zoo.rl_replacements import (
             chunked_hidden_states_selective_log_softmax as real_hidden,
@@ -181,7 +174,7 @@ _HELPER_HIDDEN, _HELPER_RAW, _HELPER_SOURCE = _load_helpers()
 
 
 class _StubModel:
-    """Honours logits_to_keep: the VLM arm passes it and slices assuming the forward already trimmed."""
+    """The VLM arm passes logits_to_keep and assumes the forward already trimmed."""
 
     def __init__(self, embedding, lm_head, returns_hidden_states):
         self.embedding = embedding
@@ -226,7 +219,6 @@ def _reference_logprobs(
     logit_scale_divide = 0.0,
     logit_softcapping = 0.0,
 ):
-    """Per-row expected result, computed independently with ``torch.log_softmax``."""
     logits = data.embedding[data.input_ids].to(data.lm_head.dtype) @ data.lm_head.t()
     if logit_scale_multiply != 0.0:
         logits = logits * logit_scale_multiply
@@ -261,7 +253,7 @@ def _build_namespace(
         "chunked_hidden_states_selective_log_softmax": _HELPER_HIDDEN,
         "chunked_selective_log_softmax": _HELPER_RAW,
         "device_synchronize": lambda *a, **k: None,
-        # The generated trainer gets this from rl.py's preamble, so the block resolves it here too.
+        # The generated trainer gets this from rl.py's preamble.
         "DEVICE_TYPE_TORCH": "cuda",
         "_get_inference_mode_context_manager": lambda _model: contextlib.nullcontext(),
         "model": stub,
@@ -313,7 +305,6 @@ def _run_padded_loop(
 
 
 def test_extracted_block_is_the_padded_loop():
-    """The lifted segment is the padded loop, located by shape and not by text search."""
     tree = ast.parse(_BLOCK_SOURCE)
     assert len(tree.body) == 1
     with_node = tree.body[0]
@@ -322,7 +313,6 @@ def test_extracted_block_is_the_padded_loop():
     assert len(loops) == 1
     assert isinstance(loops[0].iter, ast.Name) and loops[0].iter.id == _LOOP_ITERABLE
 
-    # Both arms must dispatch through the shared helper that consults UNSLOTH_RETURN_HIDDEN_STATES.
     dispatch_tests = [
         node
         for node in ast.walk(loops[0])
@@ -337,7 +327,6 @@ def test_extracted_block_is_the_padded_loop():
 
 
 def test_block_free_variables_are_all_stubbed():
-    """Every name the live block reads is supplied, so the exec cannot silently drift."""
     data = _make_data()
     namespace = _build_namespace(
         data,
@@ -363,7 +352,6 @@ def test_text_branch_with_raw_logits_matches_reference():
 
 
 def test_text_branch_with_hidden_states_matches_reference():
-    """The unchanged path: hidden states still go through the fused helper."""
     result = _run_padded_loop(returns_hidden_states = True, is_vlm = False)
     expected = _reference_logprobs(result.data, is_vlm = False)
     assert [call["width"] for call in result.stub.calls] == [_HIDDEN] * _BATCH
@@ -374,7 +362,6 @@ def test_text_branch_with_hidden_states_matches_reference():
     "returns_hidden_states", [True, False], ids = ["hidden_states", "raw_logits"]
 )
 def test_vlm_branch_matches_reference(returns_hidden_states):
-    """The VLM arm keeps its own slicing and stays correct at both widths."""
     result = _run_padded_loop(returns_hidden_states = returns_hidden_states, is_vlm = True)
     expected = _reference_logprobs(result.data, is_vlm = True)
     assert result.logprobs.shape == (_BATCH, _LOGITS_TO_KEEP)
@@ -383,7 +370,6 @@ def test_vlm_branch_matches_reference(returns_hidden_states):
 
 
 def test_temperature_is_applied_on_both_widths():
-    """Temperature is the one transform both helpers apply."""
     expected = _reference_logprobs(_make_data(), is_vlm = False, temperature = 0.7)
     for returns_hidden_states in (True, False):
         result = _run_padded_loop(
@@ -396,7 +382,7 @@ def test_temperature_is_applied_on_both_widths():
 
 @pytest.mark.parametrize("is_vlm", [False, True], ids = ["text", "vlm"])
 def test_raw_logits_skip_scale_and_softcap(is_vlm):
-    """Real logits are already scaled and softcapped by the forward; only hidden states still need it."""
+    """Real logits arrive already scaled and softcapped by the forward."""
     softcapping = 3.0
     data = _make_data()
     with_softcap = _reference_logprobs(data, is_vlm = is_vlm, logit_softcapping = softcapping)

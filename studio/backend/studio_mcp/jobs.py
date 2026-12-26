@@ -29,7 +29,6 @@ class Stop(NamedTuple):
     id: Optional[str]
 
 
-# read(caller, job_id, rows = ..., offset = ..., return_media = ..., preview_px = ...)
 Read = Callable[..., Awaitable[ToolResult]]
 Cancel = Callable[[Caller, Optional[str], bool], Awaitable[Stop]]
 
@@ -39,12 +38,9 @@ class Kind:
     name: str
     read: Optional[Read] = None
     cancel: Optional[Cancel] = None
-    # Seconds a caller not using wait_s should leave before asking again.
     poll_after_s: float = 15
-    # Without an id a read follows the current job rather than listing recent ones, so it can wait.
     follows_current: bool = False
     needs_id: Optional[str] = None
-    # False for a kind whose cancel stops whatever is running and takes no id.
     takes_id: bool = True
 
 
@@ -65,15 +61,12 @@ def kind_of(name: str) -> Kind:
     return kind
 
 
-# The least time follow gives its first read and, at the end of a wait, its rows read.
 FIRST_READ_S = 30
 LAST_READ_S = 5
-# Job statuses that mean the job is still going; a wait waits only on these.
 RUNNING = {"running", "queued", "in_progress", "created", "pending", "active", "cancelling"}
 
 
 def _moment(structured: Any) -> tuple[Any, Any, Any]:
-    # (status, phase, percent): a wait ends when the first two change. Export has no percent, only a phase.
     job = as_dict(structured)
     phase = as_dict(job.get("export")).get("phase") or as_dict(job.get("training")).get("phase")
     return job.get("status"), phase, job.get("progress_percent")
@@ -107,8 +100,6 @@ async def follow(
         )
 
     deadline = time.monotonic() + min(wait_s, loading.MAX_WAIT_S)
-    # Forwarded reads have no HTTP timeout, so each one here is bounded: the first by the wait (at
-    # least FIRST_READ_S), the polls and the final rows read by what is left of it.
     first = max(min(wait_s, loading.MAX_WAIT_S), FIRST_READ_S)
     try:
         result = await asyncio.wait_for(read(rows), timeout = first)
@@ -117,7 +108,6 @@ async def follow(
             f"Unsloth Studio did not report on the {name} job within {first:g} s; call get_job again"
         ) from None
     start = _moment(result.structured_content)
-    # A listing has nothing to wait on.
     waits = job_id is not None or kind.follows_current
     moved = polled = False
     while waits and start[0] in RUNNING:
@@ -126,15 +116,12 @@ async def follow(
             break
         await asyncio.sleep(min(loading.POLL_INTERVAL_S, left))
         try:
-            # Recipe rows are read once, for the answer, not on every poll; a read that stalls past
-            # the deadline ends the wait with the last answer.
             latest = await asyncio.wait_for(
                 read(None), timeout = max(deadline - time.monotonic(), 0.01)
             )
         except asyncio.TimeoutError:
             break
         except Exception:
-            # Like a load's progress poll: a failed read during the wait is skipped.
             continue
         result, polled = latest, True
         now = _moment(result.structured_content)
@@ -149,8 +136,7 @@ async def follow(
                 read(rows), timeout = max(deadline - time.monotonic(), LAST_READ_S)
             )
         except asyncio.TimeoutError:
-            pass  # The answer goes out without rows; the next get_job reads them.
-    # A wait that ended because the job moved on can be followed again at once.
+            pass
     return _with_poll_after(result, 0 if moved else kind.poll_after_s)
 
 

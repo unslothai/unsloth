@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Session threads and descriptors must be released; counts are polled until they settle."""
-
 from __future__ import annotations
 
 import gc
@@ -30,7 +28,6 @@ def _settled(
     expected: int = 1,
     timeout: float = 10.0,
 ) -> int:
-    """Discarded sessions close on the cleanup worker, so a check must wait for the close to land."""
     deadline = time.monotonic() + timeout
     while client.exited < expected and time.monotonic() < deadline:
         time.sleep(0.005)
@@ -197,7 +194,6 @@ def test_idle_sessions_are_reaped(monkeypatch, tiny):
 
 
 def test_shutdown_of_a_full_cache_is_bounded(monkeypatch, tiny):
-    """Shutdown of a full session cache must stay bounded; it runs on the request thread."""
     monkeypatch.setattr(mcp_client, "_MAX_SESSIONS", 16)
     for i in range(16):
         call_tool_sync(HTTP_URL, None, "t", {}, scope = f"chat-{i}")

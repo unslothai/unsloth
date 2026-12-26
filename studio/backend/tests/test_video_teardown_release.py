@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video teardown frees the old pipeline's components even when the pipeline object outlives it (a load replacing
-the resident model kept ~35 GB of pinned / host copies of MiniMax-H3 held through its own sizing on a 52 GB host)."""
-
 from __future__ import annotations
 
 import gc

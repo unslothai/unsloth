@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The permission wrapper waits for a just-stopped server to let go of auth.db.
-
-The Windows UI lane stops its own server and then calls run-studio-permission-browser.sh on the
-same UNSLOTH_STUDIO_HOME. A killed server on Windows can hold auth.db open for a few seconds, so
-the wrapper's `rm -rf "$studio_home/auth"` failed with "Device or resource busy" and, under
-`set -e`, failed the lane after every suite had passed (run 39669502772).
-"""
+"""A killed server on Windows can hold auth.db open for a few seconds."""
 
 from __future__ import annotations
 
@@ -43,7 +37,6 @@ def _run(
     busy_calls: int,
     tries: int = 30,
 ) -> tuple[subprocess.CompletedProcess, int]:
-    """Runs the script's wipe_auth with an rm that reports a busy file for its first calls."""
     assert BASH, "bash is required to run the wrapper's own code"
     shims = tmp_path / "bin"
     shims.mkdir()

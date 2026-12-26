@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention on every card of a multi-GPU load: a CFG-parallel replica or a layer split runs the strided
-processors on the selection's second card, where the op runs the kernel only once that card passed its own check."""
-
 from __future__ import annotations
 
 import types
@@ -40,7 +37,6 @@ class _Attention(torch.nn.Module):
 
 
 def _two_cards(monkeypatch, secondaries = (1,)):
-    """Two fake sm_89 cards and a selection of the load's card 0 plus ``secondaries``; ``_check`` records each card."""
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -89,9 +85,7 @@ def test_strided_install_checks_every_card_of_the_selection(monkeypatch):
     dit.blocks = torch.nn.ModuleList([_Attention(2, 64)])
     assert I.install_int8_attention(dit, device = "cuda:0", dtype = torch.bfloat16, force = True) == 1
     assert {c for c, _ in checked} == {0, 1}
-    # the replica / second-card blocks run the kernel, not native attention
     assert I._verified(*_qkv(0)) and I._verified(*_qkv(1))
-    # the race stays the load card's: the second card only takes the accuracy check
     assert all(not timed for c, timed in checked if c == 1)
 
 
@@ -145,15 +139,12 @@ def test_real_two_cards_strided_install_verifies_card_1(monkeypatch):
 
 
 class _Router:
-    """What an armed CFG-parallel router leaves on its denoiser (``_unsloth_cfg_router``)."""
-
     disabled_reason = None
     secondary = torch.device("cuda", 1)
 
 
 def test_strided_install_outside_a_load_checks_the_cfg_replica_card(monkeypatch):
-    """The deferred speed profile re-installs attention at the 3rd image, outside the load's selection scope: the card
-    an armed CFG-parallel replica runs on still gets its check, so the replica does not fall back to native."""
+    """The deferred speed profile re-installs attention outside the load's selection scope."""
     checked = _two_cards(monkeypatch)
     monkeypatch.setattr(mg, "current_selection", lambda: None)
     dit = torch.nn.Module()
@@ -162,7 +153,6 @@ def test_strided_install_outside_a_load_checks_the_cfg_replica_card(monkeypatch)
     assert I.install_int8_attention(dit, device = "cuda:0", dtype = torch.bfloat16, force = True) == 1
     assert {c for c, _ in checked} == {0, 1}
     assert I._verified(*_qkv(1))
-    # a disabled router runs no replica: nothing to check there
     checked.clear()
     I._VERDICTS.clear()
     dit._unsloth_cfg_router.disabled_reason = "uninstalled"

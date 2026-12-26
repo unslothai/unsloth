@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""load_model's pre-load guards in their fixed order: a managed download is waited on, never refused, and only a partial variant Unsloth Studio is not downloading is refused. Checkpoint and export loads skip both and carry is_lora."""
-
 import pytest
 
 from studio_mcp import loading, model_downloads
@@ -46,8 +44,6 @@ def _load(
 
 
 def test_an_attach_to_a_load_in_flight_comes_before_any_download_wait(monkeypatch):
-    # Guard 1 (attach) wins: a chat load of the same model already running is followed, and the
-    # download it may still be finishing is never read, waited on or refused.
     loading_now = {"loading": [QWEN], "serving": [], "loaded": []}
     loaded = {
         "loading": [],
@@ -68,7 +64,6 @@ def test_an_attach_to_a_load_in_flight_comes_before_any_download_wait(monkeypatc
 
 
 def test_a_managed_download_is_waited_on_then_loaded_not_refused(monkeypatch):
-    # The variant reads partial while the manager writes it, then complete.
     result, studio, sent = _load(monkeypatch, [PARTIAL, DONE], ["running", "running", "complete"])
     assert result.get("isError") is not True, result
     assert len(sent) == 1
@@ -84,7 +79,6 @@ def test_an_unmanaged_partial_variant_is_still_refused(monkeypatch):
 
 
 def test_a_download_that_outlasts_the_wait_is_reported_with_its_id(monkeypatch):
-    # The wait runs inside the load job: wait_s ends the call, not the wait, and the job names the download.
     result, _studio, sent = _load(monkeypatch, [PARTIAL], ["running"], {"wait_s": 1})
     out = result["structuredContent"]
     assert result.get("isError") is not True and sent == []
@@ -97,7 +91,6 @@ def test_a_download_that_outlasts_the_wait_is_reported_with_its_id(monkeypatch):
 
 @pytest.mark.parametrize("name,lora", [("qwen-lora", True), ("qwen-lora-2/checkpoint-30", False)])
 def test_a_checkpoint_skips_both_guards_and_carries_is_lora(monkeypatch, name, lora):
-    # The fallback records every call, so a Hub lookup for the ref: handle would show up here.
     result, studio = run_tool(
         monkeypatch, trained_routes(), "load_model", {"checkpoint": name}, fallback = {}
     )

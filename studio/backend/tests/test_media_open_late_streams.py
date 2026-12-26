@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPEG and FLV files name their streams only once they are read. PyAV before 19 sizes its copy of ``options`` before
-that and frees it after, by the new count: a crash of the whole process, for any upload of such a file."""
+"""PyAV before 19 can crash the process on MPEG/FLV uploads opened with options."""
 
 from __future__ import annotations
 

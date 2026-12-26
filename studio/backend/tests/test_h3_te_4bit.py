@@ -153,8 +153,7 @@ def test_the_int8_file_still_loads_through_the_same_loader(monkeypatch, tmp_path
 def test_the_int8_conditioner_stays_finite_in_fp16_where_the_card_has_no_bf16(
     monkeypatch, tmp_path
 ):
-    """sm75 loads the conditioner in fp16: the int8 modules scale the weight before the matmul, as their fp16
-    contract says, so the unscaled int8 sum (here past 65504) never reaches the fp16 output."""
+    """int8 scales weights before the matmul so fp16 cannot overflow."""
     path, ref = _write_file(tmp_path, norm_gain = 64.0)
     enc = _load(monkeypatch, tmp_path, "int8", path, dtype = torch.float16)
     assert enc is not None

@@ -71,15 +71,13 @@ _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
-# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request. A name
-# in Latin letters is one, also where the text around it has no spaces or joins a letter to it.
+# A number with a point (1.16) is one word; so is a Latin-letter name, even inside unspaced text.
 _NAME = rf"[{LATIN}][{LATIN}\d]*(?:['’][{LATIN}\d]+)?"
 _TOKEN = re.compile(
     rf"{_NAME}|[{UNSPACED}]+|\d+(?:[.,:]\d+)+|\d+{_NAME}"
     rf"|[^\W_{LATIN}{UNSPACED}]+(?:['’][^\W_]+)?"
 )
 _UNSPACED_RUN = re.compile(rf"[{UNSPACED}]+")
-# Next to one of these a word goes on.
 _WORD_CHAR = rf"[^\W{UNSPACED}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
 # From a line's start only: tried at each character, one long run of spaces takes quadratic time.
@@ -132,7 +130,6 @@ class _Exchange(NamedTuple):
     note: str
     # The body without the notice of where it was cut.
     text: str
-    # What that notice said.
     cut: str = ""
     # Of a page read: its address, and (start, end, characters of the page).
     url: str = ""
@@ -172,8 +169,7 @@ class _Line(NamedTuple):
     # One line of what the call printed, and what a short mention of the call adds of it.
     printed: str = ""
     said: str = ""
-    # The whole address of a page that was read to its end in one go, and as it stands on a line it
-    # shares with the page read before it.
+    # page: address of a page read to its end in one go; shared: its form on a line shared with the previous page.
     page: str = ""
     shared: str = ""
 
@@ -218,16 +214,13 @@ def recall_budget(prompt_target: int) -> int:
 
 
 def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
-    """Its share of ``left``, plus ``free`` room under the headroom line. The newest result can take
-    all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
-    nothing tells the model what it did before."""
+    """The newest result can take all of ``left``, so a short record may also use the prompt's unused room."""
     share = token_budget(prompt_target)
     room = max(min(share, left), free, min(share, prompt_target - tokens))
     return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
 def room_for_every_call(prompt_target: int, tokens: int) -> int:
-    """What a prompt of ``tokens`` can give at most where that names every removed call."""
     return min(2 * token_budget(prompt_target), _FREE_TOKENS, prompt_target - tokens)
 
 
@@ -357,8 +350,7 @@ def _shape(line: str) -> list[str]:
 
 
 def _same_kind(ours: list[str], theirs: list[str]) -> bool:
-    """Whether two lines differ only in numbers, or read like two rows of a table: "3 jam 9 pieces" and
-    "4 glue 2 pieces", but not "345 total" under "12 main.py"."""
+    """Whether two lines differ only in numbers or read like two rows of a table."""
     if ours == theirs or len(ours) != len(theirs):
         return ours == theirs
     pairs = list(zip(ours, theirs))
@@ -370,8 +362,7 @@ def _same_kind(ours: list[str], theirs: list[str]) -> bool:
 
 
 def _printed(text: str, cut: bool) -> tuple[str, str]:
-    """One line of what a command printed: the last, or the first when the end was cut off or is one
-    of many lines alike, as in a table under its title."""
+    """The last line of the output, or the first when the end was cut off or is one of many lines alike."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return "", ""
@@ -439,8 +430,7 @@ def _progress(
     live: list[_Exchange],
     printed: Callable = _printed,
 ) -> tuple[list[_Line], list[int]]:
-    """A line for each dropped call, one for all reads of a page, by the newest of each; and which
-    line each call has."""
+    """A line per dropped call, one for all reads of a page, and the index of each call's line."""
     groups: dict = {}
     for index, exchange in enumerate(dropped):
         key = exchange.url or index
@@ -474,7 +464,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
 
 
 def _features(text: str, wanted: Optional[frozenset] = None) -> frozenset:
-    """Content words, and neighbouring pairs of them: 'folk engineer' tells apart what 'folk' cannot."""
+    """Content words, and neighbouring pairs of them as tuples."""
     found: set = set()
     previous = None
     for word, start, end in _words(text):
@@ -530,7 +520,7 @@ def _units(
     visible: Mapping[str, int] = {},
     once: Mapping[Callable, Callable] = {},
 ) -> list[_Unit]:
-    """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
+    """``visible``: lines in the prompt already, with how often each occurs."""
     features, blocks = (once.get(work, work) for work in (_features, _passages))
     rows: list[tuple[int, Optional[int], str, str]] = []
     # What a call returned again is still one passage, not one that many results repeat.
@@ -722,8 +712,7 @@ def _ranked(
     items: list[frozenset],
     extra_words: Callable = _extra_words,
 ) -> tuple[list[_Unit], int]:
-    """Most useful first, and how many things the request asks for. Each of those gets its best passage
-    in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
+    """Most useful first, and the number of things asked; each of those gets its best passage in turn."""
     wanted = frozenset().union(*items)
     asked = [unit for unit in units if unit.features]
     counts = Counter(feature for unit in asked for feature in unit.features)
@@ -907,8 +896,7 @@ def _fill(
 def _call_lines(
     lines: list[_Line], listed: dict[int, str], quotes: dict[int, list[str]]
 ) -> list[str]:
-    """A line for each call, its quotes taken from ``quotes`` below it; pages read to the end one
-    after the other share theirs, and their quotes stay in ``quotes``."""
+    """Moves quotes under the lines of their calls; calls that share a line leave theirs in ``quotes``."""
     out: list[str] = []
     order = sorted(listed)
     key = lambda place: (order[place] - place, bool(lines[order[place]].page))
@@ -927,8 +915,7 @@ def _call_lines(
 
 
 def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
-    """For a request that names little of what it wants: how each result begins, then the passages
-    with the words the rest returns to, each word once."""
+    """For a vague request: how results begin, then passages with words the rest returns to, each word once."""
     held = {id(unit) for unit in picked}
     left = [unit for unit in units if id(unit) not in held]
     words = [
@@ -1028,7 +1015,6 @@ def _render(count: int, lines: list[_Line], listed: dict[int, str], parts: _Part
 
 
 def _own_result(line: _Line, parts: _Parts) -> str:
-    """What is left of the newest removed result, in its place."""
     units, recent, overview, unusual = parts
     if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
@@ -1050,7 +1036,6 @@ def _own_result(line: _Line, parts: _Parts) -> str:
 
 
 def _standins(exchange: _Exchange) -> tuple[dict, dict]:
-    """A removed call and its result, for a result that is still to come."""
     call, name = exchange.call, exchange.name
     reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
     host = {"role": "assistant", "content": "", "tool_calls": [call]}
@@ -1069,9 +1054,7 @@ def _size(texts: list[str]) -> int:
 
 
 class _Notes:
-    """What the prompt says of the removed calls: a list of them, and after it the newest as a call of
-    its own. A small model takes a list inside the result of the last call for the output of that call,
-    and then makes calls again or skips some; one call with its own result after the list prevents it."""
+    """The newest call stands alone after the list, or a small model takes the list for that call's output."""
 
     def __init__(
         self,
@@ -1153,8 +1136,7 @@ class TurnRecord:
 
 
 def request_text(messages: list[dict], question: Optional[dict] = None) -> str:
-    """What the ``question`` (the newest user message) asks, or for one like "continue" the last
-    message before it that asks anything."""
+    """What ``question`` asks, or for one like "continue" the last message before it that asks anything."""
     users = [message for message in messages if message.get("role") == "user"]
     question = question or (users[-1] if users else {})
     text = instruction_pin._text_of(question)
@@ -1232,7 +1214,7 @@ class _Draft:
         notes = _Notes(dropped, live, searchable, once[_printed])
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
-        # What the model said in the messages that stay is in the prompt too. Its notes are counted above.
+        # What the model said in the kept messages is in the prompt too; its notes are counted above.
         visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
         units = _units(dropped, source_of, self.wanted, visible, once)
         ranked, leads = _ranked(units, self.items, once[_extra_words])
@@ -1245,7 +1227,6 @@ class _Draft:
             common = [
                 unit
                 for unit in sorted(asked, key = lambda unit: (unit.own, unit.order))
-                # "Status: final" on each page tells nothing.
                 if not unit.features & telling
                 and said[unit.text] < _COMMON
                 and _gives_value(unit.text, unit.features)
@@ -1370,7 +1351,7 @@ def fit_without_reset(
     on_evict: Optional[Callable[[], None]] = None,
     **_other_fits,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
-    """Fit without a reset, for a chat that cannot reset; None without results or when it cannot fit."""
+    """Fits a chat that cannot reset; None without results or when it cannot fit."""
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video status reports which fp8 GEMM an fp8 load runs (torchao row-wise, or the unit-scale fallback on torch
-builds without the row-wise kernel, the Windows wheels), as the images status does. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -39,7 +36,6 @@ class _Mod:
 
 @pytest.fixture
 def fallback_card(monkeypatch):
-    """Card 1 runs fp8 on the unit-scale fallback (no row-wise kernel); card 0 is row-wise."""
     monkeypatch.setitem(us._STATE, "installed", True)
     monkeypatch.setitem(us._STATE, "fallback", frozenset({1}))
     monkeypatch.setitem(us._STATE, "fp32_acc", frozenset({1}))
@@ -57,7 +53,6 @@ def test_an_fp8_denoiser_reports_its_cards_gemm(fallback_card):
 
 def test_an_fp8_text_encoder_reports_its_own_card(fallback_card):
     pipe = SimpleNamespace(transformer = _Mod(1), text_encoder = _Mod(0))
-    # fp8_dynamic is the video encoder's compute-fp8 scheme
     state = SimpleNamespace(transformer_quant = "int8", text_encoder_quant = "fp8_dynamic", pipe = pipe)
     status = video._video_fp8_gemm_status(state)
     assert status["component"] == "text_encoder" and status["path"] == "torchao_rowwise"
@@ -105,7 +100,7 @@ def test_no_fp8_no_field_and_status_never_raises():
 def test_the_status_dict_and_response_carry_the_field():
     payload = {"path": "unit_scale_fallback", "device_index": 0}
     assert VideoStatusResponse(loaded = True, fp8_gemm = payload).model_dump()["fp8_gemm"] == payload
-    # the loaded-status builder emits the key (the dict literal is too entangled with a live load to call here)
+    # The dict literal needs a live load to run, so it is checked by AST.
     tree = ast.parse(Path(video.__file__).read_text(encoding = "utf-8"))
     status_dicts = [
         node

@@ -47,7 +47,6 @@ test("the Video picker lists Cosmos3 Nano beside Edge, with no guardrail require
   const nano = rows.find((row) => row.id === "nvidia/Cosmos3-Nano");
   assert.ok(nano, "nvidia/Cosmos3-Nano missing from the Video picker");
   assert.ok(rows.some((row) => row.id === "nvidia/Cosmos3-Edge"));
-  // A BF16 and an FP8 build share the group, so each row names its precision.
   assert.equal(nano.name, "Cosmos3 Nano (BF16)");
   // The safety checker is off by default, so Nano needs nothing beyond Studio.
   assert.doesNotMatch(nano.description ?? "", /cosmos-guardrail/);
@@ -71,7 +70,6 @@ test("each Cosmos3 picker group offers its FP8 build beside the BF16 pipeline", 
 });
 
 test("no Cosmos3 row carries a needs chip, only its stored precision", () => {
-  // The guardrail is opt-in, not required.
   assert.deepEqual(curatedRowLabelFor("nvidia/Cosmos3-Nano", VIDEO_CATALOG)?.tags, ["BF16"]);
   assert.deepEqual(curatedRowLabelFor("nvidia/Cosmos3-Edge", VIDEO_CATALOG)?.tags, ["BF16"]);
   assert.deepEqual(curatedRowLabelFor("nvidia/Cosmos3-Nano-FP8", VIDEO_CATALOG)?.tags, ["FP8"]);

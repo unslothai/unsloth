@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frozen W8A8 int8 LoRA base (the int8 default; UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only keeps torchao): numerics
-against the dense layer, quantize-once, streamed conversion, and the trainer gates."""
-
 from __future__ import annotations
 
 import pytest
@@ -31,7 +28,6 @@ def test_forward_and_input_grad_track_the_dense_layer(rows):
     assert _cos(m(x), F.linear(x.float(), lin.weight.float(), lin.bias.float())) > 0.9995
     assert _cos(x.grad, ref_x.grad) > 0.999
     assert x.grad.dtype == torch.bfloat16
-    # Frozen: no parameter of the int8 layer takes a gradient, and the weight is int8 codes + fp32 row scales.
     assert m.weight.dtype == torch.int8 and m.weight_scale.dtype == torch.float32
     assert all(not p.requires_grad for p in m.parameters())
 
@@ -47,7 +43,7 @@ def _vs_fp64(
     n = 256,
     scale_mutation = None,
 ):
-    """Relative L2 error of forward and grad_x against a float64 dense oracle (cosine alone cannot see a scale error)."""
+    """Uses relative L2 error against float64 because cosine alone cannot see a scale error."""
     torch.manual_seed(0)
     lin = nn.Linear(k, n, bias = False).to(torch.bfloat16).requires_grad_(False)
     lin.weight.data.mul_(0.02 / lin.weight.float().std())
@@ -64,7 +60,6 @@ def _vs_fp64(
     return _rel(y.detach(), y64.detach()), _rel(x.grad, x64.grad)
 
 
-# Measured (K=512, N=256, bf16): int8 ~0.86e-2 fwd / 0.81e-2 grad_x, fp8 e4m3 3.7e-2.
 _INT8_REL_BOUND = 2e-2
 _FP8_REL_BOUND = 6e-2
 
@@ -76,7 +71,6 @@ def test_int8_relative_error_against_fp64(rows):
 
 
 def test_relative_bound_sees_a_scale_error_cosine_misses():
-    # A 5% weight-scale error leaves cosine at ~1 but moves the relative error past the bound.
     fwd, gx = _vs_fp64(fi8.FrozenInt8Linear, 64, scale_mutation = 1.05)
     assert fwd > _INT8_REL_BOUND and gx > _INT8_REL_BOUND
 
@@ -131,7 +125,7 @@ def test_convert_streams_and_skips_unaligned():
     done, failed = fi8.convert_frozen_int8(m, {"a", "b"}, device = "meta")
     assert (done, failed) == (1, 1)
     assert isinstance(m.a, fi8.FrozenInt8Linear) and m.a.weight.device.type == "meta"
-    # An unaligned layer keeps its bf16 weight (already moved; the final move would take it anyway).
+    # An unaligned layer keeps its bf16 weight, which has already been moved.
     assert type(m.b) is nn.Linear and m.b.weight.dtype == torch.bfloat16
 
 
@@ -149,7 +143,6 @@ def test_compiles_without_graph_breaks():
 
 
 def test_trainer_gates(monkeypatch):
-    """W8A8 is the int8 default and compiles; the weight-only opt-out runs eager."""
     cfg = type("C", (), {"compile_transformer": "auto", "train_steps": 10})()
     monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_TRAIN", raising = False)
     assert dit._int8_w8a8() is True
@@ -201,12 +194,11 @@ def test_int8_kernel_env(monkeypatch, raw, want):
             "weight-only",
             "w8a8",
             True,
-        ),  # explicit env wins (the identity check then refuses the switch)
+        ),  # explicit env wins; the identity check then refuses the switch
         ("w8a8", "weight-only", False),
     ],
 )
 def test_resume_continues_the_recorded_int8_kernel(monkeypatch, kernel, env, want):
-    """Real bundles go through test_diffusion_int8_resume.py; this pins the precedence."""
     from core.training import diffusion_checkpoint as ck
 
     if env is None:
@@ -227,7 +219,6 @@ def test_recorded_int8_resume_kernel_never_raises(tmp_path):
 
 
 def test_the_int8_probe_does_not_cache_an_out_of_memory(monkeypatch):
-    """A full card says nothing about the int8 GEMM: the next probe runs again instead of reading a cached no."""
     calls = []
 
     def flaky(a, b):
@@ -286,7 +277,7 @@ def test_fp16_preflight_allows_int8_only_as_w8a8(monkeypatch):
 
 @pytest.mark.parametrize("cap, refused", [((7, 0), True), ((7, 5), False), ((8, 9), False)])
 def test_fp16_preflight_refuses_w8a8_without_int8_tensor_cores(monkeypatch, cap, refused):
-    """sm70 has no int8 GEMM: the trainer's probe would raise after residents were evicted, so the preflight refuses."""
+    """sm70 has no int8 GEMM, and the trainer's probe would raise only after residents were evicted."""
     import core.training.diffusion_train_common as tc
 
     monkeypatch.setattr(tc, "bf16_unsupported_reason", lambda fam: None)
@@ -313,8 +304,7 @@ def test_fp16_preflight_refuses_w8a8_without_int8_tensor_cores(monkeypatch, cap,
 def test_fp16_preflight_and_trainer_decline_cards_without_int8_tensor_cores(
     monkeypatch, name, cap, declined
 ):
-    """GTX 16xx report sm75 like a T4 but have no tensor cores: explicit int8 (W8A8 on an fp16 card) is declined
-    with a clear reason before eviction, and the trainer's GEMM check declines the same cards."""
+    """GTX 16xx report sm75 like a T4 but have no tensor cores."""
     import core.training.diffusion_train_common as tc
 
     monkeypatch.setattr(tc, "bf16_unsupported_reason", lambda fam: None)
@@ -355,14 +345,10 @@ def test_int8_probe_runs_on_the_operands_card_and_skips_cards_without_tensor_cor
     assert str(dit._concrete_device("cuda")) == "cuda:1"
     assert dit._int8_mm_probe_ok("cuda") is True
     assert list(dit._INT8_MM_PROBE_OK) == ["cuda:1"]
-    assert (
-        dit._int8_mm_probe_ok(torch.device("cuda", 1)) is True and len(seen) == 1
-    )  # cached per card
+    assert dit._int8_mm_probe_ok(torch.device("cuda", 1)) is True and len(seen) == 1
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce GTX 1660 Ti")
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (7, 5))
-    assert (
-        dit._int8_mm_probe_ok(torch.device("cuda", 0)) is False and len(seen) == 1
-    )  # declined, never run
+    assert dit._int8_mm_probe_ok(torch.device("cuda", 0)) is False and len(seen) == 1
 
 
 def test_a_card_without_int8_tensor_cores_falls_back_with_the_reason(monkeypatch):
@@ -378,8 +364,7 @@ def test_a_card_without_int8_tensor_cores_falls_back_with_the_reason(monkeypatch
 
 
 def test_conversion_keeps_the_fp32_island_on_an_untargeted_layer():
-    """fp16 path: islands are installed before the W8A8 conversion and live on the module's forward. A converted
-    Z-Image feed_forward.w2 (not a LoRA target) must still run fp32 with autocast off, not fp16 / bf16."""
+    """fp32 islands live on forward and must survive W8A8 conversion of an untargeted layer."""
     from core.training.diffusion_dit_fp16 import install_fp32_islands
 
     class _FF(nn.Module):
@@ -426,8 +411,7 @@ def test_conversion_keeps_the_fp32_island_on_an_untargeted_layer():
 
 @pytest.mark.parametrize("fp16, refused", [(True, False), (False, True)])
 def test_preflight_needs_torchao_for_int8_only_where_the_trainer_does(monkeypatch, fp16, refused):
-    """The fp16 path's W8A8 base runs torch._int_mm and raises instead of falling back to torchao, so a missing
-    torchao must not refuse it; the bf16 path keeps torchao weight-only int8 as its fallback and still needs it."""
+    """The fp16 W8A8 path never falls back to torchao; the bf16 path does and still needs it."""
     import core.training.diffusion_train_common as tc
 
     monkeypatch.setattr(tc, "bf16_unsupported_reason", lambda fam: None)
@@ -445,8 +429,7 @@ def test_preflight_needs_torchao_for_int8_only_where_the_trainer_does(monkeypatc
 
 
 def test_a_partial_w8a8_conversion_does_not_fall_back_to_a_mixed_base(monkeypatch):
-    """A device move that fails after some layers converted must not hand the half-W8A8 base to the torchao
-    weight-only fallback (the trainer would compile, cache and record it as weight-only int8)."""
+    """A half-converted W8A8 base must not reach the torchao weight-only fallback."""
 
     class _B(nn.Module):
         def __init__(self):
@@ -472,10 +455,7 @@ def test_a_partial_w8a8_conversion_does_not_fall_back_to_a_mixed_base(monkeypatc
     with pytest.raises(ValueError, match = "partway|part of the base"):
         dit._apply_int8_w8a8(model, events.append, None, device = "meta")
     kinds = {type(m) for m in model.blocks[0].children()}
-    assert kinds == {
-        fi8.FrozenInt8Linear,
-        nn.Linear,
-    }  # the mixed state the fallback would have trained
+    assert kinds == {fi8.FrozenInt8Linear, nn.Linear}
 
 
 def test_a_w8a8_failure_before_any_layer_still_falls_back(monkeypatch):
@@ -492,8 +472,7 @@ def test_a_w8a8_failure_before_any_layer_still_falls_back(monkeypatch):
 
 
 def test_a_resume_cannot_switch_between_w8a8_and_weight_only_int8():
-    """Both int8 bases record base_precision_effective='int8'; flipping UNSLOTH_DIFFUSION_INT8_TRAIN across a resume
-    would continue the adapter and optimizer on different base math. Older bundles (no record) stay resumable."""
+    """Both int8 bases record 'int8'; older bundles without a kernel record must stay resumable."""
     import dataclasses
 
     from core.training import diffusion_checkpoint as ck
@@ -547,8 +526,6 @@ def _fail_second_quantize(monkeypatch, module, attr, exc):
 
 
 def test_an_oom_inside_w8a8_quantization_is_not_a_kept_layer(monkeypatch):
-    """An OOM inside FrozenInt8Linear (not the device move) used to be counted as a kept layer, so a partly W8A8
-    base trained and recorded the same base_int8_kernel='w8a8' identity as a full one."""
     model = _two_linears()
     _fail_second_quantize(
         monkeypatch, fi8, "quantize_weight", torch.cuda.OutOfMemoryError("CUDA out of memory")
@@ -567,8 +544,6 @@ def test_a_non_oom_w8a8_layer_failure_is_still_kept(monkeypatch):
 
 
 def test_an_oom_inside_fp8_quantization_is_not_recorded_as_fp8_or_bf16(monkeypatch):
-    """fp8: an OOM inside FrozenFp8Linear was a silent per-layer skip (a partly fp8 base recorded as fp8), and one
-    escaping between layers left the converted layers in a base the caller records as bf16. Both now refuse."""
     from core.training import diffusion_frozen_fp8 as f8
 
     model = _two_linears()
@@ -588,8 +563,7 @@ def test_an_oom_inside_fp8_quantization_is_not_recorded_as_fp8_or_bf16(monkeypat
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_declares_the_dense_compute_dtype_not_its_int8_storage(dtype):
-    # Callers that cast a projection's input to the dtype the layer computes in read ``compute_dtype``; the int8
-    # weight buffer is storage, and reading it truncated MOSS-Image's activations to integers.
+    # Callers cast inputs to compute_dtype; reading the int8 weight dtype truncated MOSS-Image activations.
     m = fi8.FrozenInt8Linear(nn.Linear(64, 32, bias = False).to(dtype))
     assert m.weight.dtype == torch.int8
     assert m.compute_dtype == dtype

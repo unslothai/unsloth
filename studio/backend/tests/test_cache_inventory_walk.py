@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cache walk must size exactly what the original per-entry walk sized, and a slow
-cache must not hold the Settings page once it has been measured."""
-
 import os
 import sys
 import threading
@@ -18,7 +15,6 @@ from utils.cache_inventory import LinkLedger, definition_for
 
 
 def _reference_measure_tree(path: Path, ledger: LinkLedger) -> int:
-    """The walk as it was before it was tuned, kept here as the oracle."""
     count = 0
     stack = [path]
     while stack:
@@ -73,7 +69,6 @@ def _blob(path: Path, size: int) -> Path:
 
 @pytest.fixture
 def awkward_tree(tmp_path):
-    """Nested dirs, symlinks in and out, hard links in and out, and dirs the walk cannot read."""
     root = tmp_path / "cache"
     outside = tmp_path / "outside"
     _blob(outside / "big.bin", 1 << 20)
@@ -87,12 +82,11 @@ def awkward_tree(tmp_path):
     os.symlink(outside, root / "archive-v0" / "linked_dir")
     os.symlink(outside / "big.bin", root / "archive-v0" / "a0" / "linked_file.bin")
     os.symlink(root / "missing", root / "dangling")
-    # Both links inside: counted once. One link outside: not reclaimable, so not counted.
+    # Hard links count once only when every link is inside the cache, else not at all.
     inner = _blob(root / "wheels" / "pkg" / "inner.bin", 5000)
     os.link(inner, root / "archive-v0" / "a1" / "inner_link.bin")
     shared = _blob(root / "wheels" / "pkg" / "shared.bin", 7000)
     os.link(shared, outside / "venv_link.bin")
-    # A three-link inode with two links in two different top-level dirs and one outside.
     triple = _blob(root / "builds" / "t.bin", 3000)
     os.link(triple, root / "wheels" / "t_link.bin")
     os.link(triple, outside / "t_out.bin")
@@ -114,9 +108,8 @@ def test_the_walk_sizes_exactly_what_the_reference_walk_sizes(awkward_tree, patt
     expected = _reference_measure_root(awkward_tree, patterns)
     assert cache_inventory._measure_root(awkward_tree, patterns = patterns) == expected
     if patterns is None:
-        # Sanity on the oracle itself: the outside-linked and unreadable bytes are not counted.
         nested = sum(100 + a * 10 + d for a in range(4) for d in range(3))
-        # Root bypasses permission checks (capabilities(7) CAP_DAC_OVERRIDE), so it reads the locked dirs.
+        # Root bypasses permission checks (CAP_DAC_OVERRIDE), so it reads the locked dirs.
         locked = 900 + 800 + 700 if getattr(os, "geteuid", lambda: -1)() == 0 else 0
         assert expected == (11 + nested + 5000 + locked, 7)
 
@@ -162,7 +155,7 @@ def clean_memo(monkeypatch):
     monkeypatch.setattr(cache_inventory, "_size_cache", {})
     monkeypatch.setattr(cache_inventory, "_size_epochs", {})
     monkeypatch.setattr(cache_inventory, "_size_flights", {})
-    # A background walk an earlier test left running (a real cache walk under load) must not hold these up.
+    # A background walk an earlier test left running must not block this test.
     monkeypatch.setattr(cache_inventory, "_background_walk_lock", threading.Lock())
     monkeypatch.setattr(cache_inventory, "_background_pending", set())
     yield
@@ -197,7 +190,6 @@ def test_an_expired_slow_cache_answers_at_once_and_refreshes_behind(monkeypatch,
     assert cache_inventory._described(definition, refresh = False)["size_bytes"] == 10
     assert time.monotonic() - started < 1.0
     assert walked.wait(5), "no background walk was started"
-    # A second read while that walk runs neither waits nor starts another.
     assert cache_inventory._described(definition, refresh = False)["size_bytes"] == 10
     release.set()
     for _ in range(100):
@@ -208,7 +200,7 @@ def test_an_expired_slow_cache_answers_at_once_and_refreshes_behind(monkeypatch,
 
 
 def test_a_studio_download_or_delete_is_never_answered_from_the_older_walk(monkeypatch, clean_memo):
-    """Downloads and deletes call invalidate_hf_cache_scans; Settings must then walk, as base did after the TTL."""
+    """Settings must walk again after invalidate_hf_cache_scans, which downloads and deletes call."""
     from hub.utils.inventory_scan import invalidate_hf_cache_scans
     for key in ("hf_hub", "hf_xet", "hf_datasets", "hf_assets"):
         definition = definition_for(key)
@@ -270,7 +262,6 @@ def test_a_background_walk_overtaken_by_a_purge_does_not_store_its_size(monkeypa
     assert walked.wait(5)
     cache_inventory.invalidate_cache_size("uv")
     release.set()
-    # The purge's own read waits for the stale walk, then walks again rather than keep 20.
     assert cache_inventory._described(definition, refresh = False)["size_bytes"] == 0
 
 
@@ -350,7 +341,6 @@ def _wait_for_background_walks(timeout: float = 10.0) -> None:
 
 
 def test_a_queued_background_walk_does_not_hold_a_read_of_its_cache(monkeypatch, clean_memo):
-    """A purge or download of a cache whose refresh is queued behind another must not wait for that queue."""
     uv_walking = threading.Event()
     release_uv = threading.Event()
     sizes = {"uv": iter([1, 2]), "triton": iter([10, 20, 30])}
@@ -369,7 +359,6 @@ def test_a_queued_background_walk_does_not_hold_a_read_of_its_cache(monkeypatch,
     try:
         assert cache_inventory._described(definition_for("uv"), refresh = False)["size_bytes"] == 1
         assert uv_walking.wait(5)
-        # triton's refresh is now queued behind uv's walk.
         assert (
             cache_inventory._described(definition_for("triton"), refresh = False)["size_bytes"] == 10
         )
@@ -388,7 +377,6 @@ def test_a_queued_background_walk_does_not_hold_a_read_of_its_cache(monkeypatch,
     finally:
         release_uv.set()
         _wait_for_background_walks()
-    # The queued refresh found a size newer than the one it was asked to replace and did not walk again.
     assert cache_inventory._size_cache["triton"][2]["size_bytes"] == 20
 
 
@@ -420,7 +408,7 @@ def test_recheck_accepts_a_walk_begun_after_the_request(monkeypatch, clean_memo)
     )
     asked = time.monotonic()
     assert cache_inventory._described(definition, refresh = False)["size_bytes"] == 10
-    # The walk above began after the Recheck was asked for, so the Recheck does not repeat it.
+    # A walk that began after asked_at satisfies the Recheck without walking again.
     assert cache_inventory._described(definition, refresh = True, asked_at = asked)["size_bytes"] == 10
 
 
@@ -435,7 +423,6 @@ def _absent(target) -> dict:
 
 
 def test_the_inventory_says_when_a_size_is_being_refreshed(monkeypatch, clean_memo):
-    """The page asks again while a slow cache re-walks, so an old size does not stay on screen."""
     release = threading.Event()
 
     def describe(target):
@@ -458,7 +445,6 @@ def test_the_inventory_says_when_a_size_is_being_refreshed(monkeypatch, clean_me
 
 
 def test_clearing_one_hugging_face_cache_keeps_the_other_sizes(monkeypatch, clean_memo):
-    """Base re-walked only the cleared cache; the siblings' sizes did not change."""
     walked: list = []
     monkeypatch.setattr(
         cache_inventory,
@@ -478,7 +464,15 @@ def test_clearing_one_hugging_face_cache_keeps_the_other_sizes(monkeypatch, clea
     assert walked == ["hf_hub"]
 
 
-MODEL_CACHES = {"hf_xet", "hf_assets", "hf_datasets", "hf_hub", "npu_models"}
+MODEL_CACHES = {
+    "hf_xet",
+    "hf_assets",
+    "hf_datasets",
+    "hf_hub",
+    "mlx_diffusion",
+    "npu_models",
+    "unsloth_fp8",
+}
 
 
 def _count_walks(monkeypatch, size = lambda key: 1) -> list:

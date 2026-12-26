@@ -13,8 +13,6 @@ const DOCK_ONE_SIDED =
 const SCALED_GUTTER_INSET =
   /(?:left|right)-\[calc\(10px\*var\(--ui-space-scale,1\)\)\]/;
 
-// The chat column is centred by margin, so every inset, including the scrollbar gutter, is symmetric.
-
 test("the thread viewport reserves its scrollbar gutter on both edges", async () => {
   const css = atDefaultUiScale(await readSrcAsync("index.css"));
 
@@ -33,7 +31,6 @@ test("nothing around the composer re-adds a one-sided inset", async () => {
   assert.doesNotMatch(chatPage, /pl-5 pr-5 md:pr-\[30px\]/);
   assert.match(chatPage, /pl-5 pr-5 md:px-\[30px\]/);
 
-  // The dock's padding is measured off the message column, so it has no fixed inset to drift.
   assert.match(
     thread,
     /ref=\{dockInnerRef\}\s+className="unsloth-composer-dock-inner relative pb-\[1rem\]"/,
@@ -43,8 +40,7 @@ test("nothing around the composer re-adds a one-sided inset", async () => {
   assert.doesNotMatch(thread, DOCK_ONE_SIDED);
 });
 
-// The gutter is a scrollbar the UI scale does not touch, so a scaled inset drifted the composer off
-// the message column; Chromium's thin scrollbar on Windows too gives one gutter width.
+// The UI scale doesn't scale the scrollbar gutter, so overlay insets must not be scaled.
 test("the overlays around the thread stop at its real scrollbar gutter", async () => {
   const css = await readSrcAsync("index.css");
   assert.match(css, /@property --thread-scrollbar-gutter \{\s*syntax: "<length>";\s*inherits: false;\s*initial-value: 10px;/);

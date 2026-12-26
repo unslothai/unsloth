@@ -79,27 +79,19 @@ _RE_GITHUB_RATE_LIMIT = re.compile(
     re.IGNORECASE,
 )
 _RE_GITHUB_SECONDARY_RATE_LIMIT = re.compile(
-    r"Secondary rate limit(?: on REST)?\. Sleep (?P<seconds>\d+)s\.",
-    re.IGNORECASE,
-)
-_RE_GITHUB_REST_RATE_LIMIT = re.compile(
-    r"REST 403/429, sleep (?P<seconds>\d+)",
+    r"Secondary rate limit\. Sleep (?P<seconds>\d+)s\.",
     re.IGNORECASE,
 )
 _RE_GITHUB_TRANSIENT = re.compile(
-    r"^(?P<api>GraphQL|REST) (?P<code>\d{3}) transient, retrying",
+    r"^GraphQL (?P<code>\d{3}) transient, retrying",
     re.IGNORECASE,
 )
 _RE_GITHUB_NETWORK_RETRY = re.compile(
-    r"^(?P<api>GraphQL|REST) network error: .* Retry\.",
+    r"^GraphQL network error: .* Retry\.",
     re.IGNORECASE,
 )
 _RE_GITHUB_TRIAL_LIMIT = re.compile(
     r"Trial limit reached for (?P<resource>issues|PRs|commits) \((?P<items>\d+)\)",
-    re.IGNORECASE,
-)
-_RE_GITHUB_COMPLETE = re.compile(
-    r"Scraper complete\. GraphQL calls=\d+ REST calls=\d+",
     re.IGNORECASE,
 )
 
@@ -156,19 +148,6 @@ def parse_log_message(msg: str) -> ParsedUpdate | None:
             ),
         )
 
-    m = _RE_GITHUB_REST_RATE_LIMIT.search(msg)
-    if m:
-        seconds = int(m.group("seconds"))
-        return ParsedUpdate(
-            stage = STAGE_SOURCE,
-            source_progress = SourceProgress(
-                source = "github",
-                status = "rate_limited",
-                retry_after_sec = seconds,
-                message = ("Waiting for GitHub rate limit. Unsloth will resume automatically."),
-            ),
-        )
-
     m = _RE_GITHUB_TRIAL_LIMIT.search(msg)
     if m:
         resource_raw = m.group("resource")
@@ -186,36 +165,24 @@ def parse_log_message(msg: str) -> ParsedUpdate | None:
 
     m = _RE_GITHUB_TRANSIENT.search(msg)
     if m:
-        api = m.group("api")
         code = m.group("code")
         return ParsedUpdate(
             stage = STAGE_SOURCE,
             source_progress = SourceProgress(
                 source = "github",
                 status = "retrying",
-                message = f"GitHub {api} returned {code}; retrying automatically.",
+                message = f"GitHub GraphQL returned {code}; retrying automatically.",
             ),
         )
 
     m = _RE_GITHUB_NETWORK_RETRY.search(msg)
     if m:
-        api = m.group("api")
         return ParsedUpdate(
             stage = STAGE_SOURCE,
             source_progress = SourceProgress(
                 source = "github",
                 status = "retrying",
-                message = f"GitHub {api} request failed; retrying automatically.",
-            ),
-        )
-
-    if _RE_GITHUB_COMPLETE.search(msg):
-        return ParsedUpdate(
-            stage = STAGE_SOURCE,
-            source_progress = SourceProgress(
-                source = "github",
-                status = "completed",
-                message = "GitHub source scrape complete.",
+                message = "GitHub GraphQL request failed; retrying automatically.",
             ),
         )
 

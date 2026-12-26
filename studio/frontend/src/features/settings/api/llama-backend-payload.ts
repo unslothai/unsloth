@@ -10,7 +10,6 @@ export const LLAMA_BACKENDS = [
 ] as const;
 export type LlamaBackend = (typeof LLAMA_BACKENDS)[number];
 
-/** Metal is macOS-only and not selectable. */
 export type LlamaEffectiveBackend = Exclude<LlamaBackend, "auto"> | "metal";
 
 export function isLlamaBackend(value: unknown): value is LlamaBackend {
@@ -25,7 +24,7 @@ export interface LlamaBackendOption {
   available: boolean;
   unavailableReason: string | null;
   unavailableHint: string | null;
-  /** This host has a GPU the backend runs on, so an unavailable one is shown greyed, not hidden. */
+  /** An unavailable backend that applies to this host is greyed, not hidden. */
   appliesToHost: boolean;
   resolvedBackend: LlamaEffectiveBackend | null;
   releaseTag: string | null;
@@ -47,12 +46,10 @@ export interface LlamaBackendJob {
 export interface LlamaBackendStatus {
   supported: boolean;
   reason: string | null;
-  /** Pinned by the environment; overrides anything chosen here. */
   envBackend: LlamaBackend | null;
   backend: LlamaEffectiveBackend | null;
   /** Null when this client does not recognize the recorded choice. */
   backendRequest: LlamaBackend | null;
-  /** The choice resolves to the installed bundle and paired sidecars. */
   selectionApplied: boolean;
   installedTag: string | null;
   options: LlamaBackendOption[];
@@ -146,7 +143,7 @@ export function llamaBackendSelectionNeedsApply(
   status: LlamaBackendStatus | null,
   selected: LlamaBackend | null,
 ): boolean {
-  // A null backendRequest was written by a newer Unsloth; picking over it is an explicit replace.
+  // A null backendRequest came from a newer Unsloth; picking over it replaces it.
   const requested = selected ?? status?.backendRequest ?? null;
   if (!status || requested === null) {
     return false;
@@ -166,7 +163,7 @@ export function parseLlamaBackendSwitchStarted(
   };
 }
 
-/** Installable backends, greyed ones this host's GPUs could run, and the selection: a Select whose value has no item renders blank. */
+/** A Select whose value has no item renders blank. */
 export function visibleLlamaBackendOptions(
   status: LlamaBackendStatus | null,
   selected: LlamaBackend | null,
@@ -204,11 +201,10 @@ export type LlamaBackendUnavailableKey =
   | (typeof UNAVAILABLE_REASONS)[keyof typeof UNAVAILABLE_REASONS]
   | "noBuild";
 
-/** The short reason a greyed option shows; null for an option that can be picked. */
 export function llamaBackendUnavailableKey(
   option: LlamaBackendOption,
 ): LlamaBackendUnavailableKey | null {
-  // No reason = never diagnosed (the placeholder for the recorded selection), not a missing build.
+  // No reason means never diagnosed.
   const reason = option.unavailableReason;
   if (option.available || reason === null) {
     return null;

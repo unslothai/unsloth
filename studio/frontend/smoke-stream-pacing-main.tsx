@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_stream_pacing.py: real MarkdownText in a local runtime fed
-// a fixed reply at a fixed rate; reports longestStallMs. Fixed text since cost is superlinear.
-
 /* eslint-disable no-restricted-imports -- a measurement entry point, not app code. */
-// Import this store first: entering the cycle from the renderer leaves a constant in TDZ.
+// Import this store first, or the renderer hits TDZ.
 import "@/features/chat/stores/sidebar-organization-store";
-// Then the chat barrel, else MarkdownText is read in TDZ by thread.tsx.
+// Then the chat barrel, or thread.tsx hits TDZ on MarkdownText.
 import "@/features/chat";
 /* eslint-enable no-restricted-imports */
 
@@ -142,7 +139,6 @@ function Harness(): ReactElement {
   const aui = useAui({});
 
   useEffect(() => {
-    // Read the DOM: a store update that never paints does not answer "stopped growing".
     const paintedChars = (): number => {
       const node = document.querySelector("[data-status]");
       return node ? (node.textContent ?? "").length : 0;
@@ -153,7 +149,6 @@ function Harness(): ReactElement {
     let settledChars = 0;
     let quietFrames = 0;
     let handle = requestAnimationFrame(function watch(now: number) {
-      // Windowed like the long tasks: a frame dropped while loading is not the renderer's.
       if (now >= measureFrom && lastFrameAt && now - lastFrameAt > 33) {
         state.framesOver33ms += 1;
       }
@@ -171,7 +166,6 @@ function Harness(): ReactElement {
           state.paintedChars = painted;
           lastGrowthAt = now;
         } else {
-          // Measure the in-progress stall so a freeze running to stream end is recorded.
           const stall = stallInProgress(
             lastGrowthAt,
             now,
@@ -182,7 +176,7 @@ function Harness(): ReactElement {
             state.longestStallMs = stall;
           }
         }
-        // Settled is counted in frames, not wall clock: a freeze blocks the frame loop too.
+        // Count frames, not time: a freeze blocks the frame loop too.
         if (state.streamEndedAtMs !== null && state.timeToFullyPaintedMs === null) {
           if (painted > settledChars) {
             settledChars = painted;
@@ -190,7 +184,7 @@ function Harness(): ReactElement {
           } else {
             quietFrames += 1;
             if (quietFrames >= SETTLED_FRAMES) {
-              // Length at settlement, not the peak, so a truncating completion render fails.
+              // Settled, not peak, length: a truncating completion must fail.
               state.settledChars = painted;
               state.timeToFullyPaintedMs = now - state.startedAt;
               state.done = true;
@@ -201,7 +195,6 @@ function Harness(): ReactElement {
       handle = requestAnimationFrame(watch);
     });
 
-    // observe() silently ignores unsupported types (longtask is Chromium only), so record support.
     let measureFrom = Number.POSITIVE_INFINITY;
     let observer: PerformanceObserver | null = null;
     state.longTaskSupported =
@@ -210,7 +203,6 @@ function Harness(): ReactElement {
     if (state.longTaskSupported) {
       observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
-          // Skip buffered startup tasks before the stream window.
           if (entry.startTime < measureFrom) continue;
           state.longTasks += 1;
           state.longTaskMs += entry.duration;
@@ -223,12 +215,10 @@ function Harness(): ReactElement {
       ready: true,
       run(options: RunOptions = {}) {
         config = { ...config, ...options };
-        // Straddling entries are discarded, not prorated.
         measureFrom = performance.now();
         state.longTaskMs = 0;
         state.longTasks = 0;
         state.framesOver33ms = 0;
-        // Append from a later task so its long tasks start after measureFrom.
         setTimeout(() => {
           void runtime.thread.append({
             role: "user",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 loads the FP8 repo of Qwen3.8-Flash-Next, but never instead of weights that are already here. No GPU."""
-
 import pytest
 import unsloth  # noqa: F401
 from unsloth.models import loader_utils
@@ -34,7 +32,7 @@ def test_load_in_fp8_takes_the_fp8_repo(name, mode):
 @pytest.mark.parametrize("name", [SIXTEEN, "Qwen/Qwen3.8-Flash-Next", FP8])
 @pytest.mark.parametrize("load_in_4bit", [True, False])
 def test_other_loads_keep_the_name(name, load_in_4bit):
-    # The FP8 repo most of all: a standard table entry would send it to the 16bit repo, twice the download.
+    # A standard table entry would send the FP8 repo to the 16bit repo.
     assert loader_utils.get_model_name(name, load_in_4bit = load_in_4bit) == name
 
 

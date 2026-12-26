@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming-reply main-thread cost, Chromium only: CDP CPU throttling and longtask entries."""
-
 from __future__ import annotations
 
 import json
@@ -22,21 +20,19 @@ from _playwright_robust import (  # noqa: E402
 )
 
 PORT = int(os.environ.get("SMOKE_PORT", "5186"))
-# Exported-but-empty counts as unset.
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip()
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
 OWNS_SERVER = not _EXTERNAL
 OUT = Path(os.environ.get("PW_ART_DIR", "logs/playwright-stream-pacing"))
 LABEL = "stream-pacing"
 
-# Renderer cost is superlinear in length; throttling also slows the feed's timers, so keep arrivals modest.
+# Throttling also slows the feed's timers, so keep arrivals modest.
 TOTAL_CHARS = int(os.environ.get("SMOKE_STREAM_CHARS", "24000"))
 CHUNK_CHARS = int(os.environ.get("SMOKE_STREAM_CHUNK", "96"))
 GAP_MS = int(os.environ.get("SMOKE_STREAM_GAP_MS", "2"))
 THROTTLE = int(os.environ.get("SMOKE_STREAM_THROTTLE", "6"))
 
-# Two budgets because reverting #8750 (incremental Markdown) blows up the long-task total while
-# reverting #7892 (Streamdown `animated`) blows up the longest stall. Retune from runner numbers.
+# Reverting #8750 blows up the long-task total; reverting #7892 blows up the longest stall.
 MAX_LONGEST_STALL_MS = int(os.environ.get("SMOKE_STREAM_STALL_BUDGET_MS", "2500"))
 MAX_LONG_TASK_MS = int(os.environ.get("SMOKE_STREAM_LONG_TASK_BUDGET_MS", "10000"))
 
@@ -58,7 +54,6 @@ def run() -> dict:
             page.wait_for_function("() => window.__stream && window.__stream.ready", timeout = 60_000)
 
             cdp = context.new_cdp_session(page)
-            # Throttle after load, recorded, so differences are not throttling artefacts.
             if THROTTLE > 1:
                 cdp.send("Emulation.setCPUThrottlingRate", {"rate": THROTTLE})
 
@@ -67,7 +62,7 @@ def run() -> dict:
                 {"totalChars": TOTAL_CHARS, "chunkChars": CHUNK_CHARS, "gapMs": GAP_MS},
             )
 
-            # Poll the in-page verdict: throttled round trips arrive too late and hide the effect.
+            # Poll the in-page verdict: throttled round trips arrive too late.
             deadline = time.monotonic() + 300
             results: dict = {}
             while time.monotonic() < deadline:
@@ -116,14 +111,13 @@ def main() -> int:
     info(f"wrote {out}")
 
     failures: list[str] = []
-    # Markdown syntax never reaches textContent, so rendered length is a few per cent under bytes sent.
+    # Markdown syntax never reaches textContent, hence the margin below bytes sent.
     floor = int(TOTAL_CHARS * 0.9)
     if results["paintedChars"] < floor:
         failures.append(
             f"only {results['paintedChars']} characters painted of {TOTAL_CHARS} sent "
             f"(floor {floor}); the budgets below measured no workload"
         )
-    # paintedChars is a high-water mark that survives a truncating completion render.
     if results["settledChars"] < floor:
         failures.append(
             f"the reply settled at {results['settledChars']} characters of {TOTAL_CHARS} "
@@ -140,7 +134,6 @@ def main() -> int:
             f"longest stall {results['longestStallMs']:.0f}ms exceeds "
             f"{MAX_LONGEST_STALL_MS}ms (the bubble stopped growing while text arrived)"
         )
-    # Without longtask support the total reads 0ms and passes silently.
     if not results.get("longTaskSupported"):
         failures.append(
             "this engine reports no longtask entries, so the long-task budget measured "

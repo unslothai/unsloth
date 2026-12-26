@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fused static e4m3 activation quantiser of the ModelOpt FP8 Linear: when it declines (CPU, traced, kill switch,
-strided input) the eager formula runs, so the Linear's output is unchanged; on CUDA sm_89+ its codes equal the eager
-formula's byte for byte (the device check runs every bf16 / fp16 bit pattern)."""
-
 from __future__ import annotations
 
 import pytest
@@ -17,7 +13,7 @@ from core.inference import diffusion_modelopt_fp8 as mo  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _no_stored_verdicts(monkeypatch):
-    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    # Faked checks must neither read nor store a verdict on a real GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
 
 
@@ -46,7 +42,7 @@ def test_reference_is_the_eager_chunk_formula():
 def test_declines_off_cuda_and_when_switched_off(monkeypatch):
     x = torch.randn(4, 32, dtype = torch.bfloat16)
     s = torch.tensor([0.5], dtype = torch.float32)
-    assert fq.quantize_static(x, s) is None  # CPU
+    assert fq.quantize_static(x, s) is None
     monkeypatch.setenv(fq.FAST_QUANT_ENV, "0")
     assert not fq.enabled()
     monkeypatch.setenv(fq.FAST_QUANT_ENV, "1")
@@ -105,7 +101,6 @@ def test_cuda_codes_byte_identical():
 
 
 def _fake_cards(monkeypatch, capturing_on):
-    """Card 0 current; ``is_current_stream_capturing`` answers for whichever card is selected."""
     import contextlib
 
     selected = [0]
@@ -126,8 +121,7 @@ def _fake_cards(monkeypatch, capturing_on):
 
 
 def test_cold_check_never_runs_inside_a_capture(monkeypatch):
-    # The cold check syncs the host; inside a recording it must not run, and no verdict (pass or fail) is recorded,
-    # so the first eager call outside the capture still verifies the card.
+    # The cold check syncs the host, so a capture must neither run it nor record a verdict.
     monkeypatch.setattr(fq, "_STATE", {"verified": {}, "calls": 0, "reason": ""})
     monkeypatch.setattr(fq, "triton", object())
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
@@ -143,7 +137,7 @@ def test_cold_check_never_runs_inside_a_capture(monkeypatch):
     capture_on = {1}
     _fake_cards(monkeypatch, capture_on)
     dev = torch.device("cuda", 1)
-    assert not fq.ready(dev)  # recording on the operand's card while card 0 is current
+    assert not fq.ready(dev)
     assert calls == [] and fq._STATE["verified"] == {}
     capture_on.clear()
     assert fq.ready(dev) and len(calls) == 1 and fq._STATE["verified"] == {1: True}

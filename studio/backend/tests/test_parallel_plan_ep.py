@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""parallel_plan.py follows Core on Automatic expert parallel and one expert per rank."""
-
 from __future__ import annotations
 
 import os
@@ -103,11 +101,8 @@ def _moe(
     )
 
 
-# ------------------------------------------------------------------ (b) Automatic expert parallel
-
-
 def test_auto_picks_expert_parallel_when_only_an_expert_shard_fits():
-    # 20 GB does not fit a T4 whole nor as FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
+    # 20 GB exceeds a T4 and FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
     plan = pp.plan({"parallel_mode": "auto"}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] == "ep" and plan["spec"] == "ep=2", plan
     assert (
@@ -159,9 +154,6 @@ def test_auto_with_offload_never_picks_expert_parallel():
     # Expert parallel refuses block swap (Core's "ep x memory" rule).
     plan = pp.plan({"parallel_mode": "auto", "offload_layers": 4}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] != "ep", plan
-
-
-# ------------------------------------------------------------------ (c) one expert per rank
 
 
 def test_ep_size_takes_one_expert_per_rank_when_core_shards_it():
@@ -255,7 +247,6 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     assert fp8["prequantized"] and fp8["quant_method"] == "fp8", fp8
     config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
     bnb = pp.model_facts("unsloth/Qwen3-30B-A3B-bnb-4bit", load_in_4bit = False)
-    # A 4-bit checkpoint's experts are charged at their 4-bit size even on a 16-bit request.
     assert (
         bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
     ), bnb
@@ -321,9 +312,6 @@ def test_has_safetensors_reads_a_local_checkpoint(tmp_path):
     assert pp._has_safetensors(str(tmp_path), None) is True
 
 
-# ------------------------------------------------------------------ custom ep spec vs the GPU count
-
-
 @pytest.mark.parametrize("spec, gpus", [("ep=4", 2), ("ep=2", 3), ("ep=4", 6)])
 def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec, gpus):
     with pytest.raises(pp.ParallelPlanError) as err:
@@ -334,18 +322,22 @@ def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec,
 
 
 @pytest.mark.parametrize(
-    "spec, gpus", [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=4", 4), ("ep=2,fsdp=1", 2)]
+    "spec, gpus",
+    [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=2,tp=2", 4), ("ep=4", 4), ("ep=2,fsdp=1", 2)],
 )
 def test_custom_ep_that_divides_the_ranks_still_plans(spec, gpus):
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert plan["launcher"] == "multi_process"
 
 
-@pytest.mark.parametrize("spec, gpus", [("ep=2,tp=2", 4), ("ep=2,pp=2", 4)])
+@pytest.mark.parametrize(
+    "spec, gpus", [("ep=2,tp=2,fsdp=1", 4), ("ep=2,tp=2,cp=2", 8), ("ep=2,pp=2", 4)]
+)
 def test_custom_ep_with_another_axis_keeps_the_unsupported_refusal(spec, gpus):
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
+    assert err.value.payload["message"].startswith("Expert parallel"), err.value.payload
 
 
 @pytest.mark.parametrize("optim", ["muon", "adafactor", "adamw_8bit", "otherlib.muon"])

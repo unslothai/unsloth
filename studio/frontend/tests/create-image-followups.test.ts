@@ -26,7 +26,6 @@ test("the quant list loads like the model picker's: disk first when on device, t
   assert.match(picker, /return loadPickerGgufVariants\(/);
   assert.match(picker, /\{ onDevice, canDiscoverRemote: \(\) => !isHuggingFaceOffline\(\) \}/);
   assert.match(picker, /const onDevice = downloaded\.has\(repoId\.toLowerCase\(\)\);/);
-  // The cached quants show before the Hub answers, as in the model picker.
   assert.match(picker, /\(listing\) => onCached\(rows\(listing\)\),/);
   assert.match(picker, /settle\(repoId, \{ status: "ready", rows, partial: true \}\)/);
   // A partial (on-device only) list never auto-picks its single quant.
@@ -57,18 +56,16 @@ test("the download dialog uses the Images page's pick and load toasts, and a sup
   assert.match(dialog, /classNames: MODEL_LOAD_TOAST_CLASSNAMES,/);
   assert.match(dialog, /loadToast\.open\(\{ name: pick\.name, progress: null \}, pickToastId\);/);
   assert.match(dialog, /if \(!staged\.current\) preparing\.current = pickToast\.show\(pending\.name\);/);
-  // loadPick(pick, plan, encoder, pickToastId): the encoder slot is #23554's cached FP8 / INT8 choice.
+  // The undefined is loadPick's encoder slot, the cached FP8 / INT8 choice (#23554).
   assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\);/);
-  // A load deferred to the next turn, or dropped, still closes the toast it was handed.
   assert.match(dialog, /if \(loadOnSend\) \{[\s\S]{0,140}?return noLoad\(\);/);
   assert.match(dialog, /if \(pickToastId !== undefined\) toast\.dismiss\(pickToastId\);/);
   assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
   assert.match(dialog, /if \(superseded\(\)\) return close\(\);\s*useCreateImageStore\.getState\(\)\.setGenerator/);
-  // Load progress is one per server: a newer pick's load owns the toast, and an older load stops polling.
+  // Load progress is one per server, so a newer pick's load owns the toast.
   assert.match(dialog, /if \(loadToastPick !== pick\) return;/);
   assert.match(dialog, /setTimeout\(resolve, LOAD_POLL_MS\)\);[\s\S]{0,140}?if \(superseded\(\)\) return close\(\);/);
   assert.match(dialog, /\} catch \(error\) \{\s*if \(superseded\(\)\) return close\(\);/);
-  // Rechecked after the progress read, so a superseded load neither fails nor updates the newer toast.
   assert.match(dialog, /getDiffusionLoadProgress\(\);\s*\} catch \{\s*continue;\s*\}\s*if \(superseded\(\)\) return close\(\);/);
 });
 
@@ -100,7 +97,7 @@ test("paused tool calls show in the existing notice, and the MCP path asks for i
   const notice = readSrc("features/chat/tool-calls-paused-notice.tsx");
   assert.match(notice, /paused &&\s*createImageOn &&\s*!s\.supportsBuiltinImageGeneration &&\s*selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, toolsEnabled: true \}\)/);
   assert.match(notice, /if \(!\(paused && \(toolsOn \|\| createImageBlocked\)\)\) \{/);
-  // A hosted image model still renders while paused, so only a blocked Create image is named.
+  // A hosted image model still renders while paused.
   assert.match(notice, /<RemoteToolsPausedNotice createImage=\{createImageBlocked\} \/>/);
   assert.match(notice, /\{createImage \? <>\{t\("settings\.remoteLan\.imagePaused"\)\}/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Appends every window to JSONL as produced, so a crash mid-run keeps every rung already written."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -27,8 +25,6 @@ RECORD_KINDS = (
 
 
 def encode(node: Any) -> Any:
-    """Recursively turn harness objects into JSON-safe data, preserving measure semantics."""
-
     if isinstance(node, Measure):
         return node.to_json()
     if isinstance(node, ExcludedCell):
@@ -47,7 +43,7 @@ def encode(node: Any) -> Any:
 
 
 class PayloadWriter:
-    """Flushes each record to the OS without fsync: survives crashes and SIGKILL, not power loss."""
+    """Flushes without fsync by default: survives crashes and SIGKILL, not power loss."""
 
     def __init__(
         self,
@@ -101,7 +97,7 @@ class PayloadWriter:
 
 
 def read_records(path: str | Path) -> tuple[list[dict[str, Any]], int]:
-    """A kill mid-write leaves one partial last line; it is skipped and counted in discarded."""
+    """A kill mid-write leaves one partial last line; it is counted in discarded."""
 
     records: list[dict[str, Any]] = []
     discarded = 0
@@ -121,7 +117,7 @@ def read_records(path: str | Path) -> tuple[list[dict[str, Any]], int]:
 
 
 def assemble(path: str | Path, *, validate: bool = True) -> dict[str, Any]:
-    """excluded_cells is always a list, never absent or null, so the report always says what it dropped."""
+    """excluded_cells is always a list, never absent or null."""
 
     records, discarded = read_records(path)
     by_kind: dict[str, list[dict[str, Any]]] = {kind: [] for kind in RECORD_KINDS}
@@ -170,18 +166,18 @@ ROW_TYPE_SECTIONS: Mapping[str, str] = {
     "action": "actions",
     "sample": "samples",
     "failure": "crashes",
-    # Own section: header is collapsed to its first row, which would silently drop this row.
+    # Own section: the header collapses to its first row, dropping this one.
     "ab_plan": "ab_plan",
     "surface": "surfaces",
-    # Own section: header keeps only its first row, and these identity fields are exempt from the zero ban.
+    # Own section: header keeps one row; these identity fields are exempt from the zero ban.
     "comparability": "comparability",
-    # Not an exclusion source: the preceding completed=false cell row already counts the abort.
+    # The completed=false cell row already counts the abort, so no exclusion here.
     "cell_aborted": "aborted_cells",
 }
 
 
 def executed_balance(order: Sequence[Any], attempted: set[str]) -> bool | None:
-    """None for other id shapes, which means cannot tell rather than unbalanced."""
+    """None means cannot tell (other id shapes), not unbalanced."""
 
     labels: set[str] = set()
     first: dict[str, int] = {}
@@ -204,8 +200,6 @@ def executed_balance(order: Sequence[Any], attempted: set[str]) -> bool | None:
 
 
 def merged_ab_plan(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Merges all ab_plan rows; balanced is recomputed per session over the cells it actually attempted."""
-
     plans = [r for r in records if r.get("row_type") == "ab_plan"]
     if not plans:
         return {}
@@ -236,7 +230,7 @@ def merged_ab_plan(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def assemble_rows(path: str | Path, *, validate: bool = True) -> dict[str, Any]:
-    """Harness rows have no footer, so completeness is inferred from run_meta and completed cell rows."""
+    """Harness rows have no footer; completeness comes from run_meta and cell rows."""
 
     records, discarded = read_records(path)
     sections: dict[str, list[dict[str, Any]]] = {
@@ -286,8 +280,6 @@ def assemble_rows(path: str | Path, *, validate: bool = True) -> dict[str, Any]:
 
 
 def excluded_from_rows(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """A cell is excluded if it did not complete, failed a gate, or an action's own assertion failed."""
-
     out: list[dict[str, Any]] = []
     for row in records:
         row_type = row.get("row_type")
@@ -341,8 +333,6 @@ def iter_windows(payload: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def excluded_totals(payload: Mapping[str, Any]) -> dict[str, int]:
-    """Per-reason totals for the excluded-cells block. Always rendered, even when empty."""
-
     totals: dict[str, int] = {}
     for cell in payload.get("excluded_cells", []):
         reason = cell.get("reason", "unknown")

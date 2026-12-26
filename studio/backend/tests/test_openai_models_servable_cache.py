@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /v1/models servability cache is keyed on the catalog stamp; residency is never cached."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +21,6 @@ def _catalog(n = 3):
 
 @pytest.fixture
 def _stub(monkeypatch):
-    """Count servability resolutions and make residency observable."""
     counts = {"servable": 0, "resident": 0}
 
     def _servable(info):
@@ -89,7 +86,7 @@ def test_unservable_entries_are_dropped(monkeypatch):
 
 
 def test_a_managed_account_scans_the_shared_catalog_object(monkeypatch):
-    """Filtering first handed a fresh list to the scan, so every managed poll rescanned."""
+    """Filtering first gave the scan a fresh list, so every managed poll rescanned."""
     import asyncio
 
     from hub.services.models import account_access

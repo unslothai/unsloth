@@ -23,8 +23,7 @@ VERSION = "1.0.0"
 NAME = "unsloth_triton_helper"
 LIBHIP_ENV = "UNSLOTH_TRITON_LIBHIP"
 
-# 3.8.0.post28 and the ARM64 wheels have the same sources.
-# Not 3.6: it also compiles a launcher per kernel, so a helper that loads turns the fallback into a failed first kernel.
+# Not 3.6: it compiles a launcher per kernel, so a loaded helper fails at the first kernel, not falling back.
 TRITON = {
     "3.7.0.post26": "74f82c6b7c6a26d6c5bbdf93ce9204e972af34cc1d3b23173108cc0c2126be58",
     "3.7.1.post27": "e8ed215c02afc85a81f0097196f8bebdf6f68085f1bc0fe8771b9a74783f15ab",

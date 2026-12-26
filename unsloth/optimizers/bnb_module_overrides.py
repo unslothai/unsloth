@@ -1,23 +1,7 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""bitsandbytes' optimizer overrides without keeping deleted models in memory.
-
-With an 8-bit Adam / AdamW the Trainer registers every nn.Embedding in bitsandbytes' process-wide GlobalOptimManager,
-which never drops one: each training left its model's embedding table on the GPU after `del trainer, model`."""
+"""Stops bitsandbytes' GlobalOptimManager from keeping deleted models' embedding tables on the GPU."""
 
 import functools
 import sys
@@ -30,8 +14,7 @@ class _Weight:
 
 
 class ModuleOverrides(MutableSequence):
-    """The manager's list of (module, parameter name, config), holding neither the modules nor their weights. An entry
-    lasts as long as one of the two lives."""
+    """An entry lasts while its module or weight lives; it holds neither strongly."""
 
     def __init__(
         self,
@@ -60,8 +43,7 @@ class ModuleOverrides(MutableSequence):
         return holder
 
     def _forget(self, gone, live):
-        # check_overrides copied these configs under the parameter's id and position: the next model's parameters
-        # would inherit them.
+        # Stale configs under a parameter's id or position would be inherited by the next model's parameters.
         for holder, _, config in live:
             if holder is not None:
                 gone.pop(id(config), None)

@@ -26,7 +26,7 @@ def _usable_cpus():
 
 
 def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
-    """Tightest container CPU limit (cgroup v2 cpu.max, v1 cfs) over this cgroup and its parents, None if unlimited."""
+    """Tightest cgroup v2 / v1 CPU limit over this cgroup and its parents, None if unlimited."""
     own = {}
     try:
         with open(proc_cgroup, encoding = "utf-8") as f:
@@ -63,11 +63,7 @@ def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
 
 
 def build_gpu_code_on_several_threads(environ = None):
-    """Lets NVIDIA's driver build GPU code on several CPU threads instead of 1; returns the count it set, else None.
-
-    Driver 620 rebuilds PyTorch's GPU code on RTX 50 cards, and with one thread each process keeps only part of it, so
-    the first three runs after an install were slow. Any value already set wins. Same rule as Studio's
-    seed_cuda_build_threads; here the processes of one torchrun also share the CPUs."""
+    """Lets NVIDIA's driver build GPU code on several CPU threads, not 1; returns the count it set, else None."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(_ENV, "").strip():
         return None
@@ -95,12 +91,7 @@ def build_gpu_code_on_several_threads(environ = None):
 
 
 def patch_gpu_code_instead_of_rebuilding(environ = None):
-    """Lets NVIDIA's driver patch GPU code built by an older CUDA instead of building it again; True if it set that.
-
-    From driver 615 on, RTX 50 cards rebuild PyTorch's GPU code for up to 15 s per process until the driver's cache
-    holds all of it. Patching is the driver's own way for whatever is left after that time, and training steps took
-    the same time either way. NVIDIA documents the variable for Blackwell cards only. Any value already set wins:
-    CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE=DEFAULT brings the rebuild back."""
+    """Lets NVIDIA's driver patch GPU code from an older CUDA, not rebuild it; any value already set wins."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
         return False

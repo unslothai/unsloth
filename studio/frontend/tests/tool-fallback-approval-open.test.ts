@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A generic tool card (MCP tools, edit_file, ...) parked on Allow / Deny is pinned open, as the
-// named cards are, so the arguments being approved are on screen even under "Collapsed".
+// A tool card parked on Allow / Deny stays open so the arguments are visible.
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";

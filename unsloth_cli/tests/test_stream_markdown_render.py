@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth chat` parses its Markdown when a frame is drawn, not once per streamed chunk."""
-
 from __future__ import annotations
 
 import io
@@ -115,7 +113,7 @@ _ANSI = re.compile(
 
 
 def _on_screen(output, height):
-    """Scrollback and window of a terminal after *output*: the cursor cannot go above the window."""
+    """The cursor cannot go above the window."""
     scrollback, window, row = [], [""], 0
     for match in _ANSI.finditer(output):
         part, count, code = match.group(0), match.group(1), match.group(2)
@@ -143,7 +141,6 @@ def _play(
     width = 60,
     on_frame = None,
 ):
-    """Stream *chunks* with one redraw per chunk; return the bytes and what is left on the screen."""
     started = []
     real_start = rich.live.Live.start
     idle_thread = SimpleNamespace(start = lambda: None, stop = lambda: None, join = lambda: None)
@@ -210,7 +207,7 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
     ids = "blocks code open-code numbers repeated-numbers bullets late-links late-x links table quote crlf thinking".split(),
 )
 def test_a_reply_taller_than_the_window_is_on_the_screen_once(monkeypatch, text):
-    # One character per frame for the numbers, so that a frame ends in a bare "2".
+    # One character per frame for numbers, so a frame ends in a bare "2".
     _, screen = _play(monkeypatch, _chunks(text, 1 if text[0] == "1" else 7))
     assert screen == _printed_once(inference.visible_text(text, False, final = True))
 
@@ -250,20 +247,20 @@ def test_a_ticked_box_is_not_taken_for_a_link(monkeypatch):
 
 
 def test_no_row_is_filled_up_with_spaces(monkeypatch):
-    # They wrap into a second row when the window gets narrower or "^C" is echoed after them.
+    # Padded rows wrap when the window narrows or "^C" is echoed after them.
     output, _ = _play(monkeypatch, _chunks("- one\n- two\n\nWords **here**\n\n" * 9, 9))
     assert not re.search(r" (?:\x1b\[[\d;]*m)*(?:\n|$)", output)
 
 
 def test_a_list_past_a_hundred_items_repeats_no_words(monkeypatch):
-    # The number column gets wider at 100, and every tenth item would then need a second row.
+    # The number column widens at 100, so every tenth item would need a second row.
     text = "".join(f"{i}. item{i:03} {'b' * (28 if i % 10 == 0 else 9)}\n" for i in range(1, 121))
     _, screen = _play(monkeypatch, _chunks(text, 40), width = 40)
     assert screen.split() == _printed_once(text, 40).split()
 
 
 def test_an_interrupted_reply_stays_whole(monkeypatch):
-    # The open table is taller than the window; its first rows come back when the reply stops.
+    # The open table is taller than the window.
     text = "Intro\n\n| a |\n|---|\n" + "".join(f"| row {i} |\n" for i in range(40))
     _, screen = _play(monkeypatch, [*_chunks(text, 9), KeyboardInterrupt()])
     assert screen == _printed_once(text)

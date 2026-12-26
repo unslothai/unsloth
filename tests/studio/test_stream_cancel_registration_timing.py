@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Cancel tracker must register before StreamingResponse returns, or a Stop leaves a zombie decode."""
 
 from __future__ import annotations

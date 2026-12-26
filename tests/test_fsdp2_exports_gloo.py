@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Whole-model exports of an FSDP2-sharded model, two gloo ranks on CPU, against one process.
-
-Every rank makes the export call, as a notebook script under torchrun does. The shards are gathered to
-rank 0, which runs the single-process export alone; rank 1 writes nothing and returns rank 0's result.
-- save_pretrained_merged (merged_16bit): the files equal a one-process merged save, tensor for tensor.
-- save_pretrained_gguf (the llama.cpp converter stubbed): rank 0 alone converts, from a 16-bit merge
-  equal to the one-process merge; both ranks return the same result.
-- push_to_hub_gguf (converter and Hub stubbed): only rank 0 talks to the Hub.
-- save_pretrained_torchao: a LoRA model with a given torchao config, and a QAT-trained full model
-  (the Qwen3 ExecuTorch notebook), equal to one process; the sharded model still trains afterwards.
-- A gathered model that does not fit rank 0's host RAM is refused on every rank, with the numbers.
-- An export that fails on rank 0 raises on every rank.
-"""
-
 import multiprocessing
 import os
 
@@ -33,7 +19,7 @@ import torch  # noqa: E402
 pytestmark = pytest.mark.xdist_group("test_fsdp2_exports_gloo")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"  # tokenizer only; the weights are built here
+TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 
 fsdp_mod = pytest.importorskip("torch.distributed.fsdp")
 if not hasattr(fsdp_mod, "fully_shard"):
@@ -49,7 +35,6 @@ HAS_TORCHAO = importlib.util.find_spec("torchao") is not None
 
 
 def _import_checkout_unsloth():
-    """`import unsloth` from this checkout, conftest's device spoof first; None or why it failed."""
     for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
         del sys.modules[name]
     sys.path.insert(0, REPO)
@@ -61,13 +46,13 @@ def _import_checkout_unsloth():
         import unsloth  # noqa: F401
     except Exception as e:
         return repr(e)
-    # The spoofed device is "cuda"; the merge asks its name (T4 check) on this GPU-less host.
+    # The spoofed device is "cuda", and the merge asks its name on this GPU-less host.
     torch.cuda.get_device_name = lambda *args, **kwargs: "cpu"
     return None
 
 
 def _make_base(directory):
-    """A small random Qwen3 checkpoint with real-sized groups (every Linear in_features % 32 == 0)."""
+    """Every Linear in_features is a multiple of 32, like real-sized groups."""
     from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
 
     tokenizer = AutoTokenizer.from_pretrained(TINY)
@@ -158,8 +143,6 @@ def _all_dtensor(model):
 
 
 class _StubGGUF:
-    """Stub for unsloth.save.save_to_gguf: writes a fake GGUF listing the 16-bit checkpoint."""
-
     def __init__(
         self,
         rank,
@@ -180,8 +163,6 @@ class _StubGGUF:
 
 
 class _StubHub:
-    """huggingface_hub.HfApi: records every call; uploads nothing."""
-
     calls = []
 
     def __init__(self, *args, **kwargs):
@@ -196,7 +177,7 @@ class _StubHub:
 
 
 def _run_cases(rank, world_size, base, out):
-    """Each case isolated; world_size 0 = one-process reference; errors go to <case>_raised."""
+    """world_size 0 is the one-process reference; errors go to <case>_raised."""
     import huggingface_hub
     import unsloth.save as save
     from unsloth.models import fsdp2_save
@@ -216,7 +197,7 @@ def _run_cases(rank, world_size, base, out):
         return (_shard(model, world_size) if sharded else model), tokenizer
 
     def mine(name):
-        # rank 0 writes where the reference does; rank 1 gets a folder of its own, which must stay absent
+        # Rank 1 gets a folder of its own, which must stay absent.
         return os.path.join(out, name if rank == 0 else f"{name}_{tag}")
 
     def merged():
@@ -231,7 +212,6 @@ def _run_cases(rank, world_size, base, out):
         broken = False,
         **kwargs,
     ):
-        """A merged save that notes which weights travelled to rank 0; `broken`: it reads a base weight after all."""
         from peft.tuners.lora import LoraLayer
 
         model, tokenizer = load(**kwargs)
@@ -265,7 +245,6 @@ def _run_cases(rank, world_size, base, out):
         counted("m_plain")
 
     def m_vocab():
-        # A larger vocabulary, trained embedding and head, and every bias of the merge read from the live model.
         counted("m_vocab", grow = 8, modules_to_save = ["embed_tokens", "lm_head"], bias = "all")
 
     def m_tokens():
@@ -309,7 +288,6 @@ def _run_cases(rank, world_size, base, out):
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
 
     def g_broken():
-        # A converter that reads a base weight after all: the export runs again with everything gathered.
         model, tokenizer = load()
         stub, tries = _StubGGUF(rank), []
         weight = "model.layers.0.mlp.down_proj.base_layer.weight"
@@ -324,7 +302,6 @@ def _run_cases(rank, world_size, base, out):
         result["g_broken_tries"], result["g_broken_calls"] = tries, stub.calls
 
     def g_other():
-        # Any other failure is reported once, a repository named meta-llama included.
         model, tokenizer = load()
         tries, real_merge = [], save.unsloth_generic_save
 
@@ -435,7 +412,6 @@ def _run_cases(rank, world_size, base, out):
         result["push_gguf_calls"] = stub.calls
 
     def fail():
-        # A converter that fails on rank 0 raises on every rank.
         model, tokenizer = load()
         save.save_to_gguf = _StubGGUF(rank, fail = True)
         try:
@@ -445,7 +421,6 @@ def _run_cases(rank, world_size, base, out):
             result["fail_error"] = f"{type(e).__name__}: {e}"
 
     def ram():
-        # Too big for rank 0's host RAM: refused on every rank before anything is gathered.
         model, tokenizer = load()
         save.save_to_gguf = _StubGGUF(rank)
         real = fsdp2_save._host_available_bytes
@@ -471,7 +446,6 @@ def _run_cases(rank, world_size, base, out):
         result["estimate_bytes"] = (full, after)
 
     def ptq():
-        # A LoRA model, quantized after a 16-bit merge.
         from torchao.quantization import Int8WeightOnlyConfig
 
         model, tokenizer = load()
@@ -479,12 +453,10 @@ def _run_cases(rank, world_size, base, out):
         result["ptq_wrote"] = os.path.isdir(mine("ptq") + "-torchao")
 
     def qat():
-        # The ExecuTorch notebook: a full QAT model converted in place, then saved.
         model, tokenizer = load(lora = False, qat = "phone-deployment")
         model.save_pretrained_torchao(mine("qat"), tokenizer)
         result["qat_wrote"] = os.path.isdir(mine("qat"))
         if sharded:
-            # Rank 0's model is the sharded fake-quantized one again, so training goes on in step.
             result["qat_all_dtensor_after"] = _all_dtensor(model)
             ids = torch.arange(16).reshape(2, 8) + 100 * rank
             loss = model(input_ids = ids, labels = ids).loss
@@ -492,7 +464,6 @@ def _run_cases(rank, world_size, base, out):
             result["qat_loss_after"] = float(loss)
 
     def qat_fallback():
-        # Too big for rank 0's GPU: module-by-module convert must match whole-model convert.
         from unsloth.models import _utils
 
         calls = []
@@ -538,7 +509,7 @@ def _run_cases(rank, world_size, base, out):
                 path = root + path[len("/sys/fs/cgroup") :]
             return real_open(path, *args, **kwargs)
 
-        # cgroup v1: the limit on the parent (/job), the process in /job/worker under no limit of its own.
+        # cgroup v1: the limit is on the parent /job; /job/worker has no limit of its own.
         v1 = os.path.join(root, "v1")
         os.makedirs(os.path.join(v1, "memory", "job", "worker"), exist_ok = True)
         for where, limit, used in (("job", 2 * 1024**3, 512 * 1024**2), ("job/worker", 1 << 62, 0)):
@@ -560,8 +531,7 @@ def _run_cases(rank, world_size, base, out):
             builtins.open = real_open
 
     def restore_devices():
-        # A replicated bias on a device other than its gathered weight's goes home; CPU<->CUDA keeps
-        # the Parameter via .data, CPU to meta makes a new one; home tensors are untouched.
+        # CPU<->CUDA keeps the Parameter via .data; CPU to meta makes a new one.
         from unsloth.models import _utils
 
         layer = torch.nn.Linear(4, 4)
@@ -576,7 +546,6 @@ def _run_cases(rank, world_size, base, out):
         ]
 
     def placement():
-        # 10 GiB gathered converts on a 16 GiB card only with the quantized copy counted too.
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
@@ -659,7 +628,6 @@ def _spawn(world_size, base, out):
 
 
 def _tensors(directory):
-    """name -> tensor of every weight file in `directory` (safetensors or torch pickles)."""
     from safetensors.torch import load_file
 
     tensors = {}
@@ -673,7 +641,7 @@ def _tensors(directory):
 
 
 def _plain(t):
-    """A comparable plain tensor: a torchao quantized tensor by its inner data (qdata, scales, ...)."""
+    """torchao quantized tensors are compared by their inner tensors."""
     if hasattr(t, "__tensor_flatten__") and type(t) is not torch.Tensor:
         names, _ = t.__tensor_flatten__()
         return [_plain(getattr(t, n)) for n in names]
@@ -705,8 +673,7 @@ def _no_raise(runs, case):
 def runs(tmp_path_factory):
     root = tmp_path_factory.mktemp("fsdp2_exports")
     base = str(root / "base")
-    # Built here with transformers alone: `import unsloth` happens only in the spawned processes,
-    # so this one keeps the unsloth modules other test files imported (and monkeypatch).
+    # Built with transformers alone, so this process keeps the unsloth modules other tests imported.
     _make_base(base)
     single, sharded = root / "single", root / "sharded"
     single.mkdir()
@@ -747,7 +714,6 @@ def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards
     base = [n for n in writer[f"{case}_gathered"] if n.endswith(ends)]
     layers = 3
     if case == "m_broken":
-        # A read nobody knew of: everything is gathered and the save runs again.
         assert writer["m_broken_tries"] == 2 and len(base) == 7 * layers
         return
     assert writer[f"{case}_tries"] == 1 and any("lora_A" in n for n in writer[f"{case}_gathered"])
@@ -765,7 +731,6 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     assert [os.path.basename(p) for p in single["gguf_files"]] == [
         os.path.basename(p) for p in r0["gguf_return"]["gguf_files"]
     ]
-    # The 16-bit checkpoint the converter was handed equals the one-process one.
     _assert_same_files(runs["single_dir"] / "gguf", runs["sharded_dir"] / "gguf")
 
 
@@ -803,7 +768,6 @@ def test_experts_rounded_in_training_are_collected(runs):
 def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
     _no_raise(runs, "lora_gguf")
     r0, r1 = runs["ranks"][0], runs["ranks"][1]
-    # Rank 1 mirrors rank 0's outcome.
     assert "converter reached" in runs["single"]["lora_gguf_error"]
     assert "converter reached" in r0["lora_gguf_error"], r0["lora_gguf_error"]
     assert "converter reached" in r1["lora_gguf_error"], r1["lora_gguf_error"]

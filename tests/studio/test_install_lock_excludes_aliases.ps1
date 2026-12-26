@@ -1,9 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The install lock must exclude two spellings of one destination. The mutex hashes the
-# resolved path and cannot; only the FILE half is tested here, with the mutex stubbed.
-# Run: pwsh -NoProfile -File tests/studio/test_install_lock_excludes_aliases.ps1
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -30,7 +27,6 @@ function Get-HelperSources($path, $names) {
     return $out
 }
 
-# Read from install.ps1 so a rename there fails here instead of passing silently.
 $installText = Get-Content -Raw -LiteralPath $installPs1
 $nameMatch = [regex]::Match($installText,
     '\$script:StudioInstallLockFileName\s*=\s*"([^"]+)"')
@@ -52,7 +48,7 @@ $script:StudioInstallLockFileName = $lockFileName
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("instlock-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
-# A child process: .NET would refuse a same-process second open regardless of the OS.
+# A child process: .NET refuses a same-process second open regardless of the OS.
 $holderPs1 = Join-Path $tmp "holder.ps1"
 @"
 param([string]`$LockPath, [string]`$ReadyFile, [int]`$HoldSeconds = 25)
@@ -94,7 +90,6 @@ try {
     $real = Join-Path $tmp "real"
     New-Item -ItemType Directory -Force -Path $real | Out-Null
 
-    # 1. A missing destination is created by taking the lock.
     $fresh = Join-Path $tmp "not-created-yet"
     $freshLock = Enter-StudioInstallLock -Path $fresh
     Check "a destination that does not exist is created" (Test-Path -LiteralPath $fresh)
@@ -107,7 +102,7 @@ try {
     Check "releasing does not delete the lock file" (
         Test-Path -LiteralPath (Join-Path $fresh $lockFileName))
 
-    # uninstall.ps1 deletes what the marker names, so a pre-existing directory must never get one.
+    # uninstall.ps1 deletes what the marker names: never mark a pre-existing directory.
     $preexisting = Join-Path $tmp "users-own-directory"
     New-Item -ItemType Directory -Force -Path $preexisting | Out-Null
     "keep me" | Set-Content -LiteralPath (Join-Path $preexisting "important.txt")
@@ -118,12 +113,10 @@ try {
         (Get-Content -Raw -LiteralPath (Join-Path $preexisting "important.txt")).Trim() -eq "keep me")
     Exit-StudioInstallLock -Lock $preLock
 
-    # 2. Released means re-takeable.
     $again = Enter-StudioInstallLock -Path $fresh
     Check "the lock can be taken again after release" ($null -ne $again)
     Exit-StudioInstallLock -Lock $again
 
-    # 3. Control: different destinations must not exclude each other.
     $other = Join-Path $tmp "other"
     New-Item -ItemType Directory -Force -Path $other | Out-Null
     $holder = Start-Holder (Join-Path $real $lockFileName)
@@ -132,12 +125,10 @@ try {
         Check "a different destination is not blocked (control)" ($null -ne $otherLock)
         if ($otherLock) { Exit-StudioInstallLock -Lock $otherLock }
 
-        # 4. Same destination, same spelling: refused.
         $sameLock = Enter-StudioInstallLock -Path $real
         Check "the same destination is refused while held" ($null -eq $sameLock)
         if ($sameLock) { Exit-StudioInstallLock -Lock $sameLock }
 
-        # 5. Same destination through an ALIAS (junction on Windows, symlink elsewhere): refused.
         $alias = Join-Path $tmp "alias"
         $madeAlias = $false
         try {
@@ -151,7 +142,6 @@ try {
             Write-Host "  SKIP  could not create a directory alias: $($_.Exception.Message)" -ForegroundColor Yellow
         }
         if ($madeAlias) {
-            # Guard against a vacuous pass: the alias must reach the same directory.
             $probe = Join-Path $real ("probe-" + [guid]::NewGuid().ToString("N"))
             New-Item -ItemType File -Force -Path $probe | Out-Null
             $viaAlias = Join-Path $alias (Split-Path -Leaf $probe)
@@ -162,7 +152,6 @@ try {
             Check "an ALIAS of the held destination is refused" ($null -eq $aliasLock)
             if ($aliasLock) { Exit-StudioInstallLock -Lock $aliasLock }
 
-            # Not vacuous: these spellings hash to different mutex names.
             $spellReal = [System.IO.Path]::GetFullPath($real).ToUpperInvariant()
             $spellAlias = [System.IO.Path]::GetFullPath($alias).ToUpperInvariant()
             Check "the two spellings differ, so a name derived from them cannot exclude (bites)" (
@@ -172,7 +161,6 @@ try {
         Stop-Holder $holder
     }
 
-    # 6. A planted link at the lock path: File.Open follows it, so taking the lock writes nothing.
     $victimDir = Join-Path $tmp "victim-root"
     New-Item -ItemType Directory -Force -Path $victimDir | Out-Null
     $victim = Join-Path $tmp "precious.txt"
@@ -202,7 +190,7 @@ try {
             (Get-Content -Raw -LiteralPath $victim).Trim() -eq $precious)
     }
 
-    # 6b. A HARD link has no reparse attribute, yet File.Open follows it just the same.
+    # A hard link has no reparse attribute, yet File.Open follows it.
     $hardDir = Join-Path $tmp "hardlink-root"
     New-Item -ItemType Directory -Force -Path $hardDir | Out-Null
     $hardVictim = Join-Path $tmp "precious-hard.txt"
@@ -218,7 +206,6 @@ try {
         Write-Host "  SKIP  this host cannot create a hard link: $($_.Exception.Message)" -ForegroundColor Yellow
     }
     if ($hardOk) {
-        # Proof the planted entry really is a hard link, not something already caught.
         $hardItem = Get-Item -LiteralPath $hardPlanted -Force
         Check "a planted hard link carries NO reparse attribute, so the attributes check is blind to it (bites)" (
             ($hardItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)
@@ -228,7 +215,7 @@ try {
         $hardLock = $null
         try { $hardLock = Enter-StudioInstallLock -Path $hardDir } catch {}
         Check "the lock is still granted with a hard link planted" ($null -ne $hardLock)
-        # Ask for the installer's own exclusivity: a shared read can succeed against a read handle.
+        # Probe with FileShare.None: a shared read can succeed against a read handle.
         $victimFree = $false
         try {
             $probeStream = [System.IO.File]::Open($hardVictim, [System.IO.FileMode]::Open,
@@ -245,7 +232,6 @@ try {
         Check "a planted hard link's target keeps its length" (
             (Get-Item -LiteralPath $hardVictim).Length -eq $hardVictimLength)
 
-        # 6c. Removing a non-empty entry must never steal a lock another process holds.
         $stealDir = Join-Path $tmp "steal-root"
         New-Item -ItemType Directory -Force -Path $stealDir | Out-Null
         $stealLockPath = Join-Path $stealDir $lockFileName
@@ -262,12 +248,12 @@ try {
         } finally {
             Stop-Holder $stealHolder
         }
-        # Readable only once the holder lets go: it holds FileShare.None like the installer.
+        # Read only after the holder exits: it holds FileShare.None.
         Check "the held lock file survives the refusal intact" (
             (Get-Content -Raw -LiteralPath $stealLockPath) -eq $stealBody)
     }
 
-    # 7. A real I/O fault (lock path is a directory) must not read as "another installer".
+    # A real I/O fault must not read as "another installer".
     $blockedRoot = Join-Path $tmp "blocked-root"
     New-Item -ItemType Directory -Force -Path (Join-Path $blockedRoot $lockFileName) | Out-Null
     $blockedThrew = $false
@@ -277,7 +263,6 @@ try {
         $blockedThrew -or $null -ne $blockedResult)
     if ($blockedResult -and $blockedResult -ne "not-run") { Exit-StudioInstallLock -Lock $blockedResult }
 
-    # 8. A dead holder's handle is closed by the OS, which is why the file is not deleted on release.
     $crashDir = Join-Path $tmp "crashed"
     New-Item -ItemType Directory -Force -Path $crashDir | Out-Null
     $crashHolder = Start-Holder (Join-Path $crashDir $lockFileName)
@@ -291,7 +276,6 @@ try {
     Check "a killed holder leaves no stale lock" ($null -ne $afterCrash)
     if ($afterCrash) { Exit-StudioInstallLock -Lock $afterCrash }
 
-    # The lock file must not make a fresh root look non-empty to the owner-marker check.
     $StudioRedirectMode = 'env'
     $freshRoot = Join-Path $tmp "fresh-env-root"
     New-Item -ItemType Directory -Force -Path $freshRoot | Out-Null
@@ -302,7 +286,7 @@ try {
         Test-Path -LiteralPath (Join-Path $freshRoot ".unsloth-studio-owned") -PathType Leaf)
     if ($freshLock) { Exit-StudioInstallLock -Lock $freshLock }
 
-    # Script scope outlives a run and `irm | iex` can install twice, so stale state must reset.
+    # Script scope outlives a run and `irm | iex` can install twice, so state must reset.
     $StudioRedirectMode = 'env'
     $staleRoot = Join-Path $tmp "stale-env-root"
     Check "control: the stale root really is absent" (-not (Test-Path -LiteralPath $staleRoot))
@@ -316,7 +300,6 @@ try {
     $script:StudioEnvRootPath = $null
     $script:StudioEnvRootExisted = $false
 
-    # The reset must run before the override is read; checked in the installer source.
     $srcAll = [System.IO.File]::ReadAllText((Join-Path $root "install.ps1"))
     $resetAt = $srcAll.IndexOf('$script:StudioEnvRootPath = $null')
     $recordAt = $srcAll.IndexOf('$script:StudioEnvRootPath = $envOverride')
@@ -326,7 +309,6 @@ try {
     Check "the reset runs before the override records anything" (
         $resetAt -gt 0 -and $recordAt -gt 0 -and $resetAt -lt $recordAt)
 
-    # Control: a root holding someone else's file is NOT claimed.
     $occupiedRoot = Join-Path $tmp "occupied-env-root"
     New-Item -ItemType Directory -Force -Path $occupiedRoot | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $occupiedRoot "someone-elses-notes.txt"), "mine")
@@ -336,7 +318,6 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $occupiedRoot ".unsloth-studio-owned")))
     if ($occupiedLock) { Exit-StudioInstallLock -Lock $occupiedLock }
 
-    # The owner marker must not follow a planted link either.
     $StudioRedirectMode = 'default'
     $markerVictim = Join-Path $tmp "marker-victim.txt"
     [System.IO.File]::WriteAllText($markerVictim, "keep me")
@@ -349,7 +330,6 @@ try {
         $madeLink = $true
     } catch {}
     if (-not $madeLink) {
-        # Windows needs Developer Mode or elevation for this.
         Write-Host "  SKIP  cannot create a symbolic link on this host" -ForegroundColor Yellow
     } else {
         Check "the planted marker link really reaches the victim (bites)" (
@@ -358,17 +338,15 @@ try {
         Check "the planted marker link's target is not truncated" (
             (Get-Content -Raw -LiteralPath $markerVictim) -eq "keep me")
         $written = Get-Item -LiteralPath $plantedMarker -Force -ErrorAction SilentlyContinue
-        # Separate checks: this failed on 5.1 only, and one conjunction hides which part.
         Check "the marker exists after the claim" ($null -ne $written)
         Check "the marker is empty, as this installer only ever creates it" (
             $null -ne $written -and $written.Length -eq 0)
-        # ReparsePoint, not .Target: .Target is an empty collection, not $null, on 5.1.
+        # .Target is an empty collection, not $null, on 5.1, so test ReparsePoint.
         Check "the marker is a real file, not the planted link" (
             $null -ne $written -and
             (($written.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0))
     }
 
-    # No delete-then-write window: creation must FAIL on an existing entry.
     $raceVictim = Join-Path $tmp "race-victim.txt"
     [System.IO.File]::WriteAllText($raceVictim, "still here")
     $raceRoot = Join-Path $tmp "race-root"
@@ -394,14 +372,12 @@ try {
             (Get-Content -Raw -LiteralPath $raceVictim) -eq "still here")
     }
 
-    # The drive above uses CreateNew directly, so the helper is read too.
     $markerFn = @(Get-HelperSources $installPs1 @("Write-StudioRootOwnerMarker"))[0]
     Check "the marker helper creates with CreateNew" ($markerFn -match 'FileMode\]::CreateNew')
     Check "and no longer writes the marker through WriteAllText" (
         $markerFn -notmatch 'WriteAllText\(\$marker')
 
-    # A non-empty lock-path entry is moved aside, never destroyed: a hard link and a real file
-    # cannot be told apart cheaply, and a rename needs no discrimination.
+    # A non-empty lock-path entry is moved aside, never destroyed: it may be a hard link.
     $keepRoot = Join-Path $tmp "non-empty-lock-root"
     New-Item -ItemType Directory -Force -Path $keepRoot | Out-Null
     $keepLock = Join-Path $keepRoot $lockFileName
@@ -418,7 +394,6 @@ try {
         (Get-Content -Raw -LiteralPath $displaced[0].FullName) -eq "somebody else's bytes")
     if ($keepLockObj) { Exit-StudioInstallLock -Lock $keepLockObj }
 
-    # Takes the lock then looks, proving the env-mode claim is reachable through the lock.
     $envFresh = Join-Path $tmp "env-root-created-earlier"
     [System.IO.Directory]::CreateDirectory($envFresh) | Out-Null
     $script:StudioEnvRootPath = $envFresh
@@ -428,7 +403,6 @@ try {
         Test-Path -LiteralPath (Join-Path $envFresh ".unsloth-studio-owned") -PathType Leaf)
     if ($envLock) { Exit-StudioInstallLock -Lock $envLock }
 
-    # Control: a directory the user already had must never be claimed.
     $envOwned = Join-Path $tmp "env-root-user-already-had"
     [System.IO.Directory]::CreateDirectory($envOwned) | Out-Null
     $script:StudioEnvRootPath = $envOwned
@@ -439,15 +413,13 @@ try {
     if ($ownedLock) { Exit-StudioInstallLock -Lock $ownedLock }
     $script:StudioEnvRootPath = $null
 
-    # The lock must go through the helper, not an inline copy. @() is needed: [0] on a bare
-    # string is its first character.
+    # @() is needed: [0] on a bare string is its first character.
     $lockFn = @(Get-HelperSources $installPs1 @("Enter-StudioInstallLock"))[0]
     Check "the lock claims a fresh root through Write-StudioRootOwnerMarker" (
         $lockFn -match 'Write-StudioRootOwnerMarker -Root \$Path')
     Check "and does not write the marker itself" (
         $lockFn -notmatch 'WriteAllText\([^)]*\.unsloth-studio-owned')
 
-    # A link that cannot be removed must STOP the install, not fall through to File.Open.
     $undeletableRoot = Join-Path $tmp "undeletable-link-root"
     New-Item -ItemType Directory -Force -Path $undeletableRoot | Out-Null
     $linkVictim = Join-Path $tmp "link-victim-empty.txt"
@@ -461,7 +433,6 @@ try {
     if (-not $madeUndeletable) {
         Write-Host "  SKIP  cannot create a symbolic link on this host" -ForegroundColor Yellow
     } else {
-        # Refuse Remove-Item for this path only, like an ACL allowing inspection but not deletion.
         $savedRemove = ${function:Remove-Item}
         function Remove-Item {
             param(
@@ -484,7 +455,7 @@ try {
             (Get-Item -LiteralPath $undeletableLock -Force).Target -eq $linkVictim)
     }
 
-    # A non-contention rename failure must surface, not read as "already running".
+    # A non-contention rename failure must not read as "already running".
     $mvRoot = Join-Path $tmp "unmovable-lock-root"
     New-Item -ItemType Directory -Force -Path $mvRoot | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $mvRoot $lockFileName), "not empty")
@@ -500,11 +471,10 @@ try {
     Check "a rename denied by permissions is surfaced, not called a busy lock" (
         $mvThrew -eq $true -and $mvResult -eq "unset")
 
-    # Control: a SHARING violation is still the busy path.
     [System.IO.File]::WriteAllText((Join-Path $mvRoot $lockFileName), "not empty")
     function Move-Item {
         param([string]$LiteralPath, [string]$Destination, [switch]$Force, [string]$ErrorAction)
-        # The two-argument constructor sets HResult; the field is not settable from here.
+        # The two-argument constructor sets HResult, which is not settable from here.
         throw [System.IO.IOException]::new("sharing violation", 32)
     }
     $busyThrew = $false
@@ -518,14 +488,12 @@ try {
 }
 
 Write-Host ""
-# Swapped-link race: drive the SHIPPED predicate, not a retyped copy.
 $lockSrc = [System.IO.File]::ReadAllText((Join-Path $root "install.ps1"))
 $guardAt = $lockSrc.IndexOf('A link was planted at the install lock path')
 Check "the post-open guard is present" ($guardAt -gt 0)
 
 $openAt = $lockSrc.IndexOf('$stream = [System.IO.File]::Open(')
 Check "the guard runs after the open, not before it" ($openAt -gt 0 -and $guardAt -gt $openAt)
-# Guarded so a missing guard degrades to a failed check, not a crash.
 $guardBlock = if ($openAt -gt 0 -and $guardAt -gt $openAt) { $lockSrc.Substring($openAt, $guardAt - $openAt) } else { "" }
 Check "the guard releases the handle before it throws" ($guardBlock -match '\$stream\.Dispose\(\)[\s\S]*\$stream = \$null')
 
@@ -534,8 +502,7 @@ $predicate = @($lockSrc -split "`n" | Where-Object {
 Check "the predicate is one line of the shipped source" ($predicate.Count -eq 1)
 $test = $null
 if ($predicate.Count -eq 1) {
-    # Two statements, not one expression: [scriptblock]::Create(A -replace B, C) binds C as a
-    # second ARGUMENT to Create rather than to -replace, and fails on the overload.
+    # Two statements: inside Create(), the -replace comma would pass Create a second argument.
     $rewritten = ($predicate[0].Trim() -replace '^if \(', 'return (') -replace '\) \{$', ')'
     $test = [scriptblock]::Create($rewritten)
 }
@@ -543,7 +510,7 @@ if ($predicate.Count -eq 1) {
 $raceDir = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-lockrace-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $raceDir | Out-Null
 try {
-    # The case the Length test cannot see: a link whose target is itself zero bytes.
+    # A link to a zero-byte target passes the Length test.
     $victim = Join-Path $raceDir "someone-elses.lock"
     [System.IO.File]::WriteAllText($victim, "")
     $planted = Join-Path $raceDir "install.lock"
@@ -566,7 +533,7 @@ try {
     Remove-Item -LiteralPath $raceDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# The gate must be the LAST thing before the success line, or later failures exit 0.
+# Keep the failure gate last before the success line, or later failures exit 0.
 $selfText = [System.IO.File]::ReadAllText($PSCommandPath)
 $gateAt = $selfText.LastIndexOf('if ($failures -gt 0)')
 $passAt = $selfText.LastIndexOf('All install-lock alias checks passed')

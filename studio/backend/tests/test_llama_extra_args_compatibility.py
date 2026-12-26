@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A flag the caller sends is refused with a 400; one carried over from storage is dropped quietly."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -48,7 +46,6 @@ def test_the_drop_helper_keeps_everything_else(stored):
 
 
 def test_dropping_takes_the_flags_value_with_it():
-    # A leftover value becomes a bare positional, which llama.cpp reads as the model path.
     kept, dropped = _lsa.drop_managed_flags(
         ["--top-k", "20", "--log-file", "/var/log/llama.log", "--seed", "1"]
     )
@@ -65,7 +62,6 @@ def test_an_attached_value_form_is_dropped_whole():
 
 
 def test_an_attached_value_in_the_middle_does_not_take_the_rest_with_it():
-    # The trimming loop sheds the tail, so attached forms are dropped in the walk instead.
     kept, _dropped = _lsa.drop_managed_flags(
         ["--top-k=20", "--numa", "distribute", "--grammar", "root ::= [0-9]"]
     )
@@ -93,7 +89,6 @@ def test_a_bound_breaking_stored_list_is_also_dropped_to_something_loadable():
 
 
 def test_a_poisoned_value_is_never_echoed_into_the_dropped_list():
-    # Stored values may carry ANSI escapes; only the flag name is logged.
     kept, dropped = _lsa.drop_managed_flags(["--grammar", "\x1b[2Jroot ::= [0-9]", "--top-k", "20"])
 
     assert kept == ["--top-k", "20"]
@@ -134,7 +129,6 @@ def test_the_inherited_load_path_drops_only_the_denied_flag(monkeypatch):
 
 
 def _inherit_with_ctx_flag(monkeypatch, stored, fields_set, max_seq_length):
-    """Drive the real resolver for a same-model reload that inherits its extras."""
     import routes.inference as inference_route
 
     class _Backend:
@@ -153,7 +147,6 @@ def _inherit_with_ctx_flag(monkeypatch, stored, fields_set, max_seq_length):
 
 
 def test_a_matching_inherited_ctx_flag_survives_an_apply(monkeypatch):
-    """A re-sent matching ctx flag must survive Apply, or relaunch ignores the stored override."""
     stored = ["--ctx-size", "100352", "--top-k", "40"]
 
     assert _inherit_with_ctx_flag(monkeypatch, stored, {"max_seq_length"}, 100352) == [
@@ -169,7 +162,6 @@ def test_a_matching_inherited_ctx_flag_survives_an_apply(monkeypatch):
 
 
 def test_a_stale_inherited_ctx_flag_still_loses_to_a_fresh_context(monkeypatch):
-    """Only a MATCHING value is the opt-in; a different one is a stale shadow."""
     stored = ["--ctx-size", "8192", "--top-k", "40"]
 
     assert _inherit_with_ctx_flag(monkeypatch, stored, {"max_seq_length"}, 32768) == [
@@ -179,7 +171,6 @@ def test_a_stale_inherited_ctx_flag_still_loses_to_a_fresh_context(monkeypatch):
 
 
 def test_a_malformed_inherited_ctx_flag_is_stripped_not_raised(monkeypatch):
-    """parse_ctx_override raises on a flag with no value; a load must not."""
     stored = ["--ctx-size", "--top-k", "40"]
 
     assert _inherit_with_ctx_flag(monkeypatch, stored, {"max_seq_length"}, 32768) == [
@@ -291,7 +282,6 @@ def test_a_stored_surrogate_is_dropped_like_any_other_unusable_value():
 
 
 def test_validate_sizes_itself_with_the_arguments_the_caller_sent():
-    # --ctx-size in extras changes the /validate estimate, so it must be passed through.
     import routes.inference as inference_route
 
     import inspect
@@ -315,7 +305,6 @@ def test_validate_sizes_itself_with_the_arguments_the_caller_sent():
 
 
 def test_a_poisoned_flag_takes_its_value_with_it():
-    # Dropping only the flag would leave its value as a bare positional (read as model path).
     kept, dropped = _lsa.drop_managed_flags(["--grammar\x1b[2J", "root ::= [0-9]", "--top-k", "20"])
 
     assert kept == ["--top-k", "20"]
@@ -349,7 +338,7 @@ def test_a_value_that_belongs_to_a_flag_is_still_fine():
 
 
 def test_the_underscore_spelling_keeps_its_detached_value():
-    # llama.cpp accepts --ctx_size too; attachment must not be decided from the folded name.
+    # llama.cpp accepts --ctx_size too; don't decide attachment from the folded name.
     for good in (
         ["--ctx_size", "4096"],
         ["--n_gpu_layers", "5"],
@@ -483,7 +472,6 @@ def test_the_candidate_order_is_the_loaders_own():
 
 
 def test_a_flag_padded_with_spaces_is_refused():
-    # llama.cpp looks up the whole token, so a flag with a trailing space is invalid.
     for bad in (["--top-k ", "20"], [" --top-k", "20"], ["--verbose "]):
         with pytest.raises(ValueError, match = "spaces around"):
             _lsa.validate_extra_args(bad)

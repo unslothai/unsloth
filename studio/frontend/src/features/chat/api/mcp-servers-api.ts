@@ -519,8 +519,7 @@ export function readMcpUiResource(
   return mcpRequest(`/${serverId}/ui-resource?${query}`);
 }
 
-/** `serverId` comes from the tool part that drew the frame, never the widget. A 409 rejects with
- *  Error("approval_required"). */
+/** serverId must never come from the widget. A 409 rejects with Error("approval_required"). */
 export function callMcpUiTool(
   serverId: string,
   body: {

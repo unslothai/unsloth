@@ -3,7 +3,6 @@
 
 import { useCallback, useState } from "react";
 
-/** Only "true" is stored, so the default stays off. Storage failures are tolerated. */
 export function usePersistedToggle(
   key: string,
 ): [boolean, (next: boolean) => void] {

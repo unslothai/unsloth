@@ -7,7 +7,6 @@ export const TRANSPORT = {
   AUTO: "auto",
 } as const;
 
-// Only resolved transports are written to the on-disk `.transport` marker.
 export const RESOLVED_TRANSPORTS = [TRANSPORT.HTTP, TRANSPORT.XET] as const;
 export type ResolvedTransport = (typeof RESOLVED_TRANSPORTS)[number];
 
@@ -47,7 +46,6 @@ export function transportAfterStart(
   return isResolvedTransport(reported) ? reported : requested;
 }
 
-/** A cancel/restart between request and reply makes the answer about a different run. */
 export function probeDescribesCurrentRun(
   known: unknown,
   reported: unknown,
@@ -68,7 +66,6 @@ export type ReportedTransports = {
   cancelTransport?: ResolvedTransport | null;
 };
 
-/** Merge both fields so a probe carrying only one (e.g. /download-status) cannot erase the other. */
 export function adoptedTransports(
   reported: ReportedTransports,
   existing: AdoptedTransports | undefined,
@@ -93,7 +90,6 @@ export function isResolvedTransport(
 
 export type MismatchStartAction = ResolvedTransport | "conflict";
 
-/** Xet cannot byte-resume; only explicit Xet vs a resumable HTTP partial asks the user. */
 export function mismatchStartAction(
   preferred: TransportMode,
   resolved: ResolvedTransport,

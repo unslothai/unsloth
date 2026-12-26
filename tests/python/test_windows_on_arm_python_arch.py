@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows on ARM must end on an x64 interpreter or stop, since PyPI has no win_arm64 pyarrow wheel."""
-
 from __future__ import annotations
 
 import os
@@ -21,7 +19,6 @@ POWERSHELLS = [shell for shell in ("pwsh", "powershell") if shutil.which(shell)]
 
 
 def _function(name: str) -> str:
-    """Extracts a function from install.ps1 by indented braces, so rewording a comment cannot change it."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     match = re.search(rf"    function {name} \{{.*?\n    \}}\n", source, flags = re.DOTALL)
     assert match is not None, f"install.ps1 no longer defines {name}"
@@ -47,10 +44,8 @@ def _run(
     return result.stdout.strip()
 
 
-# Host helpers are stubbed so each case drives the decision: Get-HostMachineArch runs on real
-# windows-11-arm hardware; Get-PythonPlatformTag needs a Windows interpreter to report win-arm64.
+# Host helpers are stubbed; the real ones need Windows (on ARM) to report ARM64.
 def _preamble(host_arch: str, venv_tag: str) -> str:
-    # Verbatim from install.ps1: both paths call it, so opt-out changes must move these cases.
     opt_out = _function("Test-Arm64PythonOptOut")
     return f"""
 $ErrorActionPreference = "Stop"
@@ -91,7 +86,6 @@ def test_a_reused_environment_is_re_checked_for_its_interpreter_architecture(
     venv_exists: bool,
     expected: bool,
 ):
-    """The swap only covers a fresh selection, so reuse has to be re-checked separately."""
     venv_python = tmp_path / "python.exe"
     if venv_exists:
         venv_python.write_text("", encoding = "utf-8")
@@ -115,7 +109,6 @@ Write-Host ("MISMATCH=" + $mismatch)
 def test_the_opt_out_also_protects_an_existing_arm64_environment(
     tmp_path: Path, shell: str, value: str
 ):
-    """Opt-out read here too: x64 resolver skipped when x64 is found; a rebuild reuses nothing."""
     venv_python = tmp_path / "python.exe"
     venv_python.write_text("", encoding = "utf-8")
     selected = '@{ Version = "3.13"; Path = "C:\\p\\python.exe"; Arch = "x86_64" }'
@@ -137,7 +130,6 @@ Write-Host ("MISMATCH=" + $mismatch)
 @pytest.mark.skipif(not POWERSHELLS, reason = "no PowerShell on this host")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_arm64_environment_is_still_replaced_without_the_opt_out(tmp_path: Path, shell: str):
-    """The other direction, so the guard above cannot be satisfied by never firing."""
     venv_python = tmp_path / "python.exe"
     venv_python.write_text("", encoding = "utf-8")
     selected = '@{ Version = "3.13"; Path = "C:\\p\\python.exe"; Arch = "x86_64" }'
@@ -155,7 +147,6 @@ Write-Host ("MISMATCH=" + $mismatch)
 
 
 def test_both_arm64_opt_out_readers_go_through_one_helper():
-    """Both opt-out readers go through one helper, or an accepted value works in only one path."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     assert source.count("function Test-Arm64PythonOptOut") == 1
     assert (
@@ -167,7 +158,6 @@ def test_both_arm64_opt_out_readers_go_through_one_helper():
 
 
 def test_the_arm64_rebuild_tells_the_user_what_it_does_not_carry_over():
-    """Arch rebuilds unavoidably drop user packages; the branch must name the old tree and how to opt out"""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     start = source.find("Test-StudioVenvArchMismatch -VenvPython")
     assert start != -1
@@ -177,7 +167,6 @@ def test_the_arm64_rebuild_tells_the_user_what_it_does_not_carry_over():
 
 
 def test_the_venv_reuse_path_re_checks_before_it_reuses():
-    """The arch re-check must run before the migrated-environment reuse branch, not after it commits."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     recheck = source.find("Test-StudioVenvArchMismatch -VenvPython")
     create = source.find('step "venv" "creating Python')
@@ -188,10 +177,6 @@ def test_the_venv_reuse_path_re_checks_before_it_reuses():
     # $_Migrated must be cleared, or --no-deps installs nothing into the fresh venv.
     tail = source[recheck:create]
     assert "$_Migrated = $false" in tail
-
-
-# ── The x64 bootstrap has to respect conda too ──
-# ── The environment the rebuild promises to keep has to still be there ──
 
 
 def _rollback_preamble(studio_home: Path) -> str:
@@ -220,12 +205,7 @@ function Start-StudioVenvRollbackBackgroundDelete {{ param([string]$Path) return
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_preserved_arm64_environment_survives_a_successful_install(tmp_path: Path, shell: str):
-    """The rebuild promises the ARM64 environment is kept so packages can be copied out.
-
-    Complete-StudioVenvRollback deletes the backup on success, which is right for every
-    other rollback but wrong for this one: the old tree holds packages the new architecture
-    cannot have, and deleting it discards them and the message that said otherwise.
-    """
+    """Success deletes rollbacks, but the ARM64 one holds user packages and must be kept."""
     home = tmp_path / "studio"
     backup = home / "unsloth_studio.rollback.20260101000000.4242"
     (backup / "Lib").mkdir(parents = True)
@@ -262,7 +242,6 @@ Write-Host ("PRESERVE=" + $script:StudioVenvRollbackPreserve)
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_an_ordinary_rollback_is_still_deleted_on_success(tmp_path: Path, shell: str):
-    """Only the opt-in preserve flag keeps a rollback, else reinstalls leak an environment."""
     home = tmp_path / "studio"
     backup = home / "unsloth_studio.rollback.20260101000000.4242"
     backup.mkdir(parents = True)
@@ -284,12 +263,10 @@ Complete-StudioVenvRollback
 
 
 def test_the_preserved_tree_leaves_the_swept_rollback_namespace():
-    """Remove-StaleStudioVenvRollbacks globs unsloth_studio.rollback.*, and preserves an entry
-    only while its owning PID is alive."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     complete = source.index("function Complete-StudioVenvRollback")
     block = source[complete : source.index("\n    }\n", complete)]
-    # Comments stripped: they mention the rollback name while explaining why it is not used.
+    # Strip comments: they mention the rollback name.
     code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
     assert "unsloth_studio.arm64." in code, "the preserved copy is not renamed"
     assert (
@@ -301,9 +278,6 @@ def test_the_preserved_tree_leaves_the_swept_rollback_namespace():
         "'unsloth_studio.rollback.*'" in sweep_block
     ), "the sweep no longer matches what this test reasons about"
     assert "unsloth_studio.arm64" not in sweep_block
-
-
-# Reinstall moves the venv to rollback before x64 selection, so the platform tag is read first.
 
 
 def test_the_platform_tag_is_read_before_the_rollback_move():
@@ -341,7 +315,6 @@ Write-Host ("ANSWER=" + $answer)
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_moved_arm64_environment_is_still_detected(shell: str):
-    """The case the reinstall actually takes: the interpreter has been moved aside already."""
     out = _run(
         shell,
         _arch_mismatch_preamble("arm64", False, False, "win-amd64", "win-arm64"),
@@ -352,7 +325,6 @@ def test_a_moved_arm64_environment_is_still_detected(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_moved_x64_environment_is_not_mistaken_for_one(shell: str):
-    """A recorded tag other than win-arm64 answers no, as does no tag on a fresh install."""
     out = _run(shell, _arch_mismatch_preamble("arm64", False, False, "win-arm64", "win-amd64"))
     assert out.splitlines()[-1] == "ANSWER=False", out
     out = _run(shell, _arch_mismatch_preamble("arm64", False, False, "win-arm64", ""))
@@ -362,8 +334,6 @@ def test_a_moved_x64_environment_is_not_mistaken_for_one(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_opt_out_message_is_only_printed_for_an_arm64_environment(shell: str):
-    """`UNSLOTH_ALLOW_ARM64_PYTHON=1` on an x64 environment used to announce that a native
-    ARM64 environment was being kept, which was true of nothing on the machine."""
     out = _run(shell, _arch_mismatch_preamble("arm64", True, False, "win-amd64", "win-amd64"))
     assert "SUBSTEP" not in out, out
     assert out.splitlines()[-1] == "ANSWER=False", out
@@ -374,10 +344,8 @@ def test_the_opt_out_message_is_only_printed_for_an_arm64_environment(shell: str
 
 
 def test_the_architecture_rebuild_does_not_move_the_venv_twice():
-    """A reinstall already moved $VenvDir to rollback; a second Start-StudioVenvRollback would throw."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     branch = source.index("windows on arm: the existing environment runs native ARM64 Python")
-    # Search forward from the branch rather than a fixed window that breaks as the chain grows.
     guard = source.index("if ($script:StudioVenvRollbackActive)", branch)
     move = source.index("Start-StudioVenvRollback -ExistingDir $VenvDir", branch)
     assert guard < move, "the rebuild still moves the environment unconditionally"
@@ -387,9 +355,6 @@ def test_the_architecture_rebuild_does_not_move_the_venv_twice():
 
 
 def test_the_opt_out_keeps_the_environment_it_says_it_keeps():
-    """`UNSLOTH_ALLOW_ARM64_PYTHON=1` returning $false is not, by itself, keeping anything:
-    on a host that already has an x64 Python the reinstall has moved the ARM64 environment
-    into a rollback that success deletes. The opt-out marks that rollback preserved."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     optout = source.index(
         '$script:PrevVenvPlatformTag -eq "win-arm64" -and (Test-Arm64PythonOptOut)'

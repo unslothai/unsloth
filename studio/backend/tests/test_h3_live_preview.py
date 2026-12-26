@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 live denoise preview: the fitted map is registered and fits H3's (1, 2, 2) packed rows, the modular
-loop's video scheduler.step feeds the previewer only when a preview is wanted (never the audio stream, never an API
-request, never with the kill switch), and on CUDA a preview of H3 rows never synchronises."""
-
 from __future__ import annotations
 
 import threading
@@ -22,7 +18,7 @@ CHANNELS = 24
 
 
 def _patchify(latents):
-    """diffusers' patchify_video_latents for H3's (1, 2, 2) patch: rows frame-major, features (c, dy, dx)."""
+    """H3's (1, 2, 2) patchify: rows frame-major, features (c, dy, dx)."""
     b, c, t, h, w = latents.shape
     x = latents.reshape(b, c, t, 1, h // 2, 2, w // 2, 2).permute(0, 2, 4, 6, 1, 3, 5, 7)
     return x.reshape(-1, c * 4).contiguous()
@@ -34,7 +30,7 @@ def test_h3_family_has_a_fitted_token_map():
     assert spec is not None
     assert (spec.layout, spec.down, spec.patch, spec.channels) == ("tokens", 32, 2, CHANNELS * 4)
     assert all(len(row) == 12 for row in spec.weight) and len(spec.bias) == 12
-    # One 24 -> RGB map per latent pixel, placed block-diagonally: sub-pixel s of a token reads only its own channels.
+    # The map is block-diagonal: each sub-pixel of a token reads only its own channels.
     for c in range(CHANNELS):
         for s in range(4):
             row = spec.weight[c * 4 + s]
@@ -45,7 +41,6 @@ def test_h3_family_has_a_fitted_token_map():
                 else:
                     assert block == (0.0, 0.0, 0.0)
     assert spec.bias == spec.bias[:3] * 4
-    # The normalised latent mean (all zeros) lands inside the picture, not at a clamp.
     assert all(0.1 < v < 0.9 for v in spec.bias)
 
 
@@ -57,7 +52,7 @@ def test_h3_rows_project_like_the_per_pixel_map_on_the_first_frame():
     rows = _patchify(lat)
     grid = DP.latent_grid(rows, spec, gh * spec.down, gw * spec.down)
     assert grid is not None and grid.shape == (gh, gw, CHANNELS * 4)
-    assert grid.data_ptr() == rows.data_ptr()  # a view of the first frame, no copy
+    assert grid.data_ptr() == rows.data_ptr()
     weight = torch.tensor(spec.weight, dtype = torch.float32)
     bias = torch.tensor(spec.bias, dtype = torch.float32)
     rgb = DP.project(grid, weight, bias, spec.patch)
@@ -105,7 +100,6 @@ def _run_h3_update_blocks(
     frames = 2,
     cond_rows = 0,
 ):
-    """The real diffusers update block (MiniMaxH3LoopSchedulerStep) over a few steps of the packed sequence."""
     denoise = pytest.importorskip("diffusers.modular_pipelines.minimax_h3.denoise")
     pipe.scheduler.set_timesteps(steps)
     pipe.audio_scheduler.set_timesteps(steps)
@@ -127,7 +121,7 @@ def _run_h3_update_blocks(
     return state
 
 
-# res_multistep is the default; euler is the PDD heads' sampler and UNSLOTH_H3_SAMPLER=euler.
+# euler is the PDD heads' sampler and UNSLOTH_H3_SAMPLER=euler.
 @pytest.mark.parametrize("sampler", ["res_multistep", "euler"])
 def test_h3_video_steps_feed_the_previewer_and_audio_never(sampler):
     pipe = _h3_pipe(sampler)
@@ -138,13 +132,12 @@ def test_h3_video_steps_feed_the_previewer_and_audio_never(sampler):
     assert len(rec.seen) == 3
     assert all(s is pipe.scheduler for _, s in rec.seen)
     last, _ = rec.seen[-1]
-    # The generated video rows only (conditioning rows excluded), unbatched [N, 96]: the first frame unpacks.
+    # Only generated video rows arrive, conditioning rows excluded, as unbatched [N, 96].
     assert last.shape == (frames * gh * gw, CHANNELS * 4)
     assert torch.equal(last, state.latents[cond:])
     spec = DP.factors_for(H3)
     grid = DP.latent_grid(last, spec, gh * spec.down, gw * spec.down)
     assert grid is not None and torch.equal(grid.reshape(-1, CHANNELS * 4), last[: gh * gw])
-    # The Euler x0 pair comes off the video scheduler's own sigmas, as for every other family.
     assert DP._sigma_pair(pipe.scheduler) is not None
     assert "step" not in pipe.scheduler.__dict__ and "step" not in pipe.audio_scheduler.__dict__
 
@@ -160,7 +153,6 @@ def test_h3_preview_never_changes_the_steps():
 
 @pytest.fixture
 def _fake_cuda(monkeypatch):
-    """Lets LatentPreviewer.create reach its constructor on a CPU host; the constructor itself only records."""
     made = []
 
     def _init(self, spec, **kwargs):

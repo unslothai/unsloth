@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""String defaults of TRL's configs must survive into Unsloth's generated ones: PRM's step_separator "\\n" became ""."""
-
 from __future__ import annotations
 
 import inspect
@@ -22,7 +20,6 @@ def _config(name):
             config = getattr(prm, name)
         except (AttributeError, ImportError):
             pytest.skip(f"this TRL has no {name}")
-    # Unsloth's generated config subclasses TRL's own (and carries its name on some versions).
     assert config.__mro__[1].__name__ == name, f"{config} was not patched"
     return config
 

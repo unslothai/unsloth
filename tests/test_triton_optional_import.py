@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton has no PyPI Windows wheel, so the module-level import in _gpu_init.py must be guarded."""
+"""Triton has no PyPI Windows wheel, so _gpu_init.py must guard its import."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ GPU_INIT_NAME = os.path.join("unsloth", "_gpu_init.py")
 
 
 def _run(code: str) -> subprocess.CompletedProcess:
-    """Run `code` in a fresh interpreter so no module state leaks between cases."""
     path = [str(REPO_ROOT)]
     if os.environ.get("PYTHONPATH"):
         path.append(os.environ["PYTHONPATH"])
@@ -81,7 +80,6 @@ def _needs_unsloth():
 
 
 def _module_level_triton_imports(tree: ast.Module) -> list[ast.Import]:
-    """Every module level `import triton` that is not inside a `try`."""
     found = []
     for node in tree.body:
         if isinstance(node, ast.Import) and any(alias.name == "triton" for alias in node.names):
@@ -90,7 +88,6 @@ def _module_level_triton_imports(tree: ast.Module) -> list[ast.Import]:
 
 
 def test_the_module_level_triton_import_is_inside_a_try():
-    """A bare module-scope triton import escapes unsloth/__init__.py, so it must be inside a try."""
     tree = ast.parse(GPU_INIT.read_text(encoding = "utf-8"))
     bare = _module_level_triton_imports(tree)
     assert not bare, (
@@ -109,7 +106,6 @@ def test_the_module_level_triton_import_is_inside_a_try():
 
 
 def test_the_guard_binds_triton_to_none_and_records_why():
-    """`triton` and `TRITON_IMPORT_ERROR` are the contract the rest of the file reads."""
     source = GPU_INIT.read_text(encoding = "utf-8")
     assert "TRITON_IMPORT_ERROR" in source
     tree = ast.parse(source)
@@ -125,7 +121,7 @@ def test_the_guard_binds_triton_to_none_and_records_why():
 
 
 def test_a_missing_triton_does_not_fail_in_gpu_init():
-    """With triton blocked, _gpu_init.py must not raise; later Triton imports may still stop the import."""
+    """Later Triton imports may still stop the import."""
     _needs_unsloth()
     result = _import_without_triton()
     combined = result.stdout + result.stderr
@@ -142,7 +138,6 @@ def test_a_missing_triton_does_not_fail_in_gpu_init():
 
 
 def test_a_missing_triton_is_reported_in_words():
-    """A user on Windows has to be told which package to install."""
     _needs_unsloth()
     result = _import_without_triton()
     combined = (result.stdout + result.stderr).lower()
@@ -158,7 +153,6 @@ def test_a_missing_triton_is_reported_in_words():
 
 
 def test_an_installed_triton_is_left_alone():
-    """No behaviour change where triton imports: the module stays bound, no error recorded."""
     _needs_unsloth()
     probe = _run(
         """

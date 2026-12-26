@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A dense float16 FLUX.3 transformer widens on the host only when that copy fits host RAM; on a 12 GB host it reads
-bf16 as stored and casts per op instead (bit-identical: test_diffusion_flux3_half_storage), so the load is not
-killed or stalled converting 11 GB of weights."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,7 +18,7 @@ MIB = 1 << 20
 def host(monkeypatch, tmp_path):
     from safetensors.torch import save_file
 
-    # 64 MiB of bf16 weights plus an int64 buffer that is not a weight byte
+    # The int64 buffer is not a weight byte.
     path = tmp_path / "diffusion_pytorch_model.safetensors"
     save_file(
         {"w": torch.zeros(32 * MIB, dtype = BF16), "ids": torch.zeros(1024, dtype = torch.int64)},
@@ -41,7 +37,7 @@ def test_stored_float_bytes_skip_integer_tensors(host):
 
 
 def _scaled(host, stored_mib):
-    # the fixture holds 64 MiB: scale the widen peak so the same file stands for a klein-sized transformer
+    # The fixture holds 64 MiB: scale the widen peak to stand for a klein-sized transformer.
     return stored_mib / 64
 
 
@@ -62,10 +58,8 @@ def test_a_widened_copy_that_fits_keeps_the_widened_load(host, monkeypatch):
 def test_explicit_choices_and_other_widths_are_unchanged(host, monkeypatch):
     monkeypatch.setattr(f3, "_WIDEN_PEAK", 1e6)
     pick = f3.transformer_load_storage
-    # a native quant asked for storage, or the caller refused it: no host reading changes that
     assert pick(BF16, FP16, True, "repo", None, True) is BF16
     assert pick(BF16, FP16, False, "repo", None, True) is None
-    # float32 already reads as stored; no storage dtype (bf16 card, kill switch) never does
     assert pick(BF16, FP32, None, "repo", None, True) is BF16
     assert pick(None, FP16, None, "repo", None, True) is None
 

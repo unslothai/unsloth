@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-quantized SAM 3.1 detector files for Mask from text: the precision choice (UNSLOTH_SAM3_PRECISION, auto, CUDA
-only), the per-precision download specs and their bf16 fallback when a file is not published, which weights a load
-uses, the header checks, and a real build -> save -> load round trip on a tiny random Sam3Model (dequantized on the
-CPU; quantized kernels on CUDA when a card is present)."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -27,7 +22,6 @@ def _clean_env(monkeypatch):
 
 
 def _cuda(monkeypatch, capability):
-    """Pretend ``cuda:N`` cards have ``capability`` (None: no CUDA) and torchao can read the files."""
     monkeypatch.setattr(sq, "_cuda_capability", lambda device: capability)
     from core.inference import diffusion_transformer_quant as tq
     from core.inference import prequant_safetensors as pst
@@ -36,7 +30,6 @@ def _cuda(monkeypatch, capability):
     monkeypatch.setattr(pst, "safetensors_prequant_supported", lambda: True)
 
 
-# ── precision choice ───────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "value, expected",
     [
@@ -61,7 +54,6 @@ def test_auto_follows_the_gated_order_on_a_tight_cuda_card(monkeypatch):
     assert sq.AUTO_ORDER, "the gate passed at least one quantized arm"
     tight = dict(memory_tight = True)
     assert sq.resolve_precision("cuda:0", torch.bfloat16, **tight)[0] == sq.AUTO_ORDER[0]
-    # Only what is on disk (or published) counts.
     assert sq.resolve_precision("cuda:0", available = (), **tight)[0] == "bf16"
     assert (
         sq.resolve_precision("cuda:0", available = (sq.AUTO_ORDER[-1],), **tight)[0]
@@ -73,8 +65,7 @@ def test_auto_follows_the_gated_order_on_a_tight_cuda_card(monkeypatch):
 
 
 def test_auto_runs_bf16_while_the_card_has_room(monkeypatch):
-    """The 8-bit files are about 2.2x slower per Find than bf16 (model card, B200), so auto only trades speed for
-    memory when the card is short of it. An explicit int8 / fp8 is honoured either way."""
+    """8-bit files are slower than bf16, so auto uses them only when card memory is tight."""
     import torch
 
     _cuda(monkeypatch, (9, 0))
@@ -102,11 +93,11 @@ def test_auto_memory_tight_reads_the_card_only_once_cuda_is_up(monkeypatch):
     monkeypatch.setattr(seg, "_cuda_free_mib", free)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
     free_total = (1024, 80_000)
-    # No CUDA context in this process yet: nothing of ours is on a card, and planning must not create one.
+    # Planning must not create a CUDA context in this process.
     assert seg.auto_memory_tight("cuda:0") is False and reads == []
     assert seg.auto_memory_tight("cpu") is False and seg.auto_memory_tight("mps") is False
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
-    # 80 GB card: tight below 20% (16000 MiB) free once bf16's 2048 MiB are placed.
+    # 80 GB card: tight below 20% free once bf16 is placed.
     free_total = (60_000, 80_000)
     assert seg.auto_memory_tight("cuda:1") is False and reads == [1]
     free_total = (16_000 + seg._BF16_RESIDENT_MIB - 1, 80_000)
@@ -121,7 +112,7 @@ def test_auto_memory_tight_reads_the_card_only_once_cuda_is_up(monkeypatch):
 
 
 def test_a_bf16_pick_is_not_unloaded_as_tight_after_its_first_find(monkeypatch):
-    # mem_get_info free drop with bf16 resident after a Find, A100 + torch 2.11 (dequantized INT8 file, the larger).
+    # Measured free-memory drop with bf16 resident after a Find.
     import torch
 
     measured_drop_mib = 2282
@@ -135,8 +126,7 @@ def test_a_bf16_pick_is_not_unloaded_as_tight_after_its_first_find(monkeypatch):
 
 
 def test_a_loaded_segmenter_keeps_its_memory_reading(monkeypatch):
-    """Loaded on a card, the free memory read on the next call no longer counts the segmenter itself: the choice made
-    at load is reused, so a bf16 model is not swapped for int8 (or back) on every call."""
+    """A loaded segmenter reuses its load-time memory choice, since free memory now excludes itself."""
     seen = []
     plan = seg.WeightsPlan("bf16", "/m")
     monkeypatch.setattr(
@@ -153,7 +143,6 @@ def test_a_loaded_segmenter_keeps_its_memory_reading(monkeypatch):
     segmenter._weights_key, segmenter._memory_tight = ("/m", None, False), False
     segmenter._load("/m", "cuda:0", "bf16")
     assert seen == [False]
-    # Another device (or nothing loaded) reads the card again.
     segmenter._model = None
     segmenter._memory_tight = None
     monkeypatch.setattr(segmenter, "_load_weights", lambda plan, *a: (object(), plan))
@@ -175,7 +164,7 @@ def test_quantized_kernels_are_cuda_only(monkeypatch):
         for device in ("cpu", "mps"):
             precision, why = sq.resolve_precision(device, torch.float32)
             assert precision == "bf16" and (value == "auto" or "CUDA only" in why), (value, device)
-    # A card without bf16 runs the segmenter in fp16: dense.
+    # A card without bf16 runs the segmenter in fp16.
     monkeypatch.setenv(sq.ENV_PRECISION, "int8")
     assert sq.resolve_precision("cuda:0", torch.float16)[0] == "bf16"
 
@@ -207,7 +196,6 @@ def test_a_missing_torchao_keeps_bf16(monkeypatch):
     assert sq.resolve_precision("cuda:0") == ("bf16", "int8: no torchao")
 
 
-# ── the variant table ──────────────────────────────────────────────────────────────────────────────────────────────
 def test_sam31_lists_one_file_per_scheme_and_sam3_none():
     sam31, sam3 = seg.SEGMENTER_VARIANTS["sam3.1"], seg.SEGMENTER_VARIANTS["sam3"]
     names = {(a.precision, a.rotated): a.filename for a in sam31.prequant}
@@ -220,7 +208,6 @@ def test_sam31_lists_one_file_per_scheme_and_sam3_none():
         assert artifact.filename == sq.artifact_filename(
             "sam3.1", artifact.precision, rotated = artifact.rotated
         )
-        # Every pre-quantized file is smaller than the bf16 one it replaces.
         assert 0 < artifact.size_bytes < seg.SAM31_SIZE_BYTES - seg.SAM31_CONFIG_BYTES
     assert sam3.prequant == () and sam3.prequant_revision is None
     rev = sam31.prequant_revision
@@ -233,7 +220,7 @@ def test_each_file_has_a_download_spec_that_falls_back_to_bf16():
         spec_id = seg.prequant_spec_id(sam31, artifact)
         spec = seg.SEGMENTER_SPECS[spec_id]
         assert spec.files == seg.SEGMENTER_CONFIG_FILES + (artifact.filename,)
-        assert seg.SEGMENTER_WEIGHTS_FILE not in spec.files  # only the chosen weights file
+        assert seg.SEGMENTER_WEIGHTS_FILE not in spec.files
         assert (spec.repo, spec.revision, spec.fallback) == (
             sam31.repo,
             sam31.prequant_revision,
@@ -256,7 +243,6 @@ def test_int8_is_the_convrot_file_unless_turned_off(monkeypatch):
 
 
 def _published(monkeypatch, revision = "main"):
-    """sam3.1 with its pre-quantized files published at ``revision``."""
     variant = dataclasses.replace(seg.SEGMENTER_VARIANTS["sam3.1"], prequant_revision = revision)
     monkeypatch.setitem(seg.SEGMENTER_VARIANTS, "sam3.1", variant)
     return variant
@@ -265,7 +251,6 @@ def _published(monkeypatch, revision = "main"):
 def test_download_plan_fetches_one_weights_file(monkeypatch):
     _cuda(monkeypatch, (9, 0))
     unpublished = dataclasses.replace(seg.SEGMENTER_VARIANTS["sam3.1"], prequant_revision = None)
-    # Not published: the bf16 files, whatever the host.
     plan = seg.download_plan(unpublished, "cuda:0")
     assert (plan["spec"], plan["precision"], plan["size_bytes"]) == (
         "sam3.1",
@@ -273,7 +258,6 @@ def test_download_plan_fetches_one_weights_file(monkeypatch):
         seg.SAM31_SIZE_BYTES,
     )
     variant = _published(monkeypatch)
-    # A card with room fetches bf16 (the faster path); a tight one the smaller gated file.
     assert seg.download_plan(variant, "cuda:0")["spec"] == "sam3.1"
     assert seg.download_plan(variant, "cuda:0", memory_tight = False)["spec"] == "sam3.1"
     plan = seg.download_plan(variant, "cuda:0", memory_tight = True)
@@ -284,10 +268,8 @@ def test_download_plan_fetches_one_weights_file(monkeypatch):
     )
     assert plan["file"] == artifact.filename
     assert plan["size_bytes"] == artifact.size_bytes + seg.SAM31_CONFIG_BYTES < seg.SAM31_SIZE_BYTES
-    # CPU / Mac hosts fetch bf16.
     assert seg.download_plan(variant, "cpu", memory_tight = True)["spec"] == "sam3.1"
     assert seg.download_plan(variant, "mps", memory_tight = True)["spec"] == "sam3.1"
-    # An explicit int8 fetches the int8 file whatever the memory.
     monkeypatch.setenv(sq.ENV_PRECISION, "int8")
     assert seg.download_plan(variant, "cuda:0")["spec"] == seg.prequant_spec_id(variant, artifact)
     monkeypatch.setenv(sq.ENV_PRECISION, "bf16")
@@ -314,7 +296,6 @@ def test_start_download_uses_the_plan(monkeypatch):
     assert started[-1] == seg.prequant_spec_id(
         variant, seg.variant_artifact(variant, sq.AUTO_ORDER[0])
     )
-    # A spec id passes through untouched.
     seg.start_download(None, "sam3.1@fp8")
     assert started[-1] == "sam3.1@fp8"
 
@@ -325,7 +306,6 @@ class _Meta:
 
 
 def _download_state(monkeypatch, missing_exc):
-    """A download state whose Hub has every file except the pre-quantized ones (they raise ``missing_exc``)."""
     from core.inference import stt_mtmd_sidecar as mtmd
 
     seen, commit = [], "c" * 40
@@ -363,7 +343,6 @@ def test_an_unpublished_file_downloads_bf16_instead(monkeypatch, tmp_path):
     )
     state._model_id = "sam3.1@int8-convrot"
     state._run("sam3.1@int8-convrot", None, hub_cache = tmp_path)
-    # The quantized file was asked for first, then every bf16 file, and the bf16 run went on to claim the repo.
     assert seen[0] == "config.json" and "sam3.1-INT8-ConvRot.safetensors" in seen
     assert seg.SEGMENTER_WEIGHTS_FILE in seen and ("claim", seg.SAM31_REPO) in seen
     assert state._model_id == "sam3.1"
@@ -392,10 +371,8 @@ def test_cached_snapshot_finds_a_prequant_spec(tmp_path, monkeypatch):
     assert seg._cached_snapshot(spec_id, hub_cache = tmp_path) is None
     (snapshot / "sam3.1-FP8.safetensors").write_bytes(b"")
     assert seg._cached_snapshot(spec_id, hub_cache = tmp_path) == str(snapshot)
-    # The bf16 spec still needs model.safetensors.
     assert seg._cached_snapshot("sam3.1", hub_cache = tmp_path) is None
-    # A variant with only a pre-quantized file cached is downloaded, when the precision setting may load that file:
-    # fp8 failed the gate, so under auto it is ignored and the auto file is offered for download instead.
+    # fp8 failed the gate, so under auto a cached fp8 file is ignored.
     monkeypatch.setattr(
         seg, "_cached_snapshot", lambda model_id, **k: "/snap" if model_id == spec_id else None
     )
@@ -413,7 +390,6 @@ def test_cached_snapshot_finds_a_prequant_spec(tmp_path, monkeypatch):
     assert variant.id == "sam3.1"
 
 
-# ── which weights a load uses ──────────────────────────────────────────────────────────────────────────────────────
 def _folder(tmp_path, *names):
     tmp_path.mkdir(parents = True, exist_ok = True)
     for name in ("config.json", "tokenizer.json", *names):
@@ -428,7 +404,6 @@ def test_plan_weights(monkeypatch, tmp_path):
     sam31 = seg.SEGMENTER_VARIANTS["sam3.1"]
     every = [a.filename for a in sam31.prequant]
     full = _folder(tmp_path / "full", "model.safetensors", *every)
-    # auto with room: the bf16 file, though the quantized ones are on disk.
     plan = seg.plan_weights(full, "cuda:0", torch.bfloat16, variant = sam31, use_cache = False)
     assert (plan.precision, plan.weights, plan.dequantize) == ("bf16", None, False)
     plan = seg.plan_weights(
@@ -440,23 +415,19 @@ def test_plan_weights(monkeypatch, tmp_path):
         str(Path(full) / first.filename),
         False,
     )
-    # The CPU (OOM retry, a busy card) and Metal keep the bf16 file.
     for device in ("cpu", "mps"):
         plan = seg.plan_weights(full, device, torch.float32, variant = sam31, use_cache = False)
         assert (plan.precision, plan.weights) == ("bf16", None)
-    # bf16 asked for.
     monkeypatch.setenv(sq.ENV_PRECISION, "bf16")
     assert seg.plan_weights(full, "cuda:0", variant = sam31, use_cache = False).weights is None
     monkeypatch.setenv(sq.ENV_PRECISION, "fp8")
     assert seg.plan_weights(full, "cuda:0", variant = sam31, use_cache = False).weights.endswith(
         "FP8.safetensors"
     )
-    # Not yet uploaded: only model.safetensors on disk -> bf16, no error.
     monkeypatch.setenv(sq.ENV_PRECISION, "int8")
     dense = _folder(tmp_path / "dense", "model.safetensors")
     plan = seg.plan_weights(dense, "cuda:0", variant = sam31, use_cache = False)
     assert (plan.precision, plan.weights) == ("bf16", None) and "not available" in plan.reason
-    # Only the plain INT8 file while ConvRot is preferred: never used as a stand-in.
     plain = _folder(tmp_path / "plain", "model.safetensors", "sam3.1-INT8.safetensors")
     assert seg.plan_weights(plain, "cuda:0", variant = sam31, use_cache = False).precision == "bf16"
     monkeypatch.setenv(sq.ENV_INT8_CONVROT, "0")
@@ -473,7 +444,6 @@ def test_only_a_quantized_file_on_a_cpu_is_dequantized(monkeypatch, tmp_path):
         and plan.dequantize
         and plan.weights.endswith("INT8-ConvRot.safetensors")
     )
-    # A card with room runs it dequantized (bf16 speed); a tight one runs it quantized.
     plan = seg.plan_weights(only, "cuda:0", variant = sam31, use_cache = False)
     assert plan.precision == "bf16" and plan.dequantize
     plan = seg.plan_weights(only, "cuda:0", variant = sam31, use_cache = False, memory_tight = True)
@@ -481,18 +451,16 @@ def test_only_a_quantized_file_on_a_cpu_is_dequantized(monkeypatch, tmp_path):
 
 
 def test_a_file_the_selection_rejected_is_never_dequantized(monkeypatch, tmp_path):
-    """FP8 downloaded earlier, then back on auto (FP8 failed the gate): not run, not dequantized, not downloaded."""
+    """FP8 rejected by auto: not run, not dequantized, not downloaded."""
     _cuda(monkeypatch, (9, 0))
     sam31 = seg.SEGMENTER_VARIANTS["sam3.1"]
     only = _folder(tmp_path, "sam3.1-FP8.safetensors")
     for device in ("cuda:0", "cpu"):
         plan = seg.plan_weights(only, device, variant = sam31, use_cache = False)
         assert (plan.precision, plan.weights, plan.dequantize) == ("bf16", None, False)
-    # bf16 asked for: an int8 file on disk is not a bf16 model either.
     monkeypatch.setenv(sq.ENV_PRECISION, "bf16")
     convrot = _folder(tmp_path / "convrot", "sam3.1-INT8-ConvRot.safetensors")
     assert seg.plan_weights(convrot, "cpu", variant = sam31, use_cache = False).weights is None
-    # Asked for explicitly, the fp8 file is what runs (and on the CPU it is dequantized).
     monkeypatch.setenv(sq.ENV_PRECISION, "fp8")
     plan = seg.plan_weights(only, "cpu", variant = sam31, use_cache = False)
     assert plan.dequantize and plan.weights.endswith("FP8.safetensors")
@@ -511,7 +479,6 @@ def test_rocm_never_runs_the_quantized_files(monkeypatch):
 
 
 def test_an_override_folder_holds_the_reported_variants_file(tmp_path, monkeypatch):
-    """UNSLOTH_SAM3_VARIANT=sam3 with only a SAM 3.1 file in the override folder: nothing sam3 can load."""
     _folder(tmp_path, "sam3.1-INT8-ConvRot.safetensors")
     monkeypatch.setenv(seg.ENV_PATH_OVERRIDE, str(tmp_path))
     assert seg.model_dir() == str(tmp_path)
@@ -520,7 +487,6 @@ def test_an_override_folder_holds_the_reported_variants_file(tmp_path, monkeypat
 
 
 def test_no_prequant_reader_means_no_quantized_file_counts(tmp_path, monkeypatch):
-    """No torchao or Windows ROCm stub: cached INT8 cannot be dequantized, so bf16 is offered."""
     from core.inference import prequant_safetensors as pst
 
     _cuda(monkeypatch, (9, 0))
@@ -599,7 +565,6 @@ def test_status_reports_the_precision_and_its_size(monkeypatch):
     assert seg.status()["precision"] == "bf16"
 
 
-# ── header checks ──────────────────────────────────────────────────────────────────────────────────────────────────
 def _meta(
     scheme = "int8",
     rotated = False,
@@ -634,19 +599,17 @@ def test_checkpoint_problem():
     )
     rok = dict(ok, rotated = True)
     assert sq.checkpoint_problem(PREQUANT_FORMAT_ROTATED, rotated, **rok) is None
-    # A rotation needs the v2 tag both ways, and the file must be the kind the plan asked for.
     assert "disagree" in sq.checkpoint_problem(PREQUANT_FORMAT, rotated, **rok)
     assert "disagree" in sq.checkpoint_problem(PREQUANT_FORMAT_ROTATED, _meta(), **ok)
     assert "unexpected rotation" in sq.checkpoint_problem(PREQUANT_FORMAT_ROTATED, rotated, **ok)
     assert sq.checkpoint_problem(PREQUANT_FORMAT, "x", **ok) == "no metadata"
-    # Each file carries its own measured exclusions: a plain INT8 header does not pass as the ConvRot one.
+    # Each file has its own exclusions, so a plain INT8 header must not pass as ConvRot.
     assert sq.exclude_tokens("int8") != sq.exclude_tokens("int8", rotated = True)
     plain_as_rotated = _meta(**rotation_metadata(256, ["vision_encoder.backbone.layers.9.mlp.fc1"]))
     assert "excludes" in sq.checkpoint_problem(PREQUANT_FORMAT_ROTATED, plain_as_rotated, **rok)
 
 
 def test_measured_exclusions_and_gate_verdicts():
-    """The early ViT blocks stay bf16 (the scan's most sensitive group); auto loads only the files that passed."""
     assert sq.exclude_tokens("int8", rotated = True) == tuple(
         f"backbone.layers.{i}." for i in range(8)
     )
@@ -654,7 +617,7 @@ def test_measured_exclusions_and_gate_verdicts():
     assert sq.exclude_tokens("fp8") == tuple(f"backbone.layers.{i}." for i in range(8))
     assert sq.GATE_PASSED == {"fp8": False, "int8": True, "int8-convrot": True}
     assert sq.AUTO_ORDER == ("int8",)
-    # A token names one ViT block, never a later one sharing its digits, nor a text-encoder layer.
+    # A token names one ViT block, not one sharing its digits or a text-encoder layer.
     from core.inference.diffusion_transformer_quant import make_filter_fn
     import torch
 
@@ -677,7 +640,6 @@ def test_auto_skips_a_file_that_failed_the_gate(monkeypatch, tmp_path):
 
 
 def _segment_test_helpers():
-    """test_diffusion_segment's tiny config and fake tokenizer, loaded by path (it is not an importable module)."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -688,7 +650,6 @@ def _segment_test_helpers():
     return module._FakeTokenizer, module._tiny_config
 
 
-# ── a real round trip on a tiny Sam3Model ─────────────────────────────────────────────────────────────────────────
 def _tiny_dir(
     tmp_path,
     monkeypatch,
@@ -697,8 +658,6 @@ def _tiny_dir(
     convrot = 0,
     keep_dense = True,
 ):
-    """A folder with a tiny random Sam3Model's config, its pre-quantized ``scheme`` file (built with the real
-    quantize + write path at min_features 32) and, with ``keep_dense``, its bf16 model.safetensors."""
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Sam3Model"):
         pytest.skip("transformers without SAM 3")
@@ -723,7 +682,7 @@ def _tiny_dir(
     )
     monkeypatch.setattr(sq, "SEGMENTER_MIN_FEATURES", 32)
     if scheme == "fp8" and not torch.cuda.is_available():
-        # Building is plain tensor math; torchao only asserts a card that could RUN fp8, which the CPU tests do not.
+        # torchao asserts an fp8-capable card even though building the file is plain tensor math.
         import torchao.quantization.quant_api as quant_api
         monkeypatch.setattr(
             quant_api, "_check_hardware_support", lambda *a, **k: None, raising = False
@@ -751,7 +710,6 @@ def _tiny_dir(
 
 
 def test_tiny_fp8_file_dequantizes_and_segments_on_the_cpu(tmp_path, monkeypatch):
-    """No bf16 file on disk and no CUDA: the fp8 file is dequantized and Mask from text still runs."""
     from PIL import Image
 
     path, quant = _tiny_dir(tmp_path, monkeypatch, "fp8", keep_dense = False)
@@ -792,7 +750,6 @@ def test_tiny_dequantized_weights_match_the_quantized_values(tmp_path, monkeypat
     stored = load_prequant_safetensors(str(Path(path) / "sam3.1-FP8.safetensors"))["state_dict"]
     name = next(k for k, v in stored.items() if sq._is_quantized_weight(v))
     assert torch.equal(model.state_dict()[name], stored[name].dequantize().float())
-    # Refused for another repo's base.
     with pytest.raises(ValueError, match = "built from"):
         sq.load_prequantized_segmenter(
             path,
@@ -806,9 +763,7 @@ def test_tiny_dequantized_weights_match_the_quantized_values(tmp_path, monkeypat
 
 
 def test_skeleton_buffers_match_from_pretrained(tmp_path):
-    """The quantized load builds the model around the file; its buffers must be a float32 load's. At SAM 3's real
-    1008 px input the ViT's global-attention RoPE tables are exact only when built in float32 (a bf16 default moved
-    them by up to 0.04 and every mask with them), so the skeleton is built in float32 whatever the caller's default."""
+    """SAM 3's RoPE tables are exact only when built in float32, whatever the default dtype."""
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Sam3Model"):
         pytest.skip("transformers without SAM 3")
@@ -818,8 +773,7 @@ def test_skeleton_buffers_match_from_pretrained(tmp_path):
     config = _tiny_config()
     config.vision_config.backbone_config.image_size = 1008
     transformers.Sam3Model(config).to(torch.bfloat16).save_pretrained(tmp_path)
-    # The float32 load is the reference: some 5.x releases (5.18 here) cast the global-attention position_ids to
-    # bf16 under from_pretrained(dtype = bfloat16), moving the tables; others keep them in float32.
+    # Load the reference in float32: some transformers 5.x cast position_ids to bf16 otherwise.
     dense = dict(
         transformers.Sam3Model.from_pretrained(tmp_path, dtype = torch.float32).named_buffers()
     )
@@ -829,7 +783,6 @@ def test_skeleton_buffers_match_from_pretrained(tmp_path):
         built = dict(sq._build_skeleton(str(tmp_path)).named_buffers())
     finally:
         torch.set_default_dtype(previous)
-    # The RoPE tables: `rotary_emb.inv_freq` and `position_ids` in transformers 5.x, "rope" in other spellings.
     rope = [
         name for name in dense if any(key in name for key in ("rope", "rotary", "position_ids"))
     ]
@@ -839,7 +792,6 @@ def test_skeleton_buffers_match_from_pretrained(tmp_path):
 
 
 def test_a_broken_file_falls_back_to_bf16(tmp_path, monkeypatch):
-    """A pre-quantized file that does not load leaves the bf16 one in charge, never a crash."""
     import torch
     from PIL import Image
 
@@ -850,7 +802,7 @@ def test_a_broken_file_falls_back_to_bf16(tmp_path, monkeypatch):
     assert plan.precision == "fp8"
     (Path(path) / "sam3.1-FP8.safetensors").write_bytes(b"not a safetensors file")
     segmenter = seg.MaskSegmenter(keep_alive_seconds = 0)
-    # Force the planned device's choice onto the CPU loader path: the quantized load runs (and fails) first.
+    # Force the CPU loader path so the quantized load runs, and fails, first.
     monkeypatch.setattr(seg, "choose_device", lambda allow_gpu: ("cpu", torch.float32))
     monkeypatch.setattr(
         seg,
@@ -864,8 +816,6 @@ def test_a_broken_file_falls_back_to_bf16(tmp_path, monkeypatch):
 
 
 def test_a_broken_file_with_no_bf16_beside_it_stops_counting(tmp_path, monkeypatch):
-    """Only a pre-quantized file on disk and it does not load, even dequantized: the request fails with a clear
-    error once, then the file no longer counts as downloaded and the bf16 download is offered."""
     import torch
     from PIL import Image
 
@@ -884,7 +834,6 @@ def test_a_broken_file_with_no_bf16_beside_it_stops_counting(tmp_path, monkeypat
     monkeypatch.setenv(seg.ENV_PATH_OVERRIDE, path)
     assert seg.model_dir() is None
     monkeypatch.delenv(seg.ENV_PATH_OVERRIDE)
-    # The same file as the cached copy: the download route offers bf16, not that file again.
     monkeypatch.setattr(
         seg, "_cached_snapshot", lambda model_id, **k: path if "@" in model_id else None
     )

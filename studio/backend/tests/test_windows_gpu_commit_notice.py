@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows charges commit for GPU buffers the process never touches (HIP and Vulkan); a load that
-leaves the system short of commit says so instead of exhausting the page file silently (#16015)."""
-
 from __future__ import annotations
 
 import sys
@@ -33,12 +30,11 @@ _MIB = 1024 * 1024
 
 @pytest.fixture(autouse = True)
 def _legacy_warn_threshold(monkeypatch):
-    # These scenarios were written against the 4 GiB threshold; the shipped 1 GiB one is pinned in test_windows_gpu_commit_prelaunch.py.
+    # The shipped 1 GiB threshold is pinned in test_windows_gpu_commit_prelaunch.py.
     monkeypatch.setattr(llama_cpp_module, "_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB", 4096)
 
 
 def test_report_numbers_warn_with_page_file_advice():
-    # The report: ~15.9 GiB untouched commit on llama-server, 1.2 GB of commit left.
     message = LlamaCppBackend._gpu_commit_headroom_message(16_265, 1_150)
     assert message is not None
     assert "15.9 GiB" in message
@@ -52,14 +48,13 @@ def test_report_numbers_warn_with_page_file_advice():
     [
         (16_265, 4_096),  # enough commit left
         (16_265, None),  # headroom unreadable
-        (2_047, 0),  # the child holds no meaningful untouched commit
+        (2_047, 0),  # no meaningful untouched commit
     ],
 )
 def test_no_warning_while_there_is_room_or_nothing_to_blame(untouched_mib, headroom_mib):
     assert LlamaCppBackend._gpu_commit_headroom_message(untouched_mib, headroom_mib) is None
 
 
-# Reporter's DirectIO load: ~16 GiB private commit, almost none of it resident.
 _REPORT_COUNTERS = (16_500 * _MIB, 235 * _MIB)
 
 

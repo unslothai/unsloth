@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-//! Turn on Xlib's internal locking before anything opens an X display. GTK3 never calls
-//! `XInitThreads()`, yet several threads drive X, which corrupts Xlib's XCB sequence and makes
-//! GDK `_exit(1)` silently. It must precede every other Xlib call, hence `main`'s first statement.
+//! Call before any other Xlib call: without XInitThreads, GDK may exit silently.
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -15,7 +13,7 @@ mod imp {
 
     const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
-    /// Resolved at run time: the crate does not link libX11, and Wayland/headless hosts lack it.
+    /// dlsym: libX11 may be absent.
     pub fn init() -> bool {
         let symbol = unsafe { dlsym(RTLD_DEFAULT, c"XInitThreads".as_ptr()) };
         if symbol.is_null() {
@@ -33,7 +31,6 @@ mod imp {
     }
 }
 
-/// False on non-Linux, and on Linux when libX11 is not loaded.
 pub fn init_x11_threads() -> bool {
     imp::init()
 }

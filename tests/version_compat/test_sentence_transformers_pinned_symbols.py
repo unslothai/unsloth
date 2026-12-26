@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Pinned-symbol compat check for the symbols unsloth's sentence_transformer
-integration relies on, across ST PyPI minors (GitHub raw fetch + symbol grep)."""
 
 from __future__ import annotations
 
@@ -38,8 +36,6 @@ def test_st_top_level_exports(tag: str):
 
 
 def test_st_models_re_exports(tag: str):
-    """Transformer / Pooling / Normalize must stay reachable via
-    `sentence_transformers.models` despite the ST 5.4 package reorg."""
     legacy_candidates = [
         "sentence_transformers/models/__init__.py",
         "sentence_transformers/models.py",
@@ -68,7 +64,7 @@ def test_st_models_re_exports(tag: str):
             "sentence_transformers/sentence_transformer/Pooling.py",
         ],
         "Normalize": [
-            # ST master moved Normalize under base/modules; 5.4 to 5.6 keep it elsewhere, so list both.
+            # ST master moved Normalize under base/modules but 5.4 to 5.6 do not, so list both.
             "sentence_transformers/base/modules/normalize.py",
             "sentence_transformers/sentence_transformer/modules/normalize.py",
             "sentence_transformers/sentence_transformer/Normalize.py",
@@ -114,8 +110,7 @@ def test_st_transformer_base_class_either_path(tag: str):
 
 
 def test_st_transformer_load_accepts_unsloth_kwargs(tag: str):
-    """Transformer.load must accept unsloth's hub kwargs, or the saved modality_config regresses
-    silently."""
+    """If load rejects unsloth's hub kwargs, the saved modality_config regresses silently."""
     candidates = [
         "sentence_transformers/models/Transformer.py",
         "sentence_transformers/models/transformer.py",
@@ -146,8 +141,6 @@ def test_st_transformer_load_accepts_unsloth_kwargs(tag: str):
 
 
 def test_st_util_helpers(tag: str):
-    """util.{import_from_string, load_dir_path} must resolve; accept either the
-    flat or the ST 5.4+ package layout, or a re-export from a util submodule."""
     candidates = [
         "sentence_transformers/util.py",
         "sentence_transformers/util/__init__.py",

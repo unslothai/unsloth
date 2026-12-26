@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The labeling grid listing reopens an image header only once the file changed."""
-
 from __future__ import annotations
 
 import os
@@ -73,7 +71,7 @@ def test_in_place_rewrite_is_reread(client, folder):
     st = path.stat()
     assert _dims(client) == {"a.png": (8, 6)}
     Image.new("RGB", (6, 8)).save(path)
-    # A normal in-place save moves the mtime; pinned forward so a coarse clock cannot hide it.
+    # mtime is pinned forward so a coarse filesystem clock cannot hide the change.
     os.utime(path, ns = (st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert _dims(client) == {"a.png": (6, 8)}
 

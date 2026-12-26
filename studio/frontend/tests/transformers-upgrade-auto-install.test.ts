@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A PyPI release installs behind a notice with no dialog; transformers main, a model with its own
-// code, and any scan verdict short of clean still open it.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as zustand from "zustand";
@@ -128,7 +125,6 @@ test("a scan that is not clean falls back to the dialog with the reason", async 
   assert.equal(store().phase, "consent");
   assert.match(store().autoInstallNotice ?? "", /OSV/);
   assert.ok(toastCalls.some((c) => c.kind === "dismiss"));
-  // Confirming installs as before, without the auto flag.
   reset({ success: true, version: "5.30.0", message: "ok" });
   await store().install();
   assert.equal(await pending, true);

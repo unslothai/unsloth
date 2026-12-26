@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Checks lora_request reaches vLLM rollouts across TRL generate shapes, not by version."""
 
 from __future__ import annotations
 
@@ -65,7 +64,6 @@ def generate(self, prompts, **kwargs):
     return self.client.generate(prompts)
 """
 
-# Unanchorable sync_weights: reaches the all-or-nothing rollback branch.
 _SYNC_WEIGHTS_UNPATCHABLE = """
 def sync_weights(self, tags = None):
     self.llm.collective_rpc("update_weights")
@@ -73,8 +71,6 @@ def sync_weights(self, tags = None):
 
 
 class FakeEngine:
-    """shared_weights = True marks an engine holding live training weights; pass the LoRA on each call."""
-
     shared_weights = True
 
     def __init__(
@@ -115,7 +111,6 @@ def _build_fake_trl(
     version = "1.10.0",
     init_src = _INIT_VLLM,
 ):
-    """Installs the fake module through monkeypatch, so sys.modules reverts regardless of test order."""
     class_src = (
         "class VLLMGeneration:\n"
         + "\n".join(
@@ -177,7 +172,6 @@ def _make_generation(
     with_lora = True,
     sleeping = True,
 ):
-    """A `VLLMGeneration` instance shaped the way unsloth's `_init_vllm` leaves it."""
     self = cls.__new__(cls)
     self.llm = FakeEngine(log, shared_weights = shared_weights)
     self.mode = "colocate"
@@ -203,7 +197,6 @@ def _lora_name():
 
 
 def test_lora_reaches_engine_without_reload_weights_anchor(monkeypatch):
-    """TRL >= 1.10.0 generate has no reload_weights line; the LoRA adapter must still reach the engine."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -223,7 +216,6 @@ def test_lora_reaches_engine_without_reload_weights_anchor(monkeypatch):
 
 
 def test_trl_0_22_shape_keeps_working(monkeypatch):
-    """The older `generate`, with the reload_weights call, must not regress."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_0_22, version = "0.28.0")
     _rl_replacements().vllm_generation_init_patch()
 
@@ -242,7 +234,6 @@ def test_trl_0_22_shape_keeps_working(monkeypatch):
 
 
 def test_chat_rollouts_get_the_adapter_too(monkeypatch):
-    """Conversational rollouts go through `LLM.chat`, same adapter requirement."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_CHAT)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -257,7 +248,6 @@ def test_chat_rollouts_get_the_adapter_too(monkeypatch):
 
 
 def test_engine_is_restored_after_the_call(monkeypatch):
-    """The override must not outlive generate, since the same engine backs model.fast_generate."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -276,7 +266,6 @@ def test_engine_is_restored_after_the_call(monkeypatch):
 
 
 def test_pre_existing_instance_attribute_is_put_back(monkeypatch):
-    """Restoring must not delete an override the engine already carried."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -297,7 +286,6 @@ def test_pre_existing_instance_attribute_is_put_back(monkeypatch):
 
 
 def test_engine_trl_created_itself_is_left_alone(monkeypatch):
-    """No shared weights and no unsloth LoRA -> upstream behaviour, untouched."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_0_22, version = "0.28.0")
     _rl_replacements().vllm_generation_init_patch()
 
@@ -315,7 +303,6 @@ def test_engine_trl_created_itself_is_left_alone(monkeypatch):
 
 
 def test_server_mode_falls_through(monkeypatch):
-    """Server mode has no `self.llm` at all; the wrapper must just delegate."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_SERVER)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -331,7 +318,6 @@ def test_server_mode_falls_through(monkeypatch):
 
 
 def test_sleeping_engine_is_woken_before_sync_weights_returns(monkeypatch):
-    """The shared-weights guard returns early in sync_weights, so the engine needs an explicit wake-up."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -346,7 +332,6 @@ def test_sleeping_engine_is_woken_before_sync_weights_returns(monkeypatch):
 
 
 def test_failed_patch_rolls_all_three_methods_back(monkeypatch):
-    """A failed patch must roll back all three methods; half-patched samples the base model silently."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10, sync_src = _SYNC_WEIGHTS_UNPATCHABLE)
     originals = {name: getattr(cls, name) for name in ("_init_vllm", "sync_weights", "generate")}
 
@@ -360,7 +345,6 @@ def test_failed_patch_rolls_all_three_methods_back(monkeypatch):
 
 
 def test_patching_twice_does_not_double_wrap(monkeypatch):
-    """`vllm_generation_init_patch` runs once per RL trainer patch, so it repeats."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     rl_replacements = _rl_replacements()
 
@@ -382,10 +366,9 @@ def test_patching_twice_does_not_double_wrap(monkeypatch):
     assert len(_lora_requests(log)) == 1, f"generate reached the engine twice: {log}"
 
 
-# `lora_request` is keyword-only on LLM.generate but positional on LLM.chat (index moved in 0.18.0),
-# so injecting it as a keyword can raise 'got multiple values'.
+# `lora_request` is positional on LLM.chat, so injecting it as a keyword can raise 'got multiple values'.
 class VLLMSignatureEngine(FakeEngine):
-    """`FakeEngine` with vLLM 0.27.1's real parameter lists on both entry points."""
+    """Mirrors vLLM 0.27.1's real parameter lists."""
 
     def generate(
         self,
@@ -428,7 +411,6 @@ def generate(self, prompts, **kwargs):
 
 
 def test_the_adapter_still_reaches_a_signature_accurate_engine(monkeypatch):
-    """`generate`'s keyword-only `lora_request` accepts the injected keyword."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -441,7 +423,6 @@ def test_the_adapter_still_reaches_a_signature_accurate_engine(monkeypatch):
 
 
 def test_a_positionally_supplied_adapter_is_not_injected_over(monkeypatch):
-    """A positionally passed lora_request must not get a keyword added on top; that is a TypeError."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_CHAT_POSITIONAL)
     _rl_replacements().vllm_generation_init_patch()
 
@@ -455,7 +436,6 @@ def test_a_positionally_supplied_adapter_is_not_injected_over(monkeypatch):
 
 
 def test_an_explicit_none_adapter_is_overridden(monkeypatch):
-    """A keyword lora_request=None is overridden; the shared-weights engine has only base weights."""
     cls = _build_fake_trl(
         monkeypatch,
         """
@@ -662,7 +642,6 @@ def _init_with_fast_inference_engine(cls, engine_returns_mask):
 
 
 def test_sampling_mask_request_dropped_for_an_engine_without_masks(monkeypatch):
-    """Otherwise TRL reads sampling_mask (None) and the first rollout raises AttributeError."""
     _rl_replacements()  # import Unsloth against the real TRL before the fake one is installed
     cls = _build_fake_trl(
         monkeypatch, _GENERATE_TRL_1_10, version = "1.18.0", init_src = _INIT_VLLM_TRL_1_18
@@ -680,3 +659,30 @@ def test_sampling_mask_request_kept_for_an_engine_that_returns_masks(monkeypatch
     _rl_replacements().vllm_generation_init_patch()
     self = _init_with_fast_inference_engine(cls, engine_returns_mask = True)
     assert self.return_sampling_mask is True
+
+
+@pytest.mark.parametrize("shared_weights", [True, False])
+def test_an_adapter_loaded_without_get_peft_model_still_reaches_the_engine(
+    monkeypatch, shared_weights
+):
+    cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
+    _rl_replacements().vllm_generation_init_patch()
+    zoo = types.ModuleType("unsloth_zoo.vllm_utils")
+    zoo.load_lora = lambda model, name, load_tensors = False: f"LORA[{name}|{load_tensors}]"
+    zoo.save_lora = lambda model, path: None
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.vllm_utils", zoo)
+
+    log = []
+    engine = FakeEngine(log, shared_weights = shared_weights)
+    inner = types.SimpleNamespace(
+        vllm_engine = engine, fast_generate = None, fast_generate_batches = None
+    )
+    model = types.SimpleNamespace(
+        model = inner, vllm_engine = engine, peft_config = {"default": object()}
+    )
+    self = cls.__new__(cls)
+    self.mode, self.sampling_params, self._llm_weights_sleeping = "colocate", {"n": 1}, False
+    cls._init_vllm(self, model)
+    cls.generate(self, ["hello"])
+    want = f"LORA[{_lora_name()}|True]" if shared_weights else "ABSENT"
+    assert _lora_requests(log) == [want]

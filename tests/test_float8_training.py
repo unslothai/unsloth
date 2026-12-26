@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in torchao float8 training for full finetuning: layer selection, refusals, emulated numerics (CPU)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -15,7 +13,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 from unsloth.models import float8_training as f8t
-from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
+from fake_torch_build import set_torch_build
 
 
 def _tiny_qwen3(dtype = torch.float32):
@@ -146,7 +144,7 @@ def test_emulated_loss_and_grad_parity_vs_fp32(recipe):
             m.register_forward_hook(lambda *a, _n = name: calls.append(_n))
     out8 = model(input_ids = ids, labels = ids)
     out8.loss.backward()
-    assert sorted(set(calls)) == sorted(converted)  # every converted layer ran in fp8
+    assert sorted(set(calls)) == sorted(converted)
     assert abs(out8.loss.item() - out.loss.item()) / out.loss.item() < 2e-2
     for n, p in model.named_parameters():
         cos = torch.nn.functional.cosine_similarity(
@@ -182,7 +180,7 @@ def test_recipe_scaling_of_configs():
 @pytest.mark.parametrize(
     "cap, name, hip, allowed",
     [
-        ((12, 0), "NVIDIA RTX PRO 6000 Blackwell", None, True),  # measured 15% faster
+        ((12, 0), "NVIDIA RTX PRO 6000 Blackwell", None, True),
         (
             (8, 9),
             "NVIDIA L4",
@@ -190,9 +188,9 @@ def test_recipe_scaling_of_configs():
             True,
         ),
         ((12, 1), "NVIDIA RTX 5090 class", None, True),
-        ((10, 0), "NVIDIA B200", None, False),  # not timed
-        ((9, 0), "NVIDIA H100", None, False),  # not timed
-        ((9, 4), "AMD Instinct MI300X", "6.4", False),  # ROCm not timed
+        ((10, 0), "NVIDIA B200", None, False),
+        ((9, 0), "NVIDIA H100", None, False),
+        ((9, 4), "AMD Instinct MI300X", "6.4", False),
     ],
 )
 def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, allowed):
@@ -214,7 +212,7 @@ def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, al
             f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
         assert "Float8LinearConfig.from_recipe_name('tensorwise')" in str(e.value)
         assert probed == []
-    # An explicit Float8LinearConfig is the opt in for any fp8 GPU; only the GEMM probe gates it.
+    # An explicit Float8LinearConfig opts in any fp8 GPU; only the GEMM probe gates it.
     probed.clear()
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
     assert probed == ["rowwise"]
@@ -312,7 +310,7 @@ def test_rowwise_probe_failure_points_at_tensorwise(monkeypatch):
     with pytest.raises(RuntimeError, match = "use float8_training = True") as e:
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
     assert "tensorwise recipe" in str(e.value)
-    # Outside the measured-faster gate True would be refused by name, so the hint names the config.
+    # Outside the measured-faster gate True is refused by name, so the hint names the config.
     for cap, hip in (((9, 0), None), ((9, 4), "6.4")):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, cap = cap: cap)
         set_torch_build(monkeypatch, hip)
@@ -328,7 +326,7 @@ def test_rowwise_probe_failure_points_at_tensorwise(monkeypatch):
     with pytest.raises(RuntimeError) as e:
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
     assert "use float8_training = True" not in str(e.value)
-    # Tensorwise is refused below 9.0 (NaN gradients), so the hint is not offered there.
+    # Tensorwise is refused below 9.0 (NaN gradients), so no hint there.
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 9))
     with pytest.raises(RuntimeError) as e:
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
@@ -348,7 +346,7 @@ def test_loader_float8_training_for_lora_needs_a_16bit_base():
 
 @pytest.mark.parametrize("qat_scheme", ["int8-int4", "fp8-fp8", "phone-deployment"])
 def test_loader_rejects_float8_training_with_qat(monkeypatch, qat_scheme):
-    # QAT replaces nn.Linear with FakeQuantizedLinear before float8 conversion, which then matches nothing.
+    # QAT replaces nn.Linear before float8 conversion, which then matches nothing.
     from unsloth import FastLanguageModel, FastModel
 
     converted = []
@@ -377,7 +375,7 @@ def _cuda_like(monkeypatch, cap, name):
 
 
 def test_explicit_tensorwise_config_refused_on_sm89_without_the_transpose(monkeypatch):
-    # The NaN refusal is about the scaling, so an explicit config gets it too; rowwise configs stay allowed.
+    # The NaN refusal is about the scaling, so explicit configs get it too.
     _cuda_like(monkeypatch, (8, 9), "NVIDIA L4")
     monkeypatch.setattr(f8t, "_SQUARE_TRANSPOSE", False)
     with pytest.raises(RuntimeError, match = "NaN weight gradients"):
@@ -387,19 +385,18 @@ def test_explicit_tensorwise_config_refused_on_sm89_without_the_transpose(monkey
 
 @pytest.mark.parametrize("recipe", ["rowwise", "tensorwise"])
 def test_converted_layers_pad_the_inner_dim(recipe):
-    # Variable-length batches flatten to token counts not divisible by 16; the fp8 backward GEMM needs them padded.
+    # Token counts not divisible by 16 must be padded for the fp8 backward GEMM.
     model = _tiny_qwen3()
     config = _emulated_config(recipe)
     assert not config.pad_inner_dim
     f8t.convert_model_to_float8_training(model, config, size_filter = False)
     layers = [m for m in model.modules() if isinstance(m, _float8_linear())]
     assert layers and all(m.config.pad_inner_dim for m in layers)
-    assert not config.pad_inner_dim  # the caller's config is not mutated
+    assert not config.pad_inner_dim
 
 
 def test_fsdp_float8_all_gather_refused_before_conversion():
-    # It wraps weights in a tensor subclass that splits shared parameters (doubled AdamW updates) and that
-    # safetensors cannot save, so it is refused before any layer is swapped.
+    # FSDP float8 all-gather splits shared parameters (doubled AdamW updates) and safetensors cannot save it.
     from dataclasses import replace
 
     model = _tiny_qwen3()
@@ -443,7 +440,7 @@ def _probe_dtypes(monkeypatch, recipe):
 def _fnuz_config():
     from dataclasses import replace
 
-    # What torchao's from_recipe_name builds on MI300, where its e4m3 / e5m2 dtypes are the fnuz variants.
+    # torchao's from_recipe_name uses the fnuz e4m3 / e5m2 dtypes on MI300.
     base = _emulated_config("tensorwise")
     casts = {}
     for name in ("input", "input_for_grad_weight", "weight", "weight_for_grad_input"):
@@ -458,7 +455,7 @@ def _fnuz_config():
 
 
 def test_probe_uses_the_config_fp8_dtypes(monkeypatch):
-    # MI300 (gfx942): torchao configs carry the fnuz types; probing e4m3fn there would refuse a supported layer.
+    # MI300 configs carry fnuz types; probing e4m3fn there would refuse a supported layer.
     assert _probe_dtypes(monkeypatch, _fnuz_config()) == [
         (torch.float8_e4m3fnuz, torch.float8_e4m3fnuz),
         (torch.float8_e5m2fnuz, torch.float8_e4m3fnuz),
@@ -488,9 +485,7 @@ def test_probe_named_recipes_cover_forward_and_backward(monkeypatch):
 
 
 def test_probe_scales_follow_each_cast_config(monkeypatch):
-    # torchao's rowwise_with_gw_hp: rowwise forward; grad_input = rowwise grad_output x tensorwise
-    # weight_for_grad_input, which torchao runs rowwise by repeating the tensorwise scale; grad_weight in high
-    # precision (casts disabled, not probed).
+    # rowwise_with_gw_hp repeats the tensorwise scale rowwise; grad_weight is not probed.
     from torchao.float8 import Float8LinearConfig
 
     config = Float8LinearConfig.from_recipe_name("rowwise_with_gw_hp")
@@ -581,10 +576,8 @@ def _probe_out_dtypes(monkeypatch, recipe, *args):
 
 
 def test_probe_writes_the_output_dtype_torchao_asks_for(monkeypatch):
-    # bfloat16 training: every GEMM writes bfloat16 (unchanged).
     assert {o for _, o in _probe_out_dtypes(monkeypatch, "tensorwise")} == {torch.bfloat16}
-    # float16 training: tensorwise GEMMs write float16 (a different cuBLAS path); torchao runs rowwise
-    # float16 in bfloat16 and casts, so rowwise still probes bfloat16.
+    # torchao runs rowwise float16 in bfloat16 and casts, so rowwise probes bfloat16.
     tensorwise = _probe_out_dtypes(monkeypatch, "tensorwise", torch.float16)
     assert tensorwise and all(
         o == torch.float16 for rowwise, o in tensorwise if not rowwise
@@ -594,8 +587,7 @@ def test_probe_writes_the_output_dtype_torchao_asks_for(monkeypatch):
 
 
 def test_float16_model_probes_float16_output(monkeypatch):
-    """A float16 full finetune runs torchao's tensorwise GEMMs with a float16 output, which the bfloat16-only
-    probe never exercised: the hardware check must probe what training runs, and say so when it fails."""
+    """The hardware check must probe the float16 output that float16 training runs."""
     seen = []
     monkeypatch.setattr(
         f8t, "_check_hardware", lambda device, recipe, dtype = torch.bfloat16: seen.append(dtype)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An OOM race verdict is never persisted in either batch race; real losses and wins still are. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -22,9 +20,6 @@ def _fake_images(seeds):
     import numpy as np
     from PIL import Image
     return [Image.fromarray(np.full((4, 4, 3), int(s) % 251, dtype = "uint8")) for s in seeds]
-
-
-# ------------------------------------------------------------------ request-sharing race
 
 
 def _shared_generate(per_row_s, oom_rows = None):
@@ -76,7 +71,7 @@ def test_request_race_does_not_persist_an_out_of_memory_size(monkeypatch):
     assert "out of memory" in four["failed"] and four["promoted"] is False
     assert four["persisted"] is False
     assert 4 not in stored, "an OOM verdict was persisted"
-    assert stored[2]["promoted"] is True  # the race goes on and the measured size is stored
+    assert stored[2]["promoted"] is True
 
 
 def test_request_race_still_persists_a_genuine_loss(monkeypatch):
@@ -96,9 +91,6 @@ def test_request_race_still_persists_a_genuine_loss(monkeypatch):
     )
     assert report["sizes"]["2"]["promoted"] is False and "failed" not in report["sizes"]["2"]
     assert stored[2]["promoted"] is False
-
-
-# ------------------------------------------------------------------ H3-Image batched-forward race
 
 
 def _h3_generate(

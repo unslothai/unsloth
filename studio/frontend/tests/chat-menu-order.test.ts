@@ -149,7 +149,7 @@ test("Settings lists every row and heading in one draggable list; every item kee
   assert.match(row, /<Switch[^>]*checked=\{shown\}[^>]*onCheckedChange=\{\(\) => togglePin\(id\)\}/);
   const heading = src.slice(src.indexOf("function HeadingRow"), src.indexOf("export function ChatMenuOrderList"));
   assert.match(heading, /renameHeading\(id, draft\)/);
-  assert.match(heading, /onClick=\{\(\) => removeHeading\(id\)\}/);
+  assert.match(heading, /onClick=\{onceOnDoubleClick\(\(\) => removeHeading\(id\)\)\}/);
   assert.match(src, /onClick=\{addHeading\}/);
 });
 

@@ -10,8 +10,7 @@ import type {
 } from "micromark-util-types";
 import type { CjkPlugin } from "streamdown";
 
-// CommonMark reads ** between a letter and punctuation as plain text. Chinese, Japanese and Korean
-// put no space there, so beside their characters punctuation counts as a letter.
+// Beside CJK, punctuation counts as a letter so ** works without spaces.
 const CJK =
   "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u3000-\\u303f\\u30fb-\\u30fe\\uff00-\\uffef";
 const CJK_CHARACTER = new RegExp(`[${CJK}]`, "u");
@@ -64,7 +63,6 @@ const BESIDE_EMPHASIS = new RegExp(`${CLOSING}|${OPENING}`, "gu");
 const OPENS_ON_MARK = new RegExp(`^\\*+${MARK}`, "u");
 const OPENS_ON_CJK = new RegExp(`^\\*+[${CJK}]`, "u");
 
-// Marked passes the same paragraph for every `*` in it, with nested text in between.
 const lettersByMask = new Map<string, string>();
 function marksAsLetters(mask: string): string {
   let letters = lettersByMask.get(mask);
@@ -80,7 +78,7 @@ function marksAsLetters(mask: string): string {
 
 export const cjkEmphasisForMarked: MarkedExtension = {
   tokenizer: {
-    // Not the emStrongMask hook: its text is also searched for `_`, which keeps the usual rule.
+    // The emStrongMask hook would also affect `_`, which keeps the usual rule.
     emStrong(src, mask, previous = "") {
       if (!src.startsWith("*")) return false;
       const opens =

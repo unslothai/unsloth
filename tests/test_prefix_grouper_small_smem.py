@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper flex tiles on 64 KB shared memory GPUs (T4 sm75, AMD 64 KB LDS).
-
-The 16-bit 128 / 64 tile needs 98304 B at head_dim 128, so on T4 the compile check spent about 3
-minutes failing before PrefixGrouper fell back. Now that case skips the compile up front, and
-UNSLOTH_GRPO_PREFIX_GROUPER_SMALL_SMEM=1 picks smaller forward and backward tiles from the queried
-limit. Larger GPUs keep the exact same options.
-"""
-
 import importlib.util
 import pathlib
 import sys
@@ -25,7 +17,7 @@ KERNEL = (
 MAIN_16BIT = {"BLOCK_M": 128, "BLOCK_N": 64}
 MAIN_FP32 = {"BLOCK_M": 32, "BLOCK_N": 32}
 
-T4 = 65536  # Triton max_shared_mem on sm75; gfx1151 / MI300 LDS is the same
+T4 = 65536  # Triton max_shared_mem on sm75, same as gfx1151 / MI300 LDS
 V100 = 98304
 L4 = 101376  # sm86 / sm89 / sm120
 A100 = 166912
@@ -51,7 +43,7 @@ def kernel(monkeypatch):
         spec.loader.exec_module(module)
     finally:
         sys.modules.pop(name, None)
-    # The fake 64 KB GPUs below are NVIDIA parts; tests that need ROCm set torch.version.hip themselves.
+    # The fake 64 KB GPUs are NVIDIA; ROCm tests set torch.version.hip themselves.
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     return module
 
@@ -98,27 +90,22 @@ def test_small_smem_opt_in_pins_forward_and_backward(kernel, monkeypatch, dtype)
     _opt_in(monkeypatch, kernel)
     dev = torch.device("cuda:0")
     opts = kernel._kernel_options_for_dtype(dtype, False, dev)
-    # Every option is pass-prefixed: nothing leaks from the forward tile into the backward.
     assert set(opts) == {
         "fwd_BLOCK_M", "fwd_BLOCK_N", "fwd_num_stages", "fwd_num_warps",
         "bwd_BLOCK_M1", "bwd_BLOCK_N1", "bwd_BLOCK_M2", "bwd_BLOCK_N2",
         "bwd_num_stages", "bwd_num_warps",
     }  # fmt: skip
-    # The flex templates' static asserts, against the 128 sparse block of create_block_mask.
+    # Flex template static asserts, against create_block_mask's 128 sparse block.
     assert 128 % opts["fwd_BLOCK_M"] == 0 and 128 % opts["fwd_BLOCK_N"] == 0
     assert opts["bwd_BLOCK_N1"] % opts["bwd_BLOCK_M1"] == 0
     assert opts["bwd_BLOCK_M2"] % opts["bwd_BLOCK_N2"] == 0
     for key in ("bwd_BLOCK_M1", "bwd_BLOCK_N1", "bwd_BLOCK_M2", "bwd_BLOCK_N2"):
         assert 128 % opts[key] == 0
-    # Measured on T4: forward 64 / 64 needs 65536 B at any stage count, so the forward tile stays
-    # below that, and the backward stays below the 32 / 64 tile that needed 81920 B.
     assert opts["fwd_BLOCK_M"] * opts["fwd_BLOCK_N"] < 64 * 64
     assert opts["bwd_BLOCK_M1"] * opts["bwd_BLOCK_N1"] < 32 * 64
-    # One variant only: the one-stage retry does not create a second config, callers can't mutate it.
     assert kernel._kernel_options_for_dtype(dtype, True, dev) == opts
     opts["fwd_BLOCK_M"] = 1
     assert kernel._kernel_options_for_dtype(dtype, False, dev)["fwd_BLOCK_M"] == 32
-    # fp32 keeps its 32 / 32 tile and the existing one-stage retry.
     assert kernel._kernel_options_for_dtype(torch.float32, False, dev) == MAIN_FP32
     q = torch.empty(1, 2, 4, 128, dtype = dtype, device = "meta")
     assert kernel._small_smem_skip_reason(q) is None
@@ -132,10 +119,10 @@ def test_skip_reason_only_where_main_tiles_cannot_fit(kernel, monkeypatch):
 
     assert "65536" in kernel._small_smem_skip_reason(q())
     assert kernel._small_smem_skip_reason(q(torch.bfloat16, 256)) is not None
-    assert kernel._small_smem_skip_reason(q(d = 64)) is None  # 128 / 64 fits at head_dim 64
-    assert kernel._small_smem_skip_reason(q(torch.float32)) is None  # fp32 has its own retry
+    assert kernel._small_smem_skip_reason(q(d = 64)) is None
+    assert kernel._small_smem_skip_reason(q(torch.float32)) is None
     monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
-    assert kernel._small_smem_skip_reason(q()) is None  # ROCm keeps today's behaviour
+    assert kernel._small_smem_skip_reason(q()) is None
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     _opt_in(monkeypatch, kernel)
     assert kernel._small_smem_skip_reason(q()) is None
@@ -206,7 +193,6 @@ def test_run_flex_passes_the_device_options(kernel, monkeypatch, limit, opt_in, 
 
 
 def test_compile_check_skips_the_failing_compile(kernel, monkeypatch, capsys):
-    """T4 + head_dim 128 + fp16, no opt-in: no strict compile at all, PrefixGrouper reports off."""
     runs = []
     monkeypatch.setattr(kernel, "_run_flex", lambda *a, **k: runs.append(1))
     _limits(monkeypatch, kernel, {"cpu": T4})
@@ -218,13 +204,12 @@ def test_compile_check_skips_the_failing_compile(kernel, monkeypatch, capsys):
     assert runs == []
     assert "UNSLOTH_GRPO_PREFIX_GROUPER_SMALL_SMEM" in kernel.compile_check_failed()
     assert "PrefixGrouper is off" in capsys.readouterr().out
-    with pytest.raises(kernel.PrefixGrouperCompileError):  # later calls fail fast, same reason
+    with pytest.raises(kernel.PrefixGrouperCompileError):
         kernel.flex_shared_prefix_attention(Q, K, K, seg, block_mask = object())
     assert runs == []
 
 
 def test_user_tile_overrides_go_through_the_compile_check(kernel, monkeypatch):
-    # PG_FLEX_BF16_BLOCK_M / _N set by the user: try their tiles instead of skipping up front.
     _limits(monkeypatch, kernel, {"meta": T4})
     q = torch.empty(1, 2, 4, 128, dtype = torch.float16, device = "meta")
     assert kernel._small_smem_skip_reason(q) is not None
@@ -234,7 +219,7 @@ def test_user_tile_overrides_go_through_the_compile_check(kernel, monkeypatch):
 
 
 def test_opt_in_needs_torch_2_10_pass_prefixed_options(kernel):
-    # Older torch ignores fwd_ / bwd_ kernel_options: the opt-in stays off there, so the skip still applies.
+    # Torch before 2.10 ignores fwd_ / bwd_ kernel_options.
     assert kernel._small_smem_opt_in("1", "2.10.0+cu128") is True
     assert kernel._small_smem_opt_in("1", "2.14.1") is True
     assert kernel._small_smem_opt_in("1", "2.9.1") is False

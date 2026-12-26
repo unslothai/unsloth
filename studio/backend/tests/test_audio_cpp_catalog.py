@@ -372,8 +372,7 @@ def test_a_community_package_is_offered_with_every_file_it_reads(env, monkeypatc
 
 
 def test_a_community_repo_the_runtime_spec_names_needs_no_audiocpp_header(env, monkeypatch):
-    # SenseVoice and Echo-TTS publish GGUFs whose architecture is not "audiocpp", yet the runtime
-    # whose spec names their repo loads them: the spec vouches, so no header is probed.
+    # The runtime spec vouches for the repo; no header is probed.
     spec = {
         "family": "sense_asr",
         "tasks": ["asr"],

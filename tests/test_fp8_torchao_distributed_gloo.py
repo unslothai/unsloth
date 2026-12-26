@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 weights (torchao Float8Tensor) under native FSDP2 and DDP, gloo world of 2, CPU only.
-
-Float8Tensor reports bfloat16 / float32 as its dtype and implements only the ops its linear needs:
-fully_shard fails on it (aten.new_zeros) and DDP's start-up broadcast fails on it (reshape to [-1]).
-The frozen FP8 base is loaded identically on every rank, so it stays replicated: out of fully_shard
-(ignored_params) in every layout, and out of DDP (_ddp_params_and_buffers_to_ignore), both via the load
-time hook and via the trainer hook. The trainable parameters still shard / all-reduce, and the gradients
-match one process run over the same rows. A trainable Float8Tensor is refused under both."""
+"""Float8Tensor breaks fully_shard and DDP's broadcast, so the frozen FP8 base stays replicated."""
 
 import multiprocessing
 import os
@@ -51,7 +44,7 @@ def _extract(path, names):
 
 
 def _ddp_helpers():
-    """The DDP ignore-list helpers of loader_utils.py / _utils.py, without importing unsloth (GPU)."""
+    """Avoids importing unsloth, which needs a GPU."""
     lu = types.ModuleType(f"{_FAKE_PKG}.loader_utils")
     lu.__dict__.update(torch = torch, is_distributed = lambda: True)
     exec(
@@ -83,7 +76,7 @@ def _fp8_llama(trainable_fp8 = False):
     torch.manual_seed(0)
     model = _tiny_llama()
     for name, p in model.named_parameters():
-        p.requires_grad_("norm" in name)  # the trainable set beside the frozen FP8 base
+        p.requires_grad_("norm" in name)
     for layer in model.model.layers:
         for mod in (layer.self_attn.q_proj, layer.mlp.up_proj, layer.mlp.down_proj):
             mod.weight = torch.nn.Parameter(
@@ -102,7 +95,6 @@ def _rows(rank):
 
 
 def _reference_grads(model):
-    """Gradients of one process over both ranks' rows (mean of the two per-row losses)."""
     ref = copy.deepcopy(model)
     for rank in (0, 1):
         ids = _rows(rank)
@@ -246,7 +238,6 @@ def _fsdp_sharded_case(
 
 
 def _other_torchao_llama(kind):
-    """Llama; MLP weights are torchao subclasses with no float8: frozen NF4 or trainable int8."""
     import transformers
 
     torch.manual_seed(0)
@@ -317,7 +308,7 @@ def _ddp_case(lu, ut, rank, via):
     want = None if via == "trainable" else _reference_grads(model)
     try:
         if via == "load":
-            lu._exclude_rope_inv_freq_from_ddp(model)  # from_pretrained / get_peft_model
+            lu._exclude_rope_inv_freq_from_ddp(model)
         elif via in ("trainer", "trainable"):
             ut["_tensor_subclass_weights_for_ddp"](types.SimpleNamespace(model = model))
         elif via == "model_init":  # Trainer.call_model_init marks the rebuilt model it returns
@@ -422,7 +413,7 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
     for rank, r in _run("fsdp", shard_frozen).items():
         assert r["wrap"] == "ok", (rank, r)
         assert r["fp8"] > 0 and r["fp8_dtensor"] == 0, (rank, r)
-        assert r["other_dtensor"] > 0, (rank, r)  # the trainable norms are still sharded
+        assert r["other_dtensor"] > 0, (rank, r)
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 
@@ -468,8 +459,7 @@ def test_trainable_float8tensor_is_refused():
 
 
 def test_float8_training_weights_stay_with_ddp():
-    # torchao.float8's training weight implements the flatten DDP's broadcast needs, and plain DDP
-    # trains it: neither left out of DDP nor refused, as fsdp2_native leaves it to fully_shard.
+    # torchao.float8 training weights flatten fine, so DDP neither ignores nor refuses them.
     fsdp_utils = pytest.importorskip("torchao.float8.fsdp_utils")
     from torchao.float8.float8_training_tensor import LinearMMConfig
 
@@ -529,9 +519,7 @@ def test_ddp_keeps_trainable_non_float8_torchao_weights():
 
 
 def test_frozen_int8_inference_weights_stay_replicated_and_trainable_ones_refused():
-    # torchao's Int8Tensor (Int8WeightOnlyConfig, the portable INT8 export) stores int8, not float8, but
-    # implements no FSDP2 all-gather extension: fully_shard fails on it, so frozen ones stay replicated as
-    # under #15001, and DDP's broadcast cannot flatten it, so a trainable one is refused up front.
+    # torchao Int8Tensor breaks fully_shard (frozen stays replicated) and DDP broadcast (trainable is refused).
     Q = pytest.importorskip("torchao.quantization")
     if not hasattr(Q, "Int8Tensor"):
         pytest.skip("torchao without Int8Tensor")

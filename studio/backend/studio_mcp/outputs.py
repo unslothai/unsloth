@@ -34,7 +34,6 @@ _Out = TypeVar("_Out", bound = ToolOutput)
 
 
 def _unwrap(annotation: Any) -> Any:
-    # The type under Annotated and Optional; None for a union of several types.
     while get_origin(annotation) is Annotated:
         annotation = get_args(annotation)[0]
     if get_origin(annotation) is Union:
@@ -59,13 +58,11 @@ def _route_value(annotation: Any, value: Any) -> Any:
 
 class AudioOption(ToolOutput):
     name: RouteText
-    # bool, int, float, string or enum.
     type: Optional[RouteText] = None
     description: Optional[RouteText] = None
     default: Optional[Union[StrictBool, StrictInt, StrictFloat, RouteText]] = None
     min: Optional[float] = None
     max: Optional[float] = None
-    # An enum's accepted values, such as the model's built-in voices.
     values: list[RouteText] = []
 
 
@@ -83,10 +80,8 @@ def audio_options(rows: Any) -> Optional[list[AudioOption]]:
 class Placement(ToolOutput):
     """Where a model ended up, as Unsloth Studio reports it after the load."""
 
-    # "cpu" or "gpu"; for a speech model that asked for the GPU and fell back, "cpu".
     device: Optional[RouteText] = None
     memory_mode: Optional[RouteText] = None
-    # How much of an image or video model is moved off the GPU: none, model, group, streaming or sequential.
     offload_policy: Optional[RouteText] = None
     transformer_quant: Optional[RouteText] = None
     text_encoder_quant: Optional[RouteText] = None
@@ -103,7 +98,6 @@ class ChatModel(ToolOutput):
     id: RouteText
     display_name: Optional[RouteText] = None
     is_gguf: Optional[bool] = None
-    # The active audio model's options for generate_audio, built-in voices included.
     audio_options: Optional[list[AudioOption]] = None
     # The active music model's duration_s bounds per mode; a longer duration is clamped.
     audio_music: Optional[list[MusicModeBounds]] = None
@@ -133,7 +127,7 @@ class ChatModel(ToolOutput):
 class ChatSlot(ToolOutput):
     loaded: list[ChatModel] = []
     loading: list[RouteText] = []
-    # Keep multiple models loaded: off, fit or always. None from a server that predates it.
+    # off, fit or always; None from older servers.
     multi_model_mode: Optional[RouteText] = None
 
 
@@ -141,17 +135,12 @@ class ImageSlot(ToolOutput):
     loaded: bool = False
     model: Optional[RouteText] = None
     family: Optional[RouteText] = None
-    # What the loaded model runs, e.g. txt2img, img2img, inpaint, edit, reference.
     workflows: list[RouteText] = []
-    # The steps and guidance an omitted value resolves to.
     generation_defaults: Optional[dict[str, Union[StrictInt, StrictFloat]]] = None
-    # Width and height must be multiples of this.
     dimension_multiple: Optional[int] = None
-    # init_image plus reference_images together hold at most this many images.
+    # Caps init_image and reference_images combined.
     max_condition_images: Optional[int] = None
-    # The reference_resolution values generate_image takes; empty when the model has no such control.
     reference_resolutions: list[StrictInt] = []
-    # How the loaded model reads prompts, in one or two sentences.
     prompt_hint: Optional[RouteText] = None
     generating: bool = False
     placement: Optional[Placement] = None
@@ -160,12 +149,9 @@ class ImageSlot(ToolOutput):
 class VideoSlot(ToolOutput):
     loaded: bool = False
     model: Optional[RouteText] = None
-    # How the loaded model reads prompts, in one or two sentences.
     prompt_hint: Optional[RouteText] = None
     supports_last_frame: bool = False
-    # Whether the loaded model takes reference_images and reference_audios.
     references: bool = False
-    # "WIDTHxHEIGHT" sizes the loaded model renders.
     size_presets: list[RouteText] = []
     generating: bool = False
     placement: Optional[Placement] = None
@@ -184,10 +170,10 @@ class SttSlot(ToolOutput):
 
 
 class EmbedderSlot(ToolOutput):
-    # False when this key may not read the owner's embedder setting.
+    # False when this key may not read the embedder setting.
     available: bool = False
     loaded: bool = False
-    # A Hub repo id, or "custom" for a model the owner picked from disk.
+    # A Hub repo id, or "custom" for a local model.
     model: Optional[RouteText] = None
 
 
@@ -206,10 +192,8 @@ class TrainingSlot(ToolOutput):
 
 
 class TrainingJob(TrainingSlot):
-    # Once completed: the run folder and its checkpoints by the names export_model and load_model take.
     run_folder: Optional[RouteText] = None
     checkpoints: list[RouteText] = []
-    # The call that returns the run's full loss curve.
     loss_history: Optional[str] = None
 
 
@@ -217,7 +201,6 @@ class ExportSlot(ToolOutput):
     active: bool = False
     op_kind: Optional[RouteText] = None
     last_op_status: Optional[RouteText] = None
-    # The output folder's name, never its path.
     last_output: Optional[RouteText] = None
 
 
@@ -226,7 +209,16 @@ class GpuDevice(ToolOutput):
     gpu_utilization_pct: Optional[float] = None
     vram_used_gb: Optional[float] = None
     vram_total_gb: Optional[float] = None
+    vram_free_gb: Optional[float] = None
     temperature_c: Optional[float] = None
+
+    def free_gib(self) -> Optional[float]:
+        """An RTX Spark reports its own free figure: total minus used is more than a load can take there."""
+        if self.vram_free_gb is not None:
+            return self.vram_free_gb
+        if self.vram_total_gb is None or self.vram_used_gb is None:
+            return None
+        return self.vram_total_gb - self.vram_used_gb
 
 
 class HardwareSlot(ToolOutput):
@@ -245,30 +237,26 @@ class StudioStatus(ToolOutput):
     diffusion_training: TrainingSlot = TrainingSlot()
     export: ExportSlot = ExportSlot()
     hardware: HardwareSlot = HardwareSlot()
-    # Slots whose route failed, with the reason; the other slots are still reported.
     unavailable: dict[str, RouteText] = {}
 
 
 class ModelEntry(ToolOutput):
     id: RouteText
-    # From the route's task; "llm" when there is none.
     kind: RouteText
     loaded: bool = False
     display_name: Optional[RouteText] = None
     quant: Optional[RouteText] = None
     context_length: Optional[int] = None
-    # Catalog rows only: decimal bytes, a reduced-memory artifact, whether it fits one GPU's free memory now.
+    # Catalog rows only: decimal bytes, reduced-memory artifact, whether it fits one GPU's free memory now.
     size_bytes: Optional[int] = None
     low_vram: Optional[bool] = None
     fits_now: Optional[bool] = None
-    # "catalog" for list_models(source="catalog") rows.
     source: Optional[RouteText] = None
     audio_workflows: Optional[list[RouteText]] = None
 
 
 class ModelList(ToolOutput):
     models: list[ModelEntry] = []
-    # Studio's training defaults for the model named in the call.
     training_defaults: Optional[dict[str, Union[StrictBool, StrictInt, StrictFloat, RouteText]]] = (
         None
     )
@@ -278,21 +266,19 @@ class LoadResult(ToolOutput):
     kind: RouteText
     model: RouteText
     loaded: bool = True
-    # "loading" when wait_s ran out first: the load goes on, and get_job(kind="load", id=job_id) follows it.
+    # "loading" means wait_s ran out and the load goes on.
     status: RouteText = "loaded"
     fraction: Optional[float] = None
     job_id: Optional[RouteText] = None
     poll_after_s: Optional[float] = None
     display_name: Optional[RouteText] = None
     placement: Optional[Placement] = None
-    # True when the chat model that was serving before the load still serves; None when none was.
     alongside_applied: Optional[bool] = None
     evicted: list[RouteText] = []
     evicted_slots: list[EvictedSlot] = []
 
 
 class EvictedSlot(ToolOutput):
-    # llm, audio, image or video.
     kind: RouteText
     model: RouteText
 
@@ -304,7 +290,7 @@ class UnloadResult(ToolOutput):
 
 
 class SlotModel(ToolOutput):
-    # llm (chat, TTS and audio models share it), image, video or stt.
+    # llm also covers TTS and audio models.
     kind: RouteText
     model: RouteText
 
@@ -318,7 +304,6 @@ class PlanVariant(ToolOutput):
     variant: RouteText
     size_bytes: Optional[int] = None
     downloaded: bool = False
-    # Some files are on disk but not all: a download still running, or one that stopped.
     partial: bool = False
 
 
@@ -326,18 +311,14 @@ class PlanLoadResult(ToolOutput):
     model: RouteText
     kind: RouteText
     variants: list[PlanVariant] = []
-    # Bytes still to download for this load; None when Unsloth Studio cannot tell before downloading.
     download_bytes: Optional[int] = None
-    # The GPU memory the load is estimated to take; only known for a downloaded GGUF chat model.
     est_gpu_bytes: Optional[int] = None
     fit_preview: Optional[ChatFitPreviewResponse] = None
     residents: list[SlotModel] = []
-    # off, fit or always (Keep multiple models loaded); None when this Unsloth Studio does not report it.
     multi_model_mode: Optional[RouteText] = None
     would_evict: list[SlotModel] = []
-    # False when would_evict is an upper bound: the load may keep some of them.
+    # False when would_evict is an upper bound.
     would_evict_exact: bool = True
-    # True when Keep multiple models loaded is Always and the load may be refused instead of unloading a model.
     would_refuse: bool = False
 
 
@@ -354,7 +335,6 @@ class ChatResult(ToolOutput):
     finish_reason: Optional[RouteText] = None
     usage: Optional[Usage] = None
     note: Optional[RouteText] = None
-    # Pass to cancel(kind="chat", id=...) from another call to stop a long reply.
     cancel_id: Optional[str] = None
 
 
@@ -368,13 +348,12 @@ class EmbedResult(ToolOutput):
     model: Optional[RouteText] = None
     dimensions: int
     embeddings: Optional[list[list[float]]] = None
-    # With a query: the best matches, highest score first, instead of vectors.
     matches: Optional[list[EmbedMatch]] = None
 
 
 class DecisionAnswer(ToolOutput):
     type: RouteText
-    # noul: probability of yes. choice: the picked option. score: the level, 1 being lowest.
+    # noul: probability of yes; score: the level, 1 being lowest.
     noul: Optional[float] = None
     choice: Optional[RouteText] = None
     score: Optional[float] = None
@@ -392,12 +371,11 @@ class SystemOneResult(ToolOutput):
 class ImageItem(ToolOutput):
     id: RouteText
     url: str
-    # Works without the API key for about an hour; None when Unsloth Studio would not mint it.
+    # Works without the API key for about an hour.
     download_url: Optional[str] = None
     width: Optional[int] = None
     height: Optional[int] = None
     seed: Optional[int] = None
-    # Set on images from a seeds or prompts batch: the image's own seed and its place in the batch.
     batch_seed: Optional[int] = None
     batch_index: Optional[int] = None
 
@@ -438,12 +416,10 @@ class AudioResult(ToolOutput):
     group_id: Optional[RouteText] = None
     clips: list[AudioClip] = []
     ignored_options: list[RouteText] = []
-    # Values Unsloth Studio used instead of the ones asked for, such as a clamped duration_s.
     applied: dict[str, float] = {}
     warnings: list[RouteText] = []
-    # Pass to cancel(kind="audio", id=...) from another call to stop the run.
     cancel_id: Optional[str] = None
-    # False when Studio could not save the clip to Audio history; the audio then comes back inline only.
+    # False: saving to Audio history failed, so audio is inline only.
     saved: bool = True
 
     @classmethod
@@ -480,7 +456,6 @@ class AudioRow(ToolOutput):
 class VoiceRow(ToolOutput):
     id: RouteText
     name: RouteText
-    # Needs the API key: voices have no key-free link.
     url: str
     transcript: Optional[RouteText] = None
     language: Optional[RouteText] = None
@@ -500,7 +475,6 @@ class TranscriptSegment(ToolOutput):
     start: Optional[float] = None
     end: Optional[float] = None
     text: str = ""
-    # The speaker's label, such as "Speaker 1", when transcribe was asked for speakers.
     speaker: Optional[RouteText] = None
 
 
@@ -510,7 +484,7 @@ class TranscriptResult(ToolOutput):
     language: Optional[RouteText] = None
     model: Optional[RouteText] = None
     segments: Optional[list[TranscriptSegment]] = None
-    # Score is 1 minus word error rate vs expected_text; None if no expected text or too long.
+    # 1 minus word error rate vs expected_text; None if no expected text or too long.
     match_score: Optional[float] = None
     saved_to_history: bool = False
 
@@ -530,17 +504,13 @@ class AnalysisResult(ToolOutput):
     duration_s: Optional[float] = None
     sample_rate: Optional[int] = None
     channels: Optional[int] = None
-    # BS.1770 loudness; None for silence.
     integrated_lufs: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
     clipped_samples: Optional[int] = None
     clipping_ratio: Optional[float] = None
-    # Where the sound starts and ends; None for silence.
     speech_start_s: Optional[float] = None
     speech_end_s: Optional[float] = None
-    # Model-written, so never rewritten; only with expected_text.
     transcript: Optional[str] = None
-    # None when the texts are too long to align.
     match_score: Optional[float] = None
     stt_model: Optional[RouteText] = None
 
@@ -548,9 +518,7 @@ class AnalysisResult(ToolOutput):
 class VideoJobRef(ToolOutput):
     id: RouteText
     status: RouteText
-    # Set while the video waits in this MCP server's queue behind another video; 1 is next.
     queue_position: Optional[int] = None
-    # Seconds until the queued video is expected to start, from the running video's progress.
     eta_s: Optional[float] = None
     progress: Optional[int] = None
     progress_percent: Optional[float] = None
@@ -562,12 +530,10 @@ class VideoJobRef(ToolOutput):
     model: Optional[RouteText] = None
     seconds: Optional[RouteText] = None
     size: Optional[RouteText] = None
-    # Pass it again with the same settings to repeat this take.
     seed: Optional[int] = None
 
 
 class VideoInfo(ToolOutput):
-    # The MP4, for the agent or its user to download; the tool never fetches it.
     url: str
     download_url: Optional[str] = None
     thumbnail_inline: bool = False
@@ -596,7 +562,6 @@ class MediaPage(ToolOutput):
     videos: Optional[list[VideoRow]] = None
     transcripts: Optional[list[TranscriptRow]] = None
     voices: Optional[list[VoiceRow]] = None
-    # Pass it back as cursor for the next page; None on the last page.
     next_cursor: Optional[str] = None
 
 
@@ -609,7 +574,6 @@ class JobSummary(ToolOutput):
 class ExportJobSummary(JobSummary):
     format: RouteText
     phase: RouteText
-    # Relative to Unsloth Studio's exports folder, or only a name; never a host path.
     output: Optional[RouteText] = None
     error: Optional[RouteText] = None
 
@@ -629,14 +593,12 @@ class RecipeResult(ToolOutput):
 class RecipeInfo(ToolOutput):
     stage: Optional[RouteText] = None
     rows: Optional[int] = None
-    # The saved dataset's name under Studio's recipes folder, never its path.
     dataset: Optional[RouteText] = None
     total_rows: Optional[int] = None
     data_rows: Optional[list[dict[str, Any]]] = None
 
 
 class DownloadRef(ToolOutput):
-    # What get_job(kind="download") and cancel(kind="model_download") take; None for a speech-to-text download.
     id: Optional[RouteText] = None
     model: Optional[RouteText] = None
     kind: Optional[RouteText] = None
@@ -648,7 +610,6 @@ class DownloadRef(ToolOutput):
 
 class ExportInfo(ToolOutput):
     format: RouteText
-    # Relative to Studio's exports folder, or only a name; never a host path.
     output: Optional[RouteText] = None
     phase: RouteText
 
@@ -656,11 +617,9 @@ class ExportInfo(ToolOutput):
 class JobStatus(ToolOutput):
     kind: RouteText
     id: Optional[RouteText] = None
-    # A video job's seed.
     seed: Optional[int] = None
     status: Optional[RouteText] = None
     progress_percent: Optional[float] = None
-    # While the job runs: seconds to wait before the next get_job call without wait_s.
     poll_after_s: Optional[float] = None
     training: Optional[TrainingJob] = None
     load: Optional[LoadResult] = None
@@ -680,7 +639,7 @@ class LocalDataset(ToolOutput):
     label: RouteText
     source: RouteText = "local"
     rows: Optional[int] = None
-    # What config.local_datasets takes for any account; ``id`` alone works for the owner only.
+    # config.local_datasets takes ref for any account; id is owner-only.
     ref: Optional[RouteText] = None
 
 
@@ -709,12 +668,10 @@ class DatasetDownload(ToolOutput):
 class DatasetUpload(ToolOutput):
     id: RouteText
     filename: RouteText
-    # The handle config.local_datasets takes; never the stored path.
     ref: RouteText
 
 
 class ImageDatasetUpload(ToolOutput):
-    # What start_training kind "diffusion" takes as config.data_dir.
     name: RouteText
     image_count: Optional[int] = None
     caption_count: Optional[int] = None
@@ -735,13 +692,10 @@ ConfigValue = Union[ConfigScalar, list[ConfigScalar], dict[str, ConfigScalar]]
 
 
 class TrainingStarted(ToolOutput):
-    # None when validate_only checked the config without starting anything.
     job_id: Optional[RouteText] = None
     status: RouteText
     message: Optional[RouteText] = None
-    # validate_only: the config as the route will read it, without paths or secrets.
     config: Optional[dict[str, ConfigValue]] = None
-    # What cancel(kind="training_start") takes while the job has not begun.
     start_request_id: Optional[RouteText] = None
 
 
@@ -760,7 +714,6 @@ class TrainingRun(ToolOutput):
     final_loss: Optional[float] = None
     can_resume: bool = False
     error_message: Optional[RouteText] = None
-    # The run's folder name, which is also its checkpoint name for export_model.
     run_folder: Optional[RouteText] = None
 
 
@@ -772,7 +725,7 @@ class TrainingRunDetail(TrainingRun):
 
 class CheckpointName(ToolOutput):
     run: RouteText
-    # "<run folder>" for the final weights, "<run folder>/<checkpoint>" for an intermediate one.
+    # "<run>" is the final weights, "<run>/<checkpoint>" an intermediate one.
     name: RouteText
     loss: Optional[float] = None
     base_model: Optional[RouteText] = None

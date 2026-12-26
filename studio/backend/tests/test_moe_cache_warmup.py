@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""_warm_moe_cache: one 1-token completion after a --moe-cache-mib load, never fatal."""
 
 import inspect
 
@@ -77,7 +76,7 @@ def test_load_warms_before_publishing():
     assert warm < src.find("self._publish_healthy()", warm)
 
 
-# #22062: the #268 direct-I/O seed bug in these prebuilts; the guard turns direct I/O off, cache on.
+# #22062: these prebuilts have the #268 direct-I/O seed bug; the guard turns direct I/O off.
 def _direct_io_marker(
     monkeypatch,
     tag,
@@ -113,7 +112,7 @@ def test_direct_io_guard_sets_env_on_affected_builds(monkeypatch, tag):
     "tag,repo",
     [
         ("b13019-mix-d3b4684", "unslothai/llama.cpp"),
-        ("b13042-mix-1234567", "unslothai/llama.cpp"),  # fixed rebuild, other hash
+        ("b13042-mix-1234567", "unslothai/llama.cpp"),
         ("b13046-mix-589382b", "unslothai/llama.cpp"),  # pin set with b68bf323
         ("b13047-mix-89abcde", "unslothai/llama.cpp"),
         ("b13042-mix-4eb7550", "ggml-org/llama.cpp"),
@@ -157,7 +156,6 @@ def test_direct_io_guard_kill_switch(monkeypatch):
     env = {}
     assert not lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")
     assert env == {}
-    # =on forces it for any build.
     _direct_io_marker(monkeypatch, "b13019-mix-d3b4684")
     monkeypatch.setenv("UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD", "on")
     assert lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")

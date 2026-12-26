@@ -1,26 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Triton kernels of indexer_score.py, imported only when one is first launched (this module needs triton).
-
-Module scope matters: Triton before 3.4 resolves ``tl`` in a kernel body through the module globals only, so a
-kernel defined in a function that imports ``triton.language as tl`` locally fails to build there."""
+"""Kernels stay at module scope: Triton before 3.4 resolves `tl` through module globals only."""
 
 import triton
 import triton.language as tl
 
 
-# seqlen / n_comp stay specialized (% 16: 1.35x faster at 8K on L4); the rest: no speed, more compiled variants.
+# seqlen / n_comp stay specialized for speed; specializing the rest only adds compiled variants.
 @triton.jit(do_not_specialize = ["ratio", "row_offset", "stride_wb", "stride_ob"])
 def _indexer_score_kernel(
     Q,
@@ -58,7 +45,7 @@ def _indexer_score_kernel(
     dim_ok = dims < HEAD_DIM
     lens = (rows + row_offset + 1) // ratio
     visible = (cols[None, :] < lens[:, None]) & row_ok[:, None] & col_ok[None, :]
-    # Tiles whose keys are all in the future of every query row: only the -inf mask.
+    # Tiles whose keys are all in the future of every row get only -inf.
     last_row = tl.minimum(pid_m * BLOCK_M + BLOCK_M, seqlen) - 1
     last_len = (last_row + row_offset + 1) // ratio
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)

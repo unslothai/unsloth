@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SFT loss_type="dft" must not silently train as NLL under the Unsloth compute_loss; ast-loaded, CPU-only."""
-
 from __future__ import annotations
 
 import ast
@@ -48,7 +46,7 @@ def _trainer_class():
         ):
             return ("super", num_items_in_batch)
 
-    # Compiled into a class body, as in the generated trainer, so the zero-argument super() resolves.
+    # Compiled into a class body so that the zero-argument super() resolves.
     generated = {"os": os, "torch": torch, "Base": Base}
     exec("class Generated(Base):\n" + textwrap.indent(textwrap.dedent(source), "    "), generated)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Source builds configure llama.cpp examples in before building the DiffusionGemma visual server."""
-
 import os
 import re
 import shutil
@@ -60,7 +58,7 @@ def test_setup_sh_builds_the_target_last_on_every_source_build_path():
     for site in sites:
         block = text[text.rfind("\n\n", 0, site) : site]
         assert "--target llama-bench" in block
-    assert text.count(f"--target {_TARGET}") == 1  # only inside the helper
+    assert text.count(f"--target {_TARGET}") == 1
 
 
 def _ps1_calls(configure_rc: int) -> list[str]:

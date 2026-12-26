@@ -203,8 +203,7 @@ def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     assert narrow, ref[0]["four_bit"]
     assert all(r["four_bit"] == ref[0]["four_bit"] for r in ref + res)
     if packed == "full":
-        # The default optimizer.pt keeps dense moments plus the first-moment block scales, so the
-        # re-quantized state matches what was saved and the resume is exact.
+        # Dense moments plus block scales: resume is exact.
         assert all(v == (0, 0.0) for v in diffs.values()), diffs
         for r0, r1 in zip(ref, res):
             for step in ("4", "5", "6"):

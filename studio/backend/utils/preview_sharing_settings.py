@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted kill switch for public ``/p`` preview link sharing."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -11,12 +9,12 @@ from utils.bool_settings import coerce_bool as _coerce_bool
 from utils.bool_settings import save_bool_setting
 
 PREVIEW_SHARING_SETTING_KEY = "preview_public_sharing_enabled"
-# Off takes the public /p surface offline: links 404 even with a valid token.
+# Off: public /p links 404 even with a valid token.
 DEFAULT_PREVIEW_SHARING_ENABLED = True
 
 
 def get_preview_sharing_enabled() -> bool:
-    """Missing setting means enabled; a read failure fails closed, since this is a kill switch."""
+    """A read failure fails closed: this is a kill switch."""
     try:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as
@@ -28,7 +26,6 @@ def get_preview_sharing_enabled() -> bool:
 
 
 def set_preview_sharing_enabled(value: Any) -> bool:
-    """Persist whether public ``/p`` preview links are accepted."""
     return save_bool_setting(
         PREVIEW_SHARING_SETTING_KEY, value, "Public preview sharing must be true or false."
     )

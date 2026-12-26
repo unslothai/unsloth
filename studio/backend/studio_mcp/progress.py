@@ -36,7 +36,6 @@ class _Relay:
 
     @property
     def note(self) -> Optional[str]:
-        # A finished phase (a model download) sends no last report, so a quiet note has ended.
         if time.monotonic() - self._note_at > NOTE_TTL_S:
             return None
         return self._note
@@ -55,7 +54,6 @@ async def _beat(ctx: Any, relay: _Relay, label: str, started: float) -> None:
         try:
             await ctx.report_progress(elapsed, None, f"{label}{note}, {elapsed:.0f} s")
         except Exception:
-            # A client that went away or never asked for progress is not the tool's failure.
             pass
 
 
@@ -69,7 +67,6 @@ def with_heartbeat(label: str) -> Callable[[_Fn], _Fn]:
             if ctx is None:
                 return await fn(*args, **kwargs)
             relay = _Relay(ctx)
-            # A sibling task: the tool itself keeps running in the caller's task and context.
             beat = asyncio.create_task(_beat(ctx, relay, label, time.monotonic()))
             try:
                 return await fn(*args, **{**kwargs, "ctx": relay})

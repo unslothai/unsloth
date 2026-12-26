@@ -72,7 +72,7 @@ def catalog_row(entry: dict[str, Any], models_dir: Optional[Path] = None) -> dic
 
 
 def json_object(output: str, key: str) -> Optional[dict[str, Any]]:
-    """The JSON object holding ``key``; ``Flm.run`` joins stdout and stderr, so skip text around it."""
+    """Flm.run joins stdout and stderr, so text around the JSON is skipped."""
     decoder = json.JSONDecoder()
     first = output.find("{")
     starts = sorted({first, *(m.start() for m in re.finditer(r"^\{", output, re.M))} - {-1})
@@ -87,8 +87,7 @@ def json_object(output: str, key: str) -> Optional[dict[str, Any]]:
 
 
 def log(message: str, tag: str = "FlmHost") -> None:
-    """A line in lemond's format. Studio keeps (Process) lines only while a load is open, as
-    flm echoes prompts."""
+    """Studio keeps (Process) lines only while a load is open, as flm echoes prompts."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
     try:
         print(f"{stamp} [Info] ({tag}) {message}", flush = True)
@@ -97,16 +96,13 @@ def log(message: str, tag: str = "FlmHost") -> None:
 
 
 def _die_with_spawner() -> None:
-    """Linux: SIGKILL flm serve when its spawning thread's process (flm_host) dies."""
     import ctypes
     import signal
-
     ctypes.CDLL("libc.so.6", use_errno = True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
 class _Spawner:
-    """Starts flm serve from one thread that lives as long as flm_host. Linux delivers
-    PDEATHSIG when the spawning thread exits, so a request thread would kill it at once."""
+    """Linux delivers PDEATHSIG when the spawning thread exits, so a request thread would kill flm serve at once."""
 
     def __init__(self) -> None:
         self._jobs: queue.Queue = queue.Queue()
@@ -137,8 +133,6 @@ class _Spawner:
 
 
 class Flm:
-    """flm under ``cache_dir``, run with the FLM_* environment Studio set for lemond."""
-
     def __init__(self, cache_dir: Path) -> None:
         # Linux ships an `flm` wrapper that puts the bundled XRT libraries on the library path.
         binary = (
@@ -218,9 +212,58 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _load_owner_check():
+    """port_owner.listener_is_ours, or None when it cannot be imported."""
+    # Run as a script, only this file's own folder is importable.
+    backend = str(Path(__file__).resolve().parents[2])
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    try:
+        import psutil  # noqa: F401
+        from core.inference.port_owner import listener_is_ours
+    except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
+        log(f"Could not load the port check: {exc}")
+        return None
+    return listener_is_ours
+
+
+def _is_ours(process: subprocess.Popen, port: int) -> bool:
+    """False only when another process demonstrably holds the port flm serve was given."""
+    check = _load_owner_check()
+    return check is None or check(process, port)[0]
+
+
+# Elsewhere a second bind fails, and reading every socket there means reading every process.
+_PORTS_CAN_BE_SHARED = sys.platform == "win32"
+
+
+def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
+    """PID of another process listening beside flm serve, whose Boost acceptor always sets
+    SO_REUSEADDR: on Windows that binds a port already taken, and either process gets the chats."""
+    if not _PORTS_CAN_BE_SHARED:
+        return None
+    try:
+        import psutil
+
+        others = {
+            conn.pid
+            for conn in psutil.net_connections(kind = "tcp4")
+            # Windows can report a live listener as NONE.
+            if conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
+            and not conn.raddr
+            and tuple(conn.laddr) == ("127.0.0.1", port)
+            and conn.pid
+        } - {process.pid}
+        if others:
+            others -= {c.pid for c in psutil.Process(process.pid).children(recursive = True)}
+        return min(others, default = None)
+    except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
+        log(f"Could not check who shares port {port}: {exc}")
+    return None
+
+
 def _relay(process: subprocess.Popen, tail: list[str]) -> None:
-    """flm's output on ours, where Studio reads the reason a load failed. Never stops reading:
-    a full pipe would block flm serve mid-reply."""
+    """Never stops reading: a full pipe would block flm serve mid-reply."""
     for line in process.stdout:  # type: ignore[union-attr]
         line = line.rstrip()
         tail.append(line)
@@ -235,8 +278,7 @@ def make_handler(
     spawner: Optional[_Spawner] = None,
 ):
     spawner = spawner or _Spawner()
-    # Pooled, not per request: a new client (SSL context, connect) delayed every first token.
-    # trust_env off keeps loopback calls away from HTTP_PROXY and the Windows system proxy.
+    # Pooled so first tokens skip connection setup; trust_env off keeps loopback calls off any system proxy.
     client = httpx.Client(trust_env = False, timeout = httpx.Timeout(600.0, connect = 10.0))
 
     def find(model_name: str) -> dict[str, Any]:
@@ -407,6 +449,7 @@ def make_handler(
                 return
             tail: list[str] = []
             threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
+            _load_owner_check()  # Imported while flm serve starts, so the load does not wait for it.
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -422,14 +465,24 @@ def make_handler(
                     )
                     return
                 try:
-                    if (
-                        client.get(f"http://127.0.0.1:{port}/v1/models", timeout = 2.0).status_code
-                        == 200
-                    ):
-                        break
+                    if client.get(
+                        f"http://127.0.0.1:{port}/v1/models",
+                        # Windows retries a refused loopback connect every 0.5 s: ask again sooner.
+                        timeout = httpx.Timeout(2.0, connect = 0.05),
+                    ).status_code == 200 and _is_ours(process, port):
+                        sharer = _port_sharer(process, port)
+                        if sharer is None:
+                            break
+                        process.kill()
+                        self._error(
+                            500,
+                            f"Failed to load model '{row['id']}': FastFlowLM failed to start: "
+                            f"process {sharer} also listens on its port {port}. Load the model again.",
+                        )
+                        return
                 except httpx.HTTPError:
                     pass
-                time.sleep(0.25)
+                time.sleep(0.05)
             else:
                 process.kill()
                 self._error(
@@ -508,8 +561,7 @@ def make_handler(
 
 
 def exit_with_parent(parent_pid: int, serving: Serving) -> None:
-    """Stop flm serve and exit if Studio dies without stopping us. Linux needs no watcher:
-    Studio's PDEATHSIG kills flm_host, and _Spawner's kills flm serve."""
+    """Linux needs no watcher: PDEATHSIG kills flm_host when Studio dies, and flm serve when flm_host dies."""
     if sys.platform != "win32" or parent_pid <= 0:
         return
     import ctypes
@@ -526,6 +578,12 @@ def exit_with_parent(parent_pid: int, serving: Serving) -> None:
     threading.Thread(target = wait, daemon = True, name = "parent-watch").start()
 
 
+class _HostServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows SO_REUSEADDR would share a port that another process already holds.
+    allow_reuse_address = sys.platform != "win32"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("cache_dir", type = Path)
@@ -540,10 +598,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     flm = Flm(args.cache_dir)
     serving = Serving()
     exit_with_parent(os.getppid(), serving)
-    server = ThreadingHTTPServer(
+    server = _HostServer(
         ("127.0.0.1", args.port), make_handler(flm, serving, os.environ.get("LEMONADE_API_KEY", ""))
     )
-    server.daemon_threads = True
     log(f"FastFlowLM host (no Lemonade) on 127.0.0.1:{args.port} using {flm.binary}")
     try:
         server.serve_forever()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat Images pill reaches generate_image / generate_video on the models loaded in Unsloth Studio."""
-
 import re
 from pathlib import Path
 
@@ -37,7 +35,6 @@ def test_media_chat_tools_match_backend() -> None:
         }
     )
     assert "...MEDIA_CHAT_TOOLS," in frontend
-    # The fold exemption reads the same set.
     assert "MEDIA_CHAT_TOOLS.has(" in source("components/assistant-ui/tool-fold-exemptions.ts")
 
 
@@ -58,14 +55,14 @@ def test_adapter_sends_local_media_tools_on_every_path() -> None:
 
 def test_local_results_have_no_edit_and_video_plays_from_the_sandbox() -> None:
     card = source("components/assistant-ui/tool-ui-image-generation.tsx")
-    # Edit stays on the hosted figure only; the sandbox figure has Download alone.
+    # Edit stays on the hosted figure only.
     sandbox_figure = card[
         card.index("function SandboxMediaFigure(") : card.index(
             "function GeneratedImagePlaceholder"
         )
     ]
     assert "Edit" not in sandbox_figure and "openOverlay" not in sandbox_figure
-    # The sandbox figure fetches through the hook; a video also passes its MIME type (#18406).
+    # A video also passes its MIME type to the hook (#18406).
     assert "useSandboxImage<HTMLDivElement>(url" in sandbox_figure
     assert 'kind === "video" ? videoMimeForName(filename)' in sandbox_figure
     assert "<video" in sandbox_figure and 'preload="metadata"' in sandbox_figure

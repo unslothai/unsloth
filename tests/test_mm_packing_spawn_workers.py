@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The packed mRoPE collator's rope_index must pickle without the model: spawned DataLoader workers
-(the default start method on Windows and macOS) pickle collate_fn. CPU only, tiny random Qwen2.5-VL."""
-
 import functools
 import io
 import pickle
@@ -43,7 +40,6 @@ def _tiny_qwen2_5_vl():
     )
     torch.manual_seed(0)
     model = Qwen2_5_VLForConditionalGeneration(config)
-    # PEFT / Unsloth checkpointed training installs this local-function hook on the model.
     model.enable_input_require_grads()
     return model
 
@@ -59,8 +55,6 @@ def _docs(config):
 
 
 class _NoModelPickler(pickle.Pickler):
-    """Fails on any module or tensor reachable from the pickled object."""
-
     def persistent_id(self, obj):
         if isinstance(obj, (torch.nn.Module, torch.Tensor)):
             raise AssertionError(f"pickled a {type(obj).__name__}")
@@ -83,13 +77,11 @@ def test_rope_index_pickles_without_the_model_and_keeps_positions():
     docs = _docs(model.config)
     for doc in docs:
         assert torch.equal(restored(doc), rope_index(doc))
-    # Images moved the mRoPE planes off the text positions, so the comparison is not trivial.
     assert not torch.equal(rope_index(docs[0])[0, 0], torch.arange(docs[0]["input_ids"].shape[1]))
     assert rope_index.get_rope_index.__self__ is model.model
 
 
 def test_spawned_dataloader_workers_pack_like_the_main_process(monkeypatch):
-    # The worker re-imports unsloth; let it use the CPU backend on a GPU-less host.
     monkeypatch.delenv("UNSLOTH_DISABLE_CPU_FALLBACK", raising = False)
     model = _tiny_qwen2_5_vl()
     rope_index = mm_packing.prepare_packed_multimodal_model(model)

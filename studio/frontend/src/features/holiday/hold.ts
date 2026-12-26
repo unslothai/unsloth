@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Holds every holiday decoration still while nobody can see it. Its time stops with it, so the snow goes on from
-// the picture it left instead of jumping.
+// Hidden time stops so snow won't jump.
 
 let heldAt: number | undefined;
 let lost = 0;
@@ -24,7 +23,6 @@ export function onHolidayHold(listener: (held: boolean) => void): () => void {
   };
 }
 
-/** Repeating a state changes nothing. */
 export function holdHoliday(on: boolean): void {
   if (on === holidayHeld()) {
     return;

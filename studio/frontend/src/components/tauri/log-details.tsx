@@ -7,7 +7,6 @@ import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useRef } from "react";
 
-/** Shared log tail; scrolling up pins the view, scrolling back to the bottom resumes follow. */
 export function LogDetails({
   showLabel,
   hideLabel,
@@ -19,12 +18,10 @@ export function LogDetails({
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const logRef = useRef<HTMLPreElement>(null);
-  // A ref: re-rendering per scroll event while a log streams is too costly.
   const following = useRef(true);
 
   const text = lines.join("\n");
 
-  // Layout effect so new lines never paint at the old offset first.
   // biome-ignore lint/correctness/useExhaustiveDependencies: text is the trigger, not a read - new lines changed the DOM, which is what there is to react to
   useLayoutEffect(() => {
     if (!following.current) {
@@ -46,7 +43,6 @@ export function LogDetails({
   }
 
   function handleToggle() {
-    // Closed <details> has no layout, so scrollTop cannot be set while hidden; catch up on open.
     if (!detailsRef.current?.open) {
       return;
     }

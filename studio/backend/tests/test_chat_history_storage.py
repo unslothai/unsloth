@@ -982,8 +982,6 @@ def test_settings_compare_and_set_fences_an_expected_absent_nested_path(tmp_path
 
 
 def test_settings_compare_and_set_leaves_timestamps_alone_for_an_empty_patch(tmp_path, monkeypatch):
-    """An empty patch is not a settings change: without a short-circuit, the merge would rewrite
-    updated_at on every key, reading as a fresh edit."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {"inferenceParams": {"temperature": 0.6}, "autoTitle": True}
@@ -1009,8 +1007,7 @@ def test_settings_compare_and_set_leaves_timestamps_alone_for_an_empty_patch(tmp
 
 
 def test_settings_compare_and_set_fences_a_model_row_added_after_the_read(tmp_path, monkeypatch):
-    """Normalizing a cased model key writes a new exact-key row, and the subset compare only sees
-    the read spelling, so it needs an absence fence or a newer row is overwritten."""
+    """A new exact-case key needs an absence fence, or a newer row is overwritten."""
     _reset_studio_db(tmp_path, monkeypatch)
     lower = "unsloth/qwen3.8-27b-gguf"
     exact = "unsloth/Qwen3.8-27B-GGUF"
@@ -1030,8 +1027,6 @@ def test_settings_compare_and_set_fences_a_model_row_added_after_the_read(tmp_pa
 
 
 def test_settings_merge_keeps_each_model_s_remembered_params(tmp_path, monkeypatch):
-    """Per-model memory patches one model at a time, so the merge must keep the others; otherwise
-    tuning a second model would wipe the first one's remembered settings."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {"inferenceParamsByModel": {"qwen": {"temperature": 0.2, "topP": 0.8}}}
@@ -1046,8 +1041,7 @@ def test_settings_merge_keeps_each_model_s_remembered_params(tmp_path, monkeypat
 
 
 def test_picking_a_preset_can_forget_one_model_s_params(tmp_path, monkeypatch):
-    """A preset pick drops the loaded model's preset-owned keys (issue 14068) because a merge cannot
-    remove a key; the forget runs first, so a key it does not name survives."""
+    """#14068: the forget runs before the merge, which cannot remove a key."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {
@@ -2112,8 +2106,7 @@ def test_a_whole_record_save_without_the_boundary_keeps_it(tmp_path, monkeypatch
 
 
 def test_a_stale_whole_record_save_cannot_move_the_boundary_back(tmp_path, monkeypatch):
-    """A whole-record writer carries whatever it read, which may predate a prune that moved
-    the anchor. Writing that back would park the divider on a deleted row for good."""
+    """A whole-record writer may predate a prune that moved the anchor."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages(
@@ -2142,8 +2135,7 @@ def test_a_stale_whole_record_save_cannot_move_the_boundary_back(tmp_path, monke
 
 
 def test_a_patch_repeating_the_stored_title_keeps_the_base(tmp_path, monkeypatch):
-    """Renaming a pair patches every thread in it, so one can be sent the name it already has.
-    That is not a rename, and clearing there would cost its next fork a number."""
+    """A pair rename can resend a thread's current title; that is not a rename."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages("src", [_msg("m1", None, 1)])
@@ -2157,8 +2149,7 @@ def test_a_patch_repeating_the_stored_title_keeps_the_base(tmp_path, monkeypatch
 
 
 def test_a_stale_whole_record_save_cannot_restore_a_cleared_base(tmp_path, monkeypatch):
-    """A writer carries the base it read, which a rename it never saw may have cleared.
-    Renaming away and back leaves the titles equal, so only the stored value can decide."""
+    """Renaming away and back leaves titles equal, so only the stored base can decide."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages("src", [_msg("m1", None, 1)])
@@ -2234,8 +2225,7 @@ def test_pruning_an_earlier_message_leaves_the_boundary_alone(tmp_path, monkeypa
 
 
 def test_the_reseat_skips_an_ancestor_that_paints_no_row(tmp_path, monkeypatch):
-    """A system message can survive a prune that takes the boundary. It renders as nothing,
-    so parking the divider there loses it just as surely as leaving it on the deleted row."""
+    """A system message renders nothing, so the divider must not be parked on it."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Imported"})
     studio_db.sync_chat_messages(

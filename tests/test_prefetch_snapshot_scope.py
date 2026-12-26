@@ -1,19 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-# http://www.apache.org/licenses/LICENSE-2.0
-"""The prefetch warm must cover every file the load reads, but no weights the load never touches."""
 
 import ast
 import fnmatch
@@ -26,7 +12,7 @@ from unsloth.models import _utils as U
 
 
 def _filter(names, allow_patterns, ignore_patterns):
-    """Mirror HF filter_repo_objects: keep on allow match (or None), drop on ignore match."""
+    """Mirrors HF filter_repo_objects."""
     kept = []
     for name in names:
         if allow_patterns is not None and not any(fnmatch.fnmatch(name, p) for p in allow_patterns):
@@ -39,8 +25,6 @@ def _filter(names, allow_patterns, ignore_patterns):
 
 @pytest.fixture
 def capture(monkeypatch):
-    """Run maybe_prefetch_hf_snapshot with a fake repo, capturing the patterns forwarded to a
-    fake injected zoo downloader (independent of the installed unsloth_zoo). Offline env cleared."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
 
@@ -97,7 +81,6 @@ _SAMPLE_FILES = [
 
 
 def test_weights_at_root_excludes_subdir_weights(capture):
-    """A root load ignores subdir weights (fp16/, experimental/, checkpoint-500/) but keeps root weights."""
     ok, st = capture(weights_at_root = True, use_safetensors = True)
     assert ok is True
     assert st["allow_patterns"] is None
@@ -113,7 +96,6 @@ def test_weights_at_root_excludes_subdir_weights(capture):
 
 
 def test_adapter_only_excludes_merged_weights(capture):
-    """An adapter warm keeps adapter files + root aux, not merged full-model weights."""
     ok, st = capture(adapter_only = True)
     assert ok is True
     assert st["ignore_patterns"] is None
@@ -129,7 +111,6 @@ def test_adapter_only_excludes_merged_weights(capture):
 
 
 def test_adapter_only_warms_sharded_adapter(capture):
-    """A sharded adapter is still covered by the adapter_model* glob."""
     _, st = capture(adapter_only = True)
     sharded = [
         "adapter_config.json",
@@ -142,7 +123,6 @@ def test_adapter_only_warms_sharded_adapter(capture):
 
 
 def test_tokenizer_only_warms_only_aux_files(capture):
-    """A tokenizer-only repo warms tokenizer/config/vocab files, never weights."""
     _, st = capture(tokenizer_only = True)
     assert st["ignore_patterns"] is None
     assert st["allow_patterns"] == list(U._ROOT_AUX_PREFETCH_PATTERNS)
@@ -153,7 +133,6 @@ def test_tokenizer_only_warms_only_aux_files(capture):
 
 
 def test_aux_warm_covers_arbitrary_remote_code_modules(capture):
-    """The aux warm must cover any *.py, since trust_remote_code auto_map names modules freely."""
     _, st = capture(tokenizer_only = True)
     allow = st["allow_patterns"]
     assert "*.py" in allow
@@ -170,7 +149,6 @@ def test_aux_warm_covers_arbitrary_remote_code_modules(capture):
 
 
 def test_subfolder_warms_subfolder_plus_root_aux(capture):
-    """A subfolder load warms that subfolder's weights plus root aux; other subdirs/root weights skipped."""
     _, st = capture(subfolder = "fp16")
     allow = st["allow_patterns"]
     assert "fp16/*" in allow
@@ -182,7 +160,6 @@ def test_subfolder_warms_subfolder_plus_root_aux(capture):
 
 
 def test_subfolder_takes_precedence_over_weights_at_root(capture):
-    """When a subfolder is requested the subfolder branch wins over weights_at_root."""
     _, st = capture(subfolder = "fp16", weights_at_root = True)
     assert "fp16/*" in st["allow_patterns"]
     kept = _filter(_SAMPLE_FILES, st["allow_patterns"], st["ignore_patterns"])
@@ -190,7 +167,6 @@ def test_subfolder_takes_precedence_over_weights_at_root(capture):
 
 
 def test_local_dir_is_not_warmed(capture, tmp_path):
-    """A local directory path skips the warm (returns False)."""
     d = tmp_path / "local-model"
     d.mkdir()
     ok = U.maybe_prefetch_hf_snapshot(str(d), weights_at_root = True)
@@ -198,7 +174,6 @@ def test_local_dir_is_not_warmed(capture, tmp_path):
 
 
 def _install_fake_model_info(monkeypatch, filenames):
-    """Make HfApi().model_info(...).siblings report filenames, with no network."""
     import huggingface_hub
 
     class _Sib:
@@ -217,7 +192,7 @@ def _install_fake_model_info(monkeypatch, filenames):
 
 
 def test_variant_keeps_bin_when_only_default_safetensors(monkeypatch):
-    """A default model.safetensors must not prove a variant .bin redundant; without a variant it does."""
+    """A default model.safetensors must not prove a variant .bin redundant."""
     _install_fake_model_info(monkeypatch, ["model.safetensors", "pytorch_model.fp16.bin"])
     ig = U._prefetch_ignore_patterns("org/repo", variant = "fp16", weights_at_root = True)
     assert "*.bin" not in ig
@@ -226,14 +201,13 @@ def test_variant_keeps_bin_when_only_default_safetensors(monkeypatch):
 
 
 def test_variant_drops_bin_when_variant_safetensors_present(monkeypatch):
-    """A variant-matching safetensors makes the variant .bin redundant, so .bin is dropped."""
     _install_fake_model_info(monkeypatch, ["model.fp16.safetensors", "pytorch_model.fp16.bin"])
     ig = U._prefetch_ignore_patterns("org/repo", variant = "fp16", weights_at_root = True)
     assert "*.bin" in ig
 
 
 def test_no_variant_keeps_bin_when_only_variant_safetensors(monkeypatch):
-    """For a no-variant load, only a canonical safetensors (not a lone variant) makes .bin redundant."""
+    """Without a variant, a lone variant safetensors must not make .bin redundant."""
     _install_fake_model_info(monkeypatch, ["model.fp16.safetensors", "pytorch_model.bin"])
     ig = U._prefetch_ignore_patterns("org/repo", weights_at_root = True)
     assert "*.bin" not in ig
@@ -243,7 +217,6 @@ def test_no_variant_keeps_bin_when_only_variant_safetensors(monkeypatch):
 
 
 def test_variant_keeps_bin_for_noncanonical_sidecar(monkeypatch):
-    """A non-canonical variant sidecar must not prove the variant .bin redundant; a canonical one does."""
     _install_fake_model_info(
         monkeypatch, ["consolidated.fp16.safetensors", "pytorch_model.fp16.bin"]
     )
@@ -255,7 +228,6 @@ def test_variant_keeps_bin_for_noncanonical_sidecar(monkeypatch):
 
 
 def test_is_canonical_model_weight_safetensors():
-    """The canonical detector matches only non-variant model-weight safetensors names."""
     assert U._is_canonical_model_weight_safetensors("model.safetensors") is True
     assert U._is_canonical_model_weight_safetensors("model-00001-of-00002.safetensors") is True
     assert U._is_canonical_model_weight_safetensors("model.safetensors.index.json") is True
@@ -267,7 +239,6 @@ def test_is_canonical_model_weight_safetensors():
 
 
 def test_st_prefetch_resolves_env_cache_and_runs_after_validation():
-    """The ST prefetch must resolve SENTENCE_TRANSFORMERS_HOME and run after load-mode validation."""
     import ast
     import os
 
@@ -294,7 +265,6 @@ def test_st_prefetch_resolves_env_cache_and_runs_after_validation():
 
 
 def test_st_cache_resolutions_honor_explicit_hf_cache_dir():
-    """Every ST cache resolution falling back to SENTENCE_TRANSFORMERS_HOME must first honor an explicit HF cache_dir."""
     import ast
     import os
 
@@ -318,7 +288,6 @@ def test_st_cache_resolutions_honor_explicit_hf_cache_dir():
 
 
 def _reads_kwargs_key(node, key):
-    """``kwargs.get(key)`` / ``kwargs[key]`` on any mapping name."""
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         return (
             node.func.attr == "get"
@@ -338,12 +307,7 @@ def _first_operand(node):
 
 
 def _st_resolution_reads_cache_dir_first(kw, parents):
-    """True when the resolution reads cache_dir before anything else.
-
-    Either directly (``kwargs.get("cache_dir") or ...``), or through an ST kwargs dict whose
-    ``cache_folder`` this function already set from an expression that reads cache_dir first,
-    which is how the native SentenceTransformer routes carry an explicit HF cache_dir.
-    """
+    """True if cache_dir is read first, directly or via a cache_folder already built from it."""
     first = _first_operand(kw.value)
     if _reads_kwargs_key(first, "cache_dir"):
         return True
@@ -388,7 +352,7 @@ def _st_resolution_reads_cache_dir_first(kw, parents):
 
 
 def test_st_native_loads_map_hf_cache_dir_to_cache_folder():
-    """Native SentenceTransformer loads take cache_folder, so an explicit HF cache_dir must be mapped onto it."""
+    """Native SentenceTransformer takes cache_folder, so HF cache_dir must be mapped onto it."""
     import ast
     import os
 
@@ -419,7 +383,6 @@ def test_st_native_loads_map_hf_cache_dir_to_cache_folder():
 
 
 def test_vision_warms_vllm_tokenizer_after_remap():
-    """On the vLLM path the tokenizer warm is deferred until after the fast_inference_setup remap."""
     import os
 
     src_path = os.path.join(os.path.dirname(U.__file__), "vision.py")
@@ -433,7 +396,6 @@ def test_vision_warms_vllm_tokenizer_after_remap():
 
 
 def test_diffusion_forwards_variant_to_real_load():
-    """FastDiffusionModel must forward variant to the real model_cls.from_pretrained load, not just the prefetch."""
     import os
 
     src_path = os.path.join(os.path.dirname(U.__file__), "diffusion.py")
@@ -445,7 +407,6 @@ def test_diffusion_forwards_variant_to_real_load():
 
 
 def test_vision_prefetch_runs_after_load_mode_validation():
-    """The FastBaseModel (vision) prefetch must run after the load-mode validation."""
     import ast
     import os
 
@@ -467,7 +428,7 @@ def test_vision_prefetch_runs_after_load_mode_validation():
 
 
 def test_llama_prefetch_skips_only_real_vllm_loads():
-    """The llama prefetch's fast_inference skip must be gated on num_labels is None (a classification load still downloads)."""
+    """The fast_inference skip needs num_labels is None: classification loads still download."""
     import ast
     import os
 
@@ -492,7 +453,6 @@ def test_llama_prefetch_skips_only_real_vllm_loads():
 
 
 def test_st_fallback_module_loads_resolve_env_cache():
-    """Fallback module loads deriving cache_dir from cache_folder must also fall back to SENTENCE_TRANSFORMERS_HOME."""
     import ast
     import os
 
@@ -523,9 +483,7 @@ def test_st_fallback_module_loads_resolve_env_cache():
 
 
 def test_st_fallback_module_loads_forward_revision():
-    """The fallback module loads must forward revision so module files match the revision-pinned weights.
-    Guards: (a) helpers accept revision, (b) every download primitive forwards it, (c) _load_modules
-    threads it into internal calls, (d) the from_pretrained fallback sites forward it."""
+    """Fallback module loads must forward revision so module files match the pinned weights."""
     import ast
     import os
 
@@ -590,7 +548,6 @@ def test_st_fallback_module_loads_forward_revision():
 
 
 def test_st_fallback_model_load_resolves_env_cache():
-    """from_pretrained must resolve the warmed ST cache into kwargs['cache_dir'] before the FastModel weight load."""
     import ast
     import os
 
@@ -644,7 +601,6 @@ def test_st_fallback_model_load_resolves_env_cache():
 
 
 def test_canonical_variant_model_weight_matches_transformers_names():
-    """The variant safetensors detector matches only canonical variant names, rejecting sidecars and wrong variants."""
     f = U._is_canonical_variant_model_weight_safetensors
     assert f("model.fp16.safetensors", "fp16") is True
     assert f("model.fp16-00001-of-00002.safetensors", "fp16") is True
@@ -657,7 +613,6 @@ def test_canonical_variant_model_weight_matches_transformers_names():
 
 
 def test_variant_is_forwarded_to_downloader(capture):
-    """maybe_prefetch_hf_snapshot must forward variant to the downloader (absent a variant, nothing is forwarded)."""
     _, st = capture(weights_at_root = True, use_safetensors = True, variant = "fp16")
     assert st["variant"] == "fp16"
     _, st = capture(weights_at_root = True, use_safetensors = True)
@@ -665,7 +620,6 @@ def test_variant_is_forwarded_to_downloader(capture):
 
 
 def test_variant_drops_bin_for_sharded_variant_safetensors(monkeypatch):
-    """A sharded variant safetensors is recognized, so its redundant variant .bin is dropped."""
     _install_fake_model_info(
         monkeypatch,
         [
@@ -679,7 +633,6 @@ def test_variant_drops_bin_for_sharded_variant_safetensors(monkeypatch):
 
 
 def test_tokenizer_only_warms_extra_vocab_files(capture):
-    """tokenizer_only must warm SentencePiece / vocab / processor files, including a named jinja template."""
     _, st = capture(tokenizer_only = True)
     allow = st["allow_patterns"]
     for name in (
@@ -701,7 +654,6 @@ def test_tokenizer_only_warms_extra_vocab_files(capture):
 
 
 def test_format_probe_runs_even_when_config_cached(capture, monkeypatch):
-    """A cached config.json must not skip the weight-format probe; model_info still drops the redundant .bin."""
     import huggingface_hub
 
     monkeypatch.setattr(
@@ -714,14 +666,12 @@ def test_format_probe_runs_even_when_config_cached(capture, monkeypatch):
 
 
 def test_optimizer_safetensors_does_not_drop_bin(monkeypatch):
-    """An optimizer.safetensors sidecar must not count as model safetensors, so the real .bin weights are kept."""
     _install_fake_model_info(monkeypatch, ["pytorch_model.bin", "optimizer.safetensors"])
     ig = U._prefetch_ignore_patterns("org/repo", weights_at_root = True)
     assert "*.bin" not in ig
 
 
 def test_model_safetensors_still_drops_bin(monkeypatch):
-    """Control for the optimizer case: a real model.safetensors next to pytorch_model.bin still drops the .bin."""
     _install_fake_model_info(
         monkeypatch, ["model.safetensors", "pytorch_model.bin", "optimizer.safetensors"]
     )
@@ -730,7 +680,7 @@ def test_model_safetensors_still_drops_bin(monkeypatch):
 
 
 def test_whole_multi_component_snapshot_keeps_subdir_bin(monkeypatch):
-    """A whole multi-component snapshot must not drop *.bin (it would strip a subdir module's weight); a root load still does."""
+    """Dropping *.bin from a whole multi-component snapshot would strip a subdir module's weight."""
     _install_fake_model_info(monkeypatch, ["model.safetensors", "1_Dense/pytorch_model.bin"])
     ig = U._prefetch_ignore_patterns("org/repo", weights_at_root = False)
     assert "*.bin" not in ig
@@ -739,7 +689,6 @@ def test_whole_multi_component_snapshot_keeps_subdir_bin(monkeypatch):
 
 
 def test_is_model_weight_safetensors_classification():
-    """Real model weights count; adapter / trainer-state sidecars do not."""
     assert U._is_model_weight_safetensors("model.safetensors") is True
     assert U._is_model_weight_safetensors("model-00001-of-00002.safetensors") is True
     assert U._is_model_weight_safetensors("model.safetensors.index.json") is True
@@ -751,7 +700,6 @@ def test_is_model_weight_safetensors_classification():
 
 
 def test_tokenizer_only_warms_slow_sentencepiece_vocab(capture):
-    """tokenizer_only must warm the slow-tokenizer SentencePiece / BPE vocab files AutoTokenizer fetches first."""
     _, st = capture(tokenizer_only = True)
     allow = st["allow_patterns"]
     for name in (
@@ -768,7 +716,6 @@ def test_tokenizer_only_warms_slow_sentencepiece_vocab(capture):
 
 
 def test_adapter_safetensors_check_scoped_to_root(monkeypatch):
-    """_adapter_repo_has_safetensors must only count a root adapter_model*.safetensors, not a subdir one."""
     import huggingface_hub
 
     class _Sib:
@@ -799,7 +746,6 @@ def test_adapter_safetensors_check_scoped_to_root(monkeypatch):
 
 
 def test_gguf_file_warm_keeps_gguf(capture):
-    """A gguf_file load allow-lists that GGUF while not pulling other quants the repo publishes."""
     _, st = capture(weights_at_root = True, gguf_file = "model-Q4_K_M.gguf")
     allow = st["allow_patterns"]
     ig = st["ignore_patterns"]
@@ -818,8 +764,7 @@ def test_gguf_file_warm_keeps_gguf(capture):
 
 @pytest.mark.parametrize("subfolder", [None, "Q4_K_M"])
 def test_split_gguf_file_warm_keeps_every_shard(capture, subfolder):
-    """A split GGUF (name-00001-of-00003.gguf) is read whole: the warm allow-lists every sibling shard of that
-    split, not other quants' shards."""
+    """A split GGUF is read whole, so every shard of that split must be allowed."""
     _, st = capture(
         weights_at_root = True, gguf_file = "m-Q4_K_M-00001-of-00003.gguf", subfolder = subfolder
     )
@@ -839,7 +784,6 @@ def test_split_gguf_file_warm_keeps_every_shard(capture, subfolder):
 
 
 def test_adapter_only_prefers_safetensors_over_bin(capture, monkeypatch):
-    """A mixed-format adapter repo warms only the safetensors PeftModel reads, not both formats."""
     _install_fake_model_info(
         monkeypatch, ["adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"]
     )
@@ -856,7 +800,7 @@ def test_adapter_only_prefers_safetensors_over_bin(capture, monkeypatch):
 
 
 def test_adapter_only_bin_only_keeps_bin(capture, monkeypatch):
-    """A .bin-only adapter repo must keep adapter_model.bin (no safetensors found -> both formats eligible)."""
+    """With no safetensors found, both formats stay eligible."""
     _install_fake_model_info(monkeypatch, ["adapter_config.json", "adapter_model.bin"])
     _, st = capture(adapter_only = True)
     kept = _filter(
@@ -866,7 +810,6 @@ def test_adapter_only_bin_only_keeps_bin(capture, monkeypatch):
 
 
 def test_adapter_only_explicit_use_safetensors_false_keeps_bin(capture):
-    """An explicit use_safetensors=False forces the .bin form without a model_info call."""
     _, st = capture(adapter_only = True, use_safetensors = False)
     ig = st["ignore_patterns"]
     assert ig is not None and "adapter_model*.safetensors" in ig
@@ -880,7 +823,6 @@ def test_adapter_only_explicit_use_safetensors_false_keeps_bin(capture):
 
 
 def test_gguf_file_with_subfolder_warms_subfolder_path(capture):
-    """gguf_file + subfolder: the warm allow-lists <subfolder>/<gguf_file>, not the bare root name."""
     _, st = capture(weights_at_root = True, gguf_file = "model-Q4_K_M.gguf", subfolder = "gguf")
     allow = st["allow_patterns"]
     assert "gguf/model-Q4_K_M.gguf" in allow
@@ -889,7 +831,6 @@ def test_gguf_file_with_subfolder_warms_subfolder_path(capture):
 
 
 def test_from_tf_root_load_ignores_nested_h5(capture):
-    """A from_tf root load keeps the root .h5 but drops nested .h5 / .msgpack checkpoints."""
     _, st = capture(weights_at_root = True, from_tf = True)
     ig = st["ignore_patterns"]
     assert "*/*.h5" in ig and "*/*.msgpack" in ig
@@ -899,7 +840,6 @@ def test_from_tf_root_load_ignores_nested_h5(capture):
 
 
 def test_sentence_transformer_from_pretrained_is_prefetch_wired():
-    """from_pretrained must call maybe_prefetch_hf_snapshot as an unconditional top-level statement before any return."""
     import ast
     import os
 
@@ -935,7 +875,6 @@ def test_sentence_transformer_from_pretrained_is_prefetch_wired():
 
 
 def test_st_module_download_forwards_cache_folder():
-    """_load_modules must forward the custom cache_folder into load_dir_path so per-module subdirs read the warmed cache."""
     import ast
     import os
 
@@ -954,7 +893,7 @@ def test_st_module_download_forwards_cache_folder():
 
 
 def test_st_native_sentence_transformer_calls_forward_cache_folder():
-    """Every native SentenceTransformer(model_name, ...) load must forward cache_folder; a modules-based build needs none."""
+    """A modules-based SentenceTransformer build needs no cache_folder."""
     import ast
     import os
 

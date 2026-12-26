@@ -42,10 +42,8 @@ export function AutoTextarea({
     el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
   }, [maxHeight]);
 
-  // Layout effect: measuring after paint flashes the wrong height.
   useLayoutEffect(measure, [value, measure]);
 
-  // Width changes rewrap without a `value` change, so re-measure.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -56,7 +54,7 @@ export function AutoTextarea({
     if (typeof ResizeObserver !== "undefined") {
       let lastWidth = el.clientWidth;
       observer = new ResizeObserver(() => {
-        // Width only; it also fires for the height we just set, which would loop.
+        // Width only: reacting to the height we set would loop.
         const width = el.clientWidth;
         if (width === lastWidth) return;
         lastWidth = width;
@@ -110,7 +108,7 @@ function findScrollParents(el: HTMLElement | null): HTMLElement[] {
   return out;
 }
 
-// Keyed by synthetic uid, not index, or reorder swaps values under the caret.
+// Keyed by synthetic uid, or reorder swaps values under the caret.
 export function SortablePromptItems({
   items,
   onChange,
@@ -131,7 +129,6 @@ export function SortablePromptItems({
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const prevOffsets = useRef(new Map<string, number>());
   const uidsRef = useRef(uids);
-  // Only a reorder animates, or a growing textarea makes rows below wobble.
   const reorderTick = useRef(0);
   const animatedTick = useRef(0);
 
@@ -142,7 +139,6 @@ export function SortablePromptItems({
     setUids(rowUids);
   }
 
-  // Layout offsets, not client rects: rects shift with autoscroll.
   const measureOffsets = useCallback(() => {
     const offsets = new Map<string, number>();
     rowRefs.current.forEach((el, uid) => offsets.set(uid, el.offsetTop));
@@ -174,7 +170,6 @@ export function SortablePromptItems({
 
   const applyOrder = useCallback((from: number, to: number) => {
     if (from === to) return;
-    // Read FLIP "first" now: row heights change independently of order.
     prevOffsets.current = measureOffsets();
     reorderTick.current += 1;
     const nextItems = move(itemsRef.current, from, to);
@@ -188,7 +183,6 @@ export function SortablePromptItems({
 
   const handlePointerDown = useCallback(
     (uid: string, e: React.PointerEvent<HTMLButtonElement>) => {
-      // Primary press only: other buttons are not caught by the zero-buttons release check.
       if (e.button !== 0 || !e.isPrimary) return;
       // isPrimary is per pointer type, so a mouse press can pass it mid-touch-drag.
       if (pointerIdRef.current !== null) return;
@@ -213,7 +207,7 @@ export function SortablePromptItems({
       const from = order.indexOf(draggingUid);
       if (from < 0) return;
 
-      // offsetTop/offsetHeight ignore transforms; client rects are wrong mid-FLIP.
+      // offsetTop ignores transforms; client rects are wrong mid-FLIP.
       const localY = pointerYRef.current - container.getBoundingClientRect().top;
       const boxes = order.map((uid) => {
         const el = rowRefs.current.get(uid);
@@ -223,7 +217,6 @@ export function SortablePromptItems({
       if (to !== from) applyOrder(from, to);
     };
 
-    // pointerdown suppresses native drag scrolling, so scroll here.
     const tick = () => {
       for (let i = 0; i < scrollers.length; i++) {
         const scroller = scrollers[i];
@@ -252,13 +245,12 @@ export function SortablePromptItems({
       setDraggingUid(null);
     };
 
-    // Ignore other pointers, or a second finger reorders or ends this drag.
     const isDragPointer = (e: PointerEvent) =>
       ownsDrag(pointerIdRef.current, e.pointerId);
 
     const onMove = (e: PointerEvent) => {
       if (!isDragPointer(e)) return;
-      // Release outside the window sends no pointerup; treat a buttonless move as release.
+      // Release outside the window sends no pointerup, only a buttonless move.
       if (e.buttons === 0) {
         endDrag();
         return;
@@ -296,7 +288,7 @@ export function SortablePromptItems({
   );
 
   return (
-    // `relative` makes this the offsetParent the hit-test measures against.
+    // `relative` makes this the hit-test's offsetParent.
     <div
       ref={containerRef}
       className={cn(

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 indexer top-k: equal scores resolve to the lowest key index, so a document's selections and
-log-probs do not depend on how far its row is padded (packed GRPO scores one completion at two widths)."""
 
 import pytest
 
@@ -19,7 +17,7 @@ def _stable_reference(score, k):
 
 @pytest.fixture(params = ["unique_key", "checked"])
 def path(request, monkeypatch):
-    # Both selection paths: the unique (score, index) key for small inputs, the checked top-k for large ones.
+    # Small inputs use a unique (score, index) key, large ones a checked top-k.
     monkeypatch.setattr(
         indexer_score, "_UNIQUE_KEY_MAX", 1 << 40 if request.param == "unique_key" else 0
     )
@@ -37,7 +35,6 @@ def test_lowest_index_topk_matches_a_stable_sort(path):
     for _ in range(100):
         n = int(torch.randint(1, 200, (1,), generator = g))
         k = int(torch.randint(1, n + 1, (1,), generator = g))
-        # Few distinct values: many ties, -inf included.
         score = torch.randint(-3, 3, (2, 4, n), generator = g).float()
         score[score == -3] = float("-inf")
         assert torch.equal(indexer_score.lowest_index_topk(score, k), _stable_reference(score, k))
@@ -114,7 +111,7 @@ def test_checked_path_lens_hint_returns_in_range_indices(monkeypatch):
     score = torch.full((1, 3, 10), float("-inf"))
     lens = torch.tensor([[2], [5], [10]])
     score.masked_fill_(torch.arange(10) < lens, 1.0)
-    score[0, 2, 9] = 0.5  # one row without ties
+    score[0, 2, 9] = 0.5
     got = indexer_score.lowest_index_topk(score, 4, lens)
     assert int(got.max()) < 10
     want = _stable_reference(score, 4)
@@ -201,15 +198,14 @@ def test_document_scores_the_same_at_every_padded_width(path):
     for width in (48, 64):
         sel, lp = runs[width]
         for a, b in zip(sel23, sel):
-            # A narrower row may hold fewer slots (topk = min(index_topk, compressed length)): pad with -1.
+            # A narrower row may hold fewer slots: pad with -1.
             k = max(a.shape[-1], b.shape[-1])
             a = torch.nn.functional.pad(a, (0, k - a.shape[-1]), value = -1)
             b = torch.nn.functional.pad(b, (0, k - b.shape[-1]), value = -1)
             assert torch.equal(
                 a, b
             ), f"selection moved at width {width}; log-probs by {float((lp - lp23).abs().max())}"
-        # Selections are bitwise equal; the rest moves only by GEMM shape rounding (the MoE experts see a different
-        # token count), ~5e-7 here. A tie resolved differently moves log-probs by ~1e-2.
+        # Width changes rounding by ~5e-7; a flipped tie moves log-probs by ~1e-2.
         drift = float((lp - lp23).abs().max())
         assert drift < 1e-5, f"log-probs moved at width {width}: {drift}"
 
@@ -239,7 +235,7 @@ def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
 
 
 def test_make_fx_traces_the_top_k_as_one_opaque_op(monkeypatch):
-    # A Triton launch is invisible to a make_fx / export trace: the graph must hold the opaque op, which reruns it.
+    # A make_fx trace cannot see a Triton launch: the graph must hold the opaque op.
     from torch.fx.experimental.proxy_tensor import make_fx
 
     if indexer_score._LOWEST_INDEX_TOPK_OP is None:
@@ -253,7 +249,7 @@ def test_make_fx_traces_the_top_k_as_one_opaque_op(monkeypatch):
 
 
 def test_tie_kernel_failing_after_a_write_falls_back_to_exact_picks(monkeypatch):
-    # A launch that raises may already have written the picks (``above`` itself without lens) and its scratch.
+    # A launch that raises may already have written the picks and its scratch.
     def write_then_fail(score, picks, low, need, scratch):
         picks.fill_(0)
         scratch.fill_(0)
@@ -279,7 +275,6 @@ def test_tie_kernel_is_defined_at_module_scope():
 
 
 def test_jit_trace_and_pre_dispatch_make_fx_keep_the_tie_check(monkeypatch):
-    # Traced on a tie-free input and replayed on a tied one: the host branch must not be baked into the trace.
     from torch.fx.experimental.proxy_tensor import make_fx
 
     if indexer_score._LOWEST_INDEX_TOPK_OP is None:
@@ -389,7 +384,7 @@ class _CudaScore(torch.Tensor):
 
 @pytest.mark.parametrize("rocm", [True, False])
 def test_rocm_never_ranks_by_the_int64_key(monkeypatch, rocm):
-    """ROCm's int64 top-k returns indices past the row's end, and the candidate blocks then fault the GPU."""
+    """ROCm's int64 top-k returns indices past the row's end, which then fault the GPU."""
     calls, real = [], indexer_score._unique_key_topk
     monkeypatch.setattr(indexer_score, "is_rocm_torch", lambda torch: rocm)
     monkeypatch.setattr(indexer_score, "_tie_kernel_ok", lambda score: False)

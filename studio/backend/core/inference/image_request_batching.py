@@ -29,7 +29,7 @@ class _RunAlone(Exception):
     """Retry this request individually."""
 
 
-# A member a fired batch could not take (no admitted size): it may coalesce again, behind that batch.
+# A member a fired batch could not take: it may coalesce again, behind that batch.
 _LEFT_OUT_MSG = "left out"
 _LEFT_OUT = object()
 REJOIN_ROUNDS = 3
@@ -37,8 +37,7 @@ PAIR_WAIT_S = 2.0
 
 
 class Pair:
-    """Two queued jobs started together on an idle engine: the first opens the shared call and waits for the second
-    instead of rendering alone. A job has arrived once it joins, or can no longer join."""
+    """Two queued jobs started together; the first waits until the second joins or can no longer join."""
 
     def __init__(self, first: Any) -> None:
         self._first = first
@@ -55,18 +54,17 @@ class Pair:
             self._full.set()
 
     async def join(self, job: Any) -> None:
-        """In queue order. Nothing may yield between this and the join, so the first job wakes to a complete call."""
+        """Nothing may yield between this and the join, so the first job wakes to a complete call."""
         if job is not self._first:
             await self._bounded(self._opened)
         self.arrive(job)
 
     async def turn_to_save(self, job: Any) -> None:
-        """The gallery lists pictures by the time they were written: the first job's picture is written first."""
+        """The gallery lists pictures by write time, so the first job's picture is written first."""
         if job is not self._first:
             await self._first_ended.wait()
 
     def ended(self, job: Any) -> None:
-        """``job`` is over, whatever became of it."""
         self.arrive(job)
         if job is self._first:
             self._first_ended.set()
@@ -92,11 +90,11 @@ class _Member:
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
     seeded: bool = False
-    # The member's own stop check, read once more just before the call so a stopped member is not rendered.
+    # The member's own stop check, read again just before the call so a stopped member is not rendered.
     check: Optional[Callable[[], None]] = None
-    # True once the member is stopped: until then it counts as a holder of the slot its call runs under.
+    # Until this is True the member counts as a holder of the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
-    # A queued job has its own Stop: neither gives it to nor takes it from another request of its account.
+    # A queued job has its own Stop, not shared with other requests of its account.
     own_stop: bool = False
 
 
@@ -142,7 +140,7 @@ def _split(
     *,
     prefix: bool = False,
 ) -> list[dict[str, Any]]:
-    """Each member's slice; ``prefix``: only leading members whose images all finished get a part."""
+    """``prefix``: only leading members whose images all finished get a part."""
     images = list(result.get("images") or [])
     seeds = list(result.get("seeds") or [])
     wanted = sum(len(member.seeds) for member in members)
@@ -191,7 +189,6 @@ def _fitting_prefix(
     fits: Optional[Callable[[int], bool]],
     seeded_fits: Optional[Callable[[int], bool]] = None,
 ) -> list[_Member]:
-    """Longest prefix whose size ``fits`` (and ``seeded_fits`` once it holds a seeded member)."""
     best, total, seeded = 0, 0, False
     for index, member in enumerate(members):
         total += len(member.seeds)
@@ -213,8 +210,7 @@ async def _render_group(
     adapter: Any = None,
     seeded_fits: Optional[Callable[[int], bool]] = None,
 ) -> dict[int, dict[str, Any]]:
-    """One call for ``group``; on failure keep finished images and split the rest by member. Sizes respect ``fits``.
-    ``adapter`` (diffusion_batch_adapters.BatchAdapter) runs the call and splits it; None = the list call."""
+    """One call for ``group``; on failure keeps finished images and may split the rest. ``adapter`` None: list call."""
     group = [member for member in group if not member.future.done()]
     if fits is not None or seeded_fits is not None:
         group = _fitting_prefix(group, fits, seeded_fits)
@@ -223,7 +219,7 @@ async def _render_group(
     prompts = [member.prompt for member in group for _ in member.seeds]
     seeds = [s for member in group for s in member.seeds]
     owners = [member.owner for member in group]
-    # Seeded rows are exact only at admitted sizes: let the OOM reach the split below, which re-applies ``seeded_fits``.
+    # Seeded rows are exact only at admitted sizes: the OOM must reach the split below.
     pinned = seeded_fits is not None and any(member.seeded for member in group)
     from hub.services.models.account_access import slot_riders
 
@@ -259,8 +255,7 @@ async def _render_group(
             len(group),
         )
         split = len(rest) > 1 and splittable is not None and splittable(exc)
-        # The traceback pins the failed call's frames and every tensor they hold (an OOM's activations): drop it
-        # before the halves run, or they start with that memory still allocated.
+        # The traceback pins the failed call's tensors: drop it before the halves run.
         _drop_tracebacks(exc)
         del exc
     if not split:
@@ -331,9 +326,7 @@ async def generate(
     on_rejoin: Optional[Callable[[], None]] = None,
     **kwargs: Any,
 ) -> Optional[dict[str, Any]]:
-    """None = render alone. A member that a fired batch left out (its size was not admitted) coalesces again behind
-    that batch, at most ``REJOIN_ROUNDS`` times; ``on_rejoin`` runs first (the caller's busy signal then waits for the
-    generation running now). Keyword arguments as ``_generate_once``."""
+    """None = render alone. A left-out member rejoins at most ``REJOIN_ROUNDS`` times, after ``on_rejoin`` runs."""
     for _ in range(REJOIN_ROUNDS + 1):
         result = await _generate_once(key, prompt, n, seed, **kwargs)
         if result is not _LEFT_OUT:
@@ -369,9 +362,7 @@ async def _generate_once(
     stopped: Optional[Callable[[], bool]] = None,
     own_stop: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
-    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any).
-    ``seed_is_random``: the client drew ``seed``; it is used, but the request batches like one without a seed."""
+    """None = render alone; ``check`` raises to leave; ``seeded_ok``/``seeded_fits`` gate explicitly seeded requests."""
     seeded = seed is not None and not seed_is_random
     cap = batch_max()
     if seeded_join_enabled():

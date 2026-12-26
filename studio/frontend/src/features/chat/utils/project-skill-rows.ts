@@ -19,7 +19,7 @@ export function withSkillChoices(
   return Object.fromEntries(entries.filter((entry): entry is [string, boolean] => entry[1] !== null));
 }
 
-/** The same rules the backend applies: the folder's skill hides yours of the same name. */
+/** Mirrors backend: a folder skill hides your same-named one. */
 export function projectSkillRows(
   yours: readonly Skill[],
   inFolder: readonly Skill[],

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 with the ROCm prompt kernels on Strix Halo (gfx1151) and gfx1201: the switches are set for the measured launch
-only, and the plan prices the smaller compute buffers exactly when the spawn sets them. No plan loses context."""
-
 from __future__ import annotations
 
 import sys
@@ -60,9 +57,10 @@ def _build(
     hip = NAMES[:4],
     llama = LLAMA,
     gpu = "libggml-hip.so",
+    lib = "libllama.so",
 ):
     path.mkdir(parents = True, exist_ok = True)
-    for name, keys in ((gpu, hip), ("libllama.so", llama)):
+    for name, keys in ((gpu, hip), (lib, llama)):
         (path / name).write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in keys))
     (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
     return str(path / "llama-server")
@@ -123,7 +121,6 @@ OTHER_LAUNCHES = [
     {"args": ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]},
     {"args": ["--cache-type-v", "q8_0"]},
     {"args": ["--cache-type-v", "bf16"]},
-    # A spill: experts or layers in RAM, or llama.cpp decides.
     {"args": ["--fit", "on"]},
     {"args": ["--moe-cache-mib", "auto"]},
     {"args": ["--n-cpu-moe", "4"]},
@@ -144,20 +141,34 @@ def test_other_launches_keep_the_library_default(tmp_path, gfx, kw):
 
 
 @pytest.mark.parametrize("gfx", CHIPS)
-def test_older_libraries_and_windows_set_nothing(tmp_path, monkeypatch, gfx):
-    # The released build has the RDNA3 switch and the matrix multiply already, but its libllama never asks for the kernel.
+def test_older_libraries_set_nothing(tmp_path, gfx):
+    # The released build's libllama never asks for the kernel.
     released = _build(tmp_path / "released", hip = (RDNA3, MATMUL), llama = (CAUSAL, SEQS))
     assert _run(released, gfx = gfx) == {}
     assert _run(_build(tmp_path / "old_llama", llama = (CAUSAL, SEQS)), gfx = gfx) == {}
     assert _run(_build(tmp_path / "old_hip", hip = ()), gfx = gfx) == {}
     assert _run(_build(tmp_path / "cuda", gpu = "libggml-cuda.so"), gfx = gfx) == {}
-    binary = _build(tmp_path / "win")
+
+
+def test_strix_halo_only_on_windows(tmp_path, monkeypatch):
+    binary = _build(tmp_path, gpu = "ggml-hip.dll", lib = "llama.dll")
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _run(binary, gfx = gfx) == {}
+    for backend in ("rocm", "unified"):
+        assert _run(binary, backend = backend) == STRIX
+        assert _run(binary, ["--parallel", "1"], backend = backend) == _masked(STRIX)
+        assert _run(binary, backend = backend, gfx = "gfx1201") == {}
+    for kw in OTHER_LAUNCHES:
+        got = _run(binary, **kw)
+        assert not {BANDED, EXPERTS, SEQS} & set(got), (kw, got)
+    assert _plan(_backend(monkeypatch), binary) == YES
+    assert _plan(_backend(monkeypatch, **CARD), binary) == NO
+    monkeypatch.setenv(GROUP, "0")
+    assert _run(binary) == {}
+    assert _plan(_backend(monkeypatch), binary) == NO
 
 
 def _without(name, gfx):
-    """What is left when one switch is not set: the matrix multiply needs the RDNA3 switch, the slots flag the attention."""
+    """The matrix multiply needs the RDNA3 switch, and the slots flag needs the attention switch."""
     gone = {name, {RDNA3: MATMUL, BANDED: SEQS}.get(name)}
     return {k: v for k, v in CHIPS[gfx].items() if k not in gone}
 
@@ -173,7 +184,6 @@ def test_each_switch_alone(tmp_path, monkeypatch, gfx, name):
     )
     left = _without(name, gfx)
     assert _run(lacks, gfx = gfx) == left
-    # A user's own value wins, also an empty one.
     for value in ("0", ""):
         assert _run(binary, env = {name: value}, gfx = gfx) == {**left, name: value}
     assert _run(binary, env = {name: "1"}, gfx = gfx) == {**CHIPS[gfx], name: "1"}
@@ -187,9 +197,6 @@ def test_the_group_switch(tmp_path, monkeypatch, gfx):
     binary = _build(tmp_path)
     monkeypatch.setenv(GROUP, "0")
     assert _run(binary, gfx = gfx) == {}
-
-
-# ---- the plan
 
 
 def _backend(
@@ -273,7 +280,6 @@ YES, MASKED, NO = (True, True), (True, False), (False, False)
         ({}, [], {OFF[BANDED]: "off"}, NO, _without(BANDED, "gfx1151")),
         ({}, [], {BANDED: "0"}, NO, {**_without(BANDED, "gfx1151"), BANDED: "0"}),
         ({}, [], {GROUP: "0"}, NO, {}),
-        # The switches are set, but llama.cpp is told to stay on its dense graph.
         ({}, [], {"LLAMA_INKLING_BANDED_POS": "0"}, NO, {**STRIX, "LLAMA_INKLING_BANDED_POS": "0"}),
         (CARD, [], {}, YES, R9700),
         (CARD, [], {SEQS: "1"}, YES, R9700),
@@ -290,7 +296,6 @@ YES, MASKED, NO = (True, True), (True, False), (False, False)
     ids = str,
 )
 def test_the_plan_and_the_spawn_agree(tmp_path, monkeypatch, chip, extra, env, planned, spawned):
-    """The small buffers are priced only for a launch whose environment gets the switches that make them small."""
     binary = _build(tmp_path)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -307,7 +312,6 @@ def test_the_plan_needs_one_known_card(tmp_path, monkeypatch):
     two = _backend(monkeypatch, gfx = {0: "gfx1201", 1: "gfx1201"}, kind = "rocm")
     assert _plan(two, binary, gpu_ids = (0, 1)) == NO
     assert _plan(two, binary, gpu_ids = (1,)) == YES
-    # =on sets the switches on other chips, but the smaller buffers were measured on these two only.
     monkeypatch.setenv(OFF[BANDED], "on")
     other = _backend(monkeypatch, gfx = {0: "gfx1100"}, kind = "rocm")
     assert _plan(other, binary) == NO
@@ -319,7 +323,6 @@ def test_slots_with_a_stream_each_keep_todays_price(tmp_path, monkeypatch):
     binary = _build(tmp_path)
     backend = _backend(monkeypatch)
     assert _plan(backend, binary, unified = False) == NO
-    # One slot is one stream.
     assert _plan(backend, binary, slots = 1, unified = False) == YES
 
 
@@ -333,10 +336,8 @@ def test_the_price_is_for_f16_on_the_card_only(tmp_path, monkeypatch, chip):
     today, whole = [_price(backend, **kw) for kw in kws], _price(backend)
     spilled = backend._at_inkling2_mask_price(_price, backend)
     _plan(backend, _build(tmp_path))
-    # Auto may still step to a quantized cache in the same plan: that keeps the price of the index.
     assert [_price(backend, **kw) for kw in kws] == today
     assert _price(backend) < whole
-    # A plan that spills experts gets no switch.
     assert backend._at_inkling2_mask_price(_price, backend) == spilled
     with backend._inkling2_hip_prompts_off():
         assert _price(backend) == whole
@@ -344,7 +345,6 @@ def test_the_price_is_for_f16_on_the_card_only(tmp_path, monkeypatch, chip):
 
 
 def test_the_ram_behind_a_shared_pool_holds_the_host_copy(tmp_path, monkeypatch):
-    """With a mask the host copy of it comes out of the RAM (gfx1151 on Linux: 684 MiB); no index is built."""
     monkeypatch.setenv(SEQS, "0")
     backend = _backend(monkeypatch)
     assert _plan(backend, _build(tmp_path)) == MASKED
@@ -356,7 +356,7 @@ def test_the_ram_behind_a_shared_pool_holds_the_host_copy(tmp_path, monkeypatch)
     assert _price(backend) == 2 * pool
 
 
-# ROCm compute buffer of the target in MiB (the larger of the load's reserves), Inkling-2-Mini UD-Q4_K_XL, F16 K/V.
+# ROCm compute buffer in MiB, the larger of the load's reserves, with F16 K/V.
 LOADS = [
     ("Strix Halo", {}, {}, 335104, 1024, 4, 373.51),
     ("Strix Halo", {}, {}, 1048576, 1024, 2, 372.24),
@@ -384,8 +384,7 @@ def test_the_price_covers_the_measured_buffers(plans, tmp_path, monkeypatch, loa
     assert measured < price < measured + 200
 
 
-# R9700, Inkling-2-Mini UD-Q4_K_XL whole on the card, F16 K/V, DSpark: what the server took in all, in MiB (free memory before
-# the load and at the end). The runtime is the part beyond the logged buffers, at most 780.
+# MiB the server took in all; the part beyond the logged buffers is runtime.
 R9700_RUNS = [
     # context, prompt step, slots, mask left out, MiB
     (335104, 1024, 4, False, 31446),
@@ -407,8 +406,6 @@ def _took(
     weights,
     maskless = True,
 ):
-    """(price, use) of a gfx1201 launch with the kernels in MiB: the plan's own reserves, and the logged buffers with the
-    runtime of that run."""
     [path] = models.glob("unsloth__Inkling-2-Mini-GGUF/*Q4_K_XL.gguf")
     backend = _backend(monkeypatch, real = path, **CARD)
     backend._inkling2_hip_prompts, backend._inkling2_hip_maskless = True, maskless
@@ -435,7 +432,7 @@ def _took(
         logged = rest / MIB
     fixed = weights + kv / MIB
     price = fixed + (compute + rest + backend._CUDA_CONTEXT_RESERVE_BYTES) / MIB
-    # The price of the compute buffer holds 160 KiB per token of the prompt step more than llama.cpp logs.
+    # The compute buffer price holds 160 KiB per prompt-step token more than llama.cpp logs.
     return price, fixed + compute / MIB - 0.156 * ub + logged + R9700_RUNTIME
 
 
@@ -465,7 +462,6 @@ def _pool(gib):
     }
 
 
-# Auto and typed contexts, one and several slots, a wider prompt step, --fit on, q8_0, a spill the user asked for.
 WAYS = {
     "auto": {},
     "one": {"n_parallel": 1},
@@ -481,7 +477,7 @@ WAYS = {
 
 
 UB1024, UB2048 = ({"extra_args": ["--ubatch-size", str(n)]} for n in (1024, 2048))
-# Launches that a price without these rules made worse: (memory in GiB, shared pool, drafter, launch).
+# (memory in GiB, shared pool, drafter, launch)
 HOLES = {
     # The freed memory raised the prompt step.
     "step": (32, False, "", {"ctx": 400000, "n_parallel": 1}),
@@ -525,7 +521,11 @@ def plans(tmp_path_factory):
     cells += [
         c.replace("rocm-linux", "rocm-win")
         for c in (
-            POOL_CELL.format("", "gfx1151_ink_64_fa128"),
+            *(
+                POOL_CELL.format(draft, f"ink_hip_pool{gib}_auto")
+                for gib in (24, 32, 48, 64)
+                for draft in ("", "_dspark")
+            ),
             CARD_CELL.format("", 32, "r9700_ink_fa128"),
         )
     ]
@@ -544,8 +544,6 @@ SAME = ("--parallel", "--ubatch-size", "--spec-type", "--model-draft", "--mmproj
 
 
 def test_no_plan_loses_anything(plans):
-    """Against the same machine with the kernels off: never less context, the same slots, drafter and prompt step, and the
-    switches exactly where the whole model is on the card with F16 K/V. Any other launch is today's, word for word."""
     _models, off, on = plans
     used = set()
     for cell in off:
@@ -573,7 +571,6 @@ def test_no_plan_loses_anything(plans):
 
 
 def test_every_card_keeps_room_by_the_measured_use(plans, monkeypatch):
-    """By those figures each gfx1201 plan with the kernels, longer or not, ends with 256 MiB free or more."""
     models, _off, on = plans
     seen = 0
     for cell in on:
@@ -581,7 +578,7 @@ def test_every_card_keeps_room_by_the_measured_use(plans, monkeypatch):
         if "|v100|" in cell or BANDED not in env:
             continue
         _group, model, vram, *_ = cell.split("|")
-        # The memory follows from the card; the profiles of this file are not in the harness table.
+        # The memory follows from the card, since these profiles are not in the harness table.
         card = {**H.cell_from_id(cell), "profile": "r9700_ink_fa128"}
         _vendor, _spec, _total, free = H.fake_gpu(card)
         ub, slots = (
@@ -595,16 +592,20 @@ def test_every_card_keeps_room_by_the_measured_use(plans, monkeypatch):
     assert seen >= 25
 
 
-def test_windows_keeps_its_launch(plans):
+def test_windows_is_for_strix_halo_only(plans):
     _models, off, on = plans
-    for cell in off:
-        if cell.startswith("rocm-win"):
-            assert _launch(on, cell) == _launch(off, cell)
-            assert _launch(on, cell)[2] == {}
+    strix = 0
+    for cell in (c for c in off if c.startswith("rocm-win")):
+        ctx, kv, env, argv = _launch(on, cell)
+        if "|v100|" not in cell:  # an R9700, not measured there
+            assert (ctx, kv, env, argv) == _launch(off, cell) and env == {}, cell
+            continue
+        assert env == (STRIX if kv == "f16" else {}), cell
+        strix += kv == "f16"
+    assert strix == 7
 
 
 def test_freed_memory_becomes_context(plans):
-    """The context may grow by what the kernel frees, no more: the mask and index of the old one over a cell of F16 K/V."""
     _models, off, on = plans
     grew = 0
     for cell in off:

@@ -38,6 +38,7 @@ function imageHook() {
       ) => { state: Load };
     },
     AbortController,
+    isLaterVersion: () => false,
     readLimitedBlob,
     URL: {
       createObjectURL: () => {

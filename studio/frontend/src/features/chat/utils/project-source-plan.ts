@@ -17,7 +17,7 @@ function modelLabel(thread: ProjectSourceThread): string | undefined {
   return label || undefined;
 }
 
-/** listStoredChatThreads sorts by updatedAt, so name by modelType, not index. */
+/** Threads are sorted by updatedAt: name by modelType, not index. */
 function paneLabel(thread: ProjectSourceThread, index: number): string {
   if (thread.modelType === "base") return "base";
   if (thread.modelType === "lora") return "fine-tuned";
@@ -26,7 +26,6 @@ function paneLabel(thread: ProjectSourceThread, index: number): string {
   return String(index + 1);
 }
 
-/** Compare halves share one title, so name each source after its model. */
 export function planChatItemSources(
   item: { id: string; title: string; type: string },
   threads: readonly ProjectSourceThread[],

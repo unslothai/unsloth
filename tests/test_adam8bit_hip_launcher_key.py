@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""HIP specializes tensors on storage < 2 GiB: the Adam launcher key must separate a 2 GiB+ tensor."""
 
 import torch
 
@@ -11,10 +10,10 @@ def _keys(monkeypatch, hip):
     monkeypatch.setattr(ab, "_HIP", hip, raising = False)
     small = torch.empty(8192, dtype = torch.float32, device = "meta")
     big = torch.empty(151936 * 4096, dtype = torch.float32, device = "meta")
-    edge = torch.empty((1 << 29) - 1, dtype = torch.float32, device = "meta")  # 4 bytes under 2 GiB
+    edge = torch.empty((1 << 29) - 1, dtype = torch.float32, device = "meta")
     key = lambda t: ab._key("kernel", 0, (t, t, 1024), {"BLOCK": 256})
     byte = lambda n: key(torch.empty(n, dtype = torch.uint8, device = "meta"))
-    # newer Triton treats 2**31 - 1 bytes as not small, older Triton as small: the key splits all three
+    # Triton versions disagree if 2**31-1 B is small.
     return key(small), key(big), key(edge), (byte(8192), byte((1 << 31) - 1), byte(1 << 31))
 
 

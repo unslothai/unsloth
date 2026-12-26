@@ -7,12 +7,11 @@ import { rendersAsRow } from "@/components/assistant-ui/thread-message-slot";
 import type { ThreadMessageRole } from "@/components/assistant-ui/thread-message-slot";
 
 export interface ForkBoundary {
-  /** This thread's copies of inherited messages; a set because edits branch and switching restores. */
   messageIds: ReadonlySet<string>;
   sourceThreadId: string | null;
 }
 
-// Published on load: message rows render from a propless slot and cannot get the thread record.
+// Message rows render from a propless slot and cannot get the thread record.
 export interface ForkBoundaryState {
   boundaryByThreadId: Record<string, ForkBoundary>;
   anchorByThreadId: Record<string, string>;
@@ -35,7 +34,7 @@ function same(a: ForkBoundary | undefined, b: ForkBoundary): boolean {
   );
 }
 
-/** Inherited message the divider follows on this branch; the inherited chain is a branch prefix. */
+/** The divider follows this; the inherited chain is a branch prefix. */
 export function forkBoundaryAnchor(
   messages: readonly { id: string; role: ThreadMessageRole }[],
   inherited: ReadonlySet<string> | undefined,

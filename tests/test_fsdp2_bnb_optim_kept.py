@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""accelerate's FSDP2 keeps optim = 'adamw_8bit': a bitsandbytes Adam / AdamW steps each rank's local shard after
-Accelerator._prepare_fsdp2, and a bitsandbytes optimizer that cannot is refused before the first step."""
-
 from __future__ import annotations
 
 
@@ -25,7 +22,7 @@ def test_accelerate_fsdp2_prepare_localizes_bitsandbytes_adamw():
     assert is_local_shard_bnb_optimizer(opt)
 
     torch_opt = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(8))])
-    _localize_or_refuse_bnb([torch_opt])  # torch optimizers pass untouched
+    _localize_or_refuse_bnb([torch_opt])
     assert not is_local_shard_bnb_optimizer(torch_opt)
 
 

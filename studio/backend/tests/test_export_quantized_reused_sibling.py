@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A quantized (torchao / compressed-tensors) export writes the "<dir>-<suffix>" sibling and pushes it; when that
-sibling already holds an earlier export, only the files this save wrote may go to the Hub."""
+"""Only files this save wrote may go to the Hub from a reused sibling."""
 
 from __future__ import annotations
 
@@ -9,6 +8,7 @@ import errno
 import importlib.util
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -157,6 +157,76 @@ def test_compressed_export_preserves_existing_16bit_weights(
         assert output == str(tmp_path / "saved-fp8")
         assert (Path(output) / "model.safetensors").read_bytes() == b"FP8"
         assert (Path(output) / "tokenizer.json").is_file()
+
+
+def _gpt_oss_backend(
+    tmp_path,
+    monkeypatch,
+    is_peft = True,
+):
+    backend, export_module, _ = _compressed_backend(tmp_path, monkeypatch)
+    save = sys.modules["unsloth.save"]
+    monkeypatch.setattr(save, "_normalize_compressed_method", lambda _: (None, None, "mxfp4"))
+    monkeypatch.setattr(save, "_LLM_COMPRESSOR_MAX_TRANSFORMERS", "4.57.6", raising = False)
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (True, "5.27.1")
+    )
+    provision = []
+    versions = types.ModuleType("utils.transformers_version")
+    versions._llmcompressor_main_disabled = lambda: False
+    versions.llmcompressor_shadow_pythonpath = lambda allow_provision: provision.append(
+        allow_provision
+    )
+    monkeypatch.setitem(sys.modules, "utils.transformers_version", versions)
+    merges = []
+
+    def save_merged(directory, tokenizer, save_method):
+        merges.append(directory)
+        Path(directory).mkdir(parents = True)
+        (Path(directory) / "model.safetensors").write_bytes(b"packed experts")
+
+    backend.is_peft = is_peft
+    config = type("Config", (), {"model_type": "gpt_oss"})()
+    monkeypatch.setattr(backend.current_model, "config", config, raising = False)
+    monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
+    return backend, merges, provision
+
+
+@pytest.mark.parametrize("is_peft", [True, False])
+def test_gpt_oss_adapter_mxfp4_needs_no_llm_compressor(tmp_path, monkeypatch, is_peft):
+    backend, merges, provision = _gpt_oss_backend(tmp_path, monkeypatch, is_peft)
+    ok, message, output = backend.export_merged_model(
+        str(tmp_path / "saved"), compressed_method = "mxfp4", install_missing_dependencies = True
+    )
+    assert provision == [not is_peft]
+    if not is_peft:
+        assert not ok and "llm-compressor" in message and not merges
+        return
+    assert ok, message
+    assert output == str(tmp_path / "saved-mxfp4")
+    assert (Path(output) / "model.safetensors").read_bytes() == b"packed experts"
+
+
+def test_gpt_oss_mxfp4_push_from_a_reused_folder_uploads_the_rebuilt_one(tmp_path, monkeypatch):
+    backend, merges, _ = _gpt_oss_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        backend.current_model,
+        "push_to_hub_merged",
+        lambda *args, **kwargs: pytest.fail("merged a third time"),
+        raising = False,
+    )
+    sibling = tmp_path / "saved-mxfp4"
+    sibling.mkdir()
+    (sibling / "notes.txt").write_text("private")
+    ok, message, _ = backend.export_merged_model(
+        str(tmp_path / "saved"),
+        push_to_hub = True,
+        repo_id = "model",
+        hf_token = "hf_fake",
+        compressed_method = "mxfp4",
+    )
+    assert ok, message
+    assert len(merges) == 2
 
 
 @pytest.mark.parametrize("sibling_on_other_device", [False, True])

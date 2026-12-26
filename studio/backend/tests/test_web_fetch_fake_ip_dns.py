@@ -31,7 +31,6 @@ _ANSWERS = {
 
 
 def _dns(monkeypatch, unknown):
-    """Answers from ``_ANSWERS``; any other name (the resolver probe) gets ``unknown``, or NXDOMAIN when None."""
     monkeypatch.setattr(tools, "_fake_ip_probe", [None, frozenset()])
     real = socket.getaddrinfo
 
@@ -90,7 +89,7 @@ def test_dual_stack_browser_navigation_preserves_address_order(monkeypatch, pref
     ],
 )
 def test_fake_ip_answers_need_a_fake_ip_resolver(monkeypatch, unknown):
-    # Real DNS (NXDOMAIN, or an ISP's NXDOMAIN redirect) on the probe: a public name pointing into the range is refused.
+    # Real DNS on the probe: a public name pointing into the fake-IP range is refused.
     _dns(monkeypatch, unknown)
     ok, reason, _ = tools._validate_and_resolve_host("github.com", 443)
     assert not ok and reason == "Blocked: refusing to fetch non-public address 198.18.0.24."

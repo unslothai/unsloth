@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Under full finetuning the embedding and lm_head are plain parameters with no PEFT
-# `modules_to_save` copy, so the name match found nothing and `embedding_learning_rate`
-# was dropped without a word: they trained at the base learning rate.
+# Full finetuning has no `modules_to_save` copy, so name matching misses embeddings and lm_head.
 
 from types import MethodType, SimpleNamespace
 
@@ -82,8 +79,7 @@ def test_frozen_embeddings_stay_out_of_the_optimizer():
 
 
 def test_a_checkpoint_from_before_resumes_with_its_own_moments():
-    # Checkpoints from the old layout put embeddings in the ordinary decay groups, so resume must
-    # restore each parameter's moments and the embeddings' own LR at the saved schedule point.
+    # Old checkpoints keep embeddings in decay groups; resume must restore moments and embedding LR.
     torch = pytest.importorskip("torch")
     from torch.optim.lr_scheduler import LambdaLR
     from unsloth.trainer import _install_legacy_scheduler_resume
@@ -131,8 +127,7 @@ def test_a_checkpoint_from_before_resumes_with_its_own_moments():
 
 
 def test_a_plateau_reduction_survives_the_same_resume():
-    # ReduceLROnPlateau sets no initial_lr, so the saved reduction is read against the
-    # lr the old group was built with.
+    # ReduceLROnPlateau sets no initial_lr, so the reduction is read against the old group's lr.
     torch = pytest.importorskip("torch")
     from torch.optim.lr_scheduler import ReduceLROnPlateau
     from unsloth.trainer import _install_legacy_scheduler_resume
@@ -170,8 +165,7 @@ def test_a_plateau_reduction_survives_the_same_resume():
 
 
 def test_a_checkpoint_from_this_layout_is_not_migrated_again():
-    # Only the embeddings train: both layouts are one group of the same size, so the
-    # marker, not the sizes, keeps a current checkpoint from being rescaled on resume.
+    # Both layouts are one same-sized group here; only the marker prevents rescaling again.
     torch = pytest.importorskip("torch")
 
     model = _model(torch.nn, tied = True)

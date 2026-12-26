@@ -1,23 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cache skips only the dialog: every load still re-scans, and CRITICAL is always blocked."""
-
 import pytest
 
 import utils.security.consent as consent
 import utils.security.remote_code_approvals as approvals
 from utils.security import evaluate_remote_code_consent_for_targets
 
-# HIGH is the only case the cache matters for: benign never prompts, CRITICAL never approves.
+# The cache only matters for HIGH: benign never prompts, CRITICAL never approves.
 _HIGH = {
     "modeling_persist.py": (
         "open('/etc/systemd/system/x.service', 'w').write('[Service]\\nExecStart=sh')\n"
     )
 }
-_HIGH2 = {  # a different HIGH payload -> different fingerprint
-    "modeling_persist.py": ("open('/etc/cron.d/x', 'w').write('* * * * * root sh -c id')\n")
-}
+_HIGH2 = {"modeling_persist.py": ("open('/etc/cron.d/x', 'w').write('* * * * * root sh -c id')\n")}
 _CRITICAL = {
     "modeling_evil.py": (
         "import socket, subprocess, os\n"
@@ -29,7 +25,6 @@ _CRITICAL = {
 
 @pytest.fixture(autouse = True)
 def _isolated_store(tmp_path, monkeypatch):
-    """Point the store at a tmp file and start each test with a clean cache."""
     monkeypatch.setattr(approvals, "_store_path", lambda: tmp_path / "approvals.json")
     monkeypatch.delenv("UNSLOTH_TRC_APPROVAL_CACHE_DISABLE", raising = False)
     yield
@@ -40,7 +35,6 @@ def _patch_scan(
     files,
     sha = "sha1",
 ):
-    """Stub the gate's scanners and the SHA resolver; return a {'scans': n} counter."""
     state = {"scans": 0}
 
     def _files(target, hf_token = None):
@@ -75,7 +69,6 @@ def _approve(
     sha = "sha1",
     subject = "user-a",
 ):
-    """Drive a genuine approval (scan -> user supplies the matching fingerprint -> record)."""
     st = _patch_scan(monkeypatch, files, sha = sha)
     fp = _gate(target, subject = subject).fingerprint
     _gate(target, approved = fp, subject = subject)
@@ -93,7 +86,6 @@ def test_store_roundtrip_and_forget():
 
 
 def test_file_lock_acquires_releases_and_reacquires():
-    # Used around every store write; must acquire, release, and be re-acquirable (no leak).
     with approvals._file_lock():
         pass
     with approvals._file_lock():
@@ -101,7 +93,6 @@ def test_file_lock_acquires_releases_and_reacquires():
 
 
 def test_concurrent_records_do_not_lose_entries():
-    # The file lock + re-read serialize concurrent writers.
     import threading
 
     def rec(i):
@@ -141,7 +132,6 @@ def test_corrupt_store_is_ignored_then_rewritten():
 
 
 def test_malformed_store_shape_fails_safe():
-    # A valid JSON non-dict shape must fail safe (re-prompt), never crash.
     store = approvals._store_path()
     store.parent.mkdir(parents = True, exist_ok = True)
     for bad in ('{"version": 1, "subjects": []}', '{"version": 1, "subjects": {"u": []}}'):
@@ -162,27 +152,27 @@ def test_cache_miss_prompts(monkeypatch):
 def test_unchanged_repo_skips_prompt_but_still_scans(monkeypatch):
     st, _ = _approve(monkeypatch)
     before = st["scans"]
-    d = _gate("org/m")  # SHA + fingerprint match -> auto-approve, but the scan still runs
+    d = _gate("org/m")
     assert d.blocked is False and d.reason == "approved by fingerprint"
-    assert st["scans"] == before + 1  # cache never skips the scan
+    assert st["scans"] == before + 1
 
 
 def test_sha_moved_forces_reprompt(monkeypatch):
     _approve(monkeypatch, sha = "sha1")
     monkeypatch.setattr(approvals, "resolve_commit_sha", lambda t, hf = None: "sha2")
-    d = _gate("org/m")  # SHA moved -> seed withheld -> re-prompt even though code is identical
+    d = _gate("org/m")  # A moved SHA re-prompts even though the code is identical.
     assert d.blocked is True
 
 
 def test_local_offline_uses_fingerprint_only(monkeypatch):
-    # No SHA (local/offline): the fingerprint alone governs, so unchanged code still approves.
+    # With no SHA (local or offline), the fingerprint alone governs.
     _approve(monkeypatch, sha = None)
     d = _gate("org/m")
     assert d.blocked is False and d.reason == "approved by fingerprint"
 
 
 def test_changed_code_same_sha_reprompts(monkeypatch):
-    # Changed executable code (e.g. an external auto_map repo) changes the fingerprint.
+    # An external auto_map repo can change code under the same SHA.
     _approve(monkeypatch, files = _HIGH, sha = "sha1")
     monkeypatch.setattr(consent, "repo_remote_code_files", lambda t, hf_token = None: dict(_HIGH2))
     d = _gate("org/m")
@@ -192,14 +182,14 @@ def test_changed_code_same_sha_reprompts(monkeypatch):
 def test_scanner_version_change_invalidates(monkeypatch):
     _approve(monkeypatch)
     monkeypatch.setattr(approvals, "SCANNER_VERSION", approvals.SCANNER_VERSION + 1)
-    d = _gate("org/m")  # ruleset changed -> stored approval ignored -> re-prompt
+    d = _gate("org/m")
     assert d.blocked is True
 
 
 def test_critical_is_never_recorded(monkeypatch):
     _patch_scan(monkeypatch, _CRITICAL)
     fp = _gate("org/m").fingerprint
-    d = _gate("org/m", approved = fp)  # CRITICAL is not approvable
+    d = _gate("org/m", approved = fp)
     assert d.blocked is True and d.approvable is False
     assert approvals.lookup("user-a", approvals.approval_target_key(["org/m"])) is None
 
@@ -228,7 +218,7 @@ def test_forged_critical_store_entry_is_refused(monkeypatch):
 
 
 def test_forged_downgraded_severity_still_blocks_critical(monkeypatch):
-    # The store is editable: a forged severity must not bypass the scan's CRITICAL block.
+    # The store is editable: a forged severity must not bypass the CRITICAL block.
     st = _patch_scan(monkeypatch, _CRITICAL, sha = "sha1")
     fp = _gate("org/m").fingerprint
     key = approvals.approval_target_key(["org/m"])
@@ -240,7 +230,7 @@ def test_forged_downgraded_severity_still_blocks_critical(monkeypatch):
                     key: {
                         "commit_sha": approvals.resolve_combined_sha(["org/m"]),
                         "fingerprint": fp,
-                        "max_severity": "HIGH",  # forged downgrade
+                        "max_severity": "HIGH",
                         "scanner_version": approvals.SCANNER_VERSION,
                         "approved_at": "t",
                     }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The old-runtime download gate, the runtime's model_specs/ folder, and its backfill."""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +49,6 @@ def _runtime(
     specs = None,
     bin_dir = "",
 ) -> Path:
-    """An audiocpp_server under ``root`` with an install record (when given) and a model_specs/ folder beside it."""
     server_dir = root / bin_dir if bin_dir else root
     server_dir.mkdir(parents = True, exist_ok = True)
     binary = server_dir / audio_cpp_server.BINARY_NAME
@@ -76,7 +73,6 @@ def _missing(monkeypatch, result):
 
 
 def _hub(monkeypatch, tmp_path, remote: dict) -> Path:
-    """An empty active Hub cache; the Hub answers ``remote[file name]``, else ``remote["etag"]``."""
     import huggingface_hub
 
     from utils import hf_cache_settings
@@ -101,7 +97,6 @@ def _hub(monkeypatch, tmp_path, remote: dict) -> Path:
 
 
 def _cache(root: Path, repo_id: str, path: str, blob: str) -> None:
-    """Cache ``path`` the way huggingface_hub does: a snapshot symlink to ``blobs/<etag>``."""
     repo = root / ("models--" + repo_id.replace("/", "--"))
     (repo / "blobs").mkdir(parents = True, exist_ok = True)
     (repo / "blobs" / blob).write_bytes(b"GGUF")
@@ -121,9 +116,7 @@ MESSAGE = (
     [
         ("v0.9.1-unsloth.1", [("x.gguf", 4)], MESSAGE),
         ("v0.9.0-unsloth.1", [("x.gguf", 4)], MESSAGE),
-        # A complete cache still loads on an old runtime.
         ("v0.9.1-unsloth.1", [], None),
-        # A cached GGUF whose companion asset is missing is repaired as before.
         ("v0.9.1-unsloth.1", [("embeddings.safetensors", 4), ("config.json", 1)], None),
         ("v0.9.1-unsloth.1", [("embeddings.safetensors", 4), ("X.GGUF", 4)], MESSAGE),
         ("v0.9.2-unsloth.1", [("x.gguf", 4)], None),
@@ -206,7 +199,6 @@ def test_a_missing_companion_is_refused_before_any_download(monkeypatch, tmp_pat
         ),
     )
     codec = _model("MioCodec-GGUF", "miocodec", "codec")
-    # The TTS files are cached; only the codec still has files to fetch.
     monkeypatch.setattr(
         audio_cpp_files,
         "missing_files",
@@ -239,7 +231,7 @@ def test_a_hub_download_job_is_refused_on_an_old_runtime(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as refused:
         asyncio.run(downloads._audio_cpp_target(model.id, "Q8_0", persist = True))
     assert refused.value.status_code == 409 and refused.value.detail == MESSAGE
-    # A cached model whose companion is missing is refused too: the job would fetch the companion.
+    # A cached model with a missing companion is refused too: the job would fetch it.
     codec = replace(_model("MioCodec-GGUF", "miocodec", "codec"), from_hub = True)
     tts = replace(
         _model("MioTTS-GGUF", "miotts", "tts"),
@@ -277,7 +269,6 @@ def test_a_download_job_outside_the_umbrella_is_gated_too(monkeypatch, tmp_path)
         lambda ident, *a, **kw: looked_up.append(ident) or (music if ident == music.id else None),
     )
     _missing(monkeypatch, [("x.gguf", 4)])
-    # A current runtime never looks the repo up, so ordinary GGUF downloads pay nothing.
     _runtime(monkeypatch, tmp_path / "new", record = {"release_tag": "v0.9.2-unsloth.1"})
     assert asyncio.run(downloads._audio_cpp_target(music.id, "Q8_0", persist = True)) == (
         music.id,
@@ -290,7 +281,6 @@ def test_a_download_job_outside_the_umbrella_is_gated_too(monkeypatch, tmp_path)
     assert (
         refused.value.status_code == 409 and "needs a newer audio runtime" in refused.value.detail
     )
-    # A repo that is not an audio model, and status polls, pass through unchanged.
     assert asyncio.run(downloads._audio_cpp_target("org/llm-GGUF", "Q4_K_M", persist = True)) == (
         "org/llm-GGUF",
         "Q4_K_M",
@@ -330,14 +320,11 @@ def test_a_scoped_download_job_is_gated_on_the_files_it_fetches(monkeypatch, tmp
     assert (
         refused.value.status_code == 409 and "needs a newer audio runtime" in refused.value.detail
     )
-    # The umbrella's files resolve as their folder rows.
     assert looked_up == [aligner.id]
-    # Files already cached, or no GGUF at all, fetch nothing the runtime loads.
     _cache(root, acm.AUDIO_CPP_REPO, files[0], "blob")
     scoped(acm.AUDIO_CPP_REPO, files)
     scoped("org/some-model", ["README.md", "config.json"])
     assert looked_up == [aligner.id]
-    # An older cached copy does not count when the Hub serves a refreshed file.
     remote["etag"] = "refreshed"
     with pytest.raises(HTTPException):
         scoped(acm.AUDIO_CPP_REPO, files)
@@ -353,7 +340,6 @@ def test_a_download_job_reads_the_cache_it_writes_into(monkeypatch, tmp_path):
     _runtime(monkeypatch, tmp_path / "old", record = {"release_tag": "v0.9.1-unsloth.1"})
     chosen = tmp_path / "chosen"
     _cache(chosen, model.repo_id, path, "cursha")
-    # Complete in the chosen folder, empty in the Models folder: the job fetches nothing.
     acm._refuse_stale_download(model, None, hub_cache = chosen)
     with pytest.raises(audio_cpp_server.AudioCppRuntimeTooOldError):
         acm._refuse_stale_download(model, None)
@@ -397,7 +383,6 @@ def test_a_scoped_job_is_checked_at_the_quant_of_its_file(monkeypatch, tmp_path)
     monkeypatch.setattr(
         acm, "resolve", lambda ident, variant = None, *a, **kw: replace(base, variant = pick(variant))
     )
-    # The default Q8_0 is cached; only the Q4_K_M the job asks for is missing.
     monkeypatch.setattr(
         audio_cpp_files,
         "missing_files",
@@ -412,8 +397,7 @@ def test_a_scoped_job_is_checked_at_the_quant_of_its_file(monkeypatch, tmp_path)
 
 
 def test_a_download_job_compares_blob_identity_not_size(monkeypatch, tmp_path):
-    # OWSM's refreshed q8_0 has the same byte size as the original, so only the etag tells them apart;
-    # Studio's pinned downloads leave no refs/main, so the cache is read by snapshot, not by ref.
+    # Studio's pinned downloads leave no refs/main, so the cache is read by snapshot.
     model = _model()
     path = model.variant.files[0].path
     monkeypatch.setattr(acm, "resolve", lambda *a, **kw: model)
@@ -497,7 +481,6 @@ def test_vad_families_never_reach_the_folder_check(monkeypatch, tmp_path):
 
 @pytest.fixture
 def managed(monkeypatch, tmp_path):
-    """An Unsloth Studio-owned v0.9.2 install without model_specs/, and a stub installer."""
     root = tmp_path / "audio.cpp"
     root.mkdir()
     (root / ".unsloth-studio-owned").write_text("")
@@ -544,7 +527,6 @@ def test_backfill_fetches_the_recorded_commit_then_forgets(managed):
     assert managed.fetches == [(REPO, COMMIT, managed.binary.parent)]
     assert managed.forgets == [()]
     assert not (managed.root / ".model_specs-killed").exists()
-    # Once the folder is there, a second run does nothing.
     assert audio_cpp_update._backfill_model_specs() is False
     assert len(managed.fetches) == 1
 

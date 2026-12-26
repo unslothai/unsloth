@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// First, so every module reads the OS languages (see system-languages.ts).
+// First, so all modules read OS languages.
 import "./i18n/system-languages";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -36,6 +36,7 @@ import { startStartupCredentialBootstrap } from "./features/credentials/bootstra
 import { loadChatPage, prefetchChatPage } from "./features/chat/load-chat-page";
 import { loadGpuRendering } from "./features/settings/api/gpu-rendering";
 import {
+  INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS,
   applyInterfaceScaleBeforeFirstPaint,
   useInterfaceScaleStore,
 } from "./features/settings/stores/interface-scale-store";
@@ -78,7 +79,6 @@ const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("Root element not found");
 }
-// Everything rendered into the root that a shortcut check looks for registers itself.
 trustSurfaceRegistry(rootElement);
 const root = createRoot(rootElement);
 
@@ -111,10 +111,10 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
   );
 }
 
-// WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
-// Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
+// Explicit yes only: older shells don't answer and keep shadows.
+let renderingKnown: Promise<void> | undefined;
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
-  loadGpuRendering().then(
+  renderingKnown = loadGpuRendering().then(
     (status) => {
       if (status.cpuPainting) {
         document.documentElement.classList.add("webkit-cpu-paint");
@@ -139,7 +139,7 @@ if (uaLower.includes("windows")) {
   }
 }
 
-// Must run before the first render: arming the containment rule late relayouts the first thread.
+// Arming containment after first render relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -151,7 +151,7 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before any panel group mounts: their document pointer listeners then never change WebKit's page-wide set.
+// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
@@ -160,7 +160,7 @@ watchSpellCheck(window);
 watchTimeFormat(window);
 watchFormulaCopy(document);
 
-// The macOS app types a control character for a key the page leaves unhandled (#14764).
+// The macOS app types a control character for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -188,6 +188,16 @@ function renderApp(): void {
   }
 }
 
+// A PDF reopened at launch picks its worker by the class above; a hung shell must not hold the app.
+const renderingWait =
+  renderingKnown &&
+  Promise.race([
+    renderingKnown,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS);
+    }),
+  ]);
+
 const localeInitialization = initializeLocale();
 const interfaceScaleInitialization = applyInterfaceScaleBeforeFirstPaint(
   useInterfaceScaleStore.getState().scale,
@@ -197,6 +207,7 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
     localeInitialization,
     interfaceScaleInitialization,
     chatPageAtStart,
+    renderingWait,
   ]).then(renderApp);
 } else {
   renderApp();
@@ -204,7 +215,6 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
 
 fetchDeviceType().catch(() => undefined);
 
-// Desktop signs in after its backend starts, so its gate owns reconciliation.
 if (
   !isTauri &&
   hasSettledAuthSession() &&

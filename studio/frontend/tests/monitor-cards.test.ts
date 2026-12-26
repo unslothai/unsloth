@@ -11,7 +11,7 @@ import type { NpuStatus } from "../src/features/npu/api.ts";
 import type { GpuDevice } from "../src/hooks/use-system.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-// GR33N as /api/system reported it (Windows ROCm): two R9700s and the iGPU, which has no usage reading.
+// As /api/system reports on Windows ROCm; the iGPU has no usage reading.
 const r9700 = (index: number, used: number): GpuDevice =>
   ({ index, index_kind: "physical", name: "AMD Radeon AI PRO R9700", memory_total_gb: 31.86,
      shared_memory: false, unified_memory: false, vram_used_gb: used, vram_free_gb: 31.86 - used }) as GpuDevice;
@@ -46,7 +46,6 @@ test("shared-only hosts keep their devices: there is nothing dedicated to prefer
 test("the floating monitor and Settings both read VRAM through vramCards", () => {
   assert.match(readSrc("components/floating-monitor.tsx"), /vramCards\(devices, memoryDisplay\.usageGpu\)/);
   assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /vramCards\(memoryDisplay\.usageDevices, memoryDisplay\.usageGpu\)/);
-  // Each card is a full-size MeterRow, not a smaller sub-list.
   const monitor = readSrc("components/floating-monitor.tsx");
   assert.match(monitor, /vram\.rows\.map\(\(row, position\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
   assert.doesNotMatch(monitor, /CardRows/);
@@ -66,7 +65,6 @@ test("an aggregate the cards cannot split keeps its own row (Windows ROCm, #7452
   assert.equal(vram.usedGb, 9.5);
   assert.deepEqual(vram.rows.map((row) => row.usedGb), [null, null]);
   assert.equal(vram.showTotal, true);
-  // Every card read: the per-card rows say it all.
   const read = [r9700(0, 4), r9700(1, 2)];
   assert.equal(vramCards(read, { devices: read }).showTotal, false);
   assert.equal(vramCards([r9700(0, 4)], { devices: [r9700(0, 4)] }).showTotal, true);
@@ -74,7 +72,7 @@ test("an aggregate the cards cannot split keeps its own row (Windows ROCm, #7452
 });
 
 test("an APU's carve-out keeps its models in the RAM split, in the monitor and in Settings alike", () => {
-  // Strix Halo on Windows ROCm: a reserved carve-out is dedicated memory, but it is still host RAM.
+  // Strix Halo on Windows ROCm: a reserved carve-out is dedicated memory but still host RAM.
   const apu = { ...igpu, memory_total_gb: 96, shared_memory: true } as GpuDevice;
   assert.equal(holdsModelsInVram(vramCards([apu], { devices: [apu] }).cards), false);
   assert.equal(holdsModelsInVram(vramCards([r9700(0, 6.62), igpu], undefined).cards), true);
@@ -88,7 +86,6 @@ test("card rows use the visible ordinal the detail rows use", () => {
   assert.deepEqual(vramCards(masked, { devices: masked }).rows.map((row) => row.label), ["GPU 0", "GPU 1"]);
 });
 
-// A Ryzen AI 9 HX 370 laptop as /api/npu/status reports it on Windows.
 const hx370 = {
   supported: true,
   ready: true,
@@ -131,7 +128,7 @@ test("the NPU card only takes the NPU's own row, and a missing load stays unknow
   assert.equal(card?.residentGb, null);
   assert.equal(card?.loadPercent, null);
   assert.equal(npuCard(hx370, [], Number.NaN)?.loadPercent, null);
-  // Unsized (an older /status): the model is named, its size is not guessed.
+  // Unsized means an older /status.
   assert.equal(npuCard(hx370, [npuRow({ residentMib: undefined })], 0)?.residentGb, null);
   assert.equal(npuCard(hx370, [], 0)?.loadPercent, 0);
 });

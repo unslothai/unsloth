@@ -76,6 +76,7 @@ def managed(monkeypatch, tmp_path):
     monkeypatch.setattr(aupd, "_installer_script", lambda: script)
     monkeypatch.setattr(audio_cpp_freshness, "latest_published_release", latest)
     monkeypatch.setattr(audio_cpp_freshness, "latest_release_assets", assets)
+    monkeypatch.setattr(audio_cpp_freshness, "_release_failed_at", {})
     monkeypatch.setattr(aupd.platform, "system", lambda: "Linux")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(aupd._installer(), "detect_accelerator", lambda: "cpu")
@@ -118,8 +119,7 @@ def test_the_size_falls_back_to_the_installers_pick(managed):
 
 
 def test_assets_of_another_release_never_decide_the_offer(managed):
-    # After a restart the tag comes from the 24h disk cache while the asset list is fetched fresh, and a
-    # newer release may have been published in between: its assets say nothing about the offered tag.
+    # Assets may come from a newer release than the cached tag.
     managed.state.assets = {"audio-v0.9.2-unsloth.1-bin-windows-x64-cuda13.zip": 1}
     plan = aupd.chained_phase_plan()
     assert plan["update_available"] is True and plan["skip_reason"] is None
@@ -149,9 +149,26 @@ def test_a_tag_that_extends_the_offered_one_is_another_release(managed, monkeypa
     assert aupd.chained_phase_plan()["status"]["update_size_bytes"] == 5
 
 
-def test_the_size_adds_the_cuda_runtime_zip(managed, monkeypatch):
+def _windows_pc(
+    monkeypatch,
+    *,
+    torch_cuda,
+    torch_has_runtime = False,
+):
+    """An x64 PC with Windows and no llama.cpp to share with; torch_cuda None: no torch, so NVIDIA's wheels bring CUDA."""
+    installer = aupd._installer()
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(installer, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"}))
+    monkeypatch.setattr(installer, "torch_cuda_major", lambda: torch_cuda)
+    monkeypatch.setattr(
+        installer, "torch_provides_cuda_runtime", lambda _major, cufft = True: torch_has_runtime
+    )
+    monkeypatch.setattr(installer, "_llama_cpp_install", lambda: (None, None))
+
+
+def test_the_size_adds_the_cuda_runtime_zip(managed, monkeypatch):
+    _windows_pc(monkeypatch, torch_cuda = 12)
     _write_record(
         managed.tree,
         asset = "audio-v0.9.0-unsloth.1-bin-windows-x64-cuda12.8.zip",
@@ -192,15 +209,15 @@ def test_update_size_uses_the_matching_architecture_runtime_in_a_mixed_release(
     assert size == (300_000_000 if arch == "arm64" else 400_000_000)
 
 
-@pytest.mark.parametrize("torch_has_runtime", [False, True])
-def test_the_cuda_runtime_zip_follows_the_current_torch(managed, monkeypatch, torch_has_runtime):
-    monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(aupd.platform, "machine", lambda: "AMD64")
-    monkeypatch.setattr(
-        aupd._installer(),
-        "torch_provides_cuda_runtime",
-        lambda major, cufft = True: torch_has_runtime,
-    )
+@pytest.mark.parametrize(
+    "torch_cuda, torch_has_runtime, size",
+    [(12, False, 700_000_000), (12, True, 400_000_000), (None, False, 400_000_000)],
+    ids = ["torch_without_it", "torch_has_it", "no_torch"],
+)
+def test_the_cuda_runtime_zip_follows_the_current_torch(
+    managed, monkeypatch, torch_cuda, torch_has_runtime, size
+):
+    _windows_pc(monkeypatch, torch_cuda = torch_cuda, torch_has_runtime = torch_has_runtime)
     # The record says nothing about the runtime zip: what the installer does now decides the size.
     _write_record(
         managed.tree,
@@ -208,8 +225,7 @@ def test_the_cuda_runtime_zip_follows_the_current_torch(managed, monkeypatch, to
         accelerator = "cuda",
         accelerator_request = "cuda",
     )
-    size = aupd.chained_phase_plan()["status"]["update_size_bytes"]
-    assert size == (400_000_000 if torch_has_runtime else 700_000_000)
+    assert aupd.chained_phase_plan()["status"]["update_size_bytes"] == size
 
 
 def test_another_repos_cuda_bundle_is_sized_like_the_installer_picks(managed, monkeypatch):

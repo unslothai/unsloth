@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A model loaded in 8-bit or 4-bit writes its quantization settings to config.json, so they must hold plain values."""
-
 import copy
 import json
 
@@ -14,7 +12,7 @@ from unsloth.models import vision
 
 @pytest.mark.parametrize("bits", ["load_in_8bit", "load_in_4bit"])
 def test_quantization_settings_stay_json(bits, tmp_path, monkeypatch):
-    # Set first, so the method the helper adds is removed again after the test.
+    # Set first so teardown removes the method the helper adds.
     monkeypatch.setattr(BitsAndBytesConfig, "get_loading_attributes", None, raising = False)
     monkeypatch.delattr(BitsAndBytesConfig, "get_loading_attributes")
     settings = BitsAndBytesConfig(**{bits: True}, llm_int8_skip_modules = ["lm_head"])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Focused integration tests for explicit GGUF GPU placement."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -85,8 +83,7 @@ def _write_gguf(path: Path, architecture: str = "llama") -> Path:
     return path
 
 
-# Placement reads the host's total RAM (the pinned-host share, #19231). Pin one host so a launch decides the same on a
-# 16 GB runner as on a large one; the tests about host RAM set their own after this.
+# Pin host total RAM so launches decide the same on any runner (#19231).
 _PINNED_HOST_TOTAL_MIB = 256 * 1024
 
 
@@ -98,7 +95,7 @@ def _pinned_host_ram(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
 
 
-# iGPU budgets are capped by available host RAM (#24261); pin it so runner RAM can't shift picks.
+# iGPU budgets are capped by available host RAM (#24261), so pin it.
 _PINNED_HOST_AVAILABLE_MIB = 240 * 1024
 
 
@@ -124,7 +121,7 @@ def _backend(tmp_path: Path, *, vulkan: bool, memory):
     backend._mmproj_vram_bytes = lambda _path: 0
     backend._resolve_launch_mmproj_path = lambda **kwargs: None
     backend._apu_ram_shortfall_message = lambda *args, **kwargs: None
-    # Host-RAM preflight off by default; the tests about it restore the real one.
+    # Host-RAM preflight is off by default; its own tests restore the real one.
     backend._launch_host_shortfall_message = lambda *args, **kwargs: None
     backend._amd_apu_wants_unified_memory = lambda *args, **kwargs: False
     backend._find_llama_server_binary = lambda include_denied = False: "/fake/llama-server"
@@ -137,14 +134,12 @@ def _backend(tmp_path: Path, *, vulkan: bool, memory):
     return backend, gguf
 
 
-# Synthetic compute buffer per micro-batch token: a fixed base plus a cost per slot past the first.
+# Synthetic compute bytes per micro-batch token: a base plus a cost per extra slot.
 SLOT_COMPUTE_BASE_BYTES_PER_TOKEN = 92 * 1024
 SLOT_COMPUTE_EXTRA_SLOT_BYTES_PER_TOKEN = 1116 * 1024
 
 
 def _install_slot_scaled_compute(backend):
-    """Use a synthetic per-slot cost to exercise slot reduction on dense fixtures."""
-
     def compute(
         *,
         n_ubatch = None,
@@ -167,7 +162,6 @@ def _backend_non_vulkan(
     vulkan = False,
     **kwargs,
 ):
-    """_backend on a non-vulkan host."""
     return _backend(*args, vulkan = vulkan, **kwargs)
 
 
@@ -214,7 +208,7 @@ def _launch_auto_8k(
     speculative_type = "auto",
     **kwargs,
 ):
-    """Passing n_ctx = 0 means Auto context; the 8192 named here is only the cap target, not a request."""
+    """n_ctx = 0 means Auto context; 8192 is only the cap target."""
     return _launch(*args, n_ctx = n_ctx, speculative_type = speculative_type, **kwargs)
 
 
@@ -225,14 +219,12 @@ def _launch_auto_spec(
     speculative_type = "auto",
     **kwargs,
 ):
-    """_launch with the 4k/4-slot auto-speculative load the placement cases share."""
     return _launch(
         *args, n_ctx = n_ctx, n_parallel = n_parallel, speculative_type = speculative_type, **kwargs
     )
 
 
 def _launch_warns(backend, gguf, **load_kwargs):
-    """A spilling load launches with a warning rather than raising, so assert the advisory itself."""
     captured = _launch(backend, gguf, **load_kwargs)
     assert "does not fit in GPU memory" in (backend.last_load_warning or "")
     return captured
@@ -335,7 +327,6 @@ def test_dspark_composed_argv_respects_placement_fit_decision(tmp_path, use_fit)
 
 
 def test_dspark_keeps_a_user_fit_flag(tmp_path):
-    """The sidecar loads under either --fit value, so Unsloth must not rewrite a user's --fit."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -361,8 +352,7 @@ def test_dspark_keeps_a_user_fit_flag(tmp_path):
 
 
 def test_pass_through_dspark_loads_under_an_auto_fit_placement(tmp_path):
-    """Manual + Auto layers emits --fit on; a user --spec-type returns early and nothing rewrites
-    the placement; llama.cpp only skips the sidecar reserve under --fit, still loads it."""
+    """llama.cpp only skips the sidecar reserve under --fit; it still loads the drafter."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -549,7 +539,6 @@ def test_auto_keeps_embedded_hybrid_mtp_without_manual_partial_layers(tmp_path, 
 
 
 def test_auto_keeps_embedded_hybrid_mtp_without_a_gpu(tmp_path):
-    # No GPU probed: nothing to partially offload and rollback copies cost no VRAM.
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True, memory = [])
 
     result = _launch_auto_spec(backend, gguf)
@@ -594,13 +583,13 @@ def test_partial_offload_stand_down_records_the_draft_depth_it_decided_at(tmp_pa
     cmd = result["cmd"]
     assert cmd[cmd.index("--spec-type") + 1] == "none"
     assert backend.spec_fallback_reason == "mtp_partial_offload"
-    # Nothing drafts, but the depth priced the partial placement, so it is recorded for reloads.
+    # The depth priced the partial placement, so it is recorded for reloads.
     assert "--spec-draft-n-max" not in cmd
     assert backend.spec_draft_n_max == 3
 
 
 def test_manual_auto_layers_is_not_evidence_of_partial_offload(tmp_path):
-    # Manual mode empties the probed GPU set, so its --fit on is the start value, not a finding.
+    # Manual mode empties the probed GPU set, so --fit on is the start value, not a finding.
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
 
     result = _launch_auto_spec(backend, gguf, gpu_memory_mode = "manual", gpu_layers = -1)
@@ -671,7 +660,6 @@ _DFLASH_CUDA_DEPTH = llama_cpp_module._DFLASH_DRAFT_N_MAX_RESIDENT["cuda"]
 
 
 def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
-    """Hybrid Mamba on a 24 GB card, with only target rollback state affecting MTP cost."""
     gb = 1024**3
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_576, 24_576)])
     sidecar = tmp_path / "dflash-model-Q8_0.gguf"
@@ -715,7 +703,6 @@ def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
 
 
 def _recorded_mtp_reserve(backend, gguf, **load_kwargs):
-    """The bytes the fit was asked to hold back for speculation."""
     charged, _fns = _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs)
     return charged
 
@@ -728,7 +715,6 @@ def _recorded_mtp_reserve_std(
     speculative_type = "auto",
     **kwargs,
 ):
-    """_recorded_mtp_reserve for the forced draft-mtp 8k/4-slot load."""
     return _recorded_mtp_reserve(
         *args,
         extra_args = extra_args,
@@ -740,7 +726,6 @@ def _recorded_mtp_reserve_std(
 
 
 def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
-    """The reserve the fit saw, plus the callback objects it was handed."""
     charged = []
     callbacks = []
     _fit = backend._fit_context_to_vram
@@ -760,7 +745,7 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
-    # DFlash prices its own default depth on discrete CUDA (test_dflash_draft_n_max.py).
+    # DFlash prices its own default depth on discrete CUDA.
     backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
     depth = _DFLASH_CUDA_DEPTH
 
@@ -943,7 +928,6 @@ def test_an_unseen_pin_with_a_concrete_layer_count_still_stands_down(tmp_path):
 
 
 def _tight_vram_backend(tmp_path: Path, *, drafter_gb: float):
-    """Stubs the fit terms so only the drafter's reserve decides whether it clears the pin budget."""
     gb = 1024**3
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_576, 24_576)])
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
@@ -969,7 +953,7 @@ def _tight_vram_backend(tmp_path: Path, *, drafter_gb: float):
 
 
 def _tight_embedded_mtp_backend(tmp_path: Path, monkeypatch, *, architecture: str, floor: int):
-    """Embedded MLA head (8 GB at 8192) that misses the 24 GB card at 8192 and fits at half."""
+    """The MLA head takes 8 GB at 8192: it misses the 24 GB card there and fits at half."""
     gb = 1024**3
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 0.0)
 
@@ -994,7 +978,6 @@ def _tight_embedded_mtp_backend(tmp_path: Path, monkeypatch, *, architecture: st
 
 
 def test_auto_shrinks_context_to_keep_a_fast_mla_mtp_head(tmp_path, monkeypatch):
-    """Auto pays context for a NextN-only head instead of dropping it."""
     backend, gguf = _tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "glm5-next", floor = 4096
     )
@@ -1011,7 +994,7 @@ def test_auto_shrinks_context_to_keep_a_fast_mla_mtp_head(tmp_path, monkeypatch)
     "architecture, floor",
     [
         ("glm5-next", 8192),  # the context that keeps the head is below the floor
-        ("deepseek2", 4096),  # not a NextN-only head: the usual drop
+        ("deepseek2", 4096),  # not a NextN-only head
     ],
 )
 def test_auto_still_drops_mla_mtp_past_the_floor_or_off_the_list(
@@ -1056,7 +1039,6 @@ def test_a_dspark_sidecar_on_a_fast_mla_target_pays_context_down_to_the_floor(
 
 
 def test_auto_drops_the_drafter_when_only_the_target_fits(tmp_path):
-    """Auto drops a drafter that does not fit rather than shrinking the context or offloading with --fit."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1066,13 +1048,12 @@ def test_auto_drops_the_drafter_when_only_the_target_fits(tmp_path):
     assert "draft-dspark" not in cmd
     assert cmd[cmd.index("-c") + 1] == "8192"
     assert backend.spec_fallback_reason == "drafter_no_vram"
-    # Names the resolved drafter, and keeps its path so a repeat Apply dedupes.
+    # The drafter path is kept so a repeat Apply dedupes.
     assert backend.spec_drafter_kind == "dspark"
     assert backend.mtp_draft_path == str(sidecar)
 
 
 def _per_slot_mtp_backend(tmp_path: Path, *, gb_per_slot: float):
-    """The tight card with an embedded head whose reserve is all per-slot state."""
     gb = 1024**3
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 0.0)
 
@@ -1147,8 +1128,7 @@ def test_a_chosen_slot_count_is_kept_and_the_drafter_dropped(tmp_path):
 
 
 def test_a_wider_subset_holding_the_drafter_does_not_justify_the_cut(tmp_path):
-    """Fewer slots fit the drafter at full context only across both cards, but the walk
-    takes the first card that holds it at any context, here a few hundred tokens."""
+    """The walk takes the first card that holds the drafter at any context."""
     gb, mib = 1024**3, 1024 * 1024
     backend, gguf = _backend(
         tmp_path, vulkan = False, memory = [(0, 24_576, 24_576), (1, 24_576, 24_576)]
@@ -1293,7 +1273,7 @@ def test_the_restored_slots_relaunch_at_their_own_context(tmp_path, refuses_unif
 
 
 def test_the_restored_slots_reprice_the_published_plan(tmp_path):
-    """Other loads place against this plan, so it is the restored count's, not the cut's."""
+    """Other loads place against this plan, so it must use the restored slot count."""
     gb = 1024**3
     backend, gguf = _per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
     backend._estimate_kv_cache_bytes = lambda *args, n_parallel = 1, **kwargs: (
@@ -1403,7 +1383,7 @@ def test_a_chosen_count_does_not_dedupe_against_slots_cut_for_the_drafter(tmp_pa
     default = dataclasses.replace(chosen, n_parallel_from_default = True)
     assert backend._runtime_matches_intent(default, None)
     assert not backend._runtime_matches_intent(chosen, None)
-    # A diffusion runtime that replaced it ignores slot counts altogether.
+    # A diffusion runtime ignores slot counts altogether.
     backend._is_diffusion = True
     assert backend._runtime_matches_intent(chosen, None) == backend._runtime_matches_intent(
         default, None
@@ -1412,7 +1392,6 @@ def test_a_chosen_count_does_not_dedupe_against_slots_cut_for_the_drafter(tmp_pa
 
 @pytest.mark.parametrize("ctx_with_drafter, keeps", [(7424, True), (6144, False)])
 def test_one_slot_may_trim_a_little_auto_context(tmp_path, ctx_with_drafter, keeps):
-    """Draft KV grows with context, so one slot can still need a few percent of it."""
     gb = 1024**3
     backend, gguf = _per_slot_mtp_backend(tmp_path, gb_per_slot = 0.0)
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, *args, **kwargs: int(
@@ -1435,7 +1414,6 @@ def test_one_slot_may_trim_a_little_auto_context(tmp_path, ctx_with_drafter, kee
 
 
 def test_auto_keeps_a_drafter_that_fits(tmp_path):
-    """The drop is scoped to the shortfall: with room for both, nothing changes."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 1.5)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1447,7 +1425,6 @@ def test_auto_keeps_a_drafter_that_fits(tmp_path):
 
 
 def test_forcing_the_drafter_overrides_the_vram_drop(tmp_path):
-    """Only Auto is checked; an explicit drafter choice launches it and context reduction pays."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
     result = _launch_auto_8k(
@@ -1473,7 +1450,6 @@ def _spilled_moe_backend(
     kv_gb: float = 1.0,
     n_cards: int = 1,
 ):
-    """A 16 GB Inkling 2 Mini target with 15 GB of routed experts and a 1 GB DSpark reserve on cards that cannot hold it."""
     gb = 1024**3
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 1.0)
     cards = [(i, card_mib, card_mib) for i in range(n_cards)]
@@ -1482,7 +1458,7 @@ def _spilled_moe_backend(
     backend._select_gpus = lambda *args, **kwargs: (None, True)
     backend._select_gpus_split_aware = lambda *args, **kwargs: (None, True)
     backend._estimate_kv_cache_bytes = lambda *args, **kwargs: int(kv_gb * gb)
-    # A discrete card on any host: a Mac's GPU is unified memory, which the check leaves alone.
+    # The check leaves unified memory, such as a Mac's GPU, alone, so force a discrete card.
     backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: True
 
     def read_metadata(_path):
@@ -1505,7 +1481,6 @@ def _spilled_moe_backend(
 
 
 def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
-    """#21204: on a 10 GB card the GPU keeps under half of the experts even without the drafter."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1516,13 +1491,11 @@ def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
     assert "draft-dspark" not in cmd
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
     assert backend.spec_fallback_reason == "drafter_moe_spill"
-    # Same bookkeeping as the fits-alone drop, so a repeat Apply dedupes.
     assert backend.spec_drafter_kind == "dspark"
     assert backend.mtp_draft_path == str(sidecar)
 
 
 def test_auto_drops_a_sidecar_on_a_shallow_spill_too(tmp_path):
-    """#21204: UD-IQ3_XXS keeping 86% of its experts decoded 0.44x of off with DSpark on an L4."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1541,7 +1514,6 @@ def _dsv41_spilled_backend(
     card_mib: int = 32607,
     free_mib: int = 30_000,
 ):
-    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S, 120 GB of routed experts, its DSpark, one ``card_mib`` card, 241 GiB host."""
     gb = 1024**3
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
     for key in list(os.environ):
@@ -1572,10 +1544,10 @@ def _dsv41_spilled_backend(
         "supports_moe_cache_auto": True,
     }
     backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
-    # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
+    # Free VRAM sits under the 31 GiB floor, but the card's total does not.
     backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free_mib, card_mib)]
     backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free_mib)]
-    # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
+    # MemTotal is 241 GiB; MemAvailable sits under the 240 GiB floor.
     backend._host_memory_capacity_mib = lambda: 241 * 1024
     backend._available_system_memory_mib = lambda: available_gib * 1024
     return backend, target, sidecar
@@ -1805,7 +1777,6 @@ def test_a_chosen_sidecar_on_a_spilled_moe_is_kept(tmp_path):
 
 
 def test_a_spilled_dense_target_keeps_its_sidecar(tmp_path):
-    """Dense layers on the CPU are read once per verify batch, so the expert gate does not apply."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024, moe = False)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1816,7 +1787,6 @@ def test_a_spilled_dense_target_keeps_its_sidecar(tmp_path):
 
 
 def test_a_spilled_moe_outside_inkling_2_keeps_its_sidecar(tmp_path):
-    """The cut was measured on Inkling 2 Mini only."""
     backend, gguf, sidecar = _spilled_moe_backend(
         tmp_path, card_mib = 10 * 1024, architecture = "deepseek4"
     )
@@ -1865,7 +1835,6 @@ def test_the_visit_indexed_mini_layout_is_gated_too(tmp_path):
 def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
     tmp_path, monkeypatch, how, dropped
 ):
-    """At 14 GB the experts look resident enough at 512 and not at a user-set 2048."""
     monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
     mib = 1024 * 1024
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
@@ -1883,7 +1852,6 @@ def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
 
 
 def test_a_unified_memory_gpu_leaves_the_sidecar_alone(tmp_path):
-    """A ROCm APU or integrated CUDA GPU has no host-RAM experts to stream."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
     backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: False
 
@@ -1895,7 +1863,6 @@ def test_a_unified_memory_gpu_leaves_the_sidecar_alone(tmp_path):
 
 
 def test_a_two_device_spill_leaves_the_sidecar_alone(tmp_path):
-    """Per-device placement can spill differently from a pooled figure, so only one card is priced."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 6 * 1024, n_cards = 2)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
@@ -1906,7 +1873,6 @@ def test_a_two_device_spill_leaves_the_sidecar_alone(tmp_path):
 
 
 def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
-    """A discrete card plus a Vulkan iGPU (total 0) launches two devices, so the single-card estimate does not apply."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
     cards = [(0, 10 * 1024, 10 * 1024), (1, 4 * 1024, 0)]
     backend._get_gpu_memory = lambda _binary = None, **_kw: list(cards)
@@ -1934,7 +1900,6 @@ def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
 def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
     tmp_path, monkeypatch, extra_args, env
 ):
-    """Pass-through flags and LLAMA_ARG_* env can change any term the estimate prices."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -1947,7 +1912,6 @@ def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
 
 
 def test_a_micro_batch_above_the_priced_context_leaves_the_sidecar_alone(tmp_path):
-    """Auto context prices the spill at 8192, where llama.cpp caps a 32768 micro-batch."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
     backend._context_length = 131072
 
@@ -1966,7 +1930,6 @@ def test_a_micro_batch_above_the_priced_context_leaves_the_sidecar_alone(tmp_pat
 
 
 def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
-    """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
     gb = 1024**3
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
     backend._estimate_kv_cache_bytes = lambda *args, n_parallel = 1, **kwargs: (n_parallel * gb // 2)
@@ -1983,7 +1946,6 @@ def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
 
 
 def test_an_embedded_mtp_head_is_dropped_too(tmp_path):
-    """An embedded MTP head also costs KV and a verify graph, so the drop must strip draft-mtp flags."""
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._read_gguf_metadata = lambda _path: setattr(backend, "_nextn_predict_layers", 1)
     backend.probe_server_capabilities = lambda _binary = None: {
@@ -2002,7 +1964,7 @@ def test_an_embedded_mtp_head_is_dropped_too(tmp_path):
 
 
 def test_the_vram_drop_does_not_emit_ngram_mod_on_a_build_without_it(tmp_path):
-    """Gate ngram-mod on the capability: an older --spec-type enum aborts on it rather than ignoring it."""
+    """An older --spec-type enum aborts on ngram-mod, so it is gated on the capability."""
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._read_gguf_metadata = lambda _path: setattr(backend, "_nextn_predict_layers", 1)
     backend.probe_server_capabilities = lambda _binary = None: {
@@ -2022,7 +1984,6 @@ def test_the_vram_drop_does_not_emit_ngram_mod_on_a_build_without_it(tmp_path):
 
 
 def test_a_standalone_model_draft_in_extras_is_not_auto_dropped(tmp_path):
-    """Standalone --model-draft loads regardless of spec type and is the user's choice; never auto-drop."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     user_draft = tmp_path / "my-drafter.gguf"
     user_draft.write_bytes(b"draft")
@@ -2041,7 +2002,6 @@ def test_a_standalone_model_draft_in_extras_is_not_auto_dropped(tmp_path):
 
 
 def test_a_busy_second_gpu_does_not_condemn_a_drafter_the_first_one_holds(tmp_path):
-    """Probe the ranked subsets placement uses; a pooled budget can refuse a drafter one GPU holds."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 5.0)
     backend._get_gpu_memory = lambda _binary = None: [
         (0, 24_576, 24_576),
@@ -2058,7 +2018,6 @@ def test_a_busy_second_gpu_does_not_condemn_a_drafter_the_first_one_holds(tmp_pa
 
 
 def test_a_cpu_offloaded_sidecar_releases_the_byte_accurate_reserve(tmp_path):
-    """-ngld 0 keeps a separate sidecar in host RAM, so its byte-accurate GPU reserve must be released."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._nextn_predict_layers = 1
     backend.probe_server_capabilities = lambda _binary = None: {
@@ -2089,7 +2048,6 @@ def test_a_cpu_offloaded_sidecar_releases_the_byte_accurate_reserve(tmp_path):
 
 
 def test_an_mla_model_keeps_the_reason_that_actually_dropped_its_drafter(tmp_path):
-    """MLA/DSA MTP is slower than no speculation, so the policy drop must be the reason reported."""
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._nextn_predict_layers = 1
     backend._kv_lora_rank = 512
@@ -2109,9 +2067,6 @@ def test_an_mla_model_keeps_the_reason_that_actually_dropped_its_drafter(tmp_pat
 
 
 def test_tensor_parallel_keeps_its_own_sizing(tmp_path):
-    """_plan_tensor_parallel reserves a per-device tensor buffer on geometry this
-    layer-split probe does not model, so under tensor mode the probe stands down
-    rather than decide the drafter's fate on numbers that are not that load's."""
     # Two cards hold the 16 GB target only together, so a layer-split probe would drop the drafter.
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._get_gpu_memory = lambda _binary = None: [
@@ -2133,7 +2088,6 @@ def test_tensor_parallel_keeps_its_own_sizing(tmp_path):
 
 
 def test_a_tensor_request_that_aborted_before_is_probed_as_the_layer_load_it_is(tmp_path):
-    """A --split-mode tensor abort recorded earlier means a layer split, which reserves the Auto drafter."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._tensor_split_aborts = lambda *args, **kwargs: True
 
@@ -2152,7 +2106,6 @@ def test_a_tensor_request_that_aborted_before_is_probed_as_the_layer_load_it_is(
 
 
 def test_a_single_gpu_tensor_request_is_probed_as_the_layer_load_it_is(tmp_path):
-    """Tensor needs 2+ GPUs, so a one-card request runs as a layer split and must be probed."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._tensor_split_aborts = lambda *args, **kwargs: False
 
@@ -2174,10 +2127,10 @@ def test_a_single_gpu_tensor_request_is_probed_as_the_layer_load_it_is(tmp_path)
     "n_gpus, model_gb, aborts, load_kwargs",
     [
         # One row per strip site in load_model, not per drop reason.
-        (2, 1, True, {}),  # a recorded --split-mode tensor abort
-        (1, 1, False, {}),  # fewer than 2 GPUs clear the compute-buffer reserve
-        (2, 80, False, {}),  # pooled VRAM cannot hold the weights
-        (2, 1, False, {"gpu_memory_mode": "manual"}),  # Auto layers: --fit owns memory
+        (2, 1, True, {}),
+        (1, 1, False, {}),
+        (2, 80, False, {}),
+        (2, 1, False, {"gpu_memory_mode": "manual"}),
         # gpu_ids pin: without one the guard passes only because torch is absent here.
         (2, 1, False, {"gpu_memory_mode": "manual", "gpu_layers": 20, "gpu_ids": [0]}),
     ],
@@ -2185,7 +2138,7 @@ def test_a_single_gpu_tensor_request_is_probed_as_the_layer_load_it_is(tmp_path)
 def test_a_dropped_tensor_request_launches_as_a_layer_split(
     tmp_path, n_gpus, model_gb, aborts, load_kwargs
 ):
-    """A downgraded tensor load must launch as a layer split, with no --split-mode tensor left in extras."""
+    """A downgraded tensor load must leave no --split-mode tensor in extras."""
     backend, gguf = _backend_non_vulkan(
         tmp_path,
         memory = [(i, 24_000, 24_000) for i in range(n_gpus)],
@@ -2204,13 +2157,11 @@ def test_a_dropped_tensor_request_launches_as_a_layer_split(
 
     assert backend.tensor_parallel is False
     assert "--top-k" in cmd
-    # --tensor-split rides with the mode, so it must be stripped with --split-mode.
     assert "--split-mode" not in cmd
     assert "--tensor-split" not in cmd
 
 
 def test_the_probe_prices_the_drafter_at_a_context_the_weakest_card_can_hold(tmp_path):
-    """Compute buffers replicate per GPU in a layer split; _every_gpu_holds_reserve caps to the smallest."""
     mib = 1024**2
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 1.0)
     backend._read_gguf_metadata = lambda _path: setattr(backend, "_context_length", 8192)
@@ -2233,7 +2184,6 @@ def test_the_probe_prices_the_drafter_at_a_context_the_weakest_card_can_hold(tmp
 
 
 def test_the_drop_actually_releases_the_reserve_the_fit_charges(tmp_path):
-    """Clearing _mtp_will_engage alone is not enough; _fit_context_to_vram still charges _mtp_bytes."""
     gb = 1024**3
     mib = 1024**2
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_576, 24_576)])
@@ -2413,7 +2363,6 @@ def test_forcing_the_drafter_keeps_a_typed_context(tmp_path):
 
 
 def test_a_cpu_offloaded_sidecar_is_not_probed_because_a_head_also_exists(tmp_path):
-    """A separate sidecar wins over an embedded head, so a CPU-pinned one is exempt from the probe."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._read_gguf_metadata = lambda _path: setattr(backend, "_nextn_predict_layers", 1)
 
@@ -2429,7 +2378,6 @@ def test_a_cpu_offloaded_sidecar_is_not_probed_because_a_head_also_exists(tmp_pa
 
 
 def test_a_cpu_offloaded_sidecar_reserves_no_gpu_despite_an_embedded_head(tmp_path):
-    """A CPU-pinned sidecar must also release _mtp_reserves_gpu, or the context shrinks for nothing."""
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
     def _meta(_path):
@@ -2483,7 +2431,6 @@ def _shrink_to_hold_both_backend(
 
 
 def test_a_subset_that_can_shrink_to_hold_both_is_where_the_decision_lands(tmp_path):
-    """A shrinkable subset that holds both is the placement taken, even at a smaller context."""
     backend, gguf, sidecar = _shrink_to_hold_both_backend(
         tmp_path,
         model_gb = 14,
@@ -2502,7 +2449,6 @@ def test_a_subset_that_can_shrink_to_hold_both_is_where_the_decision_lands(tmp_p
 
 
 def test_widening_beats_shrinking_below_the_fit_floor(tmp_path):
-    """Below the fit floor no shrink is offered, so the loop widens to the two-card subset instead."""
     backend, gguf, sidecar = _shrink_to_hold_both_backend(
         tmp_path,
         model_gb = 16,
@@ -2521,7 +2467,7 @@ def test_widening_beats_shrinking_below_the_fit_floor(tmp_path):
 
 
 def _restore_host_guard(backend):
-    """Put the real preflight back on a harness that stubs it off by default."""
+    """The harness stubs the real preflight off by default."""
     backend._launch_host_shortfall_message = LlamaCppBackend._launch_host_shortfall_message.__get__(
         backend
     )
@@ -2549,28 +2495,24 @@ def _offload_backend_std(
     gguf_gb = 13.3,
     **kwargs,
 ):
-    """_offload_backend with the standard 13.3 GB weights against a 4877 MiB free budget."""
     return _offload_backend(
         *args, avail_mib = avail_mib, free_mib = free_mib, gguf_gb = gguf_gb, **kwargs
     )
 
 
 def test_weights_larger_than_vram_plus_ram_still_load_with_a_warning(tmp_path, monkeypatch):
-    """A 13.3 GB GGUF on a 6 GB card and 10 GB host still loads, paging from disk, with a warning."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
 
     _launch_warns(backend, gguf)
 
 
 def test_the_same_load_on_a_large_ram_host_still_launches(tmp_path, monkeypatch):
-    """Deliberate CPU offload stays supported; only a shortfall refuses."""
     backend, gguf = _offload_backend_std(tmp_path, avail_mib = 64_000, monkeypatch = monkeypatch)
 
     assert "--fit" in _launch(backend, gguf)["cmd"]
 
 
 def test_free_vram_offsets_the_charge(tmp_path, monkeypatch):
-    """With a card big enough, VRAM credit offsets the charge, so only the shortfall is charged."""
     backend, gguf = _offload_backend_std(tmp_path, free_mib = 20_000, monkeypatch = monkeypatch)
 
     assert "--fit" in _launch(backend, gguf)["cmd"]
@@ -2585,7 +2527,6 @@ def test_free_vram_offsets_the_charge(tmp_path, monkeypatch):
     ids = ["one-shared-device", "two-shared-devices"],
 )
 def test_vulkan_igpu_shared_memory_is_not_counted_twice(tmp_path, monkeypatch, memory):
-    """Shared Vulkan rows and host RAM describe one pool."""
     backend, gguf = _backend_non_vulkan(tmp_path, vulkan = True, memory = memory)
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: 20 * 1024**3
@@ -2599,7 +2540,6 @@ def test_vulkan_igpu_shared_memory_is_not_counted_twice(tmp_path, monkeypatch, m
 
 
 def test_vulkan_igpu_heap_can_hold_weights_missing_from_host_available(tmp_path, monkeypatch):
-    """A firmware carve-out remains usable when host-available RAM is low."""
     backend, gguf = _backend_non_vulkan(tmp_path, vulkan = True, memory = [(0, 107 * 1024, 0)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(16.5 * 1024**3)
@@ -2622,7 +2562,6 @@ def test_vulkan_igpu_heap_can_hold_weights_missing_from_host_available(tmp_path,
 def test_vulkan_igpu_backing_bound_preserves_placement_and_host_headroom(
     tmp_path, monkeypatch, gguf_mib, admitted
 ):
-    """The raw planner reading never lets host-backed credit lose system headroom."""
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 15 * 1024, 0)])
     _restore_host_guard(backend)
     backend._get_gpu_memory = lambda _binary = None, **_kw: (
@@ -2675,7 +2614,6 @@ def test_vulkan_igpu_backing_bound_preserves_placement_and_host_headroom(
 def test_vulkan_igpu_heap_is_not_credited_to_a_host_resident_launch(
     tmp_path, monkeypatch, placement
 ):
-    """Only a full GPU offload may credit the shared heap."""
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 107 * 1024, 0)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(16.5 * 1024**3)
@@ -2691,8 +2629,6 @@ def test_vulkan_igpu_heap_is_not_credited_to_a_host_resident_launch(
 
 
 def test_a_device_pin_decides_whether_the_shared_heap_is_reachable(tmp_path, monkeypatch):
-    """Only a selected shared device contributes its heap."""
-
     def _mixed():
         backend, gguf = _backend(
             tmp_path, vulkan = True, memory = [(0, 6 * 1024, 8 * 1024), (1, 94641, 0)]
@@ -2720,7 +2656,6 @@ def test_a_device_pin_decides_whether_the_shared_heap_is_reachable(tmp_path, mon
 
 
 def test_an_unselected_card_does_not_shrink_what_the_shared_heap_must_hold(tmp_path, monkeypatch):
-    """Only selected cards reduce the bytes assigned to the shared heap."""
     backend, gguf = _backend(
         tmp_path, vulkan = True, memory = [(0, 24 * 1024, 24 * 1024), (1, 10 * 1024, 0)]
     )
@@ -2750,7 +2685,6 @@ def test_an_unselected_card_does_not_shrink_what_the_shared_heap_must_hold(tmp_p
     ids = ["picker-share", "user-flag"],
 )
 def test_an_explicit_tensor_split_leaves_the_shared_heap_uncredited(tmp_path, monkeypatch, split):
-    """An ambiguous tensor split must not credit a shared heap."""
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 6 * 1024, 8 * 1024), (1, 94641, 0)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: 30 * 1024**3
@@ -2774,7 +2708,6 @@ def test_an_explicit_tensor_split_leaves_the_shared_heap_uncredited(tmp_path, mo
 
 
 def test_auto_tensor_parallel_honors_user_tensor_split_when_planner_returns_none(tmp_path):
-    """Auto tensor planning that picks an even split must emit the user's per-GPU ratio, not drop it."""
     backend, gguf = _backend_non_vulkan(
         tmp_path,
         memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)],
@@ -2803,7 +2736,6 @@ def test_auto_tensor_parallel_honors_user_tensor_split_when_planner_returns_none
 
 
 def test_auto_tensor_parallel_drops_user_split_when_it_exceeds_budget(tmp_path):
-    """Auto drops a user ratio that overshoots a GPU's budget, even when an even split fits."""
     backend, gguf = _backend_non_vulkan(
         tmp_path,
         memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)],
@@ -2890,7 +2822,6 @@ def test_auto_tensor_parallel_records_split_for_reload_matching(tmp_path):
 
 
 def _mixed_vulkan(tmp_path, monkeypatch, memory):
-    """A 30 GiB GGUF on a host with 4 GiB of RAM left, full manual offload."""
     backend, gguf = _backend(tmp_path, vulkan = True, memory = memory)
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: 30 * 1024**3
@@ -2911,7 +2842,6 @@ def _mixed_vulkan(tmp_path, monkeypatch, memory):
     ids = ["with-main-gpu", "bare"],
 )
 def test_split_mode_none_leaves_a_second_device_heap_uncredited(tmp_path, monkeypatch, extras):
-    """Split mode none cannot select a shared heap among multiple devices."""
     backend, gguf = _mixed_vulkan(tmp_path, monkeypatch, [(0, 6 * 1024, 8 * 1024), (1, 94641, 0)])
 
     _launch_warns(
@@ -2946,7 +2876,6 @@ def test_a_pin_still_reaches_the_heap_beside_a_discrete_card(tmp_path, monkeypat
 
 
 def test_split_mode_none_still_credits_a_lone_shared_device(tmp_path, monkeypatch):
-    """A lone shared device remains reachable under split mode none."""
     backend, gguf = _mixed_vulkan(tmp_path, monkeypatch, [(0, 94641, 0)])
 
     assert _launch(
@@ -2959,7 +2888,6 @@ def test_split_mode_none_still_credits_a_lone_shared_device(tmp_path, monkeypatc
 
 
 def test_vulkan_igpu_heap_does_not_bypass_a_cgroup_limit(tmp_path, monkeypatch):
-    """A shared Vulkan heap remains subject to the process cgroup limit."""
     backend, gguf = _backend_non_vulkan(tmp_path, vulkan = True, memory = [(0, 64 * 1024, 0)])
     _restore_host_guard(backend)
     backend._apu_ram_shortfall_message = LlamaCppBackend._apu_ram_shortfall_message
@@ -2976,7 +2904,6 @@ def test_vulkan_igpu_heap_does_not_bypass_a_cgroup_limit(tmp_path, monkeypatch):
 
 
 def test_a_card_resident_model_is_not_refused_by_a_container_ceiling(tmp_path, monkeypatch):
-    """A card-resident model is independent of the cgroup memory budget."""
     backend, gguf = _offload_backend(
         tmp_path,
         gguf_gb = 23.4,
@@ -2997,7 +2924,6 @@ def test_unknown_available_ram_abstains(tmp_path, monkeypatch):
 
 
 def test_an_unsized_model_abstains(tmp_path, monkeypatch):
-    """A GGUF whose size cannot be read leaves nothing to price."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     backend._get_gguf_size_bytes = lambda _path: (_ for _ in ()).throw(OSError("stat failed"))
 
@@ -3018,14 +2944,12 @@ def test_an_unsized_model_abstains(tmp_path, monkeypatch):
 def test_placement_flags_never_turn_an_allowed_load_into_a_refusal(
     tmp_path, monkeypatch, extra_args
 ):
-    """Placement flags could only add refusals if read, so the floor leaves them out."""
     backend, gguf = _offload_backend_std(tmp_path, avail_mib = 64_000, monkeypatch = monkeypatch)
 
     assert _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
 
 def test_the_guard_reads_the_model_the_child_opens(tmp_path, monkeypatch):
-    """Size from the argv path, not the planner's pick: a rewritten -m is priced as launched."""
     seen = []
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     real_size = backend._get_gguf_size_bytes
@@ -3041,7 +2965,6 @@ def test_the_guard_reads_the_model_the_child_opens(tmp_path, monkeypatch):
 
 
 def test_the_env_escape_is_now_a_no_op_that_only_silences_the_warning(tmp_path, monkeypatch):
-    """UNSLOTH_ALLOW_HOST_OFFLOAD now only silences the warning; both arms must still load."""
     warned, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
     assert "--fit" in _launch(warned, gguf)["cmd"]
@@ -3056,7 +2979,6 @@ def test_the_env_escape_is_now_a_no_op_that_only_silences_the_warning(tmp_path, 
 
 
 def test_a_wildly_oversized_model_still_loads(tmp_path, monkeypatch):
-    """A shortfall must never refuse a load; the cost is reported, not enforced, however large the gap."""
     backend, gguf = _offload_backend(
         tmp_path,
         gguf_gb = 67.6,
@@ -3084,7 +3006,6 @@ _UNMAPPED_IDS = ["no-mmap", "load-mode-none", "load-mode-none-equals", "no-direc
 def test_an_oversized_unmapped_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """#25647: the mode is the user's choice, so it launches as asked and the warning says so."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
 
@@ -3097,8 +3018,6 @@ def test_an_oversized_unmapped_load_keeps_the_mode_with_a_warning(
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
 def test_an_unmapped_load_that_fits_is_left_exactly_as_asked(tmp_path, monkeypatch, extra_args):
-    """The control. Same request on a host with room: no shortfall, so nothing is
-    overridden and no warning is invented. Loading unmapped is a legitimate choice."""
     backend, gguf = _offload_backend_std(tmp_path, avail_mib = 64_000, monkeypatch = monkeypatch)
 
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
@@ -3111,9 +3030,7 @@ def test_an_unmapped_load_that_fits_is_left_exactly_as_asked(tmp_path, monkeypat
 
 @pytest.mark.parametrize("keep_lock", [False, True], ids = ["default", "kill-switch"])
 def test_the_override_maps_a_lock_and_drops_it_unless_kept(tmp_path, monkeypatch, keep_lock):
-    """`mlock` is unmapped too, and also says "keep this in RAM". Locking a load larger than
-    the RAM left is an OOM kill (mmap+mlock pins every page), so the override maps it
-    unlocked; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 carries the lock onto mmap+mlock as before."""
+    """mmap+mlock pins every page and can OOM, so the override drops the lock unless KEEP_MLOCK=1."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
     if keep_lock:
@@ -3144,7 +3061,7 @@ def test_the_override_reaches_the_env_twin_llama_cpp_reads_first(tmp_path, monke
 
 
 def _override_log(monkeypatch):
-    """Collect the pageable-override log line. structlog, so caplog cannot see it."""
+    """structlog is invisible to caplog."""
     import core.inference.llama_cpp as llama_cpp
 
     lines = []
@@ -3158,7 +3075,6 @@ def _override_log(monkeypatch):
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
 def test_the_warning_opt_out_keeps_the_mode_and_only_logs(tmp_path, monkeypatch, extra_args):
-    """UNSLOTH_ALLOW_HOST_OFFLOAD only silences the warning; the chosen mode stays and is logged."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
     logged = _override_log(monkeypatch)
@@ -3173,7 +3089,6 @@ def test_the_warning_opt_out_keeps_the_mode_and_only_logs(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
 def test_the_opt_out_on_a_fitting_unmapped_load_changes_nothing(tmp_path, monkeypatch, extra_args):
-    """With the opt-out set and room to run, the load stays as asked and logs no override."""
     backend, gguf = _offload_backend_std(tmp_path, avail_mib = 64_000, monkeypatch = monkeypatch)
     monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
     logged = _override_log(monkeypatch)
@@ -3186,7 +3101,6 @@ def test_the_opt_out_on_a_fitting_unmapped_load_changes_nothing(tmp_path, monkey
 
 
 def _apu_backend(tmp_path, *, gguf_gb, avail_mib, monkeypatch):
-    """On a ROCm APU the GPU pool is system RAM, so only the APU preflight sees the shortfall."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 60_000, 60_000)])
     backend._get_gguf_size_bytes = lambda _path: int(gguf_gb * 1024**3)
     backend._amd_apu_wants_unified_memory = lambda *_a, **_kw: True
@@ -3211,7 +3125,6 @@ def _windows_apu_backend(
     ple_gb,
     used_gb = 0.5,
 ):
-    """Strix Halo on Windows: 21 GB of RAM left to Windows, the rest a BIOS carve-out."""
     import utils.hardware.hardware as hw
 
     backend, gguf = _apu_backend(
@@ -3262,7 +3175,6 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
         # A 32 GB carve-out under an 89 GB HIP total: the overflow lands in shared Windows RAM.
         (dict(carve_gb = 32, pal_pool_gb = 89.465, model_gb = 62, ple_gb = 0), ["-ngl", "49"], False),
         (dict(_W96, model_gb = 62, ple_gb = 0), ["-ngl", "24"], False),
-        # Another workload holds 60 GiB of the carve-out, or its occupancy is unreadable.
         (dict(_W96, model_gb = 62, ple_gb = 0, used_gb = 60), ["-ngl", "49"], False),
         (dict(_W96, model_gb = 62, ple_gb = 0, used_gb = None), ["-ngl", "49"], False),
         (
@@ -3286,7 +3198,6 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
 def test_windows_rocm_apu_full_offload_prices_the_carve_out_apart_from_ram(
     tmp_path, monkeypatch, setup, extra_args, fits
 ):
-    """#17605: weights in a Strix Halo carve-out are not Windows RAM, so --load-mode none stays."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **setup)
 
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", "--fit", "off", *extra_args])[
@@ -3366,7 +3277,6 @@ def test_windows_rocm_apu_manual_placement_matches_the_launch(
 def test_an_oversized_unmapped_apu_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """The APU shortfall carries the note, whichever guard worded it first."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -3381,7 +3291,6 @@ def test_an_oversized_unmapped_apu_load_keeps_the_mode_with_a_warning(
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
 def test_an_unmapped_apu_load_that_fits_is_left_exactly_as_asked(tmp_path, monkeypatch, extra_args):
-    """Control: no shortfall on a fitting APU, so the mode stays and no warning is added."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 92 * 1024, monkeypatch = monkeypatch
     )
@@ -3407,7 +3316,7 @@ def _igpu_backend(
     igpu = True,
     load_mode_auto = True,
 ):
-    """An integrated CUDA SoC (RTX Spark N1X, DGX Spark): both auto modes resolve off."""
+    """An integrated CUDA SoC, where both auto modes resolve off."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = gguf_gb, avail_mib = avail_mib, monkeypatch = monkeypatch
     )
@@ -3440,7 +3349,6 @@ from core.inference.llama_server_args import resolve_effective_load_state  # noq
     ids = ["no-mmap", "env-no-mmap", "load-mode-none-equals"],
 )
 def test_every_unmapped_selector_on_an_igpu_is_kept(tmp_path, monkeypatch, extra_args, env):
-    """Flag and environment spellings alike: the mode the child resolves is the one asked for."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -3462,7 +3370,6 @@ def _modes(cmd, flag):
 def test_an_oversized_igpu_load_left_on_auto_is_mapped_and_streams_its_table(
     tmp_path, monkeypatch, platform
 ):
-    """On an iGPU auto is none, so a 217 GB model on auto read its 103 GiB table into one buffer."""
     monkeypatch.setattr(
         llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: platform == "win32"
     )
@@ -3489,7 +3396,6 @@ def test_an_oversized_igpu_load_left_on_auto_is_mapped_and_streams_its_table(
 
 
 def test_an_igpu_load_that_fits_keeps_llama_cpps_default(tmp_path, monkeypatch):
-    """The control: room to run, so nothing is overridden; none is the faster load on an iGPU."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 400 * 1024)
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -3505,7 +3411,6 @@ def test_an_igpu_load_that_fits_keeps_llama_cpps_default(tmp_path, monkeypatch):
     ids = ["discrete-gpu-auto-is-mmap", "build-without-auto"],
 )
 def test_auto_is_left_alone_where_it_already_maps(tmp_path, monkeypatch, igpu, load_mode_auto):
-    """A device with mmap support, or a build whose default is mmap everywhere, already pages."""
     backend, gguf = _igpu_backend(
         tmp_path, monkeypatch, avail_mib = 17 * 1024, igpu = igpu, load_mode_auto = load_mode_auto
     )
@@ -3518,7 +3423,6 @@ def test_auto_is_left_alone_where_it_already_maps(tmp_path, monkeypatch, igpu, l
 
 
 def test_a_user_lazy_mode_survives_the_igpu_override(tmp_path, monkeypatch):
-    """The mapping is owed, the lazy mode is the user's: only an unset one is restored."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
 
     cmd = _launch(backend, gguf, extra_args = ["--lazy-mode", "off"])["cmd"]
@@ -3573,7 +3477,6 @@ def test_the_igpu_fit_headroom(monkeypatch, argv, env, user, expected):
 
 
 def test_the_igpu_fit_headroom_survives_the_per_device_margin(tmp_path, monkeypatch):
-    """A non-default budget spells --fit-target per device at spawn; that rewrite keeps the headroom."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction", lambda: 0.9)
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
@@ -3625,7 +3528,7 @@ def _vulkan_carve_out_igpu_backend(
     row_free_mib,
     used_mib = 0,
 ):
-    """#18001: Radeon 780M on Windows with a 16 GiB carve-out; Vulkan reads 23161 MiB free."""
+    """#18001: Radeon 780M, 16 GiB carve-out; Vulkan reads 23161 MiB free."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, row_free_mib, 0)])
     backend._get_gguf_size_bytes = lambda _path: int(6.24 * _GiB)
@@ -3667,7 +3570,6 @@ def _vulkan_carve_out_igpu_backend(
 def test_the_paging_headroom_never_starves_the_carve_out(
     tmp_path, monkeypatch, carve_out_mib, row_free_mib, used_mib, headroom
 ):
-    """A flat 15 GiB margin left a 780M's fit 7 GiB of its 16 GiB carve-out."""
     backend, gguf = _vulkan_carve_out_igpu_backend(
         tmp_path,
         monkeypatch,
@@ -3677,7 +3579,7 @@ def test_the_paging_headroom_never_starves_the_carve_out(
     )
     logged = _override_log(monkeypatch)
 
-    # The reporter's Manual mode with Auto layers hands placement to --fit.
+    # Manual mode with Auto layers hands placement to --fit.
     cmd = _launch(backend, gguf, gpu_memory_mode = "manual")["cmd"]
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
@@ -3735,7 +3637,6 @@ def test_the_paging_headroom_cap_reads_only_a_lone_windows_vulkan_igpu(monkeypat
 def test_a_fit_owned_vulkan_igpu_load_credits_what_the_fitter_can_place(
     tmp_path, monkeypatch, gguf_gib, oversized
 ):
-    """#18001: Manual mode with Auto layers (--fit on) priced a 780M's whole model as host RAM."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 22137, 0)])
     _restore_host_guard(backend)
@@ -3823,7 +3724,6 @@ def test_the_igpu_dedicated_usage_is_read_for_the_carve_out_adapter(monkeypatch)
 
 
 def test_a_retry_off_the_igpu_withdraws_the_paging_headroom():
-    """The arch-crash respawn on a discrete sibling must not keep the iGPU's 15 GiB margin."""
     import inspect
 
     headroom = ["--fit-target", "16384"]
@@ -3852,7 +3752,6 @@ def _hip_apu(
     shared_cap_mib = None,
     listed = "apu",
 ):
-    """A Windows ROCm APU that llama-server lists with ``free_mib`` (PAL adds the shared heap)."""
     if listed == "apu":
         name = "AMD Radeon(TM) 8060S Graphics"
         listed = [("ROCm0", f"{name} ({free_mib + 151} MiB, {free_mib} MiB free)")]
@@ -3902,7 +3801,6 @@ def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
         110_079 - 54_335 - 512,
         54_335 + 512,
     )
-    # A reading RAM can back, a second device, a discrete card, or another OS: no lift.
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 120_000)
     )
@@ -3919,7 +3817,7 @@ def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
 
 
 def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
-    """128 GB Strix Halo with a 96 GiB carve-out: unknown must not count as none."""
+    """An unreadable carve-out must not count as none."""
     _hip_apu(monkeypatch, free_mib = 110_301, carve_mib = 98_128)
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 4_603)
@@ -4015,7 +3913,6 @@ def test_low_ram_still_leaves_the_fitter_something(monkeypatch, avail_mib, margi
 
 
 def test_the_lift_uses_llama_cpps_reading_not_pytorchs(monkeypatch):
-    """gfx1151, Windows 11: PyTorch's HIP read 78470 MiB free, the llama.cpp build 100303."""
     import types
 
     calls = _hip_apu(monkeypatch, free_mib = 100_303, carve_mib = 126, shared_cap_mib = 66_788)
@@ -4062,7 +3959,6 @@ def test_no_llama_cpp_reading_keeps_the_plain_headroom(tmp_path, monkeypatch, li
 
 
 def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
-    """Launch and retry both take the flag and the headroom their margins carry from one helper."""
     import inspect
 
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
@@ -4098,7 +3994,6 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
 
 
 def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
-    """Two AMD/Intel adapters in the DirectX registry: no lift, but one line saying so."""
     _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = None)
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
@@ -4122,7 +4017,6 @@ def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
 def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
     tmp_path, monkeypatch, avail_mib, headroom_mib
 ):
-    """#18316: the child's fitter must be left only what RAM can back, not 110 GiB less 16 GiB."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = avail_mib)
     _hip_apu(monkeypatch, free_mib = 110_079)
@@ -4130,7 +4024,7 @@ def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
     cmd = _launch(backend, gguf)["cmd"]
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
-    # What llama.cpp may fill: the backed memory less its own margin and the paging headroom.
+    # Budget is the backed memory less llama.cpp's own margin and the paging headroom.
     budget = 110_079 - int(_modes(cmd, "--fit-target")[-1])
     assert budget == avail_mib + 512 - 1024 - headroom_mib > 0, cmd
 
@@ -4174,7 +4068,6 @@ def test_an_igpu_model_without_a_table_is_only_mapped(tmp_path, monkeypatch):
 
 
 def test_an_explicit_none_on_an_igpu_also_streams_the_table(tmp_path, monkeypatch):
-    """A user's none stays and gains the lazy read on an iGPU: the lazy mode was left on auto."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
 
     launched = _launch(backend, gguf, extra_args = ["--load-mode", "none"])
@@ -4187,7 +4080,6 @@ def test_an_explicit_none_on_an_igpu_also_streams_the_table(tmp_path, monkeypatc
 
 
 def _unmapped_tokens(cmd):
-    """The tokens in ``cmd`` that select a mode llama.cpp does not mmap."""
     out = []
     for i, token in enumerate(cmd):
         if token in ("--no-mmap", "-no-mmap", "--no-direct-io", "-ndio"):
@@ -4213,7 +4105,6 @@ def _host_totals(
     ram_total_mib,
     vram_free_mib = None,
 ):
-    """Pins physical ceilings and a low free-VRAM figure for a card the resident model holds."""
     free = vram_total_mib if vram_free_mib is None else vram_free_mib
     backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free, vram_total_mib)]
     monkeypatch.setattr(
@@ -4233,11 +4124,10 @@ def test_the_route_precheck_refuses_before_the_gpu_handoff(tmp_path, monkeypatch
 
 
 def test_the_route_precheck_credits_capacity_the_handoff_is_about_to_reclaim(tmp_path, monkeypatch):
-    """Precheck credits the VRAM and RAM the handoff reclaims; physical totals, not free, bound launch."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 30, free_mib = 900, avail_mib = 3_000, monkeypatch = monkeypatch
     )
-    # The model being replaced still holds the 900 MiB VRAM and 3 GB RAM shortfall.
+    # The replaced model still holds the VRAM and RAM shortfall.
     _host_totals(
         monkeypatch, backend, vram_total_mib = 24_000, ram_total_mib = 64_000, vram_free_mib = 900
     )
@@ -4246,7 +4136,6 @@ def test_the_route_precheck_credits_capacity_the_handoff_is_about_to_reclaim(tmp
 
 
 def test_the_route_precheck_only_refuses_what_the_launch_would(tmp_path, monkeypatch):
-    """Abstains on undownloaded repos or unreadable probe data; never refuses a load launch would allow."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 100, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
     )
@@ -4266,7 +4155,6 @@ def test_the_route_precheck_only_refuses_what_the_launch_would(tmp_path, monkeyp
 
 
 def test_the_route_precheck_ignores_a_gpu_llama_server_cannot_run(tmp_path, monkeypatch):
-    """An uncovered iGPU's total-0 row silenced the warning for the whole host; llama-server never uses it."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 100, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
     )
@@ -4282,7 +4170,6 @@ def test_the_route_precheck_ignores_a_gpu_llama_server_cannot_run(tmp_path, monk
 
 
 def test_the_route_precheck_skips_the_gpu_probe_when_the_file_fits_in_ram(tmp_path, monkeypatch):
-    """A GGUF within RAM less headroom cannot warn, so the route skips the GPU probe."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 4, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
     )
@@ -4331,7 +4218,6 @@ def test_the_route_precheck_skips_the_gpu_probe_when_the_file_fits_in_ram(tmp_pa
 def test_the_route_precheck_answers_as_the_full_preflight(
     tmp_path, monkeypatch, rows, ram_total_mib
 ):
-    """The skip only ever returns what the probing path returns, at and around the edge."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 1, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
     )
@@ -4383,7 +4269,6 @@ def test_the_route_precheck_answers_as_the_full_preflight(
 
 
 def test_an_arch_gated_cpu_launch_prices_the_whole_model(tmp_path, monkeypatch):
-    """The arch gate masks every card, so abstaining would load an oversized GGUF from RAM unguarded."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(13.3 * 1024**3)
@@ -4401,7 +4286,6 @@ def test_an_arch_gated_cpu_launch_prices_the_whole_model(tmp_path, monkeypatch):
 
 
 def test_a_masked_off_child_takes_no_vram_credit(tmp_path, monkeypatch):
-    """Zero-offload masks the child off probed cards, so their VRAM must not offset a spill."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 20_000, 24_000)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(13.3 * 1024**3)
@@ -4418,7 +4302,6 @@ def test_a_masked_off_child_takes_no_vram_credit(tmp_path, monkeypatch):
 
 
 def test_an_unprobed_pool_still_abstains_when_nothing_was_masked(tmp_path, monkeypatch):
-    """Abstain on an empty pool unless the launch masked the child off every card."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(13.3 * 1024**3)
@@ -4430,7 +4313,6 @@ def test_an_unprobed_pool_still_abstains_when_nothing_was_masked(tmp_path, monke
 
 
 def test_a_gpu_less_host_running_a_cpu_only_build_still_abstains(tmp_path, monkeypatch):
-    """A GPU-less host with a CPU-only build must not charge GPU memory for a model it can load in RAM."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(7.5 * 1024**3)
@@ -4444,7 +4326,6 @@ def test_a_gpu_less_host_running_a_cpu_only_build_still_abstains(tmp_path, monke
 
 
 def test_a_gpu_less_host_still_abstains_on_a_zero_offload_request(tmp_path, monkeypatch):
-    """gpu_layers=0 is a request, not a probe, so an empty pool must not charge the whole model."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(7.5 * 1024**3)
@@ -4457,7 +4338,6 @@ def test_a_gpu_less_host_still_abstains_on_a_zero_offload_request(tmp_path, monk
 
 
 def test_a_cpu_only_build_takes_no_vram_credit(tmp_path, monkeypatch):
-    """No cuda/hip/vulkan backend means the enumerated cards are unreachable, so credit no VRAM."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 16_384, 24_000)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: 20 * 1024**3
@@ -4475,12 +4355,10 @@ def test_a_cpu_only_build_takes_no_vram_credit(tmp_path, monkeypatch):
 
 
 def test_an_unknown_backend_layout_keeps_its_vram_credit(tmp_path):
-    """Fails open on an unknown layout, so a custom GPU build is never refused as CPU-only."""
     assert LlamaCppBackend._binary_ships_no_gpu_backend("/nonexistent/llama-server") is False
 
 
 def test_the_launch_reports_a_cpu_only_build_to_the_guard(tmp_path, monkeypatch):
-    """Call site must pass the CPU-only build state, or a 20 GiB model reads as a fittable 4 GiB spill."""
     gpu_build, gguf = _offload_backend(
         tmp_path, gguf_gb = 20, free_mib = 16_384, avail_mib = 8_192, monkeypatch = monkeypatch
     )
@@ -4502,9 +4380,7 @@ def test_the_launch_reports_a_cpu_only_build_to_the_guard(tmp_path, monkeypatch)
 
 
 def test_an_empty_gpu_pool_abstains(tmp_path, monkeypatch):
-    """_get_gpu_memory swallows a failed probe as [], so an empty pool cannot be told
-    from a host with no GPU. Pricing the full model there would refuse a load that
-    llama-server's own enumeration can still place on a card."""
+    """_get_gpu_memory returns [] on a failed probe, so an empty pool may not mean no GPU."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(13.3 * 1024**3)
@@ -4517,7 +4393,6 @@ def test_an_empty_gpu_pool_abstains(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("accelerator", ["sycl", "opencl", "musa", "cann"])
 def test_a_non_cuda_accelerator_build_keeps_its_vram_credit(tmp_path, accelerator):
-    """_installed_ggml_backends reads only cuda, hip and vulkan, so other accelerators looked CPU-only."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"x")
     lib_dir = tmp_path / "lib"
@@ -4529,7 +4404,7 @@ def test_a_non_cuda_accelerator_build_keeps_its_vram_credit(tmp_path, accelerato
 
     with patch("core.inference.llama_cpp._llama_lib_dir", return_value = lib_dir):
         assert LlamaCppBackend._binary_ships_no_gpu_backend(str(binary)) is False
-        # The narrower pre-existing helper is what misreads this layout.
+        # _backend_lacks_gpu_lib is narrower and misreads this layout.
         assert LlamaCppBackend._backend_lacks_gpu_lib(str(binary)) is True
 
 
@@ -4558,7 +4433,7 @@ def test_a_genuinely_cpu_only_layout_is_still_recognised(tmp_path):
     ],
 )
 def test_sycl_build_is_not_sized_from_nvidia_or_amd_probes(tmp_path, libs, sycl_only):
-    """#17787: a SYCL llama-server on a host with an NVIDIA card was planned against nvidia-smi."""
+    """#17787: a SYCL llama-server was planned against nvidia-smi."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"x")
     lib_dir = tmp_path / "lib"
@@ -4591,7 +4466,6 @@ def test_sycl_build_is_not_sized_from_nvidia_or_amd_probes(tmp_path, libs, sycl_
 
 
 def test_an_rpc_launch_abstains(tmp_path, monkeypatch):
-    """--rpc layers land on remote devices this cannot size, so local refusal would block it."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     argv = ["llama-server", "-m", str(gguf)]
 
@@ -4604,8 +4478,7 @@ def test_an_rpc_launch_abstains(tmp_path, monkeypatch):
 
 
 def test_an_rpc_env_launch_abstains(tmp_path, monkeypatch):
-    """llama.cpp reads LLAMA_ARG_RPC as the environment twin of --rpc, so the guard has
-    to see the child environment or it refuses the same distributed launch."""
+    """LLAMA_ARG_RPC is the environment twin of --rpc."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     argv = ["llama-server", "-m", str(gguf)]
 
@@ -4619,8 +4492,7 @@ def test_an_rpc_env_launch_abstains(tmp_path, monkeypatch):
 
 
 def test_an_external_backend_path_keeps_its_vram_credit(tmp_path):
-    """GGML_BACKEND_PATH points the child at plugins outside the lib directory, so a
-    cpu-only layout beside the binary is no longer proof the child cannot offload."""
+    """GGML_BACKEND_PATH can load plugins from outside the lib directory."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"x")
     lib_dir = tmp_path / "lib"
@@ -4640,7 +4512,6 @@ def test_an_external_backend_path_keeps_its_vram_credit(tmp_path):
 
 
 def test_a_paravirtual_metal_launch_prices_the_whole_model(tmp_path, monkeypatch):
-    """Paravirtual Metal rewrites to --gpu-layers 0 --device none, so abstaining hid a CPU-only launch."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(13.3 * 1024**3)
@@ -4654,7 +4525,6 @@ def test_a_paravirtual_metal_launch_prices_the_whole_model(tmp_path, monkeypatch
 
 
 def test_the_launched_load_mode_is_recorded_in_the_memory_state(tmp_path, monkeypatch):
-    """Record the emitted --load-mode in _memory_state; 'none' reserves RAM, so Apply must relaunch it."""
     import utils.model_memory_settings as mm
     from core.inference.llama_server_args import memory_state_satisfies_settings
 
@@ -4685,7 +4555,6 @@ def test_the_launched_load_mode_is_recorded_in_the_memory_state(tmp_path, monkey
 
 
 def test_a_fit_derived_load_mode_is_recorded_too(tmp_path, monkeypatch):
-    """A fit-chosen 'none' load mode is recorded the same way, since it reserves host RAM too."""
     import utils.model_memory_settings as mm
     from core.inference.llama_server_args import memory_state_satisfies_settings
 
@@ -4729,7 +4598,6 @@ def _tensor_backend(tmp_path):
 
 @pytest.mark.parametrize("kv_type", ["q8_0", "q4_0"])
 def test_tensor_mode_emits_the_requested_quantized_kv(tmp_path, kv_type):
-    """--split-mode tensor runs a quantized KV cache, so q8_0 and q4_0 must both pass verbatim."""
     backend, gguf = _tensor_backend(tmp_path)
 
     cmd = _launch(backend, gguf, tensor_parallel = True, cache_type_kv = kv_type)["cmd"]
@@ -4741,7 +4609,6 @@ def test_tensor_mode_emits_the_requested_quantized_kv(tmp_path, kv_type):
 
 
 def test_an_unknown_kv_type_is_still_refused_in_tensor_mode(tmp_path):
-    """_valid_cache_types drops unknown KV types (no flag, no abort); tensor mode does not widen it."""
     backend, gguf = _tensor_backend(tmp_path)
 
     cmd = _launch(backend, gguf, tensor_parallel = True, cache_type_kv = "q3_K")["cmd"]
@@ -4753,7 +4620,6 @@ def test_an_unknown_kv_type_is_still_refused_in_tensor_mode(tmp_path):
 
 
 def test_tensor_mode_keeps_an_inherited_quantized_kv_env(tmp_path, monkeypatch):
-    """Tensor env scrub keeps an inherited LLAMA_ARG_CACHE_TYPE_K/_V, which placement prices."""
     monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "q8_0")
     monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_V", "q8_0")
     monkeypatch.setenv("LLAMA_ARG_TENSOR_SPLIT", "9,1")
@@ -4782,7 +4648,6 @@ def test_tensor_mode_keeps_an_inherited_quantized_kv_env(tmp_path, monkeypatch):
 def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_mode(
     tmp_path, monkeypatch, extra_args
 ):
-    """The opt-out drops the APU advisory only; the mode stays as chosen and is logged."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -4801,7 +4666,6 @@ def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_mode(
 
 
 def test_the_opt_out_leaves_a_fitting_apu_load_alone(tmp_path, monkeypatch):
-    """Control: nothing to say or override, so the requested mode survives with no warning."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 92 * 1024, monkeypatch = monkeypatch
     )
@@ -4814,7 +4678,7 @@ def test_the_opt_out_leaves_a_fitting_apu_load_alone(tmp_path, monkeypatch):
 
 
 def _apu_and_discrete_shortfall_backend(tmp_path, monkeypatch, *, avail_mib):
-    """Both APU and discrete guards may flag one shortfall; _record_load_warning keeps only the first."""
+    """_record_load_warning keeps only the first warning."""
     backend, gguf = _offload_backend_std(
         tmp_path,
         avail_mib = avail_mib,
@@ -4829,7 +4693,6 @@ def _apu_and_discrete_shortfall_backend(tmp_path, monkeypatch, *, avail_mib):
 
 
 def _host_guard_spy(backend):
-    """Records the discrete host guard's return, so a test can confirm it fired, not assume."""
     seen = []
     real = backend._launch_host_shortfall_message
 
@@ -4846,7 +4709,6 @@ def _host_guard_spy(backend):
 def test_the_load_mode_note_reaches_the_warning_the_route_returns(
     tmp_path, monkeypatch, extra_args
 ):
-    """Append the load-mode note to the first recorded warning; _record_load_warning drops later ones."""
     backend, gguf = _apu_and_discrete_shortfall_backend(tmp_path, monkeypatch, avail_mib = 10_000)
     seen = _host_guard_spy(backend)
 
@@ -4863,7 +4725,6 @@ def test_the_load_mode_note_reaches_the_warning_the_route_returns(
 
 
 def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, monkeypatch):
-    """With no APU notice to amend, the note arrives once, through the launch guard."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
 
@@ -4874,14 +4735,12 @@ def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, m
     assert warning.count("kept the load mode you chose") == 1, warning
 
 
-# The APU preflight charges the CPU-pinned projector; the text-only retry must drop that charge.
 _PROJECTOR_ABORT_OUT = (
     "srv    load_model: loading model 'model.gguf'\nclip.cpp:4391: Unknown projector type\n"
 )
 
 
 def _apu_pinned_projector_backend(tmp_path, monkeypatch, *, gguf_gb, mmproj_gb, avail_mib):
-    """Weights alone fit an APU's RAM, but overflow once the pinned vision projector is added."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = gguf_gb, avail_mib = avail_mib, monkeypatch = monkeypatch
     )
@@ -4892,7 +4751,6 @@ def _apu_pinned_projector_backend(tmp_path, monkeypatch, *, gguf_gb, mmproj_gb, 
 
 
 def _launch_with_text_only_fallback(backend, gguf, **load_kwargs):
-    """Every spawn still carrying --mmproj aborts on the projector; the text-only retry comes up healthy."""
     captured = {"cmds": []}
 
     def fake_popen(cmd, **kwargs):
@@ -4938,7 +4796,6 @@ def _launch_with_text_only_fallback(backend, gguf, **load_kwargs):
 
 @pytest.mark.parametrize("unmapped", [False, True], ids = ["pageable", "unmapped"])
 def test_the_text_only_fallback_reprices_the_projector_it_dropped(tmp_path, monkeypatch, unmapped):
-    """Text-only fallback reprices the dropped projector; the advisory must describe the child serving."""
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
@@ -4970,7 +4827,7 @@ def _ram_falls_once_a_server_starts(backend, monkeypatch, before_mib, after_mib)
 def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
     tmp_path, monkeypatch
 ):
-    """Reprice against RAM free before the weights loaded, not the post-load pool, or it warns falsely."""
+    """Reprice against RAM free before the weights loaded, or it warns falsely."""
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
@@ -4985,7 +4842,6 @@ def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_i
 
 
 def test_a_projector_the_weights_alone_still_outgrow_keeps_its_warning(tmp_path, monkeypatch):
-    """Weights alone outgrow the APU, so the advisory stays even when the projector is dropped."""
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 64.6, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
@@ -4996,7 +4852,6 @@ def test_a_projector_the_weights_alone_still_outgrow_keeps_its_warning(tmp_path,
 
 
 def _load_rejected(backend, intent, **load_kwargs):
-    """A load expected to stand down early: the caller asserts only the server left behind."""
     try:
         return backend.load_model(intent, **load_kwargs)
     except (RuntimeError, ValueError, FileNotFoundError):
@@ -5004,7 +4859,6 @@ def _load_rejected(backend, intent, **load_kwargs):
 
 
 def test_a_rejected_load_leaves_the_resident_advisory_alone(tmp_path, monkeypatch):
-    """A rejected load must keep the resident advisory, since that oversized model is still paging."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -5041,15 +4895,13 @@ def test_a_rejected_load_leaves_the_resident_advisory_alone(tmp_path, monkeypatc
     ), f"already_loaded answered with no memory_warning: {backend.last_load_warning}"
 
 
-# The CPU replay runs --gpu-layers 0 --device none, so it must be priced against host RAM.
+# The CPU replay runs --device none, so it is priced against host RAM.
 def _vulkan_cpu_replay_backend(tmp_path, monkeypatch, *, gguf_gb, free_mib, avail_mib):
-    """Vulkan hard-crashes at startup on a discrete card, so the CPU replay is priced against RAM."""
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, free_mib, free_mib)])
     _restore_host_guard(backend)
     backend._get_gguf_size_bytes = lambda _path: int(gguf_gb * 1024**3)
     backend._select_gpus = lambda *_a, **_kw: (None, True)
     backend.probe_server_capabilities = lambda _binary: {"found": True}
-    # The real _prepare_cpu_fallback_launch and _cpu_isolated_replay run: the replay argv is real.
     backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
     backend._llama_server_env_for_binary = lambda _binary, **_kwargs: {_loader_path_var(): ""}
     backend._record_server_pid = lambda _pid: None
@@ -5063,7 +4915,7 @@ def _vulkan_cpu_replay_backend(tmp_path, monkeypatch, *, gguf_gb, free_mib, avai
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail_mib)
     )
-    # A Vulkan host is never Apple Silicon; on a Mac runner the Metal budget would size the context instead.
+    # On a Mac runner the Metal budget would otherwise size the context.
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
     )
@@ -5078,7 +4930,6 @@ def _launch_with_vulkan_cpu_replay(
     crash = True,
     **load_kwargs,
 ):
-    """A broken Vulkan: GPU launches die by signal, and only the --device none replay survives."""
     captured = {"cmds": []}
 
     def _is_cpu_replay(cmd):
@@ -5129,7 +4980,6 @@ def _launch_with_vulkan_cpu_replay(
 
 
 def test_a_model_that_fits_vram_but_not_ram_is_warned_once_it_lands_on_cpu(tmp_path, monkeypatch):
-    """A Vulkan crash replays 20 GB on CPU from a 12 GB host; memory_warning was still null."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5144,7 +4994,6 @@ def test_a_model_that_fits_vram_but_not_ram_is_warned_once_it_lands_on_cpu(tmp_p
 
 
 def test_a_gpu_placement_warning_does_not_survive_onto_the_cpu_child(tmp_path, monkeypatch):
-    """A GPU spill warning must not carry onto the CPU child, which holds the whole model in RAM."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 8 * 1024, avail_mib = 13 * 1024
     )
@@ -5159,8 +5008,6 @@ def test_a_gpu_placement_warning_does_not_survive_onto_the_cpu_child(tmp_path, m
 
 
 def test_a_vulkan_load_that_never_falls_back_keeps_its_own_advisory(tmp_path, monkeypatch):
-    """The control. Same host and same model as above, but the GPU launch comes up:
-    nothing is replayed, so the advisory is the GPU placement's own spill, untouched."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 8 * 1024, avail_mib = 13 * 1024
     )
@@ -5175,7 +5022,6 @@ def test_a_vulkan_load_that_never_falls_back_keeps_its_own_advisory(tmp_path, mo
 
 
 def test_the_cpu_reprice_carries_the_load_mode_note_once(tmp_path, monkeypatch):
-    """The CPU replay keeps the chosen mode as well, and the note is not repeated."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 8 * 1024, avail_mib = 13 * 1024
     )
@@ -5193,7 +5039,6 @@ def test_the_cpu_reprice_carries_the_load_mode_note_once(tmp_path, monkeypatch):
 def test_a_replay_that_loses_its_vram_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """A replay that loses its VRAM is priced again: the mode stays and the warning names it."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5215,7 +5060,6 @@ def test_a_replay_that_loses_its_vram_keeps_the_mode_with_a_warning(
 def test_a_replay_the_host_can_actually_hold_keeps_the_mode_it_was_asked_for(
     tmp_path, monkeypatch, extra_args
 ):
-    """Control: the same crash, but a 64 GB host holds all 20 GB, so no override or warning is invented."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 64 * 1024
     )
@@ -5230,8 +5074,6 @@ def test_a_replay_the_host_can_actually_hold_keeps_the_mode_it_was_asked_for(
 
 
 def test_the_opt_out_silences_the_replay_warning(tmp_path, monkeypatch):
-    """UNSLOTH_ALLOW_HOST_OFFLOAD is warning-scoped, the same contract the main launch
-    path holds it to: it hides the message and leaves the load mode alone."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5247,9 +5089,7 @@ def test_the_opt_out_silences_the_replay_warning(tmp_path, monkeypatch):
 def test_an_effective_lock_on_the_replay_override_maps_unlocked_unless_kept(
     tmp_path, monkeypatch, keep_lock
 ):
-    """Reached through this rung: an oversized --load-mode mlock maps without the lock, since
-    locking more than the RAM left is an OOM kill; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps
-    mmap+mlock as before."""
+    """Locking more than the RAM left is an OOM kill, so oversized mlock maps unlocked."""
     if keep_lock:
         monkeypatch.setenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", "1")
     else:
@@ -5267,8 +5107,7 @@ def test_an_effective_lock_on_the_replay_override_maps_unlocked_unless_kept(
 
 
 def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, monkeypatch):
-    """The other half of that rule. "--mlock --no-mmap" already runs unlocked, and
-    the kept pair must stay unlocked."""
+    """ "--mlock --no-mmap" already runs unlocked, so the replay must keep it unlocked."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5283,7 +5122,6 @@ def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, mon
 def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
     tmp_path, monkeypatch
 ):
-    """Reprice the CPU replay against RAM free before it loaded, not the post-load pool."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 24 * 1024
     )
@@ -5301,7 +5139,6 @@ def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_
 def test_an_unmapped_load_is_priced_against_the_cards_the_pin_left_it(
     tmp_path, monkeypatch, extra_args
 ):
-    """An unmapped load is priced against only the cards the pin leaves reachable, not the summed pool."""
     backend, gguf = _backend(
         tmp_path, vulkan = False, memory = [(0, 20_000, 24_576), (1, 20_000, 24_576)]
     )
@@ -5322,7 +5159,7 @@ def test_an_unmapped_load_is_priced_against_the_cards_the_pin_left_it(
 
 
 def test_a_pinned_load_that_fits_the_card_it_got_keeps_its_mode(tmp_path, monkeypatch):
-    """A pinned load that fits its card keeps its mode; never reapply CUDA_VISIBLE_DEVICES here."""
+    """Never reapply CUDA_VISIBLE_DEVICES here."""
     backend, gguf = _backend(
         tmp_path, vulkan = False, memory = [(0, 20_000, 24_576), (1, 20_000, 24_576)]
     )
@@ -5341,7 +5178,6 @@ def test_a_pinned_load_that_fits_the_card_it_got_keeps_its_mode(tmp_path, monkey
 
 
 def test_a_restored_cpu_fallback_is_priced_against_host_ram(tmp_path, monkeypatch):
-    """A restored cpu_fallback load is priced against host RAM, since no crash ever warned about it."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 4_000, avail_mib = 12_000
     )
@@ -5357,7 +5193,6 @@ def test_a_restored_cpu_fallback_is_priced_against_host_ram(tmp_path, monkeypatc
 
 
 def test_a_restored_cpu_fallback_the_host_can_hold_says_nothing(tmp_path, monkeypatch):
-    """Control: a host with room has no shortfall, so no advisory is invented."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 4_000, avail_mib = 64_000
     )
@@ -5397,7 +5232,6 @@ def _headless_mtp_backend(tmp_path):
 
 
 def test_an_mtp_drafter_llama_server_cannot_load_is_dropped(tmp_path):
-    """Dropped before the launch it would abort, and recorded so Apply does not reload."""
     backend, gguf = _headless_mtp_backend(tmp_path)
     drafter = _write_mtp_drafter(tmp_path / "mtp-model.gguf", with_token_embd = False)
 
@@ -5410,7 +5244,6 @@ def test_an_mtp_drafter_llama_server_cannot_load_is_dropped(tmp_path):
 
 
 def test_an_advanced_argument_drafter_survives_the_unloadable_drop(tmp_path):
-    """A user-named --model-draft must survive the unloadable drop, or the load reads as drafterless."""
     backend, gguf = _headless_mtp_backend(tmp_path)
     bad = _write_mtp_drafter(tmp_path / "mtp-model.gguf", with_token_embd = False)
     good = _write_mtp_drafter(tmp_path / "user-draft.gguf", with_token_embd = True)
@@ -5432,7 +5265,6 @@ def test_an_advanced_argument_drafter_survives_the_unloadable_drop(tmp_path):
 
 
 def test_a_drafter_carrying_its_own_embeddings_still_reaches_the_command(tmp_path):
-    """The control for the drop above: same load, one tensor different."""
     backend, gguf = _headless_mtp_backend(tmp_path)
     drafter = _write_mtp_drafter(tmp_path / "mtp-model.gguf", with_token_embd = True)
 
@@ -5449,7 +5281,6 @@ def _recording_compute_backend(
     *,
     build = 10909,
 ):
-    """Dense backend on one 24 GB card with real compute terms; records what the loader asks."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24_576, 24_576)])
 
     def read(_path):
@@ -5505,7 +5336,6 @@ def _recording_compute_backend(
 def test_the_loader_prices_the_attention_mode_it_launches(
     tmp_path, monkeypatch, extra_args, expected
 ):
-    """Compute and KV both price the launch's attention mode, from one resolved state."""
     backend, gguf, calls = _recording_compute_backend(tmp_path, monkeypatch)
 
     assert _launch(backend, gguf, n_ctx = 0, n_parallel = 4, extra_args = extra_args)["cmd"]
@@ -5529,8 +5359,6 @@ def test_the_loader_prices_the_output_rows_of_its_build(tmp_path, monkeypatch, b
     assert set(calls["flat"]) == {expected}
 
 
-# MoE experts in host RAM: the larger prompt micro-batch.
-
 _GIB = 1024**3
 
 
@@ -5541,7 +5369,6 @@ def _moe_backend(
     memory,
     moe = True,
 ):
-    """A placement fixture whose GGUF reads as MoE (or dense) at ``size_gib``."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
     backend._get_gguf_size_bytes = lambda _path: int(size_gib * _GIB)
     backend._n_layers = 40
@@ -5574,7 +5401,7 @@ def _discrete_linux_host(monkeypatch):
 
 _SPILLED = dict(size_gib = 20, memory = [(0, 8_000, 16_000)])
 _EIGHT_GIB_CARD = [(0, 8_000, 16_000)]
-# 20 GiB with 15 GiB of experts keeps ~53% of the experts resident here: inside the band.
+# 15 GiB of experts in a 20 GiB model keeps ~53% resident here, inside the band.
 _IN_BAND_CARD = [(0, 20_000, 32_000)]
 _RESIDENT = dict(size_gib = 1, memory = [(0, 40_000, 48_000)])
 
@@ -5588,7 +5415,6 @@ def test_spilled_moe_experts_raise_the_micro_batch(tmp_path, _discrete_linux_hos
     # No -b: llama.cpp's default batch (2048) already holds the micro-batch.
     assert all(int(b) >= 2048 for b in _batch_values(cmd)), cmd
     assert backend._n_ubatch == 2048
-    # The dedupe still compares against what the user asked for: nothing.
     assert backend.requested_n_ubatch is None
 
 
@@ -5652,7 +5478,6 @@ def test_an_inherited_expert_offload_raises_the_micro_batch(
 def test_an_override_raises_the_micro_batch_only_when_it_targets_the_host(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    # A resident model, so --fit stays off and only the override can move experts.
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     backend, gguf = _moe_backend(tmp_path, **_RESIDENT)
@@ -5679,7 +5504,6 @@ def test_an_override_raises_the_micro_batch_only_when_it_targets_the_host(
 def test_a_user_cpu_device_keeps_the_default_micro_batch(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    # Spilled, so the raise would otherwise fire: on the CPU there is nothing to stream.
     monkeypatch.delenv("LLAMA_ARG_DEVICE", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -5721,11 +5545,9 @@ def test_a_user_batch_pair_wins_over_the_expert_spill_raise(
 @pytest.mark.parametrize(
     "required, n_batch, expect_ub, expect_b",
     [
-        # A small projector floor: the spill raise is the larger, so it wins.
         (1024, None, ["2048"], []),
-        # A floor at the default batch: one flag, no duplicate.
         (4096, None, ["2048"], []),
-        # The user's batch lets the projector floor exceed 2048: it is kept, not lowered.
+        # The user's batch lets the projector floor exceed 2048; it must not be lowered.
         (4096, 8192, ["4096"], ["8192"]),
     ],
     ids = ["spill_beats_small_floor", "floor_capped_at_batch", "floor_above_2048_kept"],
@@ -5773,7 +5595,6 @@ def test_manual_pinned_layers_keep_the_default_micro_batch(tmp_path, _discrete_l
 def test_the_spill_planner_is_priced_at_the_raised_micro_batch(
     tmp_path, _discrete_linux_host, monkeypatch
 ):
-    """The compute buffer grows with micro-batch, so the planner keeps fewer experts on GPU."""
     seen = {}
 
     def capture(self, inputs, **_kwargs):
@@ -5805,7 +5626,6 @@ def test_the_spill_planner_is_priced_at_the_raised_micro_batch(
 def test_the_load_mode_fit_prices_the_drafter_at_the_raised_micro_batch(
     tmp_path, _discrete_linux_host
 ):
-    """Drafter reserve grows with micro-batch; load-mode RAM fit prices it at the raised value."""
     backend, gguf = _moe_backend(tmp_path, **_SPILLED)
     backend.probe_server_capabilities = lambda _binary = None: {
         "mtp_token": "draft-mtp",
@@ -5847,7 +5667,6 @@ def test_the_cpu_replay_hands_back_the_default_micro_batch():
     backend._moe_spill_batch_tokens = (["--ubatch-size", "2048"], [])
     assert backend._undo_moe_spill_batch(argv) == ["llama-server", "-m", "x.gguf", "--jinja"]
 
-    # A projector floor that was raised further goes back to the floor, not to nothing.
     backend._moe_spill_batch_tokens = (["--ubatch-size", "2048"], ["--ubatch-size", "1024"])
     assert _ubatch_values(backend._undo_moe_spill_batch(argv)) == ["1024"]
 
@@ -5869,15 +5688,13 @@ def test_the_spill_raise_helper_only_raises():
     assert _moe_spill_batch_ubatch(None, None, **on) == (None, 2048)
     assert _moe_spill_batch_ubatch(None, 1024, **on) == (None, 2048)
     assert _moe_spill_batch_ubatch(None, 4096, **on) == (None, 4096)
-    # An unnamed batch below the target grows with it (llama.cpp caps ubatch at batch).
+    # llama.cpp caps ubatch at batch, so an unnamed batch grows with it.
     assert _moe_spill_batch_ubatch(1024, None, **on) == (2048, 2048)
     for off in ("experts_on_host", "discrete_gpu"):
         assert _moe_spill_batch_ubatch(None, None, **{**on, off: False}) == (None, None)
     assert _moe_spill_batch_ubatch(None, None, **{**on, "user_named_batch": True}) == (None, None)
     assert _moe_spill_batch_ubatch(None, None, **{**on, "n_moe_layers": 0}) == (None, None)
 
-
-# MoE experts in host RAM: --moe-cache-mib auto, and lazily read tables.
 
 _MOE_CACHE = ["--moe-cache-mib", "auto"]
 
@@ -5969,7 +5786,7 @@ def _moe_cache_host(monkeypatch, _discrete_linux_host):
     import utils.hardware as hardware
     import utils.model_memory_settings as mm
 
-    # A discrete CUDA host on every runner: macOS CI is Apple Silicon.
+    # macOS CI is Apple Silicon, so force a discrete CUDA host.
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
 
     monkeypatch.setattr(mm, "get_model_memory_settings", lambda: (False, False))
@@ -6009,7 +5826,6 @@ def _cache_launch(
     host_guard = False,
     **load_kwargs,
 ):
-    """One MoE or dense launch, priced so the fit can answer none; host_guard restores RAM preflight."""
     if memory is None:
         memory = (
             [(i, _IN_BAND_CARD[0][1], _IN_BAND_CARD[0][2]) for i in range(gpus)]
@@ -6048,7 +5864,6 @@ def test_a_spilled_moe_on_one_gpu_loading_pinned_gets_the_cache(tmp_path, _moe_c
     assert _load_mode(cmd) == "none", cmd
     assert _has_moe_cache(cmd), cmd
     assert cmd.count("--moe-cache-mib") == 1
-    # Next to the expert-spill micro-batch, which it never replaces.
     assert _ubatch_values(cmd) == ["2048"], cmd
     assert backend._moe_cache_flags == _MOE_CACHE
 
@@ -6174,7 +5989,6 @@ def test_the_moe_cache_stays_off(tmp_path, _moe_cache_host, cell, kwargs):
     assert not _has_moe_cache(cmd) and "--moe-cache-mib" not in cmd, (cell, cmd)
     assert backend._moe_cache_flags == []
     if cell == "ram_cannot_pin_experts":
-        # Pinned without the cache: the cache never demotes a pinned load.
         assert _load_mode(cmd) == "none", cmd
     if cell == "ram_cannot_pin_anything":
         assert _load_mode(cmd) is None, cmd
@@ -6257,11 +6071,9 @@ def test_the_resident_expert_share():
 @pytest.mark.parametrize(
     "resident_share, admitted",
     [
-        # L4, gemma-4-26B-A4B UD-Q4_K_XL under the --fit split at 8 / 12 / 16 GB.
         (0.197, False),
         (0.23, False),
         (0.25, True),
-        # Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB: the cache decodes 1.6-3.0x the split.
         (0.33, True),
         (0.35, True),
         (0.494, True),
@@ -6279,7 +6091,6 @@ def test_the_cache_band(resident_share, admitted):
 
     assert admits(resident_share, drafter = False) is admitted
     assert admits(resident_share, drafter = True) is admitted
-    # The switch overrides the band both ways, unknown share included.
     assert admits(resident_share, drafter = False, switch = "on") is True
     assert admits(resident_share, drafter = True, switch = "off") is False
 
@@ -6296,14 +6107,13 @@ def test_the_drafter_gate_is_one_constant(monkeypatch):
 @pytest.mark.parametrize(
     "before, after, kept",
     [
-        # The 2048 buffer costs 14% of resident experts at 8 GB, 6% at 12 GB and 4% at 16 GB.
+        # The 2048 buffer costs 14% of resident experts at 8 GB, 6% at 12 GB, 4% at 16 GB.
         (0.23, 0.197, False),
         (0.527, 0.494, True),
         (0.824, 0.791, True),
         # Nothing spills at the default micro-batch: the raise would only push experts off.
         (1.0, 0.95, False),
         (1.0, 1.0, False),
-        # Unpriceable keeps today's raise.
         (None, None, True),
         (0.5, None, True),
         (0.0, 0.0, True),
@@ -6340,7 +6150,7 @@ def test_the_moe_switches(raw, switch):
 
 @pytest.mark.parametrize(
     "free_mib, cached",
-    # Share of experts the --fit split keeps resident on a 20 GiB model: ~14%, ~53% or ~79%.
+    # The --fit split keeps ~14%, ~53% or ~79% of a 20 GiB model's experts resident.
     [(14_000, False), (20_000, True), (24_000, False)],
     ids = ["below_band_split", "in_band_cache", "above_band_split"],
 )
@@ -6351,7 +6161,6 @@ def test_the_resident_share_picks_cache_or_split(tmp_path, _moe_cache_host, free
     assert _load_mode(cmd) == "none", cmd
     assert _has_moe_cache(cmd) is cached, cmd
     assert backend._moe_cache_flags == (_MOE_CACHE if cached else [])
-    # The flat compute-buffer estimate here costs the raise nothing, so it stays.
     assert _ubatch_values(cmd) == ["2048"], cmd
 
 
@@ -6364,7 +6173,7 @@ def test_an_unpriceable_share_keeps_the_split(tmp_path, _moe_cache_host):
 
 
 def test_a_smaller_pass_through_parallel_keeps_the_split(tmp_path, _moe_cache_host):
-    # Priced at 4 slots, launched with 1: the share would be understated, so it is unknown.
+    # Priced at 4 slots but launched with 1 would understate the share.
     caps = dict(_CACHE_CAPS_ON, supports_kv_unified = True)
     backend, cmd = _cache_launch(tmp_path, caps = caps, n_parallel = 4)
     assert cmd[cmd.index("--parallel") + 1] == "4", cmd
@@ -6373,7 +6182,6 @@ def test_a_smaller_pass_through_parallel_keeps_the_split(tmp_path, _moe_cache_ho
     backend, cmd = _cache_launch(tmp_path, caps = caps, n_parallel = 4, extra_args = ["--parallel", "1"])
     assert not _has_moe_cache(cmd), cmd
     assert backend._moe_cache_flags == []
-    # The same value as Studio's is still priced.
     backend, cmd = _cache_launch(tmp_path, caps = caps, n_parallel = 4, extra_args = ["-np", "4"])
     assert _has_moe_cache(cmd), cmd
 
@@ -6406,7 +6214,6 @@ def test_a_fit_ctx_equal_to_studios_still_prices_the_share(tmp_path, _moe_cache_
 
     _backend, cmd = _cache_launch(tmp_path, caps = caps, n_ctx = 8192, extra_args = ["--fit-ctx", "8192"])
     assert _has_moe_cache(cmd), cmd
-    # Studio's emitted --fit-ctx beats an inherited one.
     monkeypatch.setenv("LLAMA_ARG_FIT_CTX", "4096")
     _backend, cmd = _cache_launch(tmp_path, caps = caps, n_ctx = 8192)
     assert _has_moe_cache(cmd), cmd
@@ -6446,9 +6253,6 @@ def test_the_cache_switch_on_still_needs_an_eligible_launch(tmp_path, _moe_cache
 
 
 def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
-    """A compute buffer that grows by ``raise_cost_gib`` from the default micro-batch
-    to the expert-spill one, like gemma-4's 364 -> 616 MiB (plus host share)."""
-
     def estimate(
         self,
         *,
@@ -6468,14 +6272,13 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 @pytest.mark.parametrize(
     "free_mib, ubatch, cached",
     [
-        # ~25% resident, the full raise costs ~27% and no cache would serve it: the smaller raise
-        # (only the full one grows this compute buffer) keeps the experts, split.
+        # ~25% resident: the full raise costs ~27% and no cache serves it, so a smaller raise.
         (11_000, "1536", False),
-        # ~44% resident, the full raise would cost ~15%, but the expert cache serves what it evicts.
+        # ~44% resident: the raise costs ~15%, but the expert cache serves what it evicts.
         (14_000, "2048", True),
-        # ~70% resident, the raise costs ~10% or less: raised, and 63% is in the band.
+        # ~70% resident: the raise costs at most ~10%, and 63% is in the cache band.
         (18_000, "2048", True),
-        # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
+        # ~83% resident: after the raise 77% is above the cache band, so split.
         (20_000, "2048", False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
@@ -6508,7 +6311,7 @@ def test_no_raise_when_neither_a_smaller_one_nor_the_cache_keeps_the_experts(
 def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
     tmp_path, _moe_cache_host, monkeypatch, partials, ubatch
 ):
-    # The tight_cache plan, on a host whose RAM cannot pin the experts: no cache serves the raise.
+    # This RAM cannot pin the experts, so no cache serves the raise.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], ram_gib = 24)
@@ -6528,7 +6331,7 @@ def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
 ):
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
-    # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
+    # The cache is pinned-only, so under mmap it never serves the raise.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load_kwargs)
@@ -6544,7 +6347,6 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     tmp_path, _moe_cache_host, monkeypatch, partials, fallback
 ):
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
-    # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
@@ -6556,7 +6358,6 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     assert _ubatch_values(retry) == [fallback], retry
     # Pure: a caller may discard the result.
     assert repr(backend._moe_spill_batch_tokens) == tokens_before
-    # The CPU replay still finds and undoes the raise after the swap.
     assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
 
 
@@ -6564,7 +6365,7 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
 def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
     tmp_path, _moe_cache_host, monkeypatch, mode
 ):
-    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, which fails the uncached 10% loss bound.
+    # -ub 1024 keeps 80-90% of the cache's room, which fails the uncached 10% loss bound.
     monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", (1024,))
 
@@ -6589,7 +6390,7 @@ def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
 
 
 def _qwen4_dflash_drafter():
-    """The Qwen4-35B-A3B DFlash Q8_0 sidecar, dims read off its published GGUF header."""
+    """Dims are read off the published Qwen4-35B-A3B DFlash Q8_0 GGUF header."""
     db = LlamaCppBackend.__new__(LlamaCppBackend)
     for attr in (
         "_context_length",
@@ -6629,7 +6430,7 @@ def _qwen4_dflash_drafter():
 @pytest.mark.parametrize(
     "drafter, draft_ub_priced, ubatch",
     [
-        # The drafter's prompt graph grows with -ub: on this 16 GB card, 2048 and 1536 break the cache-room rule.
+        # On this 16 GB card the drafter's graph makes -ub 2048 and 1536 break the cache-room rule.
         (True, True, ["1024"]),
         (True, False, ["2048"]),
         (False, True, ["2048"]),
@@ -6702,7 +6503,7 @@ def test_a_spilled_qwen4_prices_the_dflash_prompt_graph_in_the_raise(
 
 @pytest.mark.parametrize(
     "cache_switch, cached",
-    # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
+    # The raise costs about 5% of experts, under the 10% rule.
     [("auto", True), ("off", False)],
     ids = ["cache_takes_the_raise", "split_takes_the_raise"],
 )
@@ -6726,7 +6527,7 @@ def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch
 ):
-    """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
+    """gemma-4's vision projector needs -ub 1120."""
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
@@ -6737,7 +6538,7 @@ def test_a_skipped_raise_keeps_the_projector_micro_batch(
 
 
 def test_the_v0_1_905_workaround_args_are_honoured(tmp_path, _moe_cache_host):
-    """``--moe-cache-mib 0 -ub 512``, the workaround users ran on v0.1.906."""
+    """This is the workaround users ran on v0.1.906."""
     backend, cmd = _cache_launch(tmp_path, extra_args = ["--moe-cache-mib", "0", "-ub", "512"])
 
     assert backend._moe_cache_flags == []
@@ -6748,7 +6549,6 @@ def test_the_v0_1_905_workaround_args_are_honoured(tmp_path, _moe_cache_host):
 def test_the_spill_ubatch_switch(tmp_path, _moe_cache_host, monkeypatch):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
 
-    # Auto skips the raise at 11,000 MiB free and keeps it at 18,000 (see above).
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
     assert _ubatch_values(cmd) == ["2048"], cmd
@@ -6759,7 +6559,6 @@ def test_the_spill_ubatch_switch(tmp_path, _moe_cache_host, monkeypatch):
 
 
 def test_both_switches_on_restore_the_ungated_launch(tmp_path, _moe_cache_host, monkeypatch):
-    """v0.1.906: the cache and the 2048 micro-batch on any eligible spill."""
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
@@ -6852,7 +6651,6 @@ def test_every_retry_drops_the_moe_cache_first():
 
     backend._moe_cache_flags = list(_MOE_CACHE)
     assert backend._drop_moe_cache(argv, "test") == argv[:-2]
-    # The CPU replay hands back the uncached argv as well.
     assert backend._drop_moe_cache(argv[:-2], "test") == argv[:-2]
 
 
@@ -6942,7 +6740,6 @@ def test_a_cache_crash_retries_once_without_the_cache(
 def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The raised micro-batch's compute buffer did not fit: same launch at the default first."""
     _ubatch_sized_compute_buffer(monkeypatch, 0.4)
     crash_line = "llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers"
     spawned = []
@@ -6991,7 +6788,6 @@ def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
     assert _ubatch_values(spawned[0]) == ["2048"], spawned[0]
     assert len(spawned) >= 2, spawned
     assert _ubatch_values(spawned[1]) == [], spawned[1]
-    # Only the micro-batch changes: the expert cache and the rest of the launch stay.
     assert _has_moe_cache(spawned[1]), spawned[1]
 
 
@@ -7003,8 +6799,7 @@ def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
 def test_an_unpriced_raise_is_priced_against_the_card(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, ubatch
 ):
-    """No resident-share price (manual layers, several cards): the raise's extra compute buffer
-    must fit a slice of the card; the largest micro-batch that does wins."""
+    """With no resident-share price, the raise's extra compute buffer must fit a slice of the card."""
 
     def estimate(
         self,
@@ -7025,8 +6820,7 @@ def test_an_unpriced_raise_is_priced_against_the_card(
 
 
 def test_no_raise_pushes_the_dense_weights_off_the_card(tmp_path, _moe_cache_host, monkeypatch):
-    """Nothing resident before or after reads as no loss; the raise must still leave the dense
-    weights room (a 1M context's ub 2048 buffer did not, and the load failed)."""
+    """Nothing resident before or after reads as no loss, yet the dense weights still need room."""
 
     def estimate(
         self,
@@ -7059,8 +6853,6 @@ _QWEN38_EXPERTS = int(37.11 * _GIB)
 
 
 class _RamStub:
-    """Only what the load-mode predicate touches."""
-
     def __init__(self, avail_mib):
         self._avail_mib = avail_mib
 
@@ -7100,11 +6892,8 @@ def test_a_lazily_read_table_is_not_pinned_ram(monkeypatch):
     import utils.hardware as hardware
 
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
-    # 67.55 + 1 GiB against 14.5 GiB of VRAM leaves 54 GiB for 28 GiB of RAM: mmap.
     assert _qwen38_mode(0) is None
-    # Without the 26.82 GiB table: 41.7 GiB, 27.2 GiB of RAM, which fits pinned.
     assert _qwen38_mode(_QWEN38_PLE) == LlamaCppBackend._FIT_LOAD_MODE
-    # The cache needs all 37.11 GiB of experts pinned: pinned without it.
     assert _qwen38_mode(_QWEN38_PLE, host_only_bytes = _QWEN38_EXPERTS) is None
 
 
@@ -7113,16 +6902,14 @@ def test_a_lazily_read_table_is_not_pinned_ram(monkeypatch):
     [
         ("qwen4exp", _QWEN38_PLE, [], {}, _QWEN38_PLE),
         ("gemma4", _QWEN38_PLE, [], {}, _QWEN38_PLE),
-        # Another architecture's table of the same name is read like any tensor.
         ("qwen3moe", _QWEN38_PLE, [], {}, 0),
-        # At or under 4 GiB, auto loads it normally; explicit "on" modes read it lazily anyway.
+        # At or under 4 GiB, auto loads it normally; explicit "on" modes read it lazily.
         ("qwen4exp", 4 * _GIB, [], {}, 0),
         ("qwen4exp", 4 * _GIB, ["-lzm", "on"], {}, 4 * _GIB),
         ("qwen4exp", 4 * _GIB, ["-lzm", "on-direct"], {}, 4 * _GIB),
         ("qwen4exp", _QWEN38_PLE, ["-lzm", "off"], {}, 0),
         ("qwen4exp", _QWEN38_PLE, ["--lazy-mode=off"], {}, 0),
         ("qwen4exp", _QWEN38_PLE, [], {"LLAMA_ARG_LAZY_MODE": "off"}, 0),
-        # Last wins over the env twin.
         (
             "qwen4exp",
             _QWEN38_PLE,
@@ -7150,13 +6937,10 @@ def test_lazy_table_bytes(arch, size, extra_args, env, expected):
     caps = {"supports_lazy_mode": True}
     got = backend._lazy_read_host_bytes("/m.gguf", caps = caps, extra_args = extra_args, env = env)
     assert got == expected
-    # A build without lazy reads loads every tensor.
     assert backend._lazy_read_host_bytes("/m.gguf", caps = {}, extra_args = extra_args, env = env) == 0
 
 
 def _write_tensor_gguf(path, architecture, tensors):
-    """A GGUF with real tensor infos (name, dims, ggml_type) and F32 data packed back to back."""
-
     def string(value):
         data = value.encode()
         return struct.pack("<Q", len(data)) + data
@@ -7197,7 +6981,6 @@ def test_the_header_scan_sums_shards(tmp_path):
     assert arch == "qwen4exp"
     assert named == {"per_layer_token_embd.weight": 8 * 4 * 4}
     assert experts == 2 * 4 * 4 * 2 * 4
-    # A missing shard reads as unknown, which discounts nothing.
     (tmp_path / "m-00002-of-00002.gguf").unlink()
     assert LlamaCppBackend()._gguf_tensor_scan(str(tmp_path / "m-00001-of-00002.gguf")) is None
 
@@ -7205,10 +6988,8 @@ def test_the_header_scan_sums_shards(tmp_path):
 def test_a_resident_table_that_crowds_out_the_pinned_experts_is_read_lazily_for_the_cache(
     tmp_path, _moe_cache_host
 ):
-    """RAM fits either the table or pinned experts: read the table lazily (no --lazy-mode off)."""
     lazy = {"per_layer_token_embd.weight": 8 * _GIB}
-    # 32 GiB with 20 GiB of experts on the 20,000 MiB card: pinning the experts needs
-    # 20 + 8 (prompt cache) beside the 8 GiB table, more than 34 GiB of RAM.
+    # Pinning 20 GiB experts, 8 GiB prompt cache and the 8 GiB table needs over 34 GiB RAM.
     shape = dict(lazy = lazy, arch = "qwen4exp", size_gib = 32, expert_gib = 20)
     backend, cmd = _cache_launch(tmp_path, ram_gib = 34, **shape)
 
@@ -7218,13 +6999,11 @@ def test_a_resident_table_that_crowds_out_the_pinned_experts_is_read_lazily_for_
     assert "--lazy-mode" not in cmd and backend._lazy_mode_flags == [], cmd
     assert backend._moe_cache_flags == _MOE_CACHE
 
-    # With the RAM for both, the table stays resident beside the pinned cache.
     backend, cmd = _cache_launch(tmp_path, ram_gib = 256, **shape)
     assert _has_moe_cache(cmd) and _load_mode(cmd) == "none", cmd
     assert cmd[cmd.index("--lazy-mode") + 1] == "off", cmd
     assert backend._lazy_mode_flags == ["--lazy-mode", "off"]
 
-    # Too little RAM even with a lazy table: no cache; the table matches a build without one.
     no_cache = dict(_CACHE_CAPS_ON, supports_moe_cache = False, supports_moe_cache_auto = False)
     reference, reference_cmd = _cache_launch(tmp_path, ram_gib = 26, caps = no_cache, **shape)
     backend, cmd = _cache_launch(tmp_path, ram_gib = 26, **shape)
@@ -7245,8 +7024,7 @@ def test_a_resident_table_that_crowds_out_the_pinned_experts_is_read_lazily_for_
 def test_a_user_mmap_keeps_the_resident_table_when_the_cache_stays_off(
     tmp_path, _moe_cache_host, monkeypatch, cell, kwargs, env
 ):
-    """The lazy table is only worth it for the cache: a user's mmap keeps the cache off
-    (it needs a pinned load), so --lazy-mode off and the resident table must stay."""
+    """The cache needs a pinned load, so a user's mmap keeps it off and the table resident."""
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     lazy = {"per_layer_token_embd.weight": 8 * _GIB}
@@ -7260,7 +7038,6 @@ def test_a_user_mmap_keeps_the_resident_table_when_the_cache_stays_off(
 
 
 def test_the_launch_discounts_the_lazy_table(tmp_path, _moe_cache_host):
-    """A 20 GiB MoE fits 8 GiB VRAM and 12 GiB RAM only if the lazy 12 GiB table is excluded."""
     plain = _cache_launch(
         tmp_path,
         ram_gib = 12,
@@ -7275,13 +7052,11 @@ def test_the_launch_discounts_the_lazy_table(tmp_path, _moe_cache_host):
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, caps = no_auto, **card)
     assert _load_mode(cmd) is None, "qwen3moe does not mark the table lazy"
 
-    # The prompt cache is off so only the table decides: a pinned load has to leave room for the
-    # cache it would grow into, and 12 GiB cannot hold the 8 GiB default beside the weights.
+    # The prompt cache is off so only the table decides whether a pinned load fits.
     _b, cmd = _cache_launch(
         tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, cache_ram = 0, **card
     )
     assert _load_mode(cmd) == "none", cmd
-    # And "-lzm off" makes it an ordinary tensor again.
     _b, cmd = _cache_launch(
         tmp_path,
         ram_gib = 12,
@@ -7298,7 +7073,6 @@ def test_the_launch_discounts_the_lazy_table(tmp_path, _moe_cache_host):
 def test_the_cache_admission_counts_the_experts_once(
     tmp_path, _moe_cache_host, monkeypatch, ram_gib, cached
 ):
-    """Counting experts twice (model_size plus RAM) refused a 60 GiB host; the RAM admission decides."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     backend, cmd = _cache_launch(
         tmp_path,
@@ -7310,7 +7084,6 @@ def test_the_cache_admission_counts_the_experts_once(
         arch = "qwen4exp",
     )
 
-    # Pinned either way: the cache never demotes a pinned load.
     assert _load_mode(cmd) == "none", cmd
     assert _has_moe_cache(cmd) is cached, cmd
     assert backend._moe_cache_flags == (_MOE_CACHE if cached else [])
@@ -7320,11 +7093,7 @@ def test_the_cache_admission_counts_the_experts_once(
 def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
     tmp_path, _moe_cache_host, monkeypatch, ram_gib, cached
 ):
-    """Qwen3.8-Flash-Next IQ1_S on one 16 GiB card, end to end with the real host-RAM
-    preflight. The fit leaves the 26.82 GiB lazy table out and picks "none"; the
-    preflight charged the whole 67.55 GiB file, read a shortfall, and the pageable
-    rewrite took the pinned mode (and with it the cache) back out. Forced on: ~13% of
-    the experts stay resident, below the band, so auto keeps the split here."""
+    """Forced on: about 13% of experts stay resident, below the band, so auto would keep the split."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     backend, cmd = _cache_launch(
         tmp_path,
@@ -7343,7 +7112,6 @@ def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
 
 
 def test_the_host_guard_still_charges_a_table_read_in_full(tmp_path, _moe_cache_host):
-    """Under "-lzm off" the table is an ordinary tensor: the same host is short."""
     _backend, cmd = _cache_launch(
         tmp_path,
         size_gib = _QWEN38_TOTAL / _GIB,
@@ -7360,7 +7128,6 @@ def test_the_host_guard_still_charges_a_table_read_in_full(tmp_path, _moe_cache_
 
 
 def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host, monkeypatch):
-    """Without mmap, llama.cpp turns lazy auto off, so an iGPU child gets no lazy discount."""
     monkeypatch.setattr(LlamaCppBackend, "_lazy_auto_resolves_off", lambda self, **_kw: True)
     lazy = {"per_layer_token_embd.weight": 12 * _GIB}
     no_auto = dict(_CACHE_CAPS_ON, supports_moe_cache_auto = False)
@@ -7368,7 +7135,6 @@ def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host
     card = dict(memory = _EIGHT_GIB_CARD)
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, **card)
     assert _load_mode(cmd) is None, cmd
-    # An explicit "on" is read lazily on any device (prompt cache off, as above).
     _b, cmd = _cache_launch(
         tmp_path,
         ram_gib = 12,
@@ -7457,7 +7223,6 @@ def test_lazy_auto_resolves_off_only_where_llama_cpp_does(
 
 
 def _mixed_cuda_soc_host(monkeypatch):
-    """A discrete card (0) beside an integrated SoC GPU (1) on a CUDA build."""
     for name, value in (
         ("_rocm_unified_memory_gpu_ids", set()),
         ("_integrated_cuda_gpu_ids", {1}),
@@ -7520,7 +7285,7 @@ def _apu_qwen38(
 def test_a_mixed_cuda_host_keeps_the_lazy_discount_through_the_preflight(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs
 ):
-    """No --device list. The prompt cache is off so only the lazy discount decides the pin."""
+    """The prompt cache is off so only the lazy discount decides the pin."""
     _mixed_cuda_soc_host(monkeypatch)
     backend, cmd = _mixed_cuda_launch(tmp_path, host_guard = True, cache_ram = 0, **load_kwargs)
     assert _load_mode(cmd) == "none", cmd
@@ -7528,7 +7293,6 @@ def test_a_mixed_cuda_host_keeps_the_lazy_discount_through_the_preflight(
 
 
 def test_an_explicit_device_list_naming_an_igpu_turns_lazy_auto_off(monkeypatch):
-    """A real --device list is used as given, iGPU included, so ANY integrated device turns auto off."""
     _mixed_cuda_soc_host(monkeypatch)
     off = LlamaCppBackend()._lazy_auto_resolves_off
     kw = dict(
@@ -7556,7 +7320,6 @@ def test_an_explicit_device_list_naming_an_igpu_turns_lazy_auto_off(monkeypatch)
 
 
 def test_an_explicit_pick_reaches_every_lazy_decision(tmp_path, _moe_cache_host, monkeypatch):
-    """gpu_ids becomes the child's selection, so every lazy decision of the fit must see it."""
     _mixed_cuda_soc_host(monkeypatch)
     seen = []
     real = LlamaCppBackend._lazy_auto_resolves_off
@@ -7572,7 +7335,7 @@ def test_an_explicit_pick_reaches_every_lazy_decision(tmp_path, _moe_cache_host,
 
 
 def test_split_mode_none_checks_only_the_main_device(monkeypatch):
-    """-sm none keeps only devices[main_gpu] of the model list (src/llama.cpp llama_prepare_model_devices)."""
+    """See src/llama.cpp llama_prepare_model_devices."""
     _mixed_cuda_soc_host(monkeypatch)
     off = LlamaCppBackend()._lazy_auto_resolves_off
     vk = dict(
@@ -7598,7 +7361,6 @@ def test_split_mode_none_checks_only_the_main_device(monkeypatch):
 
 
 def test_the_apu_guard_reads_the_childs_device_list(tmp_path, monkeypatch):
-    """APU 0 beside a discrete card 1, the user naming the APU with --device ROCm0."""
     monkeypatch.setattr(
         LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: [0, 1])
     )
@@ -7617,7 +7379,6 @@ def test_the_apu_guard_reads_the_childs_device_list(tmp_path, monkeypatch):
 
 
 def test_the_arch_crash_retry_prices_ram_against_its_own_mask():
-    """The retry's RAM checks run after its mask / device / split rewrites and see the retry argv and env."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -7640,7 +7401,7 @@ def test_the_arch_crash_retry_prices_ram_against_its_own_mask():
 
 
 def test_tensor_mode_checks_every_visible_device(monkeypatch):
-    """--split-mode tensor builds one Meta device from every visible GPU, mmap only if all members support it (ggml-backend-meta.cpp)."""
+    """See ggml-backend-meta.cpp: tensor mode mmaps only if every member device supports it."""
     _mixed_cuda_soc_host(monkeypatch)
     off = LlamaCppBackend()._lazy_auto_resolves_off
     cuda = dict(
@@ -7661,7 +7422,6 @@ def test_tensor_mode_checks_every_visible_device(monkeypatch):
 
 
 def test_a_mixed_tensor_launch_prices_the_lazy_table(tmp_path, _moe_cache_host, monkeypatch):
-    """Manual tensor parallelism over a discrete card and an integrated SoC, asking for --load-mode none."""
     _mixed_cuda_soc_host(monkeypatch)
     monkeypatch.setattr(
         LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda gpu_indices = None: 2)
@@ -7794,9 +7554,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():
-    """Under the opt-out the oversized reading re-prices the shortfall with its neighbouring preflight's RAM figure."""
     import inspect
-
     src = inspect.getsource(LlamaCppBackend.load_model)
     for name, snapshot in (
         ("def _launch_is_oversized()", "avail_mib = _preflight_avail_mib"),
@@ -7809,9 +7567,6 @@ def test_the_oversized_readings_share_their_preflights_ram_snapshot():
 
 @pytest.mark.parametrize("lazy_args, warned", [(["-lzm", "on"], False), ([], True)])
 def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_args, warned):
-    """A 64.6 GiB model with a 26.82 GiB table on an APU with 46 GiB of RAM. "-lzm on"
-    leaves the table on disk, so the unmapped load fits; auto is off on an APU, so the
-    whole file loads and the guard still warns. The mode is the user's either way."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -7833,7 +7588,6 @@ def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_
 
 @pytest.mark.parametrize("memory", [[(0, 60_000, 60_000)], []], ids = ["probed", "failed_probe"])
 def test_a_failed_gpu_probe_keeps_the_apu_guard_pricing_the_table(tmp_path, monkeypatch, memory):
-    """An empty inventory on a ROCm APU still launches a HIP child, where auto is off, so the guard charges the table."""
     backend, gguf = _apu_qwen38(tmp_path, monkeypatch, gguf_gb = 73.45, avail_gib = 58, memory = memory)
 
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none"])["cmd"]
@@ -7847,11 +7601,9 @@ def test_a_failed_gpu_probe_keeps_the_apu_guard_pricing_the_table(tmp_path, monk
     [
         ("--lazy-mode", ["-lzm", "off"], {}, 0),
         ("--lazy-mode", [], {"LLAMA_ARG_LAZY_MODE": "off"}, 0),
-        # The old spelling's env twin is not read by a renamed build.
         ("--lazy-mode", [], {"LLAMA_ARG_TENSOR_READ_LAZY": "off"}, _QWEN38_PLE),
         ("--tensor-read-lazy", ["--tensor-read-lazy", "off"], {}, 0),
         ("--tensor-read-lazy", [], {"LLAMA_ARG_TENSOR_READ_LAZY": "off"}, 0),
-        # Nor the new one's by a build from before the rename.
         ("--tensor-read-lazy", [], {"LLAMA_ARG_LAZY_MODE": "off"}, _QWEN38_PLE),
     ],
     ids = [
@@ -7881,8 +7633,6 @@ def _write_writer_gguf(
     *,
     split_max_tensors = 0,
 ):
-    """``tensors``: (name, numpy array, raw ggml type or None) each, written by
-    gguf-py's own writer, split llama.cpp-style when ``split_max_tensors`` is set."""
     import gguf
 
     writer = gguf.GGUFWriter(path, "qwen4exp", split_max_tensors = split_max_tensors)
@@ -7929,7 +7679,6 @@ def test_the_header_scan_reads_writer_output(tmp_path, monkeypatch):
     assert named == {"per_layer_token_embd.weight": 8 * 16 * 4}
     assert expected_experts <= experts < expected_experts + 2 * gguf.GGUF_DEFAULT_ALIGNMENT
 
-    # A missing shard reads as unknown, which discounts nothing.
     (tmp_path / shards[1]).unlink()
     assert LlamaCppBackend()._gguf_tensor_scan(first) is None
 
@@ -7939,12 +7688,11 @@ def test_the_header_scan_refuses_what_it_cannot_parse(tmp_path):
         tmp_path / "v1.gguf", "qwen4exp", [("per_layer_token_embd.weight", (8, 4), 0)]
     )
     data = bytearray(path.read_bytes())
-    # GGUF v1 used 32-bit counts: nothing is read from it.
+    # GGUF v1 used 32-bit counts.
     data[4:8] = struct.pack("<I", 1)
     path.write_bytes(bytes(data))
     assert LlamaCppBackend._gguf_scan_tensor_bytes(str(path)) == (None, {}, 0)
 
-    # An unknown KV value type has no size to skip, so the scan gives up.
     header = struct.pack("<IIQQ", 0x46554747, 3, 0, 1)
     header += struct.pack("<Q", 3) + b"odd" + struct.pack("<I", 99) + b"\0" * 8
     bad = tmp_path / "bad.gguf"
@@ -7975,7 +7723,7 @@ def _mixed_host_launch(
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(rocm))
     )
-    # The carve-out query reads torch's devices; a GPU-less host answers None (unknown) and so does this one.
+    # A GPU-less host answers None (unknown) to the torch carve-out query, so fake that.
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_selected_pool_mib", staticmethod(lambda gpu_indices = None: None)
     )
@@ -8016,8 +7764,7 @@ def _mixed_host_launch(
 def test_auto_placement_prefers_a_discrete_gpu_that_holds_the_model(
     tmp_path, monkeypatch, memory, rocm, cuda, expected, path
 ):
-    # Auto context: at a native context the dGPU holds in full (it would cap 131K, which the
-    # APU holds, and then the base walk wins: see the Auto-context tests below).
+    # The dGPU holds this native context in full, so the Auto-context floor does not apply.
     got = _mixed_host_launch(
         tmp_path,
         monkeypatch,
@@ -8035,11 +7782,9 @@ def test_auto_placement_prefers_a_discrete_gpu_that_holds_the_model(
 @pytest.mark.parametrize(
     "memory, rocm, gguf_gb, gpu_ids, expected",
     [
-        # Homogeneous hosts: most usable VRAM wins, as before.
         ([(0, 10_000, 16_384), (1, 16_000, 16_384)], (), 8, None, "1"),
         ([_APU, (1, 30_000, 0)], {0, 1}, 8, None, "0"),
         ([_APU, _DGPU], {0}, 20, None, "0"),
-        # User pick / mask leaving only the APU.
         ([_APU, _DGPU], {0}, 8, [0], "0"),
         ([_APU, _DGPU], {0}, 8, [0, 1], "0"),
         ([_APU], {0}, 8, None, "0"),
@@ -8078,7 +7823,6 @@ def _mixed_drafter_launch(
     slots = 1,
     apu_free = 60_000,
 ):
-    """14 GiB target and a sidecar drafter; the dGPU holds the target alone at native context."""
     gb, mib = 1024**3, 1024 * 1024
     monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0}))
     monkeypatch.setattr(
@@ -8122,8 +7866,7 @@ def _mixed_drafter_launch(
 
 @pytest.mark.parametrize("slots", [1, 4])
 def test_the_drafter_probe_does_not_give_up_what_the_base_walk_keeps(tmp_path, monkeypatch, slots):
-    # The APU holds target and drafter at full context and every default slot, so the discrete tier
-    # does not win; the launch matches the pick before issue 14372.
+    # The APU holds target and drafter at full context and all default slots, so it keeps the load.
     _dev, ctx_off, _cmd = _mixed_drafter_launch(tmp_path, monkeypatch, speculative_type = "off")
     dev, ctx, cmd = _mixed_drafter_launch(
         tmp_path, monkeypatch, speculative_type = "auto", slots = slots
@@ -8135,8 +7878,7 @@ def test_the_drafter_probe_does_not_give_up_what_the_base_walk_keeps(tmp_path, m
 
 
 def test_the_drafter_probe_keeps_the_placement_with_more_slots(tmp_path, monkeypatch):
-    # Slot count decides: neither card holds the drafter at four slots; the APU keeps three and the
-    # dGPU one, matching the pick before issue 14372.
+    # Neither card holds the drafter at four slots; the APU keeps three and the dGPU one.
     dev, ctx, cmd = _mixed_drafter_launch(
         tmp_path, monkeypatch, speculative_type = "auto", slots = 4, apu_free = 26_000
     )
@@ -8144,7 +7886,6 @@ def test_the_drafter_probe_keeps_the_placement_with_more_slots(tmp_path, monkeyp
     assert ctx == 32_768
     assert "--model-draft" in cmd
     assert int(cmd[cmd.index("--parallel") + 1]) == 3
-    # Where both keep the same single slot, the tier still wins.
     dev, _ctx, cmd = _mixed_drafter_launch(
         tmp_path, monkeypatch, speculative_type = "auto", slots = 4, apu_free = 25_000
     )
@@ -8169,7 +7910,7 @@ def test_cuda_integrated_ids_join_pci_rows_only_under_pci_bus_order(tmp_path, mo
 
 
 def test_split_aware_discrete_tier_falls_back_to_the_base_pick():
-    # Two dGPUs pool at the single-device rate, not as a split; the APU alone holds the model.
+    # Two dGPUs are pooled at the single-device rate, not the split rate.
     mib = 1024 * 1024
     gpus = [(0, 12_000), (1, 12_000), (2, 21_000)]
     kw = dict(usable_fraction = 1.0, split_extra_bytes = 2_000 * mib)
@@ -8181,7 +7922,6 @@ def test_split_aware_discrete_tier_falls_back_to_the_base_pick():
         )
         == base
     )
-    # A discrete split that holds it at the split rate still wins.
     assert LlamaCppBackend._select_gpus_split_aware(
         16_000 * mib, gpus, integrated = frozenset({2}), **kw
     ) == ([0, 1], False)
@@ -8223,13 +7963,11 @@ def test_discrete_tier_subset_is_not_charged_host_checkpoints(tmp_path, monkeypa
         native = 32_768,
     )
     assert got == "1"
-    # The APU candidate makes the pool pay; the dGPU-only subset does not.
     dgpu = [ckpts for budget, ckpts in seen if budget < 16_384]
     assert dgpu and all(ckpts == 0 for ckpts in dgpu)
 
 
 def _host_projector_launch(tmp_path, monkeypatch, memory, rocm, gguf_gb):
-    """Explicit 8K vision load whose 3 GiB projector the user keeps on the CPU."""
     gb = 1024**3
 
     def setup(backend):
@@ -8252,12 +7990,10 @@ def _host_projector_launch(tmp_path, monkeypatch, memory, rocm, gguf_gb):
 
 
 def test_explicit_ctx_discrete_tier_is_not_charged_a_host_projector(tmp_path, monkeypatch):
-    # The projector sits in host RAM: the APU pool pays for it, the dGPU does not.
     assert _host_projector_launch(tmp_path, monkeypatch, [_APU, _DGPU], {0}, 13) == "1"
 
 
 def test_explicit_ctx_host_projector_control_without_integrated_gpu(tmp_path, monkeypatch):
-    # No unified-memory GPU: the larger dGPU wins exactly as before the discrete tier.
     memory = [(0, 60_000, 65_536), _DGPU]
     assert _host_projector_launch(tmp_path, monkeypatch, memory, (), 13) == "0"
 
@@ -8279,13 +8015,11 @@ def test_slot_search_discrete_tier_is_not_charged_host_checkpoints():
         False,
         2,
     )
-    # Control: no integrated GPU prices every candidate with the checkpoints, as before.
     assert backend._slots_that_fit_on_gpu(*args, **kw) == ([0], False, 2)
 
 
 @pytest.mark.parametrize("path", ["filesize", "explicit_ctx"])
 def test_host_projector_is_not_charged_to_the_discrete_tier(tmp_path, monkeypatch, path):
-    # Both the file-size and explicit paths drop the host-RAM projector for the dGPU.
     gb = 1024**3
     # The file-size path carries a larger flat overhead, so a smaller model.
     gguf_gb = 9.5 if path == "filesize" else 13
@@ -8310,12 +8044,10 @@ def test_host_projector_is_not_charged_to_the_discrete_tier(tmp_path, monkeypatc
         )
 
     assert launch([_APU, _DGPU], {0}) == "1"
-    # Control: no integrated GPU, the larger card wins as before.
     assert launch([(0, 60_000, 65_536), _DGPU], ()) == "0"
 
 
 def test_slot_refit_on_narrowed_dgpus_drops_host_only_terms():
-    # The re-fit runs on the dGPU the reduction chose: no checkpoints, no host projector.
     mib = 1024 * 1024
     backend = LlamaCppBackend()
     backend._estimate_compute_buffer_bytes = lambda **k: 1
@@ -8346,7 +8078,6 @@ def test_slot_refit_on_narrowed_dgpus_drops_host_only_terms():
         discrete_host_only_bytes = 2_000 * mib,
         **kw,
     ) == ([1], False, 2)
-    # Controls: no integrated GPU prices every term, as before.
     assert backend._slots_that_fit_on_gpu(*args, ctx_checkpoints = 16, **kw) == (None, True, 2)
     assert backend._slots_that_fit_on_gpu(
         2,
@@ -8364,7 +8095,6 @@ def test_slot_refit_on_narrowed_dgpus_drops_host_only_terms():
 
 
 def test_drafter_slot_search_keeps_the_discrete_placement_checkpoint_free(tmp_path, monkeypatch):
-    # The recorded dGPU placement is re-priced at fewer slots without host checkpoints.
     gb, mib = 1024**3, 1024 * 1024
     monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0}))
     monkeypatch.setattr(
@@ -8448,11 +8178,8 @@ def _shared_host_launch(tmp_path, monkeypatch, memory, rocm, path):
 @pytest.mark.parametrize(
     "memory, rocm, expected",
     [
-        # Only the shared dGPU holds it among discrete cards; base preference applies to all.
         ([_APU, (1, 16_000, 16_384), (2, 4_000, 4_096)], {0}, "0"),
-        # An unshared dGPU that fits still wins over the unshared APU.
         ([_APU, (1, 16_000, 16_384), (2, 16_000, 16_384)], {0}, "2"),
-        # Control: no integrated GPU, base pick.
         ([(0, 60_000, 65_536), (1, 16_000, 16_384), (2, 4_000, 4_096)], (), "0"),
     ],
     ids = ["shared_dgpu_only", "unshared_dgpu", "no_igpu_control"],
@@ -8478,7 +8205,7 @@ def test_select_gpus_discrete_tier_skips_shared_dgpus():
 
 
 def test_projector_preflight_does_not_count_an_apu_as_private_vram(tmp_path, monkeypatch):
-    # APU room is not private VRAM; moving the projector to host lets the dGPU hold the model.
+    # APU room is not private VRAM.
     gb = 1024**3
 
     def setup(backend):
@@ -8500,7 +8227,6 @@ def test_projector_preflight_does_not_count_an_apu_as_private_vram(tmp_path, mon
         )
 
     assert launch([(0, 60_000, 65_536), _DGPU], {0}) == "1"
-    # Control: the same big card as a dGPU keeps the projector there, as before.
     assert launch([(0, 60_000, 65_536), _DGPU], ()) == "0"
 
 
@@ -8540,7 +8266,6 @@ def _mixed_auto_backend(
     gguf_gb,
     rocm = (0,),
 ):
-    """Auto context at a 32K native context; checkpoints cost 512 MiB each on unified memory."""
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(rocm))
     )
@@ -8572,8 +8297,7 @@ def _mixed_auto_backend(
 
 
 def test_a_cap_from_the_discrete_preference_is_not_a_shortfall(tmp_path, monkeypatch):
-    # Auto takes the APU at full context since the capped dGPU context falls below the discrete
-    # floor; a load beside other models then reports no shortfall.
+    # The capped dGPU context is below the discrete floor, so Auto takes the APU.
     backend, gguf = _mixed_auto_backend(tmp_path, monkeypatch, [_APU, _DGPU], 14)
     result = _launch(backend, gguf, n_ctx = 0, refuse_partial_gpu_fit = True)
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0"
@@ -8598,7 +8322,6 @@ def test_a_real_vram_cap_still_refuses_a_partial_fit(tmp_path, monkeypatch, memo
 
 
 def test_the_context_ceiling_covers_a_discrete_auto_launch(tmp_path, monkeypatch):
-    # Host-RAM checkpoints are not charged to the dGPU Auto picks, so the ceiling omits them.
     memory = [(0, 16_000, 16_384), (1, 1_000, 0)]
     backend, gguf = _mixed_auto_backend(tmp_path, monkeypatch, memory, 11, rocm = (1,))
     result = _launch(backend, gguf, n_ctx = 0, ctx_checkpoints = 6)
@@ -8611,7 +8334,6 @@ def test_the_context_ceiling_covers_a_discrete_auto_launch(tmp_path, monkeypatch
 def test_a_capped_dgpu_first_shortfall_matches_a_host_without_an_apu(
     tmp_path, monkeypatch, apu_free, gguf_gb
 ):
-    # The dGPU ranks first either way, so the shortfall answer must not depend on the APU.
     from core.inference.llama_cpp import GpuMemoryShortError
 
     def outcome(memory, rocm):
@@ -8628,8 +8350,7 @@ def test_a_capped_dgpu_first_shortfall_matches_a_host_without_an_apu(
 
 @pytest.mark.parametrize("flag", [["--device", "ROCm0"], ["--main-gpu", "0"]])
 def test_a_user_device_flag_keeps_host_ram_off_the_dgpu_budget(tmp_path, monkeypatch, flag):
-    # The flag only turns off the discrete-first pick: the dGPU the base pick lands on
-    # still holds no host-RAM checkpoints, so the context matches the flagless load.
+    # A device flag only disables discrete-first; the dGPU still holds no host-RAM checkpoints.
     memory = [(0, 16_000, 16_384), (1, 1_000, 0)]
 
     def launch(**kw):
@@ -8641,8 +8362,7 @@ def test_a_user_device_flag_keeps_host_ram_off_the_dgpu_budget(tmp_path, monkeyp
 
 
 def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, monkeypatch):
-    # An iGPU ranked between two dGPUs: the dGPU-only tier pools a small second card, which Auto
-    # caps to its replicated reserve; the published ceiling must apply the same cap.
+    # Auto caps the pooled small second card to its replicated reserve; the ceiling must too.
     memory = [(0, 12_000, 16_384), (1, 300, 0), (2, 2_000, 2_200)]
     backend, gguf = _mixed_auto_backend(tmp_path, monkeypatch, memory, 11, rocm = (1,))
     monkeypatch.setattr(
@@ -8663,8 +8383,7 @@ def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, m
 
 @pytest.mark.parametrize("flag", [None, ["--device", "ROCm0"], ["--main-gpu", "0"]])
 def test_the_context_ceiling_starts_at_a_forced_gpu_floor(tmp_path, monkeypatch, flag):
-    # A retry that must stay multi-GPU never takes a dGPU-only subset, so its checkpoint-free
-    # context must not set the published ceiling, with or without an explicit device pick.
+    # A forced multi-GPU retry never takes a dGPU-only subset, so it cannot set the ceiling.
     memory = [(0, 1_500, 0), _DGPU]
     backend, gguf = _mixed_auto_backend(tmp_path, monkeypatch, memory, 11)
     kw = {"extra_args": flag} if flag else {}
@@ -8696,7 +8415,7 @@ def test_a_user_device_selection_keeps_the_base_placement(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("path", ["filesize", "auto_ctx", "explicit_ctx"])
 def test_an_unmappable_mask_keeps_the_base_placement(tmp_path, monkeypatch, path):
-    # UUID tokens cannot be mapped back, so ordinal 1 would name physical GPU 1, which is hidden.
+    # UUID tokens cannot be mapped back, so ordinal 1 would name hidden physical GPU 1.
     import torch
 
     monkeypatch.setattr(torch.version, "hip", "6.4.0", raising = False)
@@ -8727,7 +8446,6 @@ def _native_ctx_mixed_launch(
     rocm = (0,),
     **kw,
 ):
-    """Auto context on an APU + dGPU host at a given native context: (mask, launched -c)."""
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(rocm))
     )
@@ -8751,8 +8469,7 @@ def _native_ctx_mixed_launch(
 def test_auto_context_does_not_trade_most_of_the_context_for_the_dgpu(
     tmp_path, monkeypatch, apu_second
 ):
-    # 13 GiB on a 16 GB dGPU leaves room for a few thousand tokens; the APU pool holds the
-    # native 131K. The discrete tier only wins while it keeps 32K (#7624 follow-up).
+    # The discrete tier only wins while it keeps 32K (#7624 follow-up).
     apu, dgpu = (0, 100_000, 0), (1, 16_000, 16_384)
     memory, rocm = (
         ([apu, dgpu], (0,)) if not apu_second else ([(0, 16_000, 16_384), (1, 100_000, 0)], (1,))
@@ -8765,8 +8482,7 @@ def test_auto_context_does_not_trade_most_of_the_context_for_the_dgpu(
 
 
 def test_auto_context_does_not_trade_half_the_context_for_the_dgpu(tmp_path, monkeypatch):
-    # 8 GiB on the 16 GB dGPU holds well over 32K but not the native 131K the APU holds:
-    # any context the dGPU gives up is context the host had before #14372, so the APU wins.
+    # Context the dGPU would give up was available before #14372, so the APU wins.
     mask, ctx, backend = _native_ctx_mixed_launch(
         tmp_path, monkeypatch, [(0, 100_000, 0), _DGPU], gguf_gb = 8, native = 131_072, n_ctx = 0
     )
@@ -8775,7 +8491,6 @@ def test_auto_context_does_not_trade_half_the_context_for_the_dgpu(tmp_path, mon
 
 
 def test_auto_context_keeps_a_dgpu_that_holds_the_base_context(tmp_path, monkeypatch):
-    # The dGPU holds the full native 32K the APU would give: the dGPU wins (speed).
     mask, ctx, backend = _native_ctx_mixed_launch(
         tmp_path, monkeypatch, [(0, 100_000, 0), _DGPU], gguf_gb = 8, native = 32_768, n_ctx = 0
     )
@@ -8786,8 +8501,6 @@ def test_auto_context_keeps_a_dgpu_that_holds_the_base_context(tmp_path, monkeyp
 @pytest.mark.parametrize("apu_total", [0, 131_072])
 @pytest.mark.parametrize("dgpu", [(7_600, 8_192), (11_000, 12_288)])
 def test_auto_discrete_preference_keeps_native_context(tmp_path, monkeypatch, apu_total, dgpu):
-    # The post-merge review's spoof: 6 GiB, native 131072, 64 KiB/token, 256 MiB compute,
-    # four slots. The dGPU capped to ~10K or ~62K before; the APU holds all of it.
     backend, gguf = _mixed_auto_backend(
         tmp_path, monkeypatch, [(0, *dgpu), (1, 100_000, apu_total)], 6, rocm = (1,)
     )
@@ -8809,7 +8522,6 @@ def test_auto_discrete_preference_keeps_native_context(tmp_path, monkeypatch, ap
 
 
 def test_auto_context_keeps_a_dgpu_holding_a_short_native_context(tmp_path, monkeypatch):
-    # A model whose whole native context fits the dGPU still goes there.
     mask, ctx, _b = _native_ctx_mixed_launch(
         tmp_path, monkeypatch, [(0, 100_000, 0), _DGPU], gguf_gb = 13, native = 8_192, n_ctx = 0
     )
@@ -8817,7 +8529,6 @@ def test_auto_context_keeps_a_dgpu_holding_a_short_native_context(tmp_path, monk
 
 
 def test_an_explicit_context_is_not_moved_by_the_auto_context_floor(tmp_path, monkeypatch):
-    # The floor is an Auto rule: an explicit 8K that the dGPU holds stays there.
     mask, ctx, _b = _native_ctx_mixed_launch(
         tmp_path, monkeypatch, [(0, 100_000, 0), _DGPU], gguf_gb = 13, native = 131_072, n_ctx = 8_192
     )
@@ -8825,7 +8536,6 @@ def test_an_explicit_context_is_not_moved_by_the_auto_context_floor(tmp_path, mo
 
 
 def test_the_auto_context_floor_leaves_hosts_without_an_apu_alone(tmp_path, monkeypatch):
-    # Two discrete cards: no tier, so the small-card cap is the base walk's own answer.
     mask, ctx, _b = _native_ctx_mixed_launch(
         tmp_path,
         monkeypatch,
@@ -8848,7 +8558,6 @@ def _explicit_pick_backend(
     memory = ((0, 15_000, 16_384), (1, 1_000, 0)),
     apu = 1,
 ):
-    """A dGPU at ordinal 0 and a 1 GB APU at ordinal 1, 11 GiB model, 32K context."""
     for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
     if mask is not None:
@@ -8876,8 +8585,6 @@ def _explicit_pick_backend(
 
 @pytest.mark.parametrize("how", ["argv", "env"])
 def test_an_explicit_device_pick_keeps_a_host_projector_off_the_dgpu(tmp_path, monkeypatch, how):
-    # --no-mmproj-offload keeps the 4 GiB projector in host RAM: with the discrete tier off
-    # for the explicit pick, the dGPU subset must still not be charged for it.
     monkeypatch.delenv("LLAMA_ARG_DEVICE", raising = False)
     backend, gguf = _explicit_pick_backend(tmp_path, monkeypatch)
     proj = _write_gguf(tmp_path / "mmproj.gguf")
@@ -8905,8 +8612,6 @@ def test_an_explicit_device_pick_keeps_a_host_projector_off_the_dgpu(tmp_path, m
 
 
 def test_an_explicit_device_pick_keeps_host_checkpoints_off_the_dgpu_slots(tmp_path, monkeypatch):
-    # Six host-RAM checkpoints per slot: with or without them the slot search lands on the
-    # dGPU at two slots, fully resident, as it did before the explicit pick turned the tier off.
     def launch(ckpts):
         backend, gguf = _explicit_pick_backend(tmp_path, monkeypatch, checkpoints_per_slot = True)
         _install_slot_scaled_compute(backend)
@@ -8936,8 +8641,6 @@ def test_an_explicit_device_pick_keeps_host_checkpoints_off_the_dgpu_slots(tmp_p
 
 
 def test_an_explicit_pick_discounts_only_a_vetted_dgpu_subset():
-    # The selector discounts host-only bytes only on a subset load_model vetted for ordinal safety;
-    # anything else (or no vetting at all) pays the full price, exactly as without the accounting.
     gib = 1024**3
     full, discrete = 14 * gib, 12 * gib
     gpus = [(0, 13_500), (1, 1_000)]
@@ -8957,8 +8660,6 @@ def test_an_explicit_pick_discounts_only_a_vetted_dgpu_subset():
 
 
 def test_an_explicit_pick_tries_each_discounted_card_before_spreading():
-    # The APU ranks first but cannot hold the full footprint; the discounted dGPU fits alone, so it
-    # wins.
     gib = 1024**3
     full, discrete = 14 * gib, 12 * gib
     gpus = [(0, 13_000), (1, 14_000)]
@@ -8997,8 +8698,7 @@ def _host_projector_explicit_launch(tmp_path, monkeypatch, *, extra, **layout):
 
 
 def test_a_reordered_mask_keeps_the_users_card_under_the_host_discount(tmp_path, monkeypatch):
-    # Mask 1,0 maps ordinal 0 to physical 1: a discount pins the dGPU there, but no discount narrows
-    # onto it when the APU occupies that slot.
+    # Mask 1,0 maps ordinal 0 to physical 1.
     dgpu_first = dict(memory = ((0, 1_000, 0), (1, 15_000, 16_384)), apu = 0, mask = "1,0")
     assert _host_projector_explicit_launch(
         tmp_path, monkeypatch, extra = ["--main-gpu", "0"], **dgpu_first
@@ -9015,8 +8715,7 @@ def test_a_reordered_mask_keeps_the_users_card_under_the_host_discount(tmp_path,
     [["--main-gpu", "1"], ["--device", "ROCm1"], ["--device", "ROCm0,ROCm1"]],
 )
 def test_a_flag_naming_the_second_ordinal_keeps_both_cards(tmp_path, monkeypatch, extra):
-    # The user's flags reach ordinal 1, so a discounted launch on ordinal 0 alone would leave
-    # their device pointing at nothing (or another card): the discount needs the whole prefix.
+    # The flags reach ordinal 1, so the discount needs the whole prefix, not ordinal 0 alone.
     mask, _fit = _host_projector_explicit_launch(tmp_path, monkeypatch, extra = extra)
     assert mask != "0"
 
@@ -9044,8 +8743,7 @@ def test_the_explicit_device_ordinals_needed_reads_flags_and_env(monkeypatch):
 
 @pytest.mark.parametrize("via_env", [False, True])
 def test_a_cpu_only_device_pick_gets_no_host_discount(tmp_path, monkeypatch, via_env):
-    # "--device none" (or LLAMA_ARG_DEVICE=none) runs the child on the CPU, like "--device cpu":
-    # no GPU subset may be priced lighter, so the load is not pinned onto the dGPU.
+    # "--device none" runs on the CPU, so no GPU subset may be priced lighter.
     if via_env:
         monkeypatch.setenv("LLAMA_ARG_DEVICE", "none")
     extra = [] if via_env else ["--device", "none"]
@@ -9058,8 +8756,7 @@ def test_a_cpu_only_device_pick_gets_no_host_discount(tmp_path, monkeypatch, via
 
 
 def test_the_checkpoint_discount_removes_only_the_checkpoints():
-    # kv(ckpts) - kv(0) is evaluated at the same context, so the dGPU is spared the host
-    # snapshots and nothing else: the slot count matches a load with no checkpoints at all.
+    # kv(ckpts) - kv(0) must be evaluated at the same context.
     from .test_ctx_checkpoint_host_budget import QWEN38_27B
 
     mib = 1024 * 1024
@@ -9093,7 +8790,6 @@ def test_the_checkpoint_discount_removes_only_the_checkpoints():
     ids = ["igpu-auto", "user-none"],
 )
 def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
-    """The iGPU note must not claim the user asked for an unmapped load."""
     backend = LlamaCppBackend()
     apu_msg = "This model needs about 70 GB but only about 60 GB of memory is available."
     backend._last_load_warning = apu_msg + note
@@ -9195,7 +8891,6 @@ def test_use_all_gpus_env_stays_inside_the_picker_selection(tmp_path, monkeypatc
 def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
     tmp_path, monkeypatch, cache_type_kv, keeps
 ):
-    """Auto may step f16 KV to q8_0 after the check; a user-set type is never stepped."""
     monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
     backend._estimate_kv_cache_bytes = lambda ctx, kv = None, *a, **k: int(

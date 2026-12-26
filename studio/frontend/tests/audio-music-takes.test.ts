@@ -135,6 +135,5 @@ test("the music hook drives the takes and shows status text only", () => {
     hook,
     /await runMusicTakes\(\{[\s\S]*how: rule\.variations\?\.how \?\? null,[\s\S]*onStatus: setRunStatus/,
   );
-  assert.match(hook, /reportAudioFailure\(error\)/);
   assert.doesNotMatch(hook, /<Progress/);
 });

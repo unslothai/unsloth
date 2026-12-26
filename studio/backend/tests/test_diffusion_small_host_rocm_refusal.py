@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete ROCm loads the small-host route cannot take are refused up front when the dense load does not fit host
-RAM (Z-Image Turbo on a 32 GB W6800 under a 15 GiB cgroup was OOM-killed in load); CPU only, host RAM mocked."""
-
 from __future__ import annotations
 
 import types
@@ -13,7 +10,7 @@ import torch
 
 import core.inference.diffusion_small_host as sh
 
-# Tongyi-MAI/Z-Image-Turbo as stored: a float32 DiT, a bfloat16 Qwen3 encoder, a small float32 VAE.
+# Tongyi-MAI/Z-Image-Turbo dtypes as stored.
 ZIMAGE = {
     "transformer": sh.StoredComponent("transformer", 23470, "float32"),
     "text_encoder": sh.StoredComponent("text_encoder", 7672, "bfloat16", 0, "transformers"),
@@ -25,7 +22,7 @@ FLUX1 = {
     "text_encoder": sh.StoredComponent("text_encoder", 235, "float32"),
     "vae": sh.StoredComponent("vae", 160, "float32"),
 }
-# the W6800 pod: cgroup v2 memory.max 15 GiB, 14138 MiB usable when the load started
+# W6800 pod: cgroup v2 memory.max 15 GiB, 14138 MiB usable at load start.
 POD_TOTAL, POD_AVAILABLE = 15360, 14138
 BIG_TOTAL, BIG_AVAILABLE = 128 * 1024, 120 * 1024
 
@@ -52,7 +49,7 @@ def test_discrete_rocm_fp16_zimage_on_a_15gib_cgroup_is_refused():
     assert not d.engaged
     assert d.refuse is not None and d.refuse.startswith("Not enough system RAM to load this model")
     assert sh.HOST_RAM_CHECK_ENV in d.refuse
-    # float32 DiT halves, bfloat16 encoder converts: (23470 / 2 + 7672) * 1.15
+    # The float32 DiT halves and the bfloat16 encoder converts.
     assert d.dense_host_mib == int((23470 / 2 + 7672) * 1.15)
     assert d.reason.startswith("not a CUDA load; dense float16 load needs")
 
@@ -60,7 +57,7 @@ def test_discrete_rocm_fp16_zimage_on_a_15gib_cgroup_is_refused():
 def test_discrete_rocm_bf16_prices_only_the_float32_dit():
     d = _decide(ZIMAGE, torch.bfloat16, POD_TOTAL, POD_AVAILABLE, refuse_when_ineligible = True)
     assert d.refuse is not None and d.dense_host_mib == int(23470 / 2 * 1.15)
-    # a bfloat16 model reads as stored at bfloat16: nothing converts, nothing to refuse
+    # A bfloat16 model reads as stored at bfloat16, so nothing converts.
     d = _decide(FLUX1, torch.bfloat16, POD_TOTAL, 4096, refuse_when_ineligible = True)
     assert d.refuse is None and d.dense_host_mib == 0
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unchanged LoRA set is folded into a resident dense denoiser and restored bit-exactly before a change."""
-
 from __future__ import annotations
 
 import types
@@ -124,7 +122,7 @@ def test_unchanged_set_is_folded_and_matches_unfused(engine):
     x = _inputs()
     with torch.no_grad():
         unfused = engine.unet(*x).sample
-    engine.apply(1.0)  # same set as the last render
+    engine.apply(1.0)
     assert _merged_layers(engine.unet) > 0
     with torch.no_grad():
         folded = engine.unet(*x).sample
@@ -222,7 +220,6 @@ def test_backup_lands_on_the_card_only_with_ample_room(
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU (CUDA or ROCm)")
 @pytest.mark.parametrize("backup", ["device", "host"])
 def test_fold_and_restore_on_the_gpu_in_bf16(engine, monkeypatch, backup):
-    # the real placement: bf16 weights on the card, the backup on the card or in pinned host memory
     from core.inference import diffusion_lora_fuse as lf
 
     monkeypatch.setenv(lf.BACKUP_ENV, backup)

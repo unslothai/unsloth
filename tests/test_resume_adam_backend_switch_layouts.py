@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Positional torch AdamW <-> bitsandbytes AdamW resume: an empty per-parameter state entry does not block the
-conversion, and UnslothTrainer's embedding_learning_rate group remap still applies to a converted checkpoint."""
 
 from __future__ import annotations
 
@@ -175,6 +173,6 @@ def test_backend_switch_keeps_embedding_group_remap(tmp_path, source_bnb, dest_b
         proc.stdout[-3000:] + proc.stderr[-6000:]
     )
     got = json.loads(lines[-1][len("RESULT ") :])
-    # Saved first moments: (1 - 0.9) * grad = 0.1 for a, 0.3 for b; the remap puts each back on its weight.
+    # Saved first moments are (1 - 0.9) * grad: 0.1 for a, 0.3 for b.
     assert got["remap"] == [1, 0], got
     assert got["moments"] == pytest.approx([0.1, 0.3], rel = 0.02), got

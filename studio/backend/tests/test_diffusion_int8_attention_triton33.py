@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA Triton 3.3 (torch 2.7) cannot compile the INT8 attention rotation's ``tl.join``: that version builds the
-rotation without it, every other Triton keeps the join, persisted verdicts key on the Triton version, and a fallback
-to native attention names its reason."""
-
 import ast
 import importlib
 import inspect
@@ -65,7 +61,6 @@ def test_no_triton_is_unavailable(monkeypatch):
 
 
 def _rotate_bodies() -> dict:
-    """{'join': source, 'join_free': source} of the two ``_rotate`` definitions, from the module's AST."""
     tree = ast.parse(inspect.getsource(T))
     found = {}
     for node in ast.walk(tree):
@@ -97,7 +92,7 @@ def test_module_defines_the_variant_for_its_triton(monkeypatch, version, hip, jo
     import triton
 
     monkeypatch.setattr(triton, "__version__", version)
-    # the build identity is pinned: the host's own (a ROCm torch reads hip) must not pick the body
+    # Pin the build identity: a ROCm host's torch must not pick the body.
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(torch, "__version__", "2.7.1+rocm6.4" if hip else "2.7.1+cu126")
     name = "core.inference.diffusion_int8_attention_triton"
@@ -174,8 +169,6 @@ def _split_flux3(
     cuda_fails_on: int,
     generic: bool = False,
 ):
-    """A FLUX.3 (CUDA-only Auto family) split over cards 0 and 1 on sm89: the CUDA kernel passes its race on card 0
-    and fails to load on ``cuda_fails_on``. Returns (dit, probes, served-on-card-1 thunk)."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -239,7 +232,6 @@ def _split_flux3(
     )
     with torch.no_grad():
         if generic:
-            # the generic Auto path (no family floor): the primary's own timed race, then the secondaries
             installed = I.install_int8_attention(dit, device = "cuda:0", dtype = torch.bfloat16)
         else:
             installed = I.install_auto(SimpleNamespace(transformer = dit), target)
@@ -254,7 +246,7 @@ def _split_flux3(
 def test_split_cuda_only_family_keeps_native_on_a_secondary_whose_cuda_kernel_fails(monkeypatch):
     installed, dit, probes, served = _split_flux3(monkeypatch, cuda_fails_on = 1)
     assert installed == 1 and dit.attention.processor._unsloth_int8
-    # card 1 never runs an (unraced) Triton check, and its calls stay on native attention as before Triton 3.3
+    # Card 1 never runs an unraced Triton check; its calls stay native.
     assert not [p for p in probes if p[0] == 1 and p[1] == "triton"]
     assert served() == "native"
 
@@ -284,7 +276,7 @@ def test_generic_auto_secondary_whose_cuda_kernel_fails_keeps_native(monkeypatch
     installed, dit, probes, served = _split_flux3(monkeypatch, cuda_fails_on = 1, generic = True)
     assert installed == 1 and dit.attention.processor._unsloth_int8
     assert (0, "cuda", True) in probes
-    # the primary raced the CUDA kernel: card 1 may not adopt an unraced Triton stand-in
+    # Card 1 may not adopt an unraced Triton stand-in.
     assert not [p for p in probes if p[0] == 1 and p[1] == "triton"]
     assert served() == "native"
 
@@ -292,6 +284,6 @@ def test_generic_auto_secondary_whose_cuda_kernel_fails_keeps_native(monkeypatch
 def test_generic_auto_secondary_still_runs_the_primary_pick(monkeypatch):
     installed, dit, probes, served = _split_flux3(monkeypatch, cuda_fails_on = -1, generic = True)
     assert installed == 1
-    # under Auto the secondary runs its own (timed) race on the primary's pick, not only the accuracy check
+    # Under Auto the secondary runs its own timed race too.
     assert (1, "cuda", True) in probes
     assert served() == "cuda"

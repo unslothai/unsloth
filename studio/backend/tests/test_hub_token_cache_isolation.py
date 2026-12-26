@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""token_fingerprint mapped every falsy token to one value, so per-token caches leaked both ways."""
-
 import asyncio
 import time
 from types import SimpleNamespace
@@ -32,8 +30,6 @@ def _isolated_caches():
 
 
 def _stub_dataset_info(monkeypatch, *, private: bool, calls: list):
-    """Answer dataset_info only for a token that is actually allowed to see the repo."""
-
     def _api(*_args, **kwargs):
         token = kwargs.get("token")
         calls.append(token)
@@ -50,7 +46,6 @@ def _stub_dataset_info(monkeypatch, *, private: bool, calls: list):
         return SimpleNamespace(dataset_info = _dataset_info)
 
     import huggingface_hub
-
     monkeypatch.setattr(huggingface_hub, "HfApi", _api)
 
 
@@ -75,7 +70,6 @@ def test_a_ui_session_private_dataset_is_not_served_to_an_anonymous_caller(monke
 
 
 def test_an_ambient_ui_entry_is_not_served_to_an_anonymous_caller(monkeypatch):
-    """``None`` (ambient install) and ``False`` shared one identity: the exact disclosure."""
     calls: list = []
 
     def _api(*_args, **kwargs):
@@ -110,7 +104,6 @@ def test_an_ambient_ui_entry_is_not_served_to_an_anonymous_caller(monkeypatch):
 
 
 def test_an_anonymous_denial_does_not_blank_a_later_ui_lookup(monkeypatch):
-    """The negative direction: denial-of-service rather than disclosure."""
     calls: list = []
     _stub_dataset_info(monkeypatch, private = True, calls = calls)
 
@@ -127,7 +120,6 @@ def test_an_anonymous_denial_does_not_blank_a_later_ui_lookup(monkeypatch):
 
 
 def test_the_same_caller_still_gets_a_cache_hit(monkeypatch):
-    """The fix must not turn every lookup into a miss."""
     calls: list = []
     _stub_dataset_info(monkeypatch, private = True, calls = calls)
 
@@ -143,7 +135,6 @@ def test_the_same_caller_still_gets_a_cache_hit(monkeypatch):
 
 
 def test_concurrent_callers_of_different_credentials_do_not_share_one_scan():
-    """Not TTL-bounded: whichever credential started the shared task decided both answers."""
     computed: list = []
 
     def _key(token):
@@ -174,7 +165,6 @@ def test_concurrent_callers_of_different_credentials_do_not_share_one_scan():
 
 
 def test_concurrent_callers_of_the_same_credential_still_dedupe():
-    """The fix must not defeat the deduplication the in-flight map exists for."""
     computed: list = []
 
     async def _drive():

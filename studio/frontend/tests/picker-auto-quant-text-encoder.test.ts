@@ -41,8 +41,7 @@ const sizeOf = (id: string, gpuGb: number, schemes?: readonly string[]) => {
 };
 
 test("each auto-quantised row states the hosted encoder file the backend loads", () => {
-  // Hub file sizes (bytes): the bf16 encoder shards against the file te_prequant_sources resolves for the
-  // family's te_quant_auto on a CUDA bf16 host.
+  // Hub file sizes in bytes: bf16 encoder shards, then the prequantised encoder file.
   for (const [id, dense, quantised] of [
     [KLEIN, 8_875_719_344, 5_247_076_320],
     [KLEIN_BASE, 8_875_719_344, 5_247_076_320],
@@ -59,8 +58,6 @@ test("each auto-quantised row states the hosted encoder file the backend loads",
 });
 
 test("rows whose encoder an auto load keeps bf16 carry no quantised companion", () => {
-  // No te_quant_auto (ComfyUI keeps the encoder bf16), or an auto int8 file that is not hosted, so the backend
-  // loads the dense encoder.
   for (const id of [
     "unsloth/Z-Image-Turbo",
     "unsloth/FLUX.1-schnell",
@@ -83,12 +80,12 @@ test("rows whose encoder an auto load keeps bf16 carry no quantised companion", 
 });
 
 test("the dense row is sized with the quantised encoder, not the bf16 one", () => {
-  // Klein: 6.0 int8 DiT + (18.92 - 10.33 bf16 DiT) companions, less the 3.38 GiB the int8 encoder saves.
+  // 6.0 int8 DiT + (18.92 - 10.33) companions - 3.38 GiB encoder saving.
   assert.ok(Math.abs(sizeOf(KLEIN, 24) - 11.2) < 0.02, String(sizeOf(KLEIN, 24)));
   assert.ok(Math.abs(sizeOf(KLEIN_BASE, 24) - 10.61) < 0.02, String(sizeOf(KLEIN_BASE, 24)));
   assert.ok(Math.abs(sizeOf(QWEN_21, 32) - 19.39) < 0.02, String(sizeOf(QWEN_21, 32)));
   assert.ok(Math.abs(sizeOf(QWEN_21_TURBO, 32) - 19.39) < 0.02);
-  // Kontext has no hosted DiT, so the bf16 DiT stays and only T5-XXL drops to fp8: 32 - 3.13.
+  // Kontext has no hosted DiT, so only T5-XXL goes fp8.
   assert.ok(Math.abs(sizeOf(KONTEXT, 32) - 28.87) < 0.02, String(sizeOf(KONTEXT, 32)));
 });
 
@@ -97,7 +94,6 @@ test("a card the dense row fits with its quantised encoder picks it over the GGU
   assert.equal(pick(KLEIN_BASE, 16, ["fp8", "int8"]), "BF16");
   assert.equal(pick(QWEN_21, 32), "BF16");
   assert.equal(pick(QWEN_21_TURBO, 32), "BF16");
-  // Still too big: unchanged.
   assert.equal(pick(QWEN_21, 24), "GGUF");
   assert.equal(pick(KLEIN, 12), "GGUF");
   const kleinBase = groupForRepoId(KLEIN_BASE, IMAGE_CATALOG);
@@ -106,7 +102,6 @@ test("a card the dense row fits with its quantised encoder picks it over the GGU
 });
 
 test("a host that reports no dense scheme keeps the bf16 sizing", () => {
-  // No dense scheme = not a CUDA bf16 card the backend's encoder cast runs on, so nothing is assumed.
   for (const [id, dense] of [
     [KLEIN, 18.92],
     [QWEN_21, 33],

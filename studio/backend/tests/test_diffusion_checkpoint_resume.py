@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resume tests on CPU: bundle round-trip, identity gate before GPU eviction, and can_resume states."""
-
 from __future__ import annotations
 
 import ast
@@ -46,9 +44,6 @@ def _identity(**overrides) -> dc.CheckpointIdentity:
 
 
 class _Run:
-    """Stand-in trainer: one trainable tensor, a real optimizer, LR schedule and permutation
-    sampler, wired as both trainers wire them, not mocked."""
-
     def __init__(
         self,
         output_dir: Path,
@@ -108,13 +103,11 @@ class _Run:
 
 @pytest.fixture(autouse = True)
 def _healthy_diffusers(healthy_diffusers):
-    """The resume route runs the same preflight as start, which asserts the family's pipeline
-    class strictly; these tests are about resume, not about the runner's diffusers."""
+    """Resume runs the start preflight, which checks the pipeline class strictly."""
 
 
 @pytest.fixture
 def run_dir(tmp_path, monkeypatch):
-    """Must lie under the outputs root; the resume path resolver refuses anything outside it."""
     from utils.paths import outputs_root
 
     d = outputs_root() / "my-lora-run"
@@ -150,7 +143,7 @@ def _cosine_schedule(
     num_training_steps: int,
     num_warmup_steps: int = 0,
 ):
-    """Copy of diffusers' cosine LambdaLR: CI lacks diffusers, and importing it would skip the test."""
+    """Copy of diffusers' cosine schedule, since CI lacks diffusers."""
     import math
 
     def lr_lambda(current_step: int) -> float:
@@ -165,13 +158,11 @@ def _cosine_schedule(
 
 
 def _STREAMS() -> dict:
-    """Loop and variant random.Random streams; without them a bundle cannot restore the draws."""
     import random as _random
     return {"loop": _random.Random(0), "variant": _random.Random(1)}
 
 
 def test_a_failed_promotion_puts_the_old_checkpoint_back(run_dir, monkeypatch):
-    """A failed promotion must restore the old checkpoint, or the run loses its only resume point."""
     run = _Run(run_dir)
     first, error = run.save(4)
     assert error is None and first is not None
@@ -198,8 +189,6 @@ def test_a_failed_promotion_puts_the_old_checkpoint_back(run_dir, monkeypatch):
 
 
 def test_a_kill_between_the_swap_and_the_rename_does_not_lose_the_checkpoint(run_dir, monkeypatch):
-    """A kill after the old bundle is moved aside leaves an orphan that is the last resumable state,
-    so the next save hands it back instead of sweeping it as staging."""
     run = _Run(run_dir)
     first, error = run.save(4)
     assert error is None and first is not None
@@ -235,7 +224,6 @@ def test_failed_write_cleans_up_and_next_save_clears_stale_staging(run_dir, monk
 
 
 def test_a_real_fsync_failure_fails_the_save_but_an_unsupported_one_does_not(run_dir, monkeypatch):
-    # A real fsync error (ENOSPC/EIO) must fail the save; unsupported fsync (Windows _commit) must not.
     run = _Run(run_dir)
     real_fsync = dc.os.fsync
 
@@ -395,7 +383,6 @@ def test_bundle_round_trips_optimizer_scheduler_sampler_and_rng(run_dir):
 
 
 def _forge_8bit_optimizer_class(run_dir) -> None:
-    """Rewrite a just-written bundle's manifest so it claims bitsandbytes moments."""
     manifest_path = run_dir / "checkpoint-3" / dc.TRAINER_STATE_FILENAME
     manifest = json.loads(manifest_path.read_text(encoding = "utf-8"))
     assert manifest["optimizer_class"] == "torch.optim.adamw.AdamW"
@@ -404,7 +391,6 @@ def _forge_8bit_optimizer_class(run_dir) -> None:
 
 
 def _pretend_bitsandbytes(monkeypatch, installed: bool) -> None:
-    """Each test states bitsandbytes presence; the optimizer guard reads find_spec and an FP32 env var."""
     import importlib.util as _importlib_util
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FP32_OPTIM", raising = False)
@@ -419,7 +405,6 @@ def _pretend_bitsandbytes(monkeypatch, installed: bool) -> None:
 
 
 def test_a_foreign_optimizers_state_is_refused_instead_of_key_erroring(run_dir, monkeypatch):
-    # The optimizer is picked by host (bnb, fused kernel, env), so moments can come from another impl.
     _pretend_bitsandbytes(monkeypatch, installed = True)
     run = _Run(run_dir)
     run.save(3)
@@ -526,7 +511,6 @@ def test_torch_rng_state_is_restored(run_dir):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "bitsandbytes AdamW8bit needs CUDA")
 def test_bitsandbytes_adamw8bit_state_round_trips(run_dir):
-    # Default optimizer is bnb AdamW8bit: its quantized uint8 moments must round-trip exactly.
     bnb = pytest.importorskip("bitsandbytes")
     if not isinstance(getattr(bnb.optim, "AdamW8bit", None), type):
         # unsloth_zoo may install a raising bitsandbytes stub even where real bnb is installed.
@@ -566,8 +550,7 @@ def test_bitsandbytes_adamw8bit_state_round_trips(run_dir):
 
 
 def _loop(run: _Run, *, stop_at: int | None = None) -> tuple[list[int], int]:
-    """The exact shape of both trainers' loops: restore, then ``range(resumed, train_steps)``
-    with ``done = opt_step + 1``."""
+    """Mirrors both trainers' step loops; they must match this shape."""
     restored = run.restore()
     resumed = restored.step if restored is not None else 0
     done = resumed
@@ -592,7 +575,7 @@ def test_resume_at_step_11_with_target_500_runs_steps_12_to_500(run_dir):
     second = _Run(run_dir, seed = 1)
     second.cfg = __import__("dataclasses").replace(second.cfg, resume_from_checkpoint = str(run_dir))
     seen, done = _loop(second)
-    # train_steps is the TARGET TOTAL, not an extra budget: 12..500, then the run is finished.
+    # train_steps is the target total, not an extra budget.
     assert seen[0] == 12
     assert seen[-1] == 500
     assert seen == list(range(12, 501))
@@ -608,7 +591,6 @@ def test_resume_of_a_finished_checkpoint_is_refused(run_dir):
 
 
 def _opt_step_loops(source: str) -> list[str]:
-    """Each optimizer-step loop as ``for <iter>`` or ``while <test> from <init> by <advance>``."""
     loops = []
     for parent in ast.walk(ast.parse(source)):
         body = getattr(parent, "body", None)
@@ -630,7 +612,7 @@ def _opt_step_loops(source: str) -> list[str]:
             ):
                 loops.append(f"for {ast.unparse(node.iter)}")
             elif isinstance(node, ast.While) and "opt_step" in ast.unparse(node.test):
-                # A while loop (fp16 skips do not count a step) must advance opt_step by one and nothing else.
+                # fp16 skips do not count a step, so a while loop may only advance opt_step by one.
                 advance = sorted(
                     {
                         ast.unparse(a.value)
@@ -651,7 +633,7 @@ def _opt_step_loops(source: str) -> list[str]:
 
 
 def test_both_trainers_loop_from_the_resumed_step():
-    # The real loops are GPU-only, so guard their bound structurally against range(cfg.train_steps).
+    # Loops are GPU-only, so their bound is checked structurally.
     backend = Path(__file__).resolve().parent.parent
     for name in ("diffusion_lora_trainer.py", "diffusion_dit_trainer.py"):
         source = (backend / "core" / "training" / name).read_text(encoding = "utf-8")
@@ -660,7 +642,6 @@ def test_both_trainers_loop_from_the_resumed_step():
             ["for range(resumed, cfg.train_steps)"],
             ["while opt_step < cfg.train_steps from resumed by ['done']"],
         ), f"{name}: {loops}"
-    # done is the one step just applied, so the while form counts up by one from the resumed step.
     dit_source = (backend / "core" / "training" / "diffusion_dit_trainer.py").read_text(
         encoding = "utf-8"
     )
@@ -669,7 +650,6 @@ def test_both_trainers_loop_from_the_resumed_step():
 
 
 def test_opt_step_loop_matcher_rejects_a_loop_from_zero():
-    # The matcher itself must catch the bug it guards against, in both loop shapes.
     assert _opt_step_loops("for opt_step in range(cfg.train_steps):\n    pass\n") == [
         "for range(cfg.train_steps)"
     ]
@@ -705,7 +685,6 @@ def test_identity_mismatches_are_rejected_with_a_clear_reason(run_dir, overrides
 
 
 def test_unknown_revision_or_dataset_on_either_side_is_not_a_mismatch(run_dir):
-    # 'unresolved' revisions and pre-walk dataset identities must not count as mismatches.
     run = _Run(run_dir)
     run.identity = _identity(base_revision = "unresolved")
     run.save(3)
@@ -733,6 +712,9 @@ class _FakeService:
     def __init__(self):
         self.calls: list[str] = []
         self.started_with: dict | None = None
+
+    def wait_for_stop(self):
+        pass
 
     def reserve(self):
         self.calls.append("reserve")
@@ -783,21 +765,16 @@ def client(monkeypatch):
 
 
 def _resolved_request_precision() -> str:
-    """Effective precision depends on the host's GPU, so fixtures resolve it instead of hard-coding it."""
     from core.training.diffusion_lora_trainer import _config_from_dict
     from core.training.diffusion_train_common import effective_mixed_precision
-
     return effective_mixed_precision(_config_from_dict(dict(_RESUME_BODY)).normalized())
 
 
 def _other_precision() -> str:
-    """A mixed precision this host will NOT resolve to, so a bundle recording it is a genuine
-    mismatch rather than an artefact of which machine the tests run on."""
     return "fp16" if _resolved_request_precision() != "fp16" else "bf16"
 
 
 def _request_identity(**overrides) -> dc.CheckpointIdentity:
-    """The identity the start route computes for ``_RESUME_BODY`` + the stubbed dataset."""
     return _identity(
         **{
             "base_revision": "unresolved",
@@ -840,6 +817,26 @@ def test_route_resume_accepts_a_matching_checkpoint_and_pins_it(client, run_dir)
     pinned = Path(client._fake.started_with["resume_from_checkpoint"])
     assert pinned == run_dir / "checkpoint-11"
     assert client._freed == ["freed"]
+
+
+def test_route_resume_reads_the_dataset_off_the_event_loop(client, run_dir, monkeypatch):
+    import asyncio
+
+    _write_bundle(run_dir, 11, _request_identity())
+    on_loop, fingerprint = [], dc.dataset_fingerprint
+
+    def recorded(pairs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return fingerprint(pairs)
+
+    monkeypatch.setattr(dc, "dataset_fingerprint", recorded)
+    r = client.post("/api/train/diffusion/start", json = _RESUME_BODY)
+    assert r.status_code == 200, r.text
+    assert on_loop == [False]
 
 
 def test_route_resume_mismatch_400s_without_evicting_the_gpu(client, run_dir):
@@ -1160,7 +1157,6 @@ def test_a_truncated_tensor_storage_is_refused(run_dir):
         members = [(i, src.read(i.filename)) for i in src.infolist()]
     with zipfile.ZipFile(optimizer_pt, "w") as dst:
         for info, blob in members:
-            # Every tensor storage clipped to one byte; the pickle and the header survive.
             if "/data/" in info.filename and len(blob) > 1:
                 blob = blob[:1]
             dst.writestr(info.filename, blob)
@@ -1173,7 +1169,6 @@ def test_a_truncated_tensor_storage_is_refused(run_dir):
 
 
 def test_a_bundle_torch_load_refuses_is_rejected_by_the_preflight(run_dir):
-    """Checkpoints outside the weights_only allowlist must fail the preflight, before GPU eviction."""
     run = _Run(run_dir)
     run.save(2)
     checkpoint = run_dir / "checkpoint-2"
@@ -1190,7 +1185,6 @@ def test_a_bundle_torch_load_refuses_is_rejected_by_the_preflight(run_dir):
 
 
 def test_a_finished_run_does_not_offer_its_successors_checkpoint(run_dir):
-    """not_before fences off earlier runs bundles; a matching upper fence is needed for later ones."""
     early = _Run(run_dir)
     early.save(10)
     early_manifest = json.loads(
@@ -1220,8 +1214,7 @@ def test_a_finished_run_does_not_offer_its_successors_checkpoint(run_dir):
 
 
 def test_a_bundle_with_no_created_at_survives_the_upper_fence(run_dir):
-    """An older bundle predates ``created_at`` and reads 0.0. Fencing it out by an end time
-    would make every pre-existing run unresumable, which is the opposite of the point."""
+    """Older bundles lack created_at and read 0.0; an end-time fence would strand them all."""
     run = _Run(run_dir)
     run.save(4)
     manifest_path = run_dir / "checkpoint-4" / dc.TRAINER_STATE_FILENAME
@@ -1234,7 +1227,6 @@ def test_a_bundle_with_no_created_at_survives_the_upper_fence(run_dir):
 
 
 def test_cuda_rng_restores_the_devices_the_bundle_covers(monkeypatch):
-    """CUDA RNG restores each device the bundle covers; an all-or-nothing guard silently skipped cuda:0."""
     restored: list[tuple[int, bytes]] = []
 
     fake_cuda = type(
@@ -1260,7 +1252,6 @@ def test_cuda_rng_restores_the_devices_the_bundle_covers(monkeypatch):
 
 
 def test_a_checkpoint_missing_a_live_tensor_is_refused():
-    """A checkpoint missing a live trainable tensor must be refused, not just a count mismatch."""
     from core.training.diffusion_train_common import (
         load_trainable_state_dict,
         trainable_state_dict,
@@ -1280,7 +1271,6 @@ def test_a_checkpoint_missing_a_live_tensor_is_refused():
 
 
 def test_the_bundle_just_written_survives_pruning(run_dir):
-    """Pruning is by step and must never delete the bundle just written, even when it is not the newest."""
     seed = _Run(run_dir, save_total_limit = 0)
     for step in (10, 20, 30):
         seed.save(step)
@@ -1297,9 +1287,6 @@ def test_the_bundle_just_written_survives_pruning(run_dir):
 
 
 def test_a_failed_write_leaves_the_previous_checkpoints_alone(run_dir, monkeypatch):
-    """discard_existing cleared the directory BEFORE staging anything. A kill or an I/O error
-    mid-write then left the new run with no checkpoint and every earlier run sharing the folder
-    with none either -- the opposite of what this writer promises."""
     run = _Run(run_dir, save_total_limit = 0)
     run.save(7)
 
@@ -1319,7 +1306,6 @@ def test_a_failed_write_leaves_the_previous_checkpoints_alone(run_dir, monkeypat
 
 
 def test_a_successful_discarding_write_still_replaces_the_old_bundles(run_dir):
-    """The other half: deferring the delete must not turn discard_existing into a no-op."""
     run = _Run(run_dir, save_total_limit = 0)
     run.save(7)
     written, error = run.save(1, discard_existing = True)
@@ -1330,9 +1316,6 @@ def test_a_successful_discarding_write_still_replaces_the_old_bundles(run_dir):
 
 
 def test_clearing_this_runs_checkpoints_spares_the_one_it_resumed_from(run_dir):
-    """A resumed run writes into the directory its source lives in, so a blanket clear on
-    "stop without saving" deletes the bundle the user resumed from: an accidental resume
-    followed by a discard leaves the ORIGINAL stopped run unresumable."""
     source = _Run(run_dir, save_total_limit = 0)
     source.save(11)
     preexisting = dc.list_checkpoints(run_dir)
@@ -1350,7 +1333,6 @@ def test_clearing_this_runs_checkpoints_spares_the_one_it_resumed_from(run_dir):
 
 
 def test_enabling_ema_on_a_resume_starts_from_the_restored_weights():
-    """Enabling EMA on resume must start from restored weights, not from a shadow built on fresh init."""
     from core.training.diffusion_train_extras import LoRAEMA
 
     model = torch.nn.Linear(4, 4, bias = False)
@@ -1369,9 +1351,6 @@ def test_enabling_ema_on_a_resume_starts_from_the_restored_weights():
 
 
 def test_an_output_directory_named_like_a_checkpoint_is_still_scanned(tmp_path, monkeypatch):
-    """An adapter can legitimately be called "checkpoint-2026". Its output directory then
-    matches the bundle pattern while holding checkpoint-11 rather than a trainer_state.json of
-    its own, and the documented resume API rejected it with the real checkpoint sitting inside."""
     from utils.paths import outputs_root
 
     weird = outputs_root() / "checkpoint-2026"
@@ -1386,7 +1365,6 @@ def test_an_output_directory_named_like_a_checkpoint_is_still_scanned(tmp_path, 
 
 
 def test_an_image_replaced_in_place_changes_the_dataset_fingerprint(tmp_path):
-    """Dataset fingerprint must catch an image replaced in place with the same name, caption and size."""
     image = tmp_path / "cat.png"
     image.write_bytes(b"A" * 4096)
     entries = [(str(image), "a cat")]
@@ -1402,7 +1380,6 @@ def test_an_image_replaced_in_place_changes_the_dataset_fingerprint(tmp_path):
 
 
 def test_the_fingerprint_probe_does_not_read_whole_images(tmp_path):
-    """On the route thread before eviction: reads only head and tail, never whole images."""
     import time
 
     small = tmp_path / "small.png"
@@ -1430,7 +1407,6 @@ def test_the_fingerprint_probe_does_not_read_whole_images(tmp_path):
 
 
 def test_a_mid_sized_image_is_covered_end_to_end(tmp_path):
-    """Files between one and two probe windows must be hashed in full, not head-only."""
     path = tmp_path / "mid.jpg"
     head = b"H" * dc._PROBE_BYTES
     path.write_bytes(head + b"A" * (dc._PROBE_BYTES // 2))
@@ -1443,7 +1419,6 @@ def test_a_mid_sized_image_is_covered_end_to_end(tmp_path):
 
 
 def test_a_failed_first_save_does_not_retire_the_discard(run_dir, monkeypatch):
-    """A failed first save must keep the discard flag, or an earlier run's higher bundle survives."""
     import core.training.diffusion_train_common as dtc
 
     stale = _Run(run_dir)
@@ -1490,7 +1465,6 @@ def test_a_failed_first_save_does_not_retire_the_discard(run_dir, monkeypatch):
 
 
 def test_a_partial_ema_shadow_is_refused_rather_than_half_restored():
-    """A partial EMA shadow file must be refused, not half-restored against freshly initialised shadows."""
     from core.training.diffusion_train_extras import LoRAEMA
 
     model = torch.nn.Sequential(torch.nn.Linear(4, 4, bias = False), torch.nn.Linear(4, 4))
@@ -1510,7 +1484,6 @@ def test_a_partial_ema_shadow_is_refused_rather_than_half_restored():
 
 
 def test_a_resume_refuses_a_checkpoint_whose_ema_is_incomplete(run_dir):
-    """An incomplete EMA stops the run with a reason, not a half-restored average."""
     from core.training.diffusion_checkpoint import ResumeError
     from core.training.diffusion_train_extras import LoRAEMA
     from safetensors.torch import save_file
@@ -1545,7 +1518,6 @@ def test_a_resume_refuses_a_checkpoint_whose_ema_is_incomplete(run_dir):
 
 
 def test_the_sdxl_trainer_binds_its_output_dir_before_scanning_checkpoints():
-    """out_dir must be bound before the checkpoint scan, or every SDXL run raises UnboundLocalError."""
     import inspect
 
     from core.training import diffusion_lora_trainer
@@ -1563,7 +1535,6 @@ def test_the_sdxl_trainer_binds_its_output_dir_before_scanning_checkpoints():
 
 
 def test_a_bundle_overwritten_by_this_run_is_discarded_with_it(run_dir):
-    """Discard must match the bundle by identity, not pathname, or a bundle this run replaced is kept."""
     seeded = _Run(run_dir)
     seeded.save(10)
     seeded.step_once(0.5)
@@ -1612,8 +1583,6 @@ def test_resuming_into_another_directory_is_not_treated_as_owning_it(run_dir, tm
 
 
 def test_a_bundle_without_optimizer_state_is_refused(run_dir):
-    """Loading only the adapter and calling it a resume restarts Adam's moments from zero at
-    step N while reporting a clean continue -- a fresh run with a warm learning rate."""
     from core.training.diffusion_checkpoint import ResumeError
 
     run = _Run(run_dir)
@@ -1634,7 +1603,6 @@ def test_a_bundle_without_optimizer_state_is_refused(run_dir):
 
 
 def test_a_shortened_or_repeating_permutation_is_refused(run_dir):
-    """A resume permutation must be a real permutation of the right length, not merely in range."""
     rng = __import__("random").Random(0)
     sampler = PermutationBatchSampler(4, rng)
     assert sampler.load_state_dict({"n": 4, "order": [0, 1, 2, 3], "pos": 2}) is True
@@ -1648,8 +1616,6 @@ def test_a_shortened_or_repeating_permutation_is_refused(run_dir):
 
 
 def test_optimizer_moments_with_no_class_beside_them_are_refused(run_dir):
-    """The writer always records the optimizer class with its moments, so one without it is
-    hand-edited; foreign moments load cleanly, then die on the first step after eviction."""
     from core.training.diffusion_checkpoint import ResumeError
 
     run = _Run(run_dir)
@@ -1666,8 +1632,6 @@ def test_optimizer_moments_with_no_class_beside_them_are_refused(run_dir):
 
 
 def test_a_bundle_with_no_sampler_or_rng_state_is_refused_before_teardown(run_dir):
-    """Both are mandatory for image runs and refused before teardown: restore_resume_state checks
-    the sampler, but restore_rng_state silently leaves the RNG at its fresh seed."""
     from core.training.diffusion_checkpoint import ResumeError
     for drop, expected in (
         ("sampler", "dataset sampler position"),
@@ -1697,7 +1661,6 @@ def test_an_rng_file_with_no_torch_state_is_refused(run_dir):
     assert error is None and path is not None
     rng_file = Path(path) / dc.RNG_FILENAME
     torch.save({"cuda": {}}, rng_file)
-    # Keep the recorded size honest so the bundle fails on its contents, not the size check.
     manifest_path = Path(path) / dc.TRAINER_STATE_FILENAME
     manifest = json.loads(manifest_path.read_text(encoding = "utf-8"))
     manifest["file_sizes"]["rng"] = rng_file.stat().st_size
@@ -1708,9 +1671,6 @@ def test_an_rng_file_with_no_torch_state_is_refused(run_dir):
 
 
 def test_the_identity_covers_cfg_dropout(run_dir):
-    """The DiT loop asks rng.random() once per sample when caption dropout is on and swaps
-    in the empty prompt on a hit, so changing it across a resume diverges the restored RNG
-    stream on the next step and changes the objective, under a clean-looking continue."""
     run = _Run(run_dir, cfg_dropout = 0.1)
     changed = _Run(run_dir, cfg_dropout = 0.3)
     reason = dc.identity_for_config(run.cfg).mismatch_reason(dc.identity_for_config(changed.cfg))
@@ -1728,8 +1688,6 @@ def test_the_identity_covers_cfg_dropout(run_dir):
 
 
 def test_the_identity_covers_the_trajectory_knobs(run_dir):
-    """These fields come from the incoming config while moments and scheduler position come from the
-    bundle, so changing one continues a run under a different objective or LR curve."""
     base = _Run(run_dir)
     for field, value, label in (
         ("flow_shift", 3.0, "timestep shift"),
@@ -1755,9 +1713,6 @@ def test_the_identity_covers_the_trajectory_knobs(run_dir):
 
 
 def test_disabling_min_snr_is_a_mismatch_not_an_unknown(run_dir):
-    """None is the documented way to DISABLE min-SNR, so a float field could not tell
-    "trained with it off" from "written before the field existed", and the optional rule
-    skipped the comparison for both -- letting a run continue under a different objective."""
     on = _Run(run_dir, snr_gamma = 5.0)
     off = _Run(run_dir, snr_gamma = None)
     reason = dc.identity_for_config(on.cfg).mismatch_reason(dc.identity_for_config(off.cfg))
@@ -1771,13 +1726,10 @@ def test_disabling_min_snr_is_a_mismatch_not_an_unknown(run_dir):
 
 
 def test_the_identity_covers_the_input_stream(run_dir):
-    """Both trainers build the latent cache and crop/flip variant plan from these before
-    restore_resume_state restores the RNG, so changing one pairs old state with new images."""
     import dataclasses
 
     base = _Run(run_dir)
     for field, value, label in (
-        # seed goes through dataclasses.replace; _Run takes its own seed arg, not the config.
         ("seed", 1234, "random seed"),
         ("cache_latents", False, "latent caching"),
         ("cache_variants", 8, "cached crop variants"),
@@ -1794,14 +1746,12 @@ def test_the_identity_covers_the_input_stream(run_dir):
         )
         assert older is not None
         assert older.mismatch_reason(dc.identity_for_config(changed_cfg)) is None, field
-    # False is a VALUE, not an unknown: the flags are recorded as on/off for exactly that.
     assert dc.identity_for_config(base.cfg).random_flip == "off"
     flipped = dataclasses.replace(base.cfg, random_flip = True)
     assert dc.identity_for_config(flipped).random_flip == "on"
 
 
 def test_the_identity_covers_the_update_shape_and_the_resolution(run_dir):
-    """Batch, accumulation, clip norm and resolution belong in the identity, or resumes change silently."""
     import dataclasses
 
     base = _Run(run_dir)
@@ -1816,7 +1766,6 @@ def test_the_identity_covers_the_update_shape_and_the_resolution(run_dir):
             dc.identity_for_config(changed_cfg)
         )
         assert reason is not None and label in reason, field
-    # 0.0 disables clipping and is recorded as text so it is not read as unrecorded.
     disabled = dataclasses.replace(base.cfg, max_grad_norm = 0.0)
     assert dc.identity_for_config(disabled).max_grad_norm == "0.0"
     # resolution has been recorded since v1, so an unknown there means an untrusted manifest.
@@ -1824,9 +1773,6 @@ def test_the_identity_covers_the_update_shape_and_the_resolution(run_dir):
 
 
 def test_pruning_spares_the_bundle_the_run_resumed_from(run_dir):
-    """A resumed run writes into the directory it resumed FROM, so with the default keep=2 a
-    resume of checkpoint-10 that saves 20 and 30 prunes 10 -- and "stop without saving" then
-    removes only what this run wrote, leaving the ORIGINAL stopped run with no resume point."""
     source = _Run(run_dir)
     origin, error = source.save(10)
     assert error is None and origin is not None
@@ -1841,7 +1787,7 @@ def test_pruning_spares_the_bundle_the_run_resumed_from(run_dir):
 
 
 def test_the_resolved_cache_path_is_recorded_not_the_request(run_dir):
-    """Record the resolved cache path; cached and uncached runs draw crops from different RNG streams."""
+    """Cached and in-loop runs draw crops from different RNG streams, so the mode is recorded."""
     base = dc.identity_for_config(_Run(run_dir).cfg)
     cached = dc.with_cache_mode(base, True)
     in_loop = dc.with_cache_mode(base, False)
@@ -1860,7 +1806,6 @@ def test_the_resolved_cache_path_is_recorded_not_the_request(run_dir):
 
 
 def test_a_first_periodic_save_does_not_spend_the_previous_runs_bundles(run_dir):
-    """Periodic saves must leave the previous run's bundles alone, so cancelling a retrain keeps them."""
     earlier = _Run(run_dir)
     kept, error = earlier.save(9)
     assert error is None and kept is not None
@@ -1880,8 +1825,6 @@ def test_a_first_periodic_save_does_not_spend_the_previous_runs_bundles(run_dir)
 
 
 def test_both_trainers_honour_the_fp32_optimizer_override(run_dir, monkeypatch):
-    """The preflight refuses 8-bit moments under UNSLOTH_DIFFUSION_FP32_OPTIM, which only holds if
-    every trainer obeys it; factories are checked, including an 8-bit bundle resume."""
     import core.training.diffusion_dit_trainer as dit
     import core.training.diffusion_lora_trainer as sdxl
 
@@ -1895,8 +1838,6 @@ def test_both_trainers_honour_the_fp32_optimizer_override(run_dir, monkeypatch):
 
 
 def test_a_completed_run_does_not_leave_its_periodic_bundles_behind(run_dir):
-    """The last iteration writes no bundle, so with save_steps the newest left is checkpoint-400 of
-    a 500-step run; a resume then rolled back and retrained 401-500."""
     earlier = _Run(run_dir)
     kept, error = earlier.save(3)
     assert error is None and kept is not None
@@ -1928,9 +1869,6 @@ def test_a_completed_run_does_not_leave_its_periodic_bundles_behind(run_dir):
 
 
 def test_a_swap_aside_orphan_is_found_by_the_resume_scan(run_dir):
-    """_prune_staging can hand the orphan back, but it runs only after a later successful
-    save -- which a user told "there is nothing to resume" will never reach. The read path
-    that makes that call has to repair first."""
     run = _Run(run_dir)
     path, error = run.save(4)
     assert error is None and path is not None
@@ -1946,8 +1884,7 @@ def test_a_swap_aside_orphan_is_found_by_the_resume_scan(run_dir):
 
 
 def test_eight_bit_moments_are_refused_when_the_host_cannot_build_them(run_dir, monkeypatch):
-    """The child's own check fires after the route has evicted the resident models and loaded
-    a multi-GB base, for a run guaranteed to terminate without training."""
+    """The check must run before the route evicts resident models and loads the base."""
     from core.training.diffusion_checkpoint import ResumeError
 
     run = _Run(run_dir)
@@ -1970,7 +1907,6 @@ def test_eight_bit_moments_are_refused_when_the_host_cannot_build_them(run_dir, 
 
 
 def test_the_identity_covers_lora_dropout(run_dir):
-    """lora_dropout changes the stochastic forward the restored moments were built against."""
     run = _Run(run_dir, lora_dropout = 0.0)
     path, error = run.save(5)
     assert error is None
@@ -1987,8 +1923,6 @@ def test_the_identity_covers_lora_dropout(run_dir):
 
 
 def test_the_resumed_event_seeds_the_live_counters(runs_dir):
-    """The resumed event must carry step and total_steps: until the first progress event they stayed
-    idle, showing 0/0 after restoring step 400 of 500; an OOM then persisted zeros."""
     from core.training.diffusion_training_service import DiffusionTrainingService
 
     service = DiffusionTrainingService()
@@ -2008,7 +1942,6 @@ def test_the_resumed_event_seeds_the_live_counters(runs_dir):
 
 
 def test_a_resume_into_a_new_folder_that_died_first_is_still_resumable(run_dir, tmp_path):
-    """A resume into a new folder that died first must still fall back to the source bundle."""
     from utils.paths import outputs_root
 
     source = _Run(run_dir)
@@ -2031,8 +1964,6 @@ def test_a_resume_into_a_new_folder_that_died_first_is_still_resumable(run_dir, 
 
 
 def test_a_checkpoint_with_no_sampler_state_is_refused(run_dir):
-    """The RNG is restored past the saved permutation draw, so a fresh sampler reorders images,
-    silently skipping or repeating them; every bundle carries sampler state."""
     run = _Run(run_dir)
     run.step_once(0.1)
     run.save(3)
@@ -2061,8 +1992,7 @@ def test_the_sampler_reports_whether_it_restored():
 
 
 def test_the_identity_records_the_precision_the_run_will_actually_use(monkeypatch, run_dir):
-    """A pre-Ampere card resolves bf16 to fp16, so the identity must record the precision actually
-    used; recording the request let an fp16 bundle resume as bf16 on a newer card."""
+    """Pre-Ampere cards resolve bf16 to fp16."""
     from core.training import diffusion_train_common as dtc
 
     cfg = _Run(run_dir).cfg
@@ -2082,8 +2012,6 @@ def test_the_identity_records_the_precision_the_run_will_actually_use(monkeypatc
 
 
 def test_the_revision_is_pinned_once_the_base_is_on_disk(monkeypatch, run_dir):
-    """The identity is built before the multi-GB load, so the first run of an uncached repo
-    records "unresolved" and the bundle can never enforce which commit it trained on."""
     from core.training import diffusion_train_extras as dte
 
     cfg = _Run(run_dir).cfg
@@ -2103,7 +2031,6 @@ def test_the_revision_is_pinned_once_the_base_is_on_disk(monkeypatch, run_dir):
 
 
 def test_a_mirror_backed_run_pairs_the_revision_with_the_repo_it_came_from(monkeypatch, run_dir):
-    """A mirror-backed run must pair the revision with the repo it was fetched from, not either alone."""
     import dataclasses
 
     from core.training import diffusion_train_extras as dte
@@ -2115,7 +2042,6 @@ def test_a_mirror_backed_run_pairs_the_revision_with_the_repo_it_came_from(monke
 
     def _revision(ref):
         seen.append(ref)
-        # Canonical repo not cached (why the mirror was picked), so only the mirror resolves.
         return "rev-mirror111" if ref == mirror else "unresolved"
 
     monkeypatch.setattr(dte, "source_revision", _revision)
@@ -2149,7 +2075,6 @@ def test_a_mirror_backed_run_pairs_the_revision_with_the_repo_it_came_from(monke
 
 
 def test_both_trainers_pin_the_revision_after_the_load():
-    """Source-ordered, as the loop needs a GPU: the pin must follow load and precede restore."""
     for name in ("diffusion_lora_trainer", "diffusion_dit_trainer"):
         src = (Path(dc.__file__).resolve().parent / f"{name}.py").read_text(encoding = "utf-8")
         pin = src.index("identity = with_resolved_revision(")
@@ -2159,7 +2084,6 @@ def test_both_trainers_pin_the_revision_after_the_load():
 
 
 def test_a_raised_target_survives_a_run_that_died_before_the_resumed_event(run_dir):
-    """A raised target must survive a run that dies before its resumed event, or it reads as finished."""
     from core.training import diffusion_training_service as svc
 
     run = _Run(run_dir)
@@ -2182,7 +2106,6 @@ def test_a_raised_target_survives_a_run_that_died_before_the_resumed_event(run_d
 
 
 def test_a_swap_aside_that_cannot_run_fails_the_save_and_keeps_the_old_bundle(run_dir, monkeypatch):
-    """A swap-aside that cannot run must fail the save and keep the old bundle, not delete it first."""
     run = _Run(run_dir)
     first, error = run.save(4)
     assert error is None and first is not None
@@ -2208,7 +2131,6 @@ def test_a_swap_aside_that_cannot_run_fails_the_save_and_keeps_the_old_bundle(ru
 
 
 def test_a_bundle_that_lost_its_random_streams_is_refused(run_dir):
-    """A bundle that lost its random streams must be refused, not restored with torch RNG alone."""
     run = _Run(run_dir)
     path, error = run.save(4)
     assert error is None and path is not None
@@ -2228,7 +2150,6 @@ def test_a_bundle_that_lost_its_random_streams_is_refused(run_dir):
 
 
 def test_optimizer_moments_are_refused_when_the_parameter_order_moved(run_dir):
-    """Optimizer moments are keyed by parameter position, so a reordered traversal must be refused."""
     run = _Run(run_dir)
     run.step_once(0.5)
     path, error = run.save(4)
@@ -2250,7 +2171,6 @@ def test_optimizer_moments_are_refused_when_the_parameter_order_moved(run_dir):
     ["core.training.diffusion_lora_trainer", "core.training.diffusion_dit_trainer"],
 )
 def test_every_completion_reports_whether_the_run_was_discarded(module):
-    """A stop with save=false is a discard however early it lands, and every completion must report it."""
     import builtins
     import importlib
     from pathlib import Path as _Path
@@ -2266,7 +2186,6 @@ def test_every_completion_reports_whether_the_run_was_discarded(module):
         and any(isinstance(arg, ast.Constant) and arg.value == "complete" for arg in node.args)
     ]
     assert completions, f"{module} must emit a completion"
-    # Every name the discarded expression reads must be bound in its function or an enclosing one.
     scopes: dict[ast.AST, set[str]] = {}
     for func in ast.walk(tree):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2329,7 +2248,6 @@ def test_every_completion_reports_whether_the_run_was_discarded(module):
 
 
 def test_a_branched_resume_does_not_prune_the_bundles_it_found(run_dir):
-    """A branched resume must not prune bundles it did not write; the default limit would delete them."""
     seeded = _Run(run_dir, save_total_limit = 0)
     for step in (10, 20, 30):
         seeded.step_once(0.5)
@@ -2356,7 +2274,6 @@ def test_a_branched_resume_does_not_prune_the_bundles_it_found(run_dir):
 
 
 def test_the_tf32_setting_is_part_of_the_identity(run_dir):
-    """TF32 must be part of the identity; a resume that omits it changes the numeric kernels."""
     import dataclasses
 
     strict = _Run(run_dir)
@@ -2374,7 +2291,6 @@ def test_the_tf32_setting_is_part_of_the_identity(run_dir):
 
 
 def test_a_stopped_retrain_fences_the_older_runs_checkpoints(run_dir):
-    """A fresh retrain must fence off an earlier run's higher bundles, or resume picks the wrong one."""
     earlier = _Run(run_dir, save_total_limit = 0)
     for step in (20, 30):
         earlier.step_once(0.5)
@@ -2394,8 +2310,6 @@ def test_a_stopped_retrain_fences_the_older_runs_checkpoints(run_dir):
 
 
 def test_the_fencing_keeps_a_bundle_this_run_wrote_over_an_old_one(run_dir):
-    """Fence by identity, not pathname: a retrain saving at a step an earlier run used owns the
-    bundle there, so deleting by name would discard the user's stop checkpoint."""
     earlier = _Run(run_dir, save_total_limit = 0)
     earlier.step_once(0.5)
     earlier.save(5)
@@ -2415,7 +2329,6 @@ def test_the_fencing_keeps_a_bundle_this_run_wrote_over_an_old_one(run_dir):
 
 
 def test_directory_resume_falls_back_past_a_bundle_that_fails_full_validation(run_dir):
-    """Directory resume falls back past a bundle that fails full validation, not just the header scan."""
     run = _Run(run_dir, save_total_limit = 0)
     good, error = run.save(4)
     assert error is None and good is not None
@@ -2436,7 +2349,7 @@ def test_directory_resume_falls_back_past_a_bundle_that_fails_full_validation(ru
 
 
 def test_a_replaced_source_bundle_is_not_offered_back(run_dir):
-    """A replaced source bundle must not be offered back by pathname; another run may reuse the slot."""
+    """Identify the source by its created_at stamp: another run may reuse its pathname."""
     seeded = _Run(run_dir, save_total_limit = 0)
     source, error = seeded.save(10)
     assert error is None and source is not None
@@ -2465,9 +2378,6 @@ def test_a_replaced_source_bundle_is_not_offered_back(run_dir):
 
 
 def test_a_source_fallback_bundle_is_held_to_the_same_load_gate(run_dir):
-    """The source fallback pins its path exactly as the directory scan does, so it needs the
-    same _fully_loadable gate. On read_checkpoint's header scan alone, a source whose required
-    state had gone advertised a Resume that the start route then refused on the first click."""
     seeded = _Run(run_dir, save_total_limit = 0)
     source, error = seeded.save(10)
     assert error is None and source is not None
@@ -2495,8 +2405,7 @@ def test_a_source_fallback_bundle_is_held_to_the_same_load_gate(run_dir):
 
 
 def test_a_dit_family_records_the_bf16_it_actually_runs_in(run_dir):
-    """The DiT trainer never reads mixed_precision and runs bf16 on CUDA; recording the request put
-    fp16 or no into the identity, so a bf16 resume was wrongly rejected."""
+    """The DiT trainer ignores mixed_precision and runs bf16 on CUDA."""
     import dataclasses
 
     import torch
@@ -2511,7 +2420,6 @@ def test_a_dit_family_records_the_bf16_it_actually_runs_in(run_dir):
 
 
 def test_a_checkpoint_at_the_target_does_not_roll_back_to_an_older_one(run_dir):
-    """Reaching the target is not a bad bundle: falling past it rolls the run back to older work."""
     run = _Run(run_dir, save_total_limit = 0)
     run.step_once(0.5)
     run.save(400)
@@ -2526,7 +2434,6 @@ def test_a_checkpoint_at_the_target_does_not_roll_back_to_an_older_one(run_dir):
 
 
 def test_the_latest_displaced_bundle_is_the_one_restored(run_dir):
-    """Displaced bundles stack, so restore the most recent displacement, not the first by name."""
     first = _Run(run_dir, save_total_limit = 0)
     first.save(15)
     original = (run_dir / "checkpoint-15" / dc.TRAINER_STATE_FILENAME).read_text(encoding = "utf-8")
@@ -2555,7 +2462,6 @@ def test_the_latest_displaced_bundle_is_the_one_restored(run_dir):
 
 
 def test_the_first_preflight_does_not_pin_the_bundle_it_accepted(run_dir):
-    """The first preflight must not pin the bundle it accepted, since its dataset check was skipped."""
     import inspect
 
     from routes.training import _preflight_diffusion_resume
@@ -2581,7 +2487,6 @@ def test_the_first_preflight_does_not_pin_the_bundle_it_accepted(run_dir):
 
 
 def test_a_read_does_not_undo_a_promotion_in_flight(run_dir):
-    """A read during promotion must not hand back the displaced bundle; the slot is briefly empty."""
     run = _Run(run_dir, save_total_limit = 0)
     run.save(4)
     in_flight = run_dir / f"{dc._STAGING_PREFIX}replaced-4-cafebabe"
@@ -2600,8 +2505,7 @@ def test_a_read_does_not_undo_a_promotion_in_flight(run_dir):
 
 
 def test_read_side_recovery_restores_the_newest_stacked_bundle(run_dir):
-    """Filesystem order must not pick the bundle: with identical identities the scan would accept an
-    older branch's state instead of the newest one left before the crash."""
+    """Filesystem order must not pick the bundle; identical identities would accept an older branch."""
     run = _Run(run_dir, save_total_limit = 0)
     run.save(6)
     older = run_dir / f"{dc._STAGING_PREFIX}replaced-6-aaaaaaaa"
@@ -2626,7 +2530,6 @@ def test_read_side_recovery_restores_the_newest_stacked_bundle(run_dir):
 
 
 def test_a_checkpoint_with_no_rng_state_is_not_written(run_dir, monkeypatch):
-    """A checkpoint with no RNG state must not be written, since the preflight later refuses it."""
     run = _Run(run_dir)
     monkeypatch.setattr(dc, "capture_rng_state", lambda streams = None: {"json": {}, "tensors": {}})
 
@@ -2639,7 +2542,6 @@ def test_a_checkpoint_with_no_rng_state_is_not_written(run_dir, monkeypatch):
 
 
 def test_a_cuda_capture_that_half_failed_is_not_a_capture(run_dir, monkeypatch):
-    """A half-failed CUDA RNG capture is not a capture: the CPU half alone would resume silently wrong."""
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -2658,7 +2560,7 @@ def test_a_cuda_capture_that_half_failed_is_not_a_capture(run_dir, monkeypatch):
 
 
 def test_the_resume_action_names_a_bundle_that_actually_loads(run_dir):
-    """Resume must name a checkpoint that loads, since an explicit path disables the directory fallback."""
+    """An explicit resume path disables the directory fallback, so the named bundle must load."""
     run = _Run(run_dir, save_total_limit = 0)
     run.save(4)
     run.step_once(0.5)
@@ -2682,8 +2584,7 @@ def test_the_resume_action_names_a_bundle_that_actually_loads(run_dir):
 
 
 def test_a_displaced_bundle_is_stamped_when_it_is_moved_aside(run_dir):
-    """os.replace does not restamp the directory, so a bundle moved aside keeps its old mtime and
-    looks abandoned; a concurrent read could hand it back."""
+    """os.replace keeps the old mtime, so a bundle moved aside looks abandoned; stamp it now."""
     run = _Run(run_dir, save_total_limit = 0)
     written, error = run.save(4)
     assert error is None and written is not None
@@ -2703,7 +2604,6 @@ def test_a_displaced_bundle_is_stamped_when_it_is_moved_aside(run_dir):
 
 
 def test_an_overwritten_startup_slot_counts_toward_the_limit(run_dir):
-    """Overwritten startup slots must count toward the save limit, or disk use grows per slot."""
     seeded = _Run(run_dir, save_total_limit = 0)
     seeded.step_once(0.5)
     seeded.save(10)
@@ -2721,7 +2621,7 @@ def test_an_overwritten_startup_slot_counts_toward_the_limit(run_dir):
 
 
 def test_the_resolved_base_precision_is_part_of_the_identity(run_dir):
-    """Record the resolved base precision: fp8 and mxfp8 can fall back to bf16 with only a warning."""
+    """fp8 and mxfp8 can fall back to bf16 with only a warning."""
     fell_back = _Run(run_dir)
     fell_back.identity = dc.with_resolved_base_precision(fell_back.identity, "bf16")
     assert fell_back.identity.base_precision_effective == "bf16"
@@ -2739,7 +2639,6 @@ def test_the_resolved_base_precision_is_part_of_the_identity(run_dir):
 
 
 def test_the_ema_decay_is_part_of_the_identity(run_dir):
-    """The EMA decay is part of the identity, since a resumed average under a new decay is a hybrid."""
     import dataclasses
 
     slow = _Run(run_dir)

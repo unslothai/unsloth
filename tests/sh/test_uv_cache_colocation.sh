@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Guards uv cache co-location: uv hardlinks into the venv only on the same filesystem and copies
-# otherwise, so the cache follows STUDIO_HOME unless the caller set UV_CACHE_DIR.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -11,7 +9,7 @@ INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 _FN_FILE=$(mktemp)
 _TMP=$(mktemp -d)
 trap 'rm -rf "$_FN_FILE" "$_TMP"' EXIT
-# The helper first: without it `if !` reads exit 127 as "not writable" and every case passes.
+# Extract the helper too: without it, exit 127 reads as unwritable and cases pass.
 awk '/^_uv_cache_root_is_writable\(\) \{$/,/^\}$/' "$INSTALL_SH" > "$_FN_FILE"
 awk '/^# Keep uv.s cache on the same filesystem as the venv it fills\.$/,/^fi$/' \
     "$INSTALL_SH" >> "$_FN_FILE"
@@ -44,12 +42,12 @@ _run "$_TMP/mk" '' >/dev/null
 assert_eq "cache dir created" "yes" "$([ -d "$_TMP/mk/cache/uv" ] && echo yes || echo no)"
 
 echo "=== an uncreatable cache falls back to uv's default, it does not stay exported ==="
-# uv aborts on a cache path it cannot create, so a failed mkdir must drop the export.
+# uv aborts on an uncreatable cache path, so a failed mkdir must drop the export.
 : > "$_TMP/blocked"
 assert_eq "uncreatable cache is dropped" "<unset>" "$(_run "$_TMP/blocked" '')"
 mkdir -p "$_TMP/rofile" && : > "$_TMP/rofile/cache"
 assert_eq "cache-as-file is dropped"     "<unset>" "$(_run "$_TMP/rofile" '')"
-# mkdir -p succeeds on an existing unwritable dir, so writability must be probed.
+# mkdir -p succeeds on an existing unwritable dir, so probe writability.
 mkdir -p "$_TMP/leftover/cache/uv" && chmod 500 "$_TMP/leftover/cache/uv"
 if [ "$(id -u)" = "0" ]; then
     echo "  SKIP: unwritable-cache case (root writes through the mode bits)"
@@ -87,8 +85,7 @@ _set_line=$(grep -n 'UV_CACHE_DIR="\$STUDIO_HOME/cache/uv"' "$INSTALL_SH" | head
 _uv_line=$(grep -n 'installing uv package manager' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "precedes uv bootstrap" "yes" \
     "$([ -n "$_set_line" ] && [ -n "$_uv_line" ] && [ "$_set_line" -lt "$_uv_line" ] && echo yes || echo no)"
-# First top-level line creating the venv, following wrappers down to `_run_uv_guarded LABEL venv` (#23473).
-# Function bodies are skipped: a definition above the cache block runs only when called.
+# Skip function bodies: above the cache block they run only when called (#23473).
 _VENV_SITE_AWK='
 function creates(text,   n) {
     if (text ~ /^[[:space:]]*#/ || text ~ /\*" uv venv "\*/) return 0
@@ -128,7 +125,6 @@ END {
 '
 venv_creation_line() { awk "$_VENV_SITE_AWK" "$1"; }
 _venv_line=$(venv_creation_line "$INSTALL_SH")
-# Matcher self-checks.
 printf '%s\n' '# uv venv in a comment' 'case "$x" in *" uv venv "*) ;; esac' \
     '_make() {' '    _run_uv_guarded "make" venv "$@"' '}' '_outer() {' '    _make "$@"' '}' 'echo set' '_outer here' \
     > "$_TMP/venv_site.sh"

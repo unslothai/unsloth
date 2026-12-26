@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_zimage_fused.py``; the bit-identity tests need CUDA and inductor's fma addcmul lowering."""
-
 from __future__ import annotations
 
 import pytest
@@ -156,7 +154,7 @@ def _inputs(seq = 96):
 @needs_cuda
 @pytest.mark.parametrize("quant", ["bf16", "int8", "int8_convrot"])
 def test_compiled_block_stays_within_the_compile_floor(quant):
-    # not bit-identical to stock compiled (fusion moves bf16 roundings): bar is stock's eager gap
+    # Fusion moves bf16 roundings, so the bar is stock's eager gap, not bit identity.
     if quant != "bf16":
         pytest.importorskip("torchao.quantization")
     blk = _block(quant)
@@ -223,9 +221,7 @@ def test_wrapped_projection_falls_back_to_stock_projections():
 
 
 def test_baked_lora_switched_off_takes_the_fused_qkv(monkeypatch):
-    # A baked LoRA's wrappers declined the fusion outright, so a load with every adapter at weight 0 ran three GEMMs
-    # where a plain load runs one: compiled, Z-Image at weight 0 then differed from no LoRA (LPIPS 0.04 on A100).
-    # The fusion is now built from the wrapped Linears and serves the layers while their adapters are off.
+    # Baked LoRA wrappers must not block the fused QKV while every adapter is off.
     from peft import LoraConfig, inject_adapter_in_model
 
     from core.inference import diffusion_int8_fused
@@ -250,7 +246,6 @@ def test_baked_lora_switched_off_takes_the_fused_qkv(monkeypatch):
     assert zf.install_modules(blk)["fused_qkv"] == 1
     fused = attn.__dict__[zf._QKV_ATTR][0]
     assert torch.equal(fused.weight, want)
-    # the base Linears read the fused storage: no second copy of the projections
     assert (
         parts[0].base_layer.weight.untyped_storage().data_ptr()
         == fused.weight.untyped_storage().data_ptr()
@@ -292,7 +287,7 @@ def test_model_unload_restores_the_process_global_patches(monkeypatch):
     monkeypatch.setattr(q21, "_addcmul_lowering", lambda: (True, False))
     monkeypatch.setattr(q21, "_FUSION", {})
     monkeypatch.setattr(q21, "probe_fusion", lambda dev: ("x", "x"))
-    # 0.41.0 patches ROPE_PER_DEVICE["cuda"]; diffusers without the table patches apply_rotary_emb_qwen instead.
+    # diffusers without ROPE_PER_DEVICE patches apply_rotary_emb_qwen.
     table = getattr(qmod, "ROPE_PER_DEVICE", None)
 
     def slots():
@@ -337,8 +332,7 @@ def test_feedforward_fingerprint_matches_installed_diffusers():
 
 
 def _shared_as_modules(monkeypatch, calls):
-    """Every Linear counts as a swapped rotated int8 Linear; the shared quant runs the plain modules (on the GPU the
-    shared quant is the same op on the same tensor as each Linear's own)."""
+    """Fakes every Linear as swapped rotated int8; the shared quant runs the plain modules."""
     from core.inference import diffusion_int8_gemm as g8
 
     monkeypatch.setattr(zf, "_swapped_rotated", lambda lin: True)
@@ -358,7 +352,6 @@ def _shared_as_modules(monkeypatch, calls):
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_shared_qkv_and_w1_w3_match_stock(monkeypatch, compiled):
-    """Q / K / V and w1 / w3 each take one shared quant; the block output equals stock bit for bit."""
     torch.manual_seed(0)
     blk = zmod.ZImageTransformerBlock(0, 64, 2, 2, 1e-5, True, modulation = True).eval()
     seq = 24
@@ -380,8 +373,7 @@ def test_shared_qkv_and_w1_w3_match_stock(monkeypatch, compiled):
         else:
             out = blk(x, mask, freqs, adaln)
     assert torch.equal(out, ref)
-    # traced: the attention processor and the MLP; eager: the MLP's shared w1 / w3 quant only (the processor and the
-    # SwiGLU-fused w2 quant run stock eager)
+    # Eager runs only the MLP's shared w1 / w3 quant; the processor and SwiGLU w2 run stock.
     assert sorted(map(str, calls)) == (["2", "3", "swiglu"] if compiled else ["2"])
     zf.uninstall()
     assert not getattr(zmod.FeedForward.__dict__["forward"], zf._FF_MARK, False)
@@ -404,7 +396,7 @@ def test_unswapped_feedforward_runs_stock(monkeypatch):
 def test_shared_count_skips_densely_fused_and_unswapped(monkeypatch):
     blk = zmod.ZImageTransformerBlock(0, 64, 2, 2, 1e-5, True, modulation = True).eval()
     cls = zmod.ZSingleStreamAttnProcessor
-    assert zf._shared_count(blk, cls) == 0  # plain Linears: nothing swapped
+    assert zf._shared_count(blk, cls) == 0
     monkeypatch.setattr(zf, "_swapped_rotated", lambda lin: True)
     assert zf._shared_count(blk, cls) == 1
     blk.attention.__dict__[zf._QKV_ATTR] = object()  # the dense fused QKV took this module
@@ -435,8 +427,7 @@ def test_swiglu_kill_switch_keeps_the_separate_w2_quant(monkeypatch):
 
 
 def test_swiglu_fusion_engages_only_while_compiling(monkeypatch):
-    """A failed compile leaves the patch on an eager denoiser: the fused SwiGLU (one rounding of silu * mul) must not
-    run there, stock eager rounds the product to bf16 first. Traced, the fusion stays (Inductor's single rounding)."""
+    """Eager must not fuse SwiGLU: stock rounds the silu * mul product to bf16 before w2."""
     calls: list = []
     _shared_as_modules(monkeypatch, calls)
     monkeypatch.delenv(zf.ZIMAGE_SWIGLU_ENV, raising = False)
@@ -446,7 +437,7 @@ def test_swiglu_fusion_engages_only_while_compiling(monkeypatch):
     ref = ff.w2(torch.nn.functional.silu(ff.w1(x)) * ff.w3(x))
     with torch.no_grad():
         assert torch.equal(ff(x), ref)
-    assert "swiglu" not in calls  # eager: stock silu * mul, then w2's own quant
+    assert "swiglu" not in calls
     calls.clear()
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     with torch.no_grad():

@@ -5,7 +5,7 @@ export interface RefreshSupersession {
   latest: { seq: number; settled: Promise<void> } | null;
 }
 
-/** Call in start order, synchronously with the sequence number, so `latest` is the newest read. */
+/** Call in start order, synchronously with taking `seq`, so `latest` is the newest read. */
 export function registerRefresh(
   supersession: RefreshSupersession,
   seq: number,
@@ -14,7 +14,6 @@ export function registerRefresh(
   supersession.latest = { seq, settled };
 }
 
-/** Newer refresh for seq, or undefined; unmount bump ends the chain, not a self-waiting promise. */
 export function supersedingRefresh(
   supersession: RefreshSupersession,
   seq: number,

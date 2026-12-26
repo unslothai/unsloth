@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""flash-attn on ROCm via its Triton AMD backend. Stdlib only: main.py imports it before torch.
-
-A Triton-only build imports only with FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE.
-"""
+"""main.py imports this before torch, so stdlib only."""
 
 from __future__ import annotations
 
@@ -15,25 +12,26 @@ import sys
 from typing import Iterable, MutableMapping, Optional
 
 TRITON_AMD_ENV = "FLASH_ATTENTION_TRITON_AMD_ENABLE"
-# Set only when Studio supplied the TRITON_AMD_ENV default: unsloth keeps LLM attention on SDPA.
+# Set only when Studio supplied the default: unsloth then keeps LLM attention on SDPA.
 DIFFUSION_ONLY_ENV = "UNSLOTH_ROCM_FLASH_ATTN_DIFFUSION_ONLY"
 SKIP_INSTALL_ENV = "UNSLOTH_STUDIO_SKIP_ROCM_FLASHATTN_INSTALL"
 
-# flash-attention main (2.8.4 dev), as built by the gfx1151 CI runner.
+# flash-attention main, 2.8.4 dev.
 FLASH_ATTN_TRITON_AMD_SHA = "bbe25bacff9f337568b66e69950e549df9839068"
+FLASH_ATTN_TRITON_AMD_SHA256 = "49dfc672baf27cde5ec37f86320a73378e5ab012bf639ab03e73f51efeb6aebd"
 FLASH_ATTN_TRITON_AMD_URL = (
     f"https://github.com/Dao-AILab/flash-attention/archive/{FLASH_ATTN_TRITON_AMD_SHA}.tar.gz"
+    f"#sha256={FLASH_ATTN_TRITON_AMD_SHA256}"
 )
 FLASH_ATTN_TRITON_AMD_SPEC = f"flash-attn @ {FLASH_ATTN_TRITON_AMD_URL}"
-# setup.py imports / setup_requires under --no-build-isolation, plus runtime einops.
 FLASH_ATTN_TRITON_AMD_BUILD_DEPS = ("setuptools", "wheel", "packaging", "psutil", "ninja", "einops")
-# FORCE_BUILD skips setup.py's guessed prebuilt-wheel download, which could fetch a CK build.
+# FORCE_BUILD skips setup.py's prebuilt-wheel download, which could fetch a CK build.
 FLASH_ATTN_TRITON_AMD_BUILD_ENV = {TRITON_AMD_ENV: "TRUE", "FLASH_ATTENTION_FORCE_BUILD": "TRUE"}
 
 # RDNA3/3.5/4 only; CDNA has CK and aiter routes.
 _SUPPORTED_GFX = re.compile(r"^gfx1[12][0-9a-f]{2}$")
 
-# Import probe mirroring Studio: a Triton-only build on ROCm gets the backend switch first.
+# Triton-only ROCm builds need the env switch before import.
 IMPORT_PROBE = (
     "import importlib.util, os\n"
     "if importlib.util.find_spec('flash_attn') is not None and "
@@ -74,7 +72,6 @@ def _find_spec(name: str):
 
 
 def _torch_is_rocm() -> bool:
-    """Whether the resident torch is a ROCm build, without importing torch (main.py defers it)."""
     torch = sys.modules.get("torch")
     if torch is not None:
         return bool(getattr(getattr(torch, "version", None), "hip", None))
@@ -96,7 +93,6 @@ def triton_only_flash_attn_installed() -> bool:
 
 
 def default_triton_amd_env(environ: Optional[MutableMapping[str, str]] = None) -> bool:
-    """Default the Triton AMD switch on; an explicit value (even FALSE) wins. True if applied."""
     env = os.environ if environ is None else environ
     if not sys.platform.startswith("linux"):
         return False

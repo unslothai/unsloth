@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An SSLKEYLOGFILE the process cannot write must not take down every HTTPS client."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,7 @@ from unsloth_cli._ssl_keylog import drop_unwritable_ssl_keylog_file
 
 
 def test_an_unwritable_key_log_is_dropped_and_tls_works(tmp_path, monkeypatch):
-    # A directory stands in for the unopenable path; open(..., "a") fails on it everywhere.
+    # A directory is unopenable on every platform.
     monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path))
     try:
         ssl.create_default_context()
@@ -53,7 +51,7 @@ def _run(code, env_path):
 
 
 def test_the_entry_point_clears_it_before_any_client_is_built(tmp_path):
-    # The Desktop app starts the backend exactly this way (argv[0] = "unsloth", then import).
+    # Mimics how the Desktop app starts the backend.
     code = (
         "import sys, os, ssl; sys.argv[0] = 'unsloth'; import unsloth_cli; "
         "ssl.create_default_context(); import httpx; httpx.AsyncClient(); "

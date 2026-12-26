@@ -42,8 +42,7 @@ from ._utils import (
     _winograd_transform_storage_dtype,
 )
 
-# Studio: a bounded LRU per packed format, like upstream, but holding only a weak reference to the source weight, so a
-# pack is dropped with its module instead of pinning the weight (and itself) until evicted.
+# Pack caches hold only a weak reference to the source weight, so a pack is dropped with its module.
 _PACK_CACHE_MAXSIZE = 256
 
 
@@ -117,7 +116,6 @@ _WINOGRAD_F4X3_FILTER_MATRIX = (
 
 
 def _transform_winograd_filter_f4x3(weight: torch.Tensor) -> torch.Tensor:
-    """Apply ``G @ weight @ G.T`` to every trailing 3x3 filter plane."""
     matrix = torch.tensor(
         _WINOGRAD_F4X3_FILTER_MATRIX,
         dtype = torch.float32,
@@ -127,7 +125,6 @@ def _transform_winograd_filter_f4x3(weight: torch.Tensor) -> torch.Tensor:
 
 
 def _pack_cache_key(w: torch.Tensor, block: int) -> tuple:
-    """Identity for a packed weight, including aliases and in-place updates."""
     # After a park another weight can reuse the old pointer + version; the weakref never pins the storage.
     return (
         w.data_ptr(),
@@ -148,7 +145,6 @@ def _round_up_to_block(size: int, block: int) -> int:
 
 
 def _pad_last_dim(tensor: torch.Tensor, padded_size: int) -> torch.Tensor:
-    """Zero-pad the last dimension and return contiguous storage."""
     if tensor.shape[-1] == padded_size:
         return tensor.contiguous()
     padding_shape = (*tensor.shape[:-1], padded_size - tensor.shape[-1])
@@ -198,11 +194,7 @@ def prepack_ncdhw_to_cblocked(x: torch.Tensor, block_c: int = BLOCK_K):
 
 
 def prepack_winograd_hw_filter_f4x3(w_oidhw: torch.Tensor, block_c: int = BLOCK_K):
-    """Apply F(4,3)'s 2-D filter transform to each of three depth taps.
-
-    The result is ``[3,36,K_out,C_pad]``. BF16 weights use FP16 transformed
-    storage, reducing the extra rounding introduced by the Winograd domain.
-    """
+    """Returns ``[3,36,K_out,C_pad]``; BF16 weights use FP16 storage to reduce Winograd-domain rounding."""
     K_out, C, T, R, S = w_oidhw.shape
     if (T, R, S) != (3, 3, 3):
         raise ValueError(f"Winograd prepack requires 3x3x3, got {(T, R, S)}")
@@ -222,7 +214,7 @@ def _get_or_make_pack(cache, weight: torch.Tensor, block: int, packer):
     if cached is not None:
         return cached[1]
     packed = packer(weight, block)
-    # A pack that is a view of the weight costs nothing to rebuild, and caching it would pin the weight via _base.
+    # Caching a pack that is a view of the weight would pin the weight via _base.
     if packed[0].untyped_storage().data_ptr() != weight.untyped_storage().data_ptr():
         cache.put(key, weight, packed)
     return packed

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Weight-only GGUF layers for text encoders: blocks stay resident, dequantized per call. Imports torch lazily."""
+"""Weight-only GGUF layers for text encoders, dequantized per call."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 
 def gguf_tensor(reader_tensor: Any) -> tuple[Any, Optional[int]]:
-    """``(tensor, quant_type or None)``: quantized as a raw ``[rows, bytes]`` uint8 copy, floats reshaped ``[rows, cols]``."""
+    """(tensor, quant_type or None): quantized as a raw [rows, bytes] uint8 copy, floats as [rows, cols]."""
     import gguf
     import numpy as np
     import torch
@@ -30,7 +30,6 @@ def gguf_tensor(reader_tensor: Any) -> tuple[Any, Optional[int]]:
 def gguf_weight_only_linear(
     raw: Any, quant_type: int, *, in_features: int, out_features: int, compute_dtype: Any
 ) -> Any:
-    """A ``GGUFLinear`` over ``raw``; raises unless it holds exactly ``out x in`` weights."""
     import gguf
     import torch
     from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter

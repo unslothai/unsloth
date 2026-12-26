@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-chat computer use state. Memory only, so a restart asks again."""
+"""Per-chat computer use state is held in memory only, so a restart asks for permission again."""
 
 from __future__ import annotations
 
@@ -31,14 +31,13 @@ class Session:
     budget: Any = None
     frame: Any = None
     display: Optional[int] = None
-    # Where the last action left the pointer, to tell the user's own move to a corner from ours.
     pointer: Optional[tuple[float, float]] = None
     # Where the user had left it when the chat began, until it is seen elsewhere.
     begun: bool = False
     rest: Optional[tuple[float, float]] = None
-    # "pointer" or "switch". Only the user lifts it, so a chat with Full access can't carry on.
+    # "pointer" or "switch"; only the user lifts it, even with Full access.
     stopped: str = ""
-    # Clicks in a row near one spot that changed nothing: (how many, x, y in the picture).
+    # Consecutive no-change clicks near one spot: (count, x, y).
     misses: tuple = (0, 0.0, 0.0)
 
 
@@ -48,9 +47,9 @@ _control = threading.Lock()
 _holder: Optional[Key] = None
 _held_at = 0.0
 _halts: dict[str, int] = {}
-# Where any chat's last action left the pointer: a corner another chat clicked is not the user's stop.
+# Where any chat's last action left the pointer; a corner reached that way is not the user's stop.
 placed: Optional[tuple[float, float]] = None
-# The corner that last stopped a chat, until the pointer leaves it: no other chat may call it resting.
+# Last stop corner until the pointer leaves it: no other chat may call it resting.
 stop_corner: Optional[tuple[float, float]] = None
 
 
@@ -64,7 +63,7 @@ def session(key: Key) -> Session:
         found = _sessions.get(key)
         if found is None:
             found = _sessions[key] = Session()
-            # A stop outlives eviction: forgetting it would let a Full access chat carry on.
+            # A stop outlives eviction, or a Full access chat would carry on.
             idle = [k for k, s in _sessions.items() if not s.stopped and k != key]
             for old in idle[: max(0, len(_sessions) - _MAX_SESSIONS)]:
                 del _sessions[old]
@@ -135,7 +134,7 @@ def stopped_count(account_id: str) -> int:
 
 
 def resume_account(account_id: str) -> int:
-    """Stopped chats may use the computer again; their go-ahead stays withdrawn."""
+    """Stopped chats may use the computer again, but their go-ahead stays withdrawn."""
     with _lock:
         count = 0
         for (account, _session), found in _sessions.items():
@@ -155,7 +154,7 @@ def halt_running(account_id: str) -> None:
 
 
 def revoke_account(account_id: str) -> int:
-    """Every chat of this account asks again and stays stopped: a running turn keeps its tool."""
+    """Every chat of this account asks again and stays stopped, since a running turn keeps its tool."""
     halt_running(account_id)
     with _lock:
         count = 0
@@ -193,7 +192,6 @@ def control(
     *,
     take_over: bool = False,
 ) -> Iterator[None]:
-    """One chat acts at a time. `take_over`: the user just allowed this chat's call."""
     global _holder, _held_at
     deadline = time.monotonic() + _CONTROL_WAIT_S
     while not _control.acquire(timeout = 0.25):

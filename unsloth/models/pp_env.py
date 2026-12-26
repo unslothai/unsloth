@@ -1,31 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallelism from the environment (UNSLOTH_PP_SIZE, models/tp_env.py) for unmodified scripts.
-
-    UNSLOTH_PP_SIZE=2 torchrun --nproc-per-node 2 train.py
-
-- Trainer.__init__ splits the model (apply_pipeline_parallel over mesh["pp"]); the other stages' layers,
-  embedding and lm_head go to this rank's CPU memory instead of being dropped (PPConfig.keep_replica). A
-  checkpoint larger than the GPU loads only each rank's stages (pipeline_sharded_loading): no replica then.
-- Trainer / SFTTrainer: every training step runs through the pipeline schedule (PipelineParallel.step runs the
-  backward, the Trainer does not). The Trainer batch is split into UNSLOTH_PP_MICROBATCHES micro-batches
-  (default 2 x pp, lowered to a divisor of the batch) under UNSLOTH_PP_SCHEDULE (default 1f1b; a
-  step with fewer micro-batches than stages, or a MoE step with the router aux loss on, runs as gpipe: the aux loss
-  is formed over the whole batch, as one GPU does); every micro-batch loss is its summed token loss over the
-  token count of the whole accumulation window over every dp replica, as with gradient accumulation on one
-  GPU. With gradient_accumulation_steps > 1 the window's batches wait and run together, as micro-batches
-  of the same row count, in as few schedule steps as padding allows (rows grouped by length), so the
-  pipeline fills and drains once per optimizer step instead of once per batch; UNSLOTH_PP_FOLD_GA=0 runs
-  one schedule step per batch. The pp (and tp) ranks of one dp replica read the same batches; the optimizer
-  steps each stage's own parameters; clipping, the fp16 GradScaler skip and the logged loss are global.
-  Evaluation runs the pipeline forward. Trainer checkpoints: the 1-GPU adapter (rank 0) plus per-rank optimizer state.
-- for_inference / generate / merged and GGUF exports: each rank puts the whole model back on its GPU (the CPU
-  copies of the other stages plus their trained weights, broadcast from the stage that trained them), then runs
-  the one-GPU path; the next training step splits it again. Exports run on rank 0 only; the other ranks wait
-  on the rendezvous store (no collective timeout). An adapter save_pretrained gathers the LoRA weights only.
-- GRPO / DPO / other RL trainers, vLLM and full finetuning are refused (v1).
-"""
+"""Pipeline parallelism from the environment (UNSLOTH_PP_SIZE) for unmodified Trainer scripts."""
 
 from __future__ import annotations
 
@@ -37,6 +13,8 @@ import types
 
 import torch
 import torch.nn as nn
+
+from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
     "pipeline_parallel_env_apply",
@@ -62,12 +40,12 @@ _ALLOWED_TRAINERS = {
     "UnslothSFTTrainer",
     "_UnslothSFTTrainer",
 }
-# Batch keys the pipeline carries (or that only shaped `labels`, already applied by the collator).
+# Batch keys the pipeline carries; the dropped ones only shaped `labels` in the collator.
 _BATCH_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "packed_seq_lengths")
 _DROPPED_KEYS = ("completion_mask", "assistant_masks", "return_loss", "num_items_in_batch")
-# Restate the documents of a packed row (packed_seq_lengths / position_ids); each stage derives its own.
+# These restate packed_seq_lengths / position_ids; each stage derives its own.
 _PACKED_KEYS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "seq_idx")
-# Which tokens of a packed batch are real (moe_router_aux): a mask [rows, seq], or a count on a one-row batch.
+# Which tokens of a packed batch are real: a mask [rows, seq], or a count on a one-row batch.
 _ROUTER_KEYS = ("_unsloth_router_mask", "_unsloth_router_real_tokens")
 _REAL_TOKENS = "_unsloth_pp_real_tokens"  # pp_native._REAL_TOKENS
 _TEXT_ONLY = "_unsloth_pp_text_only"
@@ -115,8 +93,7 @@ def _env_vars(stage):
 
 
 def pipeline_parallel_env_apply(model, layout):
-    """Trainer.__init__ under UNSLOTH_PP_SIZE: split `model` over mesh["pp"] (once) and attach the DDP-style dp
-    dimension. Native FSDP2 (UNSLOTH_FSDP2=1) shards the stage over mesh["dp"] next (fsdp2_native)."""
+    """Split `model` over mesh["pp"] once and attach the DDP-style dp dimension."""
     from .pp_native import PPConfig, apply_pipeline_parallel, pipeline_stage_of
 
     stage = pipeline_stage_of(model)
@@ -140,7 +117,7 @@ def pipeline_parallel_env_apply(model, layout):
     default = layout.microbatches or 2 * layout.pp
     schedule = layout.schedule
     if getattr(layout, "schedule_auto", False) and schedule == "1f1b" and default < layout.pp:
-        schedule = "gpipe"  # UNSLOTH_PP_MICROBATCHES below the stage count: every step would fall back anyway
+        schedule = "gpipe"
     text_only = None
     for level in _model_levels(model):
         text_only = level.__dict__.get(_TEXT_ONLY, text_only)
@@ -177,8 +154,7 @@ def pipeline_parallel_env_apply(model, layout):
 
 @functools.lru_cache(maxsize = None)
 def _gpipe_needs_stage_count():
-    """torch 2.10's single-stage schedules (GPipe too) refuse fewer micro-batches than stages; later ones
-    only 1F1B."""
+    """torch 2.10's single-stage schedules (GPipe too) refuse fewer micro-batches than stages."""
     import inspect
 
     from torch.distributed.pipelining import ScheduleGPipe
@@ -200,10 +176,7 @@ def resolve_microbatches(
     batch_size,
     train = True,
 ):
-    """(n_microbatches, padded rows) for a batch of `batch_size` rows. UNSLOTH_PP_MICROBATCHES must divide it;
-    the default (2 x pp) is lowered to the largest divisor of the batch. A schedule that needs at least pp
-    micro-batches (1F1B; GPipe on torch 2.10) gets fully masked filler rows (labels -100: no loss, no gradient)
-    when the batch has fewer rows than that."""
+    """(n_microbatches, padded rows) for `batch_size` rows; padded rows add no loss. The default may be below 2 x pp."""
     layout = getattr(stage, "env_layout", None)
     explicit = layout.microbatches if layout is not None else None
     want = int(explicit or stage.n_microbatches)
@@ -216,6 +189,8 @@ def resolve_microbatches(
         train,
         auto = getattr(stage, "schedule_auto", False),
     )
+    if explicit is None and not pad:
+        m = planned_pieces(stage, batch_size, m)
     if m == want and not pad:
         return m, 0
     if train and not stage.__dict__.get("_unsloth_mb_note"):
@@ -244,9 +219,7 @@ def _plan_microbatches(
     train,
     auto = False,
 ):
-    """(n_microbatches, padded rows); shared with the Trainer init refusals so they predict the per-step count.
-    `auto` (the default 1F1B, UNSLOTH_PP_SCHEDULE unset): a step with fewer micro-batches than stages runs as
-    GPipe instead of padding."""
+    """Also used by Trainer init checks; `auto`: fewer micro-batches than stages run as GPipe instead of padding."""
     floor = (
         num_stages
         if (schedule == "1f1b" and train and not auto) or _gpipe_needs_stage_count()
@@ -263,15 +236,14 @@ def _plan_microbatches(
         m = max(d for d in range(1, min(want, batch_size) + 1) if batch_size % d == 0)
     pad = 0
     if m < floor:
-        # Whole micro-batches of filler rows after the real ones (the real rows keep their micro-batch shape).
+        # Whole filler micro-batches go after the real rows, which keep their micro-batch shape.
         pad = (floor - m) * (batch_size // m)
         m = floor
     return m, pad
 
 
 def _pad_rows(input_ids, labels, extra, pad):
-    """`pad` copies of the first row with every label ignored (attention on, so no fully masked row; the router
-    auxiliary loss counts none of their tokens)."""
+    """Filler rows ignore every label but keep attention on, so no row is fully masked."""
     if not pad:
         return input_ids, labels, extra
     rows = input_ids.shape[0]
@@ -301,8 +273,7 @@ def _companions(param):
 
 
 def _move(module, device, skip):
-    """Every parameter / buffer of `module` not in `skip` (ids) to `device`, in place (Params4bit with its
-    QuantState, a packed expert stack with its scales)."""
+    """Moves in place, except ids in `skip`; a packed expert stack moves with its scales."""
     for sub in module.modules():
         for param in sub._parameters.values():
             if param is None or id(param) in skip:
@@ -334,7 +305,7 @@ def _live_ids(stage):
 
 
 def offload_kept(stage):
-    """The kept modules of the other stages to the CPU; tensors this stage still uses (tied weights) stay."""
+    """Moves the kept modules to the CPU; tensors this stage still uses (tied weights) stay."""
     live = _live_ids(stage)
     for _, _, module, _ in stage._kept or ():
         _move(module, torch.device("cpu"), live)
@@ -345,7 +316,6 @@ def _tensor_bytes(t):
 
 
 def _kept_bytes(stage):
-    """Bytes the kept modules occupy on the CPU (what a whole replica adds to this GPU)."""
     seen, total = set(), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
@@ -406,8 +376,7 @@ def gather_replica(
     what = "generate",
     persistent = True,
 ):
-    """Collective: restore the whole model on every rank from kept CPU copies and every stage's
-    trained weights; refused on all ranks alike if any lacks room. Returns the stage."""
+    """Collective: restore the whole model on every rank; all ranks refuse alike if any lacks room."""
     dist = _dist()
     stage = _stage_of(model)
     refusal = replica_refusal(stage, what)
@@ -452,7 +421,7 @@ def gather_replica(
         _move(module, device, set())
         # Detached while the caller set the mode (model.eval() before generate): follow the root's mode.
         module.train(stage.model.training)
-        # The same for PEFT's adapter switches (disable_adapter(), set_adapter) made while they were detached.
+        # PEFT adapter switches made while these modules were detached did not reach them.
         _apply_adapter_state(module, adapters)
         _put(container, key, module)
     stage.replica = {"persistent": persistent}
@@ -471,7 +440,6 @@ def gather_replica(
 
 
 def _adapter_state(model):
-    """(disabled, active adapters) of the attached PEFT tuner layers, or None without any."""
     try:
         from peft.tuners.tuners_utils import BaseTunerLayer
     except ImportError:
@@ -483,7 +451,7 @@ def _adapter_state(model):
 
 
 def _apply_adapter_state(root, state):
-    # PEFT's private fields, not enable_adapters / set_adapter: those also flip requires_grad on the adapters.
+    # PEFT's private fields: enable_adapters / set_adapter also flip requires_grad on the adapters.
     if state is None:
         return
     from peft.tuners.tuners_utils import BaseTunerLayer
@@ -507,7 +475,7 @@ def _trained_names(stage):
 
 
 def _sync_trained(stage, owned):
-    """Broadcast every trained parameter from the stage that trained it (same names on every rank now)."""
+    """Collective: broadcast every trained parameter from the stage that trained it."""
     dist = _dist()
     if dist is None or stage.num_stages == 1:
         return
@@ -530,7 +498,7 @@ def _sync_trained(stage, owned):
 
 
 def release_replica(model):
-    """Back to this rank's stage (local, no collective): the kept modules to the CPU, the stubs in place."""
+    """Back to this rank's stage (local, no collective)."""
     stage = _stage_of(model)
     if stage is None or stage.replica is None:
         return False
@@ -561,8 +529,7 @@ def _sync_generation_rng(stage):
 
 
 def replica_generate(level, prior):
-    """generate on a pipeline parallel level: every rank puts the whole model back first (it stays until the
-    next training step), then the one-GPU generate runs locally."""
+    """Every rank restores the whole model, which stays until the next training step, then generates locally."""
 
     def generate(*args, **kwargs):
         if _GENERATE_DEPTH[0] == 0:
@@ -593,8 +560,7 @@ def pp_for_training(model):
 
 
 def pp_collective(model, what, call):
-    """Every rank calls: the whole model goes back on every rank, rank 0 runs `call` (the unchanged
-    single-process export), the others wait on the store and return its result."""
+    """Every rank must call this: rank 0 runs `call`, the others wait on the store for its result."""
     from . import tp_replica
 
     if tp_replica._ACTIVE or _dist() is None:
@@ -616,9 +582,7 @@ def pp_save_adapter(
     kwargs,
     cast_lora = False,
 ):
-    """PeftModel.save_pretrained on a pipeline parallel model: every stage's adapter weights gathered, the
-    standard 1-GPU adapter written by rank 0 (collective). `cast_lora`: the LoRA tensors are written in the
-    input embedding dtype, as `model.save_lora` does on one GPU."""
+    """Collective: rank 0 writes the 1-GPU adapter; `cast_lora` casts LoRA to the input embedding dtype."""
     import inspect
 
     from peft import PeftModel
@@ -652,6 +616,11 @@ def pp_save_adapter(
         extra["_unsloth_cast_lora"] = True
     stage.save_adapter(directory, **values, **extra)
     return None
+
+
+def pp_saves_whole(model):
+    stage = _stage_of(model)
+    return stage is not None and stage.dp_mesh is None and stage.full_finetuning
 
 
 def _model_levels(model):
@@ -692,7 +661,6 @@ def media_evidence(
     eval_dataset = None,
     data_collator = None,
 ):
-    """Why this Trainer would feed media (columns, chat parts, collator), else None."""
     if data_collator is not None:
         name = type(data_collator).__name__
         if any(word in name for word in ("Vision", "Audio", "MultiModal", "Multimodal")):
@@ -748,8 +716,7 @@ def _trainer_classes(cls):
 
 
 def _is_shipped_unsloth_trainer(cls):
-    """unsloth's own UnslothTrainer (GPU or CPU route): an SFTTrainer that only builds its optimizer with LoRA+ /
-    embedding learning rate groups and keeps the SFT loss, so the pipeline step runs it like SFTTrainer."""
+    """unsloth's UnslothTrainer only adds optimizer groups and keeps the SFT loss."""
     return cls.__name__ == "UnslothTrainer" and cls.__module__ in (
         "unsloth.trainer",
         "unsloth._cpu_init",
@@ -757,10 +724,7 @@ def _is_shipped_unsloth_trainer(cls):
 
 
 def _refuse_unmatched_lr_groups(args, model, layout):
-    """loraplus_lr_ratio / embedding_learning_rate under pipeline parallel: each stage groups only the parameters it
-    holds, so a stage without LoRA B (or without an embedding) is fine as long as some stage has one. Check that on
-    the whole model here, before the split and identically on every rank (no collective), and refuse the run that
-    one process would refuse too."""
+    """Checked on the whole model before the split: a single stage may lack LoRA B or an embedding."""
     ratio = getattr(args, "loraplus_lr_ratio", None)
     embedding_lr = getattr(args, "embedding_learning_rate", None)
     if (ratio is None and embedding_lr is None) or not isinstance(model, nn.Module):
@@ -783,6 +747,73 @@ def _refuse_unmatched_lr_groups(args, model, layout):
         )
 
 
+def driver_reason(
+    trainer_cls,
+    args,
+    compute_loss_func = None,
+):
+    """Why this trainer's own step must run on the last stage's rank; None: the pipeline schedule runs it."""
+    builtin = ("transformers.", "trl.", "unsloth", "Unsloth")
+    classes = _trainer_classes(trainer_cls)
+    kind = next(
+        (
+            c
+            for c in classes
+            if (c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth"))
+            # UnslothTrainer only adds optimizer groups: judge the SFTTrainer below it.
+            and not _is_shipped_unsloth_trainer(c)
+        ),
+        None,
+    )
+    if kind is not None and kind.__name__ not in _ALLOWED_TRAINERS:
+        return f"{kind.__name__} computes its own loss"
+    for cls in classes:
+        if cls.__name__ in _ALLOWED_TRAINERS:
+            break
+        for method in ("compute_loss", "training_step"):
+            if method in cls.__dict__:
+                return f"{cls.__name__} overrides {method}"
+    if compute_loss_func is not None:
+        return "Trainer(compute_loss_func = ...) computes the loss"
+    if getattr(args, "label_smoothing_factor", 0) or 0:
+        return "label_smoothing_factor changes the loss"
+    loss_type = getattr(args, "loss_type", None)
+    loss_type = getattr(loss_type, "value", loss_type)
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # MRO: UnslothTrainingArguments lacks "SFT".
+        return f'SFTConfig(loss_type = "{loss_type}") changes the loss'
+    return None
+
+
+def _driver_blocker(layout, model):
+    """What a trainer step on the last stage (models/pp_driver.py) does not run with, or None."""
+    from .pp_schedules import schedule_spec
+
+    if getattr(layout, "fsdp2", False) and getattr(layout, "dp", 1) > 1:
+        return "native FSDP2 over the replicas (DDP replicas run)"
+    try:
+        spec = schedule_spec(layout.schedule)
+    except Exception:
+        return None  # the split names an unknown schedule
+    if spec.multi:
+        return f"the {spec.name} schedule (use gpipe or 1f1b)"
+    if isinstance(model, nn.Module):
+        from .pp_native import _find_parts
+        try:
+            parts = _find_parts(model)
+        except Exception:
+            return None  # the split says what it cannot find
+        if parts.adapter is not None or callable(
+            getattr(type(parts.decoder), "pipeline_stage_forward", None)
+        ):
+            return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
+    return None
+
+
 def pp_trainer_refusals(
     trainer_cls,
     args,
@@ -793,39 +824,14 @@ def pp_trainer_refusals(
     eval_dataset = None,
     data_collator = None,
 ):
-    """Before Trainer.__init__ splits anything: the trainers / arguments the pipeline step cannot honour."""
+    """Must run before Trainer.__init__ splits the model."""
     hint = _hint()
-    builtin = ("transformers.", "trl.", "unsloth", "Unsloth")
-    kind = next(
-        (
-            c
-            for c in _trainer_classes(trainer_cls)
-            if (c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth"))
-            # UnslothTrainer only adds optimizer groups: judge the SFTTrainer below it (overrides still checked).
-            and not _is_shipped_unsloth_trainer(c)
-        ),
-        None,
-    )
-    if kind is not None and kind.__name__ not in _ALLOWED_TRAINERS:
+    needs = driver_reason(trainer_cls, args, compute_loss_func)
+    blocked = needs and _driver_blocker(layout, model)
+    if blocked:
         raise NotImplementedError(
-            f"Unsloth: {layout.env_vars} (pipeline parallel) trains with the Trainer / SFTTrainer only in v1; "
-            f"{kind.__name__} (GRPO / DPO / other RL trainers need the whole model per rank for their rollouts / "
-            f"reference logits) is not supported.{hint}"
-        )
-    for cls in _trainer_classes(trainer_cls):
-        if cls.__name__ in _ALLOWED_TRAINERS:
-            break
-        for method in ("compute_loss", "training_step"):
-            if method in cls.__dict__:
-                raise NotImplementedError(
-                    f"Unsloth: {layout.env_vars} (pipeline parallel): {cls.__name__} overrides {method}, but under "
-                    "pipeline parallel the loss is computed by the pipeline schedule (the causal LM loss on "
-                    f"`labels`), so the override would be skipped.{hint}"
-                )
-    if compute_loss_func is not None:
-        raise NotImplementedError(
-            f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
-            f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
+            f"Unsloth: {layout.env_vars} (pipeline parallel): {needs}, so the last stage runs the trainer's own "
+            f"step and the other stages serve it, which does not support {blocked} yet.{hint}"
         )
     from ._qat_distill import qat_distill_config
 
@@ -849,18 +855,6 @@ def pp_trainer_refusals(
         problems.append(
             "UnslothTrainer with q_galore_config (Q-GaLore is not verified on pipeline stages)"
         )
-    if getattr(args, "label_smoothing_factor", 0) or 0:
-        problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
-    loss_type = getattr(args, "loss_type", None)
-    if (
-        isinstance(loss_type, str)
-        and loss_type.lower() != "nll"
-        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
-    ):
-        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
-        problems.append(
-            f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
-        )
     if getattr(args, "deepspeed", None):
         problems.append("DeepSpeed")
     if getattr(args, "fsdp", None) or getattr(args, "parallelism_config", None) is not None:
@@ -883,14 +877,16 @@ def pp_trainer_refusals(
             + "."
             + hint
         )
-    _refuse_split_router_aux_at_init(trainer_cls, args, layout, model, train_dataset, eval_dataset)
+    if needs is None:
+        _refuse_split_router_aux_at_init(
+            trainer_cls, args, layout, model, train_dataset, eval_dataset
+        )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
 
 def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
-    """Refuse a Trainer that turns on an uncarried MoE router aux loss. TRL >= 1.x sets it later in __init__
-    (coef None = architecture's), so the stage forward re-checks."""
+    """TRL >= 1.x sets the router aux loss later in __init__, so the stage forward re-checks."""
     if not isinstance(model, nn.Module):
         return
     from ..parallel_capabilities import _trainer_kind
@@ -936,9 +932,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
 
 
 def _router_aux_coef_at_init(trainer_cls, args, model):
-    """Router aux coefficient the last stage will apply (0 = none). TRL trainers rewrite output_router_logits and
-    router_aux_loss_coef inside their own __init__ (after this check) from args.router_aux_loss_coef (None = the
-    architecture's)."""
+    """TRL rewrites the router aux config in its __init__, after this check, from args.router_aux_loss_coef."""
     from ..parallel_capabilities import _trainer_kind
     from .pp_native import _PP_MOE_AUX_FAMILIES
 
@@ -964,9 +958,7 @@ def _router_aux_coef_at_init(trainer_cls, args, model):
 
 
 def _largest_batch(dataset, batch_size, dp, packing):
-    """`batch_size` when every rank surely gets a full batch from `dataset`, else None (the step decides): no
-    dataset (train() / evaluate() cannot run on it), no len(), packing (TRL rebuilds the rows inside __init__),
-    or fewer rows than one batch per dp rank (the dataloader's sharding / padding sets the size then)."""
+    """`batch_size` when every rank surely gets a full batch from `dataset`, else None (the step decides)."""
     batch_size = int(batch_size or 0)
     if dataset is None or batch_size < 1 or packing:
         return None
@@ -988,7 +980,7 @@ def _refuse_split_router_aux_at_init(
     train_dataset = None,
     eval_dataset = None,
 ):
-    """_refuse_split_router_aux before the stage split; the per-step check covers what only the step knows."""
+    """Refuses a split router aux loss before the stage split; the per-step check covers what only the step knows."""
     if args is None or not _router_aux_coef_at_init(trainer_cls, args, model):
         return
     try:
@@ -1035,9 +1027,8 @@ def _refuse_split_router_aux_at_init(
         except ValueError:
             continue  # the step raises its own error
         if pad and layout.microbatches:
-            continue  # this schedule cannot run the UNSLOTH_PP_MICROBATCHES asked for; the split says so
-        # A split batch carries the aux loss over the whole batch under GPipe (the default schedule runs it);
-        # evaluation is forward only.
+            continue  # the split refuses this UNSLOTH_PP_MICROBATCHES itself
+        # GPipe forms the aux loss over the whole batch, and the default schedule falls back to it.
         whole = schedule == "gpipe" or (
             getattr(layout, "schedule_auto", False) and schedule == "1f1b"
         )
@@ -1097,7 +1088,7 @@ def _batch(stage, inputs):
 
 
 def _document_starts(positions):
-    """Per row, [(start, length)] when `positions` [rows, seq] count 0, 1, 2, ... inside every document, else None."""
+    """Per row, [(start, length)] when `positions` count 0, 1, 2, ... inside every document, else None."""
     if not torch.is_tensor(positions) or positions.dim() != 2 or not positions.shape[1]:
         return None
     first = positions == 0
@@ -1112,9 +1103,7 @@ def _document_starts(positions):
 
 
 def _packed_documents(input_ids, extra):
-    """Per row of a packed / padding-free batch, its documents [(start, length)]; None for ordinary rows. The
-    collator's packed_seq_lengths name them on a one-row batch, else position_ids that restart at 0 without a mask
-    that hides anything (left padding does not count as a document)."""
+    """Documents [(start, length)] per row, or None for ordinary rows; left padding does not count as a document."""
     rows, seq = input_ids.shape
     lengths = extra.get("packed_seq_lengths")
     if lengths is not None and rows == 1:
@@ -1149,11 +1138,7 @@ def _document_rows(
     keep_unlabelled = False,
     real = None,
 ):
-    """Each document of a packed batch as a row of its own, as _window_rows lists them: (length, input_ids [1, n],
-    labels [1, n], {"attention_mask"}). Its first token is never a target (the token before it is another
-    document's). Documents without any target add nothing to the loss and are left out, unless the router auxiliary
-    loss counts their tokens or the longest document sets a scale (_batch_length_matters). `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
-    collator appended as a document of its own is dropped."""
+    """A document's first token is never a target: the token before it is another document's."""
     if real is not None:
         used = real.sum(dim = 1).tolist()  # padding is a tail
         documents = [
@@ -1175,10 +1160,7 @@ def _document_rows(
 
 
 def _refuse_split_router_aux(stage, n_microbatches):
-    """One GPU step forms the router load-balancing loss once over the batch (a product of means), not per
-    micro-batch. A split training batch carries it over the whole batch (pp_native._CarriedRouterAux), which
-    needs every forward before the first backward: GPipe, or the default schedule (which then runs GPipe).
-    Refused under an explicit 1F1B / multi-stage schedule."""
+    """The router loss is a product of batch means, so a split batch needs every forward before any backward."""
     moe = getattr(getattr(stage, "ctx", None), "moe", None)
     if n_microbatches <= 1 or moe is None:
         return
@@ -1192,7 +1174,7 @@ def _refuse_split_router_aux(stage, n_microbatches):
 
 
 def _whole_batch_aux_schedule(stage, n_microbatches):
-    """The schedule a split batch with the router aux loss runs runs every forward before any backward."""
+    """True when the schedule runs every forward before any backward."""
     if getattr(getattr(stage, "spec", None), "multi", False):
         return False
     step_schedule = getattr(stage, "step_schedule", None)
@@ -1216,10 +1198,7 @@ def _split_router_aux_message(env_vars, n_microbatches):
 
 
 def _first_stage_batch(stage, input_ids, labels, extra, count):
-    """Every stage takes the first stage's batch and token count: a stochastic collator or dataset
-    transform draws from each rank's own RNG, so stages could see different batches; tensor
-    parallel peers in a stage sync first, since their reductions combine one example's
-    activations."""
+    """Stages must share one batch: a stochastic collator draws from each rank's own RNG."""
     import torch.distributed as dist
 
     if getattr(stage, "num_stages", 1) <= 1 or not dist.is_available() or not dist.is_initialized():
@@ -1252,8 +1231,7 @@ def _broadcast_batch(stage, src, group, input_ids, labels, extra, count):
 
 
 def _global_items(trainer, stage, num_items_in_batch):
-    """The token count of the whole accumulation window over every dp replica. The Trainer's own count is
-    gathered over accelerator.gather, which counts the dp group only here (see _dp_gather)."""
+    """Token count of the whole accumulation window over every dp replica."""
     if num_items_in_batch is None:
         return None
     if torch.is_tensor(num_items_in_batch):
@@ -1276,7 +1254,7 @@ def _global_items(trainer, stage, num_items_in_batch):
 
 
 def _cpu_chunked_ce_model(trainer, model):
-    """Model whose zoo CPU chunked CE compute_loss would arm, or None; the pipeline schedule never calls compute_loss."""
+    """The pipeline schedule never calls compute_loss, which would arm the chunked CE."""
     if not getattr(getattr(type(trainer), "compute_loss", None), "_unsloth_cpu", False):
         return None
     loss_type = getattr(trainer.args, "loss_type", None)
@@ -1293,8 +1271,7 @@ def _cpu_chunked_ce_model(trainer, model):
 
 
 def _compute_loss_adds_router_aux(compute_loss):
-    """TRL >= 1.15 SFTTrainer.compute_loss adds router_aux_loss_coef x aux / accumulation steps itself; older
-    ones (1.14 already has the attribute) leave it to the model forward. Read from the code, not the version."""
+    """TRL >= 1.15 compute_loss adds the router aux loss itself; 1.14 has the attribute but does not."""
     for _ in range(8):
         names = getattr(getattr(compute_loss, "__code__", None), "co_names", ())
         if "router_aux_loss_coef" in names and "current_gradient_accumulation_steps" in names:
@@ -1312,8 +1289,7 @@ def _trainer_router_aux(
     chunked,
     train = True,
 ):
-    """(coef, divisor) when stock TRL's compute_loss adds the router aux loss in one process (CPU backend, zoo's
-    chunked CE not armed), else None: the model forward adds it. Its coef, not the CausalLM's stale cached one."""
+    """(coef, divisor) when TRL's compute_loss adds the router aux loss in one process, else None."""
     if getattr(getattr(stage, "ctx", None), "moe", None) is None or (train and chunked is not None):
         return None
     compute_loss = getattr(type(trainer), "compute_loss", None)
@@ -1342,7 +1318,7 @@ def _set_trainer_aux(stage, value):
 
 
 def _router_aux_request(trainer):
-    """TRL >= 1.18 passes output_router_logits per forward, not via the config; the schedule skips compute_loss."""
+    """TRL >= 1.18 passes output_router_logits per forward, not via the config."""
     return True if getattr(trainer, "aux_loss_enabled", False) else None
 
 
@@ -1353,10 +1329,7 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """The trainer's router_aux_loss_coef on the text config the stage reads for MoE VLM wrappers, for one step.
-
-    TRL >= 1.18 no longer writes it into the config, so the wrappers' coef (config.text_config) would stay the
-    checkpoint's. Returns what to hand to _restore_trainer_aux_coef, so the value never reaches a saved config."""
+    """TRL >= 1.18 does not write the coef into the config; undo with _restore_trainer_aux_coef after the step."""
     config = getattr(getattr(getattr(stage, "ctx", None), "moe", None), "config", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
     if coef is None or config is None or not hasattr(config, "router_aux_loss_coef"):
@@ -1405,14 +1378,12 @@ def _router_aux_on(trainer, stage):
         return True  # unknown coefficient: keep one schedule step per batch
 
 
-# HF rotary embeddings whose frequencies follow the batch's max(position_ids) + 1 (dynamic_rope_update):
-# regrouping and re-padding rows would change them.
+# These RoPE frequencies follow the batch's max(position_ids) + 1, so regrouping rows would change them.
 _LENGTH_DEPENDENT_ROPE = ("dynamic", "longrope")
 
 
 def _rope_types(config, depth = 0):
-    """rope_type / type of every rope_scaling / rope_parameters dict (transformers 5 may hold one per layer
-    type), here and in the nested text configs."""
+    """transformers 5 may hold one rope dict per layer type."""
     if config is None or depth > 3:
         return set()
     get = config.get if isinstance(config, dict) else lambda key: getattr(config, key, None)
@@ -1431,8 +1402,7 @@ def _rope_types(config, depth = 0):
 
 
 def _length_dependent_rope(stage):
-    """The rotary frequencies depend on the batch's sequence length (dynamic NTK, LongRoPE). Read from the
-    config, which every stage holds alike, so all pp ranks decide the same."""
+    """Read from the config, which every stage holds alike, so all pp ranks decide the same."""
     cached = stage.__dict__.get("_unsloth_length_rope")
     if cached is None:
         kinds = _rope_types(getattr(getattr(stage, "model", None), "config", None))
@@ -1449,11 +1419,7 @@ def _foldable(
     n,
     alone = False,
 ):
-    """This Trainer batch can join one schedule step over the whole accumulation window: the window token
-    count is known (each micro-batch loss is its token sum / that count, however the rows are grouped), a
-    single-stage schedule (multi-stage ones are validated for one micro-batch count), no router aux loss
-    (summed per micro-batch), no sequence-length dependent RoPE, and only [rows, seq] side inputs. `alone`: a
-    batch that is a whole optimizer step, asked whether its rows may be regrouped."""
+    """`alone`: the batch is a whole optimizer step, asked whether its rows may be regrouped."""
     from .pp_native import PipelineParallel
 
     if not _fold_requested() or n is None or not isinstance(stage, PipelineParallel):
@@ -1463,11 +1429,10 @@ def _foldable(
     if getattr(getattr(stage, "spec", None), "multi", False) or _router_aux_on(trainer, stage):
         return False
     if _length_dependent_rope(stage):
-        return False  # regrouped rows change max(position_ids), so the rotary frequencies
+        return False
     from ..utils.token_budget import _exactness_blocker
 
-    # The token budget's exactness guards (NEFTune, LOMO / layerwise optimizers, router aux, RoPE); the
-    # loss always divides by the window's num_items_in_batch here (n above), so that check is skipped.
+    # The loss always divides by the window's num_items_in_batch here, so the step_loss check is skipped.
     if _exactness_blocker(trainer, step_loss = False) is not None:
         return False
     rows, seq = input_ids.shape
@@ -1480,8 +1445,7 @@ def _foldable(
 
 
 def _row_lengths(labels, extra):
-    """Per row, the positions up to its last attended or labelled token: later ones are right padding (masked,
-    no label), which reaches no earlier token under causal attention. Without a mask every position counts."""
+    """Row length up to the last attended or labelled token; right padding after it reaches no earlier token."""
     seq = labels.shape[1]
     mask = extra.get("attention_mask")
     if mask is None:
@@ -1491,12 +1455,15 @@ def _row_lengths(labels, extra):
     return (index * keep).amax(dim = 1).clamp_(min = 1).tolist()
 
 
-def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
-    """Contiguous groups of `lengths` (descending), each one schedule step of whole micro-batches of
-    rows_per_mb rows padded to its longest row. A step of m micro-batches over p stages costs about
-    (m + p - 1) micro-batch times (the bubble), each proportional to its padded length; the plan minimises the
-    window's sum (ties: fewer steps). floor / cap bound m per step (1F1B's stage count, GPipe's in-flight
-    micro-batches). Returns [(first row, end row, n_microbatches)]."""
+def _fold_plan(
+    lengths,
+    rows_per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+):
+    """Minimises sum of (m + p - 1) x (padded length + launch) over steps of m micro-batches; `lengths` descending."""
     rows = len(lengths)
     units = -(-rows // rows_per_mb)
     best = [(0.0, 0)] + [(float("inf"), 0)] * units
@@ -1506,7 +1473,8 @@ def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
             m = end - start
             if cap is not None and m > max(cap, floor):
                 break
-            cost = best[start][0] + (max(m, floor) + num_stages - 1) * lengths[start * rows_per_mb]
+            turn = lengths[start * rows_per_mb] + launch / rows_per_mb
+            cost = best[start][0] + (max(m, floor) + num_stages - 1) * turn
             key = (cost, best[start][1] + 1)
             if key < best[end]:
                 best[end], cut[end] = key, start
@@ -1519,7 +1487,6 @@ def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
 
 
 def _fit(t, length, fill):
-    """[rows, seq] -> [rows, length]: cut, or right-pad with `fill` (a callable gets the pad width)."""
     have = t.shape[1]
     if have >= length:
         return t[:, :length]
@@ -1544,10 +1511,7 @@ def _window_rows(
     one_step = False,
     pack = True,
 ):
-    """The window's rows by descending length (each cut to its own length), the rows per micro-batch the
-    unfolded steps used, and the plan (shared by every dp replica, which must run the same schedule steps). A
-    packed batch comes as the list of its documents (_document_rows). `one_step`: the whole window in one
-    schedule step (what the router auxiliary loss over a batch and length dependent RoPE need)."""
+    """Every dp replica must run the same schedule steps, so the plan is shared."""
     import torch.distributed as dist
 
     rows = []
@@ -1571,6 +1535,7 @@ def _window_rows(
             )
     rows.sort(key = lambda r: -r[0])  # stable: equal lengths keep the window's order
     lengths = [r[0] for r in rows]
+    width, over = None, False
     dp, _, mesh = _dp_info(stage)
     if documents:
         # Replicas pack different numbers of documents: all plan with the largest.
@@ -1579,19 +1544,25 @@ def _window_rows(
             dist.all_reduce(most, op = dist.ReduceOp.MAX, group = mesh.get_group())
             documents = int(most[0])
         layout = getattr(stage, "env_layout", None)
-        m0 = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        default = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        m0 = planned_pieces(stage, None, default)
         per_mb = -(-documents // m0)
+        held = planned_tokens(stage)
+        if held:  # documents that cannot be packed are all padded to the longest
+            width = min(per_mb * lengths[0], held)
+            per_mb = max(min(per_mb, held // lengths[0]), -(-documents // default))
+            over = per_mb * lengths[0] > held
     else:
         first = window[0][0].shape[0]
         m0, pad0 = resolve_microbatches(stage, first)
         per_mb = (first + pad0) // m0
     p = stage.num_stages
+    launch = launch_tokens(stage)
     auto = getattr(stage, "schedule_auto", False)
     floor = (
         p if (stage.schedule == "1f1b" and train and not auto) or _gpipe_needs_stage_count() else 1
     )
-    # An explicit GPipe holds every micro-batch's activations until its backward: at most as many as
-    # the unfolded step (or 1F1B's first stage) held.
+    # Explicit GPipe holds every micro-batch's activations until its backward, so their number is capped.
     cap = max(m0, p) if stage.schedule == "gpipe" else None
     if getattr(getattr(stage, "spec", None), "multi", False):
         floor = cap = (
@@ -1615,7 +1586,7 @@ def _window_rows(
             units = -(-len(plan_lengths) // per_mb)
         plan = [(0, len(plan_lengths), max(units, floor))]
     else:
-        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
+        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap, launch)
     packed = None
     if (
         pack
@@ -1623,17 +1594,16 @@ def _window_rows(
         and _packs_documents(stage)
         and _dp_agree(stage, _plain_rows(rows), 0)
     ):
-        # The documents packed back to back into equal-length rows when that is cheaper than the length
-        # groups. Planned from the dp-shared lengths: every replica's i-th longest row is at most the shared
-        # i-th, so its rows fit the same bins.
-        best = _pack_plan(plan_lengths, per_mb, p, floor, cap)
-        if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p):
+        # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
+        best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
+        if best is not None and (
+            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+        ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
 
 def _dp_most(stage, value):
-    """The largest `value` over the dp replicas."""
     dp, _, mesh = _dp_info(stage)
     if dp == 1:
         return int(value)
@@ -1653,8 +1623,7 @@ def _pack_requested():
     )
 
 
-# RoPE kinds whose rotation is a function of each token's own position only (so restarting the positions at
-# every document gives each document the angles it has alone).
+# RoPE kinds whose rotation depends on each token's own position only.
 _POSITION_ONLY_ROPE = ("default", "linear", "llama3", "yarn")
 _HF_MASK_BUILDERS = ("create_causal_mask", "create_sliding_window_causal_mask")
 
@@ -1675,7 +1644,6 @@ def _rope_dicts(config, depth = 0):
 
 
 def _code_names(fn):
-    """Global names the function (through its decorators' __wrapped__ chain) reads."""
     names = set()
     for _ in range(8):
         fn = getattr(fn, "__func__", fn)
@@ -1687,11 +1655,7 @@ def _code_names(fn):
 
 
 def _attention_keeps_documents(stage):
-    """Rows of several documents (position_ids restarting at 0 per document, no attention_mask) attend only
-    within each document on this stage: Unsloth's fast decoder (varlen attention from the reset positions)
-    or a transformers decoder whose mask builder makes the packed block-causal mask. Anything else (carried
-    state between layers, a model stage forward, stateful mixers, multimodal / M-RoPE positions, other RoPE
-    kinds, older mask code) keeps the rows apart."""
+    """True if packed rows (positions restart at 0, no mask) attend only within each document on this stage."""
     from .pp_native import _MEDIA_CONFIG_KEYS
 
     ctx, parts = getattr(stage, "ctx", None), getattr(stage, "parts", None)
@@ -1735,8 +1699,7 @@ def _attention_keeps_documents(stage):
 
 
 def _packs_documents(stage):
-    """_attention_keeps_documents on every pp rank (each sees only its own layers; all must run the same
-    schedule steps). One collective over the pp group, the first time."""
+    """Each pp rank sees its own layers, but all must run the same schedule steps."""
     cached = stage.__dict__.get("_unsloth_pp_packs")
     if cached is None:
         try:
@@ -1754,7 +1717,7 @@ def _packs_documents(stage):
 
 
 def _plain_rows(rows):
-    """Every row is one document: attended up to its length (right padding only) with positions 0, 1, ..."""
+    """Every row is one document: right padding only, positions 0, 1, ..."""
     for length, _, _, extra in rows:
         mask = extra.get("attention_mask")
         if mask is not None and not bool((mask != 0).all()):
@@ -1771,8 +1734,7 @@ _PACK_BUCKET = 32
 
 
 def _bins_fit(lengths, m, capacity):
-    """Best-fit decreasing of `lengths` (descending) into m bins of `capacity` tokens: the bin of each length,
-    or None."""
+    """Best-fit decreasing; `lengths` must be descending. Returns the bin of each length, or None."""
     import bisect
 
     loads = [(0, b) for b in range(m)]  # (load, bin), ascending
@@ -1787,32 +1749,37 @@ def _bins_fit(lengths, m, capacity):
     return where
 
 
-def _pack_plan(lengths, per_mb, num_stages, floor, cap):
-    """One schedule step of m single-row micro-batches, each whole documents (descending `lengths`) packed
-    into `width` tokens: (cost, m, width, bin of each length), or None. Cost is _fold_plan's,
-    (max(m, floor) + p - 1) x width. A micro-batch holds at most what the unfolded step's largest one did
-    (per_mb rows of the longest); GPipe keeps at most `cap` in flight. Counts whose lower bound cannot beat
-    the best so far are skipped, and the smallest fitting width is bisected, so large windows plan quickly."""
+def _pack_plan(
+    lengths,
+    per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+    limit = None,
+):
+    """(cost, m, width, bin of each length) or None. limit: largest width (default: per_mb x longest length)."""
     if not lengths:
         return None
     total, longest = sum(lengths), lengths[0]
-    limit = max(per_mb * longest, longest)
+    limit = max(limit or per_mb * longest, longest)
     best = None
     for m in range(1, len(lengths) + 1):
         if cap is not None and m > max(cap, floor):
             break
         steps = max(m, floor) + num_stages - 1
-        if best is not None and steps * longest >= best[0]:
+        if best is not None and steps * (longest + launch) >= best[0]:
             break  # the width is at least the longest document: no larger m can be cheaper either
         width = max(longest, -(-total // m))
         width = min(-(-width // _PACK_BUCKET) * _PACK_BUCKET, limit)
-        if width * m < total or (best is not None and steps * width >= best[0]):
+        if width * m < total or (best is not None and steps * (width + launch) >= best[0]):
             continue
         where = _bins_fit(lengths, m, width)
         if where is None:
             top = limit
             if best is not None:  # widths stay whole buckets (or the limit): fewer step shapes
-                top = min(top, (best[0] - 1) // steps // _PACK_BUCKET * _PACK_BUCKET)
+                most = (best[0] - 1) // steps - launch
+                top = min(top, most // _PACK_BUCKET * _PACK_BUCKET)
             if top <= width or _bins_fit(lengths, m, top) is None:
                 continue
             low, high = width, top  # fits at high, not at low
@@ -1824,15 +1791,21 @@ def _pack_plan(lengths, per_mb, num_stages, floor, cap):
                 else:
                     high = mid
             width, where = high, _bins_fit(lengths, m, high)
-        cost = steps * width
+        cost = steps * (width + launch)
         if best is None or cost < best[0]:
             best = (cost, m, width, where)
     return best
 
 
-def _fold_cost(plan, lengths, per_mb, num_stages):
-    """_fold_plan's cost in tokens of work: its micro-batches hold per_mb rows each (packed ones one)."""
-    return per_mb * sum((m + num_stages - 1) * lengths[start] for start, _, m in plan)
+def _fold_cost(
+    plan,
+    lengths,
+    per_mb,
+    num_stages,
+    launch = 0,
+):
+    """_fold_plan's cost in tokens: its micro-batches hold per_mb rows each, packed ones hold one."""
+    return sum((m + num_stages - 1) * (per_mb * lengths[start] + launch) for start, _, m in plan)
 
 
 def _stack_packed(
@@ -1843,11 +1816,7 @@ def _stack_packed(
     floor,
     real_tokens = False,
 ):
-    """m rows of `width` tokens: each the documents of its bin back to back, positions restarting at 0 per
-    document and for the padding tail (a segment of its own), the first label of every document ignored
-    (the previous document's last token must not predict it; one process never targets it either).
-    `real_tokens` adds the mask of the documents' tokens for the router auxiliary loss, which leaves the
-    padding tail out; the attention never sees it."""
+    """Positions restart at 0 per document and for the padding tail; each document's first label is ignored."""
     device = rows[0][1].device if rows else None
     ids_dtype, label_dtype = rows[0][1].dtype, rows[0][2].dtype
     bins = [[] for _ in range(m)]
@@ -1888,8 +1857,7 @@ def _stack_group(
     per_mb,
     real_tokens = False,
 ):
-    """Rows [start, end) padded to their longest, plus filler rows to m whole micro-batches. `real_tokens`: as for
-    _stack_packed, here to leave out filler rows that share a micro-batch with real ones."""
+    """`real_tokens` adds a mask that leaves filler rows out of the router auxiliary loss."""
     group = rows[start:end]
     if group:
         length = max(r[0] for r in group)
@@ -1900,8 +1868,7 @@ def _stack_group(
             for k in group[0][3]
         }
     else:
-        # This replica ran out of rows (a shorter last batch than another dp replica's): one filler row,
-        # no labels and always attended (a left padded first column would leave it fully masked: NaN).
+        # Filler for a replica out of rows: always attended, since a fully masked row would give NaN.
         input_ids, labels, extra = (
             rows[0][1][:, :1],
             torch.full_like(rows[0][2][:, :1], -100),
@@ -1926,8 +1893,7 @@ def _pp_window_step(
     scale = 1.0,
     plan = None,
 ):
-    """One accumulation window as few schedule steps (usually one) over all of its micro-batches. A single packed
-    batch runs here too (its documents are the rows), then with the router auxiliary loss over the whole batch."""
+    """Runs an accumulation window in few schedule steps, or a single packed batch with its documents as the rows."""
     aux = _router_aux_on(self, stage)
     if plan is None:
         plan = _window_rows(stage, window, **_document_plan(self, stage, aux))
@@ -1988,22 +1954,18 @@ def _pp_window_step(
 
 
 def _batch_length_matters(trainer, stage):
-    """Length dependent RoPE and NEFTune's noise both scale with the longest document of the batch."""
+    """Length dependent RoPE and NEFTune's noise both scale with the batch's longest document."""
     noise = getattr(getattr(trainer, "args", None), "neftune_noise_alpha", None)
     return bool(noise) or _length_dependent_rope(stage)
 
 
 def _document_plan(trainer, stage, aux):
-    """How a window's rows may be regrouped (_window_rows): the router auxiliary loss is formed over all rows of
-    one schedule step, so it needs one step; what depends on the longest document (_batch_length_matters) needs
-    every document as a row of its own, padded to that length."""
+    """The router aux loss is formed over all rows of one schedule step, so it needs a single step."""
     whole = _batch_length_matters(trainer, stage)
     return {"one_step": bool(aux or whole), "pack": not whole}
 
 
 class _pp_step_context:
-    """Router aux / CPU chunked CE switches around the schedule steps of one Trainer step."""
-
     def __init__(
         self,
         trainer,
@@ -2054,8 +2016,7 @@ class _pp_step_context:
 
 
 def _dp_agree(stage, flag, shape):
-    """`flag` on every dp replica and the same `shape` (rows of the window's first batch, which sets the rows
-    per micro-batch and GPipe's cap) on all of them: they must run the same schedule steps. Else False."""
+    """Replicas must run the same schedule steps: `flag` and `shape` must agree on all of them."""
     dp, _, mesh = _dp_info(stage)
     if dp == 1:
         return bool(flag)
@@ -2069,7 +2030,7 @@ def _dp_agree(stage, flag, shape):
 
 
 def _add_fold_reset(trainer):
-    """A new train() starts a new window: drop rows an interrupted one left buffered."""
+    """Drops rows an interrupted train() left buffered."""
     from transformers import TrainerCallback
 
     class _UnslothPPFoldReset(TrainerCallback):
@@ -2091,7 +2052,15 @@ def _pp_training_step(
     **kwargs,
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
+    from .int8_lora_stage import settle
+
+    settle(self, stage, inputs)
     _note_trained(stage)
+    driver = stage.__dict__.get("_unsloth_pp_driver")
+    if driver is not None and driver.keeper is not None:
+        driver.keeper.pp_pass = (
+            None  # an earlier DPO / GRPO trainer sized its own passes on this model
+        )
     model.train()
     if hasattr(self.optimizer, "train") and callable(self.optimizer.train):
         self.optimizer.train()
@@ -2104,16 +2073,15 @@ def _pp_training_step(
     scaler = getattr(self.accelerator, "scaler", None)
     scaler = scaler if scaler is not None and scaler.is_enabled() else None
     window = self.__dict__.get(_FOLD)
-    # A window starts on every dp replica or on none: a buffering replica runs no collective until the
-    # window's last batch. (The run's settings alone rule it out without a collective.)
+    # All dp replicas start a window or none does: a buffering replica runs no collective until the last batch.
     ga = int(getattr(self.args, "gradient_accumulation_steps", 1) or 1)
     start = window is None and ga > 1 and _fold_requested()
+    plan_pieces(self, stage, input_ids.shape[1], ga if start else 1, padded = documents is None)
     side = {} if documents is not None else extra
     if window is not None or (
         start and _dp_agree(stage, _foldable(self, stage, input_ids, side, n), 0)
     ):
-        # The Trainer runs no backward of its own here, so the window's batches wait (loss 0) and the
-        # last one runs them all as micro-batches: the pipeline fills and drains once per window.
+        # Batches wait with loss 0; the window's last batch runs them all as micro-batches.
         window = self.__dict__.setdefault(_FOLD, [])
         window.append((input_ids, labels, side, n, documents))
         if not self.accelerator.sync_gradients:
@@ -2148,8 +2116,7 @@ def _pp_training_step(
 
 
 def _packs_alone(trainer, stage, input_ids, extra, n):
-    """A padded batch that is a whole optimizer step may run with its rows packed back to back, as an accumulation
-    window's do (every dp replica alike). An UNSLOTH_PP_MICROBATCHES asked for keeps its micro-batches."""
+    """An explicitly requested UNSLOTH_PP_MICROBATCHES keeps its micro-batches."""
     layout = getattr(stage, "env_layout", None)
     if (layout is not None and layout.microbatches) or not _pack_requested():
         return False
@@ -2158,20 +2125,19 @@ def _packs_alone(trainer, stage, input_ids, extra, n):
 
 
 def _packed_saves(stage, packed, rows, seq):
-    """The packed layout of one padded batch costs at least a tenth less than its padded micro-batches: rows of
-    about one length stay padded (their step shapes repeat). The longest replica decides."""
+    """Packing must cost at least a tenth less, since padded rows repeat their step shapes."""
     if packed is None:
         return False
     m, width, _, floor = packed
     m0, pad0 = resolve_microbatches(stage, rows)
     p = stage.num_stages
-    padded = (rows + pad0) // m0 * (m0 + p - 1) * _dp_most(stage, seq)
-    return (max(m, floor) + p - 1) * width * 1.1 <= padded
+    launch = launch_tokens(stage)
+    padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
+    return (max(m, floor) + p - 1) * (width + launch) * 1.1 <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):
-    """The documents of a packed / padding-free batch as rows (_document_rows), else None. Every dp replica treats
-    its batch alike: when one replica's rows hold several documents, the others' rows count as documents too."""
+    """When one dp replica's rows hold several documents, the others' rows count as documents too."""
     found = _packed_documents(input_ids, extra)
     positions = extra.get("position_ids")
     if "packed_seq_lengths" not in extra and _dp_info(stage)[0] > 1 and positions is not None:
@@ -2228,8 +2194,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
 
 
 class _whole_batch_router_aux:
-    """For one Trainer batch of `rows` real rows: a split batch's router aux loss is the one-GPU loss over the
-    whole batch (pp_native._CarriedRouterAux), not one per micro-batch."""
+    """A split batch's router aux loss is formed once over the whole batch, not per micro-batch."""
 
     def __init__(self, stage, rows):
         self.ctx = getattr(stage, "ctx", None)
@@ -2247,7 +2212,7 @@ class _whole_batch_router_aux:
 
 
 def _eval_items(trainer, inputs, labels):
-    """This trainer's one-process evaluation token count, local to the data parallel replica."""
+    """One-process evaluation token count, local to the data parallel replica."""
     if getattr(getattr(type(trainer), "compute_loss", None), "_unsloth_cpu", False):
         import trl
         from packaging.version import Version
@@ -2275,7 +2240,6 @@ def _eval_items(trainer, inputs, labels):
 
 
 def _pp_eval_documents(trainer, stage, documents, count):
-    """The evaluation loss of one packed batch, its documents regrouped as in training."""
     aux = _router_aux_on(trainer, stage)
     rows, per_mb, plan, packed = _window_rows(
         stage, [documents], train = False, **_document_plan(trainer, stage, aux)
@@ -2350,18 +2314,19 @@ def _pp_save_model(
     output_dir = output_dir if output_dir is not None else self.args.output_dir
     model = stage.model
     if not hasattr(model, "peft_config"):
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)} (pipeline parallel) saves LoRA adapters only.{_hint()}"
-        )
-    stage.save_adapter(output_dir)
+        stage.save_model(output_dir)
+    else:
+        stage.save_adapter(output_dir)
     processing = getattr(self, "processing_class", None) or getattr(self, "tokenizer", None)
     if processing is not None and self.args.should_save:
         processing.save_pretrained(output_dir)
+    if self.args.should_save:
+        from transformers.trainer import TRAINING_ARGS_NAME
+        torch.save(self.args, os.path.join(output_dir, TRAINING_ARGS_NAME))
 
 
 def _dp_gather(accelerator, stage):
-    """accelerator.gather over the dp group only: the pp / tp ranks of a replica hold the same batch, so the
-    world gather would count it pp x tp times (token counts, eval losses, logged losses)."""
+    """The pp / tp ranks of a replica hold the same batch, so a world gather would count it pp x tp times."""
     from accelerate.utils import recursively_apply
 
     dp, _, mesh = _dp_info(stage)
@@ -2413,8 +2378,7 @@ def _pp_clip(accelerator, stage):
         if scaler is not None and scaler.is_enabled():
             from torch.amp.grad_scaler import OptState
             for opt in getattr(accelerator, "_optimizers", []):
-                # The torch optimizer AcceleratedOptimizer.step hands the scaler: the scaler keys its
-                # unscaled state by optimizer, so unscaling the wrapper would divide the gradients again there.
+                # The scaler keys unscaled state by optimizer: unscaling the wrapper would divide the gradients again.
                 opt = _unwrap_optimizer(opt)
                 state = scaler._per_optimizer_states[id(opt)]
                 if state["stage"] is OptState.READY:
@@ -2425,7 +2389,7 @@ def _pp_clip(accelerator, stage):
 
 
 def _pp_save_optimizer_and_scheduler(self, output_dir):
-    """A checkpoint records this rank's stage only: drop a replica left by generate / for_inference first."""
+    """A checkpoint records this rank's stage only, so drop a generate / for_inference replica first."""
     from .tp_native import _tp_save_optimizer_and_scheduler
 
     release_replica(self.model)
@@ -2446,7 +2410,6 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
 
 
 def _one_card_note(stage, args):
-    """One line when the whole model would fit one card, where a pipeline only costs time. None otherwise."""
     import torch
 
     device = _comm_device(stage)
@@ -2475,7 +2438,7 @@ def _one_card_note(stage, args):
 
 
 def pp_trainer_setup(trainer):
-    """After Trainer.__init__ (models/_utils.py) for a model split under UNSLOTH_PP_SIZE."""
+    """Call after Trainer.__init__ on a model split under UNSLOTH_PP_SIZE."""
     from .tp_native import (
         _DP_SYNC,
         _TP_DATA,
@@ -2488,6 +2451,7 @@ def pp_trainer_setup(trainer):
     )
 
     stage = _stage_of(trainer.model)
+    forget_pieces(stage)
     dp, dp_rank, _ = _dp_info(stage)
     accelerator = trainer.accelerator
     if not trainer.__dict__.get("_unsloth_tensor_parallel"):
@@ -2551,9 +2515,14 @@ def pp_trainer_setup(trainer):
 
         trainer.__dict__["create_optimizer"] = create_optimizer_pp
         sync["_unsloth_pp_hooked"] = True
-    _print_rank0(
-        f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; every step runs through the pipeline schedule."
-    )
+    needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is not None:
+        from .pp_driver import install
+        install(trainer, stage)
+        how = f"{needs}: the last stage runs the trainer's step over all stages"
+    else:
+        how = "every step runs through the pipeline schedule"
+    _print_rank0(f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; {how}.")
     note = _one_card_note(stage, trainer.args)
     if note is not None:
         _print_rank0(note)

@@ -10,7 +10,7 @@ const NAME_BYTES = 80;
 const encoder = new TextEncoder();
 const utf8Length = (text: string) => encoder.encode(text).length;
 
-/** Mirrors sandbox_attachment_path in core/inference/tools.py; must match the server. */
+/** Must match sandbox_attachment_path in core/inference/tools.py. */
 export function sandboxAttachmentPath(sha256: string, name: string): string {
   let base =
     name
@@ -37,7 +37,6 @@ export function sandboxAttachmentPath(sha256: string, name: string): string {
   return `.unsloth_attachments/${sha256.slice(0, 12)}/${base}`;
 }
 
-// Backend cap: past it the whole request is refused.
 const MAX_SANDBOX_ATTACHMENTS = 64;
 
 type Attachment = { name?: string; content?: readonly unknown[]; projectPlace?: ProjectPlace };
@@ -50,7 +49,10 @@ function isToolOnlyPlaceholder(content: readonly unknown[], name: string): boole
   return content.some((part) => (part as { text?: unknown } | null)?.text === toolOnlyPlaceholder(name));
 }
 
-// attachmentContentText's wrapper, which the server-document adapter sends.
+export function lacksPythonCopy(attachment: { name: string; content: readonly unknown[] }, pythonEnabled: boolean, temporary: boolean): boolean {
+  return isToolOnlyPlaceholder(attachment.content, attachment.name) && (!pythonEnabled || (!temporary && !attachmentOriginal(attachment)));
+}
+
 function hasInlineText(content: readonly unknown[]): boolean {
   return content.some((part) => {
     const text = (part as { text?: unknown } | null)?.text;
@@ -97,11 +99,10 @@ export function withSandboxAttachmentPaths<
       const { name = "", content = [], projectPlace } = attachment as Attachment;
       const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace.file : null;
       const edit = own ? editHint(name, own) : "";
-      // Read where it is changed: the copy misses the last change, so saving from it undoes that change.
+      // The sandbox copy misses the last change, so read the file being changed.
       const file = own ?? copy.path;
       const reader = sandboxReader(file);
       const path = JSON.stringify(file);
-      // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
       const textless =
         isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
       const note = textless
@@ -127,7 +128,6 @@ const READERS: ReadonlyArray<readonly [string, string]> = [
     ".pdf,.pptx,.pptm,.ppsx,.potx,.potm,.ppsm,.docm,.dotx,.dotm,.epub,.mobi,.fb2,.cbz,.xps,.oxps",
     "fitz.open(path)",
   ],
-  // No reader for .ods/.odt or Excel: the raw zip XML confuses small models.
   [".odp,.odg", 'zipfile.ZipFile(path).read("content.xml")'],
   [".zip,.jar,.whl,.apk,.kmz,.3mf,.vsdx", "zipfile.ZipFile(path)"],
   [".tar,.tar.gz,.tgz,.tar.bz2,.tbz2,.tbz,.tar.xz,.txz", "tarfile.open(path)"],

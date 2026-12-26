@@ -136,8 +136,7 @@ def test_a_host_without_room_for_the_default_lowers_the_cache(launch):
 
 @pytest.mark.parametrize("sysmem", [False, True])
 def test_a_lowered_cache_takes_half_the_room_on_every_platform(launch, monkeypatch, sysmem):
-    # The cache fills to its cap; the other half is for what the fit does not price (desktop,
-    # browser, the WDDM sysmem fallback on Windows CUDA).
+    # The other half is for what the fit does not price.
     monkeypatch.setattr(
         LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: sysmem)
     )

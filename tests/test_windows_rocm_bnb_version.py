@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Tests for ``maybe_set_windows_rocm_bnb_version`` (loaded in isolation, no torch/GPU)."""
 
 from __future__ import annotations
 
@@ -42,7 +30,7 @@ def import_fixes():
 
 @pytest.fixture()
 def clean_env(monkeypatch):
-    """os.environ is written directly, which monkeypatch does not auto-revert; unset them here."""
+    """os.environ is written directly, which monkeypatch does not auto-revert."""
     for var in (
         "BNB_ROCM_VERSION",
         "UNSLOTH_SKIP_BNB_ROCM_VERSION",
@@ -102,7 +90,6 @@ def test_sets_bnb_version_on_windows_rocm(import_fixes, clean_env):
 
 
 def test_noop_off_windows(import_fixes, clean_env):
-    # Linux ROCm resolves its backend correctly from torch.version.hip.
     _force(import_fixes, clean_env, win = False, rocm = True, detected = "72")
     assert import_fixes.maybe_set_windows_rocm_bnb_version() is None
     assert "BNB_ROCM_VERSION" not in os.environ
@@ -199,7 +186,6 @@ def test_hip_build_true_from_wheel_tag(import_fixes, monkeypatch):
 
 
 def test_hip_build_true_from_torch_version_hip(import_fixes, monkeypatch):
-    # Custom HIP build without the +rocm wheel tag.
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "2.11.0")
     monkeypatch.setitem(__import__("sys").modules, "torch", _fake_torch("7.2.0"))
     assert import_fixes._is_hip_torch_build() is True

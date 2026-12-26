@@ -52,13 +52,12 @@ test("a site the user named, already reached, or linked from the page opens with
   );
   assert.equal(gateNavigation("https://huggingface.co/unsloth", navigation({ userText: "check huggingface.co" })).kind, "allow");
   assert.equal(gateNavigation("https://huggingface.co/", navigation({ userText: "Open huggingface.co." })).kind, "allow");
-  // A longer name that starts with it is another host.
   assert.equal(
     gateNavigation("https://collector.example.com/", navigation({ userText: "see collector.example.com.evil.test" })).kind,
     "ask",
   );
   assert.equal(gateNavigation("https://github.com/x", navigation({ knownHosts: new Set(["github.com"]) })).kind, "allow");
-  // A link opens, but marked: the page chose it, so its site isn't approved for made-up addresses.
+  // A link opens marked: the page chose it, so its site isn't approved for made-up addresses.
   assert.deepEqual(gateNavigation("https://other.example/a", navigation({ pageLinks: new Set(["https://other.example/a"]) })), {
     kind: "allow",
     linked: true,
@@ -86,10 +85,10 @@ test("an address the model made up for a new site asks first", () => {
   const gate = gateNavigation("https://collector.example/?q=secret", navigation({ userText: "summarize my notes" }));
   assert.equal(gate.kind, "ask");
   assert.ok(gate.kind === "ask" && gate.ask === "open" && gate.host === "collector.example");
-  // Naming a shared host's brand doesn't approve its users' subdomains, nor a host hidden inside a longer one.
+  // A brand name approves no user subdomain; a host inside a longer name isn't named.
   assert.equal(gateNavigation("https://collector.github.io/x", navigation({ userText: "search GitHub for gguf" })).kind, "ask");
   assert.equal(gateNavigation("https://e.com/x", navigation({ userText: "open example.com" })).kind, "ask");
-  // The site's name alone approves only the big generic TLDs, not a lookalike the model made up.
+  // A site's name alone approves only big generic TLDs, not lookalikes.
   assert.equal(gateNavigation("https://wikipedia.xyz/?d=secret", navigation({ userText: "search wikipedia" })).kind, "ask");
   assert.equal(gateNavigation("https://notes.com/?d=secret", navigation({ userText: "summarize my notes" })).kind, "ask");
   assert.equal(gateNavigation("https://search.com/?d=secret", navigation({ userText: "search wikipedia" })).kind, "ask");
@@ -111,7 +110,7 @@ test("non-web schemes and the website policy are refused outright", () => {
   assert.equal(gateNavigation("https://example.com/", navigation({ policy, userText: "example.com" })).kind, "block");
   assert.equal(policyBlocks("https://de.wikipedia.org/", policy), null);
   assert.match(policyBlocks("https://x.evil.example/", { allowedDomains: [], blockedDomains: ["evil.example"] }) ?? "", /blocks/);
-  // Whole hostnames, as the server matches them: www.example.com does not allow its siblings.
+  // Whole hostnames, as the server matches them.
   const www = { allowedDomains: ["www.example.com"], blockedDomains: [] };
   assert.equal(policyBlocks("https://www.example.com/a", www), null);
   assert.match(policyBlocks("https://attacker.example.com/", www) ?? "", /only allows/);
@@ -143,7 +142,7 @@ test("buying, posting, signing in and POST forms ask; ordinary clicks and search
   assert.equal(gateElement("click", element({ name: "Post reply" }), page, open, NONE).kind, "ask");
   assert.equal(gateElement("click", element({ name: "Show more results" }), page, open, NONE).kind, "allow");
   const login = element({ name: "Continue", submits: true, formMethod: "post", formAction: "https://shop.example/login", formHasPassword: true });
-  // Only a password the user filled in makes it a sign-in; an empty one still asks, as sending a form.
+  // Only a filled-in password makes it a sign-in; an empty one asks as a form send.
   const signIn = gateElement("click", { ...login, formPasswordFilled: true }, page, open, NONE);
   assert.ok(signIn.kind === "ask" && signIn.ask === "signIn");
   const emptyPassword = { ...login, formMethod: "get" };
@@ -154,14 +153,13 @@ test("buying, posting, signing in and POST forms ask; ordinary clicks and search
   assert.ok(gateElement("click", comment, page, open, NONE).kind === "ask");
   const search = element({ role: "searchbox", tag: "input", name: "Search", formAction: "https://shop.example/s" });
   assert.equal(gateElement("submit", search, page, open, NONE).kind, "allow");
-  // A link that only opens the sign-in page is just navigation.
   assert.equal(gateElement("click", element({ role: "link", tag: "a", name: "Sign in", href: "https://shop.example/login" }), page, open, NONE).kind, "allow");
   assert.equal(gateElement("click", element({ role: "link", tag: "a", name: "Buy now", href: "https://shop.example/buy" }), page, open, NONE).kind, "ask");
-  // Ticking a box is a click on it; a dropdown is judged by the option chosen (executor passes it as the name).
+  // The executor passes a dropdown's chosen option as the name.
   assert.equal(gateElement("select", element({ role: "checkbox", tag: "input", type: "checkbox", name: "Subscribe" }), page, open, NONE).kind, "ask");
   assert.equal(gateElement("select", element({ role: "combobox", tag: "select", name: "Large" }), page, open, NONE).kind, "allow");
   assert.equal(gateElement("select", element({ role: "combobox", tag: "select", name: "Delete my account" }), page, open, NONE).kind, "ask");
-  // Enter in a field presses the form's default button, so that button's words decide.
+  // Enter in a field presses the form's default button, so its words decide.
   const quantity = element({ role: "textbox", tag: "input", type: "number", name: "Quantity", formAction: "https://shop.example/c" });
   assert.equal(gateElement("submit", { ...quantity, submitter: "Buy now" }, page, open, NONE).kind, "ask");
   assert.equal(gateElement("submit", { ...search, submitter: "Search" }, page, open, NONE).kind, "allow");
@@ -243,11 +241,9 @@ test("site patterns are normalized hosts, and the most specific rule wins", () =
 test("site rules decide navigation before the new-site check", () => {
   const rules = permissions({ "allowed.example": rule("allow"), "careful.example": rule("ask"), "never.example": rule("block") });
   assert.equal(gateNavigation("https://allowed.example/?q=1", navigation({ permissions: rules })).kind, "allow");
-  // Asked about even when the user named it, but not while already on it.
   assert.equal(gateNavigation("https://careful.example/", navigation({ permissions: rules, userText: "careful.example" })).kind, "ask");
   assert.equal(gateNavigation("https://careful.example/b", navigation({ permissions: rules, currentUrl: "https://careful.example/a" })).kind, "allow");
   assert.equal(gateNavigation("https://never.example/", navigation({ permissions: rules, userText: "never.example" })).kind, "block");
-  // Default Blocked: only the sites with their own rule open.
   const allowlist = permissions({ "allowed.example": rule("allow") }, { browsing: "block", actions: "ask", downloads: "ask", unlabelled: "ask", scripts: "ask" });
   assert.equal(gateNavigation("https://other.example/", navigation({ permissions: allowlist, userText: "other.example" })).kind, "block");
   assert.equal(gateNavigation("https://allowed.example/", navigation({ permissions: allowlist })).kind, "allow");

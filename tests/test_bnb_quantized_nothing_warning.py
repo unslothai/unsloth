@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A load handed a bitsandbytes config that still built a 16bit model must say so."""
-
 import ast
 from pathlib import Path
 

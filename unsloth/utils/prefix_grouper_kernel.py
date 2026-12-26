@@ -1,16 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""GRPO PrefixGrouper FlexAttention kernel: shared prefix stored once. Imported lazily."""
 
 from __future__ import annotations
 
@@ -33,7 +22,7 @@ PREFIX_GROUPER_MIN_TORCH = (2, 7)
 
 
 def _strict_dynamo():
-    """Dynamo with suppress_errors off; some torch builds (AMD's ROCm torch 2.11) have no such flag."""
+    """Some torch builds (AMD's ROCm torch 2.11) have no suppress_errors flag."""
     config = torch._dynamo.config
     return (
         config.patch(suppress_errors = False)
@@ -43,7 +32,6 @@ def _strict_dynamo():
 
 
 def torch_supports_prefix_grouper(version = None) -> bool:
-    """True unless the torch major.minor is known to be below PREFIX_GROUPER_MIN_TORCH."""
     match = re.match(r"(\d+)\.(\d+)", str(torch.__version__ if version is None else version))
     if match is None:
         return True
@@ -66,13 +54,12 @@ if TORCH_SUPPORTS_PREFIX_GROUPER:
     _raise_dynamo_limit(("accumulated_recompile_limit", "accumulated_cache_size_limit"), 2048)
 
 
-# dynamic=True: T changes almost every batch; static recompiles per T (~14 s each).
+# dynamic=True: T changes almost every batch and static recompiles per T.
 _flex_attention_dynamic = torch.compile(flex_attention, dynamic = True)
 
 
 def _is_rocm_torch():
-    # AMD SDK / Radeon wheels leave torch.version.hip unset and carry the ROCm tag in __version__
-    # Standalone copy of import_fixes._is_rocm_torch: never str() a TorchVersion (Dynamo can't trace it).
+    # Copy of import_fixes._is_rocm_torch; never str() a TorchVersion, Dynamo cannot trace it.
     if getattr(torch.version, "hip", None):
         return True
     version = torch.__version__
@@ -86,8 +73,7 @@ def _rocm_static_flex_entry(query, key, value, **kwargs):
     return flex_attention(query, key, value, **kwargs)
 
 
-# ROCm: flex compiled with a symbolic sequence length returned inf / NaN gradients on gfx1151 (torch 2.11), so
-# calls whose backward runs compile per padded length there. UNSLOTH_ROCM_FLEX_STATIC=0 keeps the dynamic kernel.
+# ROCm: flex with a symbolic sequence length returned inf / NaN gradients on gfx1151 (torch 2.11).
 _ROCM_FLEX_STATIC = _is_rocm_torch() and (os.environ.get("UNSLOTH_ROCM_FLEX_STATIC", "1") != "0")
 _flex_attention_static = (
     torch.compile(_rocm_static_flex_entry, dynamic = False) if _ROCM_FLEX_STATIC else None
@@ -102,7 +88,7 @@ if _ROCM_FLEX_STATIC:
 
 
 def _without_dynamic_marks(tensor):
-    # A caller's mark_dynamic / maybe_mark_dynamic on an input wins over dynamic = False; a view carries no marks.
+    # A caller's mark_dynamic on an input wins over dynamic = False; a view carries no marks.
     if getattr(tensor, "_dynamo_dynamic_indices", None) or getattr(
         tensor, "_dynamo_weak_dynamic_indices", None
     ):
@@ -111,7 +97,7 @@ def _without_dynamic_marks(tensor):
 
 
 def _uses_static_flex(query, key, value) -> bool:
-    """ROCm GPU call whose backward runs: compiled per padded length (always False on CUDA builds)."""
+    """ROCm GPU call whose backward runs: compiled per padded length."""
     return (
         _flex_attention_static is not None
         and query.device.type == "cuda"
@@ -133,30 +119,26 @@ def _flex_attention_compiled(query, key, value, **kwargs):
 
 _create_block_mask_compiled = torch.compile(create_block_mask, dynamic = True)
 
-# fp32 needs 32/32 for a ~1e-6 floor; bf16 128/64 is ~5x faster; 128/128 OOMs Triton on B200.
+# fp32 needs 32/32 for a ~1e-6 error floor; bf16 128/128 OOMs Triton on B200.
 _FP32_BLOCK_M = int(os.environ.get("PG_FLEX_BLOCK_M", "32"))
 _FP32_BLOCK_N = int(os.environ.get("PG_FLEX_BLOCK_N", "32"))
 _BF16_BLOCK_M = int(os.environ.get("PG_FLEX_BF16_BLOCK_M", "128"))
 _BF16_BLOCK_N = int(os.environ.get("PG_FLEX_BF16_BLOCK_N", "64"))
 
 
-# The 16-bit 128 / 64 tile needs 98304 B of shared memory at head_dim 128 (one stage too), so it
-# cannot compile on 64 KB parts (T4 sm75; AMD parts with 64 KB LDS). Smaller forward and backward
-# tiles compile there, picked from the queried limit. Opt-in: Triton emits no tensor-core MMA for
-# flex on sm75, so on T4 GRPO steps are 40% slower for Qwen3-0.6B and 3% faster for Qwen3-1.7B.
+# The 16-bit 128 / 64 tile needs 98304 B of shared memory at head_dim 128, even with one stage.
 _SMALL_SMEM_BELOW_BYTES = 98304
 _SMALL_SMEM_ENV = os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_SMALL_SMEM", "0")
 
 
 def _small_smem_opt_in(env, torch_version) -> bool:
-    # The fwd_ / bwd_ kernel_options keys are read from torch 2.10 on; older releases keep the opt-in off.
+    # The fwd_ / bwd_ kernel_options keys are read from torch 2.10 on.
     version = tuple(int(x) for x in re.findall(r"\d+", torch_version.split("+")[0])[:2])
     return env.lower() in ("1", "true", "yes", "on") and version >= (2, 10)
 
 
 _SMALL_SMEM_OPT_IN = _small_smem_opt_in(_SMALL_SMEM_ENV, torch.__version__)
-# T4 sweep (head_dim 128, fp16): forward 64 / 64 needs 65536 B even with one stage; 32 / 32 is the
-# fastest forward that fits; backward 32 / 32 with 8 warps beats the 16 / 16 default (37 vs 86 ms).
+# At head_dim 128 a forward 64 / 64 tile needs 65536 B even with one stage, too much for T4.
 _SMALL_SMEM_16BIT_OPTIONS = {
     "fwd_BLOCK_M": 32,
     "fwd_BLOCK_N": 32,
@@ -201,7 +183,7 @@ def _small_smem(device) -> bool:
     return limit is not None and limit < _SMALL_SMEM_BELOW_BYTES
 
 
-# Fallback after a one-stage compile runs out of resources: head_dim 256 (Qwen3.5) needs 114688 B, over sm86/89/120's 101376 B.
+# Retry tiles when one stage still overflows: head_dim 256 needs 114688 B, sm86/89/120 have 101376 B.
 _SMALLER_TILES = {
     2: {"BLOCK_M": 64, "BLOCK_N": 32},
     3: {"BLOCK_M": 32, "BLOCK_N": 32},
@@ -213,7 +195,6 @@ def _kernel_options_for_dtype(
     one_stage = False,
     device = None,
 ):
-    """Pick the numerically-safe flash block sizes for the Q dtype."""
     if dtype == torch.bfloat16 or dtype == torch.float16:
         if _SMALL_SMEM_OPT_IN and _small_smem(device):
             # Stages are already pinned per pass, so the one-stage retry has nothing to change.
@@ -228,7 +209,7 @@ def _kernel_options_for_dtype(
     return options
 
 
-# The compiled backward asserts unless T is a multiple of 128; pad tokens are fully masked and sliced off.
+# The compiled backward asserts unless T is a multiple of 128; pad tokens are masked and sliced off.
 _PAD_MULTIPLE = 128
 _PAD_GROUP = -99  # sentinel group id / suffix id for pad tokens
 
@@ -239,10 +220,7 @@ def _pad_len(T: int) -> int:
 
 @dataclass
 class PrefixSegInfo:
-    """Per-token labels for the block mask, padded to T_pad (multiple of 128); pad tokens see nothing.
-
-    suffix_of_kv is -1 for prefix tokens and globally unique across groups.
-    """
+    """Per-token labels padded to T_pad; suffix_of_kv is -1 for prefix tokens and unique across groups."""
 
     group_of_kv: torch.Tensor
     is_prefix: torch.Tensor
@@ -253,7 +231,6 @@ class PrefixSegInfo:
 
 
 def _pad_labels(group_of_kv, is_prefix, suffix_of_kv, device):
-    """Pad the label tensors up to a multiple of 128 with pad-token sentinels."""
     T = int(group_of_kv.numel())
     T_pad = _pad_len(T)
     if T_pad == T:
@@ -270,13 +247,12 @@ def _pad_labels(group_of_kv, is_prefix, suffix_of_kv, device):
 
 
 def build_seg_info_from_layout(layout, device: Optional[torch.device] = None) -> PrefixSegInfo:
-    """PrefixSegInfo for one group (parity test / oracle helper)."""
     if device is None:
         device = layout.flat_ids.device
     T = int(layout.flat_ids.shape[1])
     P = int(layout.P)
 
-    group_of_kv = torch.zeros(T, dtype = torch.long, device = device)  # single group -> 0
+    group_of_kv = torch.zeros(T, dtype = torch.long, device = device)
     is_prefix = torch.zeros(T, dtype = torch.bool, device = device)
     is_prefix[:P] = True
     suffix_of_kv = torch.full((T,), -1, dtype = torch.long, device = device)
@@ -317,11 +293,7 @@ def build_seg_info_multigroup(
 
 @dataclass
 class TreeSegInfo:
-    """A prefix trie laid out in DFS pre-order (TRL >= 1.17 AsyncGRPO rows), padded to T_pad.
-
-    Each segment's subtree is one contiguous token range, so kv token j is visible to query q iff
-    j <= q < reach_end[j], where reach_end[j] ends the subtree of j's segment; pad tokens hold -1.
-    """
+    """DFS pre-order trie: q sees kv token j iff j <= q < reach_end[j], its subtree's end; pad tokens hold -1."""
 
     reach_end: torch.Tensor
     signature: Tuple
@@ -381,7 +353,7 @@ def _seg_labels_host(group_specs):
     base = 0
     suffix_counter = 0
     if not group_specs:
-        torch.cat([])  # the empty-list error the per-segment build raised
+        torch.cat([])  # deliberately raises torch's empty-list error
     for gid, (P, R_list) in enumerate(group_specs):
         seg_lens.append(P)
         seg_group.append(gid)
@@ -425,9 +397,6 @@ def _labels_to_device(labels, T_pad, device):
     return moved[0].clone(), moved[1].to(torch.bool), moved[2].clone()
 
 
-# Block-mask cache, keyed on (signature, device): the mask depends only on per-token labels and T.
-
-
 _BLOCK_MASK_CACHE: Dict[Tuple, BlockMask] = {}
 
 
@@ -450,14 +419,12 @@ def get_block_mask(
     device: torch.device,
     compile_mask: bool = True,
 ) -> BlockMask:
-    """Cached BlockMask per (signature, device), shared by the no-grad and grad forwards."""
     key = (seg.signature, str(device))
     bm = _BLOCK_MASK_CACHE.get(key)
     if bm is not None:
         return bm
 
-    # Outside inference mode: the no-grad pass builds it first, and backward must save it.
-    # torch 2.7 Inductor emits a ZeroDivisionError when the first compiled mask is one 128 block.
+    # torch 2.7 Inductor raises ZeroDivisionError on a single 128 block; backward cannot save inference tensors.
     compile_mask = compile_mask and seg.T_pad > _PAD_MULTIPLE
     builder = _create_block_mask_compiled if compile_mask else create_block_mask
     with torch.inference_mode(False):
@@ -486,7 +453,6 @@ def clear_block_mask_cache():
 
 
 def _pad_qkv_seq(x: torch.Tensor, T_pad: int) -> torch.Tensor:
-    """Zero-pad a [B, H, T, D] tensor along the sequence dim up to T_pad."""
     T = x.shape[2]
     if T_pad == T:
         return x
@@ -536,14 +502,12 @@ class PrefixGrouperCompileError(RuntimeError):
     pass
 
 
-# unsloth_zoo's suppress_errors turns a failed compile into a silent eager flex fallback that
-# materialises T x T scores (torch 2.6 codegen bugs, torch <= 2.8 tiles on 101376 B smem cards).
+# unsloth_zoo's suppress_errors turns a failed compile into a silent eager flex fallback with T x T scores.
 _COMPILE_CHECKED: Dict[Tuple, bool] = {}
 # Setups whose 3-stage tiles overflow shared memory (sm86 / sm89 / sm120 on torch 2.7 / 2.8).
 _ONE_STAGE_KEYS: set = set()
 _TILE_LEVELS: Dict[Tuple, int] = {}
-# Setup (key without the padded length) -> one stage, for setups that passed any check: an enclosing graph
-# reuses that verdict for an unseen ROCm padded length, since the eager check cannot run inside it.
+# Setup (key without the padded length) -> one stage; reused in a graph, where the eager check cannot run.
 _CHECKED_SETUPS: Dict[Tuple, bool] = {}
 _COMPILE_FAILURE: Optional[str] = None
 _CHECK_ENV = os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_COMPILE_CHECK", "1")
@@ -595,11 +559,10 @@ def _record_compile_failure(key, reason):
 
 
 def _small_smem_skip_reason(q) -> Optional[str]:
-    """NVIDIA small-smem GPU, 16-bit, head_dim >= 128, no opt-in: the default tiles cannot fit, so
-    skip the failing compile (about 3 minutes on T4) and keep the packed path."""
+    """Skips the slow failing compile where the default tiles cannot fit in shared memory."""
     if _SMALL_SMEM_OPT_IN or _is_rocm_torch():
         return None
-    # User tile overrides (PG_FLEX_BF16_BLOCK_M / _N) go through the real compile check instead.
+    # User tile overrides (PG_FLEX_BF16_BLOCK_M / _N) go through the real compile check.
     if (_BF16_BLOCK_M, _BF16_BLOCK_N) != (128, 64):
         return None
     if q.dtype not in (torch.float16, torch.bfloat16) or q.shape[-1] < 128:
@@ -702,8 +665,7 @@ def flex_shared_prefix_attention(
         if _COMPILE_FAILURE is not None:
             raise PrefixGrouperCompileError(_COMPILE_FAILURE)
         key = (str(device), q.dtype, n_heads, n_kv, q.shape[3], scale)
-        # ROCm static flex compiles a new kernel per padded length, each of which can fail and fall back to
-        # eager T x T flex: check every length. The dynamic kernel (CUDA, no-grad calls) is checked once.
+        # ROCm static flex compiles a kernel per padded length, and each can fail: check every length.
         setup = key
         if _uses_static_flex(q, k, v):
             key = key + (T_pad,)

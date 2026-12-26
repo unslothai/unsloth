@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth train --config` used to drop unrecognised keys, so `learning_rate` at the
-top level, or a CLI-style spelling inside a section, trained on defaults in silence."""
+"""Unknown config keys must not silently train on defaults."""
 
 from __future__ import annotations
 

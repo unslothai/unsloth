@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decode a resident video VAE untiled per call when its estimated peak fits in free memory; tiled otherwise or on OOM."""
-
 from __future__ import annotations
 
 import json
@@ -18,8 +16,7 @@ from .family_profile import profile_table as _profile_table
 
 UNTILED_ENV = "UNSLOTH_VIDEO_VAE_UNTILED"
 
-# Untiled peak per family: causal Wan costs per latent pixel plus RGB output; LTX-2 / 2.3 / 2.5 hold
-# every frame: per output frame x latent pixel plus temporal scale.
+# Untiled peak: causal Wan costs per latent pixel, LTX-2 per output frame x latent pixel.
 _UNTILED = _profile_table("untiled_vae")
 _BYTES_PER_LATENT_PIXEL = {
     name: m.bytes_per_latent_pixel
@@ -41,14 +38,20 @@ _MARGIN_BYTES = 2 * 2**30
 _MEASURED_MARGIN = {
     name: m.measured_margin for name, m in _UNTILED.items() if m.measured_margin is not None
 }
-# "0": the generic allowance for every family, as before.
 MEASURED_MARGIN_ENV = "UNSLOTH_VIDEO_VAE_MEASURED_MARGIN"
 
 
-# Free bytes of the card by nvidia-smi for the decode under way, Windows only; None: not needed or unreadable.
+# nvidia-smi's free bytes for the current decode, Windows only; None: not needed or unreadable.
 _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
     "unsloth_video_vae_windows_free", default = None
 )
+
+
+# On the VAE of a Ryzen AI load that fits only with parts left in their files: ROCm's allocator took 1.3 to 1.6 times what
+# the decode needs, so each decode runs whole only if the generic allowance is really free then. The kept plan stays whole.
+TIGHT_POOL_ATTR = "_unsloth_tight_pool"
+# On the VAE of such a load whose text connectors stay in their file too: its tiles get a wider allowance.
+TIGHT_TILES_ATTR = "_unsloth_tight_tiles"
 
 
 def _enabled() -> bool:
@@ -60,7 +63,6 @@ def untiled_decode_bytes(
     latent_shape: tuple,
     itemsize: int = 2,
 ) -> Optional[int]:
-    """Extra bytes of an untiled decode of ``latent_shape`` (B, C, T, h, w), or None if unmeasured."""
     if len(latent_shape) != 5:
         return None
     batch, _, latent_frames, height, width = (int(x) for x in latent_shape)
@@ -79,15 +81,14 @@ def untiled_decode_bytes(
 
 
 def _uses_measured_margin(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
-    """Whether the family's measured allowance holds here. On Windows a decode that just misses spills into system RAM
-    instead of failing, and torch's free memory leaves out what other programs hold: it needs nvidia-smi's reading."""
+    """On Windows a near miss spills into system RAM without failing, so nvidia-smi's reading is required."""
     if sys.platform == "win32" and _WINDOWS_FREE.get() is None:
         return False
     return _measured_setup(family, shape, itemsize, device)
 
 
 def _measured_setup(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
-    """A clip no larger or longer than the measured ones, a 16-bit decoder on an NVIDIA RTX 30 or newer, not WSL2."""
+    """A clip no larger or longer than the measured ones, a 16-bit decoder on NVIDIA RTX 30 or newer, not WSL2."""
     if family not in _MEASURED_MARGIN or len(shape) != 5 or itemsize != 2:
         return False
     batch, _, frames, height, width = (int(x) for x in shape)
@@ -104,15 +105,13 @@ def _measured_setup(family: str, shape: tuple, itemsize: int, device: Any) -> bo
 
 
 def _needed_bytes(family: str, need: int, shape: tuple, itemsize: int, device: Any) -> int:
-    """Free bytes an untiled decode estimated at ``need`` asks for."""
     if _uses_measured_margin(family, shape, itemsize, device):
         factor, mib = _MEASURED_MARGIN[family]
         return int(need * factor) + mib * 2**20
     return int(need * _MARGIN + _MARGIN_BYTES)
 
 
-# Wan pairs two latent frames per decoder call when they fit, but only on NVIDIA sm80+ (T4 sm75 was
-# 11% slower); "0" disables it, "force" also pairs on CPU, ROCm, sm < 80.
+# Two latent frames per decoder call: on NVIDIA sm80+ by default (slower on sm75); "0" off, "force" anywhere.
 PAIR_FRAMES_ENV = "UNSLOTH_VIDEO_VAE_WAN_PAIR_FRAMES"
 _PAIR_LAYER = "wan_pair_frames"
 _PAIR_ATTR = "_unsloth_wan_pair_frames"
@@ -148,7 +147,6 @@ def pair_frames_extra_bytes(
     latent_shape: tuple,
     itemsize: int = 2,
 ) -> Optional[int]:
-    """Second frame's extra peak per call: per-latent-pixel term; None if the family has none."""
     coef = _BYTES_PER_LATENT_PIXEL.get(family)
     if coef is None or len(latent_shape) != 5:
         return None
@@ -157,7 +155,6 @@ def pair_frames_extra_bytes(
 
 
 def _install_pair_layer(vae: Any) -> bool:
-    """A ``_decode`` layer that runs :func:`wan_paired_decode` while the gate holds the pair flag on an untiled decode."""
     from . import decode_layers  # noqa: PLC0415
 
     if decode_layers.find(vae, "_decode", _PAIR_LAYER) is not None:
@@ -188,7 +185,7 @@ def _install_pair_layer(vae: Any) -> bool:
     return True
 
 
-# When untiled does not fit, decode the fewest tiles that fit at the stock overlap (stock Wan: 28 tiles at 1280x704).
+# When untiled does not fit, decode the fewest tiles that fit at the stock overlap.
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WAN_WIDE_TILES"
 _STOCK_TILE = (256, 192)  # diffusers AutoencoderKLWan tile_sample_min / tile_sample_stride
 
@@ -204,7 +201,6 @@ _WIDE_TILE_FLOOR = {"cosmos3-nano": (16, 8), "cosmos3-edge": (16, 8)}
 def _wide_axis(
     length: int, n: int, overlap: int, floor: Optional[tuple]
 ) -> Optional[tuple[int, int]]:
-    """(tile, stride) latents for ``n`` tiles over ``length``, or None when ``floor`` rules the count out."""
     if n == 1:
         return length, length
     stride = -(-length // n)
@@ -224,7 +220,7 @@ def wide_tile_plan(
     itemsize: int = 2,
     max_tiles: int = 16,
 ) -> Optional[tuple[int, int, int, int]]:
-    """(min_h, stride_h, min_w, stride_w) sample px, or None. A single-tile axis gets stride >= size: no blend there."""
+    """(min_h, stride_h, min_w, stride_w) in sample px; stride >= size on a single-tile axis: no blend there."""
     coef = _BYTES_PER_LATENT_PIXEL.get(family)
     if coef is None or len(latent_shape) != 5 or ratio <= 0:
         return None
@@ -277,7 +273,6 @@ def wide_tile_bytes(
     plan: tuple,
     itemsize: int = 2,
 ) -> Optional[int]:
-    """``wide_tile_plan``'s estimate (no margin) of the decode peak at ``plan`` (min_h, stride_h, min_w, stride_w px)."""
     coef = _BYTES_PER_LATENT_PIXEL.get(family)
     if coef is None or len(latent_shape) != 5 or ratio <= 0 or len(plan) != 4:
         return None
@@ -290,13 +285,11 @@ def wide_tile_bytes(
     return int(coef * itemsize / 2 * max(1, batch) * tile_h * tile_w + out_bytes)
 
 
-# A decoder whose weights are stored narrower than they run (layerwise-cast hooks: LTX-2.5 low-RAM stores bf16 and
-# runs float32) is priced at the compute dtype. "0": the stored weight size, as before.
+# Price at compute dtype, as layerwise casting stores weights narrower. "0": use the stored size.
 COMPUTE_ITEMSIZE_ENV = "UNSLOTH_VIDEO_VAE_COMPUTE_ITEMSIZE"
 
 
 def _decoder_itemsize(vae: Any) -> int:
-    """Decoder activation element size: the first float weight's, or a cast hook's compute dtype when wider; 4 if unreadable."""
     try:
         size = None
         for param in vae.decoder.parameters():
@@ -319,12 +312,10 @@ def _decoder_itemsize(vae: Any) -> int:
     return 4
 
 
-# "0": free memory reads as unknown on Apple MPS, as before (LTX-2 decodes in its smallest tiles there).
 MPS_FREE_PROBE_ENV = "UNSLOTH_VIDEO_VAE_MPS_FREE_PROBE"
 
 
 def _mps_free_bytes() -> Optional[int]:
-    """Metal working set left, capped by free RAM and a chat worker's share; None without a Metal reading."""
     if os.environ.get(MPS_FREE_PROBE_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
@@ -341,8 +332,7 @@ def _mps_free_bytes() -> Optional[int]:
 
 
 def flushed_mps_free_bytes(device: Any) -> Optional[int]:
-    """``_free_bytes`` after torch's cached Metal blocks went back: they read as used, and torch keeps them until its
-    own limit, past free RAM. Asked before a decode settles for less, so a repeated clip keeps its tiles."""
+    """torch's cached Metal blocks read as used, so flush them before a decode settles for less."""
     from .diffusion_vae_oom import _empty_cache
 
     _empty_cache(device)
@@ -350,7 +340,7 @@ def flushed_mps_free_bytes(device: Any) -> Optional[int]:
 
 
 def _free_bytes(device: Any) -> Optional[int]:
-    """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable; MPS: ``_mps_free_bytes``."""
+    """CUDA adds torch's reusable cache, minus the VRAM Budget reserve; CPU is cgroup-capped."""
     kind = str(getattr(device, "type", device) or "").split(":", 1)[0]
     if kind == "cpu":
         try:
@@ -363,10 +353,14 @@ def _free_bytes(device: Any) -> Optional[int]:
         return _mps_free_bytes()
     try:
         import torch
+        from utils.hardware import rocm_windows_apu_own_memory
 
         from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
 
         free, total = torch.cuda.mem_get_info(device)
+        own = rocm_windows_apu_own_memory(device)
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         cached = cuda_reusable_cache_bytes(device)
         return max(0, int(free) + cached - user_budget_reserve_bytes(device, total))
     except Exception:  # noqa: BLE001
@@ -374,7 +368,7 @@ def _free_bytes(device: Any) -> Optional[int]:
 
 
 def _limited_free_bytes(device: Any) -> Optional[int]:
-    """``_free_bytes`` less what a Radeon card's limit keeps from PyTorch: a decode planned past it is refused memory."""
+    """Free bytes less what a Radeon card's PyTorch limit withholds: a decode planned past it is refused memory."""
     from .rocm_card_room import over_limit_bytes
 
     free = _free_bytes(device)
@@ -382,9 +376,7 @@ def _limited_free_bytes(device: Any) -> Optional[int]:
 
 
 def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
-    """``_limited_free_bytes`` for a decode about to run. On a shared-memory AMD GPU under Windows the driver counts what is
-    in use twice and reads 0 with tens of GB left; there the Windows counters may raise the figure. Only decodes ask:
-    the request guard and the LTX-2.5 encoder's cache release keep the driver's reading."""
+    """Shared-memory AMD GPUs on Windows may read 0 free with GBs left."""
     free = _limited_free_bytes(device)
     if getattr(device, "type", str(device).split(":")[0]) != "cuda":
         return free
@@ -421,7 +413,6 @@ _smi_reader: Optional[threading.Thread] = None
 
 
 def _smi_free_mib(index: int) -> Optional[int]:
-    """nvidia-smi's free MiB of torch card ``index``; None when unreadable, late, or an earlier read still hangs."""
     global _smi_reader
     from .diffusion_device import smi_free_total_mib
 
@@ -439,7 +430,6 @@ def _smi_free_mib(index: int) -> Optional[int]:
 
 
 def _windows_free_bytes(device: Any) -> Optional[int]:
-    """``_free_bytes`` of an NVIDIA card on Windows with what other programs hold counted (nvidia-smi), or None."""
     try:
         import torch
 
@@ -456,7 +446,7 @@ def _windows_free_bytes(device: Any) -> Optional[int]:
         return None
 
 
-# torch's CPU allocator refusals: ``not enough memory`` (Windows commit limit), ``can't allocate memory`` (POSIX ENOMEM).
+# torch CPU allocator refusals: Windows commit limit, POSIX ENOMEM.
 _CPU_ALLOC_REFUSALS = ("not enough memory", "can't allocate memory")
 
 
@@ -488,7 +478,7 @@ def _in_chain(fn: Any, target: Any) -> bool:
     return False
 
 
-# Under model CPU offload the denoiser is still on the card until the VAE's hook runs inside decode. "0" = old behaviour.
+# Model CPU offload keeps the denoiser on the card until the VAE's hook runs in decode.
 FREE_AFTER_OFFLOAD_ENV = "UNSLOTH_VIDEO_VAE_FREE_AFTER_OFFLOAD"
 
 
@@ -510,8 +500,7 @@ def _on_device(module: Any) -> bool:
 
 
 def run_offload_hook_first(vae: Any, logger: Any = None) -> bool:
-    """Run the VAE's offload pre-hook before the fit check so it sees the decode's free memory (the decode's own hook
-    call then moves nothing). True when the hook ran."""
+    """Run before the fit check, so it sees the memory the decode will have."""
     if not _free_after_offload_enabled():
         return False
     hook = getattr(vae, "_hf_hook", None)
@@ -533,8 +522,6 @@ def run_offload_hook_first(vae: Any, logger: Any = None) -> bool:
 
 
 def _decode_device(vae: Any, z: Any) -> Any:
-    """Where the decode allocates: the latent's card, unless a multi-GPU split put the VAE on another CUDA card (its
-    boundary moves the latent there inside this wrapper). An offloaded VAE (weights on the host) keeps the latent's."""
     device = getattr(z, "device", None)
     try:
         vae_device = next(vae.parameters()).device
@@ -549,24 +536,14 @@ def _decode_device(vae: Any, z: Any) -> Any:
     return device
 
 
-# A decode plan (untiled, two latent frames per call, wide tiles, stock tiles) changes the pixels, and the free memory
-# it is picked from depends on what earlier renders left resident (measured peaks, CUDA graph pools). A latent shape
-# keeps the largest plan it decoded with on this card, here and (stored) in later processes, so a seeded render
-# repeats; an out-of-memory fallback replaces it, and it is skipped when even its estimate without the safety margin
-# no longer fits. "0": pick from free memory on every decode, as before.
+# Plans change pixels, so a shape keeps its largest usable one for repeatable seeds. "0": pick on every decode.
 STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
-# Tile latch (on by default, needs the sticky plan): a shape's first plan on a CUDA card is picked from a budget
-# fixed by the card and placement (total memory minus the VRAM Budget reserve, the resident weights and a context
-# allowance), never from a free-memory reading, which moves with the CUDA graph speed check, torch's cache and earlier
-# renders; off CUDA it comes from free memory. The plan is fixed per card and budget: a decode it misses falls back for that decode.
-# "0": the sticky plan as before (upgrades on more free memory, a shortfall replaces it).
+# A shape's first CUDA plan comes from a fixed card budget, not free memory. "0": no latch, plain sticky plan.
 TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
-# "0": keep plans in this process only; a path: store them in that file instead of the Studio cache root.
+# "0": keep plans in this process only; a path: store them in that file.
 PLAN_STORE_ENV = "UNSLOTH_VIDEO_VAE_PLAN_STORE"
 _PLAN_FILE = "video_vae_decode_plans.json"
-_PLAN_VERSION = (
-    2  # 2: latched plans (a v1 plan could be one an earlier decode picked under pressure)
-)
+_PLAN_VERSION = 2  # 2: latched plans; v1 plans may have been picked under memory pressure
 _PLAN_MAX = 256
 _OFF_VALUES = ("0", "false", "no", "off")
 
@@ -581,15 +558,12 @@ def _latch_enabled() -> bool:
     )
 
 
-# The CUDA context, cuBLAS / cuDNN workspaces and allocator slack outside torch's weights: a fixed allowance, so the
-# card budget is a property of the card and the placement, never of a free-memory reading.
+# Fixed allowance for the CUDA context, cuBLAS / cuDNN workspaces and allocator slack.
 _CONTEXT_BYTES = 1 * 2**30
 
 
 def _device_storages(tensor: Any, depth: int = 0) -> list:
-    """``(device, storage key or None, bytes)`` per allocation behind ``tensor``. A traceable subclass (torchao int8 /
-    fp8 weights) has no storage of its own and reports its logical bf16 size: count the packed inner tensors it
-    holds, so a quantized denoiser counts its int8 bytes, not twice them."""
+    """torchao subclasses report their logical bf16 size, so count the packed inner tensors."""
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
         try:
@@ -608,10 +582,7 @@ def _device_storages(tensor: Any, depth: int = 0) -> list:
 
 
 def _resident_weight_bytes(pipe: Any, device: Any) -> int:
-    """Parameter and buffer bytes of the pipe's modules that sit on ``device`` (the placement's resident set). A module
-    other than the VAE under an accelerate / diffusers offload hook is room: the model offload moves it off before the
-    decode (its stable arena can still report device tensors at the gate) and group offload streams it. Quantized
-    weights count the bytes their inner tensors hold."""
+    """Skips hooked non-VAE modules: model offload moves them off before decode, and group offload streams them."""
     import torch
 
     from .diffusion_vae_oom import _hooked  # noqa: PLC0415
@@ -646,10 +617,7 @@ def _resident_weight_bytes(pipe: Any, device: Any) -> int:
 
 
 def _plan_budget(pipe: Any, device: Any) -> Optional[int]:
-    """Bytes a first decode plan is picked from on a CUDA card: total memory minus the VRAM Budget reserve, the
-    pipe's resident weights and a fixed context allowance. Idle CUDA graph pools, torch's cache and other residue
-    are not subtracted, so the same card and placement give the same plan whatever free memory reads; None off
-    CUDA or when unreadable (the plan then comes from free memory)."""
+    """Ignores graph pools and torch's cache, so one card and placement always gives one plan."""
     if getattr(device, "type", device) != "cuda" or pipe is None:
         return None
     try:
@@ -665,7 +633,6 @@ def _plan_budget(pipe: Any, device: Any) -> Optional[int]:
 
 
 def _graph_room(pipe: Any, device: Any) -> int:
-    """Bytes the pipe's CUDA graph pools hold on ``device`` (idle while the VAE decodes); 0 off CUDA or unreadable."""
     if getattr(device, "type", device) != "cuda" or pipe is None:
         return 0
     handles = tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
@@ -693,7 +660,6 @@ def _plan_store_path() -> Optional[Path]:
 
 
 def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional[str]:
-    """Card model and size, family, latent shape and decoder element size; None when the card is unreadable."""
     if len(shape) != 5:
         return None
     card = "cpu"
@@ -710,8 +676,7 @@ def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional
 
 
 def _plan_policy(latching: bool) -> str:
-    """The switches that pick another plan for one shape on one card (tile latch, wide tiles, two frames per call):
-    each setting keeps its own plans, so a run with one switched never seeds the default's."""
+    """Each setting keeps its own plans, so a run with one switched never seeds the default's."""
     tags = ["latch" if latching else "free"]
     if not _wide_tiles_enabled():
         tags.append("nowide")
@@ -767,7 +732,6 @@ def _store_plan(key: str, plan: tuple) -> None:
 
 
 def _plan_rank(plan: tuple) -> tuple:
-    """Two frames per call > untiled > wide tiles (larger first) > stock tiles: the order of their memory and speed."""
     order = {"pair": 3, "untiled": 2, "wide": 1}
     return (order.get(plan[0], 0), plan[1] * plan[3] if plan[0] == "wide" and len(plan) == 5 else 0)
 
@@ -812,7 +776,6 @@ def _plan_usable(
     return plan[0] == "stock"
 
 
-# "0": an untiled decode on ROCm starts with whatever the streamed denoiser left free.
 ROCM_ROOM_ENV = "UNSLOTH_VIDEO_VAE_ROCM_ROOM"
 
 
@@ -836,8 +799,7 @@ def _rocm_room_applies(plan: Optional[tuple], device: Any) -> bool:
 
 
 def _make_rocm_room(pipe: Any, device: Any, want: int, free: int, logger: Any) -> tuple:
-    """``(free bytes, restore)``: stream resident denoiser groups until ``want`` is free. A ROCm decode short of its
-    margin does not run out cleanly: it crawls (290 s instead of 6 s) or leaves no memory for the audio decode."""
+    """A ROCm decode short of its margin crawls or starves the audio decode, so stream denoiser groups."""
     repin = None
     try:
         import torch
@@ -886,7 +848,7 @@ def install_untiled_decode(
     oom_need: list = []
     oom_wide: list = []
     oom_pair: list = []
-    plans: dict = {}  # plan per _plan_key, this VAE in this process
+    plans: dict = {}
     card_budgets: dict = {}
     pair_ready = _install_pair_layer(vae)
 
@@ -899,7 +861,6 @@ def install_untiled_decode(
     def _natural(
         shape: tuple, itemsize: int, device: Any, need: Optional[int], budget: Optional[int]
     ) -> tuple[tuple, Optional[int]]:
-        """The plan ``budget`` free bytes allow (pair > untiled > wide > stock) and the pair's extra bytes."""
         fits = (
             need is not None
             and budget is not None
@@ -956,8 +917,11 @@ def install_untiled_decode(
         device: Any,
         card_budget: Optional[int],
     ) -> bool:
-        strict = _gains(need, card_budget) and _uses_measured_margin(
-            family, shape, itemsize, device
+        strict = need is not None and (
+            getattr(vae, TIGHT_POOL_ATTR, False)
+            or (
+                _gains(need, card_budget) and _uses_measured_margin(family, shape, itemsize, device)
+            )
         )
         return _plan_usable(
             plan,
@@ -1029,8 +993,7 @@ def install_untiled_decode(
         latch_new = None
         if latching and key is not None:
             if known is None and free is not None:
-                # the first plan for this shape on this card: CUDA graph pools count as room, so the graph decision
-                # of the process that first decodes the shape does not pick the tiles every later decode keeps
+                # CUDA graph pools count as room, so graph state does not pick the tiles later decodes keep.
                 budget = card_budget
                 source = "card budget"
                 if budget is None:
@@ -1089,10 +1052,10 @@ def install_untiled_decode(
                         )
             plan = natural
             if latch_new is not None:
-                kept = None  # first decode of the shape: not "the plan it decoded with before"
+                kept = None
         else:
             natural, extra = _natural(shape, itemsize, device, need, free)
-            # free memory only ever upgrades a kept plan; a dip below it (more of the denoiser resident) keeps it
+            # Free memory may only upgrade a kept plan; a dip below it keeps the plan.
             kept = (
                 known
                 if known is not None
@@ -1133,7 +1096,7 @@ def install_untiled_decode(
                     if used[-1] != known:
                         _store_plan(key, used[-1])
                 elif plan == known:
-                    # an out-of-memory fallback inside the plan replaces it in this process only: that pressure may be gone next time.
+                    # An out-of-memory fallback replaces the plan in this process only.
                     plans[key] = used[-1]
                     if latch_new is not None:
                         _store_plan(key, latch_new)
@@ -1211,7 +1174,6 @@ def install_untiled_decode(
             if out is not _OOM:
                 used.append(("pair",))
                 return out
-            # pair OOM: never again at this size; retry one frame per call
             oom_pair[:] = [min([need, *oom_pair])]
             from .diffusion_vae_oom import clear_partial_decode  # noqa: PLC0415
 
@@ -1237,16 +1199,13 @@ def install_untiled_decode(
         oom_need[:] = [min([need, *oom_need])]
         from .diffusion_vae_oom import clear_partial_decode  # noqa: PLC0415
 
-        clear_partial_decode(
-            vae, z
-        )  # the untiled attempt's causal state goes before the tiled decode
+        clear_partial_decode(vae, z)
         torch.cuda.empty_cache()
         if logger is not None:
             logger.warning("video.vae_untiled: untiled decode ran out of memory; decoding tiled")
         shape, itemsize = tuple(z.shape), _decoder_itemsize(vae)
         device = _decode_device(vae, z)
         if _uses_measured_margin(family, shape, itemsize, device):
-            # the wide tiles this card decoded in before the measured allowance, not the small stock ones
             plan, _ = _natural(shape, itemsize, device, need, _limited_free_bytes(device))
             if plan[0] == "wide":
                 return _run(z, args, kwargs, plan, need, used)
@@ -1275,8 +1234,7 @@ def install_untiled_decode(
             run_offload_hook_first(vae, logger)
             return gated(*args, **kwargs)
         finally:
-            # A failed VAE compile restores its eager decode into this slot; the guarded inner call already runs eager.
-            # (a layer installed over this one, e.g. the OOM retry's decode scope, keeps it in its __wrapped__ chain)
+            # A failed VAE compile restores its eager decode into this slot, so put the wrapper back.
             if not _in_chain(vae.__dict__.get("decode"), untiled_when_fits):
                 vae.decode = untiled_when_fits
 
@@ -1290,13 +1248,12 @@ def install_untiled_decode(
 
 
 def untiled_decode_stats(pipe: Any) -> Optional[dict]:
-    """Copy of decode-route counts since load (``wide`` is a subset of ``tiled``); None if not installed."""
+    """``wide`` is a subset of ``tiled``."""
     stats = getattr(getattr(pipe, "vae", None), "_unsloth_untiled_stats", None)
     return dict(stats) if isinstance(stats, dict) else None
 
 
 def decode_stats_delta(before: Optional[dict], after: Optional[dict]) -> Optional[dict]:
-    """Per-render counts from two ``untiled_decode_stats`` reads."""
     if after is None:
         return None
     before = before or {}

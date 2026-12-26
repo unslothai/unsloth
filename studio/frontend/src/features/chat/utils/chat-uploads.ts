@@ -14,7 +14,6 @@ export function setChatUploads(chatId: string, uploads: ChatUploads | null): voi
   );
 }
 
-/** Queued files are dropped when their chat changes project, running uploads when it leaves its page. */
 export function chatUploadsSettled(chatId: string, leavesPage: boolean): Promise<void> {
   const settled = () => {
     const uploads = useChatUploads.getState()[chatId];

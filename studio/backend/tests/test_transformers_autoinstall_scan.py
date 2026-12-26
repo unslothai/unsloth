@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The latest-transformers install skips the confirmation only for a PyPI release the package scan
-passes; every other verdict, an offline session and transformers main keep it."""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,8 +33,6 @@ def _wheel(members: dict | None = None) -> bytes:
 
 
 class FakeIndex:
-    """PyPI JSON + OSV querybatch + the wheel host, all in memory."""
-
     def __init__(self, wheel: bytes | None = None):
         self.wheel = wheel if wheel is not None else _wheel()
         self.published_sha = hashlib.sha256(self.wheel).hexdigest()
@@ -115,9 +110,6 @@ def index(monkeypatch):
     ps.clear_cache()
 
 
-# ---- the scanner itself ----
-
-
 def test_clean_release_returns_published_hashes(index):
     result = ps.scan_pypi_install(PLAN)
     assert result.status == ps.CLEAN, result.reason
@@ -162,7 +154,7 @@ def test_malicious_osv_entry_is_flagged(index):
 @pytest.mark.parametrize(
     "setup",
     [
-        # An ordinary advisory on one package must not hide a MAL entry on another.
+        # An advisory on one package must not hide a MAL entry on another.
         lambda i: setattr(i, "vulns", {"transformers": ["GHSA-x"], "huggingface-hub": ["MAL-1"]}),
         # Nor may an unreachable release check skip the advisory lookup.
         lambda i: (setattr(i, "pypi_down", True), setattr(i, "vulns", {"hf-xet": ["MAL-2"]})),
@@ -225,7 +217,7 @@ def test_typosquatted_dependency_is_flagged(index):
 
 @pytest.mark.parametrize("order", [1, -1])
 def test_typosquat_is_flagged_whatever_the_dependency_order(index, order):
-    # An unfamiliar dependency (review) listed first must not stop the typosquat check.
+    # A review-level dependency listed first must not stop the typosquat check.
     index.requires += ["brand-new-thing>=1", "requestss>=2"][::order]
     assert ps.scan_pypi_install(PLAN).status == ps.FLAGGED
 
@@ -241,7 +233,7 @@ def test_new_dependency_needs_review(index):
     index.requires.append("brand-new-thing>=1")
     result = ps.scan_pypi_install(PLAN)
     assert result.status == ps.REVIEW and "brand-new-thing" in result.reason
-    # The inspected wheel stays pinned for a confirmed install past the review.
+    # The inspected wheel stays pinned for a confirmed install.
     assert result.hashes[f"transformers=={VERSION}"] == (index.published_sha,)
 
 
@@ -257,9 +249,6 @@ def test_name_mismatch_and_foreign_host_are_flagged(index):
 def test_scanner_never_raises(index, monkeypatch):
     monkeypatch.setattr(ps, "_check_release", lambda *a, **k: 1 / 0)
     assert ps.scan_pypi_install(PLAN).status == ps.REVIEW
-
-
-# ---- the install path ----
 
 
 @pytest.fixture
@@ -314,9 +303,8 @@ def test_clean_pypi_release_auto_installs_hash_pinned(install_env, index):
     assert result["success"] is True and result["scan_status"] == ps.CLEAN
     ((version, hashes),) = install_env
     assert version == VERSION
-    # Only the inspected wheel, never the sdist beside it.
+    # Only the inspected wheel, never the sdist.
     assert hashes[f"transformers=={VERSION}"] == (index.published_sha,)
-    # The context is scoped to this install.
     assert tv._install_hashes == {}
 
 
@@ -376,9 +364,6 @@ def test_confirmed_main_install_is_not_scanned(install_env, index, monkeypatch):
     assert tl.install_latest_transformers("5.31.0.dev0")["success"] is True
 
 
-# ---- hash pinning reaches the installer ----
-
-
 def test_install_to_dir_requires_hashes(monkeypatch, tmp_path):
     seen = []
 
@@ -400,7 +385,7 @@ def test_install_to_dir_requires_hashes(monkeypatch, tmp_path):
         assert tv._install_to_dir("tiktoken", str(tmp_path))
     req, pinned_cmd, plain_cmd = seen
     assert req.strip() == f"transformers==5.30.0 --hash=sha256:{'b' * 64}"
-    # uv: --verify-hashes, since --require-hashes also rejects unpinned UV_CONSTRAINT entries.
+    # uv needs --verify-hashes: --require-hashes also rejects unpinned UV_CONSTRAINT entries.
     assert "--verify-hashes" in pinned_cmd and "transformers==5.30.0" not in pinned_cmd
     assert plain_cmd[-1] == "tiktoken" and "--verify-hashes" not in plain_cmd
 
@@ -422,9 +407,6 @@ def test_pip_fallback_requires_hashes(monkeypatch, tmp_path):
     with tv.install_with_hashes({"transformers==5.30.0": ("b" * 64,)}):
         assert tv._install_to_dir("transformers==5.30.0", str(tmp_path))
     assert cmds[0][0] == "uv" and "--require-hashes" in cmds[1]
-
-
-# ---- the route ----
 
 
 def test_route_returns_requires_consent_before_reserving(monkeypatch):
@@ -456,9 +438,6 @@ def test_route_returns_requires_consent_before_reserving(monkeypatch):
     assert body["scan_status"] == ps.REVIEW
 
 
-# ---- custom package index ----
-
-
 _INDEX_ENVS = (
     "PIP_INDEX_URL",
     "PIP_EXTRA_INDEX_URL",
@@ -474,7 +453,6 @@ _INDEX_ENVS = (
 
 @pytest.fixture
 def no_index_config(monkeypatch, tmp_path):
-    """No index env, an empty pip config, and no uv.toml anywhere uv would look."""
     for var in _INDEX_ENVS:
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setenv("UV_NO_CONFIG", "1")
@@ -539,7 +517,6 @@ def test_custom_index_skips_auto_and_installs_unpinned_on_consent(
     result = tl.install_latest_transformers(VERSION, auto = True)
     assert result["requires_consent"] is True and install_env == []
     assert index.downloads == 0, "a mirror is never checked against PyPI"
-    # Confirmed: the install exactly as before, no scan and no hash pins.
     monkeypatch.setattr(tl, "_scan_release_plan", lambda *a: pytest.fail("scanned a mirror"))
     result = tl.install_latest_transformers(VERSION)
     assert result["success"] is True
@@ -551,9 +528,6 @@ def test_pypi_auto_path_unchanged_without_custom_index(install_env, index, no_in
     result = tl.install_latest_transformers(VERSION, auto = True)
     assert result["success"] is True and result["scan_status"] == ps.CLEAN
     assert install_env[0][1][f"transformers=={VERSION}"] == (index.published_sha,)
-
-
-# ---- hash mismatch ----
 
 
 def _runner(outputs: dict):

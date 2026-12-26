@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon's Gram-space Newton-Schulz on CUDA (UNSLOTH_MUON_GRAM_NS): the restarted Gram recurrence equals the direct
-iteration in fp64, dispatch (aspect, card table, replicas, kill switch), failure fallback, and on a real GPU fp64
-oracle error within the direct bfloat16 path's own."""
-
 import importlib.util
 import os
 import sys
@@ -39,8 +35,7 @@ def _kernel_module():
         spec.loader.exec_module(module)
     except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
-        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        # Triton 3.2 needs a GPU driver to define autotuned kernels; only the zero-driver case may skip.
         if has_real_cuda() or not str(exc).startswith("0 active drivers"):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
@@ -55,7 +50,6 @@ def _torch_sym_gram(
     W = None,
     scale = None,
 ):
-    """The kernel's contract: float32 accumulate and epilogue (float64 stays float64), stored in X's dtype."""
     W = X if W is None else W
     acc = torch.float64 if X.dtype == torch.float64 else torch.float32
     out = alpha * torch.bmm(X.to(acc), W.to(acc).mT)
@@ -92,7 +86,6 @@ def _cuda_like(
 @pytest.mark.parametrize("blocks", [(3, 2), (2, 3), (5,), (1, 1, 1, 1, 1), (2, 2, 1)])
 @pytest.mark.parametrize("shape", [(1, 12, 40), (3, 16, 24)])
 def test_restarted_gram_recurrence_equals_direct_newton_schulz_in_fp64(monkeypatch, blocks, shape):
-    """The algebra: Q / R updates with the a I folded into the epilogues give the direct iterate exactly."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     g = torch.Generator().manual_seed(0)
@@ -118,13 +111,12 @@ def test_dispatch(monkeypatch):
     _cuda_like(monkeypatch, M)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     with torch.no_grad():
-        assert M._use_gram_gpu(wide, torch.bfloat16, 5)  # on by default
+        assert M._use_gram_gpu(wide, torch.bfloat16, 5)
         monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         assert M._use_gram_gpu(wide, torch.bfloat16, 5)
         assert M._use_gram_gpu(torch.empty(2048, 3072, dtype = torch.bfloat16), torch.bfloat16, 5)
-        # Square-ish: no FLOP saving over the direct half-Gram.
         assert not M._use_gram_gpu(torch.empty(2048, 3000, dtype = torch.bfloat16), torch.bfloat16, 5)
-        # Under the card's work gate (L4), and a short side under the tile floor however many experts.
+        # Under the L4 work gate, then a short side under the tile floor with many experts.
         assert not M._use_gram_gpu(torch.empty(512, 2048, dtype = torch.bfloat16), torch.bfloat16, 5)
         assert not M._use_gram_gpu(
             torch.empty(512, 128, 2048, dtype = torch.bfloat16), torch.bfloat16, 5
@@ -132,9 +124,7 @@ def test_dispatch(monkeypatch):
         assert not M._use_gram_gpu(wide, torch.float32, 5)
         assert not M._use_gram_gpu(wide.float(), torch.float32, 5)
         assert not M._use_gram_gpu(wide, torch.bfloat16, 0)
-        monkeypatch.setattr(
-            M, "_replica_ranks", lambda: True
-        )  # DDP replicas keep the agreed direct path
+        monkeypatch.setattr(M, "_replica_ranks", lambda: True)
         assert not M._use_gram_gpu(wide, torch.bfloat16, 5)
         monkeypatch.setattr(M, "_replica_ranks", lambda: False)
         monkeypatch.setattr(M, "_compiling", lambda: True)
@@ -144,9 +134,7 @@ def test_dispatch(monkeypatch):
             monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", off)
             assert not M._use_gram_gpu(wide, torch.bfloat16, 5)
         monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
-        monkeypatch.setenv(
-            "UNSLOTH_MUON_HALF_GRAM", "0"
-        )  # the half-Gram switch turns both kernels off
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
         assert not M._use_gram_gpu(wide, torch.bfloat16, 5)
 
 
@@ -158,8 +146,6 @@ def _work(count, m, n):
     "name", ["NVIDIA L4", "NVIDIA A100-SXM4-80GB", "NVIDIA RTX PRO 6000 Blackwell Server Edition"]
 )
 def test_work_gate_takes_expert_stacks(monkeypatch, name):
-    """Below the half-Gram row gate a stack takes the Gram-space path once count * m * m * n reaches the card's
-    measured minimum; one expert alone does not. Unlisted cards keep the current path."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -194,8 +180,6 @@ def test_work_gate_takes_expert_stacks(monkeypatch, name):
 
 
 def test_gram_stack_cap(monkeypatch):
-    """On a small card the 8 MB cap holds 2 experts of 768 x 2048; shapes the Gram-space path can take get the
-    larger cap, so a stack carries enough work. Others (square, too thin, kill switches, CPU) keep the usual cap."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -222,10 +206,9 @@ def test_gram_stack_cap(monkeypatch):
         assert per(768, 2048) == 2
         monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default: unset takes the Gram cap
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")
     assert per(768, 2048) == M._GRAM_GPU_STACK_BYTES // (768 * 2048 * 2)
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
-    # A full Gram-cap stack of an eligible shape clears the small card's work gate.
     for m in (256, 512, 768, 1024, 1536):
         count = M._GRAM_GPU_STACK_BYTES // (m * 4 * m * 2)
         assert _work(count, m, 4 * m) >= dict(M._GRAM_GPU_MIN_WORK)[("L4",)]
@@ -248,7 +231,6 @@ def test_chunk_layout_stacks_experts_for_the_gram_path(monkeypatch):
 
 
 def test_gram_stack_cap_only_where_the_gram_path_can_run(monkeypatch):
-    """No kernel or fp16 accumulation: the usual cap. DDP replicas: the step lays out with the usual cap."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -276,7 +258,6 @@ def test_gram_stack_cap_only_where_the_gram_path_can_run(monkeypatch):
 
 
 def test_planner_prices_work_gated_shapes(monkeypatch):
-    """Memory planners price the Gram-space path down to _GRAM_GPU_MIN_SIDE rows on a work-gate card only."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -288,7 +269,7 @@ def test_planner_prices_work_gated_shapes(monkeypatch):
     M._HALF_GRAM_ROWS_BY_DEVICE.clear()
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA H100 80GB HBM3")
     assert M._gram_gpu_planned_rows(cuda) == M._half_gram_rows(cuda)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")
     assert M._gram_gpu_planned_rows(cuda) == M._half_gram_rows(cuda)
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
     assert M._gram_gpu_planned_rows(cuda) is None
@@ -305,7 +286,6 @@ def _on_cpu(monkeypatch, M, kernel, gram):
 
 @pytest.mark.parametrize("shape", [(16, 40), (40, 16), (2, 16, 40), (2, 40, 16)])
 def test_wide_and_tall_inputs_route_through_the_gram_path(monkeypatch, shape):
-    """2-D and stacked, wide and tall (transposed in): same result as the fp64 oracle to float16 precision."""
     M = _load()
     kernel = _kernel_module()
     _on_cpu(monkeypatch, M, kernel, _torch_sym_gram)
@@ -321,8 +301,6 @@ def test_wide_and_tall_inputs_route_through_the_gram_path(monkeypatch, shape):
 
 @pytest.mark.parametrize("fail", ["gram", "epilogue", "gram_oom", "epilogue_oom"])
 def test_first_kernel_failure_hands_the_input_back(monkeypatch, fail):
-    """A compile / tune failure in either specialization before the input is consumed: the direct path runs on the
-    untouched input and gives the kill-switch result bit for bit."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(2))
@@ -422,8 +400,6 @@ def test_gram_matches_fp64_within_the_direct_paths_error(monkeypatch, kind, shap
 
 @needs_cuda_triton
 def test_expert_stack_takes_the_gram_path_when_enabled(monkeypatch):
-    """UNSLOTH_MUON_GRAM_NS=1 on a listed card: a full stack of 768 x 2048 experts runs the Gram-space path (its fp64
-    error within the cuBLAS path's), one expert alone keeps the direct path."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -468,8 +444,7 @@ def test_sym_gram_second_operand_defaults_to_the_first():
 
 
 def test_replica_tile_agreement_ignores_float16_gram_space_entries():
-    """A rank that ran the Gram-space path on an owned stack holds float16 tuner entries under the same shape
-    prefix: the replica agreement must read and pin only the bfloat16 entries."""
+    """The replica agreement must read and pin only bfloat16 tuner entries, not float16 ones."""
     M = _load()
 
     class _Syrk:
@@ -487,7 +462,7 @@ def test_replica_tile_agreement_ignores_float16_gram_space_entries():
     assert M._pin_half_gram_config(_Kernel, key, 0)
     assert _Syrk.cache[(2048, 6144, 1, False, "torch.bfloat16", "torch.bfloat16")] == "c0"
     assert _Syrk.cache[(2048, 6144, 1, False, "torch.float16", "torch.float16")] == "c2"
-    # Triton builds without dtypes in the key keep matching on the prefix alone.
+    # Triton builds without dtypes in the key must still match on the prefix.
     _Syrk.cache = {(2048, 6144, 1, False): "c2"}
     assert M._half_gram_config(_Kernel, key) == 2
 
@@ -519,7 +494,6 @@ def test_gram_path_only_for_coefficients_float16_can_hold(monkeypatch, coefficie
 
 
 def test_tall_input_enters_the_gram_iteration_row_major(monkeypatch):
-    """A tall stack arrives transposed (column-major): every Gram sees one row-major layout from the first call."""
     kernel = _kernel_module()
     strides = []
 
@@ -547,7 +521,6 @@ def test_owner_round_planner_prices_the_gram_space_peak():
     mn, ss = 2048 * 3072, 2048**2
     peak, kept = M._ns_stack_bytes(10, 2048, 3072, 2, 2, 2048)
     assert peak == 10 * 2 * max(2 * mn + 2 * ss, mn + 4 * ss) and kept == 10 * 2 * mn
-    # Square and float32 stacks keep the direct-iteration price.
     mm = 2048 * 2048
     assert M._ns_stack_bytes(3, 2048, 2048, 2, 2, 2048)[0] == 3 * 2 * max(mm + 2 * mm, 2 * mm + mm)
     assert M._ns_stack_bytes(10, 2048, 3072, 4, 4, 2048)[0] == 10 * 4 * max(
@@ -563,7 +536,7 @@ def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_
     M = _load()
     mn, ss = 2048 * 3072, 2048**2
     direct = 10 * 2 * max(mn + 2 * ss, 2 * mn + ss)
-    assert M._ns_stack_bytes(10, 2048, 3072, 2, 2)[0] == direct  # no Gram-space on the device
+    assert M._ns_stack_bytes(10, 2048, 3072, 2, 2)[0] == direct
     assert (
         M._ns_stack_bytes(10, 2048, 3072, 2, 2, 4096)[0] == direct
     )  # short side below the card's rows
@@ -576,7 +549,7 @@ def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_
         monkeypatch.setenv(env, "0")
         assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
         monkeypatch.setenv(env, on)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default: unset prices the Gram-space path
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")
     assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == M._GRAM_GPU_MIN_SIDE
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
@@ -584,7 +557,6 @@ def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_
 
 
 def test_weak_rows_survive_the_float16_iterate(monkeypatch):
-    """Rows ~1e-7 of the strongest normalize below float16's smallest subnormal: the scaled iterate keeps them."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     X = torch.full((1, 16, 40), 1e-7, dtype = torch.float64)
@@ -603,7 +575,6 @@ def test_weak_rows_survive_the_float16_iterate(monkeypatch):
 
 @needs_cuda_triton
 def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
-    """One dominant row, the rest ~2e-6: normalized, the weak rows sit below float16's subnormals unless scaled."""
     M = _load()
     X = torch.full((2048, 6144), 2.25e-6, device = "cuda", dtype = torch.float64)
     X[:, 1::2] *= -1
@@ -623,7 +594,6 @@ def test_weak_rows_keep_their_update_on_cuda(monkeypatch):
 
 @pytest.mark.parametrize("at", [3, 4, 5, 6])  # the first (2-step) block makes 6 calls
 def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
-    """Out of memory after the input was released but inside the first block: the direct path still runs on it."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(4))
@@ -641,7 +611,7 @@ def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
 
     _on_cpu(monkeypatch, M, kernel, gram)
     monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set())
-    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)
     with torch.no_grad():
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
@@ -649,7 +619,6 @@ def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
 
 
 def test_out_of_memory_after_the_first_block_hands_back_the_partial_iterate(monkeypatch):
-    """A later block failing hands back the iterate of the completed blocks (GramPartial) instead of raising."""
     kernel = _kernel_module()
     calls = []
 
@@ -673,8 +642,6 @@ def test_out_of_memory_after_the_first_block_hands_back_the_partial_iterate(monk
 
 @pytest.mark.parametrize("at", [7, 8, 11, 13])  # second block (calls 7-12), third block (13)
 def test_out_of_memory_in_a_later_block_finishes_on_the_direct_path(monkeypatch, at):
-    """Through zeropower_via_newtonschulz: the remaining steps run on the direct path, the shape is remembered, and
-    the result matches the fp64 iteration to the Gram path's own precision."""
     M = _load()
     kernel = _kernel_module()
     calls = []
@@ -689,7 +656,7 @@ def test_out_of_memory_in_a_later_block_finishes_on_the_direct_path(monkeypatch,
     monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set())
     X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(5))
     with torch.no_grad():
-        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)  # the shape is now out: cuBLAS finishes
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert M._HALF_GRAM_OOM_SHAPES
     done = 4 if at >= 13 else 2  # blocks (2, 2, 1)
     err = lambda k: ((out.double() - _ns64(X, k)).norm() / _ns64(X, k).norm()).item()  # noqa: E731
@@ -714,7 +681,7 @@ def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
 
 @needs_cuda_triton
 def test_two_row_gradient_keeps_the_recurrence_symmetric(monkeypatch):
-    """Rounded B R products are not symmetric inside diagonal tiles; unsymmetrized, P R P amplifies it."""
+    """Rounded B R is asymmetric in diagonal tiles; unsymmetrized, P R P amplifies it."""
     M = _load()
     X = torch.zeros(2048, 6144, device = "cuda", dtype = torch.float64)
     X[0, :8] = torch.tensor([2.0, -2, -2, -2, 2, 2, 2, 2])
@@ -742,8 +709,7 @@ def test_second_operand_products_store_symmetric_tiles():
 
 
 def test_small_cross_terms_keep_the_weak_rows_sign(monkeypatch):
-    """Strong rows of ones and weak rows ~5e-5 of them: unscaled, the cross terms of R, B and Q fall into float16's
-    subnormals and the weak rows' update flips sign."""
+    """Unscaled, R, B and Q cross terms go subnormal in float16 and weak rows flip sign."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     X = torch.full((1, 64, 384), 5e-5, dtype = torch.float64)
@@ -770,7 +736,7 @@ def test_full_float16_accumulation_takes_the_direct_path(monkeypatch):
 
 
 def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
-    """The two-operand specialization first compiles inside the first block, after the input was released."""
+    """The two-operand specialization first compiles in the first block, after the input was released."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(5))
@@ -785,7 +751,7 @@ def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
         return _torch_sym_gram(*args, **kwargs)
 
     _on_cpu(monkeypatch, M, kernel, gram)
-    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)
     with torch.no_grad():
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
@@ -793,7 +759,7 @@ def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
 
 
 def _ns64_raw(X, steps = 5):
-    """The iteration on X as given (already normalized by the caller, clamped for near-zero norms)."""
+    """X must already be normalized, clamped for near-zero norms."""
     Y = X.double()
     for _ in range(steps):
         A = Y @ Y.mT
@@ -803,9 +769,6 @@ def _ns64_raw(X, steps = 5):
 
 @pytest.mark.parametrize("norm", [1.0, 0.3, 1e-4, 1e-12, 1e-30, 0.0])
 def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
-    """A matrix whose norm was under Muon's eps reaches the Gram path below norm 1: per-matrix power-of-two scaling
-    keeps it out of float16's subnormals (main flushed a 1e-30 matrix to zero: error 1.0). Mixed in one stack with a
-    normalized matrix, whose result stays bitwise what it was without the scaling."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     g = torch.Generator().manual_seed(0)
@@ -818,12 +781,8 @@ def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
     for i in range(2):
         denom = ref[i].norm()
         err = ((out[i] - ref[i]).norm() / denom).item() if denom > 0 else out[i].abs().max().item()
-        assert err < 2e-2, (
-            norm,
-            i,
-            err,
-        )  # float16 Gram: ~4e-3 on gaussians, the direct bfloat16 path ~1e-2
-    # kappa = 1 for the normalized matrix: identical to scaling by the constant alone
+        assert err < 2e-2, (norm, i, err)
+    # kappa = 1 must match scaling by the constant alone for the normalized matrix.
     monkeypatch.setattr(kernel, "_kappa", lambda X, growth = 1.0: torch.ones(X.size(0), 1, 1))
     plain = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
     assert torch.equal(plain[0], out[0])
@@ -846,8 +805,7 @@ def test_kappa_is_one_for_normalized_and_a_power_of_two_otherwise():
 @pytest.mark.parametrize("norm", [1e-2, 3e-3, 1e-3, 1e-4, 1e-9, 1e-22, 1e-25, 1e-28, 1e-30, 1e-35])
 @pytest.mark.parametrize("kind", ["single_entry", "outlier_column"])
 def test_float16_gram_keeps_concentrated_near_zero_matrices_finite(monkeypatch, norm, kind):
-    """A near-zero matrix grows by |a| per step until it saturates: lifted to norm 1 with its mass in one entry (or
-    one column, an outlier channel's gradient) it overflowed float16 to inf. kappa is capped by that growth."""
+    """kappa is capped by per-step growth, else concentrated near-zero matrices overflow float16."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     g = torch.Generator().manual_seed(0)
@@ -868,15 +826,14 @@ def test_kappa_cap_follows_the_iteration_growth():
     X = torch.zeros(3, 8, 16, dtype = torch.float32)
     X[:, 0, 0] = torch.tensor([1.0, 1e-2, 1e-30])
     k = kernel._kappa(X, 3.4445**5).view(-1)
-    assert k[0] == 1  # normalized: unchanged
+    assert k[0] == 1
     peak = torch.clamp(X.flatten(1).norm(dim = 1) * k * 3.4445**5, max = kernel._KAPPA_SATURATION * k)
     assert (peak <= kernel._KAPPA_HEADROOM).all(), peak
 
 
 @pytest.mark.parametrize("norm", [1.0, 1e-3, 1e-20, 1e-25, 1e-29])
 def test_kappa_reads_the_norm_below_float32_square_underflow(norm):
-    """Squares of entries below ~1e-19 underflow in float32: kappa still lifts the matrix out of float16's subnormals
-    (to norm ~1, or within sqrt(m n) of it from the amax bound), never above norm ~1."""
+    """Squares of entries below ~1e-19 underflow in float32."""
     kernel = _kernel_module()
     X = torch.zeros(1, 8, 16, dtype = torch.float64)
     X[0, 2, 3], X[0, 5, 9] = 0.6, 0.8
@@ -1006,17 +963,13 @@ def _l4_layout(monkeypatch):
 @pytest.mark.parametrize(
     "shapes, expect",
     [
-        # Two experts tensors whose bucket clears the gate: packed [70, 70] each missed it on a 35 MiB stack.
         ([(70, 256, 1024)] * 2, [16, 16, 16, 16, 6] * 2),
-        # The bucket's last stack ([85, 20]) fell below the gate on a 15 MiB stack.
         ([(105, 512, 768)], [85, 10, 10]),
         ([(200, 512, 768)], [85, 85, 10, 10, 10]),
         ([(170, 512, 768)], [85, 85]),
     ],
 )
 def test_layout_gates_each_packed_stack(monkeypatch, shapes, expect):
-    """Each Gram-cap stack itself clears the work gate (else the usual cap): the bucket total no longer stands in for
-    stacks the packing splits off below it. Every matrix stays in one stack, in order."""
     M = _l4_layout(monkeypatch)
     cuda = torch.device("cuda", 0)
     m, n = shapes[0][1:]
@@ -1071,8 +1024,7 @@ def _oom_run(
     catch = False,
     faulty_from = 0,
 ):
-    """Two steps of fp32 weights (bf16 Newton-Schulz stacks) with a cap-sized Gram stack; fault(op, size) raises
-    out of memory from step faulty_from on (a list is appended to, one gate per step, for the callers' wrappers)."""
+    """fault(op, size) raises OOM from step faulty_from on; a list gets one gate appended per step."""
     gate = faulty_from if isinstance(faulty_from, list) else [faulty_from]
     m, n, usual = 32, 48, 4
     usual_bytes = usual * m * n * 2 if stack_bytes is None else stack_bytes
@@ -1146,9 +1098,6 @@ def _oom_run(
 
 @pytest.mark.parametrize("op", ["lerp", "bmm"])
 def test_gram_cap_out_of_memory_after_the_stack_keeps_state_consistent(monkeypatch, op):
-    """Out of memory past the stack allocation (the fp32 Nesterov temporary, a Newton-Schulz workspace) used to escape
-    the split after the momentum advanced, leaving the weights unchanged. Now that stack retries on the usual cap's
-    stacks, reading the advanced momentum once: weights and momenta match the usual-cap run."""
     M = _load()
     ref_w, ref_m, _ = _oom_run(monkeypatch, M, 4, lambda name, size: False)
     M = _load()
@@ -1159,8 +1108,7 @@ def test_gram_cap_out_of_memory_after_the_stack_keeps_state_consistent(monkeypat
 
 
 def test_gram_cap_8bit_out_of_memory_after_the_fill_reads_the_momentum_back(monkeypatch):
-    """8-bit momentum advances inside the stack fill: a Newton-Schulz out of memory after it retries from the stored
-    momentum instead of advancing it a second time."""
+    """8-bit momentum advances inside the stack fill, so a retry must not advance it again."""
     M = _load_pkg()
     # The same fill calls (the PyTorch fallback's rounding draws follow them), no fault.
     ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
@@ -1174,8 +1122,7 @@ def test_gram_cap_8bit_out_of_memory_after_the_fill_reads_the_momentum_back(monk
 
 
 def test_gram_cap_8bit_fill_out_of_memory_is_not_retried(monkeypatch):
-    """An 8-bit fill that raises may have advanced part of its momentum (the PyTorch fallback writes codes block by
-    block): the step re-raises instead of retrying, which would advance it a second time."""
+    """A failed 8-bit fill may have partly advanced momentum, so the step must not retry."""
     M = _load_pkg()
     update, calls = M._q8_update, []
 
@@ -1192,7 +1139,6 @@ def test_gram_cap_8bit_fill_out_of_memory_is_not_retried(monkeypatch):
 
 
 def _q8_read_faults(monkeypatch, M, fault):
-    """Wraps the 8-bit readback: fault(matrices) raises out of memory before it reads anything."""
     read, sizes = M._q8_read, []
 
     def wrapped(grad, *a, **k):
@@ -1207,9 +1153,6 @@ def _q8_read_faults(monkeypatch, M, fault):
 
 
 def test_gram_cap_8bit_readback_out_of_memory_halves_and_matches(monkeypatch):
-    """A second out of memory in the retry (the 8-bit readback of an already advanced momentum) used to escape with
-    the momentum advanced and the weights unchanged. The retried stack halves and reads again (reading never
-    advances the momentum): weights and momenta match the run without faults."""
     M = _load_pkg()
     ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
     M = _load_pkg()
@@ -1224,8 +1167,6 @@ def test_gram_cap_8bit_readback_out_of_memory_halves_and_matches(monkeypatch):
 
 
 def test_gram_cap_8bit_readback_out_of_memory_aborts_without_a_partial_step(monkeypatch):
-    """Readback out of memory down to one matrix re-raises: the momentum advanced once (as when a usual-cap stack
-    runs out of memory after its fill) and no weight moved."""
     M = _load_pkg()
     m, n = 32, 48
     torch.manual_seed(0)
@@ -1242,8 +1183,6 @@ def test_gram_cap_8bit_readback_out_of_memory_aborts_without_a_partial_step(monk
 
 
 def test_q8_readback_is_bounded_and_exact(monkeypatch):
-    """The readback converts codes to float32 in bounded passes (it ran on the whole retry slice at once) and writes
-    exactly what the fill wrote."""
     M = _load_pkg()
     Q = sys.modules["_test_muon_gram_ns_pkg.muon_8bit"]
     monkeypatch.setattr(Q, "_READ_BLOCKS", 2, raising = False)
@@ -1344,7 +1283,7 @@ def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypa
         M = _load_pkg()
         w, mom, calls = _state_of(M, True, fault = empty, fill_fault = lambda call: call >= first_bad)
         if ("empty", 5) in calls:
-            # The fault reached the next stack: the retried 13-matrix stack stays applied whole, so stop checking.
+            # The fault reached the next stack, so the retried stack stays applied; stop checking.
             break
         fills += 1
         for a, b in zip(w + mom, before_w + before_m):
@@ -1353,10 +1292,6 @@ def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypa
 
 
 def test_gram_cap_retry_backup_out_of_memory_splits_instead_of_aborting(monkeypatch):
-    """The retry's weight backup ran after Newton-Schulz, beside its output and outside the split: a backup out of
-    memory (a slice with gaps copies through a device buffer of its size) aborted a retry that one more split would
-    finish. It now runs before the stack and splits like any allocation there: the step completes and matches the
-    run without faults."""
     m, n = 32, 48
     bmm = lambda name, size: name == "bmm" and size > 8
     M = _load_pkg()
@@ -1380,8 +1315,7 @@ def test_gram_cap_retry_backup_out_of_memory_splits_instead_of_aborting(monkeypa
 
 
 def test_retry_backup_copies_a_stack_with_gaps_one_matrix_at_a_time():
-    """A device copy of a slice with gaps goes through a contiguous device buffer of its size (measured on an L4:
-    16 MiB for a 15 MiB slice, 1.5 MiB per matrix): the backup copies such a slice per matrix, a dense one whole."""
+    """A device copy of a gapped slice allocates a contiguous device buffer, so copy per matrix."""
     M = _load_pkg()
     stack = torch.randn(8, 6, 4).permute(1, 0, 2)
     dense = torch.randn(6, 4, 8).transpose(1, 2)
@@ -1393,8 +1327,6 @@ def test_retry_backup_copies_a_stack_with_gaps_one_matrix_at_a_time():
 
 
 def test_gram_cap_retry_restore_out_of_memory_restores_the_rest(monkeypatch):
-    """A restore copy that runs out of memory stopped the reverse restore loop, leaving every earlier child applied.
-    The loop now restores the rest and re-raises: only the entry whose copy failed can differ."""
     bmm = lambda name, size: name == "bmm" and size > 8
     M = _load_pkg()
     before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
@@ -1466,7 +1398,7 @@ def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
                 with Widest() as mode:
                     M._q8_read(grad, M._Q8Momentum((codes, absmax, 2, 0)), 0.95, nesterov, out)
                 assert torch.equal(out, filled)
-                # One pass (4 blocks) in float32 plus the rows it spans, far under one matrix.
+                # One 4-block float32 pass plus the rows it spans.
                 bound = 4 * (4 * Q.BLOCK + 2 * shape[-1])
                 assert mode.bytes <= bound < shape[-2] * shape[-1] * dtype.itemsize, (
                     dtype,
@@ -1476,8 +1408,7 @@ def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
 
 
 def test_unsplittable_out_of_memory_is_not_retried(monkeypatch):
-    """One matrix over the usual cap (the cap rounds up to a whole matrix) cannot shrink: its out of memory raises
-    after one attempt instead of repeating the same allocation."""
+    """The usual cap rounds up to a whole matrix, so a single matrix cannot shrink."""
     attempts = []
 
     def fault(name, size):
@@ -1514,8 +1445,6 @@ class _Rounding:
 
 
 def test_rounded_stacks_out_of_memory_retries_on_the_usual_cap(monkeypatch):
-    """The stochastically rounded FSDP2 expert path: a Gram-cap slice out of memory at its Nesterov lerp retries on
-    the usual cap's slices instead of raising after the local momentum advanced."""
     m, n, usual = 32, 48, 4
 
     def run(cap, limit):
@@ -1558,8 +1487,6 @@ def test_rounded_stacks_out_of_memory_retries_on_the_usual_cap(monkeypatch):
 
 
 def test_rounded_stacks_free_each_output_before_the_next_stack(monkeypatch):
-    """The FSDP2 rounded path holds one stack's Newton-Schulz output at a time: the previous one is freed before the
-    next stack's Newton-Schulz runs."""
     import weakref
 
     m, n, usual = 32, 48, 4
@@ -1619,13 +1546,11 @@ def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skip
             with pytest.raises(type(error)):
                 _kernel_module()
         except pytest.skip.Exception:
-            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            # pytest reports a skip as not failed, which would hide a real import error.
             pytest.fail(f"the loader skipped a real import error: {error!r}")
 
 
 def test_chunk_layout_allocates_nothing(monkeypatch):
-    """Stack planning reads the element size from the dtype: no scalar tensor per bucket (gram=True planned each
-    bucket twice, a scalar tensor each time)."""
     M = _load()
     empty, calls = torch.empty, []
 

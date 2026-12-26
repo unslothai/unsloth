@@ -17,7 +17,6 @@ test("jsx and tsx fences preview when they have something to mount", () => {
   assert.equal(reactFenceLang("tsx", COMPONENT), "tsx");
   assert.equal(reactFenceLang("jsx", "export default () => <p />;"), "jsx");
   assert.equal(reactFenceLang("TSX", "function App() { return null; }"), "tsx");
-  // The info string's first word is the language.
   assert.equal(reactFenceLang("tsx title=App.tsx", COMPONENT), "tsx");
   // A type or helper snippet has nothing to mount, so no card.
   assert.equal(reactFenceLang("tsx", "interface Props { name: string }"), null);
@@ -67,7 +66,6 @@ test("extractReactFences finds every closed React fence and skips the rest", () 
     ],
   );
   assert.equal(fences[0].source, COMPONENT);
-  // The HTML scanner sees the same boundaries: its fence is unchanged by the React one.
   assert.deepEqual(
     extractHtmlFences(text).map((fence) => fence.source),
     ["<p>hi</p>"],

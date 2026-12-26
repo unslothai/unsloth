@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ORPO should use a processor's tokenizer for text-only row tokenization."""
 
 import ast

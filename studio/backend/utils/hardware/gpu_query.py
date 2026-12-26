@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cached nvidia-smi reads (static 60 s, display 3 s TTL); critical live fields never cached or
-joined; failures never served; UNSLOTH_GPU_QUERY_CACHE=0 disables all"""
+"""Cached nvidia-smi reads; critical fields are never cached; UNSLOTH_GPU_QUERY_CACHE=0 disables."""
 
 from __future__ import annotations
 
@@ -83,7 +82,7 @@ def _background_timeout() -> float:
     return _env_float("UNSLOTH_GPU_QUERY_BACKGROUND_TIMEOUT", 120.0)
 
 
-# None outside display_reads(); inside, the oldest reading (seconds) served while one refreshes.
+# None outside display_reads(); inside, max age in seconds served while refreshing.
 _display_mode: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
     "unsloth_gpu_query_display", default = None
 )
@@ -94,7 +93,7 @@ _fresh_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def display_reads(max_stale: float = _DISPLAY_MAX_STALE_S) -> Iterator[None]:
-    """Live reads may be seconds old, so never wrap anything that decides placement or fit."""
+    """Reads may be seconds old: never wrap anything that decides placement or fit."""
     token = _display_mode.set(float(max_stale))
     try:
         yield
@@ -104,7 +103,6 @@ def display_reads(max_stale: float = _DISPLAY_MAX_STALE_S) -> Iterator[None]:
 
 @contextlib.contextmanager
 def fresh_reads() -> Iterator[None]:
-    """Every live read runs the CLI (settle loops, fenced paired readings)."""
     token = _fresh_mode.set(True)
     try:
         yield
@@ -117,7 +115,6 @@ def fresh_reads_active() -> bool:
 
 
 def display_cache_allowed() -> bool:
-    """Gate for Studio's other display-only CLI caches (amd-smi, Vulkan probe): same rules as nvidia-smi."""
     return enabled() and _display_mode.get() is not None and not _fresh_mode.get()
 
 
@@ -140,7 +137,7 @@ def _query_fields(argv: Sequence[str]) -> list[str]:
 
 @dataclass
 class _Entry:
-    # None = the CLI's latest answer had no rows (failed or empty): never served, only orders writers.
+    # None means a failed or empty answer: never served, only orders writers.
     result: Optional[subprocess.CompletedProcess]
     at: float
     gen: int
@@ -175,7 +172,7 @@ _lock = threading.Lock()
 _cache: dict[tuple, _Entry] = {}
 _inflight: dict[tuple, _Flight] = {}
 _static_gen = 0
-# Bumped by reset(): a child that outlives a reset must not refill the emptied cache.
+# A child that outlives reset() must not refill the emptied cache.
 _reset_epoch = 0
 _slow_until = 0.0
 _stats = _Stats()
@@ -197,7 +194,6 @@ def invalidate_static(reason: str = "") -> None:
 
 
 def static_generation() -> int:
-    """Bumped by invalidate_static() and reset(): an inventory read before the bump may describe a different host."""
     return _static_gen
 
 
@@ -257,7 +253,7 @@ def _run_child(flight: _Flight, argv: list, kind: str, kwargs: dict) -> None:
     try:
         with _lock:
             _stats.spawned += 1
-        # Looked up at call time so a patched subprocess.run (tests) is honoured.
+        # Looked up at call time so a patched subprocess.run is honoured.
         result = subprocess.run(argv, **kwargs)
         flight.result = result
         stdout = getattr(result, "stdout", None)
@@ -307,7 +303,7 @@ def _start_or_join(key: tuple, argv: list, kind: str, kwargs: dict, timeout: flo
     """Never joins a child started before the last invalidation of its kind."""
     with _lock:
         flight = _inflight.get(key)
-        # A child already running longer than this caller may wait is presumed hung: start another.
+        # A child running longer than this caller's timeout is presumed hung.
         if (
             flight is not None
             and time.monotonic() - flight.started <= timeout
@@ -375,8 +371,6 @@ def answered_at(
     *,
     text_mode: bool = True,
 ) -> Optional[float]:
-    """Monotonic start of the cached answer for ``argv`` in this static generation when its
-    stdout is exactly ``stdout``; None when no such entry is cached (absent or superseded)."""
     key = (subprocess.run, _resolved(argv[0]), tuple(argv), text_mode)
     with _lock:
         entry = _cache.get(key)
@@ -395,7 +389,7 @@ def run_nvidia_smi(
     cache: bool = True,
     **kwargs: Any,
 ) -> subprocess.CompletedProcess:
-    """Drop-in for ``subprocess.run``. ``cache=False``: CLI always runs, only the bounded wait applies."""
+    """cache=False always runs the CLI; only the bounded wait applies."""
     argv = list(argv)
     if not enabled():
         return subprocess.run(argv, timeout = timeout, **kwargs)
@@ -403,7 +397,7 @@ def run_nvidia_smi(
     text_mode = bool(
         kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines")
     )
-    # Runner object (not id: ids are reused) and resolved binary keyed so swapped fakes / PATH never share.
+    # Keyed on the runner object (ids get reused) and resolved binary: swapped fakes/PATH never share.
     key = (subprocess.run, _resolved(argv[0]), tuple(argv), text_mode)
 
     if not cache or kind == CRITICAL or (_fresh_mode.get() and kind != STATIC):
@@ -422,7 +416,7 @@ def run_nvidia_smi(
             name = "nvidia-smi-query",
             daemon = True,
         ).start()
-        # Whole caller timeout (+1 s reap grace): a slow driver that answers must still be heard.
+        # Wait the whole timeout plus 1 s reap grace, so a slow driver is still heard.
         if not flight.done.wait(timeout + 1.0):
             _mark_slow()
             raise subprocess.TimeoutExpired(argv, timeout)
@@ -435,7 +429,7 @@ def run_nvidia_smi(
         if entry is not None and _entry_fresh(entry, kind, now):
             _stats.hits += 1
             return _copy(entry.result)
-        # Display only: an expired inventory waits for a new answer, so a detached card is not reported.
+        # Display only: an expired inventory must wait, so a detached card is not reported.
         serve_stale = (
             entry is not None
             and entry.result is not None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offload load on Apple Metal (unified memory) decodes the VAE on the GPU when host RAM holds the decode buffer."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -29,7 +27,7 @@ def _files(tmp_path) -> SimpleNamespace:
 
 @pytest.fixture
 def mac(monkeypatch):
-    """Pixel-unit build; returns a setter for (on Apple Metal, available host RAM MiB)."""
+    """Returns a setter for (on Apple Metal, available host RAM MiB)."""
     monkeypatch.delenv(GPU_VAE_ENV, raising = False)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda b: True)
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
@@ -67,7 +65,6 @@ def test_metal_offload_decodes_on_the_gpu(mac, tmp_path, policy, klass):
     flags = _flags(tmp_path, policy, klass)
     assert "--vae-on-cpu" not in flags
     assert "--offload-to-cpu" in flags and "--vae-tiling" in flags
-    # The text encoder keeps the CPU placement the offload policy gave it.
     assert "--clip-on-cpu" in flags
     assert flags[-2:] == ["--vae-tile-size", "1024"]
 

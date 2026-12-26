@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Training forwards for remote DeepSeek-V3-style MoE code (Kimi-K2.7) and the gradient
-checkpointing flag on a remote composition. Runs offline on CPU with a synthetic copy of the
-port's `MoEGate` / `DeepseekV3MoE` idioms defined in a `transformers_modules` namespace."""
 
 import math
 import os
@@ -39,8 +23,6 @@ from unsloth.models.loader_utils import enable_composite_gradient_checkpointing
 
 
 def _remote_module(name = "transformers_modules.tiny_kimi.modeling_deepseek", edits = ()):
-    """The port's classes, verbatim in the parts that matter, under a remote-code module name.
-    ``edits`` are (old, new) source replacements for ports derived from it."""
     src = """
 import math, torch
 import torch.nn.functional as F
@@ -129,7 +111,7 @@ class DeepseekV3MoE(nn.Module):
         assert before in src, before
         src = src.replace(before, after)
     mod = types.ModuleType(name)
-    # The shim predicate reads forward's source, so register the exec'd fixture in linecache.
+    # The shim predicate reads forward's source, so the fixture is registered in linecache.
     import linecache
 
     filename = f"<{name}>"
@@ -198,9 +180,7 @@ def test_training_forward_matches_eval_and_backpropagates():
 
 
 def test_a_gate_adding_its_bias_in_place_still_backpropagates():
-    """Kimi-Linear's gate (renamed KimiMoEGate) adds e_score_correction_bias in place to the sigmoid
-    output that the sigmoid's backward saved; training through the shim must not trip autograd's
-    version check."""
+    """The gate's in-place bias add must not trip autograd's version check."""
     inplace = (
         ("class MoEGate(nn.Module):", "class KimiMoEGate(nn.Module):"),
         ("self.gate = MoEGate(config)", "self.gate = KimiMoEGate(config)"),
@@ -220,14 +200,12 @@ def test_a_gate_adding_its_bias_in_place_still_backpropagates():
         x = torch.randn(2, 5, 16, requires_grad = True)
         block(x).float().pow(2).sum().backward()
         grads.append((x.grad, block.gate.weight.grad))
-    # The bias is zero, so the in-place port routes and weighs exactly like the reference one.
     for got, expected in zip(grads[1], grads[0]):
         torch.testing.assert_close(got, expected)
 
 
 def test_shims_reach_a_module_behind_an_accelerate_hook():
-    """A device_map load wraps forward in an accelerate hook keeping the original as _old_forward,
-    so a class-level shim is never called; Kimi-K2.7-Code on four GPUs hit the training assert."""
+    """An accelerate hook calls the saved _old_forward, so a class-level shim alone is never called."""
     from accelerate.hooks import ModelHook, add_hook_to_module
 
     torch.manual_seed(0)
@@ -246,7 +224,6 @@ def test_shims_reach_a_module_behind_an_accelerate_hook():
     with torch.no_grad():
         reference = block(x)
     assert torch.allclose(out, reference, atol = 1e-5, rtol = 1e-5)
-    # A hook attached after the classes were shimmed is rebound too.
     block2 = mod.DeepseekV3MoE(mod.Cfg())
     add_hook_to_module(block2.gate, ModelHook())
     block2.train()
@@ -287,8 +264,6 @@ def test_composite_gradient_checkpointing_flag():
 
 
 def test_a_training_capable_remote_moe_is_left_alone():
-    """The standard DeepSeek-V2/V3 implementation branches on self.training and its gate
-    returns an auxiliary loss; shimming it would replace a working training path."""
     import sys, types
     from unsloth.models.remote_moe_shims import is_remote_deepseek_moe
 
@@ -318,8 +293,6 @@ def test_a_training_capable_remote_moe_is_left_alone():
 
 
 def test_the_gate_of_a_training_capable_block_is_not_patched():
-    """A training-capable block's gate computes its auxiliary loss in train mode; the gate is
-    patched only when its block is the inference-only port."""
     import linecache, sys, types
     from unsloth.models.remote_moe_shims import prepare_remote_moe_for_training
 
@@ -363,9 +336,6 @@ class DeepseekV3MoE(nn.Module):
 
 @pytest.mark.parametrize("shared", [True, False])
 def test_a_renamed_port_with_a_no_grad_else_branch_is_shimmed(shared):
-    """sarvam-105b trains through the same shims: its block is not called DeepseekV3MoE, its
-    `else:` branch computes the output under `@torch.no_grad()` (so LoRA on the experts would
-    get no gradient), and its shared expert may be None."""
     torch.manual_seed(0)
     mod = _remote_module(
         f"transformers_modules.tiny_sarvam_{int(shared)}.modeling_sarvam_moe", _SARVAM_EDITS
@@ -396,7 +366,6 @@ def test_a_renamed_port_with_a_no_grad_else_branch_is_shimmed(shared):
 
 
 def test_an_eval_first_training_capable_remote_moe_is_left_alone():
-    """`if not self.training: moe_infer(...) else: <training dispatch>` trains on its own."""
     import sys, types
     from unsloth.models.remote_moe_shims import is_remote_deepseek_moe
 
@@ -435,7 +404,6 @@ def test_an_eval_first_training_capable_remote_moe_is_left_alone():
     ],
 )
 def test_a_training_branch_that_only_raises_is_not_a_dispatch(training_branch, shimmed):
-    """Kimi-K3's port: `if not self.training: moe_infer(...) else: raise ...` is inference-only."""
     import sys, textwrap, types
     from unsloth.models.remote_moe_shims import is_remote_deepseek_moe
 
@@ -485,7 +453,6 @@ def test_a_training_branch_that_only_raises_is_not_a_dispatch(training_branch, s
     ],
 )
 def test_a_compound_training_predicate_is_recognised(predicate, trains_in_body):
-    """`if self.training and self.ep_size == 1:` dispatches its own experts in training."""
     import sys, textwrap, types
     from unsloth.models.remote_moe_shims import is_remote_deepseek_moe
 
@@ -629,7 +596,6 @@ def test_a_latent_moe_trains_through_its_own_projections():
     block.train()
     with pytest.raises((AssertionError, NotImplementedError)):
         block(x)
-    # The renamed gate is shimmed through its inference-only block (in-place-safe backward).
     assert sorted(prepare_remote_moe_for_training(block, verbose = False)) == [
         "KimiMoEGate",
         "KimiSparseMoeBlock",
@@ -668,8 +634,7 @@ _KIMI_INPLACE = (
         "        scores_for_choice += self.e_score_correction_bias.unsqueeze(0)",
     ),
 )
-# The same gate written out of place. The in-place add goes through a view, so Kimi's `scores`
-# (later gathered into the routing weights) carries the bias too: keep that.
+# Out-of-place twin; the in-place add goes through a view, so `scores` must carry the bias too.
 _KIMI_OUT_OF_PLACE = _KIMI_INPLACE[:2] + (
     (
         "scores_for_choice = scores.view(bsz * seq_len, -1) + self.e_score_correction_bias.unsqueeze(0)",
@@ -687,7 +652,7 @@ def _kimi_gate_block(name, edits, scoring, dtype):
     torch.manual_seed(0)
     block = mod.DeepseekV3MoE(mod.Cfg())
     with torch.no_grad():
-        block.gate.e_score_correction_bias.normal_(0, 0.3)  # nonzero: Kimi's real bias
+        block.gate.e_score_correction_bias.normal_(0, 0.3)
     assert sorted(prepare_remote_moe_for_training(block, verbose = False)) == [
         "DeepseekV3MoE",
         "KimiMoEGate",
@@ -704,7 +669,7 @@ def _checkpointed(block, x, mode):
         return checkpoint(block, x, use_reentrant = True)
     if mode == "non_reentrant":
         return checkpoint(block, x, use_reentrant = False)
-    # How vision.py runs non-reentrant checkpointing under DDP: inside the zoo offload hooks.
+    # vision.py runs non-reentrant checkpointing under DDP inside the zoo offload hooks.
     from unsloth_zoo.gradient_checkpointing import non_reentrant_offload_hooks
 
     with non_reentrant_offload_hooks():
@@ -714,8 +679,7 @@ def _checkpointed(block, x, mode):
 @pytest.mark.parametrize("scoring", ["sigmoid", "softmax"])
 @pytest.mark.parametrize("mode", ["none", "reentrant", "non_reentrant", "non_reentrant_offload"])
 def test_an_in_place_kimi_gate_matches_an_out_of_place_oracle(mode, scoring):
-    """Kimi-Linear in-place bias on the saved sigmoid/softmax output needs a copy: else plain and
-    reentrant autograd errors, non-reentrant silently differs"""
+    """The in-place bias needs a copy, else autograd errors or non-reentrant silently differs."""
     if mode == "non_reentrant_offload":
         pytest.importorskip("unsloth_zoo.gradient_checkpointing").non_reentrant_offload_hooks
     x = torch.randn(3, 7, 16, dtype = torch.float64, generator = torch.Generator().manual_seed(1))
@@ -741,10 +705,7 @@ def test_an_in_place_kimi_gate_matches_an_out_of_place_oracle(mode, scoring):
 
 
 def test_the_gate_leaves_its_saved_tensors_to_checkpointing():
-    """Inside non-reentrant checkpointing (Unsloth's DDP / context parallel default) every saved
-    tensor belongs to the checkpoint, which drops it until backward. saved_tensors_hooks pushed
-    inside the gate would win over the checkpoint's and keep the gate's saved tensors (its fp32
-    input copy, scores, weights) alive through the whole forward."""
+    """saved_tensors_hooks inside the gate would override checkpoint's and keep tensors alive."""
     import gc
     import weakref
 
@@ -787,7 +748,7 @@ def test_the_gate_leaves_its_saved_tensors_to_checkpointing():
 
 def test_a_non_remote_gate_is_not_patched():
     mod = _remote_module("transformers_modules.kimi_local_gate.modeling_deepseek", _KIMI_INPLACE)
-    mod.KimiMoEGate.__module__ = "my_project.modeling"  # a local class an inference-only port uses
+    mod.KimiMoEGate.__module__ = "my_project.modeling"
     original = mod.KimiMoEGate.forward
     block = mod.DeepseekV3MoE(mod.Cfg())
     assert prepare_remote_moe_for_training(block, verbose = False) == ["DeepseekV3MoE"]
@@ -829,7 +790,7 @@ def _moe_spawn(fn, world, *args):
 
 
 def _routed_tokens(experts, seed):
-    # The gate below scores expert e by feature e, so these tokens pick exactly `experts`.
+    # The gate scores expert e by feature e, so these tokens pick exactly `experts`.
     x = 0.1 * torch.randn(1, 6, 16, generator = torch.Generator().manual_seed(seed))
     for boost, expert in zip((5.0, 4.0), experts):
         x[..., expert] += boost
@@ -856,8 +817,7 @@ def _complementary_block(lora):
     return block.train()
 
 
-# Per step, the experts each rank routes to: disjoint across ranks and changing every step, so
-# with the shard-local routing of context parallelism each rank leaves experts its peer trains.
+# Experts per step and rank: disjoint across ranks, so each rank idles experts its peer trains.
 _ROUTES = (((0, 1), (2, 3)), ((2, 3), (4, 5)), ((6, 7), (0, 1)))
 
 
@@ -880,7 +840,7 @@ def _moe_ddp_worker(rank, world, cp_active, lora):
         for step, routes in enumerate(_ROUTES):
             optimizer.zero_grad(set_to_none = True)
             model(_routed_tokens(routes[rank], step * 10 + rank)).pow(2).sum().backward()
-            # DDP averages over ranks: the reference sees both ranks' tokens at half weight.
+            # DDP averages over ranks, so the reference divides each rank's loss by world.
             ref_optimizer.zero_grad(set_to_none = True)
             for peer in range(world):
                 loss = reference(_routed_tokens(routes[peer], step * 10 + peer)).pow(2).sum()
@@ -908,22 +868,17 @@ def _moe_ddp_worker(rank, world, cp_active, lora):
 
 @pytest.mark.parametrize("lora", [False, True], ids = ["full", "lora_experts"])
 def test_context_parallel_ranks_routing_disjoint_experts_train_under_ddp(lora):
-    """Under CP an expert idle on one rank trains on its peer; DDP with find_unused_parameters =
-    False needs a gradient from every rank"""
     _moe_spawn(_moe_ddp_worker, 2, True, lora)
 
 
 def test_without_context_parallelism_idle_experts_stall_ddp():
-    # Negative control: without CP, idle experts get None gradients, so DDP without
-    # find_unused_parameters refuses the next step
     with pytest.raises(
         Exception, match = "not close|finished reduction|did not receive grad|no gradient"
     ):
         _moe_spawn(_moe_ddp_worker, 2, False, False)
 
 
-# Route table per step: 6-7 idle at step 0; 2-5 idle at step 1 (AdamW momentum and weight decay
-# would move them); 4-7 idle at step 2; idle experts must not move
+# Idle experts must not move, though AdamW momentum and weight decay would move them.
 _GA_ROUTES = (
     (((0, 1), (2, 3)), ((0, 1), (4, 5))),
     (((6, 7), (0, 1)), ((0, 1), (6, 7))),
@@ -948,7 +903,7 @@ def _moe_adamw_worker(rank, world, lora, hook):
     )
     if hook:
         assert cp.install_idle_expert_grad_hook(optimizer, model)
-        assert cp.install_idle_expert_grad_hook(optimizer, model)  # once per optimizer
+        assert cp.install_idle_expert_grad_hook(optimizer, model)
         assert len(optimizer._optimizer_step_pre_hooks) == 1
     cp._ACTIVE_MANAGER = object()
     try:
@@ -959,7 +914,7 @@ def _moe_adamw_worker(rank, world, lora, hook):
                 seed = step * 100 + micro * 10
                 loss = model(_routed_tokens(routes[rank], seed + rank)).pow(2).sum()
                 (loss / len(micro_routes)).backward()
-                cp._ACTIVE_MANAGER = None  # the single-process reference
+                cp._ACTIVE_MANAGER = None
                 for peer in range(world):
                     loss = reference(_routed_tokens(routes[peer], seed + peer)).pow(2).sum()
                     (loss / (world * len(micro_routes))).backward()
@@ -983,12 +938,11 @@ def _moe_adamw_worker(rank, world, lora, hook):
 
 @pytest.mark.parametrize("lora", [False, True], ids = ["full", "lora_experts"])
 def test_context_parallel_idle_experts_follow_single_process_adamw(lora):
-    """Pre-hook turns DDP's zero gradient for unrouted experts into None, so AdamW matches one process."""
     _moe_spawn(_moe_adamw_worker, 2, lora, True)
 
 
 def test_without_the_hook_idle_experts_move_under_adamw():
-    # Negative control: the zero gradients alone decay idle experts and advance their moments.
+    # Negative control: zero gradients alone decay idle experts and advance their moments.
     with pytest.raises(Exception, match = "moved at step|not close"):
         _moe_spawn(_moe_adamw_worker, 2, False, False)
 
@@ -1022,7 +976,6 @@ def test_idle_expert_hook_is_inert_without_every_expert_blocks_and_when_all_are_
     block.zero_grad(set_to_none = True)
     cp.start_expert_window([block])
     assert "_unsloth_cp_expert_tokens" not in block.__dict__
-    # No counts recorded (CP off): the step keeps every gradient, also if a CP hook is installed.
     block(_routed_tokens((0, 1), 0)).pow(2).sum().backward()
     assert "_unsloth_cp_expert_tokens" not in block.__dict__
     assert cp.drop_idle_expert_grads([block]) == 0
@@ -1031,7 +984,6 @@ def test_idle_expert_hook_is_inert_without_every_expert_blocks_and_when_all_are_
 
 @pytest.mark.parametrize("skipped", [False, True], ids = ["stepped", "amp_skipped"])
 def test_an_optimizer_reused_without_context_parallelism_keeps_every_gradient(skipped):
-    """Without CP, a reused optimizer keeps gradients of experts CP never routed to, even after a skip."""
     from unsloth import context_parallel as cp
 
     block = _complementary_block(False)
@@ -1039,14 +991,13 @@ def test_an_optimizer_reused_without_context_parallelism_keeps_every_gradient(sk
     assert cp.install_idle_expert_grad_hook(optimizer, block, window = 0)
     cp._ACTIVE_MANAGER = object()
     try:
-        block(_routed_tokens((0, 2), 0)).pow(2).sum().backward()  # CP step: experts 0 and 2
+        block(_routed_tokens((0, 2), 0)).pow(2).sum().backward()
     finally:
         cp._ACTIVE_MANAGER = None
     if not skipped:
-        optimizer.step()  # the hook drops the other experts' zero gradients
+        optimizer.step()
         assert block.experts[1].down_proj.weight.grad is None
     optimizer.zero_grad(set_to_none = True)
-    # The same optimizer, CP off: experts 1 and 3 only.
     block(_routed_tokens((1, 3), 1)).pow(2).sum().backward()
     grads = {n: p.grad.clone() for n, p in block.named_parameters() if p.grad is not None}
     assert any(n.startswith("experts.1.") for n in grads)
@@ -1060,8 +1011,7 @@ def test_an_optimizer_reused_without_context_parallelism_keeps_every_gradient(sk
 
 
 def test_an_expert_parallel_block_is_not_counted_as_running_every_expert():
-    """ep_size > 1 keeps the remote forward (its own expert all-to-all), not the zero-token
-    dispatch, so the context parallel MoE refusal must still apply to it."""
+    """ep_size > 1 keeps the remote forward, so the context parallel MoE refusal must apply."""
     from unsloth import context_parallel as cp
 
     mod = _remote_module("transformers_modules.kimi_ep.modeling_deepseek", _KIMI_INPLACE)
@@ -1103,8 +1053,7 @@ _PAD_ROUTES = ((6, 7), (0, 1), (2, 3), (4, 5))
 
 
 def _moe_cp_padding_worker(rank, world, lora, backend):
-    """Five real tokens over 2 ranks, padded with id 0; the only token routed to experts 6 and 7 is
-    padding, which one process never routes to"""
+    """Only padding routes to experts 6 and 7, which one process never uses."""
     import copy
 
     import torch.distributed as dist
@@ -1137,12 +1086,11 @@ def _moe_cp_padding_worker(rank, world, lora, backend):
         with manager.apply(inputs):
             local = inputs["input_ids"]
             assert local.shape == ((1, 3) if backend == "ulysses" else (1, 4))
-            # Synthetic pad tokens are on this shard, and they really run through the MoE.
             assert bool(local.eq(0).any()) == (backend == "ring" or rank == world - 1)
             loss_of(block, local, inputs["shift_labels"]).backward()
         for param in block.parameters():
             if param.requires_grad:
-                assert param.grad is not None  # every expert ran, as DDP needs
+                assert param.grad is not None
                 dist.all_reduce(param.grad)
         before = {n: p.detach().clone() for n, p in block.named_parameters()}
         optimizer.step()
@@ -1169,12 +1117,10 @@ def _moe_cp_padding_worker(rank, world, lora, backend):
     ids = ["full-ulysses", "lora_experts-ulysses", "full-ring"],
 )
 def test_context_parallel_padding_does_not_count_as_expert_usage(lora, backend):
-    """Pad tokens must not count as expert usage; an expert only they pick must keep a None gradient."""
     _moe_spawn(_moe_cp_padding_worker, 2, lora, backend)
 
 
-# Route table: step 0 overflows and is skipped; experts 0-3 idle at step 1 (used only in the skipped
-# window); 4-7 idle at step 2; usage must not carry over
+# Step 0 overflows and is skipped; expert usage from that window must not carry over.
 _AMP_ROUTES = (
     (((0, 1), (2, 3)), ((0, 1), (2, 3))),
     (((4, 5), (6, 7)), ((4, 5), (6, 7))),
@@ -1196,8 +1142,6 @@ class _CheckpointedLayer(nn.Module):
 
 
 def _moe_amp_skip_worker(rank, world, set_to_none, gc):
-    """Trainer.training_step (Unsloth's CP wrapper) over DDP, GradScaler skipping the first step,
-    against one process seeing every rank's tokens with the same scaler."""
     import copy
 
     import trl
@@ -1266,7 +1210,7 @@ def _moe_amp_skip_worker(rank, world, set_to_none, gc):
         scaler.update()
         ref_scaler.update()
         if step == 0:
-            assert not optimizer.state and not ref_optimizer.state  # really skipped
+            assert not optimizer.state and not ref_optimizer.state
             assert scaler.get_scale() < 1.0
         else:
             for (name, got), want in zip(block.named_parameters(), reference.block.parameters()):
@@ -1279,7 +1223,6 @@ def _moe_amp_skip_worker(rank, world, set_to_none, gc):
             if step == 2 and set_to_none and expert is not None and expert >= 4:
                 assert torch.equal(got, before[name]), f"idle {name} moved at step {step}"
             torch.testing.assert_close(got, want, msg = lambda m: f"{name} step {step}: {m}")
-        # Trainer's model.zero_grad() (set_to_none = True); set_to_none = False keeps zero tensors.
         model.zero_grad(set_to_none = set_to_none)
         reference.zero_grad(set_to_none = set_to_none)
         trainer.state.global_step += 1
@@ -1288,18 +1231,15 @@ def _moe_amp_skip_worker(rank, world, set_to_none, gc):
 @pytest.mark.parametrize("gc", [False, True], ids = ["plain", "checkpointed"])
 @pytest.mark.parametrize("set_to_none", [True, False], ids = ["set_to_none", "zeroed"])
 def test_a_skipped_amp_step_does_not_leak_expert_usage(set_to_none, gc):
-    """Skipped fp16 steps: expert usage must not carry over; with zero_grad(set_to_none = False) CP
-    must mirror zero gradients, not drop them"""
     _moe_spawn(_moe_amp_skip_worker, 2, set_to_none, gc)
 
 
 def test_real_token_masks_never_mark_a_real_token_as_padding():
-    """The MoE sees only a shard's token count: masks of forwards of one size are OR-ed, and one
-    with nothing appended makes every token of that size real."""
+    """Masks of same-size forwards are OR-ed; one with nothing appended makes all those tokens real."""
     manager = _ulysses_manager(2, 1)
     odd = {"input_ids": torch.ones(1, 5, dtype = torch.long)}
     manager._prepare_inputs(odd)
-    manager._prepare_inputs(odd)  # prediction_step, then apply: still knows the real length
+    manager._prepare_inputs(odd)
     manager._ulysses_shard(odd)
     assert manager.real_token_mask(3).tolist() == [True, True, False]
     assert manager.real_token_mask(4) is None
@@ -1309,7 +1249,7 @@ def test_real_token_masks_never_mark_a_real_token_as_padding():
     assert manager.real_token_mask(3) is None
     manager._clear_real_tokens()
     odd = {"input_ids": torch.ones(1, 5, dtype = torch.long)}
-    with torch.no_grad():  # evaluate() inside no_grad: the appended token is still not real
+    with torch.no_grad():
         manager._prepare_inputs(odd)
         manager._ulysses_shard(odd)
     assert manager.real_token_mask(3).tolist() == [True, True, False]

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on a checkpoint saved in 8-bit (LLM.int8). Its layers keep int8 codes in `.weight` and the row scales beside
-them, so Unsloth's fused LoRA kernels, which read `.weight`, have to leave them to their own forward."""
+"""LLM.int8 `.weight` holds int8 codes, so fused LoRA kernels must leave these layers alone."""
 
 import copy
 
@@ -21,7 +20,6 @@ TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down
 
 
 def _model():
-    """A two layer Llama whose linears are LLM.int8 layers, with a LoRA whose B is not zero."""
     torch.manual_seed(0)
     config = transformers.LlamaConfig(
         vocab_size = 97,

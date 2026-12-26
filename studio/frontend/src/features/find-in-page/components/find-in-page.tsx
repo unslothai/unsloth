@@ -145,7 +145,7 @@ function FindBarLoading({
 
 export function FindInPage({ enabled = true }: { enabled?: boolean }) {
   const t = useT();
-  // Session state lives in the mounted shell, so unmounting on sign-out drops the query.
+  // Session state lives here so unmounting on sign-out drops the query.
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<string | null>(null);
@@ -198,14 +198,13 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     [],
   );
   const originRef = useRef<HTMLElement | null>(null);
-  // A native page lent its keys to the bar: they go back to it, not to the stale origin.
+  // A native page lent its keys to the bar; return them there.
   const outsideRef = useRef<FindTarget | null>(null);
   const requestFocus = useCallback((targetId?: string | null) => {
     const active = document.activeElement;
-    // Keys in a native page leave `activeElement` stale: that page is where the reader is.
+    // Keys in a native page leave activeElement stale.
     const outside = targetId === undefined ? takeFindFocus() : undefined;
-    // Searches where the reader is: the page while focus is in the browser, else the chat. Pressed
-    // again from the bar's own field, it keeps searching what it was.
+    // Pressed from the bar's own field, it keeps the current scope.
     if (outside) outsideRef.current = outside;
     else if (!(active instanceof Element && active.closest('[role="search"]'))) outsideRef.current = null;
     if (isFindHosted()) setScope(availableFindTargets()[0]?.id ?? null);
@@ -261,7 +260,7 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     setOpen(false);
     requestAnimationFrame(() => {
       const active = document.activeElement;
-      // The bar's own cleanup may already have focused the stale origin; the page had the keys.
+      // The bar's cleanup may have focused the stale origin; the page had the keys.
       if (outside) {
         outside.returnFocus?.();
         return;
@@ -289,7 +288,6 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     claims: () => !isFindScopeBackgrounded(),
   });
 
-  // False while a modal is open.
   const foreground = useShortcutAvailable("findInPage", open);
   useDocumentFlag("data-find-bar-open", enabled && open && foreground);
 

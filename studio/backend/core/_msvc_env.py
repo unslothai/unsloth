@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gates torch.compile on Windows: triton imports without CRT headers, and clang-cl ignores INCLUDE."""
-
 from __future__ import annotations
 
 import os
@@ -24,8 +22,7 @@ def _toolchain_fix_enabled() -> bool:
 
 
 def _headers_complete(dirs) -> bool:
-    """`stdlib.h` alone is a standalone SDK: its ucrt pulls in `vcruntime.h` from the VC toolset,
-    so the compile still dies there (measured with the toolset dir removed). Both, or not whole."""
+    """A standalone SDK has stdlib.h, but its ucrt needs vcruntime.h from the VC toolset."""
 
     def found(name: str) -> bool:
         return any(d and os.path.isfile(os.path.join(d, name)) for d in dirs)
@@ -38,9 +35,7 @@ def _have_crt_headers() -> bool:
 
 
 def _triton_include_dirs() -> list | None:
-    """None means the search could not be run, which is not the same as running and finding nothing.
-    Only the latter may gate: `find_msvc_winsdk` is private, so a rename or a changed return arity
-    would otherwise read as "no headers" and disable torch.compile on a machine with Visual Studio."""
+    """None means the search could not run; only a search that ran and found nothing may gate."""
     try:
         from triton.windows_utils import find_msvc_winsdk  # noqa: PLC0415
         _, inc_dirs, _ = find_msvc_winsdk()
@@ -76,7 +71,7 @@ def _rocm_clang_cl_present() -> bool:
 
 
 def _cc_needs_msvc_headers(cc: str) -> bool:
-    """Imported apart from get_cc: is_clang_cl only exists in triton-windows 3.5.1.post23 and later."""
+    """is_clang_cl only exists in triton-windows 3.5.1.post23 and later."""
     try:
         from triton.runtime.build import is_clang_cl, is_msvc  # noqa: PLC0415
         return bool(is_msvc(cc) or is_clang_cl(cc))
@@ -86,7 +81,6 @@ def _cc_needs_msvc_headers(cc: str) -> bool:
 
 
 def _triton_cc() -> str:
-    """Newest triton-windows renamed get_cc to _find_compiler(language); else the wheel layout decides."""
     try:
         from triton.runtime.build import get_cc  # noqa: PLC0415
     except ImportError:
@@ -96,7 +90,6 @@ def _triton_cc() -> str:
 
 
 def _needs_msvc_headers() -> bool:
-    """Only cl and clang-cl need MSVC headers; unanswerable means ungated, as gating wrongly breaks it."""
     try:
         cc = _triton_cc()
     except Exception:  # noqa: BLE001
@@ -106,7 +99,6 @@ def _needs_msvc_headers() -> bool:
 
 
 def _toolchain_summary() -> str:
-    """0 include dirs: no Visual Studio. Only vcruntime.h missing: an SDK without VC toolset."""
     try:
         cc = os.path.basename(_triton_cc())
     except Exception:  # noqa: BLE001
@@ -130,7 +122,6 @@ def _toolchain_summary() -> str:
 
 
 def _compiles_a_trivial_translation_unit(cc: str, inc_dirs) -> bool | None:
-    """Predicting from directories wrongly disables torch.compile; clang-cl finds MSVC itself."""
     import subprocess  # noqa: PLC0415
     import tempfile  # noqa: PLC0415
 
@@ -173,7 +164,7 @@ def _bundled_tcc() -> str | None:
 
 
 def _clear_compiler_cache() -> None:
-    """`_find_compiler` is lru_cached in triton-windows 3.8, so a CC set after its first call is otherwise ignored."""
+    """triton-windows 3.8 caches _find_compiler, so a later CC change is ignored until cleared."""
     try:
         from triton.runtime import build  # noqa: PLC0415
     except Exception:  # noqa: BLE001
@@ -185,9 +176,7 @@ def _clear_compiler_cache() -> None:
 
 
 def _triton_driver_builds() -> bool:
-    """Creating the active driver compiles its C helper (`hip_utils.c` on AMD) with the selected compiler."""
     from ._triton_guard import note_refusal, refused_before  # noqa: PLC0415
-
     if refused_before():
         return False
     try:
@@ -203,9 +192,7 @@ def _triton_driver_builds() -> bool:
 
 
 def _switch_to_bundled_tcc() -> bool:
-    """clang-cl without the CRT headers (#9897): build with the TinyCC triton-windows bundles, which carries its own
-    and is what it already picks when no ROCm wheel is installed. Kept only if Triton's driver then builds; an
-    explicit CC is the user's choice."""
+    """An explicit CC is the user's choice."""
     if os.environ.get("CC"):
         return False
     tcc = _bundled_tcc()
@@ -243,10 +230,10 @@ def _triton_picks_a_compiler() -> bool:
 
 
 def crt_headers_reachable() -> bool:
-    """Whether Triton's JIT can build its C helpers here, switching to the bundled TinyCC when clang-cl cannot."""
+    """May switch CC to the bundled TinyCC."""
     if sys.platform == "win32" and _toolchain_fix_enabled():
         _drop_stray_vcinstalldir()
-        # triton outside platlib (user site): its get_cc misses the TinyCC it ships and picks no compiler.
+        # With triton outside platlib (user site), its get_cc misses the TinyCC it ships.
         if not _triton_picks_a_compiler() and _switch_to_bundled_tcc():
             return True
     return _crt_headers_reachable() or _switch_to_bundled_tcc()
@@ -259,8 +246,7 @@ def _crt_headers_reachable() -> bool:
         return True
     triton_dirs = _triton_include_dirs()
 
-    # Ask the compiler first: directory inference over-gates (clang-cl's own MSVC search) and
-    # under-gates (vcruntime.h needs sal.h from the SDK shared dir).
+    # Ask the compiler first: directory checks both over-gate and under-gate.
     if triton_dirs is not None:
         try:
             verdict = _compiles_a_trivial_translation_unit(_triton_cc(), triton_dirs)
@@ -269,24 +255,18 @@ def _crt_headers_reachable() -> bool:
         if verdict is not None:
             return verdict
 
-    # Fallback when the probe could not run; unknown is not evidence, so fail open.
     env_dirs = os.environ.get("INCLUDE", "").split(os.pathsep)
     if _headers_complete(env_dirs):
         return True
-    # INCLUDE is unset outside a Developer Command Prompt; only Triton's empty search may gate.
+    # INCLUDE is unset outside a Developer Command Prompt, so that alone may not gate.
     if triton_dirs is None:
         return True
-    # Judge the union: clang-cl reads INCLUDE and Triton passes its dirs as /I.
+    # clang-cl reads INCLUDE and Triton passes its dirs as /I.
     return _headers_complete(triton_dirs + env_dirs)
 
 
 def _triton_windows_spec() -> str:
-    """The triton-windows range for the resident torch, as studio/setup.ps1 installs it.
-
-    Read from package metadata: this runs before torch is imported. A ROCm torch 2.11 / 2.12 gets 3.8.
-    A native ARM64 interpreter gets the same per-minor upper bound, floored at setup.ps1's Windows-on-ARM
-    floor (no win_arm64 wheel predates 3.8.0.post28); torch below 2.14 keeps the open floor.
-    """
+    """Must match studio/setup.ps1; reads package metadata as this runs before torch is imported."""
     import platform  # noqa: PLC0415
 
     if platform.machine().lower() == "arm64":
@@ -305,13 +285,12 @@ def _triton_windows_x64_spec() -> str:
         import re  # noqa: PLC0415
         from importlib.metadata import version  # noqa: PLC0415
 
-        # A dev build's patch ("2.13.0a0+git...") still has the major and minor.
         match = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", version("torch"))
         major, minor = int(match.group(1)), int(match.group(2))
         patch = int(match.group(3)) if match.group(3) is not None else None
     except Exception:  # noqa: BLE001 -- a hint must never raise
         return "triton-windows<3.7"
-    # setup.ps1's ROCm pairing: 3.9 has no block pointers for 2.11 / 2.12's flex_decoding, 3.6 has no HIP headers.
+    # setup.ps1's ROCm pairing: 3.9 has no block pointers for torch 2.11 / 2.12, 3.6 has no HIP headers.
     if major == 2 and minor in (11, 12) and _torch_is_rocm_build():
         return "triton-windows>=3.8,<3.9"
     if (major, minor, patch) == (2, 12, 0):
@@ -326,7 +305,7 @@ def _triton_windows_x64_spec() -> str:
 
 
 def _torch_is_rocm_build() -> bool:
-    # Off disk, no torch import: AMD's untagged Windows wheel (2.8.0a0+git...) is only told by version.py's hip field.
+    # AMD's untagged Windows wheel is only recognisable by the hip field in torch's version.py.
     try:
         from core._torchao_stub import _installed_torch_is_rocm  # noqa: PLC0415
         return _installed_torch_is_rocm() is True
@@ -366,7 +345,7 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         return
     if _torch_is_rocm_build():
         try:
-            # triton-windows >= 3.8 imported first loads System32 amdhip64_7.dll, then torch_hip.dll fails with WinError 126.
+            # triton-windows >= 3.8 imported before torch makes torch_hip.dll fail with WinError 126.
             import torch  # noqa: F401, PLC0415
         except Exception:  # noqa: BLE001
             logger.debug("The torch preload failed; probing triton anyway", exc_info = True)
@@ -383,7 +362,6 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         )
         return
 
-    # Intel's XPU Triton picks its compiler differently from triton-windows and needs cl set up for it (#14807).
     from ._xpu_triton_toolchain import prepare_xpu_triton_compiler  # noqa: PLC0415
 
     prepare_xpu_triton_compiler(log)
@@ -404,7 +382,6 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if refused_before():
         _leave_refused_triton_out(log)
         return
-    # This only turns off the compiles we own; Unsloth's @triton.jit kernels still need the toolchain.
     log.warning(
         "Triton is installed but its C toolchain has no CRT headers, so its "
         "clang-cl JIT would fail on 'stdlib.h' (#7595). torch.compile disabled; "

@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""mlx-audio STT checkpoints chosen by config model_type; Whisper stays on Transformers."""
-
 from __future__ import annotations
 
 import importlib.util
 import json
 from pathlib import Path
 
-# Families proven end to end through the dictation worker; mlx-audio knows more.
 MLX_STT_MODEL_TYPES = frozenset({"qwen3_asr"})
 
 
@@ -17,7 +14,6 @@ _found = False
 
 
 def mlx_stt_available() -> bool:
-    # Only a hit is kept: the MLX self-repair can install mlx-audio while Studio runs.
     global _found
     if not _found:
         from utils.hardware.hardware import is_apple_silicon
@@ -34,7 +30,7 @@ def is_mlx_stt_config(config: object) -> bool:
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or model_type.strip().lower() not in MLX_STT_MODEL_TYPES:
         return False
-    # Qwen3-ForcedAligner shares model_type qwen3_asr but needs a transcript to align, not audio alone.
+    # Qwen3-ForcedAligner needs a transcript.
     thinker = config.get("thinker_config")
     if isinstance(thinker, dict) and thinker.get("model_type") == "qwen3_forced_aligner":
         return False
@@ -42,7 +38,7 @@ def is_mlx_stt_config(config: object) -> bool:
 
 
 def ships_custom_code(snapshot: Path) -> bool:
-    # mlx-audio loads the tokenizer with trust_remote_code=True, so a repo's own Python would run.
+    # mlx-audio loads the tokenizer with trust_remote_code=True.
     snapshot = Path(snapshot)
     if any(snapshot.rglob("*.py")):
         return True
@@ -51,7 +47,7 @@ def ships_custom_code(snapshot: Path) -> bool:
             data = json.loads((snapshot / name).read_text(encoding = "utf-8"))
         except (OSError, ValueError):
             continue
-        # A configuration_files list makes transformers read a config.<version>.json instead, auto_map included.
+        # configuration_files can redirect to an auto_map config.
         if isinstance(data, dict) and ("auto_map" in data or data.get("configuration_files")):
             return True
     return False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Old callers send n_ctx and read existing fields; omitting n_ctx is the one newly accepted shape."""
-
 from __future__ import annotations
 
 import asyncio
@@ -73,8 +71,6 @@ def _call(monkeypatch, path: Path | None, **overrides):
 
 
 def test_every_parameter_an_old_caller_sent_is_still_accepted(tmp_path):
-    """Signature check: nothing an existing client passes may have been removed
-    or made required in a way it does not satisfy."""
     sig = inspect.signature(models_routes.get_kv_cache_estimate)
     for name in ("repo_id", "quant", "n_ctx", "cache_type_kv"):
         assert name in sig.parameters, f"{name} was removed from the route"
@@ -92,7 +88,6 @@ def test_an_old_callers_request_still_answers_the_old_keys(monkeypatch, tmp_path
 
 
 def test_the_answer_for_a_pinned_context_did_not_move(monkeypatch, tmp_path):
-    """New parameters default to the old behaviour, so an unchanged request returns an unchanged number."""
     gguf = _gguf(tmp_path)
     before = _call(monkeypatch, gguf, n_ctx = 4096)
     after = _call(monkeypatch, gguf, n_ctx = 4096, n_parallel = None, speculative_type = None)
@@ -100,7 +95,6 @@ def test_the_answer_for_a_pinned_context_did_not_move(monkeypatch, tmp_path):
 
 
 def test_omitting_the_context_sizes_at_the_models_native_length(monkeypatch, tmp_path):
-    """The new shape: no n_ctx. The response says which length it used."""
     gguf = _gguf(tmp_path)
     native = _call(monkeypatch, gguf, n_ctx = None)
     assert native["n_ctx"] == 8192
@@ -110,7 +104,6 @@ def test_omitting_the_context_sizes_at_the_models_native_length(monkeypatch, tmp
 
 
 def test_the_failure_answer_carries_every_key(monkeypatch):
-    """An unsizable row must still carry every key, or a short dict would KeyError in the caller."""
     monkeypatch.setattr(models_routes, "_resolve_quant_gguf", lambda *_a, **_k: (None, 0))
     out = _call(monkeypatch, None)
     assert _LEGACY_KEYS <= set(out)

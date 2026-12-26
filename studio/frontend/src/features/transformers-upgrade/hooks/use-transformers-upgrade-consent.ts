@@ -6,14 +6,12 @@ import type { TransformersUpgradeInfo } from "../types";
 
 interface ConfirmArgs {
   modelName: string;
-  /** null/undefined skips the dialog. */
   upgrade: TransformersUpgradeInfo | null | undefined;
   trustRemoteCodeFallback?: boolean;
-  /** Carry the user's "stop N chats" answer, or the install 409s on those chats. */
+  /** Pass the user's "stop N chats" answer here, or the install returns 409 for those chats. */
   forceCancelActive?: boolean;
 }
 
-/** False on cancel, or when nothing is installable and there is no fallback. */
 export async function confirmTransformersUpgradeIfNeeded({
   modelName,
   upgrade,

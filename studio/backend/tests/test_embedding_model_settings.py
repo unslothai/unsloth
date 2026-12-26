@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test for the customizable RAG embedding model: a saved override becomes the
-effective model and derives its GGUF companion for the llama-server backend."""
-
 from pathlib import Path
 import sys
 import types as _types
@@ -24,7 +21,6 @@ from core.rag import config as rag_config
 
 @pytest.fixture
 def settings_store(monkeypatch):
-    """In-memory app_settings store patched under the module's lazy imports."""
     import storage.studio_db as studio_db
 
     store: dict = {}
@@ -53,8 +49,6 @@ def settings_store(monkeypatch):
 
 
 def test_custom_model_overrides_default_and_derives_gguf(settings_store, monkeypatch):
-    """With nothing stored the default applies; a saved custom model becomes effective and derives
-    its -GGUF companion that llama-server loads; reset clears it."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     assert ems.get_rag_embedding_model() == rag_config.EMBEDDING_MODEL
     assert rag_config.effective_gguf_repo() == rag_config.EMBED_GGUF_REPO
@@ -75,7 +69,6 @@ def test_env_default_derives_its_gguf_companion(monkeypatch):
 
 
 def test_env_default_keeps_its_resolved_gguf_without_becoming_custom(settings_store, monkeypatch):
-    """Selecting the env default must not persist it as a custom override."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     monkeypatch.setattr(rag_config, "EMBEDDING_MODEL", "org/env-default-embedder")
 
@@ -120,9 +113,7 @@ def test_pending_download_is_stored_with_the_same_atomic_resolution(settings_sto
 
 
 def test_a_completed_transfer_retires_the_pending_marker(settings_store):
-    """Nothing else clears it: the picker re-resolves after a download but does not
-    save again, so a marker left behind pins the model cache-only for good and a
-    later cache eviction reads as "never downloaded"."""
+    """Only this clear retires the pending marker; a stale one later reads as never downloaded."""
     ems.set_rag_embedding_model(
         "org/embedder",
         gguf_repo = "org/embedder-conversion",
@@ -140,7 +131,6 @@ def test_a_completed_transfer_retires_the_pending_marker(settings_store):
 
 
 def test_a_concurrent_save_is_not_reverted_by_a_late_pending_clear(settings_store):
-    """A pending clear is conditional on the record read, so a late clear cannot revert a new save."""
     ems.set_rag_embedding_model(
         "org/a", gguf_repo = "org/a-GGUF", backend = "llama-server", download_pending = True
     )
@@ -160,7 +150,6 @@ def test_a_concurrent_save_is_not_reverted_by_a_late_pending_clear(settings_stor
 
 
 def test_a_pinned_jobs_resolved_repo_survives_a_save_for_another_model(settings_store, monkeypatch):
-    """A job pinned to A keeps A's repo when B is saved, not the derived A-GGUF mid-run."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     ems._resolved_gguf_memo.clear()
     from core.rag import config
@@ -184,7 +173,6 @@ def test_a_pinned_jobs_resolved_repo_survives_a_save_for_another_model(settings_
 
 
 def test_a_reset_keeps_the_repo_a_running_job_still_needs(settings_store, monkeypatch):
-    """Reset must keep the memoized GGUF repo, since a job pinned to the old model still needs it."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     ems._resolved_gguf_memo.clear()
     from core.rag import config
@@ -208,9 +196,6 @@ def test_a_reset_keeps_the_repo_a_running_job_still_needs(settings_store, monkey
 def test_a_pinned_jobs_backend_and_pending_survive_a_save_for_another_model(
     settings_store, monkeypatch
 ):
-    """On an auto CPU install a model with no GGUF resolves to
-    sentence-transformers; losing that record drops a still-running job onto the
-    hardware default, and losing the marker re-enables the implicit download."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     ems._resolved_gguf_memo.clear()
 
@@ -233,7 +218,6 @@ def test_a_pinned_jobs_backend_and_pending_survive_a_save_for_another_model(
 
 
 def test_retiring_the_pending_marker_retires_it_in_the_memo_too(settings_store, monkeypatch):
-    """Otherwise a pinned job keeps seeing pending=True and stays cache-only after download."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     ems._resolved_gguf_memo.clear()
 
@@ -282,8 +266,7 @@ def test_a_reset_with_nothing_remembered_stays_a_plain_reset(settings_store, mon
 
 
 def test_the_planned_gguf_family_is_stored_and_survives_the_clear(settings_store):
-    """The loader needs the family to tell the delivered quant from others in the repo; the clear is
-    conditional on the record as read, so an extra field must not make it a no-op."""
+    """The clear compares the record as read, so an extra field must not make it a no-op."""
     ems._resolved_gguf_memo.clear()
     ems.set_rag_embedding_model(
         "org/a",
@@ -307,8 +290,7 @@ def test_the_planned_gguf_family_is_stored_and_survives_the_clear(settings_store
 
 
 def test_a_record_written_before_the_family_existed_still_clears(settings_store):
-    """An install saved by the previous build has no gguf_files key, so comparing to a rebuilt
-    record would pin such models cache-only forever."""
+    """Older records lack gguf_files, so comparing against a rebuilt record would never clear them."""
     from storage.studio_db import upsert_app_settings
 
     ems._resolved_gguf_memo.clear()
@@ -331,8 +313,6 @@ def test_a_record_written_before_the_family_existed_still_clears(settings_store)
 
 
 def test_a_reset_keeps_a_pending_only_resolution_for_the_default(settings_store):
-    """A default saved over a failed resolution keeps only the pending flag, which alone stops the
-    first index from starting the implicit download."""
     ems._resolved_gguf_memo.clear()
     default = ems.default_embedding_model()
     ems.set_rag_embedding_model(default, download_pending = True)
@@ -348,7 +328,6 @@ def test_a_reset_keeps_a_pending_only_resolution_for_the_default(settings_store)
 
 
 def test_pinning_a_model_memoizes_what_was_resolved_for_it(settings_store, monkeypatch):
-    """Pinning a model must memoize its resolution too, or a save in the gap moves the job mid-run."""
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
     from core.rag import config
 
@@ -373,7 +352,7 @@ def test_a_fresh_read_sees_a_save_from_another_process(settings_store, monkeypat
     assert ems.get_rag_embedding_model() == "org/first"
     assert rag_config.effective_embedding_model(fresh = True) == "org/second"
     monkeypatch.setattr("storage.studio_db.get_app_settings", lambda keys: 1 / 0)
-    with pytest.raises(ZeroDivisionError):  # an unconfirmed model never passes a fresh check
+    with pytest.raises(ZeroDivisionError):
         rag_config.effective_embedding_model(fresh = True)
 
 

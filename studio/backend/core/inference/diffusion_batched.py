@@ -10,7 +10,7 @@ import errno
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
-# Upper bound per call, mirroring the route cap; longer lists are a client error, not an OOM.
+# Mirrors the route cap; longer lists are a client error, not an OOM.
 MAX_BATCH_IMAGES = 32
 
 # JS safe-integer range so seeds round-trip through JSON recipes.
@@ -26,7 +26,6 @@ def resolve_batch_jobs(
     batch_size: int,
     draw_seed: Callable[[], int],
 ) -> tuple[list[tuple[str, int]], int]:
-    """Builds (prompt, seed) jobs; seeds derive from the base unless given; bad input raises ValueError."""
     if prompts is not None:
         if not prompts or not all(isinstance(p, str) and p.strip() for p in prompts):
             raise ValueError("prompts must be a non-empty list of non-empty strings")
@@ -71,7 +70,7 @@ def chunk_jobs(jobs: list[tuple[str, int]], batch_size: int) -> list[list[tuple[
     return [jobs[i : i + per_forward] for i in range(0, len(jobs), per_forward)]
 
 
-# Set where a batch is valid only at its admitted size: an OOM raises instead of halving inside generate().
+# For batches valid only at admitted size: OOM raises instead of halving in generate().
 _OOM_SPLIT_BLOCKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_diffusion_oom_split_blocked", default = False
 )
@@ -79,7 +78,6 @@ _OOM_SPLIT_BLOCKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 @contextmanager
 def no_oom_split() -> Iterator[None]:
-    """Within this scope generate() raises a batch's OOM rather than retrying it as smaller chunks."""
     token = _OOM_SPLIT_BLOCKED.set(True)
     try:
         yield
@@ -94,7 +92,6 @@ def oom_split_blocked() -> bool:
 def split_chunk(
     chunk: list[tuple[str, int]],
 ) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
-    """Halve a chunk for OOM backoff (first half never smaller, down to singletons); raises under 2 jobs"""
     if len(chunk) < 2:
         raise ValueError("cannot split a chunk of fewer than 2 jobs")
     mid = (len(chunk) + 1) // 2
@@ -102,13 +99,12 @@ def split_chunk(
 
 
 def uniform_prompt(chunk: list[tuple[str, int]]) -> Optional[str]:
-    """Returns the shared prompt when every job in the chunk uses it, so it encodes once; else None."""
     first = chunk[0][0]
     return first if all(p == first for p, _ in chunk) else None
 
 
 def is_oom_error(exc: BaseException) -> bool:
-    """Matches OOM by class name and message, walking the cause chain, since torch.compile wraps OOMs."""
+    """Walks the cause chain since torch.compile wraps OOMs."""
     seen = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:
@@ -122,7 +118,7 @@ def is_oom_error(exc: BaseException) -> bool:
 
 
 def is_host_memory_error(exc: BaseException) -> bool:
-    """System RAM or the Windows page file ran out, never a GPU OOM. Match 1455 by number; Windows translates the text."""
+    """RAM or page file exhaustion, not GPU OOM; match 1455 by number as Windows translates text."""
     seen = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:
@@ -132,7 +128,7 @@ def is_host_memory_error(exc: BaseException) -> bool:
         if isinstance(cur, OSError) and cur.errno == errno.ENOMEM:
             return True
         text = str(cur).lower()
-        # An ImportError "cannot allocate memory in static TLS block" is the loader, not RAM.
+        # "cannot allocate memory in static TLS block" ImportError is the loader, not RAM.
         if not isinstance(cur, ImportError) and any(
             mark in text
             for mark in (
@@ -149,7 +145,7 @@ def is_host_memory_error(exc: BaseException) -> bool:
 
 
 class HostMemoryLoadError(RuntimeError):
-    """A quantised part ran out of system memory: raised instead of a miss, since the full-size fallback needs more."""
+    """A quantised part ran out of RAM: raised, not treated as a miss, as the full-size fallback needs more."""
 
 
 def host_memory_load_error(
@@ -158,7 +154,6 @@ def host_memory_load_error(
     exc: BaseException,
     dense_gb: Optional[float] = None,
 ) -> HostMemoryLoadError:
-    """``model``: a name or a family."""
     from utils.native_path_leases import redact_native_paths
 
     name = getattr(model, "label", None) or getattr(model, "name", None) or model
@@ -172,7 +167,6 @@ def host_memory_load_error(
 
 
 def card_memory_load_error(model: Any, part: str) -> RuntimeError:
-    """For a user who chose Fast (no offloading): neither offloaded nor swapped for the full-size download."""
     name = getattr(model, "label", None) or getattr(model, "name", None) or model
     return RuntimeError(
         f"{name} was not loaded because the graphics card ran out of memory while reading the quantized {part}, and "

@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every action-bar control the thread browser harnesses ask for is still rendered there.
-
-#12735 took Delete off the assistant action bar and made it the last item of the More menu;
-playwright_heavy_thread.py kept asking for a "Delete message" button, so its delete action could
-not run, and probe_dismiss_guard.py kept attacking that button, so every one of its cases would
-have errored. #13615 then put Delete back on the bar as an inline button while the harnesses
-still opened the More menu for it. Both sit behind earlier steps of the same CI job, which hid the breakage until those
-steps went green. This reads the labels the harnesses ask for and requires each to be rendered by
-the assistant action bar in thread.tsx, so the next move of a control fails here, with its name.
-"""
-
 from __future__ import annotations
 
 import re
@@ -32,7 +21,6 @@ HARNESSES = (
 
 
 def _component_body(tsx: str, name: str) -> str | None:
-    """The source of a component defined in thread.tsx, `const X: FC = ...` or `function X(`."""
     match = re.search(rf"^(?:const {name}\b[^\n]*=>\s*\{{|function {name}\()", tsx, re.M)
     if not match:
         return None
@@ -41,7 +29,7 @@ def _component_body(tsx: str, name: str) -> str | None:
 
 
 def _assistant_bar_source(tsx: str) -> str:
-    """Only the assistant bar's own render tree, since a whole-file search would match the user bar."""
+    """A whole-file search would also match the user bar."""
     seen: dict[str, str] = {}
     queue = ["AssistantActionBar"]
     while queue:
@@ -58,7 +46,6 @@ def _assistant_bar_source(tsx: str) -> str:
 
 
 def _asked_for() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Bar buttons (`actionButton("X")`) and More-menu items (`.trim() === "X"`) per harness."""
     buttons: dict[str, set[str]] = {}
     items: dict[str, set[str]] = {}
     for rel in HARNESSES:
@@ -71,7 +58,7 @@ def _asked_for() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
 def _rendered(tsx: str) -> tuple[set[str], set[str]]:
     bar = _assistant_bar_source(tsx)
     tooltips = {en_string(key) for key in re.findall(r"tooltip=\{t\(\"([^\"]+)\"\)\}", bar)}
-    # Label is the last text before closing tag; arrow-function attributes break a [^>] match.
+    # Label is the last text before the closing tag; arrow attributes break a [^>] match.
     menu_items = set()
     for body in re.findall(
         r"<ActionBarMorePrimitive\.Item\b([\s\S]*?)</ActionBarMorePrimitive\.Item>", bar
@@ -87,7 +74,6 @@ def test_the_scan_reads_the_controls_the_harnesses_use():
     buttons, items = _asked_for()
     assert {"More"} <= buttons["tests/studio/playwright_heavy_thread.py"]
     assert {"More", "Copy"} <= buttons["tests/studio/probe_dismiss_guard.py"]
-    # Delete is an inline bar button since #13615, so both harnesses ask for it as one.
     assert "Delete" in buttons["tests/studio/playwright_heavy_thread.py"]
     assert "Delete" in buttons["tests/studio/playwright_thread_weight.py"]
     tooltips, menu_items = _rendered(THREAD_TSX.read_text(encoding = "utf-8"))

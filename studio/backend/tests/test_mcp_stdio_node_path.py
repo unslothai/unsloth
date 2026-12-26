@@ -21,7 +21,6 @@ def _reset_managed_node_memo():
 
 @pytest.fixture
 def managed_node(tmp_path, monkeypatch):
-    """A managed install passes the floor with the probe stubbed; tests cover PATH only."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     bin_dir = tmp_path / "studio" / "node" / ("" if os.name == "nt" else "bin")
     bin_dir.mkdir(parents = True, exist_ok = True)
@@ -41,7 +40,7 @@ def managed_node(tmp_path, monkeypatch):
 
 @pytest.fixture
 def runtime_free_dir(tmp_path):
-    """Base PATH is an empty dir: a system dir with Node would let the host, not the test, decide."""
+    """A system dir with Node would let the host, not the test, decide."""
     base = tmp_path / "runtime-free"
     base.mkdir()
     return base
@@ -49,7 +48,6 @@ def runtime_free_dir(tmp_path):
 
 @pytest.fixture
 def managed_node_install(tmp_path, monkeypatch):
-    """The real locator + a stub node binary, so managed_node_usable() is exercised."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     bin_dir = tmp_path / "studio" / "node" / ("" if os.name == "nt" else "bin")
     bin_dir.mkdir(parents = True, exist_ok = True)
@@ -117,7 +115,7 @@ def test_client_passes_node_path_to_transport(managed_node, monkeypatch):
 
 
 def _make_executable(bin_dir, name):
-    """A stub the platform's own PATH lookup will accept (.cmd via PATHEXT on Windows)."""
+    """A stub the platform's own PATH lookup accepts (.cmd via PATHEXT on Windows)."""
     path = bin_dir / (f"{name}.cmd" if os.name == "nt" else name)
     path.write_text("")
     if os.name == "nt" and name in ("npm", "npx"):
@@ -157,7 +155,6 @@ def test_stdio_argv_keeps_unresolvable_command(managed_node):
 
 
 def test_stdio_argv_prefers_child_path_over_parent(managed_node, monkeypatch, tmp_path):
-    """The parent env must not decide the lookup: only the child PATH has the command."""
     npx = _make_executable(managed_node, "npx")
     bare = tmp_path / "empty"
     bare.mkdir()
@@ -275,13 +272,11 @@ def test_client_spawns_managed_npx_by_full_path(managed_node, monkeypatch, tmp_p
 
 
 def test_runtime_free_dir_resolves_nothing(runtime_free_dir):
-    """The runtime-free dir must resolve no usable Node, the precondition the prepend tests rely on."""
     assert node_runtime._path_has_usable_node(str(runtime_free_dir)) is False
     assert node_runtime._path_has_usable_node(str(runtime_free_dir), require_npm = False) is False
 
 
 def test_stale_managed_node_is_not_prepended(managed_node_install, monkeypatch, runtime_free_dir):
-    """A dir left behind after the host moved to a system Node must not win the lookup."""
     monkeypatch.setattr(node_runtime, "_node_version_ok", lambda executable, path = None: False)
     assert node_runtime.managed_node_usable() is False
     base = str(runtime_free_dir)
@@ -319,7 +314,7 @@ def test_managed_node_check_is_memoized_on_success(managed_node_install, monkeyp
 
 
 def test_explicit_empty_path_is_preserved(managed_node, monkeypatch):
-    """PATH: "" is a deliberate sandbox; the inherited PATH must not replace it."""
+    """PATH "" is a deliberate sandbox."""
     monkeypatch.setenv("PATH", "/usr/bin")
     env = mcp_client._stdio_env({"API_KEY": "sk-1", "PATH": ""})
     assert env["PATH"] == ""
@@ -327,7 +322,6 @@ def test_explicit_empty_path_is_preserved(managed_node, monkeypatch):
 
 
 def test_explicit_empty_path_blocks_host_lookup(managed_node, monkeypatch, tmp_path):
-    """The host PATH must not resolve argv[0] once the server opted out of PATH."""
     host = tmp_path / "hostbin"
     host.mkdir()
     _make_executable(host, "hostcmd")
@@ -353,7 +347,7 @@ def test_absent_path_still_inherits(managed_node, monkeypatch):
 
 
 def test_path_preserves_trailing_empty_component(managed_node):
-    """An empty component means the working directory on POSIX; keep it verbatim."""
+    """An empty component means the working directory on POSIX."""
     configured = f"/usr/bin{os.pathsep}"
     expected = f"{managed_node}{os.pathsep}{configured}"
     assert node_runtime.path_with_managed_node(configured) == expected
@@ -371,7 +365,7 @@ def test_stdio_env_preserves_empty_component_from_config(managed_node):
 
 
 def _system_node_dir(tmp_path, with_npx = True):
-    """A system runtime dir; without npx/npm it mirrors a host where setup picked bundled."""
+    """Without npx/npm it mirrors a host where setup picked bundled."""
     sysbin = tmp_path / "sysbin"
     sysbin.mkdir()
     _make_executable(sysbin, "node")
@@ -392,7 +386,6 @@ def _patch_floors(monkeypatch, predicate):
 
 
 def test_adequate_system_node_is_not_shadowed(managed_node_install, monkeypatch, tmp_path):
-    """A leftover managed install must not override a Node the PATH already provides."""
     sysbin = _system_node_dir(tmp_path)
     _patch_floors(monkeypatch, lambda executable, path = None: True)
     assert node_runtime.path_with_managed_node(str(sysbin)) == str(sysbin)
@@ -426,9 +419,7 @@ def test_system_node_probe_is_memoized(managed_node_install, monkeypatch, tmp_pa
 
 
 def test_probe_memo_does_not_answer_across_paths(managed_node_install, monkeypatch, tmp_path):
-    """One npm shim, two PATHs, two different runtimes. npm and npx are
-    ``#!/usr/bin/env node`` scripts, so the shim clears the floor only under the PATH whose
-    node is adequate. The success memo must not let the passing PATH answer for the other."""
+    """npm and npx run whichever node PATH reaches, so the success memo must not answer across PATHs."""
     shim = tmp_path / "shim"
     shim.mkdir()
     _make_executable(shim, "npm")
@@ -440,9 +431,8 @@ def test_probe_memo_does_not_answer_across_paths(managed_node_install, monkeypat
     old.mkdir()
     _make_executable(old, "node")
 
-    # Patched directly: _patch_floors drops the path argument, which is under test here.
+    # _patch_floors drops the path argument, which is under test here.
     def _npm_floor(executable, path = None):
-        # The shim runs whichever node its PATH reaches, so only the good PATH clears.
         return path is not None and str(good) in path
 
     monkeypatch.setattr(node_runtime, "_node_version_ok", lambda executable, path = None: True)
@@ -462,7 +452,6 @@ def test_managed_node_used_when_system_lacks_npx(managed_node_install, monkeypat
 
 
 def test_shadowed_managed_dir_moves_to_front(managed_node_install, monkeypatch, tmp_path):
-    """Already on PATH but behind a stale runtime: it has to move up, not stay put."""
     stale = _system_node_dir(tmp_path)
     _patch_floors(monkeypatch, lambda executable, path = None: "sysbin" not in str(executable))
     configured = f"{stale}{os.pathsep}{managed_node_install}"
@@ -478,7 +467,6 @@ def test_managed_dir_already_first_is_unchanged(managed_node_install, monkeypatc
 
 
 def test_non_node_command_keeps_its_configured_path(managed_node):
-    """A Python server pinning its own toolchain must not get the managed Node."""
     env = mcp_client._stdio_env({"PATH": "/proj/node18/bin"}, "python")
     assert env["PATH"] == "/proj/node18/bin"
 
@@ -587,7 +575,6 @@ def test_posix_treats_path_and_lowercase_path_as_distinct(managed_node, monkeypa
 def test_npm_below_installer_floor_falls_back_to_managed(
     managed_node_install, monkeypatch, tmp_path
 ):
-    """Node clears its floor but npm is 10, which is why setup installed the managed one."""
     sysbin = _system_node_dir(tmp_path)
     monkeypatch.setattr(node_runtime, "_node_version_ok", lambda executable, path = None: True)
     monkeypatch.setattr(
@@ -607,7 +594,6 @@ def test_npm_floor_matches_the_installers():
 
 
 def _node_only_dir(tmp_path):
-    """Debian/Ubuntu ship nodejs and npm as separate packages, so this is ordinary."""
     nodeonly = tmp_path / "nodeonly"
     nodeonly.mkdir()
     _make_executable(nodeonly, "node")
@@ -626,7 +612,6 @@ def test_direct_node_server_keeps_a_node_only_path(managed_node_install, monkeyp
 def test_npx_server_still_needs_npx_on_a_node_only_path(
     managed_node_install, monkeypatch, tmp_path
 ):
-    """node alone cannot launch an ``npx`` server, so the managed dir still goes on."""
     nodeonly = _node_only_dir(tmp_path)
     _patch_floors(monkeypatch, lambda executable, path = None: True)
     expected = f"{managed_node_install}{os.pathsep}{nodeonly}"
@@ -637,7 +622,7 @@ def test_npx_server_still_needs_npx_on_a_node_only_path(
 
 
 def test_npx_server_keeps_a_path_with_npx_but_no_npm(managed_node_install, monkeypatch, tmp_path):
-    """A curated PATH with npx but no npm launcher is kept: npx runs its bundled npm in-process."""
+    """npx runs its bundled npm in-process, so a PATH with npx but no npm is kept."""
     curated = tmp_path / "curated"
     curated.mkdir()
     _make_executable(curated, "node")
@@ -703,7 +688,6 @@ def test_runtime_requirements_match_each_launcher():
 
 
 def test_absolute_node_launcher_keeps_its_configured_path(managed_node, monkeypatch):
-    """An explicit interpreter runs regardless of PATH; its children must match it."""
     monkeypatch.setenv("PATH", "/usr/bin")
     env = mcp_client._stdio_env({"API_KEY": "sk-1"}, "/opt/node/bin/node")
     assert env == {"API_KEY": "sk-1"}
@@ -716,7 +700,7 @@ def test_bare_node_command_is_still_helped(managed_node, monkeypatch):
 
 
 def test_absolute_npx_launcher_still_gets_the_runtime(managed_node, monkeypatch):
-    """npx needs a node on PATH to run at all, so it keeps the managed dir."""
+    """npx needs a node on PATH to run at all."""
     monkeypatch.setenv("PATH", "/usr/bin")
     env = mcp_client._stdio_env(None, "/opt/node/bin/npx")
     assert env["PATH"] == f"{managed_node}{os.pathsep}/usr/bin"
@@ -730,7 +714,6 @@ def test_command_selects_runtime_only_for_node_paths():
 
 
 def test_direct_npm_server_does_not_need_npx(managed_node_install, monkeypatch, tmp_path):
-    """The installers gate on node and npm only, so a missing npx is irrelevant here."""
     nonpx = tmp_path / "nonpx"
     nonpx.mkdir()
     _make_executable(nonpx, "node")
@@ -755,7 +738,7 @@ def test_npx_server_on_the_same_path_still_gets_managed(
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shebang launcher")
 def test_npm_probe_runs_with_the_candidate_path(managed_node_install, monkeypatch, tmp_path):
-    """npm is a `#!/usr/bin/env node` script, so the probe needs the candidate's node."""
+    """npm is a node shebang script, so the probe needs the candidate's node."""
     toolchain = tmp_path / "toolchain"
     toolchain.mkdir()
     node = toolchain / "node"
@@ -772,7 +755,6 @@ def test_npm_probe_runs_with_the_candidate_path(managed_node_install, monkeypatc
 
 
 def test_windows_npm_sibling_runtime_is_validated(managed_node_install, monkeypatch, tmp_path):
-    """npm.cmd prefers the node.exe beside it just as npx.cmd does."""
     good = tmp_path / "good"
     good.mkdir()
     _make_executable(good, "node")
@@ -802,7 +784,6 @@ def _good_node_only(tmp_path, name = "toolchain"):
 
 
 def test_pathed_npm_keeps_a_configured_node(managed_node_install, monkeypatch, tmp_path):
-    """The pathed launcher runs either way; its shebang must keep the configured node."""
     configured = _good_node_only(tmp_path)
     _patch_floors(monkeypatch, lambda executable: True)
     monkeypatch.setenv("PATH", str(configured))
@@ -817,7 +798,6 @@ def test_pathed_npx_keeps_a_configured_node(managed_node_install, monkeypatch, t
 
 
 def test_pathed_npm_still_gets_node_when_path_has_none(managed_node_install, monkeypatch, tmp_path):
-    """With no node at all the shebang would fail, so the managed runtime still helps."""
     empty = tmp_path / "empty"
     empty.mkdir()
     _patch_floors(monkeypatch, lambda executable: True)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pin TrainingStartRequest hyperparameter caps at the at-cap / over-cap boundary."""
-
 import sys
 from pathlib import Path
 
@@ -24,9 +22,7 @@ from models.training import (
 
 
 def _check_field(field_name: str, value):
-    """Run the field validator without building a full TrainingStartRequest."""
     from models.training import TrainingStartRequest
-
     schema_field = TrainingStartRequest.model_fields[field_name]
     return TrainingStartRequest.__pydantic_validator__.validate_assignment(
         TrainingStartRequest.model_construct(),
@@ -87,7 +83,6 @@ class TestVisionImageSizeCap:
 
     @pytest.mark.parametrize("value", [True, False])
     def test_bool_error_says_integer_not_range(self, value):
-        # Bools must say "integer or null", not "in [256, 2048]".
         with pytest.raises(ValidationError) as exc:
             _check_field("vision_image_size", value)
         assert "integer or null" in str(exc.value)
@@ -101,7 +96,6 @@ class TestVisionImageSizeCap:
 
     @pytest.mark.parametrize("value", ["５１２", "٥١٢", "१०२४"])
     def test_unicode_digit_string_rejected(self, value):
-        # Reject non-ASCII (full-width/Arabic-Indic/Devanagari) digits.
         with pytest.raises(ValidationError) as exc:
             _check_field("vision_image_size", value)
         assert "integer or null" in str(exc.value)

@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 
-"""The fast-encoder merged export must merge a copy and leave the live LoRA model training (unsloth#14246)."""
+"""Merged export must merge a copy, keeping the live LoRA model (unsloth#14246)."""
 
 import ast
 import copy
@@ -31,7 +31,7 @@ def _helper():
 
 
 class _FakeQuantBert(transformers.BertModel):
-    """Takes the bitsandbytes rebuild branch on CPU: flagged 4bit, dequantize is a no-op."""
+    """Flagged 4bit to take the bitsandbytes rebuild branch on CPU."""
 
     def dequantize(self, dtype = None):
         return self

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-click Restyle setup: the pinned sd.cpp build, then NVIDIA's Cosmos3-Nano-Sim-Transfer weights in the
-single-file layout sd-server reads, written to Studio's cache.
-
-The transformer shards are merged the way the sd.cpp fork's ``scripts/convert_cosmos3.py`` does (sorted names,
-``lm_head`` and the understanding-path final norm dropped, bytes copied unchanged). The VAE is Wan-AI's own Wan2.2
-release (``Wan2.2_VAE.pth``, fp32, original tensor names, which is what sd.cpp reads for Cosmos3) stored as fp16:
-tensor for tensor the file the fork's docs use, so renders match the fork's validated setup. The bf16 diffusers VAE in
-NVIDIA's repo is the same network rounded to bf16, and that rounding alone moved a 4-step Restyle to 21.7 dB PSNR
-against the fork's setup. A card with too little memory for bf16 gets sd-cli's q8_0 conversion."""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +35,7 @@ VAE_OUT = "wan2.2_vae.safetensors"
 UNUSED_TENSORS = frozenset({"lm_head.weight", "norm.weight"})
 _COPY_CHUNK = 8 * 1024 * 1024
 _GIB = 1024**3
-# Whole-card peaks measured at 832x480, 121 frames on an RTX PRO 6000: 39.8 GiB bf16, 28.95 GiB q8_0.
+# Set above the whole-card peaks measured at 832x480, 121 frames.
 BF16_MIN_VRAM_GIB = 42.0
 Q8_MIN_VRAM_GIB = 31.0
 # q8_0 stores 34 bytes per 32 bf16 weights (64 bytes).
@@ -82,7 +72,6 @@ def _read_record(root: Optional[Path] = None) -> Optional[dict[str, Any]]:
 
 
 def installed_files(root: Optional[Path] = None) -> Optional[tuple[str, str]]:
-    """(transformer, vae) a finished setup wrote, when both are still there at their recorded sizes."""
     root = setup_dir() if root is None else root
     record = _read_record(root)
     if record is None:
@@ -98,9 +87,6 @@ def installed_files(root: Optional[Path] = None) -> Optional[tuple[str, str]]:
             return None
         out.append(str(path))
     return out[0], out[1]
-
-
-# ---- hardware -------------------------------------------------------------------------------------------------
 
 
 def _metal_working_set() -> Optional[int]:
@@ -135,8 +121,7 @@ def hardware_plan(
     devices: Any = "probe",
     working_set: Any = "probe",
 ) -> dict[str, Any]:
-    """Returns {weights: bf16 | q8_0 | None, refusal, vram_gib}; devices from get_cuda_device_info()
-    ([] no CUDA; None unknown, not refused); working_set is Metal's bytes, else None."""
+    """devices: [] means no CUDA, None unknown (not refused); working_set is Metal's bytes, else None."""
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
@@ -147,8 +132,7 @@ def hardware_plan(
                 "vram_gib": None,
                 "refusal": "Restyle on a Mac needs Apple Silicon and a native (arm64) Unsloth install.",
             }
-        # The working set (2/3 to 3/4 of RAM) bounds the whole footprint, measured at 121 frames in bf16 on an M3 Max:
-        # 29.2 GiB on Metal + 11.1 GiB for a CPU-side VAE, or 41.4 GiB all on Metal with an IM2COL_3D build.
+        # Metal's working set bounds the whole footprint, a CPU-side VAE included.
         return _sized_plan(
             int(working_set) / _GIB,
             "Restyle needs at least {need} GB of GPU memory; this Mac's GPU can use {have} GB.",
@@ -176,9 +160,6 @@ def hardware_plan(
         int(first[2]) / _GIB,
         "Restyle needs a GPU with at least {need} GB of memory; this one has {have} GB.",
     )
-
-
-# ---- safetensors merge and rename ------------------------------------------------------------------------------
 
 
 def read_safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
@@ -223,8 +204,7 @@ def write_safetensors(
     cancel: Optional[threading.Event] = None,
     on_bytes: Optional[Callable[[int], None]] = None,
 ) -> int:
-    """Stream ``entries`` into one safetensors file at ``out`` (via ``out.partial``), then verify it; returns the
-    payload size. Memory stays at one copy buffer."""
+    """Stream ``entries`` via ``out.partial``, then verify; returns the payload size."""
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, info, _, _ in entries:
@@ -283,7 +263,7 @@ def merge_shards(
     cancel: Optional[threading.Event] = None,
     on_bytes: Optional[Callable[[int], None]] = None,
 ) -> int:
-    """The fork's ``convert_cosmos3.py``: every shard's tensors but the unused two, sorted, bytes unchanged."""
+    """As the fork's ``convert_cosmos3.py``: every tensor but the unused two, sorted, bytes unchanged."""
     entries = _entries(shards, drop = UNUSED_TENSORS)
     if not entries:
         raise SetupError("The Cosmos3 transformer shards hold no tensors.")
@@ -301,8 +281,7 @@ def convert_vae(
     *,
     cancel: Optional[threading.Event] = None,
 ) -> int:
-    """Wan2.2_VAE.pth (fp32, original names) -> fp16 safetensors at ``out`` (via ``out.partial``); returns the payload
-    size. Loaded weights-only, so the pickle can only hold tensors."""
+    """fp32 to fp16, original names; loaded weights-only, so the pickle can only hold tensors."""
     import torch
     from safetensors.torch import save_file
 
@@ -332,9 +311,6 @@ def convert_vae(
         partial.unlink(missing_ok = True)
         raise
     return sum(t.numel() * 2 for t in half.values())
-
-
-# ---- the setup job --------------------------------------------------------------------------------------------
 
 
 def _hub_blob_dir(repo_id: str = MODEL_ID) -> Optional[Path]:
@@ -367,7 +343,6 @@ def _blob_bytes(
 
 
 def _outputs(root: Path) -> list[Path]:
-    """Every file setup writes in ``root`` before its record, finished or partial."""
     names = (MODEL_BF16, MODEL_Q8, VAE_OUT)
     return [root / n for n in names] + [root / (n + ".partial") for n in names]
 
@@ -397,8 +372,7 @@ def _hub_repo_dir(repo_id: str = MODEL_ID) -> Optional[Path]:
 def _was_cached(
     repo_id: str, filename: str, revision: Optional[str], repo_dir: Optional[Path]
 ) -> bool:
-    """Whether a file was already in the Hub cache holding ``repo_dir`` before setup ran (the user's own download is
-    not ours to drop)."""
+    """The user's own earlier download is not ours to drop."""
     if repo_dir is None:
         return True
     try:
@@ -412,9 +386,7 @@ def _was_cached(
 
 
 def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
-    """Drop a shard this setup downloaded from Studio's Hub cache: the snapshot entry, and its blob unless any other
-    snapshot link of the repo still resolves to it (blobs are content-addressed, so another revision may hold the same
-    blob under a different file name). A path outside Studio's cache for this repo is left alone."""
+    """Keeps a blob another snapshot link still resolves to, and any path outside Studio's cache."""
     repo_dir = _hub_repo_dir() if repo_dir is None else repo_dir
     if repo_dir is None:
         return
@@ -441,8 +413,6 @@ def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
 
 
 class RestyleSetup:
-    """At most one setup at a time; every outcome lands in ``progress()``."""
-
     def __init__(
         self,
         *,
@@ -580,9 +550,7 @@ class RestyleSetup:
             for (repo, _, f), size in zip(wanted, sizes)
             if size > 0 and _blob_bytes(_hub_blob_dir(repo), f.get("sha256"), final = True) >= size
         )
-        # Outputs go to .partial and replace their file only once verified, so an existing copy
-        # keeps its space meanwhile; unrecorded leftovers are removed first; recorded outputs are
-        # kept, not counted free.
+        # Outputs replace files only once verified, so recorded outputs keep their space and are not counted free.
         if not (root / RECORD_NAME).exists():
             for leftover in _outputs(root):
                 leftover.unlink(missing_ok = True)
@@ -633,12 +601,11 @@ class RestyleSetup:
         try:
             self._write_outputs(root, local, shard_names, transformer_bytes, weights, revision)
         except BaseException:
-            # No record means no usable setup: drop the ~30 GB of outputs instead of leaving them unreachable.
+            # No record means no usable setup: drop the outputs, which would be unreachable.
             if not (root / RECORD_NAME).exists():
                 for leftover in _outputs(root):
                     leftover.unlink(missing_ok = True)
             raise
-        # The outputs are verified, so the sources this run downloaded (about 33 GB) are no longer needed.
         for repo, _, entry in wanted:
             if (repo, entry["name"]) in ours:
                 _remove_cached(str(local[entry["name"]]), repo_dirs[repo])
@@ -749,7 +716,7 @@ def install_accelerator() -> str:
 
 
 def _ensure_engine(cancel: threading.Event) -> str:
-    """The pinned prebuilt through Studio's own installer (release checksum verified before extraction)."""
+    """The installer verifies the release checksum before extraction."""
     from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
     from core.inference.video_restyle import binary_supports_cosmos3
 

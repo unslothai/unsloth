@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Default LoRA-init seed for get_peft_model, from unsloth_zoo so CPU and MLX share a counter; no torch/mlx imports."""
+"""CPU and MLX share the unsloth_zoo seed counter."""
 
 __all__ = ["seed_default_lora_init"]
 

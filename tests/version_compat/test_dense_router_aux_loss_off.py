@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.7 enables the router aux loss for any config with output_router_logits; a dense one (0 experts,
-e.g. granite-4.0-h-350m) has no router logits and crashes. Unsloth turns it back off only for those, offline."""
-
 from __future__ import annotations
 
 import types
@@ -24,7 +21,6 @@ def _trainer_after_trl_init(config):
 
 
 def test_single_expert_jamba_turns_the_aux_loss_off():
-    # Jamba with num_experts = 1 has empty router_logits, so the aux loss raised IndexError.
     config = transformers.JambaConfig(num_experts = 1, num_experts_per_tok = 1)
     trainer = _trainer_after_trl_init(config)
     assert trainer.aux_loss_enabled is False and config.output_router_logits is False

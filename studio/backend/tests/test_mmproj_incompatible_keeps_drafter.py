@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A projector this llama.cpp build cannot read is not a memory or drafter problem: the
-load goes text-only once with the drafter and the fit it planned, while a projector that
-runs out of GPU memory still takes the existing ladder."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +30,6 @@ PROJECTOR_OOM = (
 
 
 def _vision_drafter_spawns(tmp_path, kind, *, stdout, crash):
-    """Spawns of a vision load with a ``kind`` sidecar; every --mmproj spawn fails as ``stdout`` says."""
     backend, gguf = h.cuda_backend(tmp_path, draft_key = kind)
     mmproj = tmp_path / "mmproj-F16.gguf"
     mmproj.write_bytes(b"clip")
@@ -98,7 +93,6 @@ def _ladder(cmds):
 
 @pytest.mark.parametrize("rc", [1, -6], ids = ["exit1", "sigabrt"])
 def test_projector_oom_keeps_its_ladder(tmp_path, rc):
-    """An mmproj OOM is not an incompatible projector: same spawns and reasons as before."""
     backend, cmds = _vision_drafter_spawns(tmp_path, "dflash", stdout = PROJECTOR_OOM, crash = rc)
 
     assert cmds.loaded, cmds
@@ -107,7 +101,6 @@ def test_projector_oom_keeps_its_ladder(tmp_path, rc):
 
 
 def test_generic_oom_with_a_projector_still_drops_the_drafter_first(tmp_path):
-    """An OOM the projector is not named in still tries without the drafter before text-only."""
     backend, cmds = _vision_drafter_spawns(tmp_path, "dflash", stdout = GENERIC_OOM, crash = 1)
 
     assert _ladder(cmds)[:2] == [(True, "draft-dflash", "on"), (True, "default", "on")], _ladder(
@@ -199,7 +192,6 @@ def test_drafter_kind_names_what_launched(tmp_path, speculative_type, extra, kin
 
 
 def test_a_drafter_fallback_to_ngram_keeps_the_drafter_kind(tmp_path):
-    """The UI names the drafter to fix from this, so a fallback must not relabel it."""
     backend, gguf = h.cuda_backend(tmp_path, draft_key = "mtp")
     backend.probe_server_capabilities = lambda _binary = None: dict(
         h.CAPS, supports_ngram_mod = True, mtp_token = "draft-mtp", supports_mtp = True
@@ -211,7 +203,6 @@ def test_a_drafter_fallback_to_ngram_keeps_the_drafter_kind(tmp_path):
     assert backend.spec_drafter_kind == "mtp"
 
 
-# The drafter's own context fails to allocate on the text-only launch.
 DRAFTER_OOM = (
     "srv    load_model: loading model 'model.gguf'",
     "srv    load_model: loading draft model 'dflash-model-Q8_0.gguf'",
@@ -222,8 +213,6 @@ DRAFTER_OOM = (
 @pytest.mark.parametrize("kind", ["dflash", "dspark"])
 @pytest.mark.parametrize("rc", [1, -6], ids = ["exit1", "sigabrt"])
 def test_text_only_drafter_failure_retries_without_the_drafter(tmp_path, kind, rc):
-    """A refused projector keeps the drafter; if the drafter then breaks the text-only launch,
-    the load still ends text-only without it, as it did before."""
     backend, gguf = h.cuda_backend(tmp_path, draft_key = kind)
     mmproj = tmp_path / "mmproj-F16.gguf"
     mmproj.write_bytes(b"clip")
@@ -258,8 +247,7 @@ def test_text_only_drafter_failure_retries_without_the_drafter(tmp_path, kind, r
 
 @pytest.mark.parametrize("rc", [1, -6], ids = ["exit1", "sigabrt"])
 def test_extras_owned_drafter_also_retries_text_only_without_it(tmp_path, rc):
-    """A drafter set through extra args leaves Studio's spec block empty; it still gets the
-    drafterless text-only retry, with the spec extras stripped."""
+    """A drafter set through extra args leaves Studio's spec block empty."""
     backend, gguf = h.cuda_backend(tmp_path, draft_key = "dflash")
     mmproj = tmp_path / "mmproj-F16.gguf"
     mmproj.write_bytes(b"clip")

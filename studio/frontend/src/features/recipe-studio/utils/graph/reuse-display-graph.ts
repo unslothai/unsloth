@@ -23,7 +23,6 @@ function sameEntries(
   return keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
 }
 
-/** Equal own keys, each value identical or a plain object whose own values are identical. */
 function sameDisplayItem(a: object, b: object): boolean {
   return sameEntries(
     a as Record<string, unknown>,
@@ -69,7 +68,7 @@ export function reuseDisplayGraph(
   return { nodes, edges };
 }
 
-// React Flow re-renders every node whose object identity changed, so a drag step would re-render the whole graph.
+// React Flow re-renders every node whose object identity changed.
 export function createDisplayGraphReuser(): (
   next: DisplayGraph,
 ) => DisplayGraph {

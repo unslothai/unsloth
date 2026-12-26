@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Disk cache hits in the MoE autotune cache are returned without re-tuning. Entries written
-before the cache carried a schema / Triton identity (when the loader still discarded them) or
-before a kernel change (the per-expert dW kernel needs about 2x the shared memory of the legacy
-dW kernel for the same tile) must not be launched unvalidated: unversioned entries are misses,
-and every loaded entry is refitted to the tensor dims and the device shared memory."""
-
 import hashlib
 import importlib
 import json
@@ -29,7 +23,7 @@ SM86_SMEM = 101376
 
 @pytest.fixture
 def ac(monkeypatch, tmp_path):
-    # Import autotune_cache without running unsloth/__init__.py (needs a GPU).
+    # Skip unsloth/__init__.py, which needs a GPU.
     for name, path in (
         ("unsloth", ROOT / "unsloth"),
         ("unsloth.kernels", ROOT / "unsloth" / "kernels"),
@@ -50,7 +44,7 @@ def ac(monkeypatch, tmp_path):
     drop_rocm_tag(monkeypatch, torch)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     monkeypatch.setattr(module, "_device_smem_per_block", lambda: SM86_SMEM)
-    # No readable GPU model, so the keys these tests write are the ones get_or_autotune_moe_kernels reads.
+    # Hide the GPU model so test keys match get_or_autotune_moe_kernels.
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(module, "_device_model", lambda index: None)
     module.clear_cache()
@@ -118,7 +112,6 @@ def _legacy_key(
 
 
 def _legacy_payload(configs):
-    # Exactly what the pre-schema save_cached_config wrote.
     return {
         "timestamp": 0.0,
         "device_capability": [8, 6],
@@ -160,7 +153,7 @@ def test_oversized_dw_tile_from_disk_is_fitted(ac, monkeypatch):
 
 
 def test_block_k_larger_than_dim_from_disk_is_fitted(ac, monkeypatch):
-    # N = 2 * 64 = 128, K = 64: a saved BLOCK_SIZE_K = 128 fails tl.static_assert(K % BLOCK_SIZE_K == 0).
+    # BLOCK_SIZE_K = 128 with K = 64 fails the kernel's tl.static_assert.
     dims = dict(num_experts = 8, hidden_dim = 64, intermediate_dim = 64, top_k = 2)
     key = ac._get_cache_key(dtype = torch.bfloat16, device_capability = (8, 6), **dims)
     tile = (64, 128, 128, 4, 2)

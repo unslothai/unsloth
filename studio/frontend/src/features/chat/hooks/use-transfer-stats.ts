@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Rate and ETA from cumulative byte samples; `stable` needs 3+ samples over 3s+. */
-
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -34,7 +32,7 @@ export function useTransferStats(
         : 0;
 
     if (typeof document !== "undefined" && document.hidden) {
-      // Hidden tabs clamp polling to ~1/min, which would skew the rate; drop stale samples.
+      // Hidden tabs clamp polling, which would skew the rate.
       samplesRef.current.length = 0;
       setState({ rateBytesPerSecond: 0, etaSeconds: 0, stable: false });
       return;

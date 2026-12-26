@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Setup failures must stop Unsloth instances already acquired, or a stale server keeps the port."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,7 @@ class _Verdict:
 
 
 class _Bundle:
-    # Resolve the engine like browser.launch, or a fixed stub looks like an engine change off Linux/macOS.
+    # Resolve the engine like browser.launch, or the stub looks like an engine change off Linux/macOS.
     engine = browser_mod.default_engine()[0]
     engine_note = "stubbed for this test"
     browser = context = page = cdp = None
@@ -58,8 +56,6 @@ class _Pacer:
 
 @pytest.fixture
 def studio(monkeypatch, tmp_path):
-    """Stubs every seam run() reaches outside the process; the returned dict is both knobs and record."""
-
     state = {
         "installed": [],
         "launched": [],
@@ -137,8 +133,6 @@ def _rows(state):
 
 
 def test_the_base_studio_is_stopped_when_the_treatment_install_fails(studio):
-    """The reported leak: the base is up and serving while the treatment's clone and build run."""
-
     studio["install_fails_for"] = "pr-9296"
 
     with pytest.raises(RuntimeError):
@@ -149,8 +143,6 @@ def test_the_base_studio_is_stopped_when_the_treatment_install_fails(studio):
 
 
 def test_every_studio_is_stopped_when_one_of_them_never_answers_healthz(studio):
-    """A setup step that fails by RETURNING leaves the same abandoned server behind."""
-
     studio["healthy"] = False
 
     assert sb.run(_args(studio, "--branch", "main", "--ab", "pr-9296"), ab_ref = "pr-9296") == 2
@@ -165,8 +157,6 @@ def test_every_studio_is_stopped_when_the_gate_refuses_a_development_build(studi
 
 
 def test_keep_studio_still_leaves_a_failed_setup_running(studio):
-    """The control on the guard itself: `--keep-studio` asks for exactly this leak."""
-
     studio["install_fails_for"] = "pr-9296"
 
     with pytest.raises(RuntimeError):
@@ -180,8 +170,6 @@ def test_keep_studio_still_leaves_a_failed_setup_running(studio):
 
 
 def test_a_studio_the_caller_attached_is_never_stopped(studio):
-    """The other control: this harness only stops what it launched itself."""
-
     studio["healthy"] = False
     args = _args(
         studio,
@@ -198,8 +186,6 @@ def test_a_studio_the_caller_attached_is_never_stopped(studio):
 
 
 def test_a_run_that_reaches_its_cells_stops_the_studios_once_at_the_end(studio):
-    """Control: an ordinary run keeps both Unsloth instances up for its cells and stops them once."""
-
     args = _args(studio, "--branch", "main", "--ab", "pr-9296", "--reps", "2")
 
     assert sb.run(args, ab_ref = "pr-9296") == 0
@@ -226,8 +212,6 @@ def test_an_attached_ab_records_the_treatment_url_it_measured(studio):
 
 
 def test_a_self_managed_ab_records_no_treatment_url(studio):
-    """A treatment this run installed is identified by its ref; the port it landed on is not it."""
-
     args = _args(studio, "--branch", "main", "--ab", "pr-9296")
 
     assert sb.run(args, ab_ref = "pr-9296") == 0
@@ -237,8 +221,6 @@ def test_a_self_managed_ab_records_no_treatment_url(studio):
 
 
 def test_a_resume_pointed_at_another_treatment_studio_is_refused(studio):
-    """End to end, over the payload the run above actually wrote: same `--ab` label, second URL."""
-
     paths = Paths.under(studio["out"])
     first = _args(
         studio,
@@ -277,8 +259,6 @@ def test_a_resume_pointed_at_another_treatment_studio_is_refused(studio):
 
 
 def test_the_same_treatment_studio_still_resumes(studio):
-    """The control: the identity this payload was recorded under has to keep resuming."""
-
     paths = Paths.under(studio["out"])
     args = _args(
         studio,
@@ -315,8 +295,6 @@ def test_the_same_treatment_studio_still_resumes(studio):
 
 
 def test_a_run_records_whether_the_click_probe_ran(studio):
-    """run_meta must record whether --click-probe ran, since cell ids do not carry it."""
-
     assert sb.run(_args(studio, "--branch", "main", "--click-probe")) == 0
 
     meta = [r for r in _rows(studio) if r.get("row_type") == "run_meta"]
@@ -325,8 +303,6 @@ def test_a_run_records_whether_the_click_probe_ran(studio):
 
 
 def test_a_resume_that_drops_the_click_probe_is_refused(studio):
-    """End to end, over the payload the run above actually wrote."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main", "--click-probe")) == 0
     corpus_hash = _rows(studio)[0]["corpus_hash"]
@@ -343,8 +319,6 @@ def test_a_resume_that_drops_the_click_probe_is_refused(studio):
 
 
 def test_a_resume_that_keeps_the_click_probe_still_resumes(studio):
-    """The control: the identity this payload was recorded under has to keep resuming."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main", "--click-probe")) == 0
     corpus_hash = _rows(studio)[0]["corpus_hash"]
@@ -363,8 +337,6 @@ def test_a_resume_that_keeps_the_click_probe_still_resumes(studio):
 
 
 def test_a_plain_run_and_a_plain_resume_are_unaffected(studio):
-    """The other control. A run that never asks for the probe records it as false and resumes."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
 
@@ -387,7 +359,7 @@ def test_a_plain_run_and_a_plain_resume_are_unaffected(studio):
 
 
 class _ProbedBundle(_Bundle):
-    """A probe run attaches console and `pageerror` listeners, which a `None` page cannot take."""
+    """A probe run attaches console and pageerror listeners, which a None page cannot take."""
 
     page = types.SimpleNamespace(on = lambda *_a, **_k: None)
 
@@ -404,8 +376,6 @@ def probe(tmp_path, monkeypatch):
 
 
 def test_a_run_records_which_probe_was_in_the_page(studio, probe):
-    """The recording half of the identity axis, over a `run_meta` a real run wrote."""
-
     assert sb.run(_args(studio, "--branch", "main")) == 0
 
     meta = [r for r in _rows(studio) if r.get("row_type") == "run_meta"]
@@ -414,8 +384,6 @@ def test_a_run_records_which_probe_was_in_the_page(studio, probe):
 
 
 def test_a_resume_that_drops_the_external_probe_is_refused(studio, probe, monkeypatch):
-    """End to end, over the payload the run above actually wrote."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
     corpus_hash = _rows(studio)[0]["corpus_hash"]
@@ -433,8 +401,6 @@ def test_a_resume_that_drops_the_external_probe_is_refused(studio, probe, monkey
 
 
 def test_an_unreadable_probe_is_refused_before_the_payload_is_archived(studio, monkeypatch):
-    """An unreadable SBENCH_EXTRA_INIT_SCRIPT is refused before payload.jsonl is archived."""
-
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
@@ -449,8 +415,6 @@ def test_an_unreadable_probe_is_refused_before_the_payload_is_archived(studio, m
 
 
 def test_a_duplicate_run_is_refused_before_it_archives_or_installs_anything(studio):
-    """A duplicate --out run is refused before it archives the payload or installs anything."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
     recorded = paths.payload_jsonl.read_text(encoding = "utf-8")
@@ -476,8 +440,6 @@ def test_a_duplicate_run_is_refused_before_it_archives_or_installs_anything(stud
 
 
 def test_a_duplicate_is_still_refused_while_the_report_is_being_rendered(studio, monkeypatch):
-    """The directory lock must stay held until run() has finished reading the payload back."""
-
     paths = Paths.under(studio["out"])
     real_render = sb._render_ab
     seen: dict = {}
@@ -509,8 +471,6 @@ def test_a_duplicate_is_still_refused_while_the_report_is_being_rendered(studio,
 
 
 def _clean_summary(studio) -> Path:
-    """A clean run, then the `--report` the README quickstart runs on it, into the same `--out`."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
     assert sb.main(["--report", str(paths.payload_jsonl), "--tier", "quick", "--rungs", "1K"]) == 0
@@ -521,7 +481,7 @@ def _clean_summary(studio) -> Path:
 
 
 def test_a_fresh_probe_run_replaces_the_summary_it_inherited(studio, monkeypatch, tmp_path):
-    """A probe run must invalidate the inherited summary.md; archive_payload moves only payload.jsonl."""
+    """archive_payload moves only payload.jsonl, so an old summary.md stays behind."""
 
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
     summary = _clean_summary(studio)
@@ -544,7 +504,7 @@ def test_a_fresh_probe_run_replaces_the_summary_it_inherited(studio, monkeypatch
 def test_a_fresh_single_arm_probe_run_replaces_the_ab_table_it_inherited(
     studio, monkeypatch, tmp_path
 ):
-    """A single-arm probe run must replace an inherited ab.md, since _render_ab only runs under --ab."""
+    """_render_ab only runs under --ab, so a single-arm run must replace an old ab.md itself."""
 
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
     table = Paths.under(studio["out"]).out / "ab.md"
@@ -568,8 +528,6 @@ def test_a_fresh_single_arm_probe_run_replaces_the_ab_table_it_inherited(
 
 
 def test_a_probe_run_invents_no_ab_table_where_there_was_none(studio, monkeypatch, tmp_path):
-    """The control, matching the summary one: replace a stale table, never invent one."""
-
     script = tmp_path / "paint_counter.js"
     script.write_text("window.__probe_ticks = 0;\n", encoding = "utf-8")
     monkeypatch.setattr(browser_mod, "launch", lambda *a, **k: _ProbedBundle())
@@ -579,8 +537,6 @@ def test_a_probe_run_invents_no_ab_table_where_there_was_none(studio, monkeypatc
 
 
 def test_a_probe_run_invents_no_summary_where_there_was_none(studio, monkeypatch, tmp_path):
-    """The refusal replaces a stale report and must not invent a report where none existed."""
-
     script = tmp_path / "paint_counter.js"
     script.write_text("window.__probe_ticks = 0;\n", encoding = "utf-8")
     monkeypatch.setattr(browser_mod, "launch", lambda *a, **k: _ProbedBundle())
@@ -590,8 +546,6 @@ def test_a_probe_run_invents_no_summary_where_there_was_none(studio, monkeypatch
 
 
 def test_a_clean_rerun_also_invalidates_the_summary_it_inherited(studio, monkeypatch):
-    """A clean rerun must invalidate the inherited summary.md, since its payload was moved aside."""
-
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
     summary = _clean_summary(studio)
     paths = Paths.under(studio["out"])
@@ -607,8 +561,6 @@ def test_a_clean_rerun_also_invalidates_the_summary_it_inherited(studio, monkeyp
 
 
 def test_a_resume_under_the_same_probe_still_resumes(studio, probe):
-    """The control. A potency ladder that died is meant to be resumable as the ladder it was."""
-
     paths = Paths.under(studio["out"])
     assert sb.run(_args(studio, "--branch", "main")) == 0
     corpus_hash = _rows(studio)[0]["corpus_hash"]
@@ -625,7 +577,7 @@ def test_a_resume_under_the_same_probe_still_resumes(studio, probe):
 
 
 class _ProviderBackend:
-    """Models lifecycle.register_provider, which deletes any provider with a matching display_name first."""
+    """Mirrors lifecycle.register_provider, which first deletes providers with a matching display_name."""
 
     def __init__(self) -> None:
         self.live: dict = {}
@@ -665,8 +617,6 @@ def _capture_init_scripts(monkeypatch) -> list:
 
 
 def _selected_provider_ids(scripts: list, origin: str) -> set:
-    """The provider ids the seed scripts for `origin` actually SELECT, out of their checkpoints."""
-
     import re
 
     ids = set()
@@ -679,8 +629,6 @@ def _selected_provider_ids(scripts: list, origin: str) -> set:
 
 
 def test_an_attached_null_control_registers_one_provider_for_the_one_studio(studio, monkeypatch):
-    """Two sides on one studio register the pacer once, since a second registration deletes the first id."""
-
     backend = _ProviderBackend()
     monkeypatch.setattr(lifecycle, "register_provider", backend.register)
     scripts = _capture_init_scripts(monkeypatch)
@@ -689,7 +637,6 @@ def test_an_attached_null_control_registers_one_provider_for_the_one_studio(stud
     args = _args(studio, "--attach", url, "--attach-b", url, "--branch", "main", "--ab", "main")
     assert sb.run(args, ab_ref = "main") == 0
 
-    # Assert the symptom: every provider id a seed script selects must still be live on the backend.
     selected = _selected_provider_ids(scripts, url)
     assert selected == set(backend.live[url])
     assert selected, "the one Unsloth must still have a provider selected"
@@ -698,8 +645,6 @@ def test_an_attached_null_control_registers_one_provider_for_the_one_studio(stud
 
 
 def test_two_attached_studios_still_get_a_provider_each(studio, monkeypatch):
-    """The control: two DIFFERENT origins are two backends and must each be registered."""
-
     backend = _ProviderBackend()
     monkeypatch.setattr(lifecycle, "register_provider", backend.register)
     scripts = _capture_init_scripts(monkeypatch)

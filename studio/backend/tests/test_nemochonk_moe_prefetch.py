@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""_nemochonk_moe_prefetch: LLAMA_NEMOCHONK_MOE_PREFETCH=1 for NemoChonk MoE cache launches on builds that read it."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ def test_sets_env_on_a_build_with_the_pin(tmp_path):
     env = {"PATH": "/bin"}
     assert lc._nemochonk_moe_prefetch(cmd, env, architecture = "nemochonk", backend = "cuda", n_gpus = 1)
     assert env == {"PATH": "/bin", "LLAMA_NEMOCHONK_MOE_PREFETCH": "1"}
-    # The =value form of the cache flag counts too, and an unknown GPU count is not a refusal.
+    # An unknown GPU count is not a refusal.
     env = {}
     cmd2 = [cmd[0], "--moe-cache-mib=18290"]
     assert lc._nemochonk_moe_prefetch(cmd2, env, architecture = "nemochonk", backend = "cuda")

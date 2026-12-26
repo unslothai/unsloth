@@ -34,6 +34,8 @@ export function ShineBorder({
           WebkitMaskComposite: "xor",
           maskComposite: "exclude",
           padding: "var(--border-width)",
+          // 20 moves a second: every frame repaints the whole masked card.
+          animationTimingFunction: `steps(${Math.max(1, Math.round(duration * 10))})`,
           ...style,
         } as React.CSSProperties
       }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Known-broken entries are strict: a model that starts agreeing fails, so the excuse expires."""
+"""Known-broken entries are strict: a model that starts agreeing fails."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ def _record(**over):
 
 
 def test_an_unlisted_model_still_fails_on_disagreement():
-    """The rule this whole check exists for is unchanged for everything else."""
     broken = batched_generation_failures(_record(), "unsloth/Qwen3-0.6B")
     assert len(broken) == 3
     assert all("did not reproduce" in f for f in broken)
@@ -46,8 +45,6 @@ def test_a_listed_model_does_not_fail_on_the_known_disagreement():
 
 
 def test_a_listed_model_that_starts_AGREEING_fails():
-    """A listed model that starts agreeing in bf16 means a kernel or the stack changed, so CI must
-    fail and say to delete the entry rather than carry a stale expectation."""
     agreeing = _record(agrees = {"2": True, "4": True, "8": True})
     broken = batched_generation_failures(agreeing, "unsloth/gemma-4-E2B-it")
     assert broken, "a fixed upstream bug must turn the leg red"
@@ -55,7 +52,7 @@ def test_a_listed_model_that_starts_AGREEING_fails():
 
 
 def test_a_listed_model_still_fails_every_other_rule():
-    """A listed model excuses only batched-generation disagreement; other rules still fail."""
+    """A listed model excuses only batched-generation disagreement."""
     for over, expect in (
         ({"padding_side_after": "right"}, "padding_side_after"),
         ({"distinct_lengths": 1}, "nothing was ever padded"),
@@ -70,13 +67,11 @@ def test_a_listed_model_still_fails_every_other_rule():
 
 
 def test_every_entry_names_the_issue_it_is_waiting_on():
-    """An excuse with no issue number is a mute with better manners."""
     for model, reference in KNOWN_BATCHED_GENERATION_BREAKAGE.items():
         assert reference and "#" in reference, f"{model} names no issue"
 
 
 def test_the_list_is_short_and_explicit():
-    """Growing list means the mechanism is silencing failures, not carrying one filed bug."""
     assert len(KNOWN_BATCHED_GENERATION_BREAKAGE) <= 3, (
         "if this list is growing, the mechanism is being used to silence "
         "failures rather than to hold one filed upstream bug"

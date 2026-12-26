@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan's umT5 encodes only the real prompt tokens when the encoder runs on the CPU or MPS.
-
-diffusers' Wan pipelines tokenize to ``max_sequence_length`` (512), run the encoder over every padded position, then
-keep ``hidden[:seq_len]`` per prompt and zero the rest. The padded keys are masked, so the kept rows do not depend on
-them: encoding ``ids[:, :longest]`` and zero-padding the output back gives the same embeddings (fp32 reduction order
-only) for a fraction of the work. On a GPU the encode is about a second and stays as it is.
-"""
+"""umT5 encodes only real tokens on CPU or MPS; padded keys are masked, so the kept rows do not change."""
 
 from __future__ import annotations
 
@@ -30,7 +24,7 @@ def enabled() -> bool:
 
 
 def _prefix_length(attention_mask: Any) -> int:
-    """Longest real length when every row is right-padded (ones then zeros); -1 for any other mask."""
+    """Returns -1 unless every row is right-padded."""
     import torch
 
     real = attention_mask.gt(0)
@@ -74,7 +68,6 @@ def _trimmed_forward(encoder: Any, forward: Any) -> Any:
 
 
 def install(pipe: Any, logger: Any = None) -> bool:
-    """Wrap a Wan pipeline's T5 prompt encode; False when the pipeline is not one or the switch is off."""
     if not enabled() or not type(pipe).__name__.startswith("Wan"):
         return False
     encode = getattr(pipe, _METHOD, None)
@@ -86,7 +79,7 @@ def install(pipe: Any, logger: Any = None) -> bool:
         if encoder is None:
             return encode(*args, **kwargs)
         with _LOCK:
-            # An offload hook may already own ``forward`` as an instance attribute: put back exactly what was there.
+            # An offload hook may already own ``forward`` as an instance attribute.
             owned = "forward" in encoder.__dict__
             previous = encoder.__dict__.get("forward")
             encoder.forward = _trimmed_forward(encoder, encoder.forward)

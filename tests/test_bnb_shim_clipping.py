@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The bitsandbytes stand-in's Adam / AdamW max_unorm and percentile_clipping follow bitsandbytes' CUDA
-semantics: percentile_clipping keeps the last 100 squared gradient norms of each weight (all slots on step 1)
-and scales the gradient by clip / norm above the given percentile; max_unorm caps the bias-corrected update
-norm at max_unorm times the weight norm on 32-bit state and leaves 8-bit blockwise state alone. Checked
-against a float64 re-implementation, on CPU (torch path), in a fresh interpreter that loads the stand-in."""
+"""max_unorm and percentile_clipping must follow bitsandbytes' CUDA semantics."""
 
 import json
 import os

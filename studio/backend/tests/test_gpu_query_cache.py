@@ -518,8 +518,6 @@ def test_a_child_the_kernel_cannot_reap_does_not_hold_the_caller(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GPU_QUERY_CACHE", raising = False)
     monkeypatch.setenv("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
     calls = []
-    # Held until the test is done rather than for a flat 12 s: the worker stays stuck for as long
-    # as the caller is being measured, and teardown does not then wait the sleep out.
     released = threading.Event()
 
     def unreapable(argv, **kwargs):
@@ -528,8 +526,7 @@ def test_a_child_the_kernel_cannot_reap_does_not_hold_the_caller(monkeypatch):
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
     monkeypatch.setattr(subprocess, "run", unreapable)
-    # The caller's 5 s budget shrunk to 0.5 s: the bound under test is "timeout + 1 s reap grace,
-    # never the child's 12 s", and it holds at any timeout, so the test need not spend 2 x 6 s.
+    # The bound is timeout + 1 s reap grace, never the child's 12 s.
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", _with_timeout(gpu_query.run_nvidia_smi, 0.5))
     try:
         for _ in range(2):

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The GRPO loss applies multiply, divide, then soft cap, in that order, as each modeling file does."""
 
 from __future__ import annotations
 
@@ -19,8 +18,7 @@ pytestmark = pytest.mark.skipif(
 
 
 class _Cfg:
-    """Stand-in for a PretrainedConfig, built by hand because the newest families
-    here only exist on transformers 5.9+ and this test runs on the pinned version."""
+    """Hand-built: the newest families need transformers 5.9+, above the pinned version."""
 
     def __init__(self, **fields):
         for key, value in fields.items():
@@ -28,7 +26,6 @@ class _Cfg:
 
 
 def _grpo_transforms(config):
-    """Exactly what rl_replacements derives before handing off to the loss."""
     t = detect(config)
     return (
         t["logit_softcapping"],
@@ -103,7 +100,6 @@ _RECENT = [
 
 @pytest.mark.parametrize("name, config, expected, previously, why", _RECENT)
 def test_recently_rebucketed_families(name, config, expected, previously, why):
-    """Skips on an unsloth_zoo that predates the coverage, keeping the suite green across versions."""
     got = _grpo_transforms(config)
     if got == previously:
         pytest.skip(f"installed unsloth_zoo predates {name} coverage")

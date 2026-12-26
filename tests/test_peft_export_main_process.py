@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rank handling for the PEFT merged and GGUF saves (unsloth/save.py), with a faked process group:
-is_main_process gating, rank-0-only plain DDP Hub uploads, and no veto inside an FSDP2 gather."""
-
 import os
 
 import pytest
@@ -37,7 +34,6 @@ def _tiny_peft_model():
 
 
 def _counted_merge(monkeypatch):
-    """merge_and_overwrite_lora -> call recorder; the Hub prewarm never runs."""
     calls = []
 
     def fake_merge(*args, **kwargs):
@@ -62,7 +58,6 @@ def _fake_ddp(
 
 
 def _fake_gguf_push(monkeypatch, tmp_path):
-    """unsloth_save_pretrained_gguf and HfApi -> call recorders."""
     calls = {"save": 0, "hub": []}
     gguf_file = tmp_path / "model.Q8_0.gguf"
     gguf_file.write_bytes(b"gguf")
@@ -98,7 +93,6 @@ def _fake_gguf_push(monkeypatch, tmp_path):
 
 
 def _as_fsdp1(monkeypatch, model):
-    """Mark `model` FSDP1-wrapped the way the save code detects it, with no process group."""
     import torch.distributed.fsdp as fsdp
 
     class FakeFSDP(torch.nn.Module):
@@ -130,8 +124,7 @@ def test_non_main_process_skips_the_merge(monkeypatch, tmp_path):
 
 
 def test_fsdp2_writer_inside_gather_ignores_the_flag(monkeypatch, tmp_path):
-    """The gather already chose its writer, which need not be global rank 0: an
-    `is_main_process = False` there must not veto the save."""
+    """The FSDP2 gather's writer need not be global rank 0, so is_main_process=False must not veto."""
     calls = _counted_merge(monkeypatch)
     monkeypatch.setattr(fsdp2_save, "fsdp2_gather_active", lambda: True)
     model = _tiny_peft_model()
@@ -198,7 +191,6 @@ def test_save_pretrained_gguf_skips_everything_off_main(monkeypatch, tmp_path):
 
 
 def test_save_pretrained_gguf_inside_fsdp2_gather_ignores_the_flag(monkeypatch, tmp_path):
-    """The same flag gate must yield to an FSDP2 gather already in progress."""
     monkeypatch.setattr(fsdp2_save, "fsdp2_gather_active", lambda: True)
     monkeypatch.setattr(unsloth_save, "_gguf_remote_code_approved", lambda *a, **k: True)
     monkeypatch.setattr(
@@ -277,7 +269,6 @@ def test_save_pretrained_gguf_on_fsdp1_keeps_every_rank(monkeypatch, tmp_path):
 
 
 def test_push_to_hub_gguf_inside_fsdp2_gather_ignores_the_flag(monkeypatch, tmp_path):
-    """An FSDP2 sub-mesh writer with is_main_process=False must still run push_to_hub_gguf."""
     monkeypatch.setattr(fsdp2_save, "fsdp2_gather_active", lambda: True)
     calls = _fake_gguf_push(monkeypatch, tmp_path)
     unsloth_save.unsloth_push_to_hub_gguf(
@@ -287,7 +278,6 @@ def test_push_to_hub_gguf_inside_fsdp2_gather_ignores_the_flag(monkeypatch, tmp_
 
 
 def test_full_model_inside_fsdp2_gather_ignores_the_flag(monkeypatch, tmp_path):
-    """The non-PEFT branch (also the staged save of a merged Hub push) honours the gather too."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     monkeypatch.setattr(fsdp2_save, "fsdp2_gather_active", lambda: True)
@@ -310,7 +300,6 @@ class _Staged(Exception):
 
 
 def test_staged_hub_save_runs_as_the_writer(monkeypatch):
-    """The FSDP2 writer's staged save (full model, merge or adapter) must not see the false flag."""
     monkeypatch.setattr(fsdp2_save, "fsdp2_gather_active", lambda: True)
     monkeypatch.setattr(unsloth_save, "_determine_username", lambda *a: ("user/repo", "user"))
     monkeypatch.setattr(unsloth_save, "_refuse_private_push_to_public_repo", lambda *a, **k: None)
@@ -345,7 +334,7 @@ def test_staged_hub_save_runs_as_the_writer(monkeypatch):
 
 
 def test_in_place_merges_still_run_on_every_rank(monkeypatch, tmp_path):
-    """merged_4bit merges into the live model: a replica that skipped it would diverge from rank 0."""
+    """merged_4bit merges into the live model: a replica skipping it would diverge from rank 0."""
     calls = _counted_merge(monkeypatch)
     _fake_ddp(monkeypatch, 1)
     model = _tiny_peft_model()

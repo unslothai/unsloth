@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Packed GGUF bases: exports after merge_adapter(), the checkpoint-recompute flag across threads, and which kernels
-the zoo shim hands a call to."""
 
 import os
 import subprocess
@@ -14,7 +12,7 @@ import pytest
 import torch
 from torch import nn
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -58,8 +56,7 @@ class _Block(nn.Module):
 @pytest.mark.parametrize("targets", (["q"], ["q", "k"]))
 @pytest.mark.parametrize("permuted", (False, True))
 def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
-    # merged_16bit / GGUF exports read the base from the dense copy and add the adapter themselves: after
-    # merge_adapter() that copy must still hold the base, not base + delta (the delta would be added twice).
+    # After merge_adapter(), the dense copy must stay the base, or exports add the delta twice.
     peft = pytest.importorskip("peft")
     permutation = (
         torch.randperm(64, generator = torch.Generator().manual_seed(3)) if permuted else None
@@ -74,7 +71,7 @@ def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
             layer.lora_B["default"].weight.fill_(0.5)
     model.merge_adapter()
     merged = model.base_model.model.q.base_layer
-    assert not torch.equal(merged.weight, bases["q"])  # the merge really wrote the delta in
+    assert not torch.equal(merged.weight, bases["q"])
     assert gp.is_gguf_packed_model(model)
     items = dict(gp._base_state_items(model, torch.float32))
     for name in ("q", "k"):
@@ -83,7 +80,6 @@ def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
     assert isinstance(model.base_model.model.q.base_layer, gp.UnslothGGUFLinear)
     items = dict(gp._base_state_items(model, torch.float32))
     assert torch.equal(items["q.weight"], bases["q"])
-    # merge_and_unload drops the wrapper: the dense weight is now the model's own and is what gets written.
     unloaded = model.merge_and_unload()
     items = dict(gp._base_state_items(unloaded, torch.float32))
     assert torch.equal(items["q.weight"], unloaded.q.weight)
@@ -117,8 +113,7 @@ def test_a_second_lora_after_unload_keeps_the_merged_weights(unload):
 
 
 def test_overlapping_recomputes_on_two_threads_leave_the_flag_off():
-    # Autograd runs each device's backward on its own thread: two recomputes overlap without nesting
-    # (A enters, B enters, A leaves, B leaves). Afterwards no forward may keep its decoded weight.
+    # Autograd runs each device's backward on its own thread, so recomputes overlap without nesting.
     zoo_gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
     if not hasattr(zoo_gc, "_gradient_checkpoint_recompute_marker"):
         pytest.skip("this unsloth_zoo has no recompute marker")
@@ -155,14 +150,11 @@ def test_overlapping_recomputes_on_two_threads_leave_the_flag_off():
     module = _packed_linear(32, 64, 4)
     x = torch.randn(3, 64, requires_grad = True)
     y = module(x)
-    # Outside a recompute nothing 16-bit is saved for backward (only the packed bytes).
     saved = [t for t in y.grad_fn.saved_tensors if t is not None]
     assert all(t.dtype == torch.uint8 for t in saved), [t.dtype for t in saved]
 
 
 class _Layer(nn.Module):
-    """A decoder-layer stand-in with packed projections (one unused) and a saved activation."""
-
     gradient_checkpointing = True
 
     def __init__(
@@ -183,7 +175,6 @@ class _Layer(nn.Module):
 
 
 def _measure_in_recompute(layer, hidden, reuse):
-    """What `_AutoCheckpointSkip` measures for `layer` in a reentrant checkpoint's recompute."""
     from unsloth.models import _utils
 
     model = nn.Module()
@@ -191,7 +182,7 @@ def _measure_in_recompute(layer, hidden, reuse):
     planner = _utils._AutoCheckpointSkip(model, model.layers, None, quiet = True)
     planner.started = 0
     with torch.no_grad():
-        planner._probe_pre_hook(0, layer, (hidden,))  # the checkpoint's own forward
+        planner._probe_pre_hook(0, layer, (hidden,))
     gp._make_kept_byte_counter()  # what the recompute marker does on entry
     gp._IN_CHECKPOINT_RECOMPUTE[0] = reuse
     try:
@@ -208,7 +199,7 @@ def _measure_in_recompute(layer, hidden, reuse):
 @pytest.mark.parametrize("reuse", (True, False))
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
 def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
-    # A recompute of a packed GGUF layer keeps its decoded weights until its backward; a kept layer never does.
+    # A packed layer's recompute keeps decoded weights until backward; a kept layer never does.
     _needs_a_card_with_bf16()
     layer = _Layer(dtype).cuda()
     hidden = torch.randn(1, 64, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
@@ -230,8 +221,7 @@ def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
 
 @pytest.mark.parametrize("cached", (False, True))
 def test_the_fused_lora_replay_counts_the_weight_it_keeps(cached, monkeypatch):
-    # The fused LoRA kernels' replay keeps its decoded weight on the quant state until dX; the planner must see it.
-    # A dequant-cache entry was allocated before the measurement, so nothing is counted while the cache holds any.
+    # A dequant-cache entry predates the measurement, so nothing is counted while the cache holds any.
     if not torch.cuda.is_available() or not has_real_cuda():
         pytest.skip("counts CUDA allocations")
     from unsloth.kernels.utils import matmul_lora
@@ -251,9 +241,7 @@ def test_the_fused_lora_replay_counts_the_weight_it_keeps(cached, monkeypatch):
     kept = state.__dict__.pop("_unsloth_recompute_weight")
     counted = gp.recompute_kept_bytes(x.device) - before
     assert counted == (0 if cached else kept.numel() * kept.element_size())
-    matmul_lora(
-        x, module.weight_packed, state, None, None, None
-    )  # outside a recompute: nothing kept or counted
+    matmul_lora(x, module.weight_packed, state, None, None, None)
     assert "_unsloth_recompute_weight" not in state.__dict__
     assert gp.recompute_kept_bytes(x.device) - before == counted
 
@@ -264,7 +252,6 @@ def _use_kernels(kernels, monkeypatch):
     elif kernels != "default":
         import unsloth_zoo.gguf_kernels as zoo_kernels
 
-        # The zoo falls back to the reference for a type it does not decode.
         q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
         types = getattr(zoo_kernels, "SUPPORTED_TYPES", None) or ref.GGML_BLOCK.keys()
         monkeypatch.setattr(
@@ -278,8 +265,7 @@ def _use_kernels(kernels, monkeypatch):
 def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
     kernels, permuted, monkeypatch
 ):
-    # Compiled, a decode inside the graph is saved for the backward either way, so only the zoo's fused linear may be
-    # subtracted. Measuring must not recompile the layer.
+    # Compiled decodes are saved for backward anyway, so only the zoo's fused linear may be subtracted.
     _needs_a_card_with_bf16()
     from torch._dynamo.utils import counters
 
@@ -289,7 +275,7 @@ def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
     try:
         layer = torch.compile(_Layer(permuted = permuted).cuda(), backend = "inductor")
         hidden = torch.randn(1, 64, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
-        gp._make_kept_byte_counter()  # what the recompute marker does on entry
+        gp._make_kept_byte_counter()
         for warm_up in (False, True):
             gp._IN_CHECKPOINT_RECOMPUTE[0] = warm_up
             try:
@@ -319,7 +305,7 @@ def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
 
 
 def test_a_compiled_layer_on_untraced_zoo_kernels_is_never_measured_below_what_it_holds_kept():
-    # UNSLOTH_GGUF_TRACED=0 (the default below torch 2.14) is read when the zoo is imported: a new process.
+    # UNSLOTH_GGUF_TRACED=0 is read when the zoo is imported, so this needs a new process.
     if os.environ.get("UNSLOTH_GGUF_TRACED") == "0":
         pytest.skip("already the untraced run")
     _needs_a_card_with_bf16()
@@ -349,7 +335,7 @@ def test_a_compiled_layer_on_untraced_zoo_kernels_is_never_measured_below_what_i
 
 @pytest.mark.parametrize("warm_at", (None, "start", "end"))
 def test_a_warm_dequant_cache_turns_the_planner_correction_off(warm_at, monkeypatch):
-    # A cached weight was allocated before the measurement (compiled recomputes count it regardless).
+    # A cached weight was allocated before the measurement.
     from unsloth.models import _utils
     from unsloth.kernels import dequant_cache
 
@@ -383,7 +369,6 @@ def _fake_zoo(calls):
         bias = None,
     ):
         calls.append("linear")
-        # The zoo's dequantize + F.linear path: the bias goes in as given.
         return nn.functional.linear(x, ref.dequantize_gguf(packed, t, shape, x.dtype), bias)
 
     def gguf_linear_backward_input(g, packed, t, shape):
@@ -406,8 +391,7 @@ def _install(monkeypatch, fake):
 
 
 def test_zoo_shim_keeps_cpu_blocks_on_the_traceable_reference(monkeypatch):
-    # Off CUDA the zoo decodes with the same torch code inside an opaque custom op, which torch.compile cannot fuse:
-    # by default those blocks stay on the reference (UNSLOTH_GGUF_KERNELS=zoo still forces the zoo).
+    # Off CUDA the zoo's custom op cannot be fused by torch.compile, so the reference is the default.
     calls = []
     _install(monkeypatch, _fake_zoo(calls))
     ops = gp._resolve_ops()
@@ -429,8 +413,7 @@ def test_zoo_shim_keeps_cpu_blocks_on_the_traceable_reference(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the zoo kernels run CUDA blocks only")
 def test_zoo_linear_takes_a_bias_of_another_dtype_like_the_reference():
-    # PEFT's preparation can upcast a frozen bias to float32 while activations stay bf16: the reference casts it to
-    # x's dtype, the zoo's dequantize + F.linear path (many rows) would reject it.
+    # PEFT may upcast a frozen bias to float32, which plain F.linear would reject with bf16 input.
     gk = pytest.importorskip("unsloth_zoo.gguf_kernels")
     if not getattr(gk, "COMPILE_TRACED_DEQUANTIZE", False):
         pytest.skip("this unsloth_zoo is not the default kernel shim")
@@ -453,15 +436,14 @@ def test_zoo_linear_takes_a_bias_of_another_dtype_like_the_reference():
 
 @pytest.mark.parametrize("pre_merged", (False, True))
 def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypatch, pre_merged):
-    # save_pretrained_merged(dtype = float32) of a bf16-loaded packed model: the dense base copy the merge reads must
-    # be decoded in float32 (as the unwrapped export does), not rounded through bf16 first.
+    # The merge must decode the base in float32, not round it through bf16 first.
     peft = pytest.importorskip("peft")
     from transformers import LlamaConfig, LlamaForCausalLM
 
     from unsloth.save import unsloth_generic_save
 
     if not torch.cuda.is_available():
-        # The merge names the GPU to size its shards; a GPU-less runner that still reports a CUDA build has none.
+        # A GPU-less runner may report a CUDA build, but the merge asks for the GPU name.
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "")
     config = LlamaConfig(
         hidden_size = 64,
@@ -507,7 +489,6 @@ def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypat
 
 
 def test_an_mtp_block_in_a_moe_gguf_is_left_out_of_the_packed_plan():
-    # The MTP block's expert stacks sit in a module the model lacks: the load failed with "has no attribute `mtp`".
     if gp.gguf_expert_param_class() is None:
         pytest.skip("this unsloth_zoo cannot keep packed expert stacks")
     model = nn.Module()

@@ -4,7 +4,6 @@
 export type CanvasConsoleLevel = "error" | "warn" | "info" | "log" | "debug";
 
 export type CanvasConsoleEntry = {
-  // Only throws/rejections raise the banner; console.error is often a library's non-fatal noise.
   kind: "error" | "console";
   level: CanvasConsoleLevel;
   text: string;
@@ -88,7 +87,7 @@ export function appendCanvasEntry(
   const mine = current.code === code ? current : emptyCanvasConsole(code);
   const kept = [...mine.entries, entry];
   if (kept.length > CANVAS_CONSOLE_ENTRIES_TRACKED) {
-    // Logs go before errors, so a page that keeps logging after a crash keeps its banner.
+    // Logs are dropped before errors, so a crashed page keeps its banner.
     const oldestLog = kept.findIndex((queued) => queued.kind === "console");
     kept.splice(oldestLog < 0 ? 0 : oldestLog, 1);
     return { code, entries: kept, capped: true };
@@ -102,9 +101,9 @@ export function canvasErrors(
   return state.entries.filter((entry) => entry.kind === "error");
 }
 
-// Matched by name, not URL: Firefox and WebKit give canvas frames the shell's URL.
+// Matched by name: Firefox and WebKit give canvas frames the shell's URL.
 const SHELL_RENDER_FRAME = "unslothRenderArtifact";
-// V8 frames start with "at " after the message line; SpiderMonkey and JavaScriptCore use "name@url".
+// V8 uses "at "; SpiderMonkey and JavaScriptCore use name@url.
 const STACK_FRAME = /^\s*at\s|^[^\s@]*@\S|^(?:global|module|eval) code@/;
 const NATIVE_WRITE_FRAME = /^write@\[native code\]$/;
 
@@ -127,7 +126,6 @@ export function describeCanvasLocation(entry: CanvasConsoleEntry): string {
     : `line ${entry.line}`;
 }
 
-// Staged, never sent: the error text is canvas output, so it is quoted as data for the model.
 export function buildCanvasFixPrompt(
   title: string,
   errors: readonly CanvasConsoleEntry[],
@@ -137,7 +135,7 @@ export function buildCanvasFixPrompt(
   const name = title.replace(/\s+/g, " ").trim().slice(0, FIX_PROMPT_TITLE_MAX_CHARS);
   const shown = errors.slice(0, FIX_PROMPT_ERRORS_SHOWN);
   const lines = shown.map((entry, index) => {
-    // A React preview's positions are in compiled code the model never saw.
+    // React positions point into compiled code the model never saw.
     const where = kind === "react" ? "" : describeCanvasLocation(entry);
     return `${index + 1}. ${entry.text}${where ? ` (${where})` : ""}`;
   });

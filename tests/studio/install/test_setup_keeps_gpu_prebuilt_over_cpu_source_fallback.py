@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setup.sh must not replace a working GPU llama.cpp prebuilt with a CPU-only source build."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,7 @@ fi
 
 
 def _sliced_functions(tmp_path):
-    """The three helpers, sliced out: setup.sh runs install steps at load."""
+    """Sliced out because setup.sh runs install steps at load."""
     body = ""
     for name in _FUNCTIONS:
         start = SETUP_TEXT.index(name)
@@ -114,7 +112,6 @@ class TestTheKeepDecision:
         assert _decide(tmp_path, install_dir, _setup_amd_detected = "true") == f"KEEP {backend}"
 
     def test_a_rocm_prebuilt_needs_the_amd_gpu_not_just_any_gpu(self, tmp_path):
-        # An AMD-to-NVIDIA swap: the ROCm binary cannot run here, so the CPU build wins.
         install_dir = _install(tmp_path, {"backend": "rocm"})
         assert _decide(tmp_path, install_dir, _setup_nvidia_physical = "true") == "REPLACE"
 
@@ -273,7 +270,6 @@ def _between(start_marker, end_marker):
 
 
 def test_a_failed_update_keeps_the_gpu_prebuilt_before_any_source_build():
-    # The first decision is at the failed update itself: no source build is started.
     window = _between('[ "$_PREBUILT_STATUS" -eq 2 ]', "_NEED_LLAMA_SOURCE_BUILD=true")
     assert (
         '_LLAMA_KEPT_GPU_PREBUILT="$(_gpu_prebuilt_to_keep_over_cpu_build "$LLAMA_CPP_DIR")"'
@@ -314,7 +310,6 @@ def test_the_failure_reason_is_a_few_words(tmp_path, log, reason):
 
 
 def test_the_decision_runs_before_the_compile():
-    # Deciding after a 20 minute compile would be correct and pointless.
     window = _between('_BUILD_DESC="building (CPU)"', 'run_quiet_no_exit "cmake llama.cpp"')
     assert (
         '_LLAMA_KEPT_GPU_PREBUILT="$(_gpu_prebuilt_to_keep_over_cpu_build "$LLAMA_CPP_DIR")"'
@@ -467,7 +462,6 @@ def test_check_installed_answers_with_the_updaters_own_check(tmp_path, monkeypat
     assert seen["args"] == (tmp_path, "host")
     seen["answer"] = False
     assert ilp.main() == 2
-    # Nothing about a check may download: no fetch helper is reached.
     monkeypatch.setattr(ilp, "download_file", lambda *a, **k: pytest.fail("downloaded"))
     monkeypatch.setattr(
         ilp, "_existing_install_runs", lambda d, h: (_ for _ in ()).throw(OSError("x"))
@@ -506,8 +500,7 @@ def test_the_flags_are_initialised_for_set_u():
 
 
 def test_the_source_build_reads_capabilities_from_the_driver_library_too():
-    """setup.sh's CUDA source build turned CUDA off without nvidia-smi (#5854); the probe
-    module beside it lists the same capabilities."""
+    """#5854: without nvidia-smi, setup.sh's CUDA source build turned CUDA off."""
     start = SETUP_TEXT.index(
         'CUDA_ARCHS="$(_resolve_cuda_archs "$_raw_caps" "${UNSLOTH_LLAMA_CUDA_ARCHS:-}")"'
     )

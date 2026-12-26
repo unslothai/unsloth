@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ollama MLX-format tags (one safetensors blob per tensor) load as standard MLX checkpoints via
-APFS-cloned blobs, with the smallest tensors packed into one shard for mlx-lm's 2048 open-file
-limit; builds are keyed by manifest; a stable mlx link points at the current build."""
-
 from __future__ import annotations
 
 import collections
@@ -29,9 +25,7 @@ logger = get_logger(__name__)
 
 TENSOR_MEDIA_TYPE = "application/vnd.ollama.image.tensor"
 _JSON_MEDIA_TYPE = "application/vnd.ollama.image.json"
-# The renderer, parser and template layers describe Ollama's own prompt handling; Unsloth Studio renders
-# with the checkpoint's chat template instead. `image.adapter` changes weights, and `image.system` /
-# `image.messages` change every conversation, which this path does not carry over, so neither is here.
+# `image.adapter`, `image.system` and `image.messages` are left out: this path cannot preserve them.
 _ADMITTED_MEDIA_TYPES = frozenset(
     {
         TENSOR_MEDIA_TYPE,
@@ -44,16 +38,15 @@ _ADMITTED_MEDIA_TYPES = frozenset(
         "application/vnd.ollama.manifest.list.v2+json",
     }
 )
-# Drafters ride in the same tensor set (Gemma4's assistant, Qwen3.6's MTP head).
-# The assistant becomes a checkpoint of its own; an MTP head stays where mlx-vlm's splitter reads it.
+# The draft assistant becomes its own checkpoint; an MTP head stays for mlx-vlm's splitter.
 _ASSISTANT_PREFIX = "draft."
 _DRAFTER_PREFIXES = (_ASSISTANT_PREFIX, "mtp.")
 _ASSISTANT_DIR = "draft"
 _GENERATED_JSON = frozenset({"config.json", f"{_ASSISTANT_DIR}/config.json"})
 _DROPPED_JSON = frozenset({"hf_quant_config.json"})
-# Ollama's names for an MLX-packed weight's companions (create/prequant.go), and MLX's.
+# Ollama's companion suffixes (create/prequant.go) to MLX's.
 _COMPANIONS = {".scale": ".scales", ".bias": ".biases", ".global_scale": ".weight_scale_2"}
-# Ollama quant_type -> MLX (group_size, bits, mode), as mlx/quant/quant.go maps them.
+# Ollama quant_type -> MLX (group_size, bits, mode), per mlx/quant/quant.go.
 _QUANT_TYPES = {
     "nvfp4": (16, 4, "nvfp4"),
     "mxfp4": (32, 4, "mxfp4"),
@@ -66,7 +59,7 @@ _TAG_FILE = "ollama_tag.txt"
 # Part of a build's key, so a change to what a build holds rebuilds it.
 _BUILD_LAYOUT = b"2"
 _CURRENT_BUILD_LINK = "mlx"
-# Well under the 2048 soft limit mlx-lm sets, leaving room for the process's other files.
+# Well under mlx-lm's 2048 open-file soft limit.
 _MAX_TENSOR_FILES = 1024
 _MAX_HEADER_BYTES = 100 << 20
 _BUNDLED_TEMPLATES = {"gemma4": ("gemma-4-edge.jinja", "gemma-4.jinja")}
@@ -94,7 +87,6 @@ def _json_layers(layers: list) -> dict[str, dict]:
 
 
 def layout_problem(config: dict, layers: list) -> Optional[str]:
-    """Why Unsloth Studio cannot serve this MLX tag as a chat model, or None."""
     if config.get("model_format") != "safetensors":
         return "it is not a safetensors model"
     capabilities = config.get("capabilities")
@@ -114,7 +106,7 @@ def layout_problem(config: dict, layers: list) -> Optional[str]:
     json_layers = _json_layers(layers)
     if "config.json" not in json_layers:
         return "it has no config.json"
-    # A non-JSON name (``model.py``) would land in the checkpoint as code a config could run.
+    # A non-JSON name (`model.py`) would land as code a config could run.
     if any(not name.endswith(".json") for name in json_layers):
         return "it has a JSON layer whose name is not a .json file"
     if not all(
@@ -136,7 +128,6 @@ def model_info(
     layers: list,
     updated_at: Optional[float],
 ) -> Optional[LocalModelInfo]:
-    """The picker row for an MLX tag; None off Apple Silicon or for a tag Unsloth Studio cannot serve."""
     if not mlx_host():
         return None
     problem = layout_problem(config, layers)
@@ -149,7 +140,7 @@ def model_info(
         if layer.get("mediaType") == TENSOR_MEDIA_TYPE
         and not layer["name"].startswith(_DRAFTER_PREFIXES)
     ]
-    # A malformed size leaves the row's size unknown (0) rather than hiding the tag.
+    # A malformed size leaves the row's size 0 rather than hiding the tag.
     size = sum(sizes) if all(type(s) is int and s >= 0 for s in sizes) else 0
     file_type = config.get("file_type")
     model_id = f"ollama/{repo_name}:{tag}"
@@ -185,8 +176,6 @@ def _read_header(path: Path) -> tuple[int, dict]:
 
 
 def _mlx_header(header: dict) -> tuple[dict, dict[str, tuple]]:
-    """*header* with companions renamed to MLX's and no metadata, and each packed module's
-    (quant_type, group_size)."""
     packed = {
         key
         for key, value in header.items()
@@ -231,14 +220,13 @@ def _write_cloned_with_header(source: Path, target: Path, size: int, header: dic
     if len(text) > size:
         raise ValueError(f"renamed safetensors header of {source.name} no longer fits its blob")
     _clonefile(source, target)
-    # Same length, padded with spaces as the format allows, so the data offsets do not move.
+    # Space-padded to the same length, as the format allows, so data offsets do not move.
     with open(target, "r+b") as f:
         f.seek(8)
         f.write(text + b" " * (size - len(text)))
 
 
 def _write_packed_shard(target: Path, entries: list[tuple[Path, int, dict]]) -> list[str]:
-    """One safetensors file holding every tensor of *entries*, copied from their blobs."""
     header, chunks, offset = {}, [], 0
     for blob, size, renamed in entries:
         for name, info in renamed.items():
@@ -262,7 +250,7 @@ def _write_packed_shard(target: Path, entries: list[tuple[Path, int, dict]]) -> 
 
 
 def _quantization(quant: dict[str, tuple]) -> Optional[dict]:
-    """The checkpoint's most common packing as its default; the loader reads each layer's own."""
+    """The most common packing is only the default; the loader reads each layer's own."""
     specs = []
     for quant_type, group_size in quant.values():
         if quant_type not in _QUANT_TYPES:
@@ -287,7 +275,7 @@ def _bundled_chat_template(ollama_config: dict, config: dict) -> Optional[str]:
     text_config = (
         config.get("text_config") if isinstance(config.get("text_config"), dict) else config
     )
-    # Gemma 4's per-layer-embedding (E2B / E4B) models omit the empty thought block when thinking is off.
+    # Gemma 4 E2B/E4B (per-layer embeddings) omit the empty thought block when thinking is off.
     edge = bool(text_config.get("hidden_size_per_layer_input"))
     from core.inference.chat_templates import load_bundled_chat_template
 
@@ -295,7 +283,6 @@ def _bundled_chat_template(ollama_config: dict, config: dict) -> Optional[str]:
 
 
 def _contained(root: Path, name: str) -> Optional[Path]:
-    """*name* (a manifest field) as a path under *root*, or None when it would escape it."""
     if (
         not name
         or "\\" in name
@@ -307,7 +294,7 @@ def _contained(root: Path, name: str) -> Optional[Path]:
 
 
 def _write_new(path: Path, text: str) -> None:
-    # Exclusive create: a manifest layer linked under this name (in any case) must not redirect it into a blob.
+    # Exclusive create: a manifest layer linked under this name, in any case, must not redirect the write into a blob.
     with open(path, "x", encoding = "utf-8") as f:
         f.write(text)
 
@@ -319,7 +306,6 @@ def _write_tensors(
     layers: list,
     strip: str = "",
 ) -> dict:
-    """Returns each packed module's (quant_type, group_size); writes MLX shards and an index."""
     tensors = []
     for layer in layers:
         blob = blob_path(blobs_dir, layer.get("digest"))
@@ -342,7 +328,7 @@ def _write_tensors(
         for name in _write_packed_shard(directory / shard_names[0], packed):
             weight_map[name] = shard_names[0]
     for shard, (_, blob, size, header, renamed, _) in zip(shard_names[1:], tensors[packed_count:]):
-        # A clone even when unchanged: a retained build must survive Ollama reclaiming the blob.
+        # Clone even if unchanged: a retained build must survive Ollama reclaiming the blob.
         if list(renamed) == [key for key in header if key != "__metadata__"]:
             _clonefile(blob, directory / shard)
         else:
@@ -364,10 +350,10 @@ def _write_config(directory: Path, blobs_dir: Path, blob_path, layer: dict, quan
     config = json.loads(blob.read_text(encoding = "utf-8"))
     if not isinstance(config, dict):
         raise ValueError(f"Ollama MLX {layer['name']} is not an object")
-    # mlx-vlm imports ``model_file`` even without trust_remote_code.
+    # mlx-vlm imports `model_file` even without trust_remote_code.
     if "model_file" in config:
         raise ValueError(f"Ollama MLX {layer['name']} names a model_file to run")
-    # Its ModelOpt block describes the source export, not the MLX packing Ollama converted it to.
+    # Its ModelOpt block describes the source export, not Ollama's MLX packing.
     config.pop("quantization_config", None)
     quantization = _quantization(quant)
     if quantization is not None:
@@ -431,7 +417,6 @@ def _checkpoint_name(model_id: str) -> str:
 
 
 def _checkpoint_model_id(path: Path) -> Optional[str]:
-    """The ``ollama/<repo>:<tag>`` id a finished build at *path* was made for, else None."""
     try:
         return (path / _TAG_FILE).read_text(encoding = "utf-8").strip() or None
     except (OSError, UnicodeDecodeError):
@@ -439,8 +424,7 @@ def _checkpoint_model_id(path: Path) -> Optional[str]:
 
 
 def checkpoint_path(tag_dir: Path, model_id: str) -> Path:
-    """The tag's checkpoint as clients and the loaded model name it, the same across re-pulls; its
-    last component is the tag, which clients read the name and name-keyed defaults from."""
+    """Stable across re-pulls; clients read name-keyed defaults from the last component (the tag)."""
     return tag_dir / _CURRENT_BUILD_LINK / _checkpoint_name(model_id)
 
 
@@ -452,10 +436,7 @@ def materialize(
     ollama_config: dict,
     model_id: str,
 ) -> str:
-    """Builds the checkpoint for this manifest once and points ``checkpoint_path`` at it. The
-    build that was current before it stays, since a resident model reads its shards by path; older
-    ones go, as clones keep a re-pulled or removed blob's bytes alive. The caller holds the tag's
-    materialization lock."""
+    """Caller holds the tag lock. The previous build stays: a resident model reads its shards by path."""
     manifest = json.loads(manifest_bytes)
     problem = layout_problem(ollama_config, manifest.get("layers") or [])
     if problem is not None:
@@ -477,7 +458,7 @@ def materialize(
             raise
     link = tag_dir / _CURRENT_BUILD_LINK
     if not link.is_symlink() or os.readlink(link) != build.name:
-        # A build's mtime records when it last became current; the prune keeps the latest other one.
+        # The prune keeps the most recently current other build, judged by mtime.
         os.utime(build)
         staged_link = tag_dir / f".{_CURRENT_BUILD_LINK}-link-{uuid.uuid4().hex[:8]}"
         staged_link.symlink_to(build.name)

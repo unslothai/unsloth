@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image native int8 builds are cached in the background and read back instead of re-quantizing."""
-
 from __future__ import annotations
 
 import sys
@@ -134,7 +132,6 @@ def test_key_tracks_the_recipe(base_dir, monkeypatch):
         _fam(), spec, base_repo = "black-forest-labs/FLUX.1-schnell", source_base = base_dir
     )
     assert lookup(NC.native_spec("int8", FAMILY, act_int8 = True))
-    # weight-only, another rotation group, another family's exclusions, another base: all misses
     assert lookup(NC.native_spec("int8", FAMILY, act_int8 = False)) is None
     monkeypatch.setenv("UNSLOTH_NATIVE_INT8_ROT", "0")
     assert lookup(NC.native_spec("int8", FAMILY, act_int8 = True)) is None
@@ -148,7 +145,6 @@ def test_key_tracks_the_recipe(base_dir, monkeypatch):
         )
         is None
     )
-    # a torchao lookup never serves the native entry
     assert C.lookup(_fam(), "int8", base_repo = "black-forest-labs/FLUX.1-schnell") is None
 
 
@@ -208,7 +204,7 @@ def test_backend_save_routes_native_builds_to_the_native_cache(base_dir):
 
 
 def test_backend_save_skips_a_native_build_the_load_cannot_read_back(base_dir):
-    # MPS / ROCm builds never hit the read path, so writing them would only cost disk and an unload wait.
+    # MPS / ROCm builds never hit the read path, so writing them would waste disk.
     built = _fresh_build(base_dir, True)
     pipe = types.SimpleNamespace(transformer = built)
     pending = D.DiffusionBackend._save_pipeline_quant_to_cache(
@@ -243,7 +239,7 @@ def test_backend_read_hits_after_a_write_and_misses_before(base_dir):
     hit = read(CUDA)
     assert hit is not None
     _assert_same(built, hit)
-    # CPU / MPS targets never read (their weight-only scale dtype is not part of the key)
+    # CPU / MPS targets never read: their weight-only scale dtype is not in the key.
     assert read(types.SimpleNamespace(device = "mps", dtype = torch.bfloat16)) is None
     assert (
         read(CUDA) is not None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein 9B KV: its checkpoints route to Flux2KleinKVPipeline, it shares the 9B's encoder tables, and the
-reference K/V cache is exact for the model it was trained as (and not for stock klein)."""
-
 from __future__ import annotations
 
 import sys
@@ -65,7 +62,7 @@ def test_families_without_variants_return_their_pipeline_class():
 
 
 def test_kv_files_keep_the_ungated_9b_base_for_their_companions():
-    """Same config, encoder, VAE and scheduler bytes as the 9B, whose mirror is ungated; the KV repo has none."""
+    """The 9B's companion files are byte-identical and its mirror is ungated; the KV repo has none."""
     fam = _klein()
     for name in ("Flux-2-Klein-9B-KV-Q4_K_M.gguf", "flux-2-klein-9b-Q4_K_M.gguf"):
         base = df.named_variant_base(fam, name)
@@ -163,7 +160,7 @@ def _tiny_flux2():
 
 
 def test_cached_reference_kv_equals_recomputing_it_every_step():
-    """The exactness gate: a cached step is the extract (uncached) forward of the same model, bit for bit in fp64."""
+    """Exactness gate: a cached step equals the uncached extract forward, bit for bit in fp64."""
     torch, tf, m = _tiny_flux2()
     for block in m.transformer_blocks:
         block.attn.set_processor(tf.Flux2KVAttnProcessor())
@@ -220,16 +217,11 @@ def test_cached_reference_kv_equals_recomputing_it_every_step():
                 kv_cache_mode = "cached",
             )[0]
             assert torch.equal(cached, extract(x, t)[0])
-            # ...and it is a different function from stock klein's bidirectional, per-step-modulated references:
-            # caching cannot be a runtime switch on the stock checkpoints.
+            # Stock klein computes a different function, so caching cannot be a runtime switch on it.
             assert (cached - stock(x, t)).abs().max().item() > 1e-2
 
 
-# --- the activation guard prices the reference K/V cache --------------------------------------------------------
-
-
 def _kv_pipe(name = "Flux2KleinKVPipeline", dtype = "bf16"):
-    """A pipe object with only what the estimate reads: class name, the 9B transformer config, dtype, VAE scale."""
     torch = pytest.importorskip("torch")
     config = types.SimpleNamespace(
         num_layers = 8, num_single_layers = 24, num_attention_heads = 32, attention_head_dim = 128
@@ -253,15 +245,13 @@ def test_kv_cache_estimate_is_2_kib_per_reference_pixel_in_bf16_with_the_measure
     # 4096 tokens x 32 blocks x (K, V) x 4096 x 2 bytes = 2 GiB, x 1.2 margin
     assert one == round(2048 * dm._REFERENCE_KV_MARGIN)
     assert dm.reference_kv_cache_mib(pipe, [_img(1024, 1024)] * 4) == pytest.approx(4 * one, abs = 2)
-    # batch images each carry their own cache
     assert dm.reference_kv_cache_mib(pipe, [_img(1024, 1024)], batch_size = 2) == pytest.approx(
         2 * one, abs = 1
     )
     # the pipeline brings a reference over 1 MP down to 1 MP first
     assert dm.reference_kv_cache_mib(pipe, [_img(2048, 2048)]) == pytest.approx(one, rel = 0.01)
-    # smaller references cost less, by area
     assert dm.reference_kv_cache_mib(pipe, [_img(512, 512)]) == pytest.approx(one / 4, abs = 2)
-    # fp32 doubles it; quantized (non-float) weights still cache K/V in a 2-byte activation dtype
+    # Quantized weights still cache K/V in a 2-byte activation dtype.
     assert dm.reference_kv_cache_mib(_kv_pipe(dtype = "fp32"), [_img(1024, 1024)]) == pytest.approx(
         2 * one, abs = 1
     )
@@ -297,12 +287,9 @@ def _verdict(
 
 
 def test_guard_runs_a_render_whose_kv_cache_fits_and_refuses_one_whose_cache_does_not():
-    """Same request, same free memory: the stock path fits, the KV cache on top does not, and tiling the decode cannot
-    help (the cache is held through the denoise), so the guard refuses with a reason instead of an OOM mid-render."""
     from core.inference import diffusion_memory as dm
 
     kv = dm.reference_kv_cache_mib(_kv_pipe(), [_img(1024, 1024)] * 2)
-    # the least free memory (in 256 MiB steps) at which the stock request runs
     free_gib = next(
         g / 4.0
         for g in range(4, 4 * 78)
@@ -313,7 +300,6 @@ def test_guard_runs_a_render_whose_kv_cache_fits_and_refuses_one_whose_cache_doe
     assert refused.action == dm.ACTIVATION_REFUSE
     assert refused.needed_mib == budget_fit.needed_mib + kv
     assert "cached keys and values" in refused.message
-    # with the cache's room as well, it runs
     roomy = _verdict(free_gib + (kv + 1024) / 1024.0, kv, tile_side = None)
     assert roomy.action == dm.ACTIVATION_RUN
 
@@ -327,8 +313,6 @@ def test_guard_adds_the_cache_to_the_tiled_need_too():
 
 
 def test_a_kv_gguf_whose_card_tags_the_gated_kv_repo_takes_its_companions_from_the_9b(monkeypatch):
-    """QuantStack's KV GGUFs tag black-forest-labs/FLUX.2-klein-9b-kv (gated, no mirror); text encoder, VAE, scheduler
-    and config are the 9B's bytes, so the load needs no KV grant. The pipeline class still follows the file."""
     from core.inference import diffusion as d
 
     assert df.companion_base(KV_REPO) == "black-forest-labs/FLUX.2-klein-9B"
@@ -337,7 +321,6 @@ def test_a_kv_gguf_whose_card_tags_the_gated_kv_repo_takes_its_companions_from_t
         == "black-forest-labs/FLUX.2-klein-9B"
     )
     assert df.companion_base(None) is None
-    # trusted: a direct pipeline load of the KV repo, and a card that tags it, are accepted
     assert d._is_trusted_diffusion_repo(KV_REPO)
     monkeypatch.setattr(d, "_hf_base_model", lambda repo_id, token: KV_REPO)
     monkeypatch.setattr(d, "_remember_companion_base", lambda repo_id, base: None)
@@ -353,15 +336,12 @@ def test_a_kv_gguf_whose_card_tags_the_gated_kv_repo_takes_its_companions_from_t
 
 
 def test_a_kv_file_never_counts_as_the_stock_9b_transformer():
-    """KV files borrow the 9B's companions, but their DiT is another model: the dense / INT8 build must never read
-    the base's transformer/ for them (Codex P1 on the routing change)."""
+    """KV files borrow the 9B's companions, but their DiT is another model."""
     fam = _klein()
     stock_base = "black-forest-labs/FLUX.2-klein-9B"
     kv_ids = ("Flux-2-Klein-9B-KV-Q8_0.gguf", None, "QuantStack/FLUX.2-Klein-9B-KV-GGUF")
     assert df.transformer_variant_differs_from_base(fam, stock_base, *kv_ids)
-    # a local base dir names no variant: still not the KV model's DiT
     assert df.transformer_variant_differs_from_base(fam, "/models/klein", *kv_ids)
-    # the stock 9B GGUF on its own base, and a KV file on the KV repo itself, are unchanged
     assert not df.transformer_variant_differs_from_base(
         fam, stock_base, "flux-2-klein-9b-Q8_0.gguf", None, "unsloth/FLUX.2-klein-9B-GGUF"
     )
@@ -369,8 +349,7 @@ def test_a_kv_file_never_counts_as_the_stock_9b_transformer():
 
 
 def test_preflight_refuses_a_kv_pick_on_a_diffusers_without_the_kv_pipeline(monkeypatch):
-    """diffusers 0.37.x ships Flux2KleinPipeline but not Flux2KleinKVPipeline: the family reads as buildable, so the
-    KV class must be checked on its own, before anything is evicted (Codex P2)."""
+    """diffusers 0.37.x has Flux2KleinPipeline but not Flux2KleinKVPipeline."""
     import sys
 
     from core.inference import diffusion as d
@@ -379,7 +358,6 @@ def test_preflight_refuses_a_kv_pick_on_a_diffusers_without_the_kv_pipeline(monk
     old.__version__ = "0.37.1"
     old.Flux2KleinPipeline = type("Flux2KleinPipeline", (), {})
     monkeypatch.setitem(sys.modules, "diffusers", old)
-    # a diffusers load (a GPU host): the KV class is what it would import
     from core.inference import diffusion_engine_router as router
 
     monkeypatch.setattr(router, "predict_engine", lambda *a, **k: router.ENGINE_DIFFUSERS)
@@ -390,7 +368,6 @@ def test_preflight_refuses_a_kv_pick_on_a_diffusers_without_the_kv_pipeline(monk
             gguf_filename = "Flux-2-Klein-9B-KV-Q8_0.gguf",
             model_kind = "gguf",
         )
-    # the stock 9B GGUF still passes the same preflight on that diffusers
     fam = be.validate_load_request(
         "unsloth/FLUX.2-klein-9B-GGUF", gguf_filename = "flux-2-klein-9b-Q8_0.gguf", model_kind = "gguf"
     )
@@ -398,8 +375,7 @@ def test_preflight_refuses_a_kv_pick_on_a_diffusers_without_the_kv_pipeline(monk
 
 
 def test_preflight_lets_a_kv_gguf_the_native_engine_runs_load_on_an_old_diffusers(monkeypatch):
-    """Python 3.9 hosts pin diffusers 0.36.0 (no Flux2KleinPipeline, no Flux2KleinKVPipeline). A KV GGUF the router
-    sends to sd.cpp imports neither, so it loads there as on main (text to image); a diffusers load is still refused."""
+    """diffusers 0.36.0 (Python 3.9) has neither klein pipeline; the sd.cpp route imports neither."""
     import sys
 
     from core.inference import diffusion as d
@@ -427,7 +403,6 @@ def test_preflight_lets_a_kv_gguf_the_native_engine_runs_load_on_an_old_diffuser
     def _refused(*a, **k):
         raise ValueError("refused pick")
 
-    # an unreadable prediction keeps the diffusers check
     monkeypatch.setattr(router, "predict_engine", _refused)
     with pytest.raises(ValueError, match = r"0\.38\.0"):
         be.validate_load_request(
@@ -479,8 +454,7 @@ def _png():
 def test_native_engine_refuses_kv_reference_edits_and_keeps_text_to_image(
     monkeypatch, repo_id, gguf
 ):
-    """sd.cpp has no reference K/V cache (leejet/stable-diffusion.cpp#1341): a KV file's reference edit there would run
-    the stock bidirectional model, so it is refused by name; text to image is the same math and still renders."""
+    """sd.cpp has no reference K/V cache (leejet/stable-diffusion.cpp#1341)."""
     from PIL import Image
 
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
@@ -509,7 +483,6 @@ def test_native_engine_refuses_kv_reference_edits_and_keeps_text_to_image(
 
 
 def test_native_stock_klein_reference_keeps_its_own_message():
-    """The stock 9B GGUF takes no KV path: its native reference call keeps the message it had."""
     from core.inference.sd_cpp_backend import (
         SdCppDiffusionBackend,
         native_variant_reference_refusal,
@@ -540,9 +513,7 @@ def _kv_load_state(repo_id, gguf_filename):
 
 
 def test_kv_checkpoint_does_not_advertise_inpaint_or_outpaint():
-    """Flux2KleinInpaintPipeline always feeds the encoded source image to the transformer as condition tokens through
-    the stock bidirectional per-step path, with no kv_cache_mode: over the KV weights that is another model. diffusers
-    ships no KV inpaint pipeline, so the KV checkpoint keeps only what Flux2KleinKVPipeline runs itself."""
+    """diffusers ships no KV inpaint pipeline; the stock one runs another model over KV weights."""
     from core.inference import diffusion as d
 
     kv = _kv_load_state("QuantStack/FLUX.2-Klein-9B-KV-GGUF", "Flux-2-Klein-9B-KV-Q8_0.gguf")
@@ -554,8 +525,6 @@ def test_kv_checkpoint_does_not_advertise_inpaint_or_outpaint():
 
 @pytest.mark.parametrize("workflow", ["inpaint", "upscale"])
 def test_kv_checkpoint_refuses_a_stock_workflow_pipe(monkeypatch, workflow):
-    """A masked request reaches _workflow_pipe with the family's inpaint class: for a KV checkpoint it is refused
-    before from_pipe builds the stock pipeline over the KV transformer; the stock 9B still gets its workflow pipe."""
     from core.inference import diffusion as d
 
     built = []
@@ -564,7 +533,7 @@ def test_kv_checkpoint_refuses_a_stock_workflow_pipe(monkeypatch, workflow):
         be, "_from_pipe_no_recast", lambda pipe, cls: built.append(cls) or types.SimpleNamespace()
     )
     monkeypatch.setattr(d.prompt_cache, "install", lambda *a, **k: None)
-    # the stock half only needs the class name to resolve: no real diffusers on the CPU CI legs
+    # No real diffusers on the CPU CI legs.
     fake = types.ModuleType("diffusers")
     fake.Flux2KleinInpaintPipeline = object
     monkeypatch.setitem(sys.modules, "diffusers", fake)
@@ -579,9 +548,6 @@ def test_kv_checkpoint_refuses_a_stock_workflow_pipe(monkeypatch, workflow):
 
 
 def test_a_generic_file_named_kv_only_by_its_base_repo_keeps_the_kv_identity():
-    """A local GGUF with a generic name and ``base_repo`` = the KV repo: the companion remap hands the load the stock
-    9B base, so the caller's base_repo is the only KV name left (Codex P2). Pipeline pick, the dense-substitution
-    guard and the advertised workflows all keep reading it."""
     from core.inference import diffusion as d
 
     fam = _klein()
@@ -619,7 +585,7 @@ GENERIC_FILE = "model-Q8_0.gguf"
 
 
 def _resolve_pair(d, base_repo):
-    """``(resolved base, checkpoint base)`` for a generically named GGUF; the parent tree has only the first."""
+    """The parent tree has no _checkpoint_base_of."""
     base = d._resolve_base_repo(GENERIC_REPO, base_repo, _klein(), None, GENERIC_FILE)
     checkpoint_of = getattr(d, "_checkpoint_base_of", None)
     if checkpoint_of is None:
@@ -629,9 +595,6 @@ def _resolve_pair(d, base_repo):
 
 @pytest.mark.parametrize("explicit", [True, False])
 def test_a_generic_kv_file_keeps_its_kv_identity_through_the_companion_remap(monkeypatch, explicit):
-    """A generically named GGUF whose card tags (or whose caller names) the KV repo: the companions come from the stock
-    9B, but the checkpoint stays the KV model, so the pipeline pick, the dense-substitution guard and the advertised
-    workflows read the KV identity, not the remapped 9B base (the card-only case lost it entirely)."""
     from core.inference import diffusion as d
 
     monkeypatch.setattr(d, "_hf_base_model", lambda repo_id, token: KV_REPO)
@@ -666,15 +629,13 @@ def test_a_stock_or_unremapped_base_records_no_checkpoint_base(monkeypatch):
 
 @pytest.mark.parametrize("explicit", [True, False])
 def test_the_queued_load_hands_load_pipeline_the_kv_identity(monkeypatch, explicit):
-    """The queued load replaces base_repo with the companion 9B before load_pipeline picks the class: the KV identity
-    must travel with it (it was dropped, so a generic KV file ran through the stock Flux2KleinPipeline)."""
     from core.inference import diffusion as d
 
     fam = _klein()
     monkeypatch.setattr(d, "_hf_base_model", lambda repo_id, token: KV_REPO)
     monkeypatch.setattr(d, "_remember_companion_base", lambda repo_id, base: None)
     monkeypatch.setattr(d, "detect_family_for_pick", lambda *a, **k: fam)
-    # the loader-only shortcut right after the base resolution: hand load_pipeline the kwargs as resolved
+    # The loader-only shortcut makes _run_load hand load_pipeline the kwargs as resolved.
     monkeypatch.setattr(d, "MINIMAX_H3_IMAGE_FAMILY_NAME", fam.name)
     seen = {}
     be = d.DiffusionBackend()

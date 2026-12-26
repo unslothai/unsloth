@@ -23,7 +23,6 @@ import { ArrowRightIcon } from "lucide-react";
 export const HEADER_ICON_BUTTON =
   "flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:text-white";
 
-/** Link to another page, past a divider; `iconOnly` makes it a header icon button. */
 export function MediaPageLink({
   to,
   libraryTab,
@@ -99,7 +98,7 @@ export function MediaPageLink({
   }
   return (
     <>
-      {/* first:hidden: the control to its left is conditional, and a leading divider looks stray. */}
+      {/* first:hidden: the left control is conditional, and a leading divider looks stray. */}
       <span
         aria-hidden="true"
         className="mx-0.5 h-4 w-px shrink-0 bg-border/70 first:hidden"

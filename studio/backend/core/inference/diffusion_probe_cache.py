@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-process cache of quant probe verdicts, keyed by torch/CUDA/driver/card; mismatch is a miss."""
-
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -12,6 +11,7 @@ import os
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,7 +19,6 @@ _ENV = "UNSLOTH_DIFFUSION_PROBE_CACHE"
 _FILE_NAME = "diffusion_quant_probe.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
-# Env prefixes that can change a verdict.
 _ENV_PREFIXES = (
     "UNSLOTH_DIFFUSION_",
     "UNSLOTH_NVFP4",
@@ -28,10 +27,7 @@ _ENV_PREFIXES = (
     "TORCHAO",
     "TORCHINDUCTOR_",
 )
-# ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental SDPA
-# kernels and Studio's fused-SDPA opt-in; Windows PAL copy switches (a user override returns stale D2H bytes, so a
-# verdict taken under it must not outlive it); interpreted Triton (a CPU-interpreted pass proves nothing on the GPU).
-# ROCm fingerprints only: Studio sets the AOTriton one on every platform.
+# ROCm fingerprints only: Studio sets the AOTriton switch on every platform.
 _ROCM_ENV_PREFIXES = (
     "HSA_OVERRIDE_GFX_VERSION",
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
@@ -54,7 +50,7 @@ _PROBE_SOURCES = (
     "diffusion_transformer_quant.py",
     "diffusion_torchao_patches.py",
     "diffusion_native_quant.py",
-    # The fp8 probe passes or fails on the unit-scale fallback this installs (no row-wise kernel on Windows builds).
+    # The fp8 probe depends on the unit-scale fallback this installs.
     "diffusion_fp8_unit_scale.py",
 )
 
@@ -80,7 +76,6 @@ def _cache_file() -> Optional[Path]:
 
 
 def has_file() -> bool:
-    """A verdict file exists (stdlib only, no key check): a later start that will most likely read its table."""
     path = _cache_file() if enabled() else None
     try:
         return path is not None and path.is_file() and path.stat().st_size > 0
@@ -103,6 +98,84 @@ def _source_digest() -> str:
     return _SOURCE_DIGEST
 
 
+_LOOSE = ""  # Key for code outside definitions, such as kernels under an if
+
+
+def _without_docstrings(node: ast.AST) -> ast.AST:
+    for x in ast.walk(node):
+        if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            first = x.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                x.body = x.body[1:] or [ast.Pass()]
+    return node
+
+
+@lru_cache(maxsize = None)
+def _definitions(file: str) -> dict:
+    """name -> (digest, names it uses, names it may use of another file), blind to comments and docstrings"""
+    found: dict = {}
+
+    def add(name: str, code: str, node: ast.AST) -> None:
+        digest, own, other = found.get(name) or ("", frozenset(), frozenset())
+        names, attributes = set(), set()
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                names.add(x.id)
+            elif isinstance(x, ast.Attribute):
+                attributes.add(x.attr)
+            elif isinstance(x, ast.ImportFrom):
+                attributes.update(alias.name for alias in x.names)
+        digest = hashlib.sha256(f"{digest}{code}".encode()).hexdigest()
+        found[name] = (digest, own | names, other | attributes)
+
+    source = (Path(__file__).resolve().parent / file).read_text(encoding = "utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            origin = f"{node.level} {node.module}" if isinstance(node, ast.ImportFrom) else ""
+            for a in node.names:
+                one = ast.ImportFrom(node.module, [a], node.level) if origin else ast.Import([a])
+                add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", one)
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        node = _without_docstrings(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = {node.name}
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name)}
+        else:
+            names = {_LOOSE}
+        code = ast.dump(node)
+        for name in names:
+            add(name, code, node)
+    return found
+
+
+def reached_code(files: tuple, roots: dict) -> dict:
+    """{(file, name): digest} of what roots reach in files, followed too far rather than too little."""
+    tables = {file: _definitions(file) for file in files}
+    todo = [(file, name) for file, names in roots.items() for name in names]
+    for file, name in todo:
+        if name not in tables[file]:
+            raise KeyError(f"{file}: {name}")
+    seen: dict = {}
+    while todo:
+        file, name = at = todo.pop()
+        if at in seen or name not in tables[file]:
+            continue
+        seen[at], own, other = tables[file][name]
+        todo.append((file, _LOOSE))
+        todo.extend((file, n) for n in own)
+        todo.extend((f, n) for f in files if f != file for n in other)
+    return seen
+
+
+def code_digest(files: tuple, roots: dict) -> str:
+    found = sorted(reached_code(files, roots).items())
+    return hashlib.sha256(json.dumps(found).encode()).hexdigest()
+
+
 def _version(module: str) -> Optional[str]:
     try:
         from importlib.metadata import version
@@ -111,9 +184,7 @@ def _version(module: str) -> Optional[str]:
         return None
 
 
-# Distributions that install the ``triton`` module: Windows, ROCm and XPU wheels (current names and the older
-# pytorch-triton-* ones) are not named ``triton``, and kernels are chosen by the Triton version (the INT8 attention
-# rotation on 3.3), so verdicts must key on it there too.
+# Windows, ROCm and XPU wheels install triton under these names; verdicts depend on its version.
 _TRITON_DISTS = (
     "triton",
     "triton-windows",
@@ -145,8 +216,7 @@ def _ordinal(card: str) -> Optional[int]:
 
 
 def _nvidia_driver() -> Optional[str]:
-    """Driver build (no CUDA context): kernel module version (Linux), else user-mode driver
-    library's name, size, mtime (WSL/Windows), plus the supported CUDA version; None if unknown."""
+    """No CUDA context is created; WSL and Windows lack the kernel module version, so the library file is used."""
     import ctypes
 
     parts = []
@@ -200,7 +270,7 @@ def _rocm_driver() -> Optional[str]:
 
 
 def _is_rocm(torch: Any, hip: Any) -> bool:
-    """ROCm build, AMD SDK / Radeon wheels included: they leave ``torch.version.hip`` unset."""
+    """AMD SDK and Radeon wheels leave torch.version.hip unset."""
     if hip:
         return True
     try:
@@ -211,12 +281,11 @@ def _is_rocm(torch: Any, hip: Any) -> bool:
 
 
 _ROCM_DIST_PREFIXES = ("rocm", "amd-torch-device", "amd_torch_device")
-_ROCM_DISTS: list = []  # [sorted "name==version" list], read once per process
+_ROCM_DISTS: list = []
 
 
 def _rocm_distributions() -> list[str]:
-    """Installed ROCm SDK / AMD per-arch device packages: ``unsloth studio update`` can repair them under the same
-    torch version, and a verdict taken on a broken set must not outlive the repair."""
+    """ROCm packages can be repaired under the same torch version, and a broken set's verdict must not outlive that."""
     if not _ROCM_DISTS:
         found: set = set()
         try:
@@ -237,8 +306,7 @@ def _rocm_distributions() -> list[str]:
 
 
 def _driver_identity(hip: bool) -> Optional[str]:
-    """The GPU driver this process runs on, read once per process; None when it cannot be read, so a verdict that a
-    driver update could change is never adopted on an unknown driver."""
+    """None when unreadable, so no verdict is adopted on an unknown driver."""
     if not _DRIVER:
         try:
             found = _rocm_driver() if hip else _nvidia_driver()
@@ -248,7 +316,7 @@ def _driver_identity(hip: bool) -> Optional[str]:
     return _DRIVER[0]
 
 
-_MPS_IDENTITY: list = []  # [identity or None], read once per process
+_MPS_IDENTITY: list = []
 
 
 def _mac_read(argv: list, timeout: float = 5.0) -> str:
@@ -306,7 +374,7 @@ def _read_mps_identity() -> Optional[dict[str, Any]]:
 
 
 def mps_identity() -> Optional[dict[str, Any]]:
-    """Chip, GPU cores, unified memory and macOS build, read once without Metal; None if any field is unreadable."""
+    """Read without Metal; None if any field is unreadable."""
     if not _MPS_IDENTITY:
         try:
             found = _read_mps_identity()
@@ -333,7 +401,6 @@ def _env_switches(rocm: bool = False) -> dict[str, str]:
     }
 
 
-# Each picks the attention kernel an MPS race measured.
 _MPS_ENV = (
     "PYTORCH_MPS_DISABLE_PREFILL_ATTENTION",
     "UNSLOTH_MPS_ATTENTION_GUARD",
@@ -375,7 +442,7 @@ def _mps_fingerprint() -> Optional[dict[str, Any]]:
 
 
 def fingerprint(card: str) -> Optional[dict[str, Any]]:
-    """Everything a verdict for ``card`` depends on, or None. Creates no CUDA context."""
+    """Creates no CUDA context; None means nothing is persisted."""
     if str(card) in ("mps", "mps:0"):
         return _mps_fingerprint()
     if not str(card).startswith("cuda"):
@@ -413,6 +480,12 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         }
         if rocm:  # NVIDIA fingerprints stay byte-identical
             fp["rocm_packages"] = _rocm_distributions()
+            from utils.rocm_blas_env import protect_torch_matmuls
+
+            matmuls = protect_torch_matmuls(torch)
+            if matmuls in ("tables", "rocblas"):
+                # A check compares with a 16-bit matmul. What the kernels before these found is checked again, once.
+                fp["matmuls"] = matmuls
         return fp
     except Exception:  # noqa: BLE001 - unidentifiable card: never persisted
         return None
@@ -431,7 +504,6 @@ def _read_all(path: Path) -> dict[str, Any]:
 
 
 def load(card: str) -> Optional[dict[str, bool]]:
-    """The persisted verdict table for ``card`` in this exact environment, or None."""
     if not enabled():
         return None
     path = _cache_file()
@@ -449,11 +521,10 @@ def load(card: str) -> Optional[dict[str, bool]]:
 
 
 def store(card: str, table: dict[str, Any]) -> bool:
-    """Persist the definite (bool) verdicts of a clean child table. Best-effort; returns whether it was written."""
     if not enabled() or not isinstance(table, dict):
         return False
     verdicts = {str(k): v for k, v in table.items() if isinstance(v, bool)}
-    # No scheme passed: a busy / unavailable device fails every scheme alike, so nothing durable was learned.
+    # A busy device fails every scheme alike, so an all-fail table is not stored.
     if not any(verdicts.values()):
         return False
     path = _cache_file()
@@ -485,8 +556,7 @@ def store(card: str, table: dict[str, Any]) -> bool:
 
 
 class Namespace:
-    """Per-card decisions in ``diffusion_<name>.json``, keyed by the probe fingerprint plus a digest of ``sources``.
-    Unreadable files read as empty; writes never raise."""
+    """Unreadable files read as empty; writes never raise. With roots, only code they reach is keyed."""
 
     def __init__(
         self,
@@ -495,9 +565,11 @@ class Namespace:
         max_cards: int = _MAX_ENTRIES,
         extra: Optional[Any] = None,
         quant_sources: bool = True,
+        roots: Optional[dict] = None,
     ) -> None:
         self.name = str(name)
-        # False: the check runs none of _PROBE_SOURCES, so an update that edits only those keeps its result.
+        self.roots = roots
+        # False when the check runs none of _PROBE_SOURCES, so edits to those keep its result.
         self.quant_sources = bool(quant_sources)
         self.sources = tuple(sources)
         self.max_cards = int(max_cards)
@@ -505,7 +577,12 @@ class Namespace:
         self._digest: Optional[str] = None
         self._tables: dict = {}  # (file, card) -> (slot key, fingerprint, table)
 
-    def _source_digest(self) -> str:
+    def _source_digest(self) -> Optional[str]:
+        if self._digest is None and self.roots:
+            try:
+                self._digest = code_digest(self.sources, self.roots)
+            except Exception:  # noqa: BLE001 - whole files then, which only repeats a check more often
+                pass
         if self._digest is None:
             h = hashlib.sha256()
             here = Path(__file__).resolve().parent
@@ -514,6 +591,8 @@ class Namespace:
                     h.update(name.encode())
                     h.update((here / name).read_bytes())
                 except OSError:
+                    if self.roots:
+                        return None  # an update could not be seen: nothing is stored
                     h.update(b"<missing>")
             self._digest = h.hexdigest()
         return self._digest
@@ -534,7 +613,10 @@ class Namespace:
         fp = fingerprint(card)
         if fp is None:
             return None
-        fp = dict(fp, namespace = self.name, source = self._source_digest())
+        source = self._source_digest()
+        if source is None:
+            return None
+        fp = dict(fp, namespace = self.name, source = source)
         if not self.quant_sources:
             fp.pop("probe_source", None)
         if self.extra is not None:
@@ -608,7 +690,7 @@ class Namespace:
 
 # A close or broken race is used in this process only and re-measured by the next one.
 RACE_STORE_MARGIN = 0.05
-# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+# Triton switches that change how a kernel is compiled or run; part of each kernel module's key.
 TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
 
 
@@ -624,8 +706,7 @@ def race_clear(
     return abs(a - b) >= margin * max(a, b)
 
 
-# Host CPU load can lose a first-call race the exact fast path would win: a loss is re-timed at RACE_RECHECK_DELAYS,
-# with the fast path serving meanwhile; stock is stored only once every race loses.
+# CPU load can lose a first race the fast path would win, so a loss is re-timed before stock is stored.
 RACE_RECHECK_ENV = "UNSLOTH_DIFFUSION_RACE_RECHECK"
 RACE_RECHECK_DELAYS = (1.0, 4.0, 15.0)
 
@@ -692,22 +773,23 @@ class RaceRecheck:
 
 
 class CardStore:
-    """Any error in ``get`` is a miss and in ``put`` a skipped write: the check then runs as if nothing were stored."""
+    """Errors in get are misses and in put skipped writes."""
 
     def __init__(
         self,
         name: str,
         sources: tuple,
         extra: Optional[Any] = None,
+        **options: Any,
     ) -> None:
-        self._args = (str(name), tuple(sources), extra)
-        self._ns: list = []  # [Namespace or None]
+        self._args = (str(name), tuple(sources), dict(options, extra = extra))
+        self._ns: list = []
 
     def _namespace(self) -> Optional[Namespace]:
         if not self._ns:
             try:
-                name, sources, extra = self._args
-                self._ns.append(Namespace(name, sources, extra = extra))
+                name, sources, options = self._args
+                self._ns.append(Namespace(name, sources, **options))
             except Exception:  # noqa: BLE001
                 self._ns.append(None)
         return self._ns[0]

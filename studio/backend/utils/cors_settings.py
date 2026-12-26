@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Web origins the owner admits from Settings, on top of the desktop CORS lockdown in host_policy."""
-
 from __future__ import annotations
 
 import ipaddress
@@ -23,7 +21,7 @@ CORS_LOOPBACK_KEY = "cors_allow_loopback"
 
 MAX_ALLOWED_ORIGINS = 50
 MAX_BLOCKED_ORIGINS = 8
-# A page that keeps retrying is one incident; a refusal after this long a pause starts a new one.
+# A refusal after this long a pause starts a new incident.
 INCIDENT_GAP_SECONDS = 5 * 60
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -31,7 +29,7 @@ _LOOPBACK_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9
 
 _lock = threading.Lock()
 _blocked_lock = threading.Lock()
-# Held across the database write and the cache update, so two saves cannot publish out of order.
+# Held across the DB write and cache update, so saves cannot publish out of order.
 _write_lock = threading.Lock()
 _saved: Optional[tuple[tuple[str, ...], bool]] = None
 _READ_RETRY_SECONDS = 5.0
@@ -42,7 +40,7 @@ _blocked: "OrderedDict[str, tuple[float, float]]" = (
 
 
 def normalize_origin(value: Any) -> Optional[str]:
-    """``scheme://host[:port]`` with the default port dropped, or None. A path, query or credentials are refused, not trimmed."""
+    """A path, query or credentials are refused, not trimmed."""
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -76,7 +74,7 @@ def normalize_origin(value: Any) -> Optional[str]:
             return None
     elif not host.isascii():
         try:
-            # UTS #46 without the transitional mapping, which is what browsers serialize ("ß" stays "xn--fa-hia").
+            # Non-transitional UTS #46, which is how browsers serialize origins.
             host = idna.encode(host, uts46 = True, transitional = False).decode("ascii")
         except (idna.IDNAError, UnicodeError):
             return None
@@ -87,7 +85,6 @@ def normalize_origin(value: Any) -> Optional[str]:
 
 
 def env_origins() -> list[str]:
-    """Origins from UNSLOTH_CORS_ORIGINS; host_policy admits them, Settings only shows them."""
     found: list[str] = []
     for entry in os.environ.get("UNSLOTH_CORS_ORIGINS", "").split(","):
         origin = entry.strip()
@@ -109,7 +106,7 @@ def _read_saved() -> Optional[tuple[tuple[str, ...], bool]]:
     try:
         from storage.studio_db import get_app_settings
         keys = [CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY]
-        # Installation-wide and cached, so a managed account's own database must never be what it reads.
+        # Installation-wide and cached: never read it from a managed account's own database.
         stored = (
             get_app_settings(keys) if is_owner_context() else run_as(OWNER, get_app_settings, keys)
         )
@@ -148,7 +145,6 @@ def update_settings(
     remove: Sequence[str] = (),
     allow_loopback: Optional[bool] = None,
 ) -> tuple[tuple[str, ...], bool]:
-    """Apply a change to the current list under one lock, so concurrent changes cannot overwrite each other."""
     global _saved
     added: list[str] = []
     for entry in add:
@@ -171,7 +167,7 @@ def update_settings(
         try:
             run_as(OWNER, upsert_app_settings, values, read_back = False)
         except Exception:
-            # SQLite may have committed. The next decision must reload its policy.
+            # SQLite may have committed, so the next decision must reload.
             with _lock:
                 _saved = None
             raise
@@ -197,7 +193,7 @@ def origin_allowed(origin: str) -> bool:
 
 
 def note_blocked(origin: str, *, request_host: Optional[str] = None) -> None:
-    """Remember recently refused origins (memory only), except the page Studio itself served (``request_host``)."""
+    """Memory only; skips the page Studio itself served (request_host)."""
     canonical = normalize_origin(origin)
     if canonical is None:
         return
@@ -216,7 +212,6 @@ def note_blocked(origin: str, *, request_host: Optional[str] = None) -> None:
 
 
 def blocked_origins() -> list[dict[str, Any]]:
-    """Newest first, minus anything admitted since."""
     saved, allow_loopback = saved_settings()
     env = set(env_origins())
     with _blocked_lock:

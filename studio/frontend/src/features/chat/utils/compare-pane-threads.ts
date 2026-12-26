@@ -20,7 +20,7 @@ function threadId(
   return threads.find((thread) => thread.modelType === modelType)?.id;
 }
 
-/** Pick one persisted shape for both panes so interrupted writes cannot splice pairs. */
+/** One persisted shape for both panes, so interrupted writes cannot splice pairs. */
 export function resolveComparePaneThreadIds(
   threads: ThreadRecord[],
 ): ComparePaneThreadIds {
@@ -38,7 +38,7 @@ export function resolveComparePaneThreadIds(
   return { shape: null, first: undefined, second: undefined };
 }
 
-/** Persisted shape owns the renderer; reclassifying from the checkpoint relabels histories. */
+/** The persisted shape wins: the checkpoint would relabel histories. */
 export function compareVariantForPair(
   threads: ThreadRecord[],
   checkpointIsLora: boolean | null,
@@ -52,14 +52,12 @@ export function compareVariantForPair(
 export type CheckpointCompareClassInput = {
   checkpoint: string | null | undefined;
   isExternal: boolean;
-  /** `residentCheckpoint === undefined`: no status read has landed yet. */
   residentUnknown: boolean;
   models: readonly { id: string; isLora?: boolean }[];
   loras: readonly { id: string; exportType?: string }[];
   inventorySettled: boolean;
 };
 
-/** Whether the loaded checkpoint is a LoRA; `null` only while genuinely unclassified. */
 export function checkpointCompareClass(
   input: CheckpointCompareClassInput,
 ): boolean | null {
@@ -76,7 +74,6 @@ export function checkpointCompareClass(
     return true;
   }
   if (input.inventorySettled) return false;
-  // An explicit catalog row answers alone; waiting on the deferred inventory blanked the pair.
   return row ? false : null;
 }
 
@@ -90,7 +87,6 @@ export type ComparePairReadState =
   | { status: "unreadable" }
   | { status: "ready"; variant: CompareVariant; threads: ThreadRecord[] };
 
-/** Every outcome reaches a rendered state: a failure retries once, then shows a visible surface. */
 export function comparePairReadState(
   outcome: ComparePairReadOutcome,
   checkpointIsLora: boolean | null,

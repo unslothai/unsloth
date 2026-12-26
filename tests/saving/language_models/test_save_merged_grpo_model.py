@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# SPDX-License-Identifier: AGPL-3.0-only
 """Llama 3.1 (3B) GRPO LoRA train + merged-model save/eval."""
 
 # tests/saving scripts run their whole body at import, so skip collection unless opted in.

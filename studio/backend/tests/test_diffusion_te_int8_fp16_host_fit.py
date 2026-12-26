@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""float16 cards: an automatic pick takes Qwen-Image-2.1's hosted int8 ConvRot encoder only when the dense float16
-load cannot be held in host RAM, priced by the small-host route's own resolver; explicit picks and the switch win."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +23,7 @@ INT8_NAME = "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"
 CUDA_FP16 = types.SimpleNamespace(device = "cuda", dtype = torch.float16)
 SWITCH = "UNSLOTH_TE_INT8_FP16"
 GIB = 1024
-# Host (total, available) MiB: 51 GB Colab high-RAM T4 (49760 available) and 31 GB Kaggle T4.
+# (total, available) MiB for a 51 GB Colab T4 and a 31 GB Kaggle T4.
 HOST_51 = (52 * GIB, 49760)
 HOST_31 = (31 * GIB, 28 * GIB)
 
@@ -41,7 +38,6 @@ def _env(monkeypatch):
     monkeypatch.delenv(sh.HOST_RAM_LIMIT_ENV, raising = False)
     monkeypatch.delenv(sh.SMALL_HOST_ENV, raising = False)
     monkeypatch.setattr(sh, "host_commit_mib", lambda: None)
-    # no local snapshot: the family's bf16 table prices the load
     monkeypatch.setattr(sh, "resolve_snapshot_dir", lambda repo, cache_dir = None: None)
 
 
@@ -109,8 +105,7 @@ def _write_component(
     dtype = "BF16",
     library = "transformers",
 ):
-    """Header only: ``stored_components`` sizes a component from its safetensors header's ``data_offsets``, so the
-    body is never written (no multi-GB allocation, which NTFS cannot keep sparse)."""
+    """Header only: components are sized from data_offsets, and NTFS cannot keep a multi-GB body sparse."""
     sub = root / name
     sub.mkdir()
     numel = mib * 1024 * 1024 // 2
@@ -123,7 +118,6 @@ def _write_component(
 
 
 def _assert_small(root):
-    """The fixture snapshot stays tiny on disk (under 1 MB), whatever sizes its headers claim."""
     total = sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
     assert total < 1024 * 1024, total
 
@@ -132,7 +126,6 @@ def _assert_small(root):
 def test_the_pick_agrees_with_the_small_host_decision_on_the_same_snapshot(
     tmp_path, monkeypatch, reading
 ):
-    """Same components, same host reading: int8 exactly when the dense load would take the low-RAM route."""
     index = {"_class_name": "QwenImage21Pipeline"}
     for name, mib in (("transformer", 13540), ("text_encoder", 16700), ("vae", 650)):
         index[name] = [_write_component(tmp_path, name, mib), "X"]
@@ -161,9 +154,6 @@ def test_the_pick_agrees_with_the_small_host_decision_on_the_same_snapshot(
     assert dense == decision.dense_host_mib and fits is (not decision.engaged)
 
 
-# ------------------------------------------------------------------------------- one pick per load, carried to assembly
-
-# the re-check repro: 48 GiB host, available RAM rises from 35,000 to 45,000 MiB between staging and assembly
 HOST_PLAN = (48 * GIB, 35000)
 HOST_ASSEMBLY = (48 * GIB, 45000)
 
@@ -176,7 +166,7 @@ def test_a_staged_int8_pick_survives_a_ram_rise_before_assembly(monkeypatch):
         staged = _sources(AutoTeQuant("int8"))
     assert staged is not None and staged.filename == INT8_NAME
     _host(monkeypatch, HOST_ASSEMBLY)
-    # a fresh reading alone would now pick dense: exactly the flip that left assembly without the skipped dense shards
+    # A fresh reading would now pick dense, leaving assembly without the skipped dense shards.
     assert tpq.decide_fp16_te_int8(_fam(), BASE) is False
     with tpq.fp16_te_pick_scope(pick):
         assembled = _sources(AutoTeQuant("int8"))
@@ -193,7 +183,6 @@ def test_a_staged_dense_pick_survives_a_ram_drop_before_assembly(monkeypatch):
 
 
 def test_load_pipeline_wrapper_carries_the_staged_pick(monkeypatch):
-    """_run_load passes ``_te_fp16_int8`` into load_pipeline; the wrapper pops it and the whole load runs under it."""
     seen = []
 
     def fake_load(self, repo_id, **kwargs):
@@ -209,16 +198,12 @@ def test_load_pipeline_wrapper_carries_the_staged_pick(monkeypatch):
 
 
 def test_a_direct_load_decides_once_and_keeps_it(monkeypatch):
-    """No staged pick (a direct load_pipeline call): the first resolver call decides, later ones reuse it."""
     _host(monkeypatch, HOST_ASSEMBLY)
     with tpq.fp16_te_pick_scope(None):
         first = _sources(AutoTeQuant("int8"))
         _host(monkeypatch, HOST_PLAN)
         second = _sources(AutoTeQuant("int8"))
     assert first is None and second is None
-
-
-# --------------------------------------------------------------- the selector prices the loader's own component set
 
 
 def _snapshot(root, present):
@@ -251,8 +236,7 @@ def _loader_engaged(snapshot, supplied, reading):
 
 
 def test_a_partial_cache_is_priced_like_the_full_load(tmp_path, monkeypatch):
-    """Only the encoder cached: the selector must not price the encoder alone (the loader downloads the rest first and
-    prices all of it). 28 GiB available: the full dense load does not fit, so int8, as the loader would route it."""
+    """The loader downloads the rest first and prices it all, so never price the encoder alone."""
     partial = tmp_path / "partial"
     partial.mkdir()
     _snapshot(partial, ("text_encoder",))
@@ -269,7 +253,6 @@ def test_a_partial_cache_is_priced_like_the_full_load(tmp_path, monkeypatch):
 
 
 def test_a_supplied_gguf_denoiser_is_left_out_like_the_loader_does(tmp_path, monkeypatch):
-    """The loader leaves a supplied GGUF denoiser out; counting the dense DiT would pick int8."""
     full = _full(tmp_path)
     reading = (31 * GIB, 28 * GIB)
     monkeypatch.setattr(sh, "resolve_snapshot_dir", lambda repo, cache_dir = None: full)
@@ -282,7 +265,6 @@ def test_a_supplied_gguf_denoiser_is_left_out_like_the_loader_does(tmp_path, mon
     )
     assert tpq.decide_fp16_te_int8(_fam(), BASE, ("transformer",)) is False
     assert _loader_engaged(full, ("transformer",), reading) is False
-    # without the supplied set it would disagree with the loader
     assert tpq.decide_fp16_te_int8(_fam(), BASE) is True
     with tpq.fp16_te_pick_scope(None, ("transformer",)):
         assert _sources(AutoTeQuant("int8")) is None
@@ -340,9 +322,7 @@ def _write_shard(
 
 
 def test_an_interrupted_encoder_download_is_not_priced_from_its_cached_shard(tmp_path, monkeypatch):
-    """One of the encoder's two shards cached (an interrupted download): ``stored_components`` would see a 4,000 MiB
-    encoder and the dense load would 'fit' a 31 GiB host. The shard index lists a missing shard, so the snapshot is
-    incomplete and the family table prices the load: int8, as the loader routes the complete download."""
+    """The shard index lists a missing shard, so the family table prices this incomplete snapshot."""
     root = tmp_path / "interrupted"
     root.mkdir()
     index = {"_class_name": "QwenImage21Pipeline"}
@@ -363,7 +343,7 @@ def test_an_interrupted_encoder_download_is_not_priced_from_its_cached_shard(tmp
     reading = (31 * GIB, 28 * GIB)
     monkeypatch.setattr(sh, "resolve_snapshot_dir", lambda repo, cache_dir = None: root)
     _host(monkeypatch, reading)
-    # the cached shard alone would fit: the bug the completeness gate prevents
+    # The cached shard alone would fit.
     assert (
         sh.dense_load_fits(
             sh.stored_components(root),
@@ -378,7 +358,6 @@ def test_an_interrupted_encoder_download_is_not_priced_from_its_cached_shard(tmp
     assert tpq.decide_fp16_te_int8(_fam(), BASE) is True
     src = _sources(AutoTeQuant("int8"))
     assert src is not None and src.filename == INT8_NAME
-    # once the second shard lands the snapshot is complete and priced from its headers
     _write_shard(te, shards[1], 12700)
     assert sh.snapshot_weights_complete(root)
     fits, why = tpq.dense_fp16_encoder_fits_host(_fam(), BASE)

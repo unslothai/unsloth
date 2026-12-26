@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The public Unsloth repo that Unsloth's loader substitutes for an upstream model id."""
-
 from __future__ import annotations
 
 import ast
@@ -46,8 +44,7 @@ def _mapper_tables() -> Optional[tuple[dict, dict, dict]]:
 
 
 def _string_literal(node) -> Optional[str]:
-    """``"Repo".lower()`` and ``"Repo"`` as data. BAD_MAPPINGS is written with ``.lower()``
-    calls on its keys, so ast.literal_eval alone cannot read it."""
+    """BAD_MAPPINGS keys use .lower() calls, which ast.literal_eval cannot read."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if (
@@ -64,7 +61,7 @@ def _string_literal(node) -> Optional[str]:
 
 @lru_cache(maxsize = 1)
 def _bad_mappings() -> Optional[dict]:
-    """None means corrections could not be read, not an empty table; callers redirect nothing, since an uncorrected lookup can name a repo that does not exist."""
+    """None means unreadable, not empty: redirect nothing, or a missing repo may be named."""
     try:
         models_dir = _unsloth_models_dir()
         if models_dir is None:
@@ -82,7 +79,6 @@ def _bad_mappings() -> Optional[dict]:
             for key, value in zip(node.value.keys, node.value.values):
                 name, replacement = _string_literal(key), _string_literal(value)
                 if name is None or replacement is None:
-                    # An unreadable entry would silently drop a correction, so give up.
                     return None
                 table[name.lower()] = replacement
             return table
@@ -92,12 +88,10 @@ def _bad_mappings() -> Optional[dict]:
 
 
 def mirror_lookup_available() -> bool:
-    """Tells a None from unsloth_public_mirror apart: no public copy, or unreadable tables; callers that refuse on None would refuse every gated model."""
     return _mapper_tables() is not None and _bad_mappings() is not None
 
 
 def unsloth_public_mirror(model_name: Optional[str], load_in_4bit: bool = True) -> Optional[str]:
-    """Return the public repo substituted by Unsloth's loader for this load mode, if any."""
     if (
         not isinstance(model_name, str)
         or model_name.strip().count("/") != 1
@@ -114,7 +108,7 @@ def unsloth_public_mirror(model_name: Optional[str], load_in_4bit: bool = True) 
         mirror = None if lower.endswith("-bnb-4bit") else float_to_int.get(lower)
     else:
         mirror = int_to_float.get(lower) or map_to_unsloth_16bit.get(lower)
-    # get_model_name applies BAD_MAPPINGS to the input when tables resolve nothing; else a 4-bit name resolves to a nonexistent -bnb-4bit repo
+    # Without a table hit, correct the input, or a nonexistent -bnb-4bit repo may be named.
     corrections = _bad_mappings()
     if corrections is None:
         return None
@@ -130,9 +124,7 @@ def unsloth_public_mirror(model_name: Optional[str], load_in_4bit: bool = True) 
 def cached_mirror_snapshot(
     model_name: Optional[str], load_in_4bit: bool = True
 ) -> Optional[tuple[str, str]]:
-    """``(repo, snapshot folder)`` of the repo Unsloth loads in place of ``model_name`` when all of it is on disk.
-
-    Reads the disk only, never the Hub. None on Apple Silicon, where MLX loads the picked name itself."""
+    """(repo, snapshot) if fully on disk; never asks the Hub."""
     mirror = unsloth_public_mirror(model_name, load_in_4bit)
     if mirror is None:
         return None
@@ -154,7 +146,7 @@ def cached_mirror_snapshot(
             )
         except OSError:
             continue
-        # An interrupted update leaves the current revision partial beside a complete older one.
+        # An interrupted update can leave a partial revision beside a complete older one.
         for path in (repo_dir, *siblings):
             snapshot = latest_snapshot_from_cache_path(
                 str(path), "model", mirror, metadata_filenames = ("config.json",)

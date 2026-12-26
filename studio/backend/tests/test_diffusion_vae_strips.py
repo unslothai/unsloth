@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusion_vae_strips: strip / halo / interleave bookkeeping against the stock decoder (CPU, the Triton launches
-swapped for torch references), structural gating, kill switch, and the fused-vs-strip decode on CUDA."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -17,7 +14,7 @@ from core.inference import diffusion_vae_fused as F  # noqa: E402
 from core.inference import diffusion_vae_strips as S  # noqa: E402
 
 CONFIGS = [
-    dict(block_out_channels = (32, 64, 128, 128)),  # equal, 128 -> 64 and 64 -> 32 halving in place
+    dict(block_out_channels = (32, 64, 128, 128)),  # halves 128->64->32 in place
     dict(block_out_channels = (16, 64, 64, 128)),  # 64 -> 16: shortcut-buffer transition
     dict(block_out_channels = (32, 32, 64, 64), layers_per_block = 1),
 ]
@@ -93,7 +90,7 @@ def torch_kernels(monkeypatch):
     "size, strip_elems", [((9, 13), 1 << 9), ((5, 17), 1 << 13), ((1, 3), 1 << 24)]
 )
 def test_strip_decode_matches_stock_fp32(torch_kernels, monkeypatch, cfg, size, strip_elems):
-    # 1 << 9 forces one-row strips at every level: halos, the held row of the halving block, edge padding
+    # 1 << 9 forces one-row strips at every level.
     monkeypatch.setattr(S, "STRIP_ELEMS", strip_elems)
     vae = _vae(cfg)
     assert S.decoder_ok(vae.decoder)
@@ -130,7 +127,7 @@ def test_decoder_ok_rejects_unknown_shapes():
     vae = _vae(CONFIGS[0])
     vae.decoder.up_blocks[0].resnets[
         0
-    ]._hf_hook = object()  # accelerate offload: weights may not be on the card
+    ]._hf_hook = object()  # accelerate offload: weights may be off the card
     assert not S.decoder_ok(vae.decoder)
 
 
@@ -144,9 +141,7 @@ def test_install_gated_off_cpu_and_by_env(monkeypatch):
     assert "forward" not in vae.decoder.__dict__
     other = diffusers.AutoencoderKL(block_out_channels = (32, 64), norm_num_groups = 16)
     monkeypatch.delenv(S.STRIPS_ENV)
-    monkeypatch.setenv(
-        S.KL_STRIPS_ENV, "0"
-    )  # the AutoencoderKL family is taken by structure unless switched off
+    monkeypatch.setenv(S.KL_STRIPS_ENV, "0")
     assert S.install(other) is False
 
 
@@ -159,7 +154,7 @@ def _cuda_triton() -> bool:
 def test_strip_decode_matches_fused_cuda(monkeypatch, dtype):
     import copy
 
-    # fp32 means fp32: sm80+ runs fp32 convs / matmuls in TF32 by default, and strips of other shapes pick other algorithms
+    # sm80+ defaults fp32 convs / matmuls to TF32.
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
 
@@ -189,19 +184,19 @@ def test_planner_prices_the_strip_decode_only_when_it_runs(monkeypatch):
     vae = _vae(CONFIGS[0]).to(torch.bfloat16)
     z = torch.zeros(1, 8, 256, 256)
     monkeypatch.setattr(S, "strip_elems", lambda device: 1 << 24)
-    assert vt.strips_decode_mib(vae, z, 256, 256) is None  # not installed
+    assert vt.strips_decode_mib(vae, z, 256, 256) is None
     vae._unsloth_vae_fused_installed = 5
     monkeypatch.setattr(S, "engaged", lambda v: v is vae)
     big = vt.strips_decode_mib(vae, z, 256, 256)
     assert big == pytest.approx(0.048 * 256 * 256 + 128)
-    # largest pass in one strip: the fused decode runs, so the fused figure prices it
+    # one strip holds the largest pass, so the fused decode runs
     assert vt.strips_decode_mib(vae, z, 16, 16) is None
     assert vt._strips_tile_area(vae, z, big) == pytest.approx(256 * 256, rel = 1e-3)
     assert vt._strips_tile_area(vae, z, 100.0) is None
     vae._unsloth_vae_fused_failed = True
     assert vt.strips_decode_mib(vae, z, 256, 256) is None
     del vae._unsloth_vae_fused_failed
-    vae.to(torch.float32)  # fp32 keeps the fused pricing
+    vae.to(torch.float32)
     assert vt.strips_decode_mib(vae, z, 256, 256) is None
 
 
@@ -212,7 +207,7 @@ def test_auto_policy_by_card_and_free_vram(monkeypatch):
     caps = {0: (8, 9), 1: (8, 0), 2: (7, 5), 3: (9, 0)}
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i: caps[i])
     on = [S.always_on(torch.device("cuda", i)) for i in range(4)]
-    assert on == [True, True, True, False]  # the carried-bias upsample made A100 no slower
+    assert on == [True, True, True, False]
     monkeypatch.setenv(S.STRIP_UPSAMPLE_ENV, "0")
     on = [S.always_on(torch.device("cuda", i)) for i in range(4)]
     S._card_cap.cache_clear()
@@ -229,13 +224,12 @@ def test_auto_policy_by_card_and_free_vram(monkeypatch):
     assert S.fused_would_not_fit(vae, z)  # 0.09 * 128 * 128 MiB > 75 MiB
     monkeypatch.setattr(vt, "_free_mib", lambda v, zz: (1e6, 1.0))
     assert not S.fused_would_not_fit(vae, z)
-    monkeypatch.setattr(vt, "_free_mib", lambda v, zz: None)  # off CUDA
+    monkeypatch.setattr(vt, "_free_mib", lambda v, zz: None)
     assert not S.fused_would_not_fit(vae, z)
 
 
 def test_kernel_names_resolve_from_module_globals():
-    """Triton 3.3 (admitted by ``runtime_ok``) looks a kernel's names up in its module globals only: a name bound
-    in the factory's closure fails to lower with ``NameError('tl is not defined')`` (CPU, no compile)."""
+    """Triton 3.3 resolves kernel names in module globals only, not closures."""
     pytest.importorskip("triton")
     kernels = [S._residual_kernel()]
     ns = F._kernels()

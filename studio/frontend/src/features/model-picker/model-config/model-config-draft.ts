@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One draft per settings identity, so the two Run settings editors cannot diverge.
-
-// Relative: the hub barrel pulls in React and the download manager.
+// Relative import: the hub barrel pulls in React and the download manager.
 import {
   normalizeGgufVariantIdentity,
   normalizeModelIdentity,
 } from "../../hub/lib/model-identity.ts";
 import type { PerModelConfig } from "./per-model-config";
 
-// The JSON pair keeps "repo:quant" apart from "repo" at "quant".
 function draftStorageKey(
   modelId: string,
   ggufVariant: string | null | undefined,
@@ -23,7 +20,6 @@ function draftStorageKey(
 
 export type ModelConfigExtraArgsEdit = {
   text: string;
-  /** `formatExtraArgs` of the published tokens, to spot an external replacement. */
   source: string;
   loadable?: boolean;
 };
@@ -33,17 +29,13 @@ export type ModelConfigDraftSnapshot = {
   remember: boolean;
   savedRemember: boolean;
   appliedLiveSignature: string;
-  /** The set shown while another is pinned, loaded once; absent follows the stored selection. */
   pickedSet?: string | null;
 };
 
 const drafts = new Map<string, ModelConfigDraftSnapshot>();
 const listeners = new Set<() => void>();
-// Editor refcount: a draft must outlive one editor but not the last.
 const hostCounts = new Map<string, number>();
-// Keyed by the draft, never candidate keys: the two hosts build differently shaped lists.
 const extraArgsHydratedDrafts = new Set<string>();
-// A read may neither replace an edited draft nor re-run over one.
 const editedDrafts = new Set<string>();
 // Shared, or a second editor re-quotes a half-typed line and judges it loadable.
 const extraArgsEditByDraftKey = new Map<string, ModelConfigExtraArgsEdit>();
@@ -75,7 +67,7 @@ export function readModelConfigDraft(
 }
 
 export function retainModelConfigDraft(key: string): () => void {
-  // A fresh editor re-reads: the sidebar host never unmounts while a model is resident. Never over an edit.
+  // A fresh editor re-reads, as the sidebar host may stay mounted; never over an edit.
   if (!editedDrafts.has(key)) {
     extraArgsHydratedDrafts.delete(key);
   }
@@ -159,7 +151,7 @@ export function replaceModelConfigDraft(
   };
   drafts.set(key, next);
   editedDrafts.delete(key);
-  // Token equality cannot tell A -> B -> A from no change, so drop the edit with its value.
+  // Token equality cannot tell A -> B -> A from no change, so drop the edit too.
   extraArgsEditByDraftKey.delete(key);
   notify();
 }

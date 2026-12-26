@@ -125,7 +125,7 @@ test("fit capacity counts only the cards each engine can run", () => {
     ],
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
-  // Hub and recommended-model badges read these; the iGPU's 36 GiB once made it 100.
+  // Hub and recommended-model badges read these.
   for (const info of [hooks.useGpuInfo(), hooks.useInferenceGpuInfo()]) {
     assert.equal(info.memoryTotalGb, 63.72);
     assert.equal(info.deviceCount, 2);

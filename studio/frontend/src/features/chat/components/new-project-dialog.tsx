@@ -87,8 +87,7 @@ export function NewProjectDialog({
   const [createdProject, setCreatedProject] = useState<ProjectRecord | null>(
     null,
   );
-  // A desktop drop reaches `staged` only once its native registration settles. Creating before
-  // then would upload without the files the user just dropped.
+  // Creating before a desktop drop registers would omit its files.
   const [stagingDrop, setStagingDrop] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
   const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>("default");
@@ -101,12 +100,10 @@ export function NewProjectDialog({
     onCompositionEnd: (event: { timeStamp: number }) =>
       inputImeHandlers(nameImeRef.current).onCompositionEnd(event),
   };
-  // Uploads outlive this component, so a slow one must not yank the user to the new project after
-  // they have navigated away.
+  // Uploads outlive this component; a slow one must not send a user who navigated away to the new project.
   const mounted = useRef(true);
-  // One id per draft, so a retried create lands on the same project instead of a second one.
+  // One id per draft, so a retried create doesn't make a second project.
   const projectId = useRef(crypto.randomUUID());
-  // Single-use grants plus lost responses: reconcile each submit against what was sent vs confirmed.
   const sentLeases = useRef(new Set<string>());
   const appliedLease = useRef<string | null>(null);
   useEffect(() => {
@@ -117,7 +114,6 @@ export function NewProjectDialog({
     };
   }, []);
 
-  // The grant lasts minutes: drop one that lapsed unsent, before a submit could send it dead.
   useEffect(() => {
     const expiresAt = workingFolder?.expiresAtMs;
     if (!workingFolder || !expiresAt) return;
@@ -152,7 +148,6 @@ export function NewProjectDialog({
     appliedLease.current = null;
   }
 
-  // Every close path routes here: a leftover draft would resurface on the next project.
   function close() {
     if (busy || pickingWorkingFolder) return;
     reset();
@@ -183,7 +178,7 @@ export function NewProjectDialog({
         if (token && project.workingFolder) appliedLease.current = token;
         setCreatedProject(project);
       }
-      // A backend predating create-time folders ignores the lease, leaving it unspent.
+      // Older backends ignore the lease at create, leaving it unspent.
       if (token && appliedLease.current !== token) {
         sentLeases.current.add(token);
         project = await setChatProjectWorkingFolder(project.id, token);
@@ -194,7 +189,7 @@ export function NewProjectDialog({
         appliedLease.current = null;
         setCreatedProject(project);
       }
-      // Create sets the mode on insert only, so a retried or recovered draft keeps the first one.
+      // Create sets the mode on insert only, so a retried draft keeps the first one.
       if ((project.memoryMode ?? "default") !== memoryMode) {
         project = await updateStoredChatProject(project.id, { memoryMode });
         setCreatedProject(project);
@@ -206,14 +201,13 @@ export function NewProjectDialog({
             serverFolder.serverPath,
           );
         } catch (pathError) {
-          // The project exists now, so unlock the picker: a retry would send the rejected path again.
+          // A retry would resend the rejected path, so unlock the picker.
           setNeedsReselect(true);
           throw pathError;
         }
         setCreatedProject(project);
       }
-      // Upload before closing so the Sources panel lists them on first fetch.
-      // Folders first: their leases expire in minutes, and uploads can be slow.
+      // Folders first: their leases expire in minutes; uploads can be slow.
       await linkStagedFolders(project.id, folders);
       await uploadStagedSources(project.id, staged);
       if (!mounted.current) return;
@@ -230,14 +224,13 @@ export function NewProjectDialog({
       runtime.setActiveProjectId(project.id);
       navigate({ to: "/chat", search: { project: project.id } });
     } catch (err) {
-      // A replay 400s on a grant its lost first attempt already spent: re-read what was saved.
+      // A replay 400s on a grant the lost first attempt spent, so re-read what was saved.
       if (token && appliedLease.current !== token) {
         const saved = await getChatProject(projectId.current).catch(() => null);
         if (saved) {
           project = saved;
           setCreatedProject(saved);
           notifyChatProjectsUpdated();
-          // With one grant ever sent, a saved folder can only be this one.
           if (saved.workingFolder && sentLeases.current.size === 1) {
             appliedLease.current = token;
           }

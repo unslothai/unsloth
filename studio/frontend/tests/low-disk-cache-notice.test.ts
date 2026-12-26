@@ -128,11 +128,10 @@ test("the notice fetches its own readings rather than waiting to be told", () =>
     ),
     "utf8",
   );
-  // subscribeSystemInfo never fetches, so the notice requests one reading on mount.
+  // subscribeSystemInfo never fetches.
   assert.match(hook, /checkDiskSpace\(\{ force: true \}\)/);
   assert.match(hook, /setLowDiskNotifier\(/);
   assert.match(hook, /toast\.warning\(/);
-  // The description interpolates {free}/{total} bare, so values must carry units.
   assert.match(
     hook,
     /\$\{value >= 100 \? value\.toFixed\(0\) : value\.toFixed\(1\)\} GB/,
@@ -145,7 +144,6 @@ test("the notice fetches its own readings rather than waiting to be told", () =>
 });
 
 test("nothing polls the disk on a timer", () => {
-  // No interval: disk space only changes when something writes.
   for (const file of [
     "../src/features/settings/hooks/use-low-disk-notice.ts",
     "../src/features/settings/low-disk-check.ts",
@@ -164,7 +162,6 @@ test("a download asks the disk on the way past", () => {
     "utf8",
   );
   assert.match(funnel, /import \{ checkDiskSpace \}/);
-  // void, not await: a disk reading must never delay a download.
   assert.match(funnel, /\n  void checkDiskSpace\(\);/);
 
   const check = readFileSync(
@@ -178,7 +175,6 @@ test("a download asks the disk on the way past", () => {
 });
 
 test("a reading that never settles cannot silence the feature for the session", () => {
-  // inFlight is the only slot, so a hung fetch would silence warnings; the read is bounded.
   const check = readFileSync(
     new URL("../src/features/settings/low-disk-check.ts", import.meta.url),
     "utf8",
@@ -192,7 +188,6 @@ test("a reading that never settles cannot silence the feature for the session", 
 });
 
 test("a notifier that throws loses one toast, not the promise and not the session", () => {
-  // The crossing is recorded before the notifier runs, so a throw must be caught.
   const check = readFileSync(
     new URL("../src/features/settings/low-disk-check.ts", import.meta.url),
     "utf8",
@@ -216,7 +211,6 @@ test("a model load asks the disk too, because the backend downloads inside it", 
   const load = api.slice(api.indexOf("export async function loadModel"));
   const body = load.slice(0, load.indexOf("\nexport "));
   assert.match(body, /void checkDiskSpace\(\);/);
-  // Forced after the load so the reading reflects the write.
   assert.match(body, /void checkDiskSpace\(\{ force: true \}\);/);
   assert.ok(
     body.indexOf("} finally {") < body.indexOf("void checkDiskSpace({ force: true })"),
@@ -226,7 +220,7 @@ test("a model load asks the disk too, because the backend downloads inside it", 
 });
 
 test("a training run asks the disk on both sides of the worker's download", () => {
-  // Training pulls models via the worker, bypassing requestStart and loadModel.
+  // Training downloads in the worker, bypassing requestStart and loadModel.
   const api = readFileSync(
     new URL("../src/features/training/api/train-api.ts", import.meta.url),
     "utf8",
@@ -266,13 +260,11 @@ test("the disk route does one syscall and no directory walk", () => {
   );
   assert.ok(route.length > 0, "the disk route is gone");
   assert.match(route, /shutil\.disk_usage/);
-  // Strip comments first so a comment naming these does not fail the check.
   const code = route
     .replace(/"""[\s\S]*?"""/g, "")
     .split("\n")
     .filter((line) => !line.trim().startsWith("#"))
     .join("\n");
-  // Must not walk a multi-gigabyte cache.
   assert.doesNotMatch(code, /os\.walk|scandir|cache_inventory|psutil/);
   // The model cache may be on a different volume from root.
   assert.match(route, /hf_default_cache_dir/);
@@ -325,7 +317,6 @@ test("a forced reading is taken after the request that is already in flight", ()
 });
 
 test("the download that used the space is the one that reports it", () => {
-  // finalize is the single terminal path for complete, cancelled and error.
   const loop = readFileSync(
     new URL("../src/features/hub/download-manager/poll-loop.ts", import.meta.url),
     "utf8",
@@ -343,7 +334,6 @@ test("the download that used the space is the one that reports it", () => {
 });
 
 test("the notice is owner only, because its action is", () => {
-  // resources is owner-only, so managed accounts must not get a toast pointing there.
   const hook = readFileSync(
     new URL(
       "../src/features/settings/hooks/use-low-disk-notice.ts",
@@ -377,8 +367,7 @@ test("the notice is owner only, because its action is", () => {
 });
 
 test("a reading with no notifier registered does not spend the crossing", () => {
-  // observeDiskPressure records the level, so running it without a listener swallows
-  // the owner's later warning.
+  // Observing without a listener records the level and swallows the later warning.
   const check = readFileSync(
     new URL("../src/features/settings/low-disk-check.ts", import.meta.url),
     "utf8",

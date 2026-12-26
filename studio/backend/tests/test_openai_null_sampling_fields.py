@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A JSON null in a field OpenAI's chat schema marks nullable parses like the field left out."""
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,7 +13,7 @@ from utils.inference import inference_config
 
 from .llama_backend_double import FakeLlamaCppBackend
 
-# Nullable in OpenAI's schema and typed non-Optional here; spelled out so the test is its own list.
+# Nullable in OpenAI's schema but non-Optional here; listed so the test has its own copy.
 NULL_IS_OMITTED = ("stream", "temperature", "top_p", "presence_penalty", "frequency_penalty")
 MESSAGES = [{"role": "user", "content": "Why is the sky blue?"}]
 OMITTED = ChatCompletionRequest.model_validate({"messages": MESSAGES})
@@ -120,7 +118,7 @@ def test_a_bad_value_is_still_rejected(field, value):
         {},
         {"model": "gpt-x", "stream": False, "temperature": 0.6, "top_p": 0.95},
         {"temperature": 0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
-        # Nullable already, where null is a value the route reads: these stay "sent".
+        # Already nullable, and the route reads null, so these stay "sent".
         {"max_tokens": None, "stop": None, "seed": None, "n": None, "logprobs": None},
         {"tools": None, "tool_choice": None, "response_format": None, "stream_options": None},
         {"use_adapter": None, "enable_thinking": None, "bypass_permissions": None},
@@ -162,7 +160,7 @@ SAMPLING_KWARGS = (
     "frequency_penalty",
     "max_tokens",
 )
-# Unlike every field default, so a null filled with the default instead of dropped shows.
+# Differs from field defaults, so a null filled with the default shows.
 RECOMMENDED = {"temperature": 0.33, "top_p": 0.44, "presence_penalty": 0.55}
 
 
@@ -182,7 +180,6 @@ class _RecordingBackend(FakeLlamaCppBackend):
 
 @pytest.fixture
 def chat(monkeypatch):
-    """POST /v1/chat/completions on the real router; answers (response, sampling the backend got)."""
     backend = _RecordingBackend()
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda payload: False)

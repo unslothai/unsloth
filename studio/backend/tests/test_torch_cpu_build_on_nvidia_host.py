@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-only torch must still report nvidia-smi cards in physical_devices, never in devices."""
-
 from __future__ import annotations
 
 import inspect
@@ -25,8 +23,7 @@ def _shared_setup_1(monkeypatch, tmp_path):
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
-    # TORCH_IMPORT_ERROR is a global _has_torch() sets; when non-None the readers go to disk.
-    # A sibling may leave it set for the xdist worker, so pin it.
+    # A sibling may leave hw.TORCH_IMPORT_ERROR set on the xdist worker, and readers then go to disk.
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", None)
     monkeypatch.setattr(hw.sys, "prefix", str(tmp_path))
     return sys
@@ -46,7 +43,6 @@ def _shared_setup_3(monkeypatch):
     monkeypatch.setattr(nvidia.subprocess, "run", _hang)
 
 
-# nvidia-smi rows for User A's box: two A4000s, the second carrying a comma in its name.
 _TWO_A4000_ROWS = "\n".join(
     [
         "0, NVIDIA RTX A4000, 16376",
@@ -56,7 +52,6 @@ _TWO_A4000_ROWS = "\n".join(
 
 
 def _fake_torch(vendor: str):
-    """Fake torch: cpu (PyPI Windows default), cuda_dead (a cu124 wheel that will not start), cuda."""
     torch = types.ModuleType("torch")
     if vendor == "cpu":
         torch.version = SimpleNamespace(hip = None, cuda = None)
@@ -84,8 +79,6 @@ def _smi(
     returncode: int = 0,
     raises: "type[BaseException] | None" = None,
 ):
-    """Fakes nvidia-smi at the subprocess boundary and the procfs count, which the CLI falls back to."""
-
     def _run(*_args, **_kwargs):
         # FileNotFoundError is an answer (non-NVIDIA host); a nonzero exit is a failed probe.
         if raises is not None:
@@ -98,32 +91,26 @@ def _smi(
 
 @pytest.fixture(autouse = True)
 def _no_inherited_visibility_mask(monkeypatch):
-    """An emptied mask is a deliberate CPU pin and suppresses the whole report, so a
-    runner that exports one (a GPU-partitioning CI job) would silently void these."""
+    """An emptied GPU mask exported by the runner is a CPU pin and would silently void these tests."""
     for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def _not_a_jetson(monkeypatch):
-    """A pre-CUDA-13 Jetson treats an automatic cpu record as chosen, so running the suite on one would
-    flip every unpinned-cpu assertion here. The Jetson cells live in test_chat_only_reason.py."""
+    """A pre-CUDA-13 Jetson treats an automatic cpu record as chosen, flipping unpinned-cpu assertions."""
     from utils import tegra as tegra_mod
     monkeypatch.setattr(tegra_mod, "tegra_before_cuda13", lambda: False)
 
 
 @pytest.fixture(autouse = True)
 def _no_carried_over_torch_measurement(monkeypatch):
-    """The torch snapshot is cached with a TTL, so one test's fake host would answer
-    for the next one. Both caches start empty here, as they do in a fresh process."""
     monkeypatch.setattr(hw, "_torch_build_snapshot_cache", None)
     monkeypatch.setattr(hw, "_physical_gpu_inventory_cache", None)
 
 
 @pytest.fixture(autouse = True)
 def _no_background_inventory_refresh(monkeypatch):
-    """Stubs the background refresh Thread so a non-blocking read cannot probe the real host mid-test."""
-
     class _NoThread:
         def __init__(self, *args, **kwargs):
             pass
@@ -137,17 +124,14 @@ def _no_background_inventory_refresh(monkeypatch):
 
 @pytest.fixture
 def cpu_torch_on_an_nvidia_host(monkeypatch):
-    """torch reports no accelerator; nvidia-smi lists two A4000s."""
     monkeypatch.setitem(__import__("sys").modules, "torch", _fake_torch("cpu"))
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", None)
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
-    # Cached for 60s, so a test that did not clear it would read the real host's answer.
     _smi(monkeypatch, _TWO_A4000_ROWS)
 
 
 def test_a_card_whose_capacity_is_unreported_is_still_a_card(monkeypatch):
-    """A card whose memory.total reads [N/A] is still a card; dropping the row lost its mismatch."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hw, "_physical_gpu_inventory_cache", None)
     _smi(monkeypatch, "0, NVIDIA RTX A4000, [N/A]\n1, NVIDIA RTX A4000, 16376\n")
@@ -194,7 +178,7 @@ def test_a_probe_that_cannot_answer_returns_a_result_rather_than_raising(
             raise failure
 
         monkeypatch.setattr(nvidia.subprocess, "run", _raise)
-    # Runs on a real NVIDIA host, so procfs is pinned to zero GPUs to simulate no driver.
+    # Procfs is pinned to zero GPUs because this may run on a real NVIDIA host.
     monkeypatch.setattr(nvidia, "_linux_nvidia_procfs_gpu_count", lambda: 0)
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
 
@@ -213,7 +197,6 @@ def test_a_probe_that_cannot_answer_returns_a_result_rather_than_raising(
 
 
 def test_the_windows_amd_adapters_are_inventoried_too(monkeypatch):
-    # No vendor CLI is guaranteed on Windows AMD, so the DirectX registry map is the source.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     _smi(monkeypatch, "", returncode = 9)
     monkeypatch.setattr(
@@ -277,7 +260,6 @@ def test_an_untagged_wheel_is_only_a_cpu_build_when_it_names_no_runtime(monkeypa
 @pytest.mark.parametrize("var", ["CUDA_VISIBLE_DEVICES"])
 @pytest.mark.parametrize("mask", ["", " ", "-1"])
 def test_a_deliberately_emptied_mask_is_not_a_broken_install(monkeypatch, var, mask):
-    # Masked GPUs look like torch seeing none while nvidia-smi sees all, with nothing broken.
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cuda_dead"))
@@ -305,7 +287,6 @@ def test_a_runtime_that_raises_on_its_own_probe_counts_as_unavailable(monkeypatc
 
 
 def _detect(monkeypatch):
-    """Run one detection pass with the globals restored afterwards."""
     for name, value in (
         ("DEVICE", None),
         ("CHAT_ONLY", True),
@@ -348,8 +329,6 @@ def test_a_host_that_really_has_no_gpu_still_reads_no_gpu(monkeypatch):
 
 
 def test_a_card_that_goes_away_leaves_a_cpu_training_host(monkeypatch, cpu_torch_on_an_nvidia_host):
-    """The refreshed verdict drops a detached card's mismatch, and the host then trains on CPU (the
-    worker re-detects); a card that comes back takes Train away again."""
     _detect(monkeypatch)
     assert hw.CHAT_ONLY_REASON == "torch_cpu_build"
     monkeypatch.setattr(hw, "get_physical_gpu_inventory", lambda **_kw: {"devices": []})
@@ -369,7 +348,6 @@ def test_a_healthy_cuda_host_reports_no_mismatch_at_all(monkeypatch):
 
 
 def _system_gpu_info(monkeypatch):
-    """(gpu, inference_gpu) from main, with the real visibility probe in place."""
     monkeypatch.setattr(
         hardware_pkg,
         "get_visible_gpu_utilization",
@@ -378,7 +356,7 @@ def _system_gpu_info(monkeypatch):
     monkeypatch.setattr(hardware_pkg, "get_vulkan_inference_gpu_info", lambda: None)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
     monkeypatch.setattr(main, "_system_gpu_cache", None)
-    # The mismatch report reads the inventory non-blocking (polled every 3s); warm it.
+    # The mismatch report reads the inventory non-blocking, so warm it first.
     hw.get_physical_gpu_inventory()
     hw.torch_build_snapshot()
     return main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
@@ -389,7 +367,6 @@ def test_the_system_endpoint_names_the_cards_without_offering_them(
 ):
     gpu, _inference_gpu = _system_gpu_info(monkeypatch)
 
-    # `devices` is the runtime-usable list fit budgets and the training picker use.
     assert gpu["devices"] == []
     assert gpu["available"] is False
 
@@ -422,7 +399,6 @@ def test_a_cpu_host_with_no_cards_publishes_neither_field(monkeypatch):
 
 @pytest.mark.parametrize("local", ["cpu", "cpu.cxx11.abi", "cpu.cxx11abi", "CPU"])
 def test_extended_cpu_local_tags_are_still_cpu_builds(monkeypatch, local):
-    """CPU wheels with a local tag suffix still count as CPU builds, not as broken CUDA wheels."""
     import sys
 
     wheel = _fake_torch("cpu")
@@ -441,7 +417,6 @@ def test_a_cuda_local_tag_is_not_mistaken_for_a_cpu_one(monkeypatch):
 
 
 def test_export_and_video_stop_saying_no_accelerator_was_found(monkeypatch):
-    """Export and Video show this message verbatim, so it must agree with the System tab's inventory."""
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cpu_build")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "2.11.0+cpu")
@@ -471,7 +446,7 @@ def test_export_and_video_stop_saying_no_accelerator_was_found(monkeypatch):
 
 def test_a_genuinely_gpu_less_host_keeps_the_old_wording(monkeypatch):
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU)
-    # Real NVIDIA box: without these stubs the refresh sees the GPU this test pretends away.
+    # These stubs stop the refresh seeing a real NVIDIA box's GPU.
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "_torch_reports_a_usable_accelerator", lambda: False)
     monkeypatch.setattr(hw, "classify_torch_build", lambda **_kw: None)
@@ -491,7 +466,6 @@ def test_a_genuinely_gpu_less_host_keeps_the_old_wording(monkeypatch):
 
 
 def test_nvidia_smi_is_resolved_from_the_standard_windows_locations(monkeypatch):
-    """nvidia-smi can be off PATH after a driver install, so the standard Windows locations are tried."""
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Windows")
     monkeypatch.setattr(nvidia.shutil, "which", lambda _name: None)
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
@@ -523,7 +497,6 @@ def test_path_resolution_is_a_no_op_off_windows_and_when_path_has_it(monkeypatch
 @pytest.mark.parametrize("mask", ["", " ", "-1"])
 @pytest.mark.parametrize("var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
 def test_a_hip_mask_only_counts_where_it_can_hide_something(monkeypatch, var, mask):
-    """A HIP or ROCR mask counts only where it can hide an AMD card; a stray one cannot silence it."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cuda_dead"))
@@ -576,7 +549,6 @@ def test_an_inventory_that_answers_nothing_keeps_every_mask(monkeypatch):
 
 
 def test_a_deliberate_cpu_install_is_not_reported_as_broken(monkeypatch, tmp_path):
-    """A deliberate /cpu pin on a GPU host is supported, so it must not be offered a repair."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -639,7 +611,6 @@ def test_a_dead_accelerator_wheel_is_unaffected_by_a_cpu_record(monkeypatch, tmp
 
 
 def test_linux_amd_and_intel_cards_are_inventoried_from_sysfs(monkeypatch, tmp_path):
-    """AMD/Linux host where cards come from sysfs, not amd-smi, since the ROCm install is under test."""
     drm = tmp_path / "drm"
     for name, vendor, vram in (
         ("card0", "0x1002\n", str(16 * 1024**3)),
@@ -686,7 +657,6 @@ def test_the_sysfs_probe_is_silent_where_there_is_no_sysfs(monkeypatch):
 
 
 def test_a_token_authenticated_cpu_pin_is_still_a_cpu_pin(monkeypatch, tmp_path):
-    """A cpu index pin with a credential in its query string is still a deliberate cpu pin."""
     sys = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY", raising = False)
 
@@ -718,7 +688,6 @@ def test_the_leaf_reader_matches_the_installers(url, leaf):
 
 
 def test_the_chat_only_verdict_follows_the_inventory(monkeypatch):
-    """The chat-only verdict must follow the 60s inventory TTL, not freeze until restart."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -738,7 +707,6 @@ def test_the_chat_only_verdict_follows_the_inventory(monkeypatch):
 
 @pytest.mark.parametrize("frozen", ["mlx_unavailable", "detection_failed", "intel_mac", None])
 def test_the_other_verdicts_are_left_exactly_as_detection_set_them(monkeypatch, frozen):
-    # A 60 second probe cannot change these; re-deriving them would fight detect_hardware().
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", frozen)
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "whatever detection recorded")
     monkeypatch.setattr(
@@ -776,7 +744,6 @@ def test_export_and_video_read_the_refreshed_verdict(monkeypatch):
 
 
 def test_windows_intel_adapters_are_inventoried_too(monkeypatch):
-    """Windows Arc adapters must be inventoried too; the registry scan was AMD-only, dropping them."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     _smi(monkeypatch, "", returncode = 9)
     monkeypatch.setattr(
@@ -807,7 +774,6 @@ def test_windows_intel_adapters_are_inventoried_too(monkeypatch):
 
 
 def test_a_transient_probe_failure_does_not_retire_a_settled_mismatch(monkeypatch):
-    """A timed-out nvidia-smi is not the GPU going away; it must not retire a settled mismatch."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cpu_build")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "2.11.0+cpu")
     monkeypatch.setattr(hw, "classify_torch_build", lambda **_kw: "torch_cpu_build")
@@ -829,7 +795,6 @@ def test_a_transient_probe_failure_does_not_retire_a_settled_mismatch(monkeypatc
 
 
 def test_only_uncertainty_about_the_mismatched_vendor_holds_the_verdict(monkeypatch):
-    """Only uncertainty about the mismatched vendor holds a verdict; other broken probes do not."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cpu_build")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "2.11.0+cpu")
     monkeypatch.setattr(hw, "CHAT_ONLY_MISMATCH_VENDORS", frozenset({"amd"}))
@@ -855,13 +820,12 @@ def test_only_uncertainty_about_the_mismatched_vendor_holds_the_verdict(monkeypa
     _inventory(["amd"])
     assert hw.current_chat_only_verdict() == ("torch_cpu_build", "2.11.0+cpu")
 
-    # An empty inventory is a cold cache, silent about who failed to answer, not an all-clear.
+    # An empty inventory is a cold cache, not an all-clear.
     _inventory([])
     assert hw.current_chat_only_verdict() == ("torch_cpu_build", "2.11.0+cpu")
 
 
 def test_the_recorded_vendors_follow_the_mismatch_when_it_moves(monkeypatch):
-    """The recorded mismatch vendors must follow the mismatch when it moves to another vendor."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cpu_build")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "2.11.0+cpu")
     monkeypatch.setattr(hw, "CHAT_ONLY_MISMATCH_VENDORS", frozenset({"amd"}))
@@ -895,7 +859,6 @@ def test_the_recorded_vendors_follow_the_mismatch_when_it_moves(monkeypatch):
 
 
 def test_the_health_path_never_waits_on_the_gpu_probe(monkeypatch):
-    """/api/health and /api/liveness must never wait on the GPU probe, which can hang for seconds."""
     import sys
 
     calls = {"blocking": 0, "threads": 0}
@@ -990,7 +953,6 @@ def test_a_process_that_cannot_start_a_thread_keeps_the_stale_answer(monkeypatch
 
 
 def test_a_stale_registry_record_is_not_reported_as_a_gpu(monkeypatch):
-    """A stale DirectX registry record must only relabel a live adapter, never add a GPU."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     _smi(monkeypatch, "", returncode = 9)
     monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: ["Microsoft Basic Display"])
@@ -1042,7 +1004,6 @@ def test_the_registry_to_live_join_matches_setup_ps1(registry, live, matched):
 
 
 def test_an_ordinary_intel_igpu_does_not_establish_a_mismatch(monkeypatch, tmp_path):
-    """An ordinary Intel iGPU must not establish a mismatch; setup.sh has no Linux XPU autodetect."""
     sys = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY", raising = False)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
@@ -1062,9 +1023,6 @@ def test_an_ordinary_intel_igpu_does_not_establish_a_mismatch(monkeypatch, tmp_p
 def test_an_amd_card_named_only_by_its_marketing_string_establishes_a_mismatch(
     monkeypatch, tmp_path
 ):
-    """With no AdapterFamily from the driver, the name is the only arch source, and a
-    gap in the name table costs both the wheel and the "No visible GPU" panel (#10468).
-    """
     _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.setattr(hw, "_linux_kfd_reports_an_amd_gpu", lambda: False)
 
@@ -1076,7 +1034,7 @@ def test_an_amd_card_named_only_by_its_marketing_string_establishes_a_mismatch(
     for device in covered:
         assert hw._devices_that_can_establish_a_mismatch([device]) == [device], device["name"]
 
-    # RDNA 1: declined on Linux (same CPU wheel), repairable on Windows (#11755).
+    # RDNA 1 is declined on Linux but repairable on Windows (#11755).
     rdna1 = [{"vendor": "amd", "name": "AMD Radeon RX 5700 XT", "index": 0, "gfx_candidates": []}]
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     assert hw._devices_that_can_establish_a_mismatch(rdna1) == []
@@ -1107,7 +1065,6 @@ def test_a_nameless_intel_card_counts_once_xpu_was_actually_chosen(monkeypatch, 
 
 
 def test_a_leaked_import_error_is_what_stops_the_fake_torch_being_read(monkeypatch, tmp_path):
-    """Pins TORCH_IMPORT_ERROR: a leaked import error from another test hides the fake +xpu torch."""
     sys = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY", raising = False)
@@ -1129,14 +1086,13 @@ def test_a_leaked_import_error_is_what_stops_the_fake_torch_being_read(monkeypat
     assert hw._torch_reports_an_xpu_runtime() is True
     assert hw._devices_that_can_establish_a_mismatch(nameless) == nameless
 
-    # Exactly what a sibling's _has_torch() leaves behind, and the verdict inverts.
+    # A sibling test's _has_torch() can leave exactly this behind.
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", "OSError('undefined symbol: cudaGetDeviceCount')")
     assert hw._torch_reports_an_xpu_runtime() is False
     assert hw._devices_that_can_establish_a_mismatch(nameless) == []
 
 
 def test_an_accelerator_that_came_back_retires_the_cached_verdict(monkeypatch):
-    """A returning accelerator must retire the cached reason and detail, or Train and Export stay off."""
     import sys
 
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cuda_unavailable")
@@ -1173,7 +1129,6 @@ def test_a_host_whose_accelerator_never_came_back_is_not_re_detected(monkeypatch
 
 
 def test_a_healthy_xpu_wheel_is_not_called_unavailable(monkeypatch):
-    """A healthy +xpu wheel must not read as unavailable; CUDA-only checks kept Intel hosts chat-only."""
     import sys
 
     xpu = _fake_torch("cuda_dead")
@@ -1211,7 +1166,7 @@ def test_an_emptied_xpu_mask_is_a_deliberate_hide(monkeypatch, mask):
 
 @pytest.mark.parametrize("mask", ["", "default"])
 def test_an_empty_or_default_xpu_mask_hides_nothing(monkeypatch, mask):
-    """Level Zero reads "" and "default" as no mask (isAffinityMaskSet): every Intel GPU stays visible."""
+    """Level Zero reads "" and "default" as no mask (isAffinityMaskSet)."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cuda_dead"))
@@ -1239,7 +1194,6 @@ def test_the_xpu_mask_is_ignored_on_an_nvidia_only_host(monkeypatch):
 
 
 def test_duplicate_registry_records_are_claimed_one_to_one(monkeypatch):
-    """Registry records claim live adapters one-to-one, so one removed card is not counted twice."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     _smi(monkeypatch, "", raises = FileNotFoundError)
     monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: ["AMD Radeon RX 7900 XT"])
@@ -1286,7 +1240,6 @@ def test_both_records_survive_when_both_cards_are_live(monkeypatch):
 
 
 def test_the_live_scan_stops_on_a_cim_failure_rather_than_reporting_none(monkeypatch):
-    """The Windows live scan must stop on a CIM failure; SilentlyContinue would report no adapters."""
     source = inspect.getsource(hw._windows_live_adapter_names)
     command = "".join(line for line in source.splitlines() if not line.strip().startswith("#"))
     assert "SilentlyContinue" not in command
@@ -1294,8 +1247,6 @@ def test_the_live_scan_stops_on_a_cim_failure_rather_than_reporting_none(monkeyp
 
 
 def test_a_missing_nvidia_smi_does_not_warn_every_refresh(monkeypatch, capsys):
-    """A missing nvidia-smi is normal on CPU-only, AMD and Intel hosts; do not warn every refresh."""
-
     _shared_setup_2(monkeypatch)
     capsys.readouterr()
     assert (
@@ -1310,7 +1261,6 @@ def test_a_missing_nvidia_smi_does_not_warn_every_refresh(monkeypatch, capsys):
 
 
 def test_the_recovery_actually_starts_a_detection_pass(monkeypatch):
-    """Recovery must start a detection pass, since DEVICE stays set and the old snapshot is reused."""
     import sys
 
     calls = []
@@ -1331,13 +1281,12 @@ def test_the_recovery_actually_starts_a_detection_pass(monkeypatch):
 
 
 def test_the_system_mismatch_report_does_not_block(monkeypatch):
-    # /api/system is polled every 3s under _system_gpu_cache_lock; a hung nvidia-smi blocks all.
+    # /api/system is polled under _system_gpu_cache_lock, so a hung nvidia-smi would block all.
     source = inspect.getsource(hw._torch_gpu_mismatch_report)
     assert "get_physical_gpu_inventory(block=False)" in source.replace(" ", "")
 
 
 def test_an_unimportable_torch_still_reports_the_cards(monkeypatch, tmp_path):
-    """A CUDA wheel whose runtime will not load must still report its cards, or System shows no GPU."""
     import importlib.abc
     import importlib.util
     import sys
@@ -1365,8 +1314,7 @@ def test_an_unimportable_torch_still_reports_the_cards(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "meta_path", [_Finder(), *sys.meta_path])
     # _has_torch() sets hw.TORCH_IMPORT_ERROR; snapshot-restore it for later tests.
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", hw.TORCH_IMPORT_ERROR)
-    # _has_torch() is NOT forced here: it reports False for a wheel that will not import,
-    # and the early return on it used to keep this host from the on-disk fallback below.
+    # _has_torch() is not forced: it reports False for a wheel that will not import.
     assert hw._has_torch() is False, "the premise: an unimportable torch reads as absent"
 
     monkeypatch.setattr(hw, "_installed_torch_label_on_disk", lambda: "2.6.0+cu124")
@@ -1404,7 +1352,6 @@ def test_the_disk_label_reader_needs_no_interpreter(tmp_path):
 
 
 def test_an_untagged_xpu_build_is_not_called_a_cpu_wheel(monkeypatch):
-    """torch.version.xpu marks an untagged XPU build, which must not be called a CPU wheel."""
     import sys
 
     torch = types.ModuleType("torch")
@@ -1420,7 +1367,6 @@ def test_an_untagged_xpu_build_is_not_called_a_cpu_wheel(monkeypatch):
 
 
 def test_the_health_path_never_imports_torch_inline(monkeypatch):
-    """The health path must not import torch inline, since CUDA and XPU probes can block for a while."""
     calls = {"probes": 0, "threads": 0}
 
     def _classify(**_kw):
@@ -1455,7 +1401,6 @@ def test_the_health_path_never_imports_torch_inline(monkeypatch):
 
 
 def test_a_recovery_re_measures_torch_rather_than_reusing_the_old_answer(monkeypatch):
-    """A recovery must re-measure torch, not reuse the snapshot that said the accelerator was missing."""
     import sys
 
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "torch_cuda_unavailable")
@@ -1476,13 +1421,6 @@ def test_a_recovery_re_measures_torch_rather_than_reusing_the_old_answer(monkeyp
 
 
 def test_a_vendor_mask_does_not_hide_another_vendors_card(monkeypatch):
-    """A hybrid NVIDIA + Arc host with ZE_AFFINITY_MASK="-1".
-
-    The mask hides the Arc and nothing else, but it was cancelling the whole
-    classification, so a CPU-only wheel went unreported for the NVIDIA card the user
-    never masked. The Arc still has to drop out of the mismatch inventory: it is
-    hidden on purpose, and counting it would offer a repair for a chosen configuration.
-    """
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -1518,7 +1456,6 @@ def test_an_intel_only_host_still_reads_an_emptied_ze_mask_as_deliberate(monkeyp
 
 
 def test_an_untagged_conda_cuda_build_that_will_not_import_is_not_a_cpu_wheel(monkeypatch):
-    """Reads torch.version on the failure path too, since an untagged CUDA build is not a CPU wheel."""
     monkeypatch.setattr(hw, "_installed_torch_label_on_disk", lambda: "2.9.1")
     monkeypatch.setattr(
         hw, "_installed_torch_markers_on_disk", lambda: {"cuda": "12.8", "hip": None, "xpu": None}
@@ -1575,7 +1512,6 @@ def test_the_marker_reader_parses_both_shapes_torch_has_shipped(tmp_path):
 
 
 def test_an_unimportable_gpu_wheel_is_a_mismatch_rather_than_a_detection_failure():
-    """An unimportable GPU wheel must reach classification as a mismatch: detection_failed is frozen."""
     import pathlib
 
     source = pathlib.Path(hw.__file__).read_text(encoding = "utf-8")
@@ -1620,7 +1556,6 @@ def test_the_mismatch_verdict_names_the_wheel_it_could_not_import(monkeypatch):
 
 
 def test_cuda_visible_devices_masks_an_amd_host_too(monkeypatch):
-    """HIP honours CUDA_VISIBLE_DEVICES too, so an AMD host masked by it is not a broken install."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -1639,7 +1574,6 @@ def test_cuda_visible_devices_masks_an_amd_host_too(monkeypatch):
 
 
 def test_the_health_path_never_retries_a_failed_torch_import(monkeypatch):
-    """Health paths must not call _torch_version_label(), which imports torch and reruns a failed load."""
     calls = {"n": 0}
 
     def _label():
@@ -1675,7 +1609,6 @@ def test_the_health_path_never_retries_a_failed_torch_import(monkeypatch):
 
 
 def test_an_amd_card_the_installers_decline_is_not_a_broken_install(monkeypatch):
-    """ROCm wheels ship only for RDNA 2 and newer, so an unsupported AMD card is not a broken install."""
     monkeypatch.setattr(hw, "_expected_rocm_flavor_was_chosen", lambda: False)
     monkeypatch.setattr(hw, "_torch_reports_a_hip_runtime", lambda: False)
 
@@ -1694,7 +1627,6 @@ def test_an_amd_card_the_installers_decline_is_not_a_broken_install(monkeypatch)
 
 
 def test_a_rocm_expectation_outranks_the_arch_table(monkeypatch):
-    """If this install asked for a ROCm wheel, its absence is a fault either way."""
     monkeypatch.setattr(hw, "_torch_reports_a_hip_runtime", lambda: False)
     monkeypatch.setattr(hw, "_expected_rocm_flavor_was_chosen", lambda: True)
     old = [{"vendor": "amd", "gfx_candidates": ["gfx803"]}]
@@ -1706,7 +1638,6 @@ def test_a_rocm_expectation_outranks_the_arch_table(monkeypatch):
 
 
 def test_the_supported_arch_set_matches_the_installer(monkeypatch):
-    """The supported gfx set must match install.sh's _amd_arch_index_family_for_gfx in both directions."""
     import pathlib
     import re
 
@@ -1732,8 +1663,6 @@ def test_the_supported_arch_set_matches_the_installer(monkeypatch):
 
 
 def test_the_gfx_probe_answers_nothing_without_a_rocm_userspace(monkeypatch):
-    """No rocminfo and no amd-smi is the common case on the host in question."""
-
     def _missing(*_a, **_k):
         raise FileNotFoundError("rocminfo")
 
@@ -1749,7 +1678,6 @@ def test_the_gfx_probe_answers_nothing_without_a_rocm_userspace(monkeypatch):
 
 
 def test_a_cold_start_measures_the_inventory_before_honouring_a_mask(monkeypatch):
-    """An irrelevant empty mask must not decide a cold-cache verdict; measure the inventory first."""
     import sys
 
     probes = {"n": 0}
@@ -1776,8 +1704,6 @@ def test_a_cold_start_measures_the_inventory_before_honouring_a_mask(monkeypatch
 
 
 def test_an_absent_nvidia_smi_is_an_answer_not_a_failed_probe(monkeypatch):
-    """An absent nvidia-smi is an answer, not a failed probe, or a detached AMD mismatch never clears."""
-
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(nvidia, "_linux_nvidia_procfs_gpu_count", lambda: 0)
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
@@ -1803,7 +1729,6 @@ def test_an_absent_nvidia_smi_is_an_answer_not_a_failed_probe(monkeypatch):
 
 
 def test_a_second_recovery_can_still_ask_for_a_pass(monkeypatch):
-    """The redetection guard clears per pass, not per process, so a later recovery can ask again."""
     import sys
 
     monkeypatch.setattr(hw, "_REDETECTION_REQUESTED", False)
@@ -1835,7 +1760,6 @@ def test_a_second_recovery_can_still_ask_for_a_pass(monkeypatch):
 
 
 def test_one_capability_response_describes_one_host(monkeypatch):
-    """Reason and message in one capability response must come from one verdict read, not three."""
     verdicts = [
         ("torch_cpu_build", "2.11.0+cpu"),
         ("no_gpu", None),
@@ -1862,7 +1786,7 @@ def _hardware_source() -> str:
 
 
 def test_the_hardware_module_loads_without_the_rest_of_the_package(tmp_path):
-    """The module must load under a stub-only tree, so it may not import other utils at top level."""
+    """The module must load under a stub-only tree, so no other utils imports at top level."""
     import pathlib
     import re as _re
 
@@ -1879,8 +1803,6 @@ def test_the_hardware_module_loads_without_the_rest_of_the_package(tmp_path):
 
 
 def test_a_driver_without_the_cli_still_reports_its_cards(monkeypatch):
-    """Counts /proc/driver/nvidia/gpus even when nvidia-smi fails, matching the installer's fallback."""
-
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(nvidia, "_linux_nvidia_procfs_gpu_count", lambda: 2)
 
@@ -1894,7 +1816,6 @@ def test_a_driver_without_the_cli_still_reports_its_cards(monkeypatch):
 
 
 def test_a_kfd_confirmed_amd_card_stays_eligible(monkeypatch):
-    """A KFD-confirmed AMD card stays eligible with no rocminfo or amd-smi; the installer repairs it."""
     monkeypatch.setattr(hw, "_expected_rocm_flavor_was_chosen", lambda: False)
     monkeypatch.setattr(hw, "_torch_reports_a_hip_runtime", lambda: False)
     unnamed = [{"vendor": "amd"}]
@@ -1913,7 +1834,7 @@ def test_a_kfd_confirmed_amd_card_stays_eligible(monkeypatch):
 
 
 def test_the_kfd_probe_rejects_a_non_amd_node(monkeypatch, tmp_path):
-    """NVIDIA kernel modules register KFD nodes with vendor 4318, so only vendor 4098 is AMD."""
+    """KFD vendor_id 4098 is AMD; 4318 is NVIDIA."""
     nodes = tmp_path / "nodes"
     for name, gpu_id, vendor in (("0", "0", "4098"), ("1", "5555", "4318")):
         node = nodes / name
@@ -1943,7 +1864,7 @@ def test_the_kfd_probe_rejects_a_non_amd_node(monkeypatch, tmp_path):
 
 
 def test_the_installer_records_who_named_the_flavor(tmp_path, monkeypatch):
-    """The manifest must record who chose the flavor, as UNSLOTH_EXPECTED_TORCH_TAG is set for auto too."""
+    """UNSLOTH_EXPECTED_TORCH_TAG is set for auto too, so the manifest records who chose."""
     import importlib.util
     import pathlib
 
@@ -1979,7 +1900,6 @@ def test_the_installer_records_who_named_the_flavor(tmp_path, monkeypatch):
 
 
 def test_a_vendor_that_did_not_answer_keeps_the_inventory_unknown(monkeypatch):
-    """An unanswered vendor must keep the inventory unknown rather than downgrade to no_gpu."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
         hw,
@@ -2003,7 +1923,6 @@ def test_a_vendor_that_did_not_answer_keeps_the_inventory_unknown(monkeypatch):
 
 
 def test_a_stale_registry_record_cannot_claim_a_longer_named_live_card(monkeypatch):
-    """A stale 'RX 7900 XT' record must not claim the live 'RX 7900 XTX' by prefix match."""
     live = ["AMD Radeon RX 7900 XTX"]
     assert hw._claim_live_adapter("AMD Radeon RX 7900 XTX", live) == 0
 
@@ -2011,14 +1930,12 @@ def test_a_stale_registry_record_cannot_claim_a_longer_named_live_card(monkeypat
     assert both[hw._claim_live_adapter("AMD Radeon RX 7900 XT", both)] == "AMD Radeon RX 7900 XT"
     assert both[hw._claim_live_adapter("AMD Radeon RX 7900 XTX", both)] == "AMD Radeon RX 7900 XTX"
 
-    # The prefix rule still has to work: the registry description and the WMI display name
-    # spell the same card differently, and one is routinely a prefix of the other.
+    # Registry and WMI names differ for one card, and one is routinely a prefix of the other.
     assert hw._claim_live_adapter("AMD Radeon RX 7900 XTX", ["AMD Radeon RX 7900 XTX 24GB"]) == 0
     assert hw._claim_live_adapter("Something Else", live) is None
 
 
 def test_a_broken_nvidia_smi_still_reports_the_kernel_driver_cards(monkeypatch):
-    """A nvidia-smi that times out or exits non-zero must still count cards the kernel driver reports."""
     monkeypatch.setattr(nvidia, "_linux_nvidia_procfs_gpu_count", lambda: 1)
 
     _shared_setup_3(monkeypatch)
@@ -2038,7 +1955,6 @@ def test_a_broken_nvidia_smi_still_reports_the_kernel_driver_cards(monkeypatch):
 
 
 def test_hip_visible_devices_outranks_the_cuda_alias(monkeypatch):
-    """HIP_VISIBLE_DEVICES outranks the alias; an inherited empty CUDA_VISIBLE_DEVICES hides nothing."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -2061,7 +1977,6 @@ def test_hip_visible_devices_outranks_the_cuda_alias(monkeypatch):
 
 
 def test_only_the_highest_priority_mask_that_is_set_decides(monkeypatch):
-    """The first mask that is set decides: HIP_VISIBLE_DEVICES=-1 hides every AMD card regardless."""
     import sys
 
     monkeypatch.setitem(sys.modules, "torch", _fake_torch("cpu"))
@@ -2076,15 +1991,13 @@ def test_only_the_highest_priority_mask_that_is_set_decides(monkeypatch):
     assert hw.classify_torch_build() is None
     assert hw._devices_that_can_establish_a_mismatch(amd) == []
 
-    # The other direction, so this is precedence rather than "an emptied one always wins":
-    # ROCR only decides when HIP is unset, and then a named device is a real expectation.
+    # ROCR decides only when HIP is unset.
     monkeypatch.delenv("HIP_VISIBLE_DEVICES")
     assert hw.classify_torch_build() == "torch_cpu_build"
     assert hw._devices_that_can_establish_a_mismatch(amd) == amd
 
 
 def test_an_unanswerable_refresh_keeps_the_cards_it_already_found(monkeypatch):
-    """A failed nvidia-smi refresh must keep the cards already found, not cache an empty inventory."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hw, "_physical_gpu_inventory_cache", None)
     _smi(monkeypatch, _TWO_A4000_ROWS)
@@ -2102,7 +2015,6 @@ def test_an_unanswerable_refresh_keeps_the_cards_it_already_found(monkeypatch):
 
 
 def test_a_vendor_that_answered_none_is_allowed_to_lose_its_cards(monkeypatch):
-    """The carry-forward is per unanswered vendor only, so a real removal still lands."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _smi(monkeypatch, _TWO_A4000_ROWS)
     good = hw.get_physical_gpu_inventory()
@@ -2116,7 +2028,6 @@ def test_a_vendor_that_answered_none_is_allowed_to_lose_its_cards(monkeypatch):
 
 
 def test_a_registry_that_cannot_be_read_is_not_a_host_without_adapters(monkeypatch):
-    """`{}` from the DirectX helper covers both, so the inventory has to ask which."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     _smi(monkeypatch, "", raises = FileNotFoundError)
     monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: ["AMD Radeon RX 7900 XT"])
@@ -2136,7 +2047,6 @@ def test_a_registry_that_cannot_be_read_is_not_a_host_without_adapters(monkeypat
 
 
 def test_the_ranking_callers_still_see_an_empty_map(monkeypatch):
-    """Only the inventory asked for the distinction; nothing else changed shape."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_windows_amd_adapter_records_or_none", lambda *a, **k: None)
     assert hw._windows_amd_adapter_records_by_luid() == {}
@@ -2159,7 +2069,6 @@ def test_the_ranking_callers_still_see_an_empty_map(monkeypatch):
 def test_a_windows_adapter_with_no_adapter_family_is_read_from_its_name(
     monkeypatch, name, eligible
 ):
-    """A Windows adapter lacking AdapterFamily is read by name; the KFD fallback is Linux-only."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_linux_kfd_reports_an_amd_gpu", lambda: False)
     device = {"vendor": "amd", "name": name, "source": "directx-registry"}
@@ -2167,7 +2076,6 @@ def test_a_windows_adapter_with_no_adapter_family_is_read_from_its_name(
 
 
 def test_a_named_arch_still_wins_over_the_marketing_name(monkeypatch):
-    """The name table only fills a gap; it never overrides what the driver reported."""
     monkeypatch.setattr(hw, "_linux_kfd_reports_an_amd_gpu", lambda: True)
     assert (
         hw._amd_device_can_establish_a_mismatch(
@@ -2184,8 +2092,7 @@ def test_a_named_arch_still_wins_over_the_marketing_name(monkeypatch):
         ("rocm7", True),
         ("gfx1151", True),
         ("gfx120X-all", True),
-        # Suffixed leaves are custom pins the installer routes verbatim. Reading one as ROCm
-        # waives the supported-architecture filter and calls a deliberate install broken.
+        # Suffixed leaves are custom pins routed verbatim; reading one as ROCm waives the arch filter.
         ("rocm-rel-7.2.1", False),
         ("rocm7.2-private", False),
         ("gfx-mirror", False),
@@ -2200,7 +2107,6 @@ def test_only_the_installers_rocm_families_count_as_a_rocm_choice(monkeypatch, l
 
 
 def test_the_backend_and_the_installer_agree_on_the_family_predicate():
-    """One vocabulary, two files: drift here is a silent behaviour split."""
     for leaf in (
         "rocm6.4",
         "rocm7",
@@ -2217,7 +2123,6 @@ def test_the_backend_and_the_installer_agree_on_the_family_predicate():
 
 
 def _installer_rocm_family(leaf: str) -> bool:
-    """install_python_stack._is_pip_rocm_family_leaf, loaded without importing the module."""
     import ast
     import pathlib
     import re as _re
@@ -2237,7 +2142,6 @@ def _installer_rocm_family(leaf: str) -> bool:
 
 
 def test_a_disk_classified_detection_failure_transitions_when_the_probe_recovers(monkeypatch):
-    """A disk-classified detection failure must become a mismatch once the OS probe recovers."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "detection_failed")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", None)
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", OSError("[WinError 126] cudart64_12.dll"))
@@ -2260,7 +2164,6 @@ def test_a_disk_classified_detection_failure_transitions_when_the_probe_recovers
 
 
 def test_a_detection_failure_never_degrades_into_no_gpu(monkeypatch):
-    """A detection failure must never read as no GPU: that is a claim it never measured."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "detection_failed")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", None)
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", OSError("boom"))
@@ -2278,7 +2181,6 @@ def test_a_detection_failure_never_degrades_into_no_gpu(monkeypatch):
 
 @pytest.mark.parametrize("reason", ["mlx_unavailable", "intel_mac"])
 def test_the_other_frozen_verdicts_stay_frozen(monkeypatch, reason):
-    """Only the disk-classified failure moved; a 60 second probe still cannot speak to these."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "detail")
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", OSError("boom"))
@@ -2286,7 +2188,6 @@ def test_the_other_frozen_verdicts_stay_frozen(monkeypatch, reason):
 
 
 def test_a_detection_failure_with_an_importable_torch_stays_frozen(monkeypatch):
-    """Nothing classified this host, so there is nothing for the inventory to confirm."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "detection_failed")
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", None)
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", None)
@@ -2294,8 +2195,6 @@ def test_a_detection_failure_with_an_importable_torch_stays_frozen(monkeypatch):
 
 
 def test_an_unreadable_drm_walk_is_not_a_host_without_amd_cards(monkeypatch, tmp_path):
-    """An unreadable /sys/class/drm must not read as 'no AMD cards', or known cards drop for a TTL."""
-
     def denied(_root):
         raise PermissionError("EACCES during driver restart")
 
@@ -2305,8 +2204,6 @@ def test_an_unreadable_drm_walk_is_not_a_host_without_amd_cards(monkeypatch, tmp
 
 
 def test_a_host_with_no_drm_subsystem_has_answered(monkeypatch):
-    """Missing is not unreadable: a container or a machine with no DRM said "no cards"."""
-
     def absent(_root):
         raise FileNotFoundError("/sys/class/drm")
 
@@ -2315,7 +2212,6 @@ def test_a_host_with_no_drm_subsystem_has_answered(monkeypatch):
 
 
 def test_a_card_whose_vendor_cannot_be_read_makes_the_walk_partial(monkeypatch):
-    """A partial answer published as a complete one drops that card for a TTL."""
     monkeypatch.setattr(hw.os, "listdir", lambda _root: ["card0"])
     real_open = open
 
@@ -2330,7 +2226,6 @@ def test_a_card_whose_vendor_cannot_be_read_makes_the_walk_partial(monkeypatch):
 
 
 def test_a_cardn_with_no_pci_vendor_is_not_a_lost_card(monkeypatch):
-    """A virtual or platform cardN publishes no vendor file and never was a GPU."""
     monkeypatch.setattr(hw.os, "listdir", lambda _root: ["card0"])
     real_open = open
 
@@ -2355,7 +2250,6 @@ def test_the_inventory_marks_both_sysfs_vendors_unanswered(monkeypatch):
 
 
 def test_a_previously_seen_amd_card_survives_an_unreadable_walk(monkeypatch):
-    """End to end: the distinction is only worth having if the carry-forward uses it."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _smi(monkeypatch, "", raises = FileNotFoundError)
     card = {
@@ -2425,7 +2319,6 @@ def test_the_rocm_and_xpu_helpers_use_the_same_precedence(monkeypatch, helper, u
 
 
 def test_the_backend_precedence_matches_install_sh():
-    """One rule, two languages: install.sh returns on the URL and never reads the family."""
     source = (pathlib.Path(hw.__file__).resolve().parents[4] / "install.sh").read_text(
         encoding = "utf-8"
     )
@@ -2438,10 +2331,9 @@ def test_the_backend_precedence_matches_install_sh():
 
 @pytest.fixture
 def _broken_torch_on_a_gpu_host(monkeypatch):
-    """detect_hardware()'s disk-only branch: torch is installed and will not import."""
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", OSError("[WinError 126]"))
     monkeypatch.setattr(hw, "_installed_torch_label_on_disk", lambda: "2.11.0+cpu")
-    # The real venv's torch DOES carry CUDA markers, and the classifier reads those too.
+    # The real venv's torch may carry CUDA markers, which the classifier also reads.
     monkeypatch.setattr(
         hw, "_installed_torch_markers_on_disk", lambda: {"hip": "", "cuda": "", "xpu": ""}
     )
@@ -2475,7 +2367,6 @@ def test_a_broken_torch_on_an_unpinned_host_still_reports_the_mismatch(
 def test_a_deliberate_cpu_install_is_not_offered_a_gpu_repair(
     monkeypatch, _broken_torch_on_a_gpu_host
 ):
-    """A deliberate CPU install must not be offered a GPU repair; the disk fallback skipped that check."""
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://download.pytorch.org/whl/cpu")
     assert hw._expected_cpu_flavor_was_chosen() is True
 
@@ -2490,7 +2381,6 @@ def test_a_deliberate_cpu_install_is_not_offered_a_gpu_repair(
 
 @pytest.mark.parametrize("reason", ["torch_cpu_build", "torch_cuda_unavailable"])
 def test_the_repair_advice_names_a_route_every_deployment_has(monkeypatch, reason):
-    """Repair advice must name a route every deployment has; the repair row is managed-desktop only."""
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
     monkeypatch.setattr(hw, "CHAT_ONLY_DETAIL", "2.11.0+cpu")
     message = hw._gpu_present_but_unusable_message("export", (reason, "2.11.0+cpu"))
@@ -2505,7 +2395,6 @@ def test_the_repair_advice_names_a_route_every_deployment_has(monkeypatch, reaso
 
 
 def test_the_control_that_advice_points_at_still_has_both_gates():
-    """If either gate is dropped the message could go back to naming Settings alone."""
     source = (
         pathlib.Path(hw.__file__).resolve().parents[3]
         / "frontend"
@@ -2547,7 +2436,7 @@ _NVIDIA_SMI_ONE_CARD = "0, NVIDIA GeForce RTX 4090, 24564\n"
 
 
 def _windows_inventory_scan(monkeypatch, *, amd, intel, live):
-    """Windows host with given registry records per vendor (None = unreadable); counts live scans."""
+    """None records mean the registry was unreadable."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     scans = []
 
@@ -2568,7 +2457,6 @@ def _windows_inventory_scan(monkeypatch, *, amd, intel, live):
 
 @pytest.mark.parametrize("smi", ["nvidia", "absent"])
 def test_windows_live_scan_skipped_without_amd_or_intel_records(monkeypatch, smi):
-    """No DirectX record to corroborate, so the PowerShell WMI scan is never spawned."""
     if smi == "nvidia":
         _smi(monkeypatch, _NVIDIA_SMI_ONE_CARD)
     else:

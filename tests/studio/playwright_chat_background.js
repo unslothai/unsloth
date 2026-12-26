@@ -1,5 +1,5 @@
-// After opening /smoke-chat-background.html on the Vite server:
-// playwright-cli -s=wallpaper run-code --filename=tests/studio/playwright_chat_background.js
+// SPDX-License-Identifier: AGPL-3.0-only
+// Open /smoke-chat-background.html on Vite first.
 async (page) => {
   const check=(ok,message)=>{if(!ok)throw new Error(message);};
   await page.emulateMedia({reducedMotion:'no-preference'});

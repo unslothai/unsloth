@@ -1,51 +1,33 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit int8 image pick on a ROCm RDNA card reads the family's hosted int8 ConvRot DiT as native W8A8 Linears.
-
-CUDA seeds that file as torchao tensors. ROCm has no torchao path (``native_quant_host``), so the planner kept the dense
-bf16 shards and the loader quantised them at load into the native W8A8 ConvRot build. The hosted file holds exactly
-that build (same layers, same g256 rotation, per-row int8 codes and float32 scales), so the same Linears are read from
-it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses any file that is not that build).
-
-Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
-the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
-(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
-the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO
-reads it where its own row picks W8A8 on the compiled tier (FLUX.3 Klein, Z-Image, Qwen-Image-2.1 / Turbo;
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0`` keeps Qwen-Image-2.1 on the at-load build); weight-only families keep the
-dense shards. Only measured archs take the route (``rocm_hosted_int8_archs_for``); other cards keep the at-load build.
-Kill switch ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at
-import."""
+"""The hosted file is W8A8 only, so only loads whose runtime build is W8A8 qualify."""
 
 from __future__ import annotations
 
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
-# ``0`` keeps arch-free rdna_auto_w8a8 families (Qwen-Image-2.1 / Turbo) on the dense at-load AUTO build.
+# ``0`` keeps arch-free rdna_auto_w8a8 families on the dense at-load AUTO build.
 ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
-# ``0``: RDNA4 cards quantise Qwen-Image-2.1's dense shards at load.
 ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8"
 
-# Shared hosted W8A8 base arch (gfx1151); MiniMax-H3 video and FLUX.3 / Z-Image / Krea-2 read this directly.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
-# Families also measured on RDNA4 cards (gfx1200: RX 9060 XT, gfx1201: R9700).
 _QWEN21_FAMILY_NAME = "qwen-image-2.1"
 ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
     _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
-    # Not the 32 GB gfx1201 (R9700): the first image after a start took 39.5 s, 30.6 s with bf16.
+    # Not the 32 GB gfx1201 (R9700): its first image after a start was slower than with bf16.
     "flux.3-klein": frozenset({"gfx1200"}),
 }
-# RX 9070 / 9070 XT (16 GB): the bf16 DiT cannot stay on the card, so AUTO would build the slower weight-only int8.
-# Measured on an R9700 held to 16 GB, not on an RX 9070.
+# On 16 GB cards the bf16 DiT cannot stay resident, so AUTO would build the slower weight-only int8.
 ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
     "flux.3-klein": frozenset({"gfx1201"}),
 }
 ROCM_HOSTED_INT8_SMALL_CARD_GIB = 20
-# An int8 the user picked, any memory size: the weight-only build runs at bf16 speed on the R9700 (6.9 s per image,
-# 4.9 s with the hosted file). AUTO keeps bf16 there for its faster first image.
+# Only for an int8 the user picked: AUTO keeps bf16 there for its faster first image.
 ROCM_HOSTED_INT8_PICKED_ARCHS: dict[str, frozenset[str]] = {
     "flux.3-klein": frozenset({"gfx1201"}),
 }
@@ -81,8 +63,6 @@ def rocm_hosted_int8_card_measured(
     *,
     picked: bool = False,
 ) -> bool:
-    """Whether card ``ordinal`` (current device when None) of ``arch`` is measured for the family's hosted file; a
-    small-card arch also needs that card's own memory. ``picked``: the user chose int8. May raise what torch raises."""
     if arch in rocm_hosted_int8_archs_for(family_name):
         return True
     name = str(family_name or "").strip().lower()
@@ -96,8 +76,7 @@ def rocm_hosted_int8_card_measured(
 
 
 def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is measured, an int8 the user picked
-    included: AUTO asks ``rdna_auto_w8a8_reason`` first. Never raises."""
+    """Uses the target's ordinal; counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
     try:
         import torch
 
@@ -138,13 +117,11 @@ def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
 
 
 def _is_convrot_safetensors(name: Any) -> bool:
-    # The torchao-layout ConvRot build only: not a plain / pickled int8 file, nor its alternate-layout twin.
+    # Torchao-layout ConvRot only, not its alternate-layout twin.
     return str(name or "").lower().endswith("-convrot.safetensors")
 
 
 def rocm_convrot_source(source: Any) -> Any:
-    """``source`` narrowed to its int8 ConvRot safetensors names, or None; shared by planner and
-    loader so a plain-only mirror cannot split them. Never raises."""
     try:
         if getattr(source, "kind", None) != "repo":
             return None
@@ -166,10 +143,7 @@ def rocm_convrot_source(source: Any) -> Any:
 
 
 def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
-    """``native_convrot_read`` for an int8 seed on a ROCm card (no torchao dense path: the hosted file is read by the
-    native reader), inactive for every other target or scheme. Never raises."""
     from .diffusion_prequant import native_convrot_read
-
     try:
         from .diffusion_transformer_quant import (
             TQ_INT8,
@@ -196,8 +170,6 @@ def _compile_answer_known(target: Any) -> bool:
 
 
 def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: Any) -> Optional[str]:
-    """Reason an explicit int8 request on this ROCm RDNA card reads the hosted ConvRot DiT as native
-    W8A8, else None; callers still need a resident compiling-tier pipeline. Never raises."""
     try:
         if fam is None or not rocm_image_hosted_int8_enabled():
             return None
@@ -216,8 +188,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         name = getattr(fam, "name", None)
         if not rocm_image_hosted_int8_family_ok(fam):
             return None
-        # An unprobed card tries the eager tier first: asking the compiled one would run the compile probe on an
-        # eager load (speed_mode eager). Linux never takes the eager tier, so it still asks the compiled one.
+        # On an unprobed card ask the eager tier first: the compiled one would run the compile probe.
         known = _compile_answer_known(target)
         compiled = known and rdna_explicit_int8_reason(target, name) is not None
         eager = None if compiled else rdna_eager_w8a8_reason(target, name)
@@ -252,10 +223,7 @@ def load_rocm_hosted_transformer(
     config_source: Optional[str] = None,
     tag: str = "diffusion.rocm_hosted_int8",
 ) -> Any:
-    """The native W8A8 denoiser read from ``source``'s hosted int8 ConvRot file, or None (the caller restores the
-    dense shards). ``compute_dtype``: see ``load_native_from_hosted`` (float16 on an fp16-only CUDA card).
-    ``config_source``: where the transformer config is read (default ``base_repo``). Raises only an allocation
-    failure."""
+    """None: the caller restores the dense shards. Raises only an allocation failure."""
     try:
         from .diffusion_families import pinned_revision_kwargs
         from .diffusion_native_cache import native_spec
@@ -324,6 +292,7 @@ def load_rocm_hosted_transformer(
             pass
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_load_stopped()
         from .diffusion_native_hosted import raise_if_allocation_failure
 
         raise_if_allocation_failure(exc)

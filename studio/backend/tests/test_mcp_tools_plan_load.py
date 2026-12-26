@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""plan_load: what a load would download and unload, checked against what the same load then does."""
-
 import asyncio
 import json
 
@@ -58,8 +56,7 @@ def _world(
             "transformers": stt_state(loaded = "openai/whisper-small")
         },
         ("GET", "/api/hub/gguf-variants"): VARIANTS,
-        # The partial Q8_0 is one Unsloth Studio is still downloading, so a load waits on it.
-        # Only that one: load_model waits on any other running download of what it loads.
+        # Only Q8_0 reports running, since load_model waits on any running download of what it loads.
         ("GET", "/api/hub/download-status"): lambda request, body: {
             "state": "running"
             if (request.query_params.get("repo_id"), request.query_params.get("gguf_variant"))
@@ -81,7 +78,6 @@ def _names(slots):
 
 
 def _unloaded(monkeypatch, before, after_routes, args):
-    # What the load really unloaded: the residents before minus the residents after.
     after = _plan(monkeypatch, after_routes, {"model": "x/y"})
     return _names(before["residents"]) - _names(after["residents"])
 
@@ -89,12 +85,9 @@ def _unloaded(monkeypatch, before, after_routes, args):
 @pytest.mark.parametrize(
     "args,after_serving,after_image",
     [
-        # A CPU TTS load still replaces the chat primary (TTS loads in the chat slot), and the kept
-        # model goes with it; the image model stays because nothing touched the GPU.
+        # A CPU TTS load still replaces the chat primary and kept model, as TTS loads in the chat slot.
         ({"model": OUTETTS, "kind": "tts", "device": "cpu"}, [OUTETTS], FLUX_GGUF),
-        # A GPU chat load also takes the GPU from the image model.
         ({"model": OUTETTS, "kind": "tts", "device": "gpu"}, [OUTETTS], None),
-        # Off ignores alongside.
         (
             {"model": OUTETTS, "kind": "tts", "device": "cpu", "alongside": True},
             [OUTETTS],
@@ -115,7 +108,7 @@ def test_off_is_exact_and_matches_the_load(monkeypatch, args, after_serving, aft
 
     def load_route(request, body):
         loaded.append(body)
-        # No evicted list: load_model reports what the load unloaded from the slots before and after.
+        # No evicted list: load_model reports what was unloaded from the slots before and after.
         return {key: value for key, value in LOADED.items() if key != "evicted"} | {
             "model": OUTETTS
         }
@@ -123,7 +116,6 @@ def test_off_is_exact_and_matches_the_load(monkeypatch, args, after_serving, aft
     def switch(route):
         return lambda request, body: (after if loaded else before)[route]
 
-    # Status reads give the world before the load until the load POST lands, then the world after.
     load = {
         **before,
         **{route: switch(route) for route in (STATUS, ("GET", IMAGE), ("GET", VIDEO))},
@@ -144,7 +136,7 @@ def test_off_media_load_evicts_chat_on_the_gpu_and_the_other_media_model(monkeyp
     assert plan["would_evict_exact"] is False and plan["download_bytes"] == 9000
     alone = _plan(monkeypatch, _world("off", [], video = LTX), {"model": FLUX_GGUF, "kind": "image"})
     assert _names(alone["would_evict"]) == {("video", LTX)}
-    # A primary on the CPU holds no GPU claim, so the image load leaves it: no longer exact.
+    # A primary on the CPU holds no GPU claim, so the image load leaves it.
     cpu = _world("off", [QWEN], video = LTX, gpu_memory_mode = "manual", gpu_layers = 0)
     plan = _plan(monkeypatch, cpu, {"model": FLUX_GGUF, "kind": "image"})
     assert _names(plan["would_evict"]) == {("video", LTX)} and plan["would_evict_exact"] is False
@@ -167,7 +159,6 @@ def test_fit_and_an_unknown_mode_give_an_upper_bound(monkeypatch, mode):
     before = _world(mode, [QWEN, KEPT], image = FLUX_GGUF)
     plan = _plan(monkeypatch, before, {"model": OUTETTS, "kind": "tts", "alongside": True})
     assert plan["would_evict_exact"] is False and plan["would_refuse"] is False
-    # When they fit kept both chat models and the image model: a subset of the bound.
     actual = _unloaded(monkeypatch, plan, _world(mode, [QWEN, KEPT, OUTETTS], image = FLUX_GGUF), {})
     assert actual <= _names(plan["would_evict"])
     assert _names(plan["would_evict"]) >= {("llm", QWEN), ("llm", KEPT), ("image", FLUX_GGUF)}
@@ -177,7 +168,7 @@ def test_fit_and_an_unknown_mode_give_an_upper_bound(monkeypatch, mode):
     "args,refuse",
     [
         ({"model": OUTETTS, "kind": "tts"}, True),
-        # Under Always a CPU load joins the serving chat model, so nothing needs unloading.
+        # Under Always a CPU load joins the serving chat model.
         ({"model": OUTETTS, "kind": "tts", "device": "cpu"}, False),
         ({"model": LTX, "kind": "video"}, True),
         ({"model": "openai/whisper-small", "kind": "stt"}, False),
@@ -249,7 +240,6 @@ def test_nothing_left_to_download_is_zero(monkeypatch):
 @pytest.mark.parametrize(
     "routes,args",
     [
-        # Each of these load_model refuses before sending anything, so plan_load refuses too.
         ({}, {"model": FLUX_GGUF, "kind": "image", "device": "cpu"}),
         ({}, {"model": QWEN, "kind": "stt", "alongside": True}),
         (
@@ -390,7 +380,7 @@ def test_a_local_gguf_file_may_be_a_vision_model_on_the_gpu(monkeypatch):
 
 
 def test_unloading_another_kind_is_always_an_upper_bound(monkeypatch):
-    # A TTS may run on the CPU (UNSLOTH_AUDIO_DEVICE=cpu, or no GPU at all) and leave the image model.
+    # A TTS may run on the CPU (UNSLOTH_AUDIO_DEVICE=cpu or no GPU) and leave the image model.
     world = _world("off", [QWEN], image = FLUX_GGUF)
     for args in (
         {"model": OUTETTS, "kind": "tts"},
@@ -460,7 +450,7 @@ def test_gpu_layers_places_a_gguf_plan_like_device(monkeypatch):
     auto = _plan(monkeypatch, world, {"model": QWEN, "gpu_layers": 0, "device": "auto"})
     assert auto["would_evict"] == []
     assert off_gpu["would_evict"] == [] and off_gpu["would_evict_exact"] is True
-    # The memory estimate prices a GPU load, so it is left out for one kept off the GPU.
+    # The memory estimate prices a GPU load only.
     assert off_gpu["est_gpu_bytes"] is None and on_gpu_estimate(monkeypatch, world) == 1234
     assert (
         _names(on_gpu["would_evict"]) == {("image", FLUX_GGUF)}
@@ -562,7 +552,6 @@ def _listed(monkeypatch, listing):
 
 
 def test_a_local_model_handle_is_never_split_into_repo_and_variant(monkeypatch):
-    # An API-key caller names a local model by its `ref:<digest>` handle.
     placement, asked = _listed(monkeypatch, VARIANTS)
     handle = "ref:0123456789abcdef0123456789abcdef"
     gguf = asyncio.run(placement.require_cpu_gguf(None, "llm", handle, None, "cpu"))

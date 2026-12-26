@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cast cache beyond video float16: bfloat16 targets, the image pipeline wiring, the per-load budget, live-module
-tolerances (a compiled wrapper, tensors added after the load) and the per-dtype / per-path switches."""
-
 from __future__ import annotations
 
 import json
@@ -238,7 +235,6 @@ def test_image_helpers_inject_hits_and_skip_the_prefetch(image_dir, monkeypatch)
     missed = CC.inject(pipe_kwargs, cands)
     assert sorted(c.component for c in missed) == ["text_encoder", "vae"]
     _identical(pipe_kwargs["transformer"], pipe.transformer)
-    # the per-path switch, and families assembled per component, are never wired
     monkeypatch.setenv(IMAGE_ENV, "0")
     assert D._image_cast_candidates(fam, str(image_dir), dtype = BF16, base = None) == []
     monkeypatch.delenv(IMAGE_ENV)
@@ -321,7 +317,6 @@ def test_video_reader_serves_bf16(image_dir):
 
 
 def test_pipeline_from_injected_components_matches_the_dense_load(image_dir):
-    """The whole assembly: a pipeline loaded with the hits equals the dense bf16 pipeline load bit for bit."""
     cands = CC.candidates(image_dir, torch_dtype = BF16)
     dense = {c.component: _dense(c) for c in cands}
     pipe = _Pipe()

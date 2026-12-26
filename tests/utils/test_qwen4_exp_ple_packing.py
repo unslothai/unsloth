@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed Qwen4Exp (Qwen3.8-Flash-Next) PLE keeps documents apart, on a tiny random model built
-from the real transformers classes. GDN gets exact per-document reference kernels so PLE is the
-only mixer that could leak."""
+"""GDN gets exact per-document reference kernels, so PLE is the only mixer that could leak."""
 
 import importlib.util
 import inspect
@@ -50,7 +48,7 @@ def _hub(torch_function, implementation):
 
 
 def _torch_fallback(name):
-    # unsloth_zoo may have replaced the global on GPU: read a pristine copy of the modeling file.
+    # unsloth_zoo may have replaced the global on GPU, so read a pristine modeling file.
     closure = packing_module._hub_closure(getattr(qm, name))
     if "torch_function" not in closure:
         spec = importlib.util.spec_from_file_location(
@@ -63,7 +61,7 @@ def _torch_fallback(name):
         finally:
             sys.modules.pop(spec.name, None)
         fn = getattr(pristine, name)
-        # With the `kernels` package installed the hub decorator nests one more wrapper.
+        # The `kernels` package makes the hub decorator nest one more wrapper.
         return packing_module._hub_closure(fn).get("torch_function") or inspect.unwrap(fn)
     return closure["torch_function"]
 

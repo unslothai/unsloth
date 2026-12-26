@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton steps for the 4-bit AdamW state (unsloth/optimizers/adamw_4bit.py).
-
-Byte j of a 128-element block holds element j in its low nibble and element j + 64 in its high nibble.
-v codes: sqrt(v) / N on 16 geometric levels, N = min(block max, column max) of sqrt(v). The column max applies
-to 2-D weights whose rows are whole blocks; it keeps ordinary columns that share a block with an outlier column
-from rounding up to its scale.
-
-One plan.launch covers the 4-bit weights of one device, dtype, step, betas and eps: up to three launches
-(column max, update, column copy)."""
+"""Byte j of a 128-element block: element j in the low nibble, j + 64 in the high; v codes are scaled sqrt(v)."""
 
 import torch
 import triton
@@ -29,7 +21,7 @@ __all__ = [
 
 BLOCK = 128
 MAX_GROUPS = 4
-_NB = 4  # blocks per program: 4 beats 2, 8, 16 on A100, L4, RTX PRO 6000 (8: +13% A100 step time)
+_NB = 4  # blocks per program
 _E32 = 1024
 _CB = 1024
 _RG = 16
@@ -37,7 +29,6 @@ _CM_ITER = 2
 
 
 def _triton_flushes_sqrt():
-    """CUDA Triton before 3.6 lowers sqrt_rn to sqrt.rn.ftz.f32, which flushes a subnormal input to 0."""
     try:
         major, minor = (int(x) for x in triton.__version__.split(".")[:2])
     except Exception:
@@ -45,8 +36,7 @@ def _triton_flushes_sqrt():
     return (major, minor) < (3, 6)
 
 
-# _sqrt_rn's subnormal rescale: ROCm (sqrt of a subnormal is NaN) and CUDA Triton < 3.6 (flushed to 0, so a
-# block of ~1e-20 gradients got v_scale 0). CUDA Triton >= 3.6 is exact on subnormals (same bits without it).
+# ROCm returns NaN for the sqrt of a subnormal; CUDA Triton before 3.6 flushes it to 0.
 _SUBNORMAL_FIX = is_rocm_torch(torch) or _triton_flushes_sqrt()
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
@@ -119,7 +109,7 @@ def _nf4_code(
     tab_ptr,
     BSEARCH: tl.constexpr,  # binary search over the midpoints, else a linear count
 ):
-    """Count of k in 0..14 with r > rmax * mid[k]. Sorted bounds (rmax >= 0 or nan, mids rise) make the search exact."""
+    """Count of k in 0..14 with r > rmax * mid[k]."""
     if BSEARCH:
         c = (r > rmax * tl.load(tab_ptr + 23)).to(tl.int32) * 8
         c += (r > rmax * tl.load(tab_ptr + 19 + c)).to(tl.int32) * 4
@@ -191,7 +181,7 @@ def _colmax_kernel(
     FASTCOL: tl.constexpr = True,  # cols is a multiple of 128: one modulo per block for the column index
     SUBNORMAL_FIX: tl.constexpr = True,  # ROCm, CUDA Triton < 3.6: scale float32 subnormals by 2**64 around the sqrt
 ):  # fmt: skip
-    """Column max of the new sqrt(v) into SCR (zeroed before). One atomic per column per program."""
+    """Column max of the new sqrt(v) into SCR, which must be zeroed before."""
     b = tl.program_id(0)
     t = tl.load(TILE_T + b)
     cols = tl.load(COLS + t)
@@ -200,9 +190,9 @@ def _colmax_kernel(
     col_blocks = cols // 128
     r0 = (jt // col_blocks) * (RG * ITER)
     cb = jt % col_blocks
-    # tuple unpacking, not subscripts: Triton 3.2 rejects a constexpr index into a returned tuple
+    # Triton 3.2 rejects a constexpr index into a returned tuple.
     _p, g_ptr, _mc, _ms, vc_ptr, vs_ptr, col_ptr = _weight(PTRS, T, t, DTYPE)
-    # Combine tile maxima with nan-ignoring max (an int max of the bits gives nan): ITER tiles = one RG*ITER-row tile.
+    # tl.maximum ignores nan; an integer max of the bits would give nan.
     for i in tl.static_range(ITER):
         r = r0 + i * RG + tl.arange(0, RG).to(tl.int64)
         blk = r * col_blocks + cb
@@ -314,8 +304,7 @@ def _sr_code(
     seed,
     BSEARCH: tl.constexpr,  # binary search over the v levels, else a linear count
 ):
-    """Stochastic code of s / n on the v levels, unbiased in sqrt(v).
-    n == 0 (all-zero block): code 0, which dequantizes to 0."""
+    """Stochastic code of s / n on the v levels, unbiased in sqrt(v); n == 0 gives code 0."""
     if BSEARCH:
         k = (s >= n * tl.load(tab_ptr + 40)).to(tl.int32) * 8
         k += (s >= n * tl.load(tab_ptr + 36 + k)).to(tl.int32) * 4
@@ -445,7 +434,6 @@ class StepAppliedError(RuntimeError):
 
 
 def _prepare(kernel, grid, args, constexprs):
-    """Compile and load kernel before any launch: what can fail before a launch is submitted fails here."""
     compiled = kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
     init = getattr(compiled, "_init_handles", None)
     if init is not None:
@@ -462,8 +450,7 @@ def _chunk_table(counts, device):
 
 
 class MultiTensorPlan4bit:
-    """Pointer tables for one step over 4-bit weights of one dtype and device. Reuse needs the same tensors:
-    the caller keys plans by every pointer and size."""
+    """Reuse needs the same tensors: the caller keys plans by every pointer and size."""
 
     def __init__(self, params, states, slots, indices):
         device = params[0].device
@@ -551,7 +538,7 @@ class MultiTensorPlan4bit:
 
 
 class MultiTensorPlan32bit:
-    """One launch over float32-state weights of one dtype and device; reuse needs the same tensors (pointers, sizes)."""
+    """Reuse needs the same tensors (pointers and sizes)."""
 
     def __init__(self, params, states, slots):
         device = params[0].device
@@ -594,7 +581,7 @@ class MultiTensorPlan32bit:
             try:
                 _run(_adamw32_sr_multi_kernel, grid, args, **constexprs)
             except Exception as error:
-                # Compiled and loaded above: the launch may already be submitted (an exit hook raising after it).
+                # The launch may already be submitted when an exit hook raises.
                 raise StepAppliedError(
                     f"Unsloth: AdamW4bit failed in its float32-state launch ({type(error).__name__}: {error})"
                 ) from error
