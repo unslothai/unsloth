@@ -80,17 +80,18 @@
   left: calc((var(--from) + 100% - var(--to) - var(--wide)) / 2);
 }
 
-/* The floating tool menu is in the middle, and moves up only as far as a short window needs to clear the prompt bar. */
+/* The tool menu is in the middle, and moves up only as far as a short window needs to clear the prompt bar at rest: a bar that grows does not move it. */
 .create-rail-clear {
+  --dock: calc(140px * var(--ui-space-scale, 1));
   bottom: clamp(
     0px,
     var(--create-top) +
     390px *
     var(--ui-space-scale, 1) +
     2 *
-    var(--create-dock-height, 0px) -
+    var(--dock) -
     100%,
-    var(--create-dock-height, 0px)
+    var(--dock)
   );
 }
 

@@ -70,6 +70,12 @@ import { cn } from "@/lib/utils";
 
 import { StopRing } from "./composer";
 import { useCreateView } from "./create-store";
+import {
+  type ExampleUse,
+  ExampleViewer,
+  type WallExample,
+  exampleKey,
+} from "./example-viewer";
 import { useWallStacks } from "./use-wall-stacks";
 import {
   archiveFromWall,
@@ -506,23 +512,15 @@ export interface WallAction {
   run: (item: LibraryItem) => void;
 }
 
-/** Shown while there is nothing made yet; picking one takes its words. */
-export interface WallExample {
-  src: string;
-  /** The size to ask for, which is also its shape. */
-  size: readonly [number, number];
-  prompt: string;
-}
-
-function ExampleTile({
-  example,
-  onPick,
-}: { example: WallExample; onPick: (example: WallExample) => void }) {
+function ExampleTile({ example }: { example: WallExample }) {
+  const setViewing = useCreateView((s) => s.setViewing);
+  const versions = (example.versions?.length ?? 0) + 1;
   return (
     <button
       type="button"
-      onClick={() => onPick(example)}
-      className="group/example relative block size-full overflow-hidden rounded-[14px] bg-muted text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      aria-label={example.name}
+      onClick={() => setViewing(exampleKey(example))}
+      className="group/tile relative block size-full cursor-pointer overflow-hidden rounded-[14px] bg-muted text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <img
         src={example.src}
@@ -531,11 +529,12 @@ function ExampleTile({
         decoding="async"
         className="size-full object-cover"
       />
-      <span className="absolute inset-0 flex items-end bg-linear-to-t from-black/80 via-black/30 to-black/10 p-3.5 opacity-0 transition-opacity duration-150 group-hover/example:opacity-100 group-focus-visible/example:opacity-100 pointer-coarse:opacity-0">
-        <span className="line-clamp-3 text-pretty text-ui-13 leading-snug text-white">
-          {example.prompt}
+      <span className="absolute inset-0 bg-black opacity-0 transition-opacity duration-150 group-hover/tile:opacity-15" />
+      {versions > 1 && (
+        <span className={cn(TILE_NOTE, "absolute right-2.5 bottom-2.5")}>
+          {versions} versions
         </span>
-      </span>
+      )}
     </button>
   );
 }
@@ -561,7 +560,7 @@ export function MediaWall({
   /** Entries only the owning page can offer. */
   menuItems?: (item: LibraryItem) => ReactNode;
   examples?: readonly WallExample[];
-  onExample?: (example: WallExample) => void;
+  onExample?: (example: WallExample, use: ExampleUse) => void;
   /** Instead of the examples, or under them. */
   empty: ReactNode;
 }) {
@@ -876,7 +875,7 @@ export function MediaWall({
           <>
             {offered && (
               <p className="px-0.5 pb-3 text-ui-13 text-muted-foreground">
-                Some ideas to start with. Pick one to use its prompt.
+                Open an example to use its prompt or style.
               </p>
             )}
             <ul
@@ -897,10 +896,10 @@ export function MediaWall({
                     height: row.height,
                   };
                   left += width + GAP;
-                  if (example && onExample)
+                  if (example)
                     return (
                       <li key={example.src} className="absolute" style={style}>
-                        <ExampleTile example={example} onPick={onExample} />
+                        <ExampleTile example={example} />
                       </li>
                     );
                   return (
@@ -946,6 +945,9 @@ export function MediaWall({
           </>
         )}
       </div>
+      {offered && onExample && active && (
+        <ExampleViewer examples={offered} onUse={onExample} />
+      )}
       {picked.on && (
         // The bar sits 6rem up from its frame; this one ends just inside the prompt bar.
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">

@@ -253,6 +253,7 @@ export function MediaViewer({
   itemKey,
   closeOnPictureClick = false,
   editor,
+  footer,
   children,
 }: {
   open: boolean;
@@ -276,6 +277,8 @@ export function MediaViewer({
   itemKey?: string;
   closeOnPictureClick?: boolean;
   editor?: ViewerEditor;
+  /** A bar under the lightbox's picture, where the edit tools would be. */
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   const t = useT();
@@ -581,7 +584,7 @@ export function MediaViewer({
                 <MediaZoomStage
                   zoom={shrink < 1 && fitScale !== null ? fitScale * shrink : zoom}
                   onFitScale={setFitScale}
-                  inset={lightboxInset(rail !== undefined, editing !== undefined)}
+                  inset={lightboxInset(rail !== undefined, editing !== undefined || Boolean(footer))}
                 >
                   {editing && fitScale !== null && (
                     <span aria-hidden="true" className="transparency-checker absolute inset-px -z-10" />
@@ -619,6 +622,18 @@ export function MediaViewer({
                   }
                 />
               </Suspense>
+            )}
+            {footer && (
+              <div
+                className={cn(
+                  "pointer-events-none absolute inset-x-0 z-20 mx-auto w-full max-w-172 px-3",
+                  rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4",
+                )}
+              >
+                <div className="pointer-events-auto flex w-full items-center gap-4 rounded-3xl bg-card p-3 pl-5 text-foreground shadow-[var(--composer-shadow,0_0_0_1px_var(--border))] max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:pl-3">
+                  {footer}
+                </div>
+              </div>
             )}
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
               <div

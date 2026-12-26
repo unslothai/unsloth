@@ -7,6 +7,7 @@ import {
   ScanImageIcon,
   Search01Icon,
   TextIndentMoreIcon,
+  ImageIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -79,6 +80,8 @@ interface Written {
   source: PromptSource | null;
   /** From the saved prompts, rather than an earlier result. */
   saved?: boolean;
+  /** What the line says instead of naming where the words came from. */
+  note?: string;
   /** What the prompt said before, for Undo. */
   before: string;
   writing: boolean;
@@ -186,12 +189,12 @@ export function usePromptIdeas({
       });
     }
   };
-  const reuse = (text: string, saved = false) => {
+  const reuse = (text: string, saved = false, note?: string) => {
     mine.current = new Set([prompt]);
     put(text);
     setWritten(
       prompt.trim() && prompt !== text
-        ? { source: null, saved, before: prompt, writing: false }
+        ? { source: null, saved, note, before: prompt, writing: false }
         : null,
     );
     setView(null);
@@ -983,7 +986,9 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
                 ? TextIndentMoreIcon
                 : written.saved
                   ? BookmarkIcon
-                  : Clock04Icon
+                  : written.note
+                    ? ImageIcon
+                    : Clock04Icon
             }
             strokeWidth={1.75}
             className="size-4"
@@ -1004,9 +1009,11 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
               ? writing
                 ? "Adding detail…"
                 : "Detail added"
-              : written.saved
-                ? "Saved prompt added"
-                : "Earlier prompt brought back"}
+              : written.note
+                ? written.note
+                : written.saved
+                  ? "Saved prompt added"
+                  : "Earlier prompt brought back"}
         </span>
       </output>
       {writing ? (

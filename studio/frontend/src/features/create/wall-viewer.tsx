@@ -31,6 +31,7 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 
 import { useCreateView } from "./create-store";
+import { isExampleKey } from "./example-viewer";
 import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
 import { deleteFromWall, fileIdOf } from "./wall-actions";
@@ -120,7 +121,9 @@ export function WallViewer({
 }) {
   const t = useT();
   const navigate = useNavigate();
-  const viewing = useCreateView((s) => (active ? s.viewing : null));
+  const viewing = useCreateView((s) =>
+    active && !isExampleKey(s.viewing) ? s.viewing : null,
+  );
   const setViewing = useCreateView((s) => s.setViewing);
   const items = useLibraryStore((s) => s.items);
   const refresh = useLibraryStore((s) => s.refresh);

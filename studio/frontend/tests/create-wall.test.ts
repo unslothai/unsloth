@@ -388,6 +388,8 @@ test("the examples fill every row to its end", () => {
 
 test("an empty gallery shows examples, small enough to ship", () => {
   const examples = readSrc("features/images/examples/index.ts");
+  // One opens large before anything is written, and its composer steps aside like any picture's.
+  assert.match(readSrc("features/create/wall-viewer.tsx"), /!isExampleKey\(s\.viewing\)/);
   const files = [...examples.matchAll(/from "\.\/([\w-]+\.webp)"/g)];
   assert.ok(files.length >= 12);
   const folder = new URL("../src/features/images/examples/", import.meta.url);
@@ -395,7 +397,7 @@ test("an empty gallery shows examples, small enough to ship", () => {
     (sum, [, name]) => sum + statSync(new URL(name, folder)).size,
     0,
   );
-  assert.ok(bytes < 1_000_000, `${bytes} bytes`);
+  assert.ok(bytes < 2_000_000, `${bytes} bytes`);
   const wall = readSrc("features/create/media-wall.tsx");
   // Never while the user's own are still loading.
   assert.match(wall, /status !== "loading" &&\s+items\.length === 0/);

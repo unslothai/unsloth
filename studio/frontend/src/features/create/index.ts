@@ -54,6 +54,7 @@ export {
   ToolBar,
   ToolRail,
 } from "./create-tools";
+export type { ExampleUse, WallExample } from "./example-viewer";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { promptKindOf } from "./saved-prompts";
 export { TRAIN_TOOL } from "./create-tools";
@@ -75,7 +76,6 @@ export {
 export {
   MediaWall,
   type WallAction,
-  type WallExample,
   type WallPending,
 } from "./media-wall";
 export { fileIdOf } from "./wall-actions";

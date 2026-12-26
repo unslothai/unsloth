@@ -40,9 +40,10 @@ const SURFACE =
 
 /** Goes on the pane that holds a ToolRail: under the top bar, with the room its content leaves beside it. */
 export const TOOL_RAIL_PANE =
-  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
+  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(88px*var(--ui-space-scale,1))]";
 /** The same where it floats over a wall of pictures, which then takes the whole width. */
-export const TOOL_RAIL_OVER = `${TOOL_RAIL_PANE} [--wall-rail:0px]`;
+export const TOOL_RAIL_OVER =
+  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,
@@ -133,25 +134,23 @@ export function ToolRail({
 }) {
   return (
     <div
-      className={cn(
-        "pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
-        floating
-          ? "create-rail-clear left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
-          : "bottom-0 left-(--create-edge)",
-      )}
+      // One place for every tool and page: the longest menu's middle, with a shorter one from the same top.
+      className="create-rail-clear pointer-events-none absolute top-(--create-top) left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))] z-30 hidden items-center py-2 @[44rem]:tool-rail:flex"
     >
-      <div
-        role="toolbar"
-        aria-orientation="vertical"
-        aria-label={label}
-        data-tour={dataTour}
-        className={cn(
-          "group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
-          SURFACE,
-          floating && "create-rail-over",
-        )}
-      >
-        <ToolButtons {...list} rail={true} />
+      <div className="flex h-[min(100%,calc(353px*var(--ui-space-scale,1)))] items-start">
+        <div
+          role="toolbar"
+          aria-orientation="vertical"
+          aria-label={label}
+          data-tour={dataTour}
+          className={cn(
+            "group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
+            SURFACE,
+            floating && "create-rail-over",
+          )}
+        >
+          <ToolButtons {...list} rail={true} />
+        </div>
       </div>
     </div>
   );

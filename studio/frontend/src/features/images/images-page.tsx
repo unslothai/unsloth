@@ -150,6 +150,8 @@ import type {
 } from "@/features/model-picker/components/model-selector/types";
 import {
   type AddChoice,
+  type ExampleUse,
+  type WallExample,
   AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
@@ -7016,6 +7018,18 @@ export function ImagesPage({
     },
   ];
   const recallPrompt = usePromptHistory("image", setPrompt);
+  const takeExample = ({ prompt: words, style, size: [w, h] }: WallExample, use: ExampleUse) => {
+    const typed = prompt.trim().replace(/[\s,.;]+$/, "");
+    const subject = typed || "Your subject";
+    ideas.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
+    if (use === "prompt") applyDimensions(w, h);
+    // Once the viewer has gone and given focus back.
+    setTimeout(() => {
+      const box = document.querySelector<HTMLTextAreaElement>('[data-testid="images-composer"] textarea');
+      box?.focus();
+      if (use === "style" && !typed) box?.setSelectionRange(0, subject.length);
+    }, 250);
+  };
   const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
   const dropTargets: DropTarget[] =
     workflow !== "create"
@@ -7410,11 +7424,7 @@ export function ImagesPage({
                 pending={wallPending}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
-                onExample={({ prompt, size: [w, h] }) => {
-                  ideas.reuse(prompt);
-                  applyDimensions(w, h);
-                  document.querySelector<HTMLTextAreaElement>('[data-testid="images-composer"] textarea')?.focus();
-                }}
+                onExample={takeExample}
                 empty={
                   busy === "generating" || !settingUp ? null : (
                     <div className="flex justify-center pt-12 text-center">
