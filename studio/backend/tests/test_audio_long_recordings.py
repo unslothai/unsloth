@@ -127,7 +127,7 @@ def test_a_file_that_is_not_audio_is_refused(tmp_path):
 def test_a_small_file_that_decodes_for_hours_is_given_up(kind, monkeypatch, tmp_path):
     from core.inference import audio_peaks
 
-    data = b"RIFF\xff\xff\xff\x7fWAVE" + b"junk\0\0\0\0" * 50_000
+    data = b"RIFF\xff\xff\xff\x7fWAVE" + b"junk\0\0\0\0" * 200_000
     if kind == "flac":
         data = encode("flac", "flac", 48000, "mono", 12.0)
     # Each look at the clock is a second later, so the limit is met part way.
@@ -138,6 +138,20 @@ def test_a_small_file_that_decodes_for_hours_is_given_up(kind, monkeypatch, tmp_
         _peaks_of(data, tmp_path)
     assert refused.value.status == 413
     assert next(clock) < 20
+
+
+def test_a_header_of_endless_chunks_is_not_walked_in_python(monkeypatch, tmp_path):
+    from core.inference import audio_peaks
+
+    wav = _pcm(np.full((2400, 1), 9000))
+    opened = []
+    real = audio_peaks.wave.open
+    monkeypatch.setattr(audio_peaks.wave, "open", lambda *args: opened.append(1) or real(*args))
+    for chunks, by_wave in ((3, True), (5000, False)):
+        opened.clear()
+        data = wav[:12] + b"junk\0\0\0\0" * chunks + wav[12:]
+        assert _peaks_of(data, tmp_path) == [1.0] * 240
+        assert bool(opened) is by_wave
 
 
 def test_few_waveforms_are_drawn_at_once_and_other_routes_keep_their_threads(monkeypatch, tmp_path):

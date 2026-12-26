@@ -21,6 +21,7 @@ from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_fram
 BARS = 240
 _SILENCE = 0.001
 _READ_FRAMES = 1 << 18
+_HEADER_CHUNKS_MAX = 64
 _CACHE_MAX = 256
 _cache: dict[tuple[int, int, int, int], list[float]] = {}
 # A few MB of silent FLAC, or of empty RIFF chunks, can keep a decoder busy for hours.
@@ -64,7 +65,13 @@ def file_peaks(handle: BinaryIO) -> list[float]:
     cached = _cache.get(key)
     if cached is None:
         handle = _Timed(handle)
-        cached = _scaled(_wav_peaks(handle) if _is_pcm16(handle) else _decoded_peaks(handle))
+        peaks = None
+        if _is_pcm16(handle):
+            try:
+                peaks = _wav_peaks(handle)
+            except (wave.Error, EOFError, RuntimeError):  # RuntimeError: a wrong size in the header
+                pass
+        cached = _scaled(_decoded_peaks(handle) if peaks is None else peaks)
         if len(_cache) >= _CACHE_MAX:
             _cache.clear()
         _cache[key] = cached
@@ -79,11 +86,23 @@ def _scaled(peaks: np.ndarray) -> list[float]:
 
 
 def _is_pcm16(handle: BinaryIO) -> bool:
+    handle.seek(12)
+    # wave walks every chunk before the samples in Python, and a million empty ones freeze all threads.
+    for _ in range(_HEADER_CHUNKS_MAX):
+        head = handle.read(8)
+        if len(head) < 8:
+            return False
+        if head[:4] == b"data":
+            break
+        size = int.from_bytes(head[4:], "little")
+        handle.seek(size + size % 2, os.SEEK_CUR)
+    else:
+        return False
     handle.seek(0)
     try:
         with wave.open(handle, "rb") as reader:
             return reader.getsampwidth() == 2
-    except (wave.Error, EOFError):
+    except (wave.Error, EOFError, RuntimeError):
         return False
 
 
