@@ -6,10 +6,7 @@ import {
   JupyterFrontEndPlugin
 } from '@jupyterlab/application';
 
-/**
- * Colab-style Ctrl/Cmd+A in an output: clicks leave command mode, so the chord would fire
- * notebook:select-all; keyed off the target or last pointer-down, never the stale selection anchor.
- */
+/** Clicks in an output leave command mode, so Ctrl/Cmd+A would fire notebook:select-all. */
 
 const OUTPUT_SELECTORS = ['.jp-OutputArea-output', '.jp-Cell-outputWrapper'];
 
@@ -53,7 +50,6 @@ const outputSelectPlugin: JupyterFrontEndPlugin<void> = {
     'Ctrl/Cmd+A inside a cell output selects only that output, not every cell.',
   autoStart: true,
   activate: (_app: JupyterFrontEnd): void => {
-    // a click on an image/widget output leaves no text selection
     let lastPointerOutput: HTMLElement | null = null;
     // Only while still attached and in the ACTIVE cell: J/K navigation fires no pointer event.
     const rememberedOutput = (): HTMLElement | null => {
@@ -87,7 +83,7 @@ const outputSelectPlugin: JupyterFrontEndPlugin<void> = {
       if (!output) {
         return;
       }
-      // prevent Lumino's `notebook:select-all` from also running
+      // stop Lumino's notebook:select-all from also running
       event.preventDefault();
       event.stopPropagation();
       try {

@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 import types
 from pathlib import Path
@@ -66,16 +69,19 @@ def pc(monkeypatch, tmp_path):
 
     def _ensure(*, accelerator = "cpu", **_k):
         installed.append(accelerator)
-        binary = tmp_path / f"sd-{'vulkan' if accelerator == 'vulkan' else 'cpu'}" / "sd-cli"
+        accelerator = accelerator.replace("auto", "cpu")
+        binary = tmp_path / f"sd-{accelerator}" / "sd-cli"
         binary.parent.mkdir(exist_ok = True)
         binary.write_bytes(b"x")
+        monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: str(binary))
         return str(binary)
 
+    monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: None)
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", _ensure)
     monkeypatch.setattr(
         sd_cpp_backend,
         "_installed_accelerator_of",
-        lambda binary: "vulkan" if "sd-vulkan" in str(binary) else "cpu",
+        lambda binary: Path(binary).parent.name.removeprefix("sd-") if binary else None,
     )
 
     class _Api:
@@ -121,7 +127,9 @@ def pc(monkeypatch, tmp_path):
         )
         return backend
 
-    return types.SimpleNamespace(load = load, installed = installed, monkeypatch = monkeypatch)
+    return types.SimpleNamespace(
+        load = load, installed = installed, install = _ensure, monkeypatch = monkeypatch
+    )
 
 
 @pytest.mark.parametrize("listing", [RX5700, HALO], ids = ["rx5700xt", "radeon8060s"])
@@ -156,10 +164,9 @@ def test_a_pc_without_the_ram_keeps_the_processor(pc):
     backend = pc.load(RX5700)
     assert backend.status()["device"] == "cpu"
     assert "--offload-to-cpu" not in backend._state.pipe.offload_flags
-    assert pc.installed == ["vulkan", "auto"]
-    # The next load does not swap the engine build again, until the route finds the RAM free.
+    # The next load does not claim the card again, until the route finds the RAM free.
     assert pc.load(RX5700).status()["device"] == "cpu"
-    assert pc.installed == ["vulkan", "auto", "auto"]
+    assert set(pc.installed) == {"vulkan"}
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is False
     pc.monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (64 << 30, 0))
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE) is False
@@ -170,7 +177,6 @@ def test_a_pc_without_the_ram_keeps_the_processor(pc):
 def test_a_refusal_the_free_ram_does_not_explain_is_not_tried_again_on_every_load(pc):
     pc.monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *_a: (0, True))
     assert pc.load(RX5700).status()["device"] == "cpu"
-    assert pc.installed == ["vulkan", "auto"]
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is False
     pc.monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (96 << 30, 0))
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is True
@@ -273,15 +279,37 @@ def test_plain_attention_is_part_of_the_memory_estimate(monkeypatch):
     assert spills == [0, 1 << 30]
 
 
-def test_a_kept_vulkan_build_is_told_to_render_on_the_processor(pc, tmp_path):
-    kept = tmp_path / "sd-vulkan" / "sd-cli"
-    kept.parent.mkdir()
-    kept.write_bytes(b"x")
-    pc.monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_k: str(kept))
-    backend = pc.load(DESKTOP_RYZEN)
-    flags = backend._state.pipe.offload_flags
+@pytest.mark.parametrize("engine", ["vulkan", "cuda"])
+def test_an_installed_card_engine_stays_and_renders_on_the_processor(pc, engine):
+    kept = pc.install(accelerator = engine)
+    backend = pc.load(DESKTOP_RYZEN, pictures = "auto")
+    pipe = backend._state.pipe
     assert backend.status()["device"] == "cpu"
-    assert flags[flags.index("--backend") + 1] == "cpu"
+    assert pipe.engine.binary == kept and set(pc.installed) == {engine}
+    assert pipe.offload_flags[pipe.offload_flags.index("--backend") + 1] == "cpu"
+
+
+def test_the_engine_is_decided_without_torch(tmp_path):
+    code = (
+        "import sys\n"
+        "class NoTorch:\n"
+        "    def find_spec(self, name, *_a):\n"
+        "        if name.split('.')[0] == 'torch':\n"
+        "            raise ModuleNotFoundError(name, name = name)\n"
+        "sys.meta_path.insert(0, NoTorch())\n"
+        "from core.inference import diffusion_engine_router as router, sd_cpp_engine, video\n"
+        "sd_cpp_engine.find_sd_cpp_binary = lambda: None\n"
+        "for pictures in ('vulkan', 'auto'):\n"
+        "    router.image_install_accelerator = lambda _b: pictures\n"
+        f"    print(*video.h3_gguf_engine({REPO!r}, {FILE!r}))\n"
+    )
+    env = {**os.environ, "HF_HOME": str(tmp_path), "UNSLOTH_STUDIO_HOME": str(tmp_path)}
+    root = Path(video_mod.__file__).parents[2]
+    run = subprocess.run(
+        [sys.executable, "-c", code], cwd = root, env = env, capture_output = True, text = True
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.splitlines()[-2:] == ["vulkan vulkan", "cpu auto"]
 
 
 def test_the_next_model_may_count_the_ram_the_clips_server_holds(pc):
@@ -295,15 +323,15 @@ def test_the_next_model_may_count_the_ram_the_clips_server_holds(pc):
 
 def test_an_unmeasured_shared_memory_gpu_keeps_the_processor_and_is_asked_once(pc):
     assert pc.load(DESKTOP_RYZEN).status()["device"] == "cpu"
-    assert pc.installed == ["vulkan", "auto"]
+    assert video_mod.h3_gguf_engine(REPO, FILE) == ("cpu", "vulkan")
     assert pc.load(DESKTOP_RYZEN).status()["device"] == "cpu"
-    assert pc.installed == ["vulkan", "auto", "auto"]
+    assert set(pc.installed) == {"vulkan"}
 
 
 def test_a_vulkan_build_that_finds_no_card_falls_back_to_the_processor(pc):
     backend = pc.load(_CPU)
     assert backend.status()["device"] == "cpu"
-    assert pc.installed == ["vulkan", "cpu"]
+    assert pc.installed == ["vulkan"]
 
 
 @pytest.mark.parametrize("ram_gb,takes", [(32, False), (48, True)])

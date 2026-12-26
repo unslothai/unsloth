@@ -364,3 +364,70 @@ def test_native_alpaca_sends_strings_to_a_processors_string_template():
     )
 
     assert result["dataset"][0]["text"] == "user:Say hi|assistant:Salut|"
+
+
+@pytest.mark.parametrize(
+    ("tokenizer_class", "template"),
+    [(_JinjaTokenizer, _LLAMA3_TEMPLATE), (_JinjaProcessor, _IDEFICS3_TEMPLATE)],
+)
+def test_sharegpt_text_parts_match_chatml(tokenizer_class, template):
+    parts = [
+        _parts("be brief"),
+        _parts("hi there", "how are you?"),
+        _parts("hello back"),
+    ]
+    sharegpt = Dataset.from_list(
+        [
+            {
+                "conversations": [
+                    {"from": role, "value": content}
+                    for role, content in zip(("system", "human", "gpt"), parts)
+                ]
+            }
+        ]
+    )
+    chatml = [
+        {"role": role, "content": content}
+        for role, content in zip(("system", "user", "assistant"), parts)
+    ]
+
+    result = format_and_template_dataset(
+        sharegpt,
+        model_name = "test",
+        tokenizer = tokenizer_class(template),
+        num_proc = 1,
+    )
+    assert result["success"] is True, result.get("warnings")
+    assert (
+        result["dataset"][0]["text"]
+        == _format([chatml], template, tokenizer_class)["dataset"][0]["text"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("tokenizer_class", "template"),
+    [(_JinjaTokenizer, _LLAMA3_TEMPLATE), (_JinjaProcessor, _IDEFICS3_TEMPLATE)],
+)
+def test_chatml_string_content_wins_over_sharegpt_parts_metadata(tokenizer_class, template):
+    chatml = [
+        {"role": "user", "content": "real question"},
+        {"role": "assistant", "content": "real reply"},
+    ]
+    with_metadata = [
+        dict(message, **{"from": "human", "value": _parts("metadata")}) for message in chatml
+    ]
+    result = format_and_template_dataset(
+        Dataset.from_list([{"messages": with_metadata}]),
+        model_name = "test",
+        tokenizer = tokenizer_class(template),
+        num_proc = 1,
+    )
+    assert result["success"] is True, result.get("warnings")
+    canonical = [
+        {"role": message["role"], "content": _parts(message["content"])} for message in chatml
+    ]
+    assert "real reply" in result["dataset"][0]["text"]
+    assert (
+        result["dataset"][0]["text"]
+        == _format([canonical], template, tokenizer_class)["dataset"][0]["text"]
+    )

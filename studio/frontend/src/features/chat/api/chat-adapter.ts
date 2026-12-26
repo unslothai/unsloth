@@ -5948,8 +5948,29 @@ export function createOpenAIStreamAdapter(
       });
       const dropEarlierImages =
         imageGateReason !== null && (isExternalRequest || imageModelLoaded);
+      const carriedTurn = continuation?.carried;
+      const carriedContent = (carriedTurn?.content ?? []) as ReturnType<
+        typeof parseAssistantContent
+      >;
+      const carriedToolParts = (carriedContent as { type: string }[]).filter(
+        (part) => part.type === "tool-call",
+      ) as ToolCallMessagePart[];
+      const carriedCustom = (
+        carriedTurn?.metadata as { custom?: Record<string, unknown> } | undefined
+      )?.custom;
+      const historyMessages = carriedTurn
+        ? [
+            ...rawMessages,
+            {
+              id: "",
+              role: "assistant",
+              content: carriedContent,
+              metadata: carriedTurn.metadata,
+            } as unknown as RunMessage,
+          ]
+        : rawMessages;
       // Bound before building the envelope so dropped content is never stringified.
-      const messages = boundMcpImageResults(rawMessages, {
+      const messages = boundMcpImageResults(historyMessages, {
         readsImages: targetReadsImages,
         localMarkers: mcpImagesLocalMarkers,
         uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
@@ -6097,6 +6118,7 @@ export function createOpenAIStreamAdapter(
       );
       if (
         continuation &&
+        !carriedTurn &&
         !continuation.partial &&
         !resumedThought &&
         !hasGeminiReplayContinuation
@@ -6107,6 +6129,11 @@ export function createOpenAIStreamAdapter(
         });
         throw new Error("A response that stopped mid-thought cannot be resumed here.");
       }
+      // Without trailing text the prompt ends at the last tool result, so the model just takes its next turn.
+      const resumesText = Boolean(
+        continuation &&
+          (!carriedTurn || continuation.partial || resumedThought),
+      );
       const continuationCompaction = continuation
         ? providerCompactionForTarget(
             continuation,
@@ -6116,7 +6143,7 @@ export function createOpenAIStreamAdapter(
           )
         : null;
       // The run's messages stop at the user turn, so the partial is appended here for the backend to resume.
-      if (continuation) {
+      if (continuation && resumesText) {
         const resumedPartial = characterRun
           ? characterRun.prefill(continuation.partial)
           : continuation.partial;
@@ -6131,7 +6158,7 @@ export function createOpenAIStreamAdapter(
         } else {
           outboundMessages.push({
             role: "assistant",
-            content: continuationCompaction
+            content: continuationCompaction && !carriedTurn
               ? [
                   continuationCompaction,
                   ...(resumedPartial
@@ -6154,13 +6181,18 @@ export function createOpenAIStreamAdapter(
             continuation.thoughtSignature,
           );
         }
-        // Anthropic 400s on a trailing assistant turn.
-        if (rejectsAssistantPrefill(externalProvider?.providerType)) {
-          outboundMessages.push({
-            role: "user",
-            content: CONTINUE_INSTRUCTION,
-          });
-        }
+      }
+      // Anthropic 400s on a trailing assistant turn; a provider-run tool leaves one with no text to extend.
+      if (
+        continuation &&
+        (resumesText
+          ? rejectsAssistantPrefill(externalProvider?.providerType)
+          : outboundMessages.at(-1)?.role === "assistant")
+      ) {
+        outboundMessages.push({
+          role: "user",
+          content: CONTINUE_INSTRUCTION,
+        });
       }
 
       const combinedSystemPrompt = characterRun
@@ -6653,13 +6685,18 @@ export function createOpenAIStreamAdapter(
         thinkTags.append(cumulativeText);
         placeholderWatch.append(cumulativeText);
       }
-      let codexReasoningLedger: CodexReasoningLedger = { byToolCall: {} };
+      let codexReasoningLedger: CodexReasoningLedger = {
+        byToolCall: readCodexReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
+      };
       let openAIResponsesReasoningLedger: CodexReasoningLedger = {
-        byToolCall: {},
+        byToolCall:
+          readOpenAIResponsesReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
       };
       let codexRoundToolCallIds: string[] = [];
       let contextTruncation: OpenAIChatChunk["context_truncated"];
-      let compactionMarkers: CompactionMarker[] | undefined;
+      let compactionMarkers = carriedCustom?.compactionMarkers as
+        | CompactionMarker[]
+        | undefined;
       let droppedHistoryWarned = false;
       let compactionFailure: CompactionFailureReason | null = null;
       let providerCompaction: ProviderCompactionContentPart | undefined =
@@ -6722,6 +6759,8 @@ export function createOpenAIStreamAdapter(
             contextWindowExceeded,
           ),
         },
+        // Only the last streamed yield survives a closed tab; any later yield replaces this.
+        generationInterrupted: generationDecision !== "durable",
         ...generationCustom(),
         ...roleplayCustom,
       });
@@ -6731,6 +6770,13 @@ export function createOpenAIStreamAdapter(
       let servedContextLength: number | null = null;
       const isMlxRequest = !isExternalRequest && activeModel?.isMlx === true;
       const reasoningDurationTracker = createReasoningDurationTracker();
+      if (carriedTurn) {
+        const known = carriedCustom?.reasoningDurations;
+        reasoningDurationTracker.seedFinishedGroups(
+          countReasoningGroups(carriedContent),
+          Array.isArray(known) ? known : [],
+        );
+      }
       if (resumedThought) {
         reasoningDurationTracker.seedThought({
           duration: continuation?.reasoningDuration,
@@ -7066,7 +7112,7 @@ export function createOpenAIStreamAdapter(
 
         const assembled: Array<
           ReturnType<typeof parseAssistantContent>[number] | ToolCallMessagePart
-        > = [];
+        > = [...carriedContent];
         let toolIndex = 0;
 
         for (let index = 0; index < boundaries.length; index += 1) {
@@ -7563,7 +7609,7 @@ export function createOpenAIStreamAdapter(
               stream: true,
               stream_options: { include_usage: true },
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
-              ...(continuation ? { continue_final_message: true } : {}),
+              ...(resumesText ? { continue_final_message: true } : {}),
               ...(externalCapabilities?.temperature !== false
                 ? { temperature: params.temperature }
                 : {}),
@@ -7770,7 +7816,7 @@ export function createOpenAIStreamAdapter(
               ),
             messages: outboundMessages,
             stream: true,
-            ...(continuation ? { continue_final_message: true } : {}),
+            ...(resumesText ? { continue_final_message: true } : {}),
             ...studioToolHistoryRequestFieldsAfterReplay(
               survivingMessages as unknown as ToolHistoryMessage[],
             ),
@@ -8403,7 +8449,10 @@ export function createOpenAIStreamAdapter(
                     providerCompactionOriginConnectionKey =
                       providerCompactionTargetConnectionKey;
                     // Count prior tool calls so replay keeps the marker after the rounds it summarizes.
-                    providerCompactionAfterToolCalls = toolCallParts.filter(
+                    providerCompactionAfterToolCalls = [
+                      ...carriedToolParts,
+                      ...toolCallParts,
+                    ].filter(
                       (part) =>
                         part.toolName !== "studio_load_skill" &&
                         toolCallPartSurvivesOpenAIReplay(part),
@@ -9613,7 +9662,7 @@ export function createOpenAIStreamAdapter(
         closeReasoningContent();
         settleFirstTokenOk();
 
-        const sourceParts = toolCallParts.flatMap((tc) => {
+        const sourceParts = [...carriedToolParts, ...toolCallParts].flatMap((tc) => {
           if (
             (tc.toolName !== "web_search" && tc.toolName !== "web_fetch") ||
             !tc.result
@@ -9837,6 +9886,7 @@ export function createOpenAIStreamAdapter(
               incomplete: finalIncompleteReason
                 ? { reason: finalIncompleteReason }
                 : undefined,
+              generationInterrupted: generationStalled,
               anthropicRefusal: anthropicRefusalSeen || undefined,
               serverTimings: finalServerTimings ?? undefined,
               stopReason: lastFinishReason ?? undefined,
@@ -9942,7 +9992,7 @@ export function createOpenAIStreamAdapter(
             toast.error("Response interrupted", {
               description:
                 "The connection dropped before the model finished. " +
-                "The partial answer is kept. Use Retry to regenerate.",
+                "The partial answer is kept.",
               duration: 8000,
             });
           } else if (isContextLimitError(msg)) {
@@ -10039,6 +10089,7 @@ export function createOpenAIStreamAdapter(
                     contextWindowExceeded,
                   ),
                 },
+                generationInterrupted: err instanceof StreamInterruptedError,
                 timing: partialTiming,
                 resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
                 ...generationCustom(),

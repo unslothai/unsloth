@@ -206,6 +206,8 @@ from ._utils import (
     _offload_embedding_for_room,
     _prepare_model_for_qat,
     load_layers_to_host,
+    TORCHAO_SWAP_NEEDS_ZOO,
+    block_swap_takes_torchao,
     resolve_model_class,
     resolve_remote_code_model_class,
     attention_class_for_load,
@@ -249,6 +251,7 @@ from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
     fp8_checkpoint_before_peft,
@@ -292,6 +295,7 @@ from ._utils import (
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
+    _loaded_quant_method,
     _bnb_bits_requested,
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
@@ -5838,6 +5842,12 @@ class FastBaseModel:
             )
         if (
             _offload_layers
+            and _loaded_quant_method(auto_config) == "torchao"
+            and not block_swap_takes_torchao()
+        ):
+            _offload_layers = refuse_block_swap_load(_offload_layers, TORCHAO_SWAP_NEEDS_ZOO)
+        if (
+            _offload_layers
             and not _auto_offload_multi_gpu
             and block_swap_load_device(device_map) is None
         ):
@@ -8106,7 +8116,7 @@ class FastBaseModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)
