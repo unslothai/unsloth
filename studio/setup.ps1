@@ -10375,7 +10375,7 @@ if (($script:SetupVenvChanged -or $env:UNSLOTH_SETUP_RERUN -eq '1') -and $_pycOp
     $global:LASTEXITCODE = $_pycPrevExit
 }
 
-# Versions that this update replaced stay in uv's cache for ever otherwise.
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
 $_uvcHelper = Join-Path $PSScriptRoot 'clean_uv_cache.py'
 if ((Test-Path -LiteralPath $_pycPython -PathType Leaf) -and (Test-Path -LiteralPath $_uvcHelper -PathType Leaf)) {
     $_uvcPrevExit = $global:LASTEXITCODE
