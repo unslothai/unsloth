@@ -29,7 +29,7 @@ def _worker(rank, port, outcomes, listed, queue):
         packed_rows._packed_rows_verdict = verdict
         packed_rows._measured_to_keep_rows_apart = lambda model: listed
         got, reason = packed_rows._checked_packed_rows(torch.nn.Linear(2, 2), None)
-        queue.put((rank, got, reason))
+        queue.put((rank, got, reason, packed_rows._packed_rows_kept_apart(None, None)))
     finally:
         dist.destroy_process_group()
 
@@ -63,5 +63,6 @@ def test_all_ranks_decide_the_same(outcomes, listed, want):
             process.join(30)
             if process.is_alive():
                 process.terminate()
-    assert [verdict for _, verdict, _ in got] == [want] * len(outcomes)
-    assert all((reason is None) is (want in ("as_is", None)) for _, _, reason in got)
+    assert [verdict for _, verdict, _, _ in got] == [want] * len(outcomes)
+    assert all((reason is None) is (want in ("as_is", None)) for _, _, reason, _ in got)
+    assert [apart for *_, apart in got] == [want == "as_is"] * len(outcomes)

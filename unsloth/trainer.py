@@ -45,7 +45,8 @@ from ._packed_rows import (
     _checked_packed_rows,
     _dpo_padding_free_allowed,  # noqa: F401
     _is_hybrid_linear_attention_model,
-    _packed_rows_verdict,
+    _packed_rows_kept_apart,
+    _packed_rows_verdict,  # noqa: F401
     _uses_multimodal_rope,
 )
 
@@ -974,11 +975,7 @@ def _processor_text_only(
         or not _uses_multimodal_rope(model_config)
     ):
         return True
-    try:
-        return _packed_rows_verdict(model, model_config) in ("as_is", "text_prepended")
-    except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-        return False
+    return _packed_rows_kept_apart(model, model_config)
 
 
 # TRL < 1.10 raises the first two for any processor; 1.10+ the last two when a sample holds images.

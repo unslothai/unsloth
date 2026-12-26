@@ -240,16 +240,13 @@ def _unchecked_packed_rows(
     return f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1" if asked else why
 
 
-def _checked_packed_rows(
+def _agreed_verdict(
     model,
     model_config,
     packed_lengths = True,
-    asked = False,
 ):
-    """(verdict, reason) of _packed_rows_verdict, the same on every rank; reason is None where rows may be packed.
-    A check that stops with an error runs once more without autocast. If that fails too (on any rank), only classes
-    measured to keep rows apart are packed, or any class when the user asked for packed rows and set
-    UNSLOTH_PACK_UNCHECKED_ROWS=1. Every rank has to call this."""
+    """(verdict, error) of _packed_rows_verdict, the same on every rank, so every rank has to call this. `error` is
+    None unless the check stopped with one here or elsewhere, also when it ran once more without autocast."""
     verdict = failure = None
     try:
         verdict = _packed_rows_verdict(model, model_config, packed_lengths = packed_lengths)
@@ -262,10 +259,35 @@ def _checked_packed_rows(
             failure = f"{type(error).__name__}: {error}"
     failed, mixes = _on_any_rank(failure is not None, verdict == "mixes")
     if mixes:
-        return "mixes", "mixes tokens across packed documents"
-    if not failed:
+        return "mixes", None
+    if failed:
+        return None, failure or "the check failed on another rank"
+    return verdict, None
+
+
+def _packed_rows_kept_apart(model, model_config):
+    """Whether the check ran and says that packed rows keep documents apart. Every rank has to call this."""
+    verdict, failure = _agreed_verdict(model, model_config)
+    if failure is not None:
+        logger.info(f"Unsloth: packed-row check failed ({failure}).")
+    return verdict in ("as_is", "text_prepended")
+
+
+def _checked_packed_rows(
+    model,
+    model_config,
+    packed_lengths = True,
+    asked = False,
+):
+    """(verdict, reason), the same on every rank; reason is None where rows may be packed. If the check cannot run,
+    only classes measured to keep rows apart are packed, or any class when the user asked for packed rows and set
+    UNSLOTH_PACK_UNCHECKED_ROWS=1. Every rank has to call this."""
+    verdict, failure = _agreed_verdict(model, model_config, packed_lengths)
+    if verdict == "mixes":
+        return verdict, "mixes tokens across packed documents"
+    if failure is None:
         return verdict, None
-    reason = _unchecked_packed_rows(model, failure or "the check failed on another rank", asked)
+    reason = _unchecked_packed_rows(model, failure, asked)
     if reason is None:
         return None, None
     if not asked:
