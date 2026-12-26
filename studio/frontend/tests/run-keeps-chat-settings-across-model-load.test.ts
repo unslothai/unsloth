@@ -482,20 +482,42 @@ test("a chat keeps its own Thinking for another model while Kimi's Search turns 
   useExternalProvidersStore.setState({ providers: [] });
 });
 
-test("a speaker's own model gets the Thinking of the chat that sent the turn", () => {
-  const start = ADAPTER.indexOf("const chatThinking = ");
-  const end = ADAPTER.indexOf("const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);", start);
-  assert.ok(start >= 0 && end > start, "chatThinking moved");
-  const pick = new Function(
-    "queuedRunSettings", "runChatSettingsLive", "withChatOwnedSettings", "liveRuntime", "chatOwnedAtSend",
-    `${ADAPTER.slice(start, end)}\nreturn chatThinking;`,
-  );
-  const live = { reasoningEnabled: "live" };
-  const owned = (state: { reasoningEnabled: string }) => ({ reasoningEnabled: `own ${state.reasoningEnabled}` });
-  const atSend = { reasoningEnabled: "own sent" };
-  assert.equal(pick(null, true, owned, live, atSend), "own live");
-  assert.equal(pick(null, false, owned, live, atSend), "own sent");
-  assert.equal(pick({ chatThinking: "own queued" }, true, owned, live, atSend), "own queued");
+test("a speaker's own model gets the Thinking of the chat that sent the turn, whatever is opened meanwhile", async () => {
+  const call = "const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);";
+  const end = ADAPTER.indexOf(call) + call.length;
+  const start = Math.min(ADAPTER.indexOf("const chatThinking = "), ADAPTER.indexOf("const characterTurn = await resolveCharacterTurn("));
+  assert.ok(start >= 0 && end > start + call.length, "chatThinking moved");
+  const block = ts.transpileModule(`async function run() {\n${ADAPTER.slice(start, end)}\n}\n}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const store = useChatRuntimeStore;
+  const open = (threadId: string, reasoningEnabled: boolean) => {
+    store.setState({ settingsHydrated: true, activeThreadId: threadId, reasoningAlwaysOn: false });
+    (store.getState().applyThreadScopedSettings as (id: string, s: object) => void)(threadId, { reasoningEnabled });
+    // The chat's model forces Thinking on, so only the chat's own value tells the two chats apart.
+    store.setState({ reasoningAlwaysOn: true, reasoningEnabled: true });
+  };
+  const send = async (own: boolean, queued: object | null, live = true) => {
+    open("chat-a", own);
+    const liveRuntime = store.getState();
+    const got: unknown[] = [];
+    await new Function(
+      "queuedRunSettings", "runChatSettingsLive", "withChatOwnedSettings", "liveRuntime", "chatOwnedAtSend", "options",
+      "resolveCharacterTurn", "speakerModelRun", "runtime", "abortSignal", "resolvedThreadId", "rawMessages", "runConfig",
+      `${block}\nreturn run();`,
+    )(
+      queued, live, withChatOwnedSettings, liveRuntime, { reasoningEnabled: "sent" }, {},
+      async () => (open("chat-b", !own), {}),
+      async (...args: unknown[]) => got.push(args[3]),
+    );
+    return got[0];
+  };
+  assert.equal(await send(false, null), false);
+  assert.equal(await send(true, null), true);
+  assert.equal(await send(true, null, false), "sent");
+  assert.equal(await send(true, { chatThinking: "queued" }), "queued");
+  store.setState({ activeThreadId: null, reasoningAlwaysOn: false });
+  (store.getState().applyThreadScopedSettings as (id: null, s: null) => void)(null, null);
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
     /snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: withChatOwnedSettings\(chatStateAtQueueStart\)\.reasoningEnabled/,
