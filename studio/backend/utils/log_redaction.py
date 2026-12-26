@@ -116,14 +116,14 @@ _SECRET_KEYS = (
 
 # No leading \b, so OPENAI_API_KEY matches; the trailing one spares eos_token_id.
 _KEY_START = r"(?<![A-Za-z0-9])"
+_SECRET_NAME = rf"{_KEY_START}(?P<key>{_SECRET_KEYS})\b"
 
 # An apostrophe and comma can belong to a password (RFC 3986, 3.2.1).
 # Preserve adjacent keys so the credential rule can still mask the entire value.
 _FIELD_END = re.compile(
     r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?\\*"""
     r"""("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}])|['"]?(?="""
-    r"""\)*(?:[,;|][\w.-]+=[^,;|@]*)*[,;|]\\*['"]?"""
-    rf"""(?:[\w.-]+_)?(?:{_SECRET_KEYS})\\*['"]?[:=]))""",
+    rf"""\)*[,;|][^@]*?{_SECRET_NAME}\\*['"]?[:=]))""",
     re.IGNORECASE,
 )
 
@@ -162,7 +162,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], .
 # Match the whole quoted value, or "correct horse battery staple" leaks.
 _QUOTED_VALUE = r"(?:[^\"'\\\n]|\\.){6,}"
 _KV_RE = re.compile(
-    r"(?i)" + _KEY_START + r"(?P<key>" + _SECRET_KEYS + r")\b"
+    rf"(?i){_SECRET_NAME}"
     r"(?P<sep>[\"']?\s*[:=]\s*(?P<q>[\"'])?)"
     r"(?P<val>(?(q)" + _QUOTED_VALUE + r"|[^\"'\s,}\]]{6,}))"
 )

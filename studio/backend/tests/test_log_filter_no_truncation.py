@@ -124,10 +124,11 @@ class TestNativePathLeaseRedactionStillWorks:
         assert "remaining123" not in _redact_record(plain.encode())
         ambiguous = "http://alice:123,secret=hunter2@host/v1"
         assert "hunter2" not in _run({"event": ambiguous})["event"]
-        quoted = 'url=http://u:p@host,"api_key":"front@remaining123"'
-        assert _redact_record(_run({"event": quoted})["event"].encode()) == (
-            'url=http://<redacted>@host,"api_key":"<redacted>"'
-        )
+        for key in ("api_key", "client.api_key", "x-auth-token", "OPENAI_API_KEY"):
+            quoted = f'url=http://u:p@host,"{key}":"front@remaining123"'
+            assert _redact_record(_run({"event": quoted})["event"].encode()) == (
+                f'url=http://<redacted>@host,"{key}":"<redacted>"'
+            )
         for sep in (",", ";", "|", ",model=demo,"):
             bare = f"url=http://user:password@host{sep}api_key=front@remaining123"
             masked = f"url=http://<redacted>@host{sep}api_key=<redacted>"
