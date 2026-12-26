@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A /health 200 only counts when our llama-server child holds the port.
-
-_find_free_port releases its socket before llama-server binds, so another local user can take
-the port and answer /health; chat traffic and the per-launch bearer would then go to them.
-"""
+"""Another local user can take the port before llama-server binds and receive chat and the bearer."""
 
 from __future__ import annotations
 
@@ -169,7 +165,6 @@ def test_a_descendant_holding_the_port_is_ours(probe):
 
 
 def test_an_exited_child_is_never_the_server_that_answered(foreign_listener):
-    # A child that could not bind (the port was taken) exits; the 200 then came from the squatter.
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
     b = _backend(foreign_listener, p)
@@ -200,9 +195,6 @@ def test_a_foreign_listener_listed_before_ours_does_not_refuse_us(monkeypatch):
     finally:
         p.kill()
         p.wait()
-
-
-# ── Windows: psutil can misdescribe our own live listener (#15022) ──
 
 
 def _row(

@@ -79,7 +79,6 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const [seed, setSeed] = useState("");
   const [progress, setProgress] = useState<VideoRestyleProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Kept apart from job errors so a restore can drop it with its source.
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [status, setStatus] = useState<VideoRestyleStatus | null>(null);
   const [preview, setPreview] = useState<VideoRestylePreview | null>(null);
@@ -98,7 +97,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   };
   const players = useRef<Record<string, HTMLVideoElement | null>>({});
   const loadedFor = useRef<string | null>(null);
-  // The newest job progress named; a clip chosen after it marks that job's result as discarded.
+  // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
@@ -110,7 +109,6 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const setupView = restyleSetupView(status);
   const settingUp = setupView?.kind === "running";
   const [setupError, setSetupError] = useState<string | null>(null);
-  // An error from an earlier start or cancel is stale once a setup runs or Restyle is ready.
   if (setupError && (settingUp || status?.available)) setSetupError(null);
   const [setupStarting, setSetupStarting] = useState(false);
 
@@ -164,7 +162,6 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       .catch(() => setStatus(null));
   }, [active]);
 
-  // Setup runs on the server; the status carries its progress until it ends.
   useEffect(() => {
     if (!active || !settingUp) return;
     const timer = window.setInterval(() => {
@@ -183,7 +180,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       setStatus(await startVideoRestyleSetup(hfApiToken(getHfToken())));
     } catch (err) {
       setSetupError(err instanceof Error ? err.message : String(err));
-      // A setup already running (another tab) answers 409: pick up its progress instead of a dead button.
+      // A 409 means setup already runs (another tab): fetch its progress.
       fetchVideoRestyleStatus().then(setStatus).catch(() => undefined);
     } finally {
       setSetupStarting(false);
@@ -228,8 +225,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
     }
   };
 
-  // The recipe does not save its source, so a clip staged for another run is dropped. Unlike choose(), this
-  // keeps the shown outcome, and a running job already holds its upload.
+  // A restore drops the staged clip (unsaved source) but keeps the shown outcome.
   const applyRestore = useEffectEvent((recipe: RestyleRecipe) => {
     setPrompt(recipe.prompt);
     setSeed(recipe.seed);
@@ -527,8 +523,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
         {previewError && <p className="text-xs text-destructive">{previewError}</p>}
       </div>
 
-      {/* justify-center-safe: three stacked players can be taller than the pane; plain centering would
-          push them up over the form. */}
+      {/* justify-center-safe: plain centering would push tall players up over the form. */}
       <div className="flex min-h-[60dvh] min-w-0 flex-1 flex-col items-center justify-center-safe gap-4 p-6 @[50rem]:min-h-0 @[50rem]:overflow-y-auto">
         {urls.input && urls.control && urls.output ? (
           <>

@@ -28,8 +28,7 @@ import { useWallpaperHostFlags } from "./host-flags";
 import { type ImageTone, glassReadability, measureTone } from "./tone";
 
 type Frame = { url: string; value: ChatBackgroundValue };
-// The window titlebar sits outside the wallpaper's subtree, so a ready wallpaper marks the root
-// rather than having CSS ask html:has(), which re-matches on every DOM change.
+// Mark the root for the titlebar: CSS html:has() would re-match on every DOM change.
 export const ROOT_READY = "data-chat-wallpaper-ready";
 export const ROOT_WORKSPACE_READY = "data-chat-wallpaper-workspace-ready";
 const rootMarks = new Map<string, number>();
@@ -128,7 +127,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		(s) => s.customization.composerOutline,
 	);
 	useEffect(() => {
-		// The composer is a sibling subtree of the wallpaper, so the ring strength goes on the shared parent.
+		// The composer is a sibling of the wallpaper, so set the ring on the shared parent.
 		const parent = host.current?.parentElement;
 		if (!parent || !active || outline === undefined) return;
 		parent.style.setProperty("--wallpaper-outline", `${outline}%`);
@@ -252,8 +251,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		[appWallpaper, glass],
 	);
 	useEffect(() => {
-		// Firefox can keep a backdrop-filter's snapshot from before the image painted (a dark box until
-		// something repaints), so nudge every glass blur once the frame has faded in.
+		// Firefox can keep a stale backdrop-filter snapshot (dark box), so nudge glass blurs.
 		if (!(appWallpaper && glass && frameUrl)) return;
 		const root = document.documentElement;
 		let frame = 0;
@@ -270,7 +268,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		};
 	}, [appWallpaper, glass, frameUrl]);
 	useEffect(() => {
-		// Only the app's own wallpaper drives the titlebar; a settings preview never marks the root.
+		// Only the app's own wallpaper marks the root, never a settings preview.
 		const parent = host.current?.parentElement;
 		if (!shownReady || !parent) return;
 		if (parent.classList.contains("wallpaper-preview")) {

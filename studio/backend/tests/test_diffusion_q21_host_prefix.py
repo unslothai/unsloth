@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 edits with several pictures on 8 to 16 GB cards: the pictures' stored keys and values go to system
-memory instead of the edit being refused, and the result has the same bits."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -47,8 +44,6 @@ def fast_forward(monkeypatch):
 
 
 class _Vae:
-    """What the check reads of the real VAE: 512 px tiles, tiling and slicing."""
-
     tile_sample_min_height = tile_sample_min_width = 512
     use_tiling = use_slicing = False
 
@@ -81,8 +76,6 @@ _forward.__unsloth_q21_fast_step__ = True
 
 
 class _Denoiser:
-    """The published Qwen-Image-2.1 sizes; every weight already on the card or not counted."""
-
     forward = _forward
 
     def __init__(self):
@@ -100,8 +93,6 @@ class _Denoiser:
 
 
 class _Pipe(_Fake21Pipe):
-    """The pipeline's call signature; notes for every call whether the store was sent to system memory."""
-
     fail = False
 
     def __init__(self):
@@ -135,7 +126,6 @@ class _Pipe(_Fake21Pipe):
 
 @pytest.fixture
 def on_card(backend21, monkeypatch):  # noqa: F811
-    """The loaded model on a card with nothing resident: the most room this card can offer a render."""
     monkeypatch.delenv(ENV, raising = False)
 
     def place(total, ram = 24_000):
@@ -184,11 +174,10 @@ def test_what_passed_before_keeps_the_store_on_the_card(on_card, card, pictures)
 
 @pytest.mark.parametrize("streamed, stored", [(1_272, True), (400, False)])
 def test_one_picture_that_the_check_lets_in(on_card, monkeypatch, streamed, stored):
-    """8 GB: main ran out of memory with the 16-bit model (424 MiB a block) and had room with Q4_K_M."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     monkeypatch.setattr(hp, "_weights_to_come_mib", lambda transformer: streamed)
-    held = 700  # by the model itself, as measured on a card held to 8 GB
+    held = 700  # held by the model itself
     backend = on_card(CARDS["8 GB"] - held)
     _edit(backend, 1)
     assert backend._state.pipe.stores == [stored]
@@ -210,7 +199,7 @@ def test_the_page_locked_memory_is_kept_only_with_ram_to_spare(on_card, monkeypa
 
 
 def test_the_store_takes_whole_chunks(monkeypatch):
-    """torch rounds a page-locked block up to a power of two: one per tensor would lock twice the memory."""
+    """torch rounds a page-locked block up to a power of two."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     monkeypatch.setattr(hp, "_CHUNK_BYTES", 1 << 12)
@@ -240,7 +229,6 @@ def test_larger_chunks_hold_what_would_waste_half_of_a_small_one(monkeypatch):
 
 @pytest.mark.parametrize("pictures, stored", [(4, False), (5, True)])
 def test_guidance_keeps_the_pictures_twice(on_card, pictures, stored):
-    """24 GB: main lets five pictures in and counts one store, 10 GiB, although each branch keeps its own."""
     backend = on_card(CARDS["24 GB"], ram = 32_000)
     _edit(backend, pictures, guidance = 4.0, negative_prompt = "blurry")
     assert backend._state.pipe.stores == [stored]
@@ -307,12 +295,8 @@ def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why
         monkeypatch.setenv(ENV, "0")
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images") as refusal:
         _edit(backend, 2)
-    # with room on the card, the refusal names the memory that is missing
     assert ("7.5 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
     assert backend._state.pipe.stores == []
-
-
-# --- the store itself, and its price
 
 
 def _cached_steps(
@@ -346,7 +330,7 @@ def test_the_card_holds_no_block_after_it_stored_the_pictures(fast_forward, monk
     model = _model()
     assert install_prefix_kv_compaction(
         model
-    )  # compiled loads: copies out what lies in a larger buffer
+    )  # compiled loads copy out what lies in a larger buffer
     model.__dict__[hp._ACTIVE_ATTR] = hp.Store()
     cache = qmod.QwenImage21KVCache(len(model.transformer_blocks))
     seen, originals, offload = [], [], hp.offload
@@ -362,8 +346,8 @@ def test_the_card_holds_no_block_after_it_stored_the_pictures(fast_forward, monk
     assert all(hp.on_host(cache.get_layer(i)) for i in range(2))
     stored = [t for i in range(2) for t in (cache.get_layer(i).k, cache.get_layer(i).v)]
     assert len({t.untyped_storage().data_ptr() for t in stored}) == 1
-    assert seen == [False] * 6  # every block got its entry on its own device
-    # a second card's copy of the store (the guidance branch it computes) is read where it lies
+    assert seen == [False] * 6
+    # A second card's copy of the store is read where it lies.
     mirror = _walk_cache(cache, lambda t: t.to("meta"), []).get_layer(0)
     assert hp.onload(mirror) is mirror
 
@@ -418,7 +402,7 @@ def _real_sizes():
     [(1, 4_828, 3_444), (2, 7_428, 3_982), (3, 10_034, 4_603)],
 )
 def test_the_price_covers_what_a_radeon_measured(pictures, measured, streamed):
-    """``streamed``: with the store in system memory and the 16-bit denoiser (424 MiB a block) streamed."""
+    """streamed: store in system memory, 16-bit denoiser streamed"""
     from core.inference import diffusion_q21_host_prefix as hp
 
     sizes = dict(width = 2048, height = 2048, reference_pixels = pictures * REF)
@@ -431,12 +415,9 @@ def test_the_price_covers_what_a_radeon_measured(pictures, measured, streamed):
     assert hp.need_mib(_real_sizes(), **sizes, branches = 2).on_card == need.on_card + stored
 
 
-# --- the next block's share is copied while a block runs
-
-
 @pytest.fixture
 def card(monkeypatch):
-    """A stand-in card: notes every event, wait and copy in the order they are queued, with the stream they run on."""
+    """Fake card: logs events, waits and copies in queue order, with their stream."""
     log, current = [], ["compute"]
 
     class Stream:
@@ -475,7 +456,7 @@ def card(monkeypatch):
 
 
 class _Entry:
-    """A block's stored keys and values; ``pinned`` answers for memory this host cannot page-lock."""
+    """pinned answers for memory this host cannot page-lock"""
 
     def __init__(
         self,
@@ -516,7 +497,6 @@ def _ahead(card, entries, monkeypatch):
 
 
 def _run(ahead, card, order):
-    """The blocks read ``order``; every read has to give the entry's own values."""
     for entry in order:
         k, v = ahead.onload(entry, card.home)
         assert torch.equal(k, entry.k) and torch.equal(v, entry.v)
@@ -531,7 +511,7 @@ def test_no_block_waits_for_its_own_share_after_the_first(card, monkeypatch):
         _run(ahead, card, entries * 3)
     assert ahead.stats == {"ahead": 14, "waited": 1}
     assert [e for e in card.log if e[1] == "copy" and e[0] == "compute"] == [("compute", "copy", 1)]
-    # a place is filled again only behind the block that read it: block 1 ran before its place takes block 3
+    # A place is refilled only after the block that read it.
     copies = [i for i, e in enumerate(card.log) if e[:2] == ("copies", "copy")]
     done = [e for e in card.log if e[0] == "compute" and e[1] != "wait"]
     for i in copies[1:]:
@@ -544,7 +524,6 @@ def test_no_block_waits_for_its_own_share_after_the_first(card, monkeypatch):
 
 @pytest.mark.parametrize("paired", [False, True])
 def test_both_guidance_branches_are_read_ahead(card, monkeypatch, paired):
-    """Prompt and negative prompt differ in length; the branches run one after the other or block by block."""
     yes, no = [_Entry(i + 1) for i in range(4)], [_Entry(i + 11, tokens = 9) for i in range(4)]
     ahead = _ahead(card, yes + no, monkeypatch)
     order = [e for pair in zip(yes, no) for e in pair] if paired else yes + no
@@ -555,11 +534,10 @@ def test_both_guidance_branches_are_read_ahead(card, monkeypatch, paired):
     assert learned == (6 if paired else 1)  # block by block is seen in the first step
     assert ahead.stats["waited"] == learned
     copies = sum(1 for e in card.log if e[1] == "copy")
-    assert copies <= 4 * 8 + 2  # nothing is copied for nothing
+    assert copies <= 4 * 8 + 2
 
 
 def test_the_order_may_change_in_the_middle(card, monkeypatch):
-    """Guidance that ends early: the second branch is no longer read."""
     yes, no = [_Entry(i + 1) for i in range(4)], [_Entry(i + 11) for i in range(4)]
     ahead = _ahead(card, yes + no, monkeypatch)
     with torch.inference_mode():
@@ -579,7 +557,6 @@ def test_a_stop_waits_for_the_copy_before_the_memory_goes_back(card, monkeypatch
     card.log.clear()
     ahead.close()
     assert [e[:2] for e in card.log] == [("compute", "wait")] and ahead.slots == []
-    # the next picture stores anew and starts from the first block
     fresh = [_Entry(i + 21) for i in range(3)]
     for entry in fresh:
         ahead.note_stored(entry)
@@ -621,9 +598,6 @@ def test_no_room_for_two_places_takes_the_plain_copy(card, monkeypatch):
     assert ahead.onload(entries[1], card.home) is None
 
 
-# --- part of the blocks keep their share on the card
-
-
 @pytest.mark.parametrize(
     "card_name, pictures, low, high", [("12 GB", 2, 24, 48), ("8 GB", 2, 6, 12), ("8 GB", 3, 0, 5)]
 )
@@ -642,7 +616,6 @@ def test_room_that_is_left_keeps_part_of_the_store_on_the_card(
     ((keep, entries, _),) = seen
     share = (pictures * 2_048 << 20) // 32
     assert low <= keep // share <= high and entries == 32
-    # with what the edit itself needs, never more than the plan has room for
     ((_, _, planned, need, room),) = [
         a for a in info if str(a[0]).startswith("diffusion.host_prefix")
     ]
@@ -656,7 +629,7 @@ def test_the_kept_blocks_are_spread_evenly(fast_forward):
     size = 2 * entries[0].k.numel() * 2
     for keep, want in ((0, 0), (size - 1, 0), (8 * size, 8), (24 * size + 5, 24), (99 * size, 32)):
         store = hp.Store(keep, 32)
-        for _ in range(2):  # the second picture of a request, too
+        for _ in range(2):
             on_card = [store.keeps(e) for e in entries]
             assert sum(on_card) == want
             if want == 8:
@@ -711,7 +684,7 @@ def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch, stored)
         return call(self, prompt = prompt, image = image, height = height, width = width)
 
     monkeypatch.setattr(type(pipe), "__call__", full_once)
-    if not stored:  # nothing of the store was on the card: the same edit would fail again
+    if not stored:  # nothing of the store on the card: a retry would fail again
         with pytest.raises(torch.OutOfMemoryError):
             _edit(backend, 2)
         assert len(keeps) == 1
@@ -873,7 +846,7 @@ def test_prompts_of_one_request_stay_in_the_checked_memory_after_a_refusal(monke
         dtype,
         pin_memory = False,
     ):
-        """Freed page-locked chunks stay with torch, which locks 1 GiB in all."""
+        """torch keeps freed page-locked chunks and locks 1 GiB in all"""
         if not pin_memory:
             plain.append(size)
         elif size in cached:

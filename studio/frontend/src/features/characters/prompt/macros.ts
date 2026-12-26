@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Card macros: the ones character cards in the wild rely on, resolved the way other card apps do. */
 export interface MacroContext {
   char: string;
   user: string;
-  /** What {{original}} stands for inside a card's prompt override. */
   original?: string;
-  /** Every character in the chat, for {{group}}. */
   group?: string[];
   now?: Date;
   random?: () => number;
-  /** Stops expanding past this many characters, so a macro-heavy card cannot balloon in memory. */
   limit?: number;
   model?: string;
 }
@@ -23,7 +19,7 @@ function pad(value: number): string {
 }
 
 function roll(spec: string, random: () => number): string {
-  // Trimmed first: \s* on both sides of a long whitespace run backtracks polynomially.
+  // Trim first: \s* around long whitespace backtracks polynomially.
   const match = /^(\d*)d(\d+)\s*([+-]\s*\d+)?$/i.exec(spec.trim());
   if (!match) {
     const sides = Number.parseInt(spec, 10);
@@ -37,15 +33,14 @@ function roll(spec: string, random: () => number): string {
 }
 
 function choices(body: string): string[] {
-  // {{random::a::b}} allows commas inside options; {{random:a,b}} is the short form.
   if (body.startsWith(":")) return body.slice(1).split("::");
   return body.split(/(?<!\\),/).map((part) => part.replace(/\\,/g, ","));
 }
 
-// TRIM marks {{trim}}, REF wraps a nested macro's index; both are stripped from input so nothing fakes them.
+// TRIM and REF are stripped from input so nothing fakes them.
 const TRIM = "\u0000";
 const REF = "\u0001";
-// Real cards nest a few levels; past this, braces stay literal so a hostile card cannot cost work per level.
+// Deeper braces stay literal, bounding the cost of a hostile card.
 const MAX_DEPTH = 16;
 const TOKENS = /\{\{(?!\{)|\}\}|<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>/gi;
 
@@ -111,7 +106,6 @@ export function applyMacros(text: string, context: MacroContext): string {
   const out = frames[0] + flatten(unclosed, Math.max(0, limit - frames[0].length));
   function expand(whole: string, inner: string | undefined): string {
     if (inner?.startsWith("//")) return "";
-    // <BOT> and <CHAR> are {{char}}; <USER>, <GROUP> and <CHARIFNOTGROUP> are their braced names.
     const raw = inner === undefined ? whole.slice(1, -1).replace(/^bot$/i, "char") : inner.trim();
     const lower = raw.toLowerCase();
     switch (lower) {
@@ -160,13 +154,12 @@ export function applyMacros(text: string, context: MacroContext): string {
         return options.length ? options[Math.floor(random() * options.length)] : "";
       }
       if (name === "roll") return roll(flatten(rest), random);
-      // CCv3: comment and hidden_key never reach the prompt.
       if (name === "comment" || name === "hidden_key") return "";
       if (name === "reverse") return [...flatten(rest).trim()].reverse().join("");
     }
     return whole;
   }
-  // Split rather than /\s*{{trim}}\s*/g, which is quadratic on a long whitespace run.
+  // /\s*{{trim}}\s*/g would be quadratic on long whitespace.
   const pieces = out.split(TRIM);
   return pieces
     .map((piece, index) => {
@@ -176,8 +169,7 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/** Only the name macros, for text that must read the same on every send. A user turn's
- * Vec<char>, List<User> or Option<bot> is code: no <CHAR>, and <BOT>/<USER> only in capitals. */
+/** Code like List<User> may appear: no <CHAR>; <BOT>/<USER> only in capitals. */
 export function applyNameMacros(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (whole, braced: string | undefined, angled: string | undefined) => {
     if (angled !== undefined && angled !== angled.toUpperCase()) {

@@ -58,13 +58,13 @@ export interface ActiveModelDownload {
   repo_id?: string;
   variant: string | null;
   transport?: TransportMode | null;
-  // Set only on a Xet run that fell back to HTTP; this, not `transport`, decides the stop control.
+  // Set only on a Xet run that fell back to HTTP; it decides the stop control.
   cancel_transport?: TransportMode | null;
   state: DownloadJobState;
   generation?: number;
-  // Scoped jobs only: lets an adopting client tell its transfer from a sibling's in the same slot.
+  // Scoped jobs only: tells a job's transfer from a sibling's in the same slot.
   files?: string[] | null;
-  // The standalone Engram table the job fetches instead of the quant's own; null for its own.
+  // Standalone Engram table fetched instead of the quant's own; null for its own.
   engram_precision?: string | null;
 }
 
@@ -119,7 +119,7 @@ export interface DownloadProgressResponse {
   expected_bytes: number;
   progress: number;
   cache_path: string | null;
-  /** Whether THIS target (variant) was found; null/absent leaves the repo-level rule in charge. */
+  /** Whether this variant was found; null or absent leaves the repo-level rule in charge. */
   target_present?: boolean | null;
   /** False when the cache could not be scanned: unknown, not empty. */
   cache_measured?: boolean;
@@ -133,7 +133,6 @@ export type DownloadProgressOptions = {
 
 export type GgufDownloadProgressOptions = DownloadProgressOptions & {
   variant: string;
-  /** Measures the swapped plan: this standalone table instead of the quant's own table shard. */
   engramPrecision?: string | null;
 };
 
@@ -147,7 +146,7 @@ import {
 } from "./transport-capabilities";
 import type { DownloadTransportCapabilities } from "./transport-capabilities";
 
-// Short TTL: a stalled transfer demotes Auto mid-session; the endpoint is cheap.
+// Short TTL: a stalled transfer demotes Auto mid-session.
 const DOWNLOAD_TRANSPORT_CAPABILITIES_TTL_MS = 30_000;
 let downloadTransportCapabilitiesCache: {
   expiresAt: number;
@@ -157,7 +156,7 @@ let downloadTransportCapabilitiesInFlight: Promise<DownloadTransportCapabilities
   null;
 let downloadTransportCapabilitiesGeneration = 0;
 
-/** Xet availability depends on the model source (ModelScope has none), so a source switch drops the verdict. */
+/** ModelScope has no Xet, so a model source switch drops the verdict. */
 export function clearDownloadTransportCapabilitiesCache(): void {
   downloadTransportCapabilitiesGeneration += 1;
   downloadTransportCapabilitiesCache = null;
@@ -166,12 +165,11 @@ export function clearDownloadTransportCapabilitiesCache(): void {
 
 export async function getDownloadTransportCapabilities(options: {
   force?: boolean;
-  // Bypass the cached verdict; only download start sets this, never render polls.
+  // Only download start sets this, never render polls.
   probe?: boolean;
 } = {}): Promise<DownloadTransportCapabilities> {
   const cached = downloadTransportCapabilitiesCache;
-  // A probe is the Auto admission decision and must be live: the backend subtracts RAM already
-  // reserved for Xet workers, so a replayed answer would over-admit.
+  // A probe must be live: a replayed answer would over-admit Xet workers.
   const cacheUsable =
     cached !== null && cached.expiresAt > Date.now() && !options.probe;
   if (!options.force && cacheUsable) {

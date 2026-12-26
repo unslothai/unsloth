@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""load_model's media knobs and device/alongside placement, the placement echo, the partial-variant refusal and unload_model(kind="all")."""
-
 import asyncio
 
 import pytest
@@ -138,7 +136,7 @@ def test_cpu_needs_a_confirmed_gguf(monkeypatch, listing, args, refusal):
     [
         # audio.cpp honours audio_device; it is a GGUF repo that llama-server never sees.
         (KOKORO, "tts", "cpu", {"audio_device": "cpu"}),
-        # llama-server TTS (OuteTTS, snac/bicodec/dac) ignores audio_device: no GPU layers either.
+        # llama-server TTS ignores audio_device, so cpu must also set no GPU layers.
         (OUTETTS, "tts", "cpu", {"audio_device": "cpu", **CPU}),
         # A chat GGUF must never be sent audio_device, which the route refuses for it.
         (QWEN, "llm", "cpu", CPU),
@@ -178,9 +176,8 @@ def test_kv_cache_and_gpu_layers(monkeypatch):
         ({"audio_device_fallback": "cpu"}, "gpu", "cpu"),
         ({"offloaded_layers": 0}, None, "cpu"),
         ({"offloaded_layers": 28}, None, "gpu"),
-        # A load that kept its layers on the GPU is not reported as on the CPU because cpu was asked.
         ({"offloaded_layers": 28}, "cpu", "gpu"),
-        # An asked-for GPU the load does not confirm is not reported: it may have run on the CPU.
+        # An unconfirmed gpu request is not reported: the load may have run on the CPU.
         ({}, "gpu", None),
         ({}, None, None),
     ],
@@ -259,15 +256,13 @@ def test_a_partial_variant_is_refused(monkeypatch):
 
 
 def test_a_variant_unsloth_studio_is_downloading_is_not_refused(monkeypatch):
-    # The real allowlist: download-status is forwarded, so a managed download in flight is seen.
-    # load_model waits for that download first (K16 guard 2), so let it finish.
+    # load_model waits for a managed download in flight first, so let it finish.
     monkeypatch.setattr(model_downloads, "WAIT_INTERVAL_S", 0.01)
     monkeypatch.setattr(model_downloads, "_remembered", model_downloads.OrderedDict())
     routes = _partial_routes("running")
     routes[("GET", "/api/hub/download-status")] = sequence(
         {"state": "running"}, {"state": "complete"}
     )
-    # Once it finishes, the variant is on disk.
     partial = routes[("GET", "/api/hub/gguf-variants")]
     done = {
         **partial,
@@ -374,7 +369,6 @@ def test_unload_all_keeps_going_past_a_failed_unload(monkeypatch):
     assert result["isError"] is True
     text = str(result["content"])
     assert f"llm {LLM}" in text and f"image {FLUX_GGUF}" in text and QWEN in text
-    # The failed kept model did not stop the primary or the image model from unloading.
     assert bodies(studio, "/api/inference/unload")[-1] == {"model_path": "/m/llm.gguf"}
     assert ("POST", "/api/inference/images/unload") in [call[:2] for call in studio.state.calls]
 
@@ -392,7 +386,6 @@ def test_the_cpu_check_reads_a_gated_listing_with_the_calls_hub_token(monkeypatc
 
 
 def test_cpu_tts_falls_back_to_the_name_when_the_listing_cannot_be_read(monkeypatch):
-    # No gguf-variants route: the listing is unreadable (an offline host, say).
     _result, _studio, (body,) = _load(
         monkeypatch, {"model": OUTETTS, "kind": "tts", "device": "cpu"}
     )
@@ -455,7 +448,6 @@ def test_a_stalled_gguf_listing_never_holds_a_cpu_load_past_wait_s(monkeypatch):
     "asked", [{"device": "cpu"}, {"max_seq_length": 8192}, {"load_in_4bit": False}]
 )
 def test_a_load_with_its_own_settings_never_follows_one_already_running(monkeypatch, asked):
-    # Unsloth Studio is loading this model already (started elsewhere), set up its own way.
     routes = {
         **PAYLOADS,
         STATUS_ROUTE: {**EMPTY_STATUS, "loading": [QWEN]},

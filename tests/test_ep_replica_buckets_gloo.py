@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ep_sync_expert_grads in bounded buckets (gloo CPU, 4 ranks = ep 2 x 2 replicas): bitwise the one-buffer sum."""
 
 import multiprocessing
 import os
@@ -34,7 +33,7 @@ def _modules():
 
 
 def _one_buffer_sum(epn, model):
-    """The previous ep_sync_expert_grads: one flat buffer per (device, dtype)."""
+    """Reference: one flat buffer per (device, dtype)."""
     import torch.distributed as dist
     from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU checks for the native decode path: grouped attention reads the KV heads in place instead of
-repeating them per query head, and per-step scratch is only made on devices that hold layers."""
-
 import types
 
 import pytest
@@ -32,7 +29,7 @@ def _attention(bsz, dtype):
         hidden_size = HIDDEN,
         sliding_window = None,
     )
-    # cos = 1 and sin = 0 make RoPE the identity, so the reference below needs no rotation.
+    # cos = 1 and sin = 0 make RoPE the identity.
     rotary = types.SimpleNamespace(
         extend_rope_embedding = lambda x, n: None,
         get_cached = lambda n, i: (torch.ones(4096, HEAD_DIM), torch.zeros(4096, HEAD_DIM)),
@@ -62,7 +59,6 @@ def _step(attn, X, past, seq_len, do_prefill):
 
 
 def _reference(attn, X, K, V):
-    # Repeat K/V per query head, fp32 softmax, as the expand path did.
     bsz = X.shape[0]
     Q = (X @ attn.q_proj.weight.t()).view(bsz, N_HEADS, 1, HEAD_DIM).float()
     K = K.float().repeat_interleave(N_HEADS // N_KV, dim = 1)
@@ -85,7 +81,6 @@ def test_bsz1_decode_matches_repeated_kv(dtype):
     tol = 1e-5 if dtype == torch.float32 else 3e-2
     torch.testing.assert_close(out.float(), _reference(attn, X, K, V), atol = tol, rtol = tol)
 
-    # Second step reuses the paged cache and the preallocated score buffer.
     X = torch.randn(1, 1, HIDDEN, dtype = dtype)
     out, (K, V) = _step(attn, X, (K, V), cached + 1, do_prefill = False)
     torch.testing.assert_close(out.float(), _reference(attn, X, K, V), atol = tol, rtol = tol)
@@ -155,7 +150,6 @@ def _record_to(monkeypatch):
         target = args[0] if args else kwargs.get("device")
         if isinstance(target, torch.device):
             seen.append(target)
-            # No real accelerator here: stand in for the copy.
             return self if target.type == "cpu" else self.clone()
         return original(self, *args, **kwargs)
 
@@ -215,7 +209,6 @@ def test_llama_decode_scratch_only_on_layer_devices(monkeypatch):
     past = [(torch.zeros(1, 1, 5, 4), torch.zeros(1, 1, 5, 4))] * layers
     seen = _record_to(monkeypatch)
     forward(self, torch.zeros(1, 1, dtype = torch.long), past, torch.full((1, 1), 5))
-    # Every layer is on device 0, so devices 1-3 must never receive a scratch copy.
     assert {d.index for d in seen if d.index is not None} == {0}, seen
     assert len(gates) == layers and all(g is gates[0] for g in gates)
 
@@ -224,8 +217,7 @@ def test_gemma2_decode_norm_scratch_only_on_layer_devices(monkeypatch):
     made = []
     empty_like, empty = torch.empty_like, torch.empty
 
-    # The scratch is sized from the norm weight: empty_like before #18038, empty(weight.shape) since (a DTensor
-    # weight under FSDP2 block streaming must not be copied). Record the device of either allocator.
+    # The scratch is empty_like before #18038 and empty(weight.shape) since, so record both.
     def recording_empty_like(
         t,
         *args,
@@ -278,7 +270,7 @@ def test_gemma2_decode_norm_scratch_only_on_layer_devices(monkeypatch):
 
 
 def _keep_mask(bsz, kv_len):
-    # Left padding: row i drops its first 2 * i positions (row 0 none), as a batched rollout does.
+    # Left padding: row i drops its first 2 * i positions.
     pos = torch.arange(kv_len)[None, :]
     return (pos >= 2 * torch.arange(bsz)[:, None])[:, None, None, :]
 
@@ -332,7 +324,6 @@ def test_batched_decode_grouped_matches_sdpa_with_left_padding(monkeypatch, dtyp
     monkeypatch.setattr(llama, "SDPA_HAS_GQA", sdpa_gqa and llama.SDPA_HAS_GQA)
     attn0, base, calls0 = _batched_steps(monkeypatch, "0", dtype)
     attn1, grouped, calls1 = _batched_steps(monkeypatch, "1", dtype)
-    # "0" keeps today's batched route; "1" takes the grouped route in every layer call.
     assert calls0 == 0 and calls1 == 2
     tol = 1e-5 if dtype == torch.float32 else 3e-2
     for (o0, X, keep, K, V), (o1, *_rest) in zip(base, grouped):
@@ -368,7 +359,6 @@ def test_batched_grouped_decode_does_not_materialise_kv_per_query_head(monkeypat
 
 @pytest.mark.parametrize("sdpa_gqa_with_batch_mask", [True, False], ids = ["llama", "qwen3"])
 def test_batched_core_and_span_routes_agree(monkeypatch, sdpa_gqa_with_batch_mask):
-    # The captured-step attention (_decode_attention_core) and the whole-step span (_decode_attention_span).
     torch.manual_seed(2)
     bsz, kv_len, rows = 3, 13, 32
     attn = _attention(bsz, torch.float64)
@@ -393,7 +383,7 @@ def test_batched_core_and_span_routes_agree(monkeypatch, sdpa_gqa_with_batch_mas
         whole = llama._decode_attention_span(attn, Q.clone(), static, bsz, sdpa_gqa_with_batch_mask)
         out[mode] = (core, whole, llama.GROUPED_DECODE_CALLS[0] - calls)
     assert out["0"][2] == 0 and out["1"][2] == 2
-    # The grouped route's softmax runs in float32 (as at bsz == 1), so float64 inputs agree to ~1e-7.
+    # The grouped route's softmax runs in float32, so float64 inputs agree only to ~1e-7.
     for i in range(2):
         torch.testing.assert_close(out["1"][i], out["0"][i], atol = 1e-6, rtol = 1e-5)
     torch.testing.assert_close(out["1"][0], out["1"][1], atol = 1e-6, rtol = 1e-5)
@@ -403,15 +393,14 @@ def test_grouped_decode_auto_follows_the_card_rule(monkeypatch):
     monkeypatch.setattr(llama, "GROUPED_DECODE", "auto")
     cpu = torch.device("cpu")
     gate = llama._grouped_decode_batched
-    # No measured rule off CUDA: batched decode keeps SDPA.
     assert llama._grouped_decode_rule(cpu) == (None, None, None)
     assert not gate(8, 4096, True, True, cpu)
     # (SDPA GQA unmasked, SDPA GQA masked, expanded K / V)
     monkeypatch.setattr(llama, "_grouped_decode_rule", lambda device: (None, 8192, 1024))
-    assert not gate(16, 8192, False, False, cpu)  # unmasked SDPA GQA: never on this card
-    assert not gate(8, 1023, False, True, cpu)  # 8184 < 8192
+    assert not gate(16, 8192, False, False, cpu)
+    assert not gate(8, 1023, False, True, cpu)
     assert gate(8, 1024, False, True, cpu)
-    assert not gate(2, 511, True, True, cpu)  # 1022 < 1024 vs the expand route
+    assert not gate(2, 511, True, True, cpu)
     assert gate(2, 512, True, False, cpu)  # expand ignores the mask
     monkeypatch.setattr(llama, "GROUPED_DECODE", "0")
     assert not gate(16, 8192, True, True, cpu)
@@ -428,7 +417,7 @@ def test_grouped_decode_auto_follows_the_card_rule(monkeypatch):
         ("NVIDIA A100 80GB PCIe", (None, 16384, 8192)),
         ("NVIDIA L40S", (None, None, None)),  # not an L4
         ("NVIDIA RTX A1000", (None, None, None)),
-        ("NVIDIA H100 80GB HBM3", (None, None, None)),  # unmeasured: keeps SDPA
+        ("NVIDIA H100 80GB HBM3", (None, None, None)),
     ],
 )
 def test_grouped_decode_rule_matches_whole_card_names(monkeypatch, name, rule):
@@ -438,28 +427,26 @@ def test_grouped_decode_rule_matches_whole_card_names(monkeypatch, name, rule):
 
 
 def test_t4_one_prompt_grpo_batches_take_the_grouped_route(monkeypatch):
-    # GRPO rollouts of one prompt group are equal-length rows (no mask): SDPA GQA was 1.1x - 4x slower.
     monkeypatch.setattr(llama, "GROUPED_DECODE", "auto")
     monkeypatch.setattr(llama, "_grouped_decode_rules", {})
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None: "Tesla T4")
     cuda = torch.device("cuda", 0)
     gate = llama._grouped_decode_batched
-    assert gate(4, 1100, False, False, cuda)  # 4 rows of a 1024-token prompt
+    assert gate(4, 1100, False, False, cuda)
     assert (
         gate(2, 128, False, False, cuda)
         and gate(2, 128, False, True, cuda)
         and gate(2, 128, True, True, cuda)
     )
-    assert not gate(2, 127, False, False, cuda)  # below the smallest cache measured
+    assert not gate(2, 127, False, False, cuda)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None: "NVIDIA A100-SXM4-40GB")
     monkeypatch.setattr(llama, "_grouped_decode_rules", {})
-    assert not gate(16, 4096, False, False, cuda)  # unmasked keeps SDPA GQA on an A100
+    assert not gate(16, 4096, False, False, cuda)
 
 
 @pytest.mark.parametrize("fullgraph", [False, True], ids = ["default", "fullgraph"])
 def test_batched_grouped_decode_core_compiles_once_at_a_fixed_shape(monkeypatch, fullgraph):
-    # The engagement counter must stay out of Dynamo's guards: a traced `GROUPED_DECODE_CALLS[0] += 1`
-    # guarded on the counter's value, so six identical calls compiled six frames.
+    # The engagement counter must stay out of Dynamo's guards, or repeated calls recompile.
     from torch._dynamo.testing import CompileCounter
 
     monkeypatch.setattr(llama, "GROUPED_DECODE", "1")
@@ -476,7 +463,7 @@ def test_batched_grouped_decode_core_compiles_once_at_a_fixed_shape(monkeypatch,
 
     calls = llama.GROUPED_DECODE_CALLS[0]
     eager = llama._decode_attention_core(attn, Q.clone(), kv_len, keep, bsz, True)[0].clone()
-    assert llama.GROUPED_DECODE_CALLS[0] - calls == 1  # eager calls are still counted
+    assert llama.GROUPED_DECODE_CALLS[0] - calls == 1
 
     torch._dynamo.reset()
     counter = CompileCounter()
@@ -496,10 +483,7 @@ def test_batched_grouped_decode_core_compiles_once_at_a_fixed_shape(monkeypatch,
 def test_compiled_grouped_decode_keeps_the_eager_dtype_under_autocast(
     monkeypatch, dtype, amp, value
 ):
-    # Eager writes with out=, which autocast skips; the compiled branch's functional matmul / bmm
-    # must not pick up the ambient autocast dtype either. Zero keys give uniform weights, so every
-    # output equals the constant value: 70144 fits bf16 but overflows fp16, 257 is exact in fp16
-    # but rounds to 256 in bf16.
+    # 70144 fits bf16 but overflows fp16; 257 is exact in fp16 but rounds to 256 in bf16.
     from torch._dynamo.testing import CompileCounter
 
     monkeypatch.setattr(llama, "GROUPED_DECODE", "1")
