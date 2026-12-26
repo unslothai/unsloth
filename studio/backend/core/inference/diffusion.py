@@ -11437,6 +11437,10 @@ class DiffusionBackend:
             else None
         )
         if h3_image:
+            from .diffusion_minimax_h3_image import other_adapter_kind_refusal
+            incompatible = incompatible or other_adapter_kind_refusal(
+                load_kwargs.get("loras"), getattr(fam, "name", None), hf_token
+            )
             pipeline_planned = self._h3_image_plan_with_loras(
                 fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
@@ -17073,6 +17077,9 @@ class DiffusionBackend:
                 hf_token = hf_token,
                 cancel = cancel_event,
             )
+            from .diffusion_lora import lora_file_keys
+            for _name, path, _weight in baked:
+                h3i.refuse_other_adapter_kinds(Path(path).name, lora_file_keys(path))
         h3_te_bf16_auto = bool(te_bf16_auto) and te_quant_is_auto(text_encoder_quant_requested)
         te_scheme = h3i.h3_image_te_scheme(
             "none" if h3_te_bf16_auto else text_encoder_quant_requested
