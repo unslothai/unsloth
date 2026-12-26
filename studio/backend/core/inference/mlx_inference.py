@@ -4781,47 +4781,52 @@ class _PromptBoundaries:
 
 class _SnapshotChat:
     """The snapshots of one chat: up to three of its last turn (the whole turn, its prompt, the
-    prompt clear of what opened the reply) and the one that served each turn before it."""
+    prompt clear of what opened the reply) and the one that served each turn before it. By hash:
+    most are long evicted, and no limit covers a token list kept here for each."""
 
     def __init__(self, key, tokens, lengths, prompt_n, turn):
         self._key, self._tokens, self._prompt_n, self._turn = key, tokens, prompt_n, turn
-        self._last = [(key, tuple(tokens[:n])) for n in lengths]
+        self._last = {self._name(n): n for n in lengths}
         self._before = {}
         # Which of its last turn's snapshots this chat's next turn is known to continue.
         self._continues = None
+
+    def _name(self, n):
+        return hash((self._key, tuple(self._tokens[:n])))
 
     def continued_by(self, key, tokens):
         """Whether ``tokens`` repeat the last prompt, but for what opened the reply."""
         n = max(self._prompt_n - GENERATION_PROMPT_TOKENS, self._prompt_n // 2)
         return key == self._key and tokens[:n] == self._tokens[:n]
 
-    def _kind(self, item):
+    def _kind(self, n):
         """0 for the whole turn, 1 for its prompt, 2 for a shorter one."""
-        n = len(item[1])
         return 0 if n > self._prompt_n else 1 if n == self._prompt_n else 2
 
     def follow(self, last):
         self._before, self._continues = dict(last._before), last._continues
         if self._prompt_n == last._prompt_n:
             # Regenerated: says nothing about how the reply is rendered, and read no prompt anew.
-            self._last += [
-                i for i in last._last if len(i[1]) <= self._prompt_n and i not in self._last
-            ]
+            for name, n in last._last.items():
+                if n <= self._prompt_n:
+                    self._last.setdefault(name, n)
             return
-        used = next((i for i in last._last if tuple(self._tokens[: len(i[1])]) == i[1]), None)
-        if used is not None:
-            self._continues = last._kind(used)
-            self._before[used] = (2 if self._continues else 0, -last._turn)
+        for name, n in last._last.items():
+            if self._name(n) == name:
+                self._continues = last._kind(n)
+                self._before[name] = (2 if self._continues else 0, -last._turn)
+                return
 
     def ranks(self, live = False):
-        """{snapshot: (how soon it may go, age)}, lowest last. Whole turns were all that was kept
-        before, so they come first, with the prompt a ``live`` chat is known to continue."""
+        """{hash of a snapshot: (how soon it may go, age)}, lowest last. Whole turns were all that
+        was kept before, so they come first, with the prompt a ``live`` chat is known to continue."""
         ranks = dict(self._before)
-        for item in self._last:
-            kind = self._kind(item)
-            ranks[item] = (kind + (kind > 0 and self._continues is not None), -self._turn)
+        for name, n in self._last.items():
+            kind = self._kind(n)
+            ranks[name] = (kind + (kind > 0 and self._continues is not None), -self._turn)
         # Where the last turn left no such snapshot, an earlier one serves.
-        needed = [i for i in self._last if self._kind(i) == self._continues] or [*self._before][-1:]
+        needed = [name for name, n in self._last.items() if self._kind(n) == self._continues]
+        needed = needed or [*self._before][-1:]
         if self._continues and needed:
             ranks[needed[0]] = (0 if live else 1, -self._turn)
         return ranks
@@ -4922,26 +4927,28 @@ class _MLXPromptCacheHistory:
         idle, live = self._chats[: -self._most_at_once], self._chats[-self._most_at_once :]
         ranks = {}
         for chat in self._chats:
-            for item, rank in chat.ranks(chat in live).items():
-                ranks[item] = min(rank, ranks.get(item, rank))
+            for name, rank in chat.ranks(chat in live).items():
+                ranks[name] = min(rank, ranks.get(name, rank))
         # What no chat continues has no rank and goes first.
-        worst = sorted(store._entries, key = lambda i: ranks.get(i, (9, 0)), reverse = True)
+        worst = sorted(store._entries, key = lambda i: ranks.get(hash(i), (9, 0)), reverse = True)
         store.drop(worst[: max(len(worst) - count, 0)])
 
-        live = {item for chat in live for item in chat.ranks()}
-        spare = [[item] for item in list(store._entries) if item not in ranks]
-        spare += [[item for item in chat.ranks() if item not in live] for chat in idle]
-        for items in spare:
-            beside = sum(nbytes for item, (_, nbytes) in store._entries.items() if item not in live)
+        items = {hash(item): item for item in store._entries}
+        live = {name for chat in live for name in chat.ranks()}
+        spare = [[name] for name in items if name not in ranks]
+        spare += [[name for name in chat.ranks() if name not in live] for chat in idle]
+        for names in spare:
+            beside = sum(
+                nbytes for item, (_, nbytes) in store._entries.items() if hash(item) not in live
+            )
             whole = len(store) - len(store._bases)
             if whole <= max(self._max_entries, self._most_at_once) and not (
                 slides and beside > PROMPT_SNAPSHOT_STATE_BYTES
             ):
                 break
-            store.drop([item for item in items if item in store._entries])
-        self._chats = [
-            chat for chat in self._chats if any(item in store._entries for item in chat.ranks())
-        ]
+            store.drop([items[name] for name in names if items.get(name) in store._entries])
+        kept = {hash(item) for item in store._entries}
+        self._chats = [chat for chat in self._chats if not kept.isdisjoint(chat.ranks())]
 
     def _insert_snapshots(self, key, tokens, cache, banked, prompt_n, owned):
         compact_sliding_windows(cache)

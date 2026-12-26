@@ -561,6 +561,22 @@ def test_a_long_chat_leaves_no_copy_of_its_rows_per_turn(kind, turn, monkeypatch
     assert max(held) <= share + 1.2 * one_chat
 
 
+@pytest.mark.parametrize("grows", [True, False], ids = ["next_turns", "same_length"])
+def test_notes_on_a_chat_do_not_grow_with_its_turns(grows):
+    """No limit on the snapshots covers them: a long tool loop left one more token list per turn."""
+    import pickle
+
+    history, ids = _MLXPromptCacheHistory(6, 1 << 30), _ids(400, 1)
+    for step in range(60):
+        ring, rows = mlx_cache.RotatingKVCache(max_size = WINDOW), mx.zeros((1, 1, len(ids), 4))
+        ring.update_and_fetch(rows, rows)
+        history.insert("k", ids, [ring])
+        ids = (ids if grows else ids[:-20]) + _ids(20, step)
+    assert len(history._chats) == 1
+    # Its own tokens and a few numbers for each turn.
+    assert len(pickle.dumps(history._chats)) < 4 * len(ids) + 60 * 40
+
+
 @pytest.mark.parametrize("kind", STUCK)
 def test_keeping_the_cache_neither_delays_the_reply_nor_counts_as_writing(kind, monkeypatch):
     monkeypatch.setattr(
