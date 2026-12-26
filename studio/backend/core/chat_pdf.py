@@ -116,6 +116,7 @@ def _without_code_ligatures(font: bytes) -> bytes:
         return output.getvalue()
 
 
+_FORMULA = re.compile(r'<span class="formula[^>]*>[^<]*')
 _CHECKBOX = re.compile(r"<input\b[^>]*>")
 _LINE_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
 _BLOCK_TAGS = _LINE_TAGS | {"blockquote", "details", "div", "hr", "ol", "pre", "table", "ul"}
@@ -145,6 +146,13 @@ def _items(listing) -> list:
             items.append(node)
         node = node.next
     return items
+
+
+def _inherited_direction(node) -> str | None:
+    node = node.parent
+    while node is not None and "dir" not in node.get_attributes():
+        node = node.parent
+    return _direction(node) if node is not None else None
 
 
 def _is_rtl(node) -> bool:
@@ -201,11 +209,8 @@ def _keep_direction(body, node) -> None:
             _embed(body, node, direction)
         return
     _embed(body, node, "ltr")
-    around = node.parent
-    while around is not None and "dir" not in around.get_attributes():
-        around = around.parent
     # Else `a`, `b` in right-to-left text joins into one left-to-right run.
-    if around is not None and _direction(around) == "rtl":
+    if _inherited_direction(node) == "rtl":
         node.insert_before(body.create_text_node("\u200f"))
         node.insert_after(body.create_text_node("\u200f"))
 
@@ -278,6 +283,8 @@ def render_chat_pdf(
     # At a page end Story starts over after a table with a margin, and runs past an empty list item.
     body_html = body_html.replace("<table>", "<div><table>").replace("</table>", "</table></div>")
     body_html = body_html.replace("<li></li>", "<li>&#160;</li>")
+    if 'dir="' in body_html:
+        body_html = _FORMULA.sub(lambda formula: formula[0].replace("\n", "<br>"), body_html)
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
     body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
@@ -305,6 +312,11 @@ def render_chat_pdf(
         for parent in list(each(name)):
             _box_loose_text(story.body, parent)
     if 'dir="' in body_html:
+        # A list or quote without letters has no side of its own.
+        for name in ("ul", "ol", "blockquote"):
+            for node in list(each(name)):
+                if "dir" not in node.get_attributes() and (side := _inherited_direction(node)):
+                    node.set_attribute("dir", side)
         for name in ("code", "span"):
             for node in list(each(name)):
                 _keep_direction(story.body, node)

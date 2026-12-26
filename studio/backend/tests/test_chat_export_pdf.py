@@ -444,6 +444,50 @@ def test_markers_stay_on_the_side_of_their_list(text):
     ]
 
 
+def test_every_line_of_a_formula_runs_left_to_right():
+    word = "שלום"
+    drawn = word[::-1]
+    formula = f'<span class="formula">$a = {word} + b!\n{word} = -c!$</span>'
+    lines = _drawn_lines(
+        f'<p dir="auto">{word} {formula}</p>'
+        f'<ol dir="rtl"><li><p dir="auto">{word}</p></li><li><p dir="auto">See {formula} {word} ok!</p></li></ol>'
+    )
+    assert lines[-5:] == [
+        f"$a={drawn}+b!{drawn}",
+        f"{drawn}=-c!$",
+        f"{drawn}.1",
+        f"See$a={drawn}+b!.2",
+        f"{drawn}=-c!${drawn}ok!",
+    ]
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        '<ul dir="rtl"><li><span dir="auto">שלום</span>{}</li></ul>',
+        '<blockquote dir="rtl"><p dir="auto">שלום</p>{}</blockquote>',
+    ],
+)
+def test_lists_and_quotes_without_letters_take_the_side_around_them(outer):
+    code = '<ul><li><span dir="ltr"><code>a.py</code></span></li></ul>'
+    body = outer.format(
+        f'{code}<ol><li><span dir="ltr">2025</span></li></ol><blockquote>{code}</blockquote>'
+    )
+    assert _drawn_lines(body)[-3:] == ["a.py\u2022", "2025.1", "a.py\u2022"]
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    with pymupdf.open("pdf", response.content) as document:
+        bars = [
+            box.x0
+            for box in (drawing["rect"] for drawing in document[0].get_drawings())
+            if box.width < 3
+        ]
+        assert (
+            min(word[0] for word in document[0].get_text("words") if word[4] in ("a.py", "2025"))
+            > 400
+        )
+    assert bars and min(bars) > 400
+
+
 def test_nested_lists_keep_their_own_numbers():
     body = (
         f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'
