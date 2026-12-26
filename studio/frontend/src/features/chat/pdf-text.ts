@@ -486,7 +486,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
-  // Amounts before names ("£5 Manicure") minus those after.
+  // Amounts before names minus those after.
   let first = 0;
   for (const { name, next } of places.values()) {
     if (!name && next?.kind === "name") first++;
@@ -697,7 +697,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const buffer = new Uint8Array(await file.arrayBuffer());
     return getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...options, ...(password ? { password } : {}) });
   };
-  // No images: listing operators for table rules would decode them. Quiet: pdf.js warns per image.
+  // No images: listing operators for table rules would decode them.
   const pdf = await open({ maxImageSize: 0, verbosity: 0 });
   let pages: string[];
   let tabled: string[] = [];

@@ -193,7 +193,7 @@ export function normalizeStoredRagAutoInject(
   return raw === "false" ? "off" : "auto";
 }
 
-/** speculativeType and gpuMemoryMode have loaded* shadows; move both or neither. */
+/** Settings with loaded* shadows: move both or neither. */
 export function loadShadowOwnsMirroredSetting(
   key: string,
   shadows: {

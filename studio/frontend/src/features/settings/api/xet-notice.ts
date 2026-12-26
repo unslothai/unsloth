@@ -31,7 +31,7 @@ function markLegacyMigrated(): void {
   try {
     window.localStorage.setItem(LEGACY_MIGRATED_KEY, "1");
   } catch {
-    // No storage: the hint is harmlessly re-sent next time.
+    // No storage.
   }
 }
 
@@ -50,7 +50,7 @@ export async function reserveXetNoticeFromServer(): Promise<XetNoticeReservation
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ seen_hint: readLegacyCount() }),
       },
-      // A retry could spend a second notice.
+      // Retry spends another.
       { retryNetworkErrors: false },
     );
     if (!res.ok) return denied;

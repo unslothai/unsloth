@@ -21,6 +21,7 @@ import {
 import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
+  largestCardMemoryGb,
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
@@ -53,6 +54,8 @@ export interface GpuInfo {
   slowMediaRows?: Readonly<Record<string, boolean>>;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
+  imageGgufVulkan?: boolean;
+  largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -225,6 +228,7 @@ function toGpuInfo(
 ): GpuInfo {
   const base = {
     backend: data?.device_backend ?? "",
+    imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
@@ -298,6 +302,7 @@ function toGpuInfo(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
+    largestCardMemoryGb: largestCardMemoryGb(runnable),
     loadDeviceMemoryGb: loadDevice?.memory_total_gb ?? 0,
     loadDeviceSharedMemory: loadDevice?.shared_memory === true,
     loadDeviceSharesHostMemory: sharesHostMemory({

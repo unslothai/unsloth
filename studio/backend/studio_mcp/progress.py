@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A heartbeat for tools that wait on one long Unsloth Studio call (a chat reply, a song, a transcript), so the agent's client sees the call is alive instead of timing it out."""
 
 from __future__ import annotations
 
@@ -58,8 +57,6 @@ async def _beat(ctx: Any, relay: _Relay, label: str, started: float) -> None:
 
 
 def with_heartbeat(label: str) -> Callable[[_Fn], _Fn]:
-    """Report elapsed time every 2 s while the tool runs. The tool must take ``ctx`` as a keyword; FastMCP passes it that way and still sees the Context parameter through ``functools.wraps``."""
-
     def decorate(fn: _Fn) -> _Fn:
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:

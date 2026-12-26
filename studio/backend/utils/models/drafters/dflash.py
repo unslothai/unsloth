@@ -90,7 +90,6 @@ def detect_dflash_file(
                 continue
             try:
                 launch = _local_gguf_load_path(candidate)
-                # is_file() rejects dangling symlinks and directories.
                 if not (launch.is_file() and _drafter_split_is_complete(launch)):
                     continue
                 resolved = launch.resolve()

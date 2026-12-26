@@ -1128,6 +1128,7 @@ MOE_FAMILIES = (
     "qwen4_exp",
     "qwen4_moe",
     "nemochonk",
+    "muse_spark",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1285,6 +1286,8 @@ _MOE_PP2_MORE_FAMILIES = (
     "qwen4_moe",
     "gemma4",
     "nemochonk",
+    "qwen3_next",
+    "muse_spark",
 )
 _MOE_CP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 _MOE_PP2_FAMILIES = (*_MOE_CP2_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
@@ -1655,13 +1658,10 @@ def _moe_note(family, precision, aux, mode):
             )
         if family not in (
             "qwen3_moe",
-            "gemma4",
-            "qwen3_5_moe",
-            "qwen4_exp",
-            "qwen4_moe",
             "deepseek_v41",
             "gpt_oss",
             *_MOE_PP_FAMILIES,
+            *_MOE_PP2_MORE_FAMILIES,
         ):
             if not aux:
                 return (
@@ -1669,8 +1669,8 @@ def _moe_note(family, precision, aux, mode):
                     "covers this family under pipeline parallel yet"
                 )
             return (
-                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, Qwen4-MoE, "
-                "Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
+                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen3-Next, Qwen4Exp, "
+                "Qwen4-MoE, Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
             )
         if precision == "full":
             return (
@@ -1758,7 +1758,7 @@ def _moe_cells():
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
                     more = family in _MOE_PP2_MORE_FAMILIES
-                    # Gemma 4 and NemoChonk have no router loss to turn on.
+                    # Gemma 4, NemoChonk and Muse Spark have no router loss to turn on.
                     no_aux = more and aux and not family.startswith("qwen")
                     if (
                         mode == "pp"

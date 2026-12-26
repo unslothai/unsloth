@@ -10,7 +10,7 @@ export type BlurJob = {
 	sigma: number;
 };
 
-// Encode in the worker too: WebKit's canvas.toBlob blocks the page until PNG is done.
+// WebKit's canvas.toBlob blocks the page.
 async function run({ image, width, height, to, sigma }: BlurJob): Promise<Blob | null> {
 	const canvas = new OffscreenCanvas(width, height);
 	const ctx = canvas.getContext("2d", { willReadFrequently: true });

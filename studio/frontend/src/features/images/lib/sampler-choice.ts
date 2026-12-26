@@ -98,7 +98,7 @@ export function withSamplerChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // private browsing can block storage
+    // Storage blocked.
   }
   return next;
 }
