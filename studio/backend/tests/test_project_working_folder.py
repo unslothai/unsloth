@@ -1294,6 +1294,25 @@ def test_a_cache_folder_linked_from_elsewhere_is_left_alone(env, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_folder_put_in_the_place_of_the_linked_one_gets_no_ignore_files(env, linked):
+    _git_repo(env)
+    other = env.repo.with_name("other")
+    (other / ".npm").mkdir(parents = True)
+    (other / ".npm" / "notes.md").write_text("own")
+    subprocess.run(["git", "-C", str(other), "init", "-q"], check = True)
+    replace = f"ln -s {other} {env.repo}" if linked else f"mv {other} {env.repo}"
+    env.tools.execute_tool(
+        "terminal",
+        {"command": f"mv {env.repo} {env.repo}-moved && {replace}"},
+        session_id = "project-p1",
+        disable_sandbox = True,
+    )
+    assert (env.repo / ".npm" / "notes.md").exists()
+    assert not (env.repo / ".npm" / ".gitignore").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
 def test_a_call_moved_to_the_background_hides_its_caches_while_it_runs(env):
     from core.inference import tool_tasks
 

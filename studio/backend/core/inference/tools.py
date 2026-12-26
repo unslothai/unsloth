@@ -25991,6 +25991,12 @@ def _git_ignore_untracked(workdir: str, names: "tuple[str, ...]") -> None:
         _git_ignore_dir(os.path.join(root, *name.split("/")))
 
 
+def _hide_tool_caches(token: dict) -> None:
+    # Asked again after the call: the folder can have been moved, and another put in its place.
+    if _is_user_project_folder(token.get("linked_session"), token["workdir"]):
+        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
+
+
 def _install_attachment_copy(workdir: str, relative: str, source: Path) -> None:
     """match the spill writer: follow no links; `os.link` never replaces existing names."""
     *dirs, name = relative.split("/")
@@ -27248,8 +27254,7 @@ def _call_finished(token: "dict | None") -> None:
     if token.get("history") is not None and not token["history"].done:
         # An exit that skipped the file sentinels (a launch error): the folder may still have moved.
         _history_end(token)
-    if token.get("linked_folder"):
-        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
+    _hide_tool_caches(token)
     with _calls_lock:
         running = _workdir_calls.get(token["workdir"])
         if running is None:
@@ -27303,8 +27308,7 @@ def _history_end(
 
 def _call_handed_off(token: dict) -> None:
     _history_end(token, still_running = True)
-    if token.get("linked_folder"):
-        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
+    _hide_tool_caches(token)
 
 
 def _snapshot_and_history_begin(
@@ -27607,7 +27611,7 @@ def _python_exec(
         use_launch_planner = confinement is None or not confinement.confines
         chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
         private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
-        call_token["linked_folder"] = chosen is not None
+        call_token["linked_session"] = session_id if chosen is not None else None
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
@@ -27925,7 +27929,7 @@ def _bash_exec(
         chosen = _chosen_project(session_id, workdir)
         chosen_folder = chosen is not None
         private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
-        call_token["linked_folder"] = chosen_folder
+        call_token["linked_session"] = session_id if chosen_folder else None
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
