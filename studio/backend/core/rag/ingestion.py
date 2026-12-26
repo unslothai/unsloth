@@ -26,6 +26,7 @@ from contextlib import closing, contextmanager
 from core.rag import account_db as rag_db
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
+from .page_text import merge_page_text
 
 logger = logging.getLogger(__name__)
 
@@ -492,8 +493,7 @@ def _ocr_scanned_pages(
     for page in pages:
         text = texts.get(page.page_number)
         if text:
-            original = (page.text or "").strip()
-            merged = text if not original or original in text else f"{original}\n\n{text}"
+            merged = merge_page_text((page.text or "").strip(), text)
             out.append(Page(text = merged, page_number = page.page_number, char_count = len(merged)))
             ocred.add(page.page_number)
         else:

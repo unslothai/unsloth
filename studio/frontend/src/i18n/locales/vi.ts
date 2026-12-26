@@ -4086,6 +4086,7 @@ export const vi = {
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
             mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
+            unslothFp8: "Mô hình đã chuyển sang FP8",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
@@ -10160,6 +10161,13 @@ export const vi = {
     failed: "Quá trình cài đặt chưa hoàn tất. Chi tiết nằm trong nhật ký máy chủ.",
     retry: "Thử lại",
     notInstalled: "Các gói của Data Recipes chưa được cài đặt.",
+  },
+  recipeCommand: {
+    title: "Chạy lệnh của công thức này?",
+    body: "Công thức này được nhập vào và khởi động một máy chủ MCP cục bộ: lệnh bên dưới chạy trên máy tính đang chạy Unsloth, bên ngoài sandbox. Chỉ chạy lệnh nếu bạn tin tưởng nguồn của công thức.",
+    env: "Biến môi trường: {names}",
+    run: "Chạy",
+    refused: "Lệnh từ công thức đã nhập chưa được chấp thuận.",
   },
   projectDialog: {
     removeItem: "Xóa {name}",

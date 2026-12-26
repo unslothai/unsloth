@@ -43,7 +43,9 @@ import {
   lanAccessErrorMessage,
   lanAccessPortReadOnly,
   lanAccessStopDisconnectsOrigin,
+  lanUnreachable,
   sameLanAccessAddresses,
+  silentLanUrlMessage,
   staleLanUrls,
   validLanAccessPort,
 } from "@/features/settings/api/lan-access-state";
@@ -91,15 +93,23 @@ function stateDotClass(state?: LanAccessStatus["state"]): string {
 
 function AccessStatus({ status }: { status: LanAccessStatus | null }) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
+  const unreachable = lanUnreachable(status);
   return (
     <output
       className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"
       aria-live="polite"
     >
       <span
-        className={cn("size-2 rounded-full", stateDotClass(status?.state))}
+        className={cn(
+          "size-2 rounded-full",
+          unreachable ? "bg-amber-500" : stateDotClass(status?.state),
+        )}
       />
-      {status ? STATE_LABEL[status.state] : "Unavailable"}
+      {unreachable
+        ? "Not reachable"
+        : status
+          ? STATE_LABEL[status.state]
+          : "Unavailable"}
       {owner ? ` · ${owner}` : ""}
     </output>
   );
@@ -219,6 +229,10 @@ function LanUrlPanel({ status }: { status: LanAccessStatus | null }) {
             <span className="text-xs text-destructive leading-snug">
               This address is no longer on this computer, so nothing reaches it.
               Stop and start LAN access to use the current one.
+            </span>
+          ) : status.silentUrls.includes(url) ? (
+            <span className="text-xs text-destructive leading-snug">
+              {silentLanUrlMessage(status)}
             </span>
           ) : null}
         </div>

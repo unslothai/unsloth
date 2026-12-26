@@ -15,6 +15,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import _launch_plan_harness as H  # noqa: E402
+from core.inference import llama_cpp as lc  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("mmq_few_multi_launch")
 
@@ -98,17 +99,8 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    on = {
-        k: v
-        for k, v in (plans["m32"]["env_added"] or {}).items()
-        if k
-        not in (
-            KEY,
-            "LLAMA_DEV_TOPK_NUCLEUS",
-            "LLAMA_SERVER_LM_TAIL_MERGE",
-            "LLAMA_SERVER_PROMPT_SHARE",
-        )
-    }
+    pinned = {KEY, "LLAMA_DEV_TOPK_NUCLEUS"} | {row.env for row in lc._PIN_OPT_INS}
+    on = {k: v for k, v in (plans["m32"]["env_added"] or {}).items() if k not in pinned}
     assert on == dict(plans["m32_stock"]["env_added"] or {})
     assert H.summary({**plans["m32"], "env_added": {}}) == H.summary(
         {**plans["m32_stock"], "env_added": {}}

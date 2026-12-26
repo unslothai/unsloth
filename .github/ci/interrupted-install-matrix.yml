@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# pr: true legs run on pull_request; every leg is a hard gate; a test pins counts and keys.
-
 interrupt:
-  # Kill on a printed marker, never a delay: timed waits landed in the wrong phase.
+  # Timed waits land in the wrong phase.
   - {os: macos-15, label: studio-deps, marker: 'Unsloth Studio deps', pr: true}
-  # No venv leg: that phase is shorter than any poll interval.
   - {os: macos-15, label: torch,       marker: '\[TAURI:STEP\] Installing PyTorch', pr: false}
   - {os: macos-15, label: unsloth,     marker: '\[TAURI:STEP\] Installing Unsloth', pr: false}
   - {os: macos-15, label: setup,       marker: '\[TAURI:STEP\] Running Unsloth setup', pr: false}
@@ -16,6 +13,6 @@ interrupt:
   - {os: ubuntu-latest, label: torch, marker: '\[TAURI:STEP\] Installing PyTorch', pr: true}
 
 interrupt_windows:
-  # install.ps1 parses --no-torch and silently drops -SkipTorch; the torch leg must NOT skip torch.
+  # install.ps1 silently drops -SkipTorch; use --no-torch.
   - {label: studio-deps, marker: 'Unsloth Studio deps', installArgs: '--tauri --no-torch --local', pr: false}
   - {label: torch, marker: 'Installing PyTorch', installArgs: '--tauri --local', pr: false}

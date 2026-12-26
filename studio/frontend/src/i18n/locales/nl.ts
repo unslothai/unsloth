@@ -4127,6 +4127,7 @@ export const nl = {
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
             mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
+            unslothFp8: "Naar FP8 omgezette modellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -10235,6 +10236,13 @@ export const nl = {
     failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
     retry: "Opnieuw proberen",
     notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
+  },
+  recipeCommand: {
+    title: "Opdracht van dit recept uitvoeren?",
+    body: "Dit recept is geïmporteerd en start een lokale MCP-server: de opdracht hieronder wordt buiten de sandbox uitgevoerd op de computer waarop Unsloth draait. Voer deze alleen uit als je de herkomst van het recept vertrouwt.",
+    env: "Omgevingsvariabelen: {names}",
+    run: "Uitvoeren",
+    refused: "De opdracht uit het geïmporteerde recept is niet goedgekeurd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",

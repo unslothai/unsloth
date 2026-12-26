@@ -1936,8 +1936,12 @@ class InferenceBackend:
         else:
             yield
 
-    def image_tokens(self, width: int, height: int) -> Optional[int]:
-        """Tokens a screenshot this size adds to the budget; None without an image processor."""
+    def image_tokens(
+        self,
+        width: int,
+        height: int,
+        screenshot: bool = True,
+    ) -> Optional[int]:
         from PIL import Image
 
         processor = (self.models.get(self.active_model_name) or {}).get("processor")
@@ -1947,7 +1951,7 @@ class InferenceBackend:
         def count(content, images = None):
             turn = [{"role": "user", "content": content}]
             text = processor.apply_chat_template(turn, add_generation_prompt = True, tokenize = False)
-            kwargs = _screenshot_kwargs(processor) if images else {}
+            kwargs = _screenshot_kwargs(processor) if images and screenshot else {}
             ids = processor(text = text, images = images, return_tensors = "pt", **kwargs)["input_ids"]
             return ids.shape[-1]
 

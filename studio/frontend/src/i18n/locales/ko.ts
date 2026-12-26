@@ -3811,6 +3811,7 @@ export const ko = {
             vllm: "vLLM 캐시",
             unslothCompiled: "Unsloth 컴파일된 모듈",
             mlxDiffusion: "Mac용으로 변환된 이미지 모델",
+            unslothFp8: "FP8로 변환된 모델",
             hfXet: "Hugging Face 전송 캐시",
             hfAssets: "Hugging Face 에셋 캐시",
             hfDatasets: "Hugging Face 데이터셋 캐시",
@@ -9692,6 +9693,13 @@ export const ko = {
     failed: "설치가 완료되지 않았습니다. 자세한 내용은 서버 로그에 있습니다.",
     retry: "다시 시도",
     notInstalled: "Data Recipes 패키지가 아직 설치되지 않았습니다.",
+  },
+  recipeCommand: {
+    title: "이 레시피의 명령을 실행할까요?",
+    body: "이 레시피는 가져온 것이며 로컬 MCP 서버를 시작합니다. 아래 명령은 Unsloth를 실행하는 컴퓨터에서 샌드박스 밖에서 실행됩니다. 레시피의 출처를 신뢰하는 경우에만 실행하세요.",
+    env: "환경 변수: {names}",
+    run: "실행",
+    refused: "가져온 레시피의 명령이 승인되지 않았습니다.",
   },
   projectDialog: {
     removeItem: "{name} 제거",

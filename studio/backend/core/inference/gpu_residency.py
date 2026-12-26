@@ -770,7 +770,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
@@ -784,7 +784,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         transformer_quant = getattr(request, "transformer_quant", None),
         text_encoder_quant = getattr(request, "text_encoder_quant", None),
     )
-    outgrows_mac = gguf_outgrows_mac(
+    outgrows_torch = gguf_outgrows_torch(
         fam,
         repo,
         name,
@@ -794,6 +794,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         load_blocker = blocker,
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
+        gpu_ordinal = gpu_ordinal,
     )
     engine = predict_engine(
         fam,
@@ -803,7 +804,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         engine = getattr(request, "engine", None),
         with_loras = has_active_loras(getattr(request, "loras", None)),
         mlx_blocker = blocker,
-        **({"outgrows_mac": True} if outgrows_mac else {}),
+        **({"outgrows_torch": True} if outgrows_torch else {}),
     )
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)
@@ -1119,7 +1120,12 @@ def _amd_apu_pool(gpu: int) -> Optional[dict]:
 
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     try:
-        from utils.hardware import DeviceType, get_device, get_visible_gpu_utilization
+        from utils.hardware import (
+            DeviceType,
+            device_free_vram_gb,
+            get_device,
+            get_visible_gpu_utilization,
+        )
 
         if get_device() == DeviceType.MLX:
             return _metal_pool()
@@ -1134,7 +1140,7 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     rows: dict[int, dict] = {}
     apus = _linux_rocm_apu_ids() if util.get("backend") == "rocm" else set()
     for device in util.get("devices") or ():
-        total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+        total_gb, free_gb = device.get("vram_total_gb"), device_free_vram_gb(device)
         if device["index"] in apus:
             pool = _amd_apu_pool(device["index"])
             if pool is not None:
@@ -1143,11 +1149,11 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
-        if used_gb is None:
+        if free_gb is None:
             continue
         total = int(total_gb * 1024)
         rows[device["index"]] = {
-            "free_mib": max(int(total - used_gb * 1024), 0),
+            "free_mib": int(free_gb * 1024),
             "total_mib": total,
         }
     return rows, None
