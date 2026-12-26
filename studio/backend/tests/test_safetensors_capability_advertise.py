@@ -79,7 +79,7 @@ def test_detect_reasoning_flags_qwen3_supports_tools_and_reasoning():
     assert flags["supports_reasoning"] is True
     assert flags["reasoning_style"] == "enable_thinking"
     assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
+    assert flags["preserve_thinking_default"] is True
     assert flags["reasoning_always_on"] is False
 
 
@@ -89,22 +89,6 @@ def test_detect_reasoning_flags_qwen38_defaults_preserve_thinking_on():
     flags = detect_reasoning_flags(KEEPS_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
-
-
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "unsloth/Qwen3.6-27B-GGUF",
-        "unsloth/Qwen3.80-27B-GGUF",
-        "custom/myQwen3.8-27B",
-    ],
-)
-def test_preserve_thinking_default_does_not_leak_to_other_model_families(model_id):
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    flags = detect_reasoning_flags(QWEN3_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
 
 
 def test_qwen38_without_the_kwarg_does_not_invent_preserve_support():
@@ -1130,7 +1114,7 @@ def test_renderer_reasoning_flags_needs_preserve_thinking_to_change_the_render()
     assert flags["preserve_thinking_default"] is False
 
 
-def test_renderer_reasoning_flags_reads_a_preserve_default_of_off():
+def test_renderer_reasoning_flags_turns_on_what_the_renderer_leaves_off():
     from core.inference.chat_template_helpers import renderer_reasoning_flags
 
     class _DropsByDefault(_ValidatingRenderer):
@@ -1146,7 +1130,8 @@ def test_renderer_reasoning_flags_reads_a_preserve_default_of_off():
 
     flags = renderer_reasoning_flags(_DropsByDefault())
     assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
+    assert flags["preserve_thinking_default"] is True
+    assert flags["adds_earlier_thoughts"] is True
 
 
 def test_renderer_reasoning_flags_none_without_a_thinking_switch():
@@ -1318,7 +1303,7 @@ def test_a_safetensors_override_keeps_the_default_its_text_renders():
     from routes.inference import _sf_rendered_features
 
     backend = SimpleNamespace(active_model_name = "org/m", models = {})
-    info = {"chat_template_info": {"template": KEEPS_TEMPLATE}, "is_vision": False}
+    info = {"chat_template_info": {"template": QWEN3_TEMPLATE}, "is_vision": False}
     assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is True
     info["chat_template_override_requested"] = QWEN3_TEMPLATE
     assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is False

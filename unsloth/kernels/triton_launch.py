@@ -111,7 +111,8 @@ def _number_key(arg):
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """kernel[grid](*args, **constexprs, **options) on the current stream of device_index, which
     must be the current device. args are the runtime arguments in signature order, before every
-    constexpr: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or None."""
+    constexpr: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or
+    None (always on ROCm, so callers keep no plan, and no tensors with it, that relaunch() would refuse)."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
         key = (
@@ -144,7 +145,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
                     *args,
                     *tail,
                 )
-                return entry
+                return None if _HIP else entry
             except Exception:
                 # A Triton build whose launcher takes other arguments: use its own path from now.
                 _ENABLED = False
@@ -156,7 +157,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
                 compiled.run  # loads the module now, so the fast path never does
                 _KERNELS[id(kernel)] = kernel
                 entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
-                return entry
+                return None if _HIP else entry
         return None
     kernel[grid](*args, **constexprs, **options)
     return None
