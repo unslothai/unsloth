@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Opt-in GGUF embedder on its own llama-server; never LlamaCppBackend(), which reaps servers when built."""
+
 from __future__ import annotations
 
 from core.training.account_jobs import account_path, managed_account
@@ -499,6 +501,7 @@ class LlamaServerBackend:
         local = self._resolve_local_gguf(model)
         if local is not None:
             return self._adopt_model_path(local, desired)
+        # Identity lacks the file: a preferred variant cached later would swap weights under the same tag.
         planned = self._planned_family_path(model, desired)
         if planned is not None:
             try:

@@ -688,6 +688,7 @@ def _build_profile(
         '(allow file-read* (literal "/dev/fd"))',
         _rule("allow file-ioctl", device_filters),
         "(allow ipc-posix-sem)",
+        # write-data: libomp writes its registration into the segment.
         "(allow ipc-posix-shm-read-data ipc-posix-shm-write-create "
         "ipc-posix-shm-write-data ipc-posix-shm-write-unlink "
         '(ipc-posix-name-regex #"^/__KMP_REGISTERED_LIB_[0-9]+$"))',

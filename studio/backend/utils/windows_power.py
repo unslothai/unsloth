@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Windows runs a process without a visible window on the slow cores of a hybrid processor; this opts it out.
+
+Standard library only, so that every process can load this file."""
+
 from __future__ import annotations
 
 import os

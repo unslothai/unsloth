@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA source of the 16-bit product with short fp16 sums, and of its input row-scaling pass."""
+"""CUDA source of the 16-bit product with short fp16 sums, and of its input row-scaling pass.
+
+No fp16 overflow: rows are scaled to maxima in [4, 8) (input) and [8, 16) (weight), so 64 products stay below 8192."""
 
 from __future__ import annotations
 
