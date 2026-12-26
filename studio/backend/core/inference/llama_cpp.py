@@ -6885,6 +6885,11 @@ _QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
 _QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
 _QWEN4_SMALL_CACHE_UBATCH = 1024
 _QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
+# The same drafts for UD-Q4_K_XL from a 0.2 share on, behind PCIe 4 x16 / 5 x8: 1.14x writing, 1.31x reading or better.
+_QWEN4_MTP_LINK_FLOOR_ENV = "UNSLOTH_QWEN4_MTP_LINK_FLOOR"
+_QWEN4_MTP_LINK_FLOOR_SHARE = 0.2
+_QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
+_QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
@@ -15383,9 +15388,13 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
-    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
-        cmd, frozenset({"--spec-draft-n-ubatch"})
-    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+    elif model.startswith(
+        _QWEN4_LONG_CTX_QUANTS
+        if _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV) != "off"
+        else _QWEN4_LONG_CTX_QUANTS[1]
+    ) and _last_flag_value(cmd, frozenset({"--spec-draft-n-ubatch"})) == str(
+        _QWEN4_SMALL_CACHE_DRAFT_UBATCH
+    ):
         want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
@@ -17967,6 +17976,26 @@ def _qwen4_small_cache_drafts(
         return False
     link = link_gbps()
     return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
+
+
+def _qwen4_link_floor_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    share: Optional[float],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether Auto drafts UD-Q4_K_XL under the usual floor on this link. An unreadable link keeps drafting off."""
+    if (
+        _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or (share or 0.0) < _QWEN4_MTP_LINK_FLOOR_SHARE
+    ):
+        return False
+    return (link_gbps() or 0.0) >= _QWEN4_MTP_LINK_FLOOR_GBPS
 
 
 # With no expert cache, CPU experts that outgrow RAM page from disk, and each drafted token reads more of them.
@@ -55300,29 +55329,41 @@ class LlamaCppBackend:
                     and _moe_cache_switch == "auto"
                     and effective_ctx == _REASONING_SLOT_CTX_FLOOR
                     and n_parallel == 1
-                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
                     and not extra_args
                     and not _user_named_batch
                     and not gguf_lora_path
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
-                    and _scratch_cache_type_kv in ("f16", "q8_0")
                     and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
                     # A target the user set is not raised, and at 512 a draft overruns the card.
                     and fit_target_margin_in((), os.environ) is None
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and _qwen4_small_cache_drafts(
-                        model_path,
-                        server_caps,
-                        _detected_gpus[0][1],
-                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    and (
+                        n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        and _scratch_cache_type_kv in ("f16", "q8_0")
+                        and _qwen4_small_cache_drafts(
+                            model_path,
+                            server_caps,
+                            _detected_gpus[0][1],
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
+                        or n_ubatch == _QWEN4_MTP_LINK_FLOOR_UBATCH
+                        and _scratch_cache_type_kv == "q8_0"
+                        and _qwen4_link_floor_drafts(
+                            model_path,
+                            server_caps,
+                            _spill_mtp_share,
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
                     )
                 )
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
                         "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
-                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                        _QWEN4_MTP_SMALL_CACHE_ENV
+                        if n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        else _QWEN4_MTP_LINK_FLOOR_ENV,
                     )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
