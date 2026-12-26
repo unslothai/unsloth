@@ -461,6 +461,8 @@ def test_approved_candidate_native_probe_adapter_is_exact_bounded_and_non_model(
     monkeypatch.setattr(LlamaCppBackend,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock discovery")))
     monkeypatch.setattr(LlamaCppBackend,"_llama_server_env_for_binary",staticmethod(lambda executable,**kw: {"PATH":"approved-base"}))
     def fake(runtime,args,env):
+        from utils import llama_cpp_update
+        assert not llama_cpp_update._operation_lock.locked()
         assert runtime.executable == str(binary.resolve())
         assert runtime.library_dir == str(binary.parent.resolve())
         assert not runtime.allows_stock_recovery
@@ -529,3 +531,28 @@ def test_candidate_probe_rechecks_credential_before_each_native_command(tmp_path
     with pytest.raises(PermissionError,match="revoked"):
         route._probe_local_candidate(candidate,credential_guard=guard)
     assert calls == [("--version",)]
+
+
+def test_catalog_admission_uses_stock_maintenance_exclusion_without_mutating_stock(monkeypatch):
+    from threading import Lock
+    from routes import llama_runtime_profiles as route
+    from utils import llama_cpp_update as stock_update
+    lock = Lock()
+    monkeypatch.setattr(stock_update,"_operation_lock",lock)
+    monkeypatch.setattr(stock_update,"_job_lock",Lock())
+    job = {"state":"idle","marker":"unchanged"}
+    monkeypatch.setattr(stock_update,"_job",job)
+    monkeypatch.setattr(stock_update,"_run_llama_phase",lambda *a,**kw:pytest.fail("stock update invoked"))
+    with route._managed_admission_guard():
+        assert lock.locked()
+        assert job == {"state":"idle","marker":"unchanged"}
+    assert not lock.locked()
+    with lock:
+        with pytest.raises(RuntimeError,match="stock|maintenance"):
+            with route._managed_admission_guard():
+                pytest.fail("admitted during stock update")
+    job["state"] = stock_update._JOB_RUNNING
+    with pytest.raises(RuntimeError,match="stock|maintenance"):
+        with route._managed_admission_guard():
+            pytest.fail("admitted with active stock job")
+    assert not lock.locked() and job["marker"] == "unchanged"

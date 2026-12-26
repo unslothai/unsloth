@@ -137,13 +137,15 @@ def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
 
     def probe(args):
         recheck()
-        with credential_guard():
+        with credential_guard(), _managed_admission_guard():
             pass
         try:
             result = run_selected_probe(runtime, args, base)
         except (OSError, ValueError, RuntimeError):
             raise RuntimeError("Runtime validation probe failed") from None
         recheck()
+        with credential_guard(), _managed_admission_guard():
+            pass
         if result.returncode != 0:
             raise RuntimeError("Runtime validation probe failed")
         return (result.stdout or "") + "\n" + (result.stderr or "")
@@ -254,7 +256,7 @@ def confirm_local_runtime(
         profile_id = _approvals.confirm(
             _session_binding(request), payload.reference,
             lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
-            credential_guard = lambda: current_credential_write(credential),
+            credential_guard = lambda: _runtime_credential_guard(credential),
         )
         return {"id": profile_id}
 
@@ -273,7 +275,7 @@ def revalidate_local_runtime(
             _session_binding(request), payload.reference,
             lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
             expected_profile_id = profile_id,
-            credential_guard = lambda: current_credential_write(credential),
+            credential_guard = lambda: _runtime_credential_guard(credential),
         )
         return {"id": result}
 
@@ -338,10 +340,16 @@ def _managed_host():
 
 @contextmanager
 def _managed_admission_guard():
-    # Fail closed until the existing stock maintenance and model-admission
-    # gates are wired; never invent a separate permissive scheduler.
-    raise RuntimeError("Managed runtime installation is not enabled")
-    yield
+    from utils.llama_cpp_update import runtime_catalog_checkpoint
+    with runtime_catalog_checkpoint():
+        profiles._check_environment_pin()
+        yield
+
+
+@contextmanager
+def _runtime_credential_guard(credential):
+    with current_credential_write(credential), _managed_admission_guard():
+        yield
 
 
 def _dispatch_managed_stage(session, record, release, credential):
@@ -356,11 +364,12 @@ def _dispatch_managed_activation(session, record, release, digest, credential):
     from utils.account_context import account_thread
     def work():
         with _managed_admission_guard():
-            root = managed_install.prepare_studio_managed_root()
+            pass
+        root = managed_install.prepare_studio_managed_root()
         managed_install.activate_candidate(session, root, record["job_id"], release, catalog_version = record["catalog_version"],
             expected_sequence = record["sequence"], approved_digest = digest,
             probe = lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
-            credential_guard = lambda: current_credential_write(credential))
+            credential_guard = lambda: _runtime_credential_guard(credential))
     account_thread(target = work, daemon = True, name = "runtime-install-activate").start()
 
 

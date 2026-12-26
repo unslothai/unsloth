@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 import threading
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Optional
 
@@ -1550,6 +1550,25 @@ def _whisper_phase_plan(
             repair = _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
             return repair if repair.get("phase") is not None else chained
     return _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
+
+
+@contextmanager
+def runtime_catalog_checkpoint():
+    """Short admission checkpoint shared with stock planning/maintenance.
+
+    No stock status changes, installer, reload, or unload. Callers must release
+    this scope before transport, native probes, model waits or owner input.
+    """
+    with _job_lock:
+        if not _operation_lock.acquire(blocking = False):
+            raise RuntimeError("Stock llama.cpp maintenance is in progress; retry the runtime operation")
+        if _job["state"] == _JOB_RUNNING:
+            _operation_lock.release()
+            raise RuntimeError("Stock llama.cpp maintenance is in progress; retry the runtime operation")
+    try:
+        yield
+    finally:
+        _operation_lock.release()
 
 
 def _claim_operation(backend_request: Optional[str]) -> bool:
