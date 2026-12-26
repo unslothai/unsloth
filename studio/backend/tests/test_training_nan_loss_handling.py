@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A non-finite loss reports None for that step, not the stale finite value; the run is not failed."""
-
 from __future__ import annotations
 
 import math
@@ -51,11 +49,10 @@ class TestNonfiniteLossSoftHandling:
         b._handle_event(_progress_event(step = 1, loss = 0.97))
         assert b._progress.loss == pytest.approx(0.97)
         b._handle_event(_progress_event(step = 2, loss = float("nan")))
-        # Stale finite loss must NOT leak through
         assert b._progress.loss is None
         assert b._progress.error is None
         assert b._should_stop is False
-        # Warning flag is set so we don't re-log on every subsequent NaN step
+        # The flag stops re-logging on every later NaN step.
         assert b._progress._nonfinite_loss_warned is True
 
     def test_inf_loss_clears_progress_loss(self):
@@ -75,8 +72,6 @@ class TestNonfiniteLossSoftHandling:
         assert b._progress._nonfinite_loss_warned is True
 
     def test_repeated_nan_only_warns_once(self):
-        """Subsequent NaN events must not re-fire the warning flag setter.
-        The flag should already be True after the first NaN."""
         b = _make_backend()
         b._handle_event(_progress_event(step = 1, loss = 0.97))
         b._handle_event(_progress_event(step = 2, loss = float("nan")))
@@ -89,7 +84,6 @@ class TestNonfiniteLossSoftHandling:
         assert b._should_stop is False
 
     def test_recovery_updates_loss_when_finite_again(self):
-        """A finite step after NaN must update progress.loss, not leave it stuck at None."""
         b = _make_backend()
         b._handle_event(_progress_event(step = 1, loss = 0.97))
         b._handle_event(_progress_event(step = 2, loss = float("nan")))

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Unit tests for decide_node_source() from studio/setup.sh: system (Node and npm satisfy
-# Vite 8 + npm>=11), bundled, or skip (UNSLOTH_SKIP_NODE_INSTALL=1 and system unsuitable).
+# SPDX-License-Identifier: AGPL-3.0-only
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -45,7 +44,6 @@ assert_decision "garbage versions"     "vfoo"     "bar"    "0" bundled
 
 assert_decision "npm10 + skip"         "v22.17.1" "10.9.2" "1" skip
 assert_decision "missing + skip"       ""         ""       "1" skip
-# The skip flag does NOT override an already-good system.
 assert_decision "good system + skip"   "v22.17.1" "11.13.0" "1" system
 assert_decision "managed on PATH"     "v24.17.0" "11.13.0" "0" bundled 1
 assert_decision "managed + skip"      "v24.17.0" "11.13.0" "1" system 1

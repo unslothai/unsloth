@@ -20,8 +20,7 @@ grep -q '^_uv_venv_requested()' "$_FN" || { echo "  FAIL: _uv_venv_requested not
 
 _FEDORA_HINT="hint: A managed Python download is available for Python >=3.13, !=3.13.8, <3.14, but Python downloads are set to 'manual', use \`uv python install >=3.13, !=3.13.8, <3.14\` to install the required version"
 
-# $1 = shell, $2 = first-venv mode (clean|fedora|other), $3 = python-install rc.
-# Pass the hint as data so sh -c does not evaluate its backticked example.
+# Hint goes in as data so sh -c runs no backticks.
 _run() {
     FEDORA_HINT="$_FEDORA_HINT" "$1" -c '
         . "'"$_FN"'"

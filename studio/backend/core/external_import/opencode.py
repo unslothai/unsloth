@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenCode: ``opencode*.db`` in its data folder. 1.2+ keeps ``session``/``message``/``part``;
-2.x moved to ``session_v2``/``session_message``/``session_part`` and copies the old rows over.
-The JSON tree from before 1.2 is not read."""
+"""The JSON tree from before 1.2 is not read."""
 
 from __future__ import annotations
 

@@ -6,8 +6,7 @@ import type { PerModelConfig } from "./per-model-config";
 const sizing = (c: PerModelConfig) =>
   [c.customContextLength ?? null, c.maxSeqLength ?? null, c.nParallel ?? null].join();
 
-/** A load this tab did not make (an API client's) has no context or slots; a Load or Save from that
-  draft would wipe them from the saved row. A one-time load's own Auto sizing is kept as sent. */
+/** A one-time load's Auto sizing is kept. */
 export function withSavedSizing(
   loaded: PerModelConfig,
   saved: PerModelConfig | null,

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CFG-batch / CFG-parallel argument checks read one flag per device, not one per tensor (no per-argument host
-sync in the guided step), with the same verdict as the per-pair ``_bitwise_equal`` form."""
+"""One flag per device, not per tensor: no host sync per argument."""
 
 from __future__ import annotations
 
@@ -20,20 +19,20 @@ def _cases():
     nan = torch.tensor([float("nan"), 1.0])
     neg0 = torch.tensor([-0.0, 1.0])
     return [
-        (base, base),  # same object
-        (base, base.clone()),  # equal bytes
-        (base, base + 1),  # different values
-        (base, base.reshape(4, 6)),  # different shape
-        (base, base.double()),  # different dtype
+        (base, base),
+        (base, base.clone()),
+        (base, base + 1),
+        (base, base.reshape(4, 6)),
+        (base, base.double()),
         (
             base,
             base.transpose(0, 1).contiguous().transpose(0, 1),
-        ),  # non-contiguous view of equal values
+        ),
         (nan, nan.clone()),  # NaN: bitwise equal although nan != nan
         (neg0, torch.tensor([0.0, 1.0])),  # -0.0 vs 0.0: equal values, different bytes
-        (torch.tensor(3.0).expand(5), torch.full((5,), 3.0)),  # stride-0 expand
+        (torch.tensor(3.0).expand(5), torch.full((5,), 3.0)),
         (torch.empty(0), torch.empty(0)),
-        (base, 1.0),  # not a tensor
+        (base, 1.0),
         (torch.ones(3, dtype = torch.bfloat16), torch.ones(3, dtype = torch.bfloat16)),
     ]
 
@@ -86,7 +85,7 @@ def test_one_host_read_per_step_on_cuda(monkeypatch):
     monkeypatch.setattr(torch.Tensor, "item", item)
     monkeypatch.setattr(torch, "equal", equal)
     assert cb._matches(snap, call)
-    assert (reads[0], equals[0]) == (1, 0)  # six tensor arguments on one device: one host read
+    assert (reads[0], equals[0]) == (1, 0)
     other = dict(call[1], k0 = tensors[2] + 1)
     reads[0] = 0
     assert not cb._matches(snap, (call[0], other))

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth/torch_native_fallback.py for the Studio processes that use torch without importing unsloth."""
-
 import importlib.util
 import logging
 import os
@@ -12,7 +10,6 @@ logger = logging.getLogger(__name__)
 
 
 def install(log = None) -> bool:
-    """Call after importing torch, before a model runs. Never raises."""
     log = log or logger
     try:
         if "_unsloth_torch_native" in sys.modules:
@@ -23,11 +20,11 @@ def install(log = None) -> bool:
             if os.path.isfile(path):
                 module_spec = importlib.util.spec_from_file_location("_unsloth_torch_native", path)
                 module = importlib.util.module_from_spec(module_spec)
-                # Registered: torch.compile looks a traced function's module up by name.
+                # torch.compile finds modules by name.
                 sys.modules[module_spec.name] = module
                 module_spec.loader.exec_module(module)
                 applied = bool(module.fix_torch_native_triton_fallback(log))
-                # torch 2.15 needs no fix, but builds what it ships no compiled kernel for (float16, AMD).
+                # torch 2.15 still needs a C compiler for some kernels.
                 if "torch._native" in sys.modules:
                     from core._linux_cc import ensure_linux_c_compiler
                     ensure_linux_c_compiler(log, warn = False)

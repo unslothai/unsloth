@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's Landlock ruleset scopes abstract AF_UNIX sockets as well as signals."""
-
 import os
 import socket
 import subprocess
@@ -19,8 +17,8 @@ def test_the_managed_ruleset_scopes_abstract_unix_sockets(monkeypatch):
     confinement = tool_confinement._linux_confinement("/tmp/site")
     assert confinement is not None
     scope = confinement.preexec.args[2]
-    abstract_unix = 1 << 0  # LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
-    signal = 1 << 1  # LANDLOCK_SCOPE_SIGNAL
+    abstract_unix = 1 << 0
+    signal = 1 << 1
     assert scope & abstract_unix
     assert scope & signal
 
@@ -41,7 +39,7 @@ _CONNECT = (
 
 
 def _confined_connect(monkeypatch, address):
-    # Read-only `/` stands in for the account's rules, which need a configured Unsloth Studio home.
+    # Read-only `/` stands in for account rules, which need a configured Studio home.
     tc = tool_confinement
     read_only = tc._FS_EXECUTE | tc._FS_READ_FILE | tc._FS_READ_DIR
     monkeypatch.setattr(tc, "_landlock_rules", lambda abi, site: [("/", read_only)])

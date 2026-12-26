@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps dataset-size.ts in step with snapshot_filters.py, which it hand-ports; drift is silent."""
+"""dataset-size.ts hand-ports snapshot_filters.py; drift is silent."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def test_every_backend_duplicate_pattern_has_a_frontend_counterpart():
 
 
 def test_both_gates_spell_the_shard_number_with_ascii_digits():
-    # Python's \d matches non-ASCII digits but JS's does not, so both use [0-9].
+    # Python's \d matches non-ASCII digits but JS's does not.
     assert r"model[-_][0-9]+-of-[0-9]+\.safetensors" in (
         Path(__file__).resolve().parents[1] / "hub" / "utils" / "snapshot_filters.py"
     ).read_text(encoding = "utf-8")
@@ -60,7 +60,6 @@ def test_both_gates_require_the_index_before_trusting_numbered_shards():
 
 
 def test_the_torch_bin_family_is_resolved_per_repo_on_both_sides():
-    # Globbing pytorch_model*.bin dropped dtype variants; resolve against the repo file list.
     src = _ts_source()
     assert "redundantTorchBinFiles(" in src
     assert "variantShipsAsSafetensors(" in src

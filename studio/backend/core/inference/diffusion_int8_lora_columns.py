@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA as extra int8 GEMM columns: ``[W | B] [x ; s A x]`` in one int32 sum. Ada (compute 8.9) cards only, unless the env forces it. The strength is a tensor read at run time, so a new one changes no graph."""
+"""Baked LoRA as extra int8 GEMM columns, [W | B] [x ; s A x]; Ada (compute 8.9) only unless the env forces it."""
 
 from __future__ import annotations
 
@@ -303,8 +303,7 @@ def quantize(
     aq = (a * (127.0 / top)[:, None]).round()
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
-    # alpha splits a product's 14 bits between p (room up to ``hi``) and q
-    # p = 127 for a row of codes at 60 degrees to a; the closest of 11 public FLUX.3 klein LoRAs gave p = 105.
+    # alpha splits a product's 14 bits between p and q
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
     need = float((lo / hi).max())
@@ -468,7 +467,7 @@ def make_group(
 
 
 def refit(transformer: Any) -> int:
-    """After an in-place strength write: remake the columns of each adapter whose ``_room`` changed, in the same memory, so they match a load at that strength. No shape, tensor or graph change."""
+    """Call after an in-place strength write; keeps shapes and tensors."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -575,7 +574,7 @@ def widen(codes: Any, group: Group) -> Any:
 def quant(
     act: int, x: Any, value: Any, prefix: Any, rotation: int, v2: bool, group: Group
 ) -> tuple:
-    """(``widen`` of the codes, scales) of one ``convrot_*_act_quant``: act -1 ``x``, -2 and 0 ``silu(x) * value`` (0 also behind ``prefix``), 2 ``gelu_tanh(x)``. The codes are written once."""
+    """act: -1 x, -2 and 0 silu(x) * value (0 also behind prefix), 2 gelu_tanh(x)"""
     copies = 0 if _off(group) else group.copies
     return _QUANT_HANDLE(act, x, value, prefix, rotation, v2, *group.args, group.scales, copies)
 

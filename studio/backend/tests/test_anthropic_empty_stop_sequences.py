@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""/v1/messages drops an empty stop sequence, as the OpenAI routes do, before any backend sees it."""
-
 import asyncio
 import contextlib
 import copy
@@ -26,7 +24,6 @@ from routes.inference import anthropic_messages
 from state.tool_policy import reset_tool_policy
 
 _REPLY = "one,two,END,three"
-# An empty string beside a real stop sequence, a whitespace-only one and a repeat.
 _MIXED = ["", "END", " ", "END"]
 _KEPT = ["END", " ", "END"]
 
@@ -94,7 +91,6 @@ async def _still_connected():
 
 
 async def _message(payload: AnthropicMessagesRequest) -> dict:
-    """The reply as one Messages body, whichever way it was served."""
     scope = {"type": "http", "method": "POST", "path": "/v1/messages", "headers": []}
     request = Request(scope, _still_connected)
     response = await anthropic_messages(payload, request = request, current_subject = "t")
@@ -123,7 +119,6 @@ _PATHS = {"plain": {}, "server-tools": {"enable_tools": True, "permission_mode":
 
 
 def _ask(monkeypatch, path: str, stream: bool, stop_sequences):
-    """One GGUF turn: the reply, and every request body llama-server was sent."""
     bodies: list = []
     _llama_backend(monkeypatch, bodies)
     message = _serve(stop_sequences, stream = stream, **_PATHS[path])
@@ -161,8 +156,7 @@ def test_only_empty_stop_sequences_send_no_stop_list(monkeypatch, path, stream):
 
 
 def test_only_empty_stop_sequences_are_the_same_request_as_none(monkeypatch):
-    # Neither asks llama-server to name the word it stopped on, so a server-side reverse prompt
-    # (-r) reads as end_turn for both.
+    # Neither asks for the stopping word, so a reverse prompt (-r) reads as end_turn.
     _, only_empty = _ask(monkeypatch, "plain", False, [""])
     _, omitted = _ask(monkeypatch, "plain", False, None)
 
@@ -170,7 +164,6 @@ def test_only_empty_stop_sequences_are_the_same_request_as_none(monkeypatch):
     assert not any("stop" in body or "verbose" in body for body in only_empty)
 
 
-# Chat drops an empty stop sequence again itself; the list it is handed is already clean.
 def test_an_in_process_model_is_handed_no_empty_stop_sequence(monkeypatch):
     handed: list = []
 
@@ -200,7 +193,7 @@ def test_an_in_process_model_is_handed_no_empty_stop_sequence(monkeypatch):
     assert handed == [_KEPT]
 
 
-# The Connection hand-off sends no stop list: the Messages relay cuts the reply and names the sequence.
+# The Connection hand-off sends no stop list, so the Messages relay cuts the reply.
 def test_a_connection_model_is_cut_at_the_first_non_empty_stop_sequence(monkeypatch):
     handed: list = []
 

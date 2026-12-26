@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 takes the hosted pre-cast fp8 text encoder: the per-component branch hands it to the pipeline and
-reads the dense vendor-fp8 encoder only when there is none. CPU only, torch / diffusers stubbed."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -27,7 +24,6 @@ _HOSTED = "unsloth/ideogram-4-FP8"
 
 
 def _with_hosted_te(monkeypatch):
-    """The rows the family table carries once the artifact is published."""
     rows = []
     for fam in families._FAMILIES:
         if fam.name == families.IDEOGRAM4_FAMILY_NAME:
@@ -87,7 +83,7 @@ def test_ideogram_branch_takes_precast_text_encoder_else_dense(
         return {"text_encoder": precast_te} if precast else {}
 
     monkeypatch.setattr(dmod, "te_prequant_pipe_kwargs", te_kwargs)
-    # The stubbed host cannot run the later runtime cast; this test is only about what assembly is handed.
+    # The stubbed host cannot run the later runtime cast.
     from core.inference import diffusion_auto_policy
 
     monkeypatch.setenv(diffusion_auto_policy._PRECISION_FALLBACK_ENV, "1")
@@ -110,8 +106,7 @@ def test_ideogram_branch_takes_precast_text_encoder_else_dense(
 
 
 def test_ideogram_hosted_te_resolves_for_the_upstream_and_mirror_base(monkeypatch):
-    """The plan / prefetch / injection all key off te_prequant_sources_for_base: the mirror the load fetches from must
-    match the registered upstream base, or the dense shards would be staged and the artifact never read."""
+    """The mirror must match the registered upstream base, or the artifact is never read."""
     from core.inference import diffusion_precision, diffusion_te_prequant as tp
 
     fam = _with_hosted_te(monkeypatch)
@@ -121,7 +116,6 @@ def test_ideogram_hosted_te_resolves_for_the_upstream_and_mirror_base(monkeypatc
         assert set(sources) == {"text_encoder"}
         assert sources["text_encoder"].location == _HOSTED
         assert sources["text_encoder"].filename == "ideogram-4-text_encoder-FP8.safetensors"
-    # Dense (none) never resolves a pre-cast source, so the dense shards stay in the plan.
     assert (
         tp.te_prequant_sources_for_base(
             fam, "unsloth/ideogram-4-fp8", te_quant_mode = None, target = object()

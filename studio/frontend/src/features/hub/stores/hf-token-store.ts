@@ -123,7 +123,7 @@ function persistTokenToBackend(token: string): void {
           : await clearSavedHfToken();
 
         if (notificationRevisionBeforeWrite !== backendNotificationRevision) {
-          // A cross-tab commit landed meanwhile: re-read until no newer notification arrives during the GET.
+          // Re-read until no cross-tab notification arrives during the GET.
           let notificationRevision: number;
           do {
             notificationRevision = backendNotificationRevision;
@@ -287,7 +287,7 @@ export async function refreshHfTokenFromBackend(): Promise<void> {
   try {
     await hydrationPromise;
   } catch {
-    // The replay is the authoritative retry for the cross-tab notification.
+    // The replay is the authoritative retry.
   }
   if (!hydrationReplayRequested) return;
   hydrationReplayRequested = false;
