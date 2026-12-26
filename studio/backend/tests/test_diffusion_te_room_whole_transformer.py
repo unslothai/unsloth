@@ -186,6 +186,7 @@ def test_a_load_hands_the_encoder_share_to_the_placement(
     backend = dmod.DiffusionBackend()
     _stub_pipeline_dense_quant(backend, monkeypatch, engages = "int8")
     monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda *a, **k: "int8")
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)  # Windows CI has no Triton
     monkeypatch.setattr(dm, "_installed_torchao_version", lambda: (0, 18))
     monkeypatch.setattr(dm, "_torchao_stream_pinnable", lambda plan, *a: True)
     card = dm.DeviceMemory("cuda", "cuda", "discrete_vram", free, CARD)
