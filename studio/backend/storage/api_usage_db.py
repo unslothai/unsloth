@@ -289,7 +289,9 @@ def summarize_api_usage(days: int, now_ms: int, accounts) -> dict:
     day_ms = 86_400_000
     today = now_ms // day_ms
     first = today - days + 1
-    daily = [{"day": day, "requests": 0, "tokens": 0, "errors": 0} for day in range(first, today + 1)]
+    daily = [
+        {"day": day, "requests": 0, "tokens": 0, "errors": 0} for day in range(first, today + 1)
+    ]
     models = {}
 
     def read():
