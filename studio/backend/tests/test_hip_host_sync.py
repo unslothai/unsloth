@@ -24,6 +24,11 @@ CUDA_LIMIT = lc._CUDA_HOST_SYNC_MAX_CPUS
 CUDA_LIB = "libggml-cuda.so"
 
 
+@pytest.fixture(autouse = True)
+def _not_wsl(monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+
+
 def _sync(
     tmp_path,
     quota,
@@ -65,6 +70,13 @@ def test_library_must_read_the_variable(tmp_path):
 )
 def test_cuda_blocks_only_under_a_smaller_quota(tmp_path, quota, want):
     assert (_sync(tmp_path, quota, lib_name = CUDA_LIB) or {}).get(HS) == want
+
+
+def test_wsl_keeps_cuda_polling(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _sync(tmp_path, 0.3, lib_name = CUDA_LIB) is None
+    (tmp_path / CUDA_LIB).unlink()
+    assert _sync(tmp_path, 0.3) == {HS: "block"}
 
 
 def test_cuda_keeps_the_user_value_and_needs_a_new_library(tmp_path):

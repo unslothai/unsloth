@@ -2470,6 +2470,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
     if prof.get("host_sync_lib"):
+        L._is_wsl = lambda: False
         _hs_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
             (

@@ -15083,7 +15083,8 @@ def _hip_hc_prompt_fuse_env(
 # faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.0
-# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%.
+# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%. Never on WSL2: an RTX 5090 was throttled
+# as often as with polling and read prompts 5% slower.
 _CUDA_HOST_SYNC_MAX_CPUS = 0.5
 
 
@@ -15095,7 +15096,9 @@ def _host_sync_env(
 ) -> Optional[dict]:
     if _CUDA_HOST_SYNC_ENV in env:
         return None
-    limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS, "cuda": _CUDA_HOST_SYNC_MAX_CPUS}
+    limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS}
+    if not _is_wsl():
+        limits["cuda"] = _CUDA_HOST_SYNC_MAX_CPUS
     limit = next(
         (
             cpus
