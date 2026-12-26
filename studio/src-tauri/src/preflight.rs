@@ -18,8 +18,8 @@ pub use types::{DesktopPreflightDisposition, DesktopPreflightResult, ExternalBac
 #[cfg(test)]
 pub(crate) use version::DESKTOP_MANAGEABILITY_VERSION;
 pub(crate) use version::{
-    backend_version_stale_reason, expected_backend_version, DESKTOP_BACKEND_MANAGEABILITY_VERSION,
-    DESKTOP_PROTOCOL_VERSION,
+    backend_version_stale_reason, compare_versions, expected_backend_version, parse_version,
+    DESKTOP_BACKEND_MANAGEABILITY_VERSION, DESKTOP_PROTOCOL_VERSION,
 };
 
 #[cfg(test)]

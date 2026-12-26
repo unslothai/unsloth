@@ -9,7 +9,7 @@ pub(crate) const DESKTOP_BACKEND_MANAGEABILITY_VERSION: u16 = 1;
 pub(super) const MIN_DESKTOP_BACKEND_VERSION: &str = "2026.8.4";
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct ParsedVersion {
+pub(crate) struct ParsedVersion {
     release: [u64; 3],
     suffix: VersionSuffix,
 }
@@ -26,7 +26,7 @@ enum VersionSuffix {
     Post(u64),
 }
 
-pub(super) fn parse_version(value: &str) -> Option<ParsedVersion> {
+pub(crate) fn parse_version(value: &str) -> Option<ParsedVersion> {
     let value = value.trim();
     let mut parts = value.splitn(3, '.');
     let major = parts.next()?.parse().ok()?;
@@ -96,7 +96,7 @@ fn suffix_part_valid(value: &str) -> bool {
         })
 }
 
-pub(super) fn compare_versions(left: &ParsedVersion, right: &ParsedVersion) -> Ordering {
+pub(crate) fn compare_versions(left: &ParsedVersion, right: &ParsedVersion) -> Ordering {
     match left.release.cmp(&right.release) {
         Ordering::Equal => compare_suffixes(&left.suffix, &right.suffix),
         ordering => ordering,
@@ -116,7 +116,16 @@ fn compare_suffixes(left: &VersionSuffix, right: &VersionSuffix) -> Ordering {
         | (VersionSuffix::Beta(left), VersionSuffix::Beta(right))
         | (VersionSuffix::Rc(left), VersionSuffix::Rc(right))
         | (VersionSuffix::Post(left), VersionSuffix::Post(right)) => left.cmp(right),
-        (VersionSuffix::PreRelease(left), VersionSuffix::PreRelease(right)) => left.cmp(right),
+        (VersionSuffix::Rc(left), VersionSuffix::PreRelease(right)) => {
+            compare_numbered_prefix_to_prerelease("rc", *left, right).unwrap_or(Ordering::Equal)
+        }
+        (VersionSuffix::PreRelease(left), VersionSuffix::Rc(right)) => {
+            compare_numbered_prefix_to_prerelease("rc", *right, left)
+                .map_or(Ordering::Equal, Ordering::reverse)
+        }
+        (VersionSuffix::PreRelease(left), VersionSuffix::PreRelease(right)) => {
+            compare_prerelease(left, right)
+        }
         _ => Ordering::Equal,
     }
 }
@@ -130,6 +139,55 @@ fn suffix_precedence(suffix: &VersionSuffix) -> u8 {
         VersionSuffix::Stable | VersionSuffix::Build => 4,
         VersionSuffix::Post(_) => 5,
     }
+}
+
+fn compare_prerelease(left: &str, right: &str) -> Ordering {
+    for (left_part, right_part) in left.split('.').zip(right.split('.')) {
+        let ordering = compare_prerelease_part(left_part, right_part);
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    left.split('.').count().cmp(&right.split('.').count())
+}
+
+fn compare_prerelease_part(left: &str, right: &str) -> Ordering {
+    let left_number = left.parse::<u64>();
+    let right_number = right.parse::<u64>();
+    match (left_number, right_number) {
+        (Ok(left), Ok(right)) => return left.cmp(&right),
+        (Ok(_), Err(_)) => return Ordering::Less,
+        (Err(_), Ok(_)) => return Ordering::Greater,
+        (Err(_), Err(_)) => {}
+    }
+
+    match (split_alpha_numeric(left), split_alpha_numeric(right)) {
+        (Some((left_prefix, left_number)), Some((right_prefix, right_number)))
+            if left_prefix == right_prefix =>
+        {
+            return left_number.cmp(&right_number);
+        }
+        _ => {}
+    }
+
+    left.cmp(right)
+}
+
+fn compare_numbered_prefix_to_prerelease(
+    prefix: &str,
+    number: u64,
+    prerelease: &str,
+) -> Option<Ordering> {
+    let (other_prefix, other_number) = split_alpha_numeric(prerelease)?;
+    (other_prefix == prefix).then(|| number.cmp(&other_number))
+}
+
+fn split_alpha_numeric(value: &str) -> Option<(&str, u64)> {
+    let digit_start = value.find(|c: char| c.is_ascii_digit())?;
+    if digit_start == 0 || value[digit_start..].bytes().any(|b| !b.is_ascii_digit()) {
+        return None;
+    }
+    Some((&value[..digit_start], value[digit_start..].parse().ok()?))
 }
 
 pub(super) fn backend_version_compatible(version: Option<&str>) -> bool {

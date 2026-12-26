@@ -1246,58 +1246,61 @@ fn install_is_active(app: &tauri::AppHandle) -> bool {
     install::is_install_running(&state)
 }
 
-fn confirm_quit_during_training(app: &tauri::AppHandle) -> bool {
+/// True when the user picked `proceed`. Blocks its thread until the answer.
+fn confirm_warning(
+    app: &tauri::AppHandle,
+    title: &str,
+    message: &str,
+    proceed: &str,
+    keep: &str,
+) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+    app.dialog()
+        .message(message)
+        .kind(MessageDialogKind::Warning)
+        .title(title)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            proceed.to_string(),
+            keep.to_string(),
+        ))
+        .blocking_show()
+}
+
+fn confirm_quit_during_training(app: &tauri::AppHandle) -> bool {
     if !training_is_active(app) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Training is starting or still running. Quitting now can stop the \
-             run and lose progress since the last checkpoint.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Training in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep training".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Training in progress",
+        "Training is starting or still running. Quitting now can stop the \
+         run and lose progress since the last checkpoint.",
+        "Quit anyway",
+        "Keep training",
+    )
 }
 
 fn confirm_update_during_training(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-    app.dialog()
-        .message(
-            "Training is starting or still running. Updating now stops the \
-             run and loses progress since the last checkpoint.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Training in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Update anyway".to_string(),
-            "Keep training".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Training in progress",
+        "Training is starting or still running. Updating now stops the \
+         run and loses progress since the last checkpoint.",
+        "Update anyway",
+        "Keep training",
+    )
 }
 
 fn confirm_update_during_downloads(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-    app.dialog()
-        .message(
-            "Downloads are still running. Updating now stops the backend and \
-             cancels the downloads in progress.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Downloads in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Update anyway".to_string(),
-            "Keep downloading".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Downloads in progress",
+        "Downloads are still running. Updating now stops the backend and \
+         cancels the downloads in progress.",
+        "Update anyway",
+        "Keep downloading",
+    )
 }
 
 /// renderer-owned downloads, shell updates and unsaved transcripts must also protect native quit.
@@ -1345,106 +1348,78 @@ fn current_renderer_activity(app: &tauri::AppHandle) -> RendererActivity {
 }
 
 fn confirm_quit_with_unsaved_transcript(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).unsaved_transcript {
         return true;
     }
-    app.dialog()
-        .message("A transcript could not be saved. Download a copy before quitting to keep it.")
-        .kind(MessageDialogKind::Warning)
-        .title("Unsaved transcript")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep open".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Unsaved transcript",
+        "A transcript could not be saved. Download a copy before quitting to keep it.",
+        "Quit anyway",
+        "Keep open",
+    )
 }
 
 fn confirm_quit_during_shell_update(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).shell_update {
         return true;
     }
-    app.dialog()
-        .message(
-            "The app update is still installing. Quitting now interrupts the \
-             installer part-way and can leave the app half-updated.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Update in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep updating".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Update in progress",
+        "The app update is still installing. Quitting now interrupts the \
+         installer part-way and can leave the app half-updated.",
+        "Quit anyway",
+        "Keep updating",
+    )
 }
 
 fn confirm_quit_during_downloads(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).downloads {
         return true;
     }
-    app.dialog()
-        .message(
-            "Downloads are still running. Quitting now stops the backend and \
-             cancels the downloads in progress.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Downloads in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep downloading".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Downloads in progress",
+        "Downloads are still running. Quitting now stops the backend and \
+         cancels the downloads in progress.",
+        "Quit anyway",
+        "Keep downloading",
+    )
 }
 
 /// Cleanup SIGTERMs the installer, breaking the venv. Never call from RunEvent::Exit: no dialogs there.
 fn confirm_quit_during_install(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !install_is_active(app) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Unsloth is still installing. Quitting now stops it part-way and \
-             leaves the installation incomplete, so it will need to be repaired before \
-             it can start.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Installation in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep installing".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Installation in progress",
+        "Unsloth is still installing. Quitting now stops it part-way and \
+         leaves the installation incomplete, so it will need to be repaired before \
+         it can start.",
+        "Quit anyway",
+        "Keep installing",
+    )
 }
 
 fn confirm_quit_during_update(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     let Some(update_state) = app.try_state::<update::UpdateState>() else {
         return true;
     };
     if !update::is_update_running(&update_state) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Unsloth is still updating. Quitting now stops it part-way and \
-             leaves the installation incomplete, so it will need to be repaired before \
-             it can start.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Update in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep updating".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Update in progress",
+        "Unsloth is still updating. Quitting now stops it part-way and \
+         leaves the installation incomplete, so it will need to be repaired before \
+         it can start.",
+        "Quit anyway",
+        "Keep updating",
+    )
 }
 
 /// Let a later exit run cleanup again after a cancelled or failed installer spent the guard.
