@@ -2,7 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import subprocess
+import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -85,24 +88,49 @@ def test_an_older_unsloth_zoo_keeps_the_old_route(calls, monkeypatch, tmp_path):
     assert not calls
 
 
+_OLD_ZOO = """
+import sys, types
+from unittest import mock
+sys.path[:0] = [{tests!r}, {root!r}]
+import conftest
+import torch
+from unsloth.models import _utils, loader, vision
+
+card = types.SimpleNamespace(name = "GPU", total_memory = 2**34, major = 9, minor = 0)
+for name, value in dict(
+    is_available = True, device_count = 1, current_device = 0, get_device_properties = card,
+    get_device_capability = (9, 0), mem_get_info = (2**34, 2**34),
+).items():
+    setattr(torch.cuda, name, mock.Mock(return_value = value))
+vision.is_integrated_unified_memory_gpu = lambda: False
+_utils._block_swap_wrapper_bytes = None
+try:
+    loader.FastLanguageModel.from_pretrained(
+        {name!r}, load_in_4bit = False, use_gradient_checkpointing = False, offload_layers = 1,
+        device_map = {{"": 0}},
+    )
+except ValueError as error:
+    print("REFUSED", error)
+"""
+
+
+# In its own process: these loads patch the model classes for good.
 @pytest.mark.parametrize("model_type", ["qwen3", "gemma3_text"])
-def test_an_older_unsloth_zoo_stops_and_names_the_upgrade(monkeypatch, tmp_path, model_type):
-    torch = pytest.importorskip("torch")
-    vision = pytest.importorskip("unsloth.models.vision", exc_type = ImportError)
-    card = types.SimpleNamespace(name = "GPU", total_memory = 2**34, major = 9, minor = 0)
-    for name, value in {
-        "is_available": True,
-        "device_count": 1,
-        "current_device": 0,
-        "get_device_properties": card,
-        "get_device_capability": (9, 0),
-        "mem_get_info": (2**34, 2**34),
-    }.items():
-        monkeypatch.setattr(torch.cuda, name, lambda *args, value = value: value)
-    monkeypatch.setattr(vision, "is_integrated_unified_memory_gpu", lambda: False)
-    monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", None)
-    with pytest.raises(ValueError, match = "pip install --upgrade unsloth_zoo"):
-        _load(_checkpoint(tmp_path, model_type), offload_layers = 1, device_map = {"": 0})
+def test_an_older_unsloth_zoo_stops_and_names_the_upgrade(tmp_path, model_type):
+    tests = Path(__file__).resolve().parent
+    code = _OLD_ZOO.format(
+        tests = str(tests), root = str(tests.parent), name = _checkpoint(tmp_path, model_type)
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = 300,
+    )
+    refused = [line for line in run.stdout.splitlines() if line.startswith("REFUSED")]
+    assert refused and "pip install --upgrade unsloth_zoo" in refused[0], run.stderr[-3000:]
 
 
 @pytest.mark.parametrize(
