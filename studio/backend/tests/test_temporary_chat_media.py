@@ -116,6 +116,26 @@ def test_a_temporary_chats_picture_shows_in_the_chat_and_is_listed_once_it_is_sa
     assert len(listed("image")) == 2
 
 
+def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkeypatch):
+    def keep(prompt, source = None):
+        meta = {"prompt": prompt, "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+        sources = {"init": {"id": source}} if source else None
+        picture = Image.new("RGB", (4, 4))
+        return image_gallery.save(picture, {**meta, "created_at": 1, "sources": sources})["id"]
+
+    # The viewer's own request, not the chat's: only the source says where the picture is from.
+    public = keep("public")
+    private = in_chat(monkeypatch, lambda: keep("private", public))
+    edit = keep("edited", private)
+    keep("edited again", edit)
+    assert listed("image") == ["public"]
+    assert [record["prompt"] for record in image_gallery.versions(public)] == ["public"]
+    assert len(image_gallery.versions(edit)) == 4
+
+    save_chat()
+    assert set(listed("image")) == {"public", "private", "edited", "edited again"}
+
+
 def test_a_normal_chats_picture_is_listed_at_once(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
