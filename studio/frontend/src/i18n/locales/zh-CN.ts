@@ -4167,6 +4167,8 @@ export const zhCN = {
         size: "{used} / {max} KB",
         save: "保存",
         saved: "记忆已保存",
+        changedElsewhere: "此文本已在其他地方被修改，因此你的内容未保存。已保存的文本显示在下方。再次保存可用你的内容替换它，取消则保留它。",
+        savedText: "已保存的文本",
         loadError: "无法加载记忆。",
         saveError: "无法保存记忆。",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md 记忆 记住 个性化 个人资料 笔记",

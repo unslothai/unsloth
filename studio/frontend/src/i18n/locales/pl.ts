@@ -4528,6 +4528,8 @@ export const pl = {
         size: "{used} / {max} KB",
         save: "Zapisz",
         saved: "Zapisano pamięć",
+        changedElsewhere: "Ten tekst został zmieniony w innym miejscu, więc Twój nie został zapisany. Zapisany tekst znajduje się poniżej. Zapisz ponownie, aby zastąpić go swoim, lub anuluj, aby go zachować.",
+        savedText: "Zapisany tekst",
         loadError: "Nie udało się wczytać pamięci.",
         saveError: "Nie udało się zapisać pamięci.",
         keywords:

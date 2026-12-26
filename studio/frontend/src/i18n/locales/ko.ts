@@ -4204,6 +4204,8 @@ export const ko = {
         size: "{used} / {max} KB",
         save: "저장",
         saved: "메모리를 저장했습니다",
+        changedElsewhere: "이 텍스트가 다른 곳에서 변경되어 입력한 내용이 저장되지 않았습니다. 저장된 텍스트는 아래에 있습니다. 다시 저장하면 입력한 내용으로 바뀌고, 취소하면 저장된 텍스트가 그대로 유지됩니다.",
+        savedText: "저장된 텍스트",
         loadError: "메모리를 불러오지 못했습니다.",
         saveError: "메모리를 저장하지 못했습니다.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md 메모리 기억 개인화 프로필 메모",

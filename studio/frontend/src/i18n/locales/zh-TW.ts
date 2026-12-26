@@ -4307,6 +4307,8 @@ export const zhTW = {
         size: "{used} / {max} KB",
         save: "儲存",
         saved: "已儲存記憶",
+        changedElsewhere: "此文字已在其他地方變更，因此你的內容未儲存。已儲存的文字顯示在下方。再次儲存可用你的內容取代它，取消則會保留它。",
+        savedText: "已儲存的文字",
         loadError: "無法載入記憶。",
         saveError: "無法儲存記憶。",
         keywords:

@@ -4271,6 +4271,8 @@ export const es = {
         size: "{used} / {max} KB",
         save: "Guardar",
         saved: "Memoria guardada",
+        changedElsewhere: "Este texto se ha modificado en otro sitio, así que el tuyo no se ha guardado. El texto guardado está abajo. Guarda de nuevo para sustituirlo por el tuyo o cancela para conservarlo.",
+        savedText: "Texto guardado",
         loadError: "No se pudo cargar la memoria.",
         saveError: "No se pudo guardar la memoria.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memoria recordar personalización perfil notas",

@@ -4230,6 +4230,8 @@ export const ar = {
         size: "{used} / {max} كيلوبايت",
         save: "حفظ",
         saved: "تم حفظ الذاكرة",
+        changedElsewhere: "تم تغيير هذا النص في مكان آخر، لذلك لم يُحفظ نصك. النص المحفوظ موجود أدناه. احفظ مرة أخرى لاستبداله بنصك، أو ألغِ للاحتفاظ به.",
+        savedText: "النص المحفوظ",
         loadError: "تعذّر تحميل الذاكرة.",
         saveError: "تعذّر حفظ الذاكرة.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md الذاكرة تذكر تخصيص ملف شخصي ملاحظات",

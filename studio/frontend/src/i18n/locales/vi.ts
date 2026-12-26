@@ -4484,6 +4484,8 @@ export const vi = {
         size: "{used} / {max} KB",
         save: "Lưu",
         saved: "Đã lưu bộ nhớ",
+        changedElsewhere: "Văn bản này đã được thay đổi ở nơi khác nên văn bản của bạn chưa được lưu. Văn bản đã lưu nằm bên dưới. Lưu lại để thay bằng văn bản của bạn, hoặc hủy để giữ nguyên.",
+        savedText: "Văn bản đã lưu",
         loadError: "Không thể tải bộ nhớ.",
         saveError: "Không thể lưu bộ nhớ.",
         keywords:

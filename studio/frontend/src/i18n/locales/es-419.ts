@@ -4536,6 +4536,8 @@ export const es419 = {
         size: "{used} / {max} KB",
         save: "Guardar",
         saved: "Memoria guardada",
+        changedElsewhere: "Este texto se modificó en otro lugar, así que el tuyo no se guardó. El texto guardado está abajo. Guarda de nuevo para reemplazarlo por el tuyo o cancela para conservarlo.",
+        savedText: "Texto guardado",
         loadError: "No se pudo cargar la memoria.",
         saveError: "No se pudo guardar la memoria.",
         keywords:

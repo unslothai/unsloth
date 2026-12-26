@@ -4197,6 +4197,8 @@ export const ja = {
         size: "{used} / {max} KB",
         save: "保存",
         saved: "メモリーを保存しました",
+        changedElsewhere: "このテキストは別の場所で変更されたため、入力した内容は保存されませんでした。保存済みのテキストは下に表示されています。もう一度保存すると入力した内容に置き換わり、キャンセルすると保存済みのテキストがそのまま残ります。",
+        savedText: "保存済みのテキスト",
         loadError: "メモリーを読み込めませんでした。",
         saveError: "メモリーを保存できませんでした。",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md メモリー 記憶 覚える パーソナライズ プロフィール メモ",

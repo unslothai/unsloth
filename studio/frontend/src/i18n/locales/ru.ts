@@ -4248,6 +4248,8 @@ export const ru = {
         size: "{used} / {max} КБ",
         save: "Сохранить",
         saved: "Память сохранена",
+        changedElsewhere: "Этот текст был изменён в другом месте, поэтому ваш не сохранён. Сохранённый текст показан ниже. Сохраните ещё раз, чтобы заменить его своим, или отмените, чтобы оставить его.",
+        savedText: "Сохранённый текст",
         loadError: "Не удалось загрузить память.",
         saveError: "Не удалось сохранить память.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md память запомнить персонализация профиль заметки",

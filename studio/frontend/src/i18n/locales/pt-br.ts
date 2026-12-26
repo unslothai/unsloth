@@ -4251,6 +4251,8 @@ export const ptBR = {
         size: "{used} / {max} KB",
         save: "Salvar",
         saved: "Memória salva",
+        changedElsewhere: "Este texto foi alterado em outro lugar, por isso o seu não foi salvo. O texto salvo está abaixo. Salve novamente para substituí-lo pelo seu ou cancele para mantê-lo.",
+        savedText: "Texto salvo",
         loadError: "Falha ao carregar a memória.",
         saveError: "Falha ao salvar a memória.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memória lembrar personalização perfil notas",

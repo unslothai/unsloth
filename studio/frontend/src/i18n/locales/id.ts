@@ -4490,6 +4490,8 @@ export const id = {
         size: "{used} / {max} KB",
         save: "Simpan",
         saved: "Memori disimpan",
+        changedElsewhere: "Teks ini telah diubah di tempat lain, jadi teks Anda tidak disimpan. Teks yang tersimpan ada di bawah. Simpan lagi untuk menggantinya dengan teks Anda, atau batalkan untuk mempertahankannya.",
+        savedText: "Teks tersimpan",
         loadError: "Gagal memuat memori.",
         saveError: "Gagal menyimpan memori.",
         keywords:

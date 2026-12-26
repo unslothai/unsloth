@@ -4253,6 +4253,8 @@ export const en = {
         size: "{used} / {max} KB",
         save: "Save",
         saved: "Custom instructions saved",
+        changedElsewhere: "This text was changed somewhere else, so yours wasn't saved. The saved text is below. Save again to replace it with yours, or cancel to keep it.",
+        savedText: "Saved text",
         loadError: "Failed to load custom instructions.",
         saveError: "Failed to save custom instructions.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",

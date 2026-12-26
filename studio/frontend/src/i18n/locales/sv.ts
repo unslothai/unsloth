@@ -4395,6 +4395,8 @@ export const sv = {
         size: "{used} / {max} KB",
         save: "Spara",
         saved: "Minnet sparat",
+        changedElsewhere: "Den här texten har ändrats någon annanstans, så din sparades inte. Den sparade texten visas nedan. Spara igen för att ersätta den med din, eller avbryt för att behålla den.",
+        savedText: "Sparad text",
         loadError: "Det gick inte att läsa in minnet.",
         saveError: "Det gick inte att spara minnet.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md minne komma ihåg anpassning profil anteckningar",

@@ -4033,6 +4033,8 @@ export const it = {
         size: "{used} / {max} KB",
         save: "Salva",
         saved: "Memoria salvata",
+        changedElsewhere: "Questo testo è stato modificato altrove, quindi il tuo non è stato salvato. Il testo salvato è qui sotto. Salva di nuovo per sostituirlo con il tuo oppure annulla per mantenerlo.",
+        savedText: "Testo salvato",
         loadError: "Impossibile caricare la memoria.",
         saveError: "Impossibile salvare la memoria.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memoria ricorda personalizzazione profilo note",

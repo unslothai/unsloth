@@ -4504,6 +4504,8 @@ export const cs = {
         size: "{used} / {max} KB",
         save: "Uložit",
         saved: "Paměť byla uložena",
+        changedElsewhere: "Tento text byl mezitím změněn jinde, proto se váš neuložil. Uložený text je níže. Dalším uložením ho nahradíte svým, zrušením ho ponecháte.",
+        savedText: "Uložený text",
         loadError: "Paměť se nepodařilo načíst.",
         saveError: "Paměť se nepodařilo uložit.",
         keywords:

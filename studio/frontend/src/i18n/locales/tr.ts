@@ -4486,6 +4486,8 @@ export const tr = {
         size: "{used} / {max} KB",
         save: "Kaydet",
         saved: "Bellek kaydedildi",
+        changedElsewhere: "Bu metin başka bir yerde değiştirildi, bu yüzden sizinki kaydedilmedi. Kayıtlı metin aşağıda. Sizinkiyle değiştirmek için yeniden kaydedin, korumak için iptal edin.",
+        savedText: "Kayıtlı metin",
         loadError: "Bellek yüklenemedi.",
         saveError: "Bellek kaydedilemedi.",
         keywords:

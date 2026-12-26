@@ -4280,6 +4280,8 @@ export const fr = {
         size: "{used} / {max} Ko",
         save: "Enregistrer",
         saved: "Mémoire enregistrée",
+        changedElsewhere: "Ce texte a été modifié ailleurs, le vôtre n'a donc pas été enregistré. Le texte enregistré figure ci-dessous. Enregistrez à nouveau pour le remplacer par le vôtre, ou annulez pour le conserver.",
+        savedText: "Texte enregistré",
         loadError: "Impossible de charger la mémoire.",
         saveError: "Impossible d'enregistrer la mémoire.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md mémoire souvenir personnalisation profil notes",

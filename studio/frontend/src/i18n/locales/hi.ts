@@ -4243,6 +4243,8 @@ export const hi = {
         size: "{used} / {max} KB",
         save: "सेव करें",
         saved: "मेमोरी सेव हो गई",
+        changedElsewhere: "यह टेक्स्ट कहीं और बदला गया है, इसलिए आपका टेक्स्ट सेव नहीं हुआ। सेव किया गया टेक्स्ट नीचे है। उसकी जगह अपना टेक्स्ट रखने के लिए फिर से सेव करें, या उसे बनाए रखने के लिए रद्द करें।",
+        savedText: "सेव किया गया टेक्स्ट",
         loadError: "मेमोरी लोड नहीं हो सकी।",
         saveError: "मेमोरी सेव नहीं हो सकी।",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md मेमोरी याद पर्सनलाइज़ेशन प्रोफ़ाइल नोट्स",

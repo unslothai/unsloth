@@ -4303,6 +4303,8 @@ export const he = {
         size: "{used} / {max} KB",
         save: "שמירה",
         saved: "הזיכרון נשמר",
+        changedElsewhere: "הטקסט הזה השתנה במקום אחר, ולכן הטקסט שלך לא נשמר. הטקסט השמור מופיע למטה. אפשר לשמור שוב כדי להחליף אותו בטקסט שלך, או לבטל כדי להשאיר אותו.",
+        savedText: "הטקסט השמור",
         loadError: "טעינת הזיכרון נכשלה.",
         saveError: "שמירת הזיכרון נכשלה.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md זיכרון לזכור התאמה אישית פרופיל הערות",

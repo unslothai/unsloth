@@ -4282,6 +4282,8 @@ export const de = {
         size: "{used} / {max} KB",
         save: "Speichern",
         saved: "Gedächtnis gespeichert",
+        changedElsewhere: "Dieser Text wurde an anderer Stelle geändert, deshalb wurde deiner nicht gespeichert. Der gespeicherte Text steht unten. Speichere erneut, um ihn durch deinen zu ersetzen, oder brich ab, um ihn zu behalten.",
+        savedText: "Gespeicherter Text",
         loadError: "Gedächtnis konnte nicht geladen werden.",
         saveError: "Gedächtnis konnte nicht gespeichert werden.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md gedächtnis erinnern merken personalisierung profil notizen",
