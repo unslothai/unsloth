@@ -53,7 +53,8 @@ def answers(tmp_path_factory):
             log.seek(0)
             lines = log.read().splitlines()
             assert code == 0, "\n".join(lines[-30:])
-            out.update(x.split(": ", 1) for x in lines if x.split(": ", 1)[0] in names)
+            told = (x.split(": ", 1) for x in lines if ": " in x)
+            out.update(x for x in told if x[0].removesuffix(" attention") in names)
     finally:
         for run, log in runs:
             run.kill()
@@ -66,10 +67,10 @@ def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers)
     assert answers[name] == "clean"
 
 
-def test_a_class_that_unsloth_changes_is_measured_with_the_change(answers):
-    """Transformers' gpt-oss keeps documents apart, Unsloth's own attention for it does not. If this one reads clean,
-    either that changed (then measure again) or the test above no longer sees what Unsloth does to a model."""
-    assert answers[PATCHED].startswith("loaded by Unsloth: mixes")
+def test_the_measured_classes_are_the_ones_unsloth_changed(answers):
+    """Else the test above only sees what Transformers ships. Unsloth has an attention of its own for gpt-oss, and
+    rows with position_ids alone, as the list promises them, mix there."""
+    assert answers[f"{PATCHED} attention"].startswith("unsloth")
     assert PATCHED not in ROWS_KEPT_APART
 
 

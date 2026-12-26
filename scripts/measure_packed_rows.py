@@ -14,6 +14,7 @@ the one of Transformers does not."""
 
 import argparse
 import gc
+import inspect
 import json
 import os
 import subprocess
@@ -347,6 +348,10 @@ def measure_loaded(
                 **options,
             )
         model.train()
+        attention = [m for m in model.modules() if type(m).__name__.endswith("Attention")]
+        if attention:
+            forward = inspect.unwrap(type(attention[0]).forward)
+            print(f"{name} attention: {forward.__module__}", flush = True)
         verdict = _packed_rows_verdict(model, model.config)
         moved, control = second_document_moves(model)
         if verdict == "as_is" and moved <= _LIMIT * control and control > 0:
