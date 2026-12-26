@@ -19,6 +19,8 @@ from core.inference import diffusion_compat as compat  # noqa: E402
 from core.inference import diffusion_single_file_converters as conv  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
+from ._sparse_file import extend_sparse  # noqa: E402
+
 PREFIX = "model.diffusion_model."
 
 
@@ -303,7 +305,7 @@ def _header_only(
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as handle:
         handle.write(len(raw).to_bytes(8, "little") + raw)
-        handle.truncate(8 + len(raw) + end)
+        extend_sparse(handle, 8 + len(raw) + end)
     return str(path.parent), path.name
 
 
