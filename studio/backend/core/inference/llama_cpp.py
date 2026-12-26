@@ -22784,12 +22784,40 @@ class LlamaCppBackend:
     _OUTPUT_ROWS_CAPPED_BUILD = 9460
 
     @classmethod
-    def probe_build_number(cls, binary: Optional[str] = None) -> Optional[int]:
+    def _assert_selected_runtime_current(cls, runtime):
+        if runtime.allows_stock_recovery:
+            from utils.llama_runtime_resolution import assert_current_authority
+            assert_current_authority(runtime)
+            return
+        actual = cls.resolve_selected_runtime(runtime.key.profile_id)
+        if actual.key != runtime.key or actual.library_dir != runtime.library_dir:
+            raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
+
+    @staticmethod
+    def _run_selected_probe(runtime, args):
+        # Native selected-runtime probe implementation and isolated child
+        # lifetime are a later release gate. No named subprocess here yet.
+        raise OSError("Selected runtime native probes are not enabled")
+
+    @classmethod
+    def _selected_probe_cache_key(cls, binary, runtime, *extra):
+        base = cls._probe_cache_key(binary, *extra)
+        if runtime is None or runtime.allows_stock_recovery:
+            return base
+        if base is None:
+            raise RuntimeError("Selected llama.cpp runtime is unavailable")
+        return (*base, runtime.public_revision, cls._device_visibility_key(None))
+
+    @classmethod
+    def probe_build_number(cls, binary: Optional[str] = None, *, runtime = None) -> Optional[int]:
         """None for a missing binary, a failed probe, or build 1, which is a source build without tags."""
-        bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
+        selected = runtime is not None and not runtime.allows_stock_recovery
+        if runtime is not None:
+            cls._assert_selected_runtime_current(runtime)
+        bin_path = runtime.executable if runtime is not None else cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return None
-        cache_key = cls._probe_cache_key(bin_path)
+        cache_key = cls._selected_probe_cache_key(bin_path, runtime)
         with cls._capability_cache_lock:
             if cache_key is not None and cache_key in cls._build_number_cache:
                 return cls._build_number_cache[cache_key]
@@ -22797,20 +22825,17 @@ class LlamaCppBackend:
         # Only a clean exit is kept: a spawn error, timeout or loader failure probes again.
         conclusive = False
         try:
-            env = cls._llama_server_env_for_binary(bin_path)
-            if sys.platform == "darwin":
-                env["GGML_METAL_DEVICES"] = "0"  # see probe_server_capabilities
-            result = subprocess.run(
-                [bin_path, "--version"],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                check = False,
-                env = env,
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            if selected:
+                result = cls._run_selected_probe(runtime, ("--version",))
+            else:
+                env = cls._llama_server_env_for_binary(bin_path)
+                if sys.platform == "darwin":
+                    env["GGML_METAL_DEVICES"] = "0"  # see probe_server_capabilities
+                result = subprocess.run(
+                    [bin_path, "--version"], capture_output = True, text = True,
+                    encoding = "utf-8", errors = "replace", timeout = 10, check = False,
+                    env = env, **_windows_hidden_subprocess_kwargs(),
+                )
             output = (result.stdout or "") + "\n" + (result.stderr or "")
             match = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", output) or re.search(
                 r"version:\s*(\d+)\b(?!\.)", output
@@ -22820,6 +22845,8 @@ class LlamaCppBackend:
             conclusive = result.returncode == 0
         except Exception as exc:
             logger.debug("llama-server --version probe failed: %s", exc)
+        if selected:
+            cls._assert_selected_runtime_current(runtime)
         if conclusive and cache_key is not None:
             with cls._capability_cache_lock:
                 cls._build_number_cache[cache_key] = build
@@ -23062,9 +23089,12 @@ class LlamaCppBackend:
         return int(match.group(1)) if match else None
 
     @classmethod
-    def probe_server_capabilities(cls, binary: Optional[str] = None) -> dict[str, object]:
+    def probe_server_capabilities(cls, binary: Optional[str] = None, *, runtime = None) -> dict[str, object]:
         """Parse llama-server --help for flags; ngram_mod_flavor needs descriptions (legacy names are removal stubs); use the real exec path (SIP strips DYLD)."""
-        bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
+        selected = runtime is not None and not runtime.allows_stock_recovery
+        if runtime is not None:
+            cls._assert_selected_runtime_current(runtime)
+        bin_path = runtime.executable if runtime is not None else cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return {
                 "found": False,
@@ -23129,7 +23159,7 @@ class LlamaCppBackend:
                 "flags": {},
                 "help_probe_ok": False,
             }
-        cache_key = cls._probe_cache_key(bin_path) or (bin_path, 0, 0)
+        cache_key = cls._selected_probe_cache_key(bin_path, runtime) or (bin_path, 0, 0)
         hit = None
         with cls._capability_cache_lock:
             cached = cls._capability_cache.get(cache_key)
@@ -23144,12 +23174,12 @@ class LlamaCppBackend:
                     cls._capability_retry_after.pop(cache_key, None)
         if hit is not None:
             # A copy: the cached dict is shared across threads.
-            if hit.get("supports_fit_target"):
+            if hit.get("supports_fit_target") and not selected:
                 hit = {
                     **hit,
                     "fit_measures_borrowed_drafts": _fit_measures_borrowed_drafts(bin_path),
                 }
-            return hit
+            return dict(hit, flags = dict(hit.get("flags", {}))) if selected else hit
 
         mtp_token: Optional[str] = None
         supports_dspark = False
@@ -23219,27 +23249,22 @@ class LlamaCppBackend:
             return "argument has been removed" not in desc
 
         try:
-            probe_env = cls._llama_server_env_for_binary(bin_path)
-            # Describe the binary, not the user's LLAMA_ARG_* defaults.
-            for name in tuple(probe_env):
-                if name.startswith("LLAMA_ARG_"):
-                    probe_env.pop(name, None)
-            if sys.platform == "darwin":
-                # --help would otherwise init Metal and compile shaders, exceeding the timeout.
-                probe_env["GGML_METAL_DEVICES"] = "0"
             code_integrity_blocked: Optional[str] = None
-            result = subprocess.run(
-                [bin_path, "--help"],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                check = False,
-                env = probe_env,
-                # Else the probe flashes a console window on every status poll.
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            if selected:
+                result = cls._run_selected_probe(runtime, ("--help",))
+            else:
+                probe_env = cls._llama_server_env_for_binary(bin_path)
+                # Describe the binary, not the user's LLAMA_ARG_* defaults.
+                for name in tuple(probe_env):
+                    if name.startswith("LLAMA_ARG_"):
+                        probe_env.pop(name, None)
+                if sys.platform == "darwin":
+                    probe_env["GGML_METAL_DEVICES"] = "0"
+                result = subprocess.run(
+                    [bin_path, "--help"], capture_output = True, text = True,
+                    encoding = "utf-8", errors = "replace", timeout = 10, check = False,
+                    env = probe_env, **_windows_hidden_subprocess_kwargs(),
+                )
             probe_ok = result.returncode == 0
             help_text = (result.stdout or "") + "\n" + (result.stderr or "")
             if not probe_ok:
@@ -23551,7 +23576,7 @@ class LlamaCppBackend:
             "supports_fit_ctx": supports_fit_ctx,
             "supports_fit_target": supports_fit_target,
             "fit_measures_borrowed_drafts": supports_fit_target
-            and _fit_measures_borrowed_drafts(bin_path),
+            and not selected and _fit_measures_borrowed_drafts(bin_path),
             "supports_cache_ram": supports_cache_ram,
             "supports_cache_ram_auto": supports_cache_ram_auto,
             "supports_cache_idle_slots": supports_cache_idle_slots,
@@ -23591,13 +23616,15 @@ class LlamaCppBackend:
             # A nonzero exit can leave a partial catalogue.
             "help_probe_ok": bool(probe_ok),
         }
+        if selected:
+            cls._assert_selected_runtime_current(runtime)
         with cls._capability_cache_lock:
             published = cls._capability_cache.get(cache_key)
             if published is not None and (
                 not published.get("mtp_probe_inconclusive") or mtp_probe_inconclusive
             ):
                 # Callers may finish out of order; never replace a conclusive result with a weaker one.
-                return published
+                return dict(published, flags = dict(published.get("flags", {}))) if selected else published
             cls._capability_cache[cache_key] = info
             if mtp_probe_inconclusive:
                 # Do not pin transient failures forever or repeat timeouts; double only confirmed blocks, else busy machines get stuck on stale caps.
@@ -23615,7 +23642,7 @@ class LlamaCppBackend:
             else:
                 cls._capability_retry_after.pop(cache_key, None)
                 cls._capability_retry_backoff.pop(cache_key, None)
-            return info
+            return dict(info, flags = dict(info.get("flags", {}))) if selected else info
 
     @classmethod
     def validate_reasoning_budget_capabilities(
