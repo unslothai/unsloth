@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rounding that differs between row shapes must not read as packed documents that see each other, and learned positions
-must not hide documents that do."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -12,7 +9,7 @@ rl = pytest.importorskip("unsloth.models.rl")
 
 
 class _Layer(torch.nn.Module):
-    """Mean attention over the row, then one of eight experts. The rounding depends on the row's shape."""
+    """The rounding depends on the row's shape."""
 
     def __init__(self, generator, rounding, documents, causal):
         super().__init__()

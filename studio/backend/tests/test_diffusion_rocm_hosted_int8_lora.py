@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Radeon: a LoRA goes onto the hosted int8 file that the load reads without one, instead of a build from the released
-16-bit model."""
-
 from __future__ import annotations
 
 import pytest

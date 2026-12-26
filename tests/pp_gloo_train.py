@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One plain Unsloth training script, run in one process or as the ranks of a layout (UNSLOTH_PARALLEL), on CPU
-gloo or GPUs, fp32, with tiny random checkpoints. Used by the test_pp_*_gloo.py and _nccl.py files, which compare losses, gradients,
-weights and logged metrics of the two."""
+"""One training script for one process or UNSLOTH_PARALLEL ranks, whose results tests compare."""
 
 import json
 import os
@@ -74,7 +72,8 @@ if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU lo
     L._record_pre_patch_changes(before)
     L._gate_pre_patch_to_unsloth_models(before)
 model, tok = FastLanguageModel.from_pretrained(
-    path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
+    path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
+    dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
     full_finetuning = bool(cfg.get("full")), **gc,
 )
 assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
@@ -171,6 +170,9 @@ common = dict(
     save_strategy = "no", fp16 = False, bf16 = False, per_device_eval_batch_size = 4,
     dataset_num_proc = 1,  # KTO pairs its KL completions per map shard
 )
+if cfg.get("dtype", "float32") != "float32":
+    common["bf16"] = torch.cuda.is_bf16_supported(including_emulation = False)
+    common["fp16"] = not common["bf16"]
 common.update(cfg.get("args", {}))
 sft = [dict(prompt = prompt(i), completion = answer(i)) for i in range(rows)]
 pairs = [dict(prompt = prompt(i), chosen = answer(i), rejected = answer(i, 90)) for i in range(rows)]
@@ -266,7 +268,7 @@ if cfg.get("cut"):  # one process whose training batches are cut as the pipeline
         dim = 1 if cuts is not None and cuts[0] == "documents" else 0
         return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
     decoder.__dict__["forward"] = in_pieces
-trainer.train()
+trainer.train(resume_from_checkpoint = cfg.get("resume"))
 evals = {}
 predict = trainer.prediction_step
 def prediction_step(model, inputs, *a, **k):
@@ -282,7 +284,8 @@ log = [x for x in trainer.state.log_history if "loss" in x]
 from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
-        times = times, compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
+        times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
         layer_runs = layer_runs, cut_forwards = cut_forwards,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: whole(p.detach()) for n, p in named().items()},
@@ -298,8 +301,7 @@ if torch.distributed.is_available() and torch.distributed.is_initialized():
 
 
 def two_cards():
-    """What CUDA_VISIBLE_DEVICES two pipeline ranks get, or None: two GPUs, or one that both share when
-    PP_TEST_SHARE_GPU=1 says so (NCCL_MULTI_RANK_GPU_ENABLE)."""
+    """CUDA_VISIBLE_DEVICES for two pipeline ranks; one GPU is shared only with PP_TEST_SHARE_GPU=1."""
     if not torch.cuda.is_available():
         return None
     if torch.cuda.device_count() >= 2:
@@ -311,8 +313,8 @@ def checkpoint(
     family,
     path,
     layers = 4,
+    **wide,
 ):
-    """A tiny random checkpoint with a word tokenizer."""
     import transformers
 
     from tests.test_pp_moe_checkpoint_gloo import _checkpoint
@@ -338,8 +340,6 @@ def checkpoint(
         transformers, prefix + ("TextConfig" if family == "gemma3_text" else "Config")
     )(
         vocab_size = 128,
-        hidden_size = 64,
-        intermediate_size = 64,
         num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
@@ -348,7 +348,7 @@ def checkpoint(
         eos_token_id = 2,
         bos_token_id = 3,
         max_position_embeddings = 256,
-        **extra,
+        **{"hidden_size": 64, "intermediate_size": 64, **extra, **wide},
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
@@ -366,7 +366,7 @@ def train(
     gpus = "",
     **cfg,
 ):
-    """The script's result of every rank. `layout` is UNSLOTH_PARALLEL (empty: one process)."""
+    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -446,7 +446,6 @@ def train(
             log.seek(0)
             whole = log.read()
             first = whole.find("Traceback (most recent call last)")
-            # The first error, which others are raised from, and how the run ended.
             text.append((whole[first:][:5000] + "\n...\n" if first >= 0 else "") + whole[-6000:])
             log.close()
     written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
@@ -481,7 +480,6 @@ def merged(
     key,
     step = None,
 ):
-    """The stages' parameters as one dict."""
     out = {}
     for res in ranks:
         part = res[key] if step is None else res[key][step]
@@ -499,7 +497,7 @@ def same_training(
     limit = 2e-5,
     loss = 1e-5,
 ):
-    """`limit`: one number, or one per update (rounding moves the weights apart), the last for the weights too."""
+    """`limit`: one number, or one per update, the last for the weights too."""
     import pytest
 
     limits = limit if isinstance(limit, tuple) else (limit,)

@@ -6,16 +6,15 @@ import { isServerDocumentAttachmentName, isToolOnlyAttachmentName } from "./open
 import { isTextAttachmentName } from "./text-attachment-accept.ts";
 
 const MAX_CHARS = 8000;
-// The text is squashed first, so one optional space is any gap.
 const GAP = " ?";
 const NUMBER = "\\d{1,6}(?!\\d)";
 const DASH = "[-–—−~〜～]";
-// "line 1,234" is one number, so a comma right before three digits does not separate two.
+// "line 1,234" is one number: a comma before three digits does not separate.
 const COMMA = "[&،、，]|,(?!\\d{3}(?!\\d))";
 const LEAD_IN =
   "from|between|von|od|с|з|(?:no|nr|n|č)\\.|no|nr|n?[°º]|#|№|numbers?|num[eé]ro|n[uú]mero|nummer|nomor|numer|numara(?:sı)?|číslo|номер|số|thứ|ke|رقم|شماره|מספר|ה|संख्या|नंबर|ที่|หมายเลข|번호";
 const LABEL = `${GAP}(?:(?:${LEAD_IN})-?)?${GAP}[:(]?${GAP}`;
-// Scripts written without spaces: "app.pyの3行目" still names app.py.
+// Unspaced scripts are excluded: "app.pyの3行目" still names app.py.
 const NAME_CHAR = "(?![\\p{sc=Han}\\p{sc=Hira}\\p{sc=Kana}\\p{sc=Hang}\\p{sc=Thai}])[\\p{L}\\p{N}_]";
 const WORD_START = "(?<![\\p{L}\\p{N}_./-])";
 
@@ -57,9 +56,9 @@ const SPACED_LANGUAGES = [
   and: `(?:${and})(?!\\p{L})`,
   spaced: true,
 }));
-// 실행 (run), 여행 (travel) and 행사 (event) hold the word for line, so only a particle may follow it.
+// 실행, 여행 and 행사 contain 행, so only a particle may follow it.
 const KOREAN_LINE = "(?:줄|행|라인)(?=[은는이가을를의에과와도만]|부터|까지|\\P{L}|$)";
-// [word before the number, before each number, after each number, after the last number, to, and]
+// [word before number, before each, after each, after last, to, and]
 const UNSPACED_LANGUAGES = [
   ["บรรทัด", "", "", "", "ถึง", "และ|หรือ"],
   ["行番号", "第?", "行目", "行目", "から", "と|及び|および"],
@@ -68,13 +67,12 @@ const UNSPACED_LANGUAGES = [
 ].map(([line, before, between, after, to, and]): Language => ({ line, before, between, after, to, and, spaced: false }));
 const LANGUAGES = [...SPACED_LANGUAGES, ...UNSPACED_LANGUAGES];
 
-// Compiled on first use: a chat with no file and no number never needs them.
 function lazy<T>(make: () => T): () => T {
   let value: T | undefined;
   return () => (value ??= make());
 }
 
-// One group per language, so the group that matched tells the language.
+// One group per language, so the matched group tells the language.
 const groups = (sources: string[]) => sources.map((source) => `(${source || "(?!)"})`).join("|");
 
 const lineThenNumber = lazy(() => {
@@ -202,12 +200,11 @@ function linesBeforeWord(line: string): Mention[] {
 const isDocumentName = (name: string) =>
   /.\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/i.test(name) || isServerDocumentAttachmentName(name);
 
-// `path`: where a project file is, as src/config.py and tests/config.py are both attached as config.py.
+// `path` tells apart same-named project files.
 type TextFile = { name: string; path?: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
 
 const sameFile = (a: TextFile, b: TextFile) => a.name === b.name && (!a.path || !b.path || a.path === b.path);
 
-// Whether "src/config.py" or "/home/me/app/src/config.py" can be this file; `name` is its last part.
 function isAtPath({ path }: TextFile, folder: string, name: string) {
   if (!path || !folder) return true;
   const [typed, own] = [folder + name, path].map((full) => `/${plainText(full).replaceAll("\\", "/").replace(/^(?:\.*\/)+/, "")}`);
@@ -218,7 +215,7 @@ function wrappedFile(text: string, path?: string): TextFile | null {
   const found = /^<(attachment|pasted_text) name=([^\n]*?)(?: bytes=\d+)?>\n([\s\S]*)\n<\/\1>$/.exec(text);
   if (!found) return null;
   const [, tag, name, body] = found;
-  // Their text is extracted, so its lines are not the ones the user counts.
+  // Extracted text lines are not the ones the user counts.
   if (isDocumentName(name)) return null;
   return {
     name,
@@ -230,13 +227,11 @@ function wrappedFile(text: string, path?: string): TextFile | null {
 }
 
 type Placed = { start: number; end: number; file: TextFile };
-// The attached file right beside a mention, or "other" for a file that is not attached.
 type Beside = { place?: Placed; of?: boolean; other?: boolean };
 
 const IN_FILE =
   /^(?:of|in|inside|from|at|von|aus|im|de|del|della|di|da|do|du|dans|em|en|van|uit|i|av|från|ur|z|ze|w|v|из|в|з|із|у|dari|của|trong|من|في|از|در)$/;
 
-// app.py.bak is a file too, and so is the one in "other.pyの".
 const trimName = (text: string) => text.replace(/\P{ASCII}+$/u, "").replace(/[,:.]+$/, "");
 const isFileName = (text: string) => {
   const name = trimName(text);
@@ -248,12 +243,9 @@ const isFileName = (text: string) => {
   );
 };
 
-// "of the file x.py", "in my other x.py"
 const FILE_AFTER_WORDS = /^(?:\p{L}+ ){1,3}["'`(]*([^\s"'`()<>,;:?!]+)/u;
-// "In the file x.py, what does ..."
 const FILE_AHEAD = /(?<!\p{L})(\p{L}+) (?:\p{L}+ ){0,3}["'`(]*([^\s"'`()<>,;:?!]+)["'`)]*(?: \p{L}+)?, [^.?!;]*$/u;
 
-// `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
 function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): Beside {
   const before = line.slice(Math.max(0, start - 200), start);
   const [, gap = "", word = "", quote = "", next = ""] =
@@ -276,7 +268,7 @@ function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): 
 
 const FOLDER = /(?:[^\s"'`()<>,;:/\\]*[/\\])*$/;
 
-// "my app.py" does not also name app.py, so the longest name wins. app.py and App.py tie and both count.
+// The longest name wins; app.py and App.py tie and both count.
 function placesOf(text: string, files: TextFile[]) {
   let from = 0;
   let covered = 0;
@@ -294,14 +286,12 @@ function placesOf(text: string, files: TextFile[]) {
     });
 }
 
-// main.py:90, main.py(90,5), main.py#L12-L40
 const SHORTHAND = new RegExp(`(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?`, "uy");
 
 const filesIn = (places: Placed[]) => [...new Set(places.map(({ file }) => file))];
 
 const LIST_GAP = lazy(() => new RegExp(`^["'\`)\\s,&]*(?:${LANGUAGES.map(({ and }) => and).join("|")})?["'\`(\\s]*$`, "u"));
 
-// "of a.py and b.py", "a.py and b.py line 3", up to a file beside another line
 function listedWith(line: string, places: Placed[], { place, of }: Beside, taken: Set<Placed | undefined>): Placed[] {
   let [first, last] = [places.indexOf(place!), places.indexOf(place!)];
   const joined = (index: number, next: number) =>
@@ -311,8 +301,7 @@ function listedWith(line: string, places: Placed[], { place, of }: Beside, taken
   return places.slice(first, last + 1);
 }
 
-// With an "of", each mention means the file beside it: "line 3 of a.py against b.py line 4". Else files and mentions that
-// take turns pair up in order: "in a.py line 3 and in b.py line 4". Any other mention means every file.
+// With "of", a mention means the file beside it; else alternating files and mentions pair up, or mean all files.
 function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[], files: TextFile[]): Map<Mention, TextFile[]> {
   if ([...mentions.values()].some(({ of }) => of)) {
     const taken = new Set([...mentions.values()].map(({ place }) => place));
@@ -332,7 +321,7 @@ function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[],
   return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? filesIn(fileRuns[index]) : files] as const)));
 }
 
-// `elsewhere`: the lines of the longest snippet or code block since the file, which an unnamed line may be about.
+// `elsewhere`: lines of the longest later snippet or code block, which unnamed lines may mean.
 function namedLines(typed: string, files: TextFile[], current: TextFile[], elsewhere: number) {
   const text = plainText(typed);
   const wanted = new Map<TextFile, Range[]>();
@@ -368,7 +357,6 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[], elsew
       want(owners.get(mention)!, named.length > 0 ? mention.ranges : mention.ranges.filter(([, last]) => last > elsewhere));
     }
   }
-  // Then "the same file" is not an attached one.
   const leaves = others > 0 && wanted.size === 0 && named.length === 0;
   return { wanted, leaves };
 }
@@ -420,7 +408,7 @@ const longestCodeBlock = (text: string) =>
 const textsOf = (parts: readonly unknown[] | undefined) =>
   (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
 
-// What edit_file and browser_edit_file answer once a file has changed.
+// Results of edit_file and browser_edit_file after a change.
 const EDITED = /^(?:(?:Edited|Created) ([^\n]+) \(\d+ (?:replacement|line)s?\)|<untrusted_web_content>\nFile: ([^\n]+)\nEdited from line )/;
 
 function editedFiles(parts: readonly unknown[]): string[] {
@@ -432,7 +420,7 @@ function editedFiles(parts: readonly unknown[]): string[] {
   });
 }
 
-// Models miscount lines, so a question that names some gets their text again under their number.
+// Models miscount lines, so named lines are sent again with their numbers.
 export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier: readonly MessageWithFiles[] = []) {
   let files: TextFile[] = [];
   let current: TextFile[] = [];
@@ -449,18 +437,17 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const own = read.filter((file) => file !== null);
     files = [...files.filter((file) => !own.some((newer) => sameFile(newer, file))), ...own];
     const attached = own.filter((file) => !file.pasted);
-    // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
+    // "line 90" right after a notebook or PDF is about that, not an earlier file.
     sent = current = attached.length > 0 || read.includes(null) ? attached : own;
     elsewhere = 0;
   };
-  // The lines the message names; the same for the main chat a side chat goes on from.
   const read = (message: MessageWithFiles): Map<TextFile, Range[]> | undefined => {
     if (message.role === "user") readFiles(message);
     if (files.length === 0) return;
     const text = textsOf(message.content).join("\n");
     if (message.role !== "user") {
       elsewhere = Math.max(elsewhere, longestCodeBlock(text));
-      // The attached text of an edited file is the old one.
+      // An edited file's attached text is stale.
       const edited = editedFiles(message.content).map((path) => /^(.*[\\/])?(.*)$/.exec(path)!);
       const old = files.filter((file) => edited.some(([, folder = "", name]) => name === file.name && isAtPath(file, folder, name)));
       if (current.some((file) => old.includes(file))) current = [];
@@ -469,7 +456,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     }
     const count = text.trim().split("\n").length;
     if (count > 1) elsewhere = Math.max(elsewhere, count);
-    // "line 91 of the same file" is about the file just named, and about one sent along with that question.
+    // "the same file" means the file just named, or one sent with that question.
     const named = filesIn(placesOf(plainText(text), files));
     if (named.length > 0) current = sent.some((file) => named.includes(file)) ? named : [...sent, ...named];
     if (!/\p{Nd}/u.test(text)) return;

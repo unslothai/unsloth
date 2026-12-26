@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-only folder moves per file kind; managed accounts keep files in their private workspace."""
-
 from __future__ import annotations
 
 import os
@@ -18,14 +16,13 @@ MOVABLE = ("uploads", "images", "videos", "audio")
 
 _SETTING = "library.locations"
 _lock = threading.Lock()
-# Keyed by the owner's database. Entries are {path, mount} plus bare/moving_from/moving_mount.
+# Keyed by owner database; entries are {path, mount} plus bare/moving_from/moving_mount.
 _cache: dict[str, dict[str, dict]] = {}
-# Bumped by each write, so a load that read the database before one never caches what it read.
+# Bumped per write so an earlier database read never caches stale data.
 _generation = 0
-# Resolving the db path walks the filesystem; it only moves with these variables.
 _HOME_VARIABLES = ("UNSLOTH_STUDIO_HOME", "STUDIO_HOME", "UNSLOTH_HOME")
 _db_keys: dict[tuple, str] = {}
-# Set by core.library: finishes the move of a kind whose `moving_from` a crash left behind.
+# Set by core.library to finish a move that a crash cut short.
 resume_move: Optional[Callable[[str], None]] = None
 
 
@@ -94,7 +91,6 @@ def _load() -> dict[str, dict]:
         isinstance(raw[kind], str) and not entry.get("bare") for kind, entry in chosen.items()
     )
     with _lock:
-        # Written meanwhile: what was read is older than what that write cached.
         if _generation != generation:
             return _cache.get(key, chosen)
         if learned:
@@ -118,7 +114,7 @@ def _chosen_entry(key: str) -> Optional[dict]:
     try:
         return _load().get(key)
     except sqlite3.OperationalError as exc:
-        # Other failures raise: falling back would save into the default folder and lose files.
+        # Only a missing table returns None; using the default folder on other errors loses files.
         if "no such table" in str(exc):
             return None
         raise
@@ -134,7 +130,6 @@ class LocationUnavailable(OSError):
 
 
 def mount_point(path: Path) -> Optional[str]:
-    """A fixed-folder mount point; None for the system disk or a lettered drive, which goes away whole."""
     for candidate in (path, *path.parents):
         try:
             if os.path.ismount(candidate):
@@ -148,8 +143,7 @@ def _unavailable(entry: dict) -> bool:
     folder = Path(entry["path"])
     if not folder.is_dir():
         return True
-    # An unmounted mount point is an empty dir; saves would land on the disk beneath.
-    # Device number is not compared: it changes when a drive moves ports.
+    # Check ismount: an unmounted mount point is an empty dir. Not device numbers, which change across ports.
     mount = entry.get("mount")
     return bool(mount) and not os.path.ismount(mount)
 
@@ -163,7 +157,6 @@ def _source_available(entry: dict) -> bool:
 
 
 def _in_use(entry: dict) -> Optional[Path]:
-    """The folder an entry saves into: its own, or while a move waits for its drive, the folder it leaves, even after the drive returns."""
     source = entry.get("moving_from")
     standing_in = bool(source) and _source_available(entry) and Path(source).is_dir()
     if standing_in and entry.get("waiting"):
@@ -174,7 +167,7 @@ def _in_use(entry: dict) -> Optional[Path]:
 
 
 def location_dir(key: str, default: Path) -> Path:
-    """Creates only the default; remaking a gone chosen folder would put files under its mount."""
+    """Only create the default: remaking a gone chosen folder would put files under its mount."""
     from utils.paths.storage_roots import ensure_dir
 
     entry = _chosen_entry(key)
@@ -190,19 +183,17 @@ def location_dir(key: str, default: Path) -> Path:
 
 
 def is_available(key: str) -> bool:
-    """False while the folder `key` saves into is on a drive that is not there."""
     entry = _chosen_entry(key)
     return entry is None or _in_use(entry) is not None
 
 
 def chosen_available(key: str) -> bool:
-    """False while key's chosen drive is absent, even if a leftover folder stands in for it."""
     entry = _chosen_entry(key)
     return entry is None or not _unavailable(entry)
 
 
 def wait_for_move(key: str) -> None:
-    """Keeps the leaving folder in use while waiting; in memory only, so the next load retries."""
+    """Keeps the old folder in use while waiting; marked in memory only, so the next load retries."""
     with _lock:
         entry = _cache.get(_db_key(), {}).get(key)
         if entry is not None and entry.get("moving_from"):
@@ -210,13 +201,12 @@ def wait_for_move(key: str) -> None:
 
 
 def moving_from(key: str) -> Optional[Path]:
-    """The folder `key`'s files are still leaving, while a move is under way (or was cut short)."""
     entry = _chosen_entry(key)
     return Path(entry["moving_from"]) if entry and entry.get("moving_from") else None
 
 
 def moving_from_available(key: str) -> bool:
-    """False while key's leaving folder's drive is gone; a folder missing then was not emptied."""
+    """False while the old folder's drive is gone: a folder missing then was not emptied."""
     entry = _chosen_entry(key)
     return not entry or not entry.get("moving_from") or _source_available(entry)
 
@@ -226,7 +216,7 @@ def set_chosen(
     path: Optional[Path],
     moving_from: Optional[Path] = None,
 ) -> None:
-    """Owner only. None reverts to default; a leftover moving_from is finished on next load."""
+    """Owner only."""
     if key not in MOVABLE:
         raise ValueError(f"{key} files cannot move")
     updated = dict(_load())
@@ -245,7 +235,6 @@ def set_chosen(
 
 
 def forget_cache() -> None:
-    """For tests that swap the database under a live process."""
     global _generation
     with _lock:
         _generation += 1

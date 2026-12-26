@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Distilled checkpoints resolve their publishers' steps / guidance, not their base family's recipe."""
-
 from __future__ import annotations
 
 import pytest
@@ -45,7 +43,6 @@ def _status_recipe(repo, gguf, base, family):
 
 @pytest.mark.parametrize("repo, gguf, base", _HUNYUAN_DISTILLED)
 def test_hunyuanimage_distilled_runs_tencents_8_step_recipe(repo, gguf, base):
-    # tencent/HunyuanImage-2.1 README: distilled 8 steps, guidance 3.25 (base 50).
     assert _status_recipe(repo, gguf, base, "hunyuanimage-2.1") == (8, 3.25)
     assert df.default_generation_params(gguf, repo, base) == (8, 3.25)
 
@@ -61,7 +58,6 @@ def test_hunyuanimage_base_keeps_its_recipe():
 
 @pytest.mark.parametrize("repo, gguf", _ANIMA_TURBO)
 def test_anima_turbo_runs_cfg_1_and_10_steps(repo, gguf):
-    # circlestone-labs/Anima README: "Use at CFG 1 and 8-12 steps".
     assert _status_recipe(repo, gguf, None, "anima") == (10, 1.0)
 
 
@@ -87,7 +83,7 @@ def test_turbo_outside_anima_is_not_read_as_anima_turbo():
 
 @pytest.mark.parametrize("repo, gguf, base", _CHROMA_FLASH)
 def test_chroma1_flash_runs_cfg_1(repo, gguf, base):
-    # lodestones/Chroma1-Flash commit 31f035ba04: "flash rev-0.1 use heun 8 steps CFG=1" (16 Euler steps here).
+    # Chroma1-Flash upstream: Heun 8 steps; 16 Euler steps here.
     assert _status_recipe(repo, gguf, base, "chroma") == (16, 1.0)
     assert df.default_generation_params(gguf, repo, base) == (16, 1.0)
 
@@ -97,7 +93,6 @@ def test_chroma1_hd_keeps_its_recipe():
 
 
 def test_load_time_lookups_name_the_turbo_file_too():
-    # The load-time step-cache and offload pricing lookups pass the same names as the status recipe.
     ids = dmod._family_default_ids(
         _fam("anima"),
         "split_files/diffusion_models/anima-turbo-v1.1.safetensors",
@@ -112,7 +107,7 @@ def test_load_time_lookups_name_the_turbo_file_too():
 @pytest.mark.parametrize(
     "repo, gguf, want",
     [
-        # A Turbo folder or repo around a base / aesthetic file: the selected file decides.
+        # A variant named in the file decides over the folder or repo name.
         ("/home/me/.cache/anima-turbo", "anima-base-v1.0.safetensors", (30, 4.0)),
         ("/home/me/.cache/anima-turbo", "anima-aesthetic-v1.1.safetensors", (30, 4.0)),
         (
@@ -120,7 +115,6 @@ def test_load_time_lookups_name_the_turbo_file_too():
             "split_files/diffusion_models/anima-base-v1.0.safetensors",
             (30, 4.0),
         ),
-        # A Turbo file in a base-named folder, and a file naming both base and Turbo (a merged AIO Turbo GGUF).
         ("/models/anima-base", "anima-turbo-v1.1.safetensors", (10, 1.0)),
         ("WeReCooking/Anima-v1.0-Turbo-AIO-Q4_K", "Anima-base-v1.0-Turbo-AIO-Q4_K.gguf", (10, 1.0)),
         # A diffusers component file names no checkpoint: the repo does.
@@ -134,9 +128,7 @@ def test_load_time_lookups_name_the_turbo_file_too():
             "transformer/diffusion_pytorch_model.safetensors",
             (30, 4.0),
         ),
-        # A file naming neither Anima nor Turbo (a renamed merge): the folder does.
         ("/models/anima-turbo", "my_merge.safetensors", (10, 1.0)),
-        # Version dots in a file name are not an extension, and a Windows path names the same file.
         ("/models/x", "Anima-1.0-Turbo", (10, 1.0)),
         (
             "C:\\models\\anima-turbo",

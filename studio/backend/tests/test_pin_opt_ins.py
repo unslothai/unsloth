@@ -96,6 +96,7 @@ ALL = (
     "GGML_HIP_PROMPT_GFX11",
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_DFLASH_PROMPT_TAIL",  # Muse Glimmer
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
@@ -104,7 +105,12 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
-    # Inkling 2 on gfx1201 and gfx1151
+    # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
+    "GGML_HIP_FA_128_BANDED",
+    "GGML_HIP_MOE_FFN_SITU",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
     "GGML_HIP_PROMPT_GFX11",
@@ -121,6 +127,7 @@ ALL = (
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
+    "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
 )
@@ -2275,10 +2282,20 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
     assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
 
 
-@pytest.mark.parametrize("backend", ["rocm", "vulkan"])
-def test_the_prompt_share_waits_for_a_run_on_other_cards(tmp_path, x86, backend):
-    binary = _build(tmp_path, {"libllama-server-impl.so": ("LLAMA_SERVER_PROMPT_SHARE",)})
-    assert _run(binary, ["--parallel", "2", *MTP], arch = "gemma4", backend = backend) == ([], {})
+@pytest.mark.parametrize("backend", ["rocm", "unified", "vulkan"])
+def test_the_prompt_share_is_on_for_strix_halo_under_linux_only(
+    tmp_path, x86, monkeypatch, backend
+):
+    env = "LLAMA_SERVER_PROMPT_SHARE"
+    binary = _build(tmp_path, {"libllama-server-impl.so": (env,)})
+    run = functools.partial(_run, binary, arch = "gemma4", backend = backend)
+    slots = ["--parallel", "2", *MTP]
+    assert run(slots, hip_arch = "gfx1151") == ([env], {env: "25"})
+    assert run(MTP, hip_arch = "gfx1151") == ([], {})
+    for other in ("gfx1100", "gfx1200", "gfx1201", None):
+        assert run(slots, hip_arch = other) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run(slots, hip_arch = "gfx1151") == ([], {})
 
 
 def test_a_server_without_the_prompt_share_gets_no_switch(tmp_path, x86):

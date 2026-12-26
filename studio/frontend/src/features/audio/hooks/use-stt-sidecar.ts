@@ -60,8 +60,7 @@ export function useSttSidecar({
       lastSttRepo && lastSttVariant ? [[lastSttRepo.toLowerCase(), lastSttVariant]] : [],
     ),
   );
-  // The engine resolved at pick time (a GGUF repo without a -GGUF suffix runs on audio.cpp);
-  // re-deriving it from the id alone sends later status reads and loads to Transformers.
+  // Keep the picked engine; the repo id alone can resolve to Transformers.
   const sttEngines = useRef(
     new Map<string, AudioSttEngine>(
       lastSttRepo && isAudioSttEngine(lastSttEngine)
@@ -83,7 +82,7 @@ export function useSttSidecar({
     [setLastSttRepoChoice, setLastSttVariant, setLastSttEngine],
   );
   const sttLoadingGeneration = useRef<number | null>(null);
-  // Residency is not ownership: track the owned model identity, since other surfaces can swap the sidecar.
+  // Residency is not ownership: other surfaces can swap the sidecar.
   const sttLoadedByThisPage = useRef<string | null>(null);
   const sttLoadAbort = useRef<AbortController | null>(null);
   const deferredSttLoad = useRef<{
@@ -146,10 +145,8 @@ export function useSttSidecar({
         repoIdForSidecarKey: sttRepoIdForSidecarKey,
         engineForRepo: sttEngineFor,
       });
-      // A pick made while this read was in flight owns the selection now.
+      // A pick made during this read owns the selection.
       if (selectedSttRepoRef.current !== selectedRepo) return;
-      // The resident engine wins even for the same repo id: another tab can swap a
-      // suffix-less repo onto audio.cpp under the same name.
       if (reconciled && residency) {
         sttEngines.current.set(reconciled.toLowerCase(), residency.engine);
       }
@@ -192,14 +189,13 @@ export function useSttSidecar({
       forgetSttSelection();
       return;
     }
-    // Forget only once released, else a failed unload leaves the model in VRAM with no Eject.
+    // Forget only after release, else a failed unload leaves the model in VRAM with no Eject.
     await unloadSttModel(sttEngineFor(selected), claim);
     forgetSttSelection();
     await refreshSttStatus();
   }, [forgetSttSelection, refreshSttStatus, sttEngineFor, sttReady, sttLoadedModel]);
 
-  /** An explicit Eject releases whatever is resident, whoever loaded it (a reload, Settings > Voice
-   *  or dictation leave no page claim); the backend's expected-model guard keeps a newer model. */
+  /** Explicit Eject releases the resident model, whoever loaded it; the backend guard keeps a newer one. */
   const ejectTranscribeModel = useCallback(async (): Promise<
     "unloaded" | "kept" | "none"
   > => {
@@ -217,7 +213,6 @@ export function useSttSidecar({
     return sttEjectSucceeded(released) ? "unloaded" : "kept";
   }, [forgetSttSelection, refreshSttStatus, sttLoadedEngine, sttLoadedModel]);
 
-  /** Read residency fresh: the sidecar unloads itself after its idle keep-alive. */
   const readSttResidency = useCallback(async (engine: AudioSttEngine) => {
     const stt = await fetchSttStatusLight();
     return resolveSttResidency(stt, engine, false);
@@ -239,7 +234,7 @@ export function useSttSidecar({
         selectedSttRepoRef.current === repoId;
 
       setBusy("loading");
-      // Claim ownership only once resident: a cancelled download would otherwise unload another surface's model.
+      // Claim ownership only once resident, or a cancelled download could unload another surface's model.
       const toastId = toast.loading(`Preparing ${audioModelLabel(sidecarKey)}…`);
       const ggufVariant =
         engine === "audiocpp"
@@ -272,7 +267,7 @@ export function useSttSidecar({
             downloadId: download.download_id,
           });
           toast.dismiss(toastId);
-          // Re-check ownership around every await: an old pick could replace a newer sidecar.
+          // Re-check ownership around every await: an old pick could replace a newer one.
           for (;;) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             if (!isCurrent()) return;
@@ -282,7 +277,7 @@ export function useSttSidecar({
             if (!isCurrent()) return;
             const block = sttEngineStatusFor(stt, sidecarKey, engine);
             const download = block?.download;
-            // Cancel is terminal: never load a partial checkpoint.
+            // Never load a partial checkpoint.
             if (download?.cancelled) return;
             if (download?.error) throw new Error(download.error);
             if (!download?.downloading) break;

@@ -20,7 +20,7 @@ export function useLoadedThinking():
       reasoningEffortLevels: s.reasoningEffortLevels,
     })),
   );
-  // A page opened directly has not met the served model yet.
+  // A directly opened page hasn't met the served model.
   useEffect(() => {
     if (!caps.model) tryAdoptServerActiveModel().catch(() => undefined);
   }, [caps.model]);

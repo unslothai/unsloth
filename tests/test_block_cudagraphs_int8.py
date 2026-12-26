@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Block CUDA graphs must skip bitsandbytes 8-bit layers (#22204): unsloth_zoo runs them eagerly
-behind a graph break and they reassign weight.data each call, so with graphs on the next graphed
-region raised "storage data ptrs are not allocated in pool" on the third training step."""
+"""#22204: bitsandbytes reassigns weight.data."""
 
 import sys
 import types
@@ -12,7 +10,7 @@ import torch
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._block_compile as bc
 
-# Unsloth sets UNSLOTH_COMPILE_DISABLE=1 on a host without Triton or a C++ compiler (Windows): no block is wrapped there.
+# Block compile is off on hosts without Triton or a C++ compiler (Windows).
 needs_block_compile = pytest.mark.skipif(
     not bc._enabled(), reason = "block compile is off on this host (UNSLOTH_COMPILE_DISABLE)"
 )
@@ -59,7 +57,6 @@ def test_a_tensor_parallel_block_never_takes_graphs(monkeypatch):
     monkeypatch.setattr(bc, "_rank0_note", lambda key, message: seen.append(message))
     assert bc._graphs_unsafe_tensor_parallel(layer)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks for them
     assert len(seen) == 1 and "UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in seen[0]
-    # Layers that are not split keep their graphs, asked once per layer.
     for plain in [_Layer(torch.nn.Linear(8, 8)) for _ in range(3)]:
         assert bc._auto_call_reason(plain, torch.zeros(1, 4, 8), (), {}) is None
         monkeypatch.setattr(plain, "modules", None)
@@ -100,9 +97,7 @@ def test_native_fsdp2_does_not_keep_gathered_weights_for_an_8bit_block():
 
 
 def _unsloth_quantized_base(state_cls_name):
-    """A LoRA base as Unsloth's int8 / fp8 attach leaves it: a plain Linear (the 16-bit master stays the
-    weight Parameter) with the quantized state in __dict__["_unsloth_fp8_lora"]. The state is built without
-    __init__ (that quantizes on the GPU); the scan must decide from the module alone."""
+    """Built without __init__, which quantizes on the GPU."""
     if state_cls_name == "Int8LoRABaseState":
         from unsloth.kernels.int8_lora import Int8LoRABaseState as cls
     else:
@@ -115,8 +110,6 @@ def _unsloth_quantized_base(state_cls_name):
 
 @pytest.mark.parametrize("state", ["Int8LoRABaseState", "Fp8LoRABaseState"])
 def test_unsloth_int8_and_fp8_lora_bases_are_not_refused(state):
-    # load_in_8bit = "int8" / the GeForce automatic int8 base / fp8 LoRA: auto mode times these like
-    # 16-bit LoRA (measured: RTX 4090 int8 LoRA takes graphs, LR 0 losses bitwise equal).
     layer = _Layer(_unsloth_quantized_base(state))
     hidden = torch.zeros(1, 4, 8)
     assert not bc._graphs_unsafe_int8(layer, note = False)
@@ -124,7 +117,6 @@ def test_unsloth_int8_and_fp8_lora_bases_are_not_refused(state):
 
 
 def test_an_int8_tensor_weight_is_not_bitsandbytes():
-    # Only bitsandbytes types are matched, never a dtype: an int8 Parameter alone is not LLM.int8.
     proj = torch.nn.Module()
     proj.weight = torch.nn.Parameter(torch.zeros(8, 8, dtype = torch.int8), requires_grad = False)
     layer = _Layer(proj)
@@ -151,7 +143,6 @@ def _lora_layer(base, dora):
 
 
 def _pack(linear, base):
-    """The marks each loader leaves on a packed linear."""
     if base == "bnb-4bit":
         linear.weight.quant_state = types.SimpleNamespace(quant_type = "nf4")
     elif base in ("gguf", "nvfp4"):  # the weight itself is a property that unpacks these blocks
@@ -176,7 +167,7 @@ def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch)
     assert bc._auto_call_reason(layer, torch.zeros(1, 4, 8), (), {}) == want
     assert fsdp2_native._block_never_graphed(layer) == bool(want)
     monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append((key, message)))
-    assert bc._graphs_unsafe_dora(layer) == bool(want)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks here
+    assert bc._graphs_unsafe_dora(layer) == bool(want)
     assert [key for key, _ in notes] == (["dora"] if want else [])
     assert all("UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in message for _, message in notes)
 
@@ -227,7 +218,6 @@ def test_4bit_dora_takes_graphs_only_with_a_zoo_that_keeps_cut_graphs_right(answ
 
 @needs_block_compile
 def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
-    """The compiled block itself, with UNSLOTH_BLOCK_CUDAGRAPHS=1: which copy a call takes."""
     monkeypatch.setattr(bc, "_cut_graphs_keep_results", lambda: True)
     ran = []
 

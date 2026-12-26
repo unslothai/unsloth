@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux ROCm registers the memory-mapped experts, so the prompt cache leaves RAM free beside them."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,7 @@ import _launch_plan_harness as H  # noqa: E402
 pytestmark = pytest.mark.xdist_group("launch_plan_rocm_registered_ram")
 
 MODEL = "qwen4_35b_a3b_q4kxl"
-# 38 GB is left out: there Studio pins the experts instead of mapping them, which has its own prompt cache rule.
+# 38 GB is left out: there Studio pins the experts, with its own prompt cache rule.
 LEVELS = (24, 25, 26, 27, 28, 29, 30, 32, 34, 36, 40)
 
 
@@ -49,7 +47,6 @@ def plans(tmp_path_factory):
 
 
 def _split(plan):
-    """[(prompt cache, the rest of the launch)] by available RAM."""
     out = []
     for row, _summary, argv in plan.values():
         i = argv.index("--cache-ram")

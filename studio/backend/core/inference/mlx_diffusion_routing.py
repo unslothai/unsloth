@@ -427,8 +427,7 @@ class RoutedMlxEngine:
         self._load_kwargs: Optional[dict[str, Any]] = None
         self._fallback_gate: Optional[Callable[..., Any]] = None
         self._epoch = 0
-        # The logical load's epoch (media_load_ids reads it as _load_token): moved by begin_load and
-        # unload only, never by a fallback, whose engines keep counters of their own.
+        # Moved by begin_load and unload only, never by a fallback.
         self._logical_load = 0
         # Replacement loads between their first epoch bump and registering their options: no fallback registers.
         self._replacing = 0
@@ -819,9 +818,7 @@ class RoutedMlxEngine:
         expected_account: Optional[str] = None,
         only_if: Optional[Callable[[], bool]] = None,
     ) -> Optional[dict[str, Any]]:
-        # A conditional unload (a load token naming the load): refused before the drain, which would
-        # end the fallback that load runs on; the MLX engine rechecks it under the lock its worker
-        # settles under. None, and nothing torn down, when the named load already ended.
+        # A conditional unload is refused before the drain, which would end the fallback the named load runs on.
         if only_if is not None and not only_if():
             return None
         # Drain the fallback first and stay fenced until teardown ends, so none reloads MLX or registers meanwhile.

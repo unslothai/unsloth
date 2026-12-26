@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exported clips are BT.709 and tagged for every family, whichever encoder wrote them."""
-
 from __future__ import annotations
 
 import io
@@ -42,7 +40,6 @@ def _clip(frames = 8, width = 128):
 
 
 def _ltx_mp4() -> bytes:
-    """What an LTX-2.5 render saves: ``_encode_mp4`` with a soundtrack and a non-H3 pipeline."""
     pipe = type("Pipe", (), {"vae": object()})()
     return video_mod.VideoBackend._encode_mp4(
         _clip(), 24, torch.zeros(2, 16000), pipe, audio_sample_rate = 48000
@@ -62,7 +59,7 @@ def _matrix(data: bytes) -> int:
 
 
 def _as_hd_player(data: bytes):
-    """The first frame as a player shows a 720 px or taller file: BT.709 whether tagged or not."""
+    """Players show files 720 px or taller as BT.709, tagged or not."""
     with av.open(io.BytesIO(data)) as container:
         frame = next(container.decode(video = 0))
         return frame.to_image(
@@ -89,7 +86,6 @@ def test_export_kill_switch_writes_the_old_file(monkeypatch):
 
 
 def test_every_encoder_writes_the_same_tags(monkeypatch, tmp_path):
-    """x264, NVENC and MiniMax-H3's export must look the same to a player (streamed == x264 is a byte test elsewhere)."""
     paths = {name: tmp_path / f"{name}.mp4" for name in ("x264", "h3", "nvenc")}
     assert encode_x264(_clip(), 24, str(paths["x264"]))
     assert encode_x264(_clip(), 24, str(paths["h3"]), reference = True)
@@ -108,7 +104,7 @@ def test_every_encoder_writes_the_same_tags(monkeypatch, tmp_path):
 
 
 def test_nvenc_export_is_tagged(monkeypatch, tmp_path):
-    # libx264 stands in for the NVENC encoder: the conversion and the tags are the same code
+    # libx264 stands in for NVENC: the conversion and tags are the same code.
     monkeypatch.setattr(vn, "CODEC", "libx264")
     monkeypatch.setattr(vn, "NVENC_OPTIONS", {})
     path = tmp_path / "n.mp4"
@@ -119,7 +115,6 @@ def test_nvenc_export_is_tagged(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("switch", ["1", "0"])
 def test_a_generated_clip_attached_in_chat_keeps_its_colours(tmp_path, monkeypatch, switch):
-    # switch 0 writes what is already in every gallery: untagged BT.601
     from core.rag import media
 
     monkeypatch.setenv("UNSLOTH_STUDIO_VIDEO_BT709", switch)

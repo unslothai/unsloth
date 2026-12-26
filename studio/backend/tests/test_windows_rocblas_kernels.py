@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: another SDK's rocBLAS kernels are used only by a prebuilt that has none of its own."""
-
 from __future__ import annotations
 
 import sys
@@ -31,7 +29,6 @@ ENV = "ROCBLAS_TENSILE_LIBPATH"
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    """A Windows host with a HIP SDK, and a ROCm prebuilt without kernels."""
     bin_dir = tmp_path / "llama.cpp" / "build" / "bin"
     bin_dir.mkdir(parents = True)
     (bin_dir / "llama-server.exe").write_text("")

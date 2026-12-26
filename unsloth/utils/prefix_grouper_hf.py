@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on transformers-native attention modules (FastModel families).
-
-With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
-the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
-kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families are on
-by default for 4-bit and 16-bit loads on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces
-off / on).
-"""
+"""PrefixGrouper for transformers-native attention; raises if the flex kernel was not reached."""
 
 from __future__ import annotations
 
@@ -32,12 +25,7 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# MoE families (Qwen3-MoE). Unset: on for 4-bit (bitsandbytes) and unquantized 16-bit loads on NVIDIA CUDA, where
-# the GRPO step got faster and the peak lower on Qwen3-30B-A3B layer shapes. 16-bit needs an unsloth_zoo whose
-# PrefixGrouper forward replays the expert GEMMs (keep_base_suspended): without it, the eager PG layers keep every
-# layer's 16-bit expert outputs until backward, +0.16 GiB over the packed path. 8-bit, FP8 and other quantized loads,
-# ROCm and other devices keep it off until measured there.
-# UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on for any load and device.
+# 16-bit MoE needs an unsloth_zoo whose PrefixGrouper forward replays the expert GEMMs (keep_base_suspended).
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
 MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
@@ -153,9 +141,7 @@ def _scales_by_stream_offset(cls) -> bool:
     )
 
 
-# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18),
-# Ministral 3, Qwen3-VL and Muse Glimmer text (5.27).
-# Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
+# Gemma-3 (head_dim 256) is correct but slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
     "Qwen3_5Attention": _gdn_hybrid_attention_ok,
@@ -969,8 +955,7 @@ def _register_interface() -> bool:
     return True
 
 
-# Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
-# These checkpoints ship image-text; GRPO on text prompts runs them text-only.
+# Composite configs verified text-only; the GRPO gate excludes pixel_values / token_type_ids.
 _COMPOSITE_MODEL_TYPES = (
     "qwen3_5",
     "qwen4",
@@ -1032,12 +1017,7 @@ def _same_attention_config(config, text_config) -> bool:
 
 
 def enable_hf_prefix_seg_info(model, num_layers) -> bool:
-    """Route prefix_seg_info through the flex kernel on every eligible HF attention module of model.
-
-    True only when all ``num_layers`` decoder layers have an eligible attention module reading the
-    model's text config (callers cap the segment span at that config's ``sliding_window``).
-    Nothing is patched unless the whole model qualifies.
-    """
+    """True only when all num_layers decoder layers are eligible; otherwise nothing is patched."""
     if not isinstance(num_layers, int) or num_layers <= 0:
         return False
     text_config = _text_config_of(getattr(model, "config", None))

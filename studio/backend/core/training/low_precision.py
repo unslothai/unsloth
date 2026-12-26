@@ -22,7 +22,7 @@ LORA_BASE_PRECISION_LOAD_KWARGS: dict[str, dict[str, Any]] = {
     "mxfp4": {"load_in_4bit": "mxfp4"},
 }
 
-# load_in_fp8 alone keeps a 16-bit MoE's routed-expert stacks in 16 bit; this env var opts them into block FP8.
+# load_in_fp8 alone keeps a 16-bit MoE's routed experts in 16 bit; this env var opts them into block FP8.
 LORA_BASE_PRECISION_ENV: dict[str, dict[str, str]] = {
     "fp8_block_experts": {"UNSLOTH_MOE_EXPERTS_QUANTIZE": "fp8_block"},
 }
@@ -47,7 +47,7 @@ def lora_base_precision_env(precision: str) -> dict[str, str]:
     return dict(env)
 
 
-# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py); fp8_lora is left out: its base is restored to 16-bit.
+# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py).
 BASE_PRECISION_NOTE = "unsloth_base_precision.json"
 _MOE_EXPERTS_KEY = "moe_experts_quantize"
 QUANTIZED_LORA_BASE_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts", "nvfp4", "mxfp4")
@@ -60,7 +60,7 @@ def _note_of(precision: str) -> dict[str, Any]:
 
 
 def applied_base_precision(precision: Any, counts: dict) -> Optional[str]:
-    """``precision`` when the loaded base really has its layers: Core keeps an already quantized checkpoint as it is."""
+    """Core keeps an already quantized checkpoint as it is, so check the loaded layers."""
     if precision not in QUANTIZED_LORA_BASE_PRECISIONS:
         return None
     markers = _FP8_COUNT_MARKERS if precision in _LOAD_IN_FP8_PRECISIONS else ("FP4", "Mxfp4")
@@ -114,7 +114,7 @@ def recorded_base_precision(adapter_path: Any) -> Optional[str]:
 
 
 def base_precision_for_chat(config: Any, load_in_4bit: bool) -> Optional[str]:
-    """The low-bit format Chat loads this LoRA's base in, else None. Torch-free for the server's memory checks; the load itself asks Core."""
+    """Torch-free for the server's memory checks; the load itself asks Core."""
     if (
         not load_in_4bit
         or not getattr(config, "is_lora", False)
@@ -161,7 +161,7 @@ def _not_applied(precision: str, reason: Any) -> str:
 
 
 def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
-    """from_pretrained kwargs for ``precision``, or None where Core refuses it. Sets env vars Core reads: call it only in a process that loads one model."""
+    """Sets env vars Core reads: call it only in a process that loads one model."""
     kwargs = LORA_BASE_PRECISION_LOAD_KWARGS[precision]
     try:
         env = lora_base_precision_env(precision)
@@ -176,7 +176,7 @@ def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
 
 
 def base_precision_weight_share(precision: Optional[str], config: Any) -> float:
-    """Loaded size against the checkpoint: embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
+    """Embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
     if precision not in QUANTIZED_LORA_BASE_PRECISIONS or getattr(
         config, "quantization_config", None
     ):
@@ -212,8 +212,7 @@ def full_finetuning_precision_load_kwargs(precision: str) -> dict[str, Any]:
 
 
 def core_has_int8_full_finetuning() -> bool:
-    """Whether the installed Core ships the int8 full finetuning kernels. Torch-free: a file check, since
-    importing unsloth would load torch on a polled status route."""
+    """A file check, since importing unsloth would load torch on a polled status route."""
     import importlib.util
 
     try:
@@ -260,7 +259,6 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
     return dict(counts)
 
 
-# lora_base_precision choices that ask Core for load_in_fp8; an FP8 layer shows under one of these names.
 _LOAD_IN_FP8_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts")
 _FP8_COUNT_MARKERS = ("Float8", "FP8", "Fp8", "float8")
 
@@ -294,8 +292,7 @@ def _describe_quant(quant: dict) -> str:
 
 
 def fp8_not_applied_warning(precision: Any, model: Any, counts: dict) -> Optional[str]:
-    """The run warning when FP8 base precision converted no layer: Core keeps a checkpoint that is already
-    quantized (bitsandbytes, MXFP4, NVFP4, GPTQ...) in its own format and only prints it to the log."""
+    """Core keeps an already quantized checkpoint in its own format and only prints it to the log."""
     if precision not in _LOAD_IN_FP8_PRECISIONS or model is None:
         return None
     if any(marker in name for name in counts for marker in _FP8_COUNT_MARKERS):
@@ -318,8 +315,7 @@ _FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
 def fp8_lora_gemm_summary(
     stats: Optional[dict] = None, compiled: bool = False
 ) -> Optional[tuple[str, bool]]:
-    """(log line, warn) from Core's counters in the already imported kernel module; never imports torch or Unsloth.
-    compiled: warn when no base GEMM was counted."""
+    """Reads the already imported kernel module; never imports torch or Unsloth."""
     if stats is None:
         import sys
 
@@ -367,8 +363,7 @@ def core_lora_precision_verdicts(
     legacy_int8: Any,
     device: Optional[int] = None,
 ) -> dict[str, dict[str, Any]]:
-    """unsloth.precision's fp8_lora_available / int8_lora_available for ``device`` when Core ships them, else Core's
-    load-time checks: ``legacy_fp8()`` raises its ValueError refusal, ``legacy_int8()`` returns None or why not."""
+    """Older Core: legacy_fp8() raises its ValueError refusal, legacy_int8() returns None or why not."""
     out: dict[str, dict[str, Any]] = {}
     fp8 = getattr(precision, "fp8_lora_available", None)
     if callable(fp8):
@@ -399,7 +394,6 @@ def merge_gpu_verdicts(per_gpu: list[dict[str, dict[str, Any]]]) -> dict[str, di
 
 
 def _probe_main() -> None:
-    """Child process entry: Core is imported here, never in the server."""
     import json
 
     result: dict = {}
@@ -431,9 +425,7 @@ def _probe_main() -> None:
 
 
 def parse_probe_output(stdout: str) -> dict[str, dict[str, Any]]:
-    """Empty (unknown) when the probe printed no verdict, failed, or printed garbage."""
     import json
-
     for line in reversed((stdout or "").splitlines()):
         if line.startswith(_PROBE_MARKER):
             try:
@@ -477,7 +469,6 @@ def _run_probe() -> dict[str, dict[str, Any]]:
 
 
 def lora_precision_support(start: bool = True) -> Optional[dict[str, dict[str, Any]]]:
-    """{choice: {"supported", "reason"}} from Core, or None until the background probe answers."""
     global _probe_thread, _probe_result
     if _probe_result is not None or not start:
         return _probe_result
@@ -494,7 +485,5 @@ def lora_precision_support(start: bool = True) -> Optional[dict[str, dict[str, A
 
 
 def wait_for_lora_precision_support(timeout_s: float = 30.0) -> None:
-    """Block until Core has answered, starting the probe if nothing has asked yet; an unknown verdict stays unknown
-    after ``timeout_s`` and Core's own load-time check decides."""
     if lora_precision_support() is None and _probe_thread is not None:
         _probe_thread.join(timeout_s)
