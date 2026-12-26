@@ -172,7 +172,8 @@ function cardStack(rail: HTMLElement): { left: number; right: number; height: nu
 }
 
 /** Lifts the corner cards above the composer whenever they would lie over it. An open `menu` counts at any height,
- *  as the cards may already stand above the composer, and cards that find no room above it wait until it is gone. */
+ *  as the cards may already stand above the composer, and cards that find no room between it and the page's header
+ *  wait until it is gone. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
@@ -211,7 +212,8 @@ export function watchComposerClearance(
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
     if (menu) {
-      if (lift > 0 && stacks.some((stack) => rect.top - 8 < stack.height)) crowded.add(key);
+      const header = HEADER_TOP_OFFSET * uiSpaceScale;
+      if (lift > 0 && stacks.some((stack) => rect.top - 8 - stack.height < header)) crowded.add(key);
       else crowded.delete(key);
       hideCrowdedCards();
     }
