@@ -1050,12 +1050,9 @@ def retire_own_checkpoints(
 ) -> None:
     root = Path(output_dir).expanduser()
     if keep_completed:
-        previous = _preexisting_checkpoint_identities(preexisting)
-        candidates = [
-            path
-            for path in list_checkpoints(root)
-            if not resumed_here or not _is_preexisting_checkpoint(path, previous)
-        ]
+        # Every bundle in this output dir belongs to the run (a resume only starts from one already here),
+        # so a resumed run archives the bundles from before the resume too, including its source.
+        candidates = list_checkpoints(root)
         if candidates:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             archive = root / f"completed-checkpoints-{stamp}-{uuid.uuid4().hex[:6]}"
