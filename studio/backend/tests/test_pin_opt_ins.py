@@ -104,7 +104,12 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
-    # Inkling 2 on gfx1201 and gfx1151
+    # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
+    "GGML_HIP_FA_128_BANDED",
+    "GGML_HIP_MOE_FFN_SITU",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
     "GGML_HIP_PROMPT_GFX11",

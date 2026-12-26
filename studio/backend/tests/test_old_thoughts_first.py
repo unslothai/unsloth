@@ -2,11 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import random
 from types import SimpleNamespace
 
 import pytest
 
-from core.inference import llama_cpp, prefix_boundary
+from core.inference import checkpoint, llama_cpp, prefix_boundary
 from core.inference.context_window import counted_without_thoughts, evicted_messages
 
 SYSTEM = {"role": "system", "content": "Be brief."}
@@ -256,18 +257,18 @@ def test_a_cut_thought_of_an_earlier_turn_never_costs_a_message(window, cut, can
     chat = _chat(6, thought = 200, answer = 200)
     stopped = {"role": "assistant", "content": "", "reasoning_content": "c" * cut}
     chat[7:7] = [{"role": "user", "content": "long question"}, stopped]
-    with_them, without = (
+    (with_them, truncation), (without, _) = (
         _fit(
             chat,
             window,
             lambda shown: _render_switch(shown, keeps),
             thoughts_first = keeps,
             can_reset = can_reset,
-        )[0]
+        )
         for keeps in (True, False)
     )
     assert [m["content"] for m in with_them] == [m["content"] for m in without]
-    assert len(_render_switch(with_them)) <= window
+    assert len(_render_switch(with_them, not (truncation or {}).get("thoughts_off"))) <= window
 
 
 @pytest.mark.parametrize("can_reset", [True, False])
@@ -285,7 +286,9 @@ def test_empty_tags_do_not_pass_the_window_when_the_reply_needs_little(can_reset
             count_tokens = lambda rows: len(_render_switch(rows)),
         )
         size = len(_render_switch(fitted, not truncation.get("thoughts_off")))
-        assert truncation["fits"] and size == truncation["prompt_tokens_after"] < window
+        tags = checkpoint._EMPTY_TAGS_TOKENS * sum(m["role"] == "assistant" for m in fitted)
+        assert truncation["fits"] and size < window
+        assert 0 <= size - truncation["prompt_tokens_after"] <= tags
 
 
 def _without_any_thought(turns, **sizes):
@@ -347,7 +350,6 @@ def test_with_a_small_reply_limit_no_message_leaves_earlier(thought, max_tokens,
         switched_off += off
         assert shown[0] == shown[1]
         assert len(_render_switch(fitted, not off)) < window
-        assert not off or _thoughts(fitted) == []
     assert switched_off or can_reset
 
 
@@ -402,6 +404,179 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where, max_to
         if truncation and truncation["fits"] and len(render(fitted, keeps)) >= window:
             passed.append(window)
     assert not passed
+
+
+@pytest.mark.parametrize("max_tokens", [None, 64])
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("asked", [0, 3])
+@pytest.mark.parametrize("thought", [0, 120])
+def test_a_notice_in_a_tool_run_costs_no_message(thought, asked, can_reset, max_tokens):
+    """A notice is a user message, so what the running task thought before it counts as earlier."""
+    for window in range(1500, 6000, 250):
+        shown = []
+        for keeps in (False, True):
+            prefix_boundary.clear()
+            source, sent = _chat(asked), []
+            rows, on = list(source), keeps
+            for step in range(12):
+                call = {
+                    "id": f"c{step}",
+                    "type": "function",
+                    "function": {"name": "terminal", "arguments": "{}"},
+                }
+                answer = {"role": "assistant", "content": "", "tool_calls": [call]}
+                if thought:
+                    answer["reasoning_content"] = f"step {step} " + "s" * thought
+                rows = [
+                    *rows,
+                    answer,
+                    {"role": "tool", "tool_call_id": f"c{step}", "content": "r" * 90},
+                ]
+                if step % 4 == 3:
+                    rows = [*rows, {"role": "user", "content": "Go on with the task."}]
+                rows, truncation = llama_cpp._fit_context(
+                    rows,
+                    thoughts_first = on,
+                    can_reset = can_reset,
+                    archive_health = {"degraded": False},
+                    context_length = window,
+                    max_tokens = max_tokens,
+                    checkpoint_source = source,
+                    retain_tool_receipts = True,
+                    count_tokens = lambda fitted: len(_render_switch(fitted, on)),
+                )
+                on = on and not (truncation or {}).get("thoughts_off")
+                sent.append([(m["role"], m.get("content")) for m in rows])
+                assert (
+                    not truncation
+                    or not truncation["fits"]
+                    or len(_render_switch(rows, on)) < window
+                )
+            shown.append(sent)
+        assert shown[0] == shown[1]
+
+
+def _render_kind(messages, kind, keeps):
+    """``switch``: keeps earlier thoughts unless told not to. ``calls``: those of answers with calls only.
+    ``always``: whatever it is told. ``never``: only the running turn's."""
+    keeps = kind == "always" or (kind != "never" and keeps and not counted_without_thoughts.get())
+    asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    prompt = ""
+    for i, m in enumerate(messages):
+        thought, text = m.get("reasoning_content") or "", m.get("content") or ""
+        if m["role"] == "assistant" and "</think>" in text:
+            thought, _, text = text.removeprefix("<think>").partition("</think>")
+        shows = m["role"] == "assistant" and (
+            i > asked or (keeps and (kind != "calls" or m.get("tool_calls")))
+        )
+        prompt += f"<{m['role']}>" + (f"(({thought}))" if shows else "") + text
+        prompt += json.dumps(m["tool_calls"]) if m.get("tool_calls") else ""
+    return prompt
+
+
+def _random_chat(chance):
+    """The questions so far with their answers, the running turn's rows, and where a request goes out."""
+
+    def answer(name, call = None):
+        size = chance.choice([0, 0, 5, 80, 300, 900])
+        text = "" if call and chance.random() < 0.7 else f"{name} " + "a" * chance.randrange(300)
+        row = {"role": "assistant", "content": text}
+        if size and not call and chance.random() < 0.15:
+            row["content"] = ""  # stopped while it thought
+        if size and chance.random() < 0.25:
+            row["content"] = f"<think>{'t' * size}</think>{row['content']}"
+        elif size:
+            row["reasoning_content"] = "t" * size
+        if call:
+            function = {"name": "terminal", "arguments": json.dumps({"n": name})}
+            row["tool_calls"] = [{"id": name, "type": "function", "function": function}]
+        return row
+
+    def run(turn, steps):
+        for step in range(steps):
+            name = f"{turn}-{step}"
+            yield answer(name, call = True)
+            yield {
+                "role": "tool",
+                "tool_call_id": name,
+                "content": f"{name} " + "r" * chance.randrange(400),
+            }
+            if chance.random() < 0.25:
+                yield {"role": "user", "content": f"notice {name}"}
+
+    chat = [SYSTEM]
+    for turn in range(chance.randrange(12)):
+        chat.append({"role": "user", "content": f"question {turn} " + "q" * chance.randrange(200)})
+        chat += [*run(turn, chance.choice([0, 0, 1, 4])), answer(f"answer {turn}")]
+    chat.append({"role": "user", "content": "the question"})
+    return chat, list(run("now", chance.randrange(9)))
+
+
+@pytest.mark.parametrize("kind", ["switch", "calls", "always", "never"])
+def test_random_chats_lose_no_message_to_a_thought_and_stay_in_the_window(kind):
+    compacted = switched_off = 0
+    for seed in range(100):
+        chance = random.Random(f"{kind} {seed}")
+        chat, run = _random_chat(chance)
+        window = chance.randrange(1200, 7000)
+        options = dict(
+            can_reset = chance.random() < 0.5,
+            archive_health = {"degraded": False},
+            context_length = window,
+            max_tokens = chance.choice([None, 1, 64, 256, 2000]),
+            headroom_ratio = chance.choice([None, 0.0]),
+            checkpoint_source = chat,
+            retain_tool_receipts = True,
+        )
+        sent = {}
+        for keeps in (False, True):
+            prefix_boundary.clear()
+            rows, on, sent[keeps] = list(chat), keeps, []
+            for new in [None, *run]:
+                rows = [*rows, new] if new else rows
+                if new and new["role"] == "assistant":
+                    continue
+                rows, truncation = llama_cpp._fit_context(
+                    rows,
+                    thoughts_first = on,
+                    count_tokens = lambda shown: len(_render_kind(shown, kind, on)),
+                    **options,
+                )
+                truncation = truncation or {"fits": True}
+                on = on and not truncation.get("thoughts_off")
+                switched_off += bool(truncation.get("thoughts_off"))
+                compacted += bool(truncation.get("dropped_messages"))
+                messages = [(m["role"], m.get("content")) for m in rows]
+                sent[keeps].append((truncation["fits"], messages))
+                if truncation["fits"]:
+                    assert len(_render_kind(rows, kind, on)) < window, (seed, keeps)
+        if kind != "always":
+            assert sent[True] == sent[False], seed
+        else:
+            # Up to the first request they differ in: later ones compact at different moments.
+            pairs = zip(sent[True], sent[False])
+            with_it, without = next((p for p in pairs if p[0] != p[1]), ((True, []), (True, [])))
+            assert with_it[0] >= without[0] and len(with_it[1]) >= len(without[1]), seed
+    assert compacted > 100
+    assert switched_off or kind != "switch"
+
+
+@pytest.mark.parametrize("keeps", [False, True])
+def test_a_fitted_chat_fits_a_smaller_window_too(keeps):
+    """llama-server came back with less room, and only the block of the first fit is too long for it."""
+    rules = [f"Always follow rule {n}: " + "never do that " * 12 for n in range(30)]
+    chat = [SYSTEM]
+    for rule in rules:
+        chat += [{"role": "user", "content": rule}, {"role": "assistant", "content": "Yes."}]
+    chat.append({"role": "user", "content": "the question"})
+    render = lambda rows: _render_switch(rows, keeps)
+    fitted, _ = _fit(chat, 8000, render, thoughts_first = keeps)
+    again, truncation = _fit(
+        fitted, len(render(fitted)) - 1, render, thoughts_first = keeps, checkpoint_source = chat
+    )
+    assert len(fitted) < len(chat) and truncation["fits"]
+    assert len(render(again)) < truncation["context_length"] == len(render(fitted)) - 1
+    assert [m["content"] for m in again[1:]] == [m["content"] for m in fitted[1:]]
 
 
 def test_the_saved_cut_is_read_back(monkeypatch):

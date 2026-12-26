@@ -108,10 +108,12 @@ import {
 import { ChevronDownStandardIcon, ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
   DRAFTER_MODEL_SPEC_TYPES,
+  lacksDrafter,
   MLX_SPECULATIVE_TYPES,
   type MlxDrafter,
   mlxDrafterChoices,
   mlxSpeculativeMode,
+  offeredSpeculativeTypes,
   resolveSpeculativeType,
   SPECULATIVE_TYPE_LABELS,
 } from "@/lib/speculative-modes";
@@ -246,7 +248,6 @@ import {
   N_PARALLEL_MIN,
   type PerModelConfig,
   SEPARATE_DRAFT_MODEL_SPEC_TYPES,
-  SPECULATIVE_TYPES,
   deletePerModelConfig,
   floorMaxSeqLength,
   isDefaultConfig,
@@ -279,6 +280,7 @@ import {
   useCachedLoraAdapters,
   useGgufVariantsCacheVersion,
 } from "@/features/hub";
+import { rereadPendingExtras } from "@/features/hub/inventory";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
@@ -2205,30 +2207,55 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer cannot name the Hub's tables.
-    listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal })
+    const read = () =>
+      listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal });
+    const show = (response: Awaited<ReturnType<typeof read>>) => {
+      if (controller.signal.aborted) return;
+      const tables = response.engram_tables ?? [];
+      const variant = response.variants.find(
+        (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
+      );
+      const own = variant?.engram_precision ?? null;
+      if (tables.length === 0 || !variant || !own) {
+        setListing(null);
+        return;
+      }
+      setListing({
+        tables,
+        own,
+        ready: variant.engram_ready ?? [],
+        quantDownloaded: variant.downloaded === true,
+        supported: response.engram_supported ?? null,
+      });
+    };
+    read()
       .then((response) => {
-        if (controller.signal.aborted) return;
-        const tables = response.engram_tables ?? [];
-        const variant = response.variants.find(
-          (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
-        );
-        const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) {
-          setListing(null);
-          return;
-        }
-        setListing({
-          tables,
-          own,
-          ready: variant.engram_ready ?? [],
-          quantDownloaded: variant.downloaded === true,
-          supported: response.engram_supported ?? null,
-        });
+        show(response);
+        return rereadPendingExtras(response, read, show, controller.signal);
       })
       .catch(() => {});
     return () => controller.abort();
   }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
+}
+
+function useDrafterKinds(source: EngramTableSource | null): string[] | null {
+  const [kinds, setKinds] = useState<string[] | null>(null);
+  const repoId = source?.repoId ?? null;
+  const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
+  useEffect(() => {
+    setKinds(null);
+    if (!repoId) return;
+    const controller = new AbortController();
+    listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal })
+      .then((response) => {
+        if (!controller.signal.aborted) setKinds(response.drafter_kinds ?? null);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [repoId, hfToken, variantsVersion]);
+  return kinds;
 }
 
 function EngramTableRow({
@@ -2449,6 +2476,8 @@ function GgufAdvancedSettings({
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
   const llamaBackend = useLlamaCppBackend();
+  const speculativeMode = config.speculativeType ?? speculativeFallback;
+  const drafterKinds = useDrafterKinds(engramSource);
   // llama-server asserts batch >= 2 and >= slot count, so the loader raises batch to max(slots, 2).
   const batchFloor = Math.max(2, config.nParallel ?? 2);
   const batchBelowFloor = config.nBatch != null && config.nBatch < batchFloor;
@@ -2536,7 +2565,7 @@ function GgufAdvancedSettings({
           </InfoHint>
         </div>
         <Select
-          value={config.speculativeType ?? speculativeFallback}
+          value={speculativeMode}
           onValueChange={(v) =>
             update({
               speculativeType: v,
@@ -2558,7 +2587,7 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            {SPECULATIVE_TYPES.map((type) => (
+            {offeredSpeculativeTypes(drafterKinds, speculativeMode).map((type) => (
               <SelectItem key={type} value={type}>
                 {type === "auto"
                   ? t("modelConfigPage.common.auto")
@@ -2570,6 +2599,13 @@ function GgufAdvancedSettings({
           </SelectContent>
         </Select>
       </div>
+      {lacksDrafter(speculativeMode, drafterKinds) && (
+        <p className="text-ui-11 text-amber-500">
+          {t("modelConfigPage.speculative.noDrafter", {
+            drafter: SPECULATIVE_TYPE_LABELS[speculativeMode as "dspark" | "dflash"],
+          })}
+        </p>
+      )}
 
       {showDraftTokens && (
         <div className={ROW_CLASS}>
