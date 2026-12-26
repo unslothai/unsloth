@@ -367,9 +367,11 @@ def test_fp16_dora_takes_one_rounding_order(monkeypatch, path):
         W_quant,
         dtype,
         allow_fp16 = False,
+        *rest,
+        **kwargs,
     ):
         calls.append(allow_fp16)
-        return real(W, W_quant, dtype, allow_fp16)
+        return real(W, W_quant, dtype, allow_fp16, *rest, **kwargs)
 
     monkeypatch.setattr(fast_lora, "_lora_fused_ok", spy)
     model, block = _dora_block(torch.float16)
