@@ -147,8 +147,7 @@ def test_16bit_base_with_float32_adapters(dora_mod, base_dtype, monkeypatch):
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", both)
     model(x)
     assert mod.STATS["factored"] - before == 2 == len(pairs)
-    # PEFT's dense norm is float32 here; the factored one agrees to float32 rounding. Compared before the layer rounds
-    # its output to 16 bit: there the last bit can turn a value to the next 16-bit step, on some CPUs and not on others.
+    # Compared before the layer rounds to 16 bit, where a last-bit difference moves a value a whole step on some CPUs.
     for fact, dense in pairs:
         assert fact.dtype == dense.dtype == torch.float32
         assert _rel(fact.double(), dense.double()) < 1e-6
