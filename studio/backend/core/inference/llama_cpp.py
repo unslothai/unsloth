@@ -15543,6 +15543,8 @@ def _card24_fit_target_argv(
 
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
+# A K/V that starts at 32,768 cells leaves the prompt batches less room: a 27K prompt was 1.5x faster with this.
+_KV_LEND_PROMPT_ROOM_MIB = 192
 
 
 def _rocm_lend_fit_target_argv(
@@ -15552,6 +15554,8 @@ def _rocm_lend_fit_target_argv(
     hidden_mib: int = 0,
 ) -> Optional[list[str]]:
     target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
+    if hidden_mib and str(env.get(_KV_LEND_STEP_ENV) or "").strip():
+        target += _KV_LEND_PROMPT_ROOM_MIB
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -44671,7 +44675,7 @@ class LlamaCppBackend:
                         and (is_vulkan_backend or not self._rocm_plans_as_apu(binary))
                     ):
                         _desktop_mib = _amd_others_mib
-                        if self._architecture not in _QWEN4_ARCHS or _qwen4_rocm_lends_in_steps(
+                        if self._architecture in _QWEN4_ARCHS and _qwen4_rocm_lends_in_steps(
                             model_path, binary, is_vulkan_backend, _gpu_mem[0][1] + _desktop_mib
                         ):
                             _ctx_others_mib = _desktop_mib
@@ -50996,27 +51000,6 @@ class LlamaCppBackend:
                         except Exception as e:
                             logger.debug(f"MoE resident share unpriceable ({e})")
                             return None
-
-                    if (
-                        _ctx_others_mib
-                        and _kv_step_chosen is None
-                        and not explicit_ctx
-                        and use_fit
-                        and _kv_can_step()
-                        and _moe_switch(_MOE_CACHE_ENV) == "auto"
-                        and (_moe_resident_share_now() or 1.0) < _MOE_CACHE_MIN_RESIDENT_SHARE
-                    ):
-                        _f16_types = cache_type_kv, _scratch_cache_type_kv
-                        cache_type_kv = _scratch_cache_type_kv = "q8_0"
-                        if (_moe_resident_share_now() or 0.0) >= _MOE_CACHE_MIN_RESIDENT_SHARE:
-                            _kv_step_chosen = "q8_0"
-                            logger.info(
-                                f"KV cache stepped to q8_0 (K and V): beside {_ctx_others_mib} MiB of "
-                                f"other programs f16 at {effective_ctx:,} tokens leaves no room for the "
-                                f"expert cache ({_KV_STEP_ENV}=off keeps f16)."
-                            )
-                        else:
-                            cache_type_kv, _scratch_cache_type_kv = _f16_types
 
                     _reasoning_spill_floor = bool(
                         self._supports_reasoning

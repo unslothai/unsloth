@@ -9,10 +9,9 @@ pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
-# Qwen4 lends its unused K/V to the expert cache only as UD-Q4_K_XL.
-NO_LEND = "qwen4_35b_a3b_iq3xxs"
-KEEPS = (QWEN, GEMMA, "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
-SPILLS = (*KEEPS, NO_LEND)
+# Only Qwen4 as UD-Q4_K_XL lends its unused K/V to the expert cache.
+NO_LEND = (GEMMA, "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
+SPILLS = (QWEN, *NO_LEND)
 HELD = (0, 717, 1638, 2560)
 LOW_RAM_MIB = 18 * 1024
 # In the llama.cpp release after the one the fixtures describe.
@@ -68,22 +67,28 @@ def test_a_spilling_moe_stays_inside_the_memory_that_is_left(plans, model, held)
     assert free - target + held <= total - 512
 
 
-@pytest.mark.parametrize("model", KEEPS)
+@pytest.mark.parametrize("ram", [32, 64])
 @pytest.mark.parametrize("held", HELD[1:])
-def test_programs_beside_a_moe_cost_no_context_slot_or_drafter(plans, model, held):
-    empty, beside = plans[_cid(model, 0)], plans[_cid(model, held)]
+def test_programs_beside_qwen4_cost_no_context_slot_or_drafter(plans, ram, held):
+    empty, beside = plans[_cid(QWEN, 0, ram)], plans[_cid(QWEN, held, ram)]
     assert int(_flag(beside, "-c")) >= int(_flag(empty, "-c")) >= 65536
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
     assert _drafts(beside) == _drafts(empty)
 
 
 @pytest.mark.parametrize("held", HELD[2:])
-@pytest.mark.parametrize("model, ram, lib", [(NO_LEND, 64, ""), (QWEN, 32, "now")])
-def test_qwen4_without_lending_gives_context_for_the_expert_cache(plans, model, ram, lib, held):
+@pytest.mark.parametrize("model, ram, lib", [*((m, 64, "") for m in NO_LEND), (QWEN, 32, "now")])
+def test_without_lending_the_context_leaves_room_for_the_expert_cache(plans, model, ram, lib, held):
+    """RX 9060 XT beside 1.6 GB: today's context wrote 15% (Qwen4) and 33% (Gemma 4, f16 K/V) slower than these."""
     empty, beside = plans[_cid(model, 0, ram, lib)], plans[_cid(model, held, ram, lib)]
-    assert 65536 <= int(_flag(beside, "-c")) < int(_flag(empty, "-c"))
+    shorter = int(_flag(beside, "-c")) < int(_flag(empty, "-c"))
+    assert shorter or (_flag(empty, "--cache-type-k"), _flag(beside, "--cache-type-k")) == (
+        None,
+        "q8_0",
+    )
+    assert int(_flag(beside, "-c")) >= 65536
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
-    assert _drafts(beside)[0] == "draft-mtp"
+    assert _drafts(beside)[0] == _drafts(empty)[0]
     assert "LLAMA_KV_LEND" not in beside[0]["env_added"]
 
 
