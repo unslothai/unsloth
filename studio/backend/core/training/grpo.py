@@ -171,8 +171,17 @@ _UNIT = (
     r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
     rf"|sec(?=(?:\s*\}})?{_UNIT_POWER}(?:[\s}}$.,;:!?)]|\\[)\]])*$))"
 )
+_UNIT_WRAPPER = r"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)"
+_UNIT_SYMBOL = r"(?:kg|g|[cdkmnµμ]?m|[sNJW]|ft|in)"
+_UNIT_FACTOR = (
+    rf"(?:{_UNIT_SYMBOL}|{_UNIT_WRAPPER}\s*\{{\s*{_UNIT_SYMBOL}(?:{_UNIT_POWER})?\s*\}})"
+    rf"(?:{_UNIT_POWER})?"
+)
+_UNIT_PAIR = rf"{_UNIT_FACTOR}\s*[/·*]\s*{_UNIT_FACTOR}(?![A-Za-z])"
+_UNIT_RATIO = rf"\\[dt]?frac\s*\{{\s*{_UNIT_FACTOR}\s*\}}\s*\{{\s*{_UNIT_FACTOR}\s*\}}"
 _UNIT_EXPONENT = _re.compile(
-    rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
+    rf"(?:{_AFTER_QUANTITY}|(?<=[\d}}π$])|(?<=\\\())(?:{_UNIT_PAIR}|{_UNIT_RATIO})"
+    rf"|{_UNIT_WRAPPER}\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
     rf"(?:\s*\}}{_UNIT_POWER}|{_UNIT_POWER}\s*\}})"
     rf"|(?:(?<![A-Za-z\\]){_UNIT}"
     rf"|{_AFTER_QUANTITY}[ms]"
@@ -184,8 +193,13 @@ _UNIT_SPAN = _re.compile(
 
 
 def _strip_unit_span(match) -> str:
-    unit = match[match.lastindex].strip()
-    if _UNIT_EXPONENT.fullmatch(unit) or _re.fullmatch(rf"[ms]{_EXPONENT}", unit):
+    inner = match[match.lastindex]
+    if "^" not in inner and "**" not in inner:
+        return match[0]
+    unit = inner.strip()
+    start = match.start(match.lastindex) + len(inner) - len(inner.lstrip())
+    power = _UNIT_EXPONENT.match(match.string, start)
+    if (power and power[0] == unit) or _re.fullmatch(rf"[ms]{_EXPONENT}", unit):
         return " "
     return match[0]
 
@@ -194,7 +208,7 @@ def _without_unit_exponents(text: str) -> str:
     if "^" not in text and "**" not in text:
         return text
     plain = _UNIT_SPAN.sub(_strip_unit_span, text) if "$" in text or "\\" in text else text
-    plain = _UNIT_EXPONENT.sub(" ", plain)
+    plain = _UNIT_EXPONENT.sub(lambda m: " " if "^" in m[0] or "**" in m[0] else m[0], plain)
     return plain if _re.search(r"[\dπ]|\bpi\b", plain) else text
 
 

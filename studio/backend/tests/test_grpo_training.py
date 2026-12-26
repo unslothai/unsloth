@@ -454,6 +454,15 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
 def test_numeric_match_keeps_symbolic_values_across_tex_unit_spacing(mode):
     spec = {"type": "numeric_match", "extract": mode}
+    for unit in (
+        "cm^2/s",
+        "m^2/s^2",
+        "g/cm^3",
+        r"\frac{\mathrm{m}}{\mathrm{s}^2}",
+        r"\frac{\mathrm{m}}{\mathrm{s^2}}",
+    ):
+        rate = r"\pi " + unit
+        assert _score(spec, [rate, "3.14159265", "2", "3"], [rate] * 4) == [1, 1, 0, 0]
     for value, expected in ((r"\pi", "3.14159265"), (r"\sqrt{9}", "3")):
         area = "\n".join([r"\[", value, r"\mathrm{cm}^{2}", r"\]"])
         assert _score(spec, [area, expected, "9", "2"], [area] * 4) == [1, 1, 0, 0]
@@ -471,6 +480,8 @@ def test_numeric_match_distinguishes_secant_from_seconds(mode):
     spec = {"type": "numeric_match", "extract": mode}
     for expr in (
         "3 sec^2(x)",
+        r"3 $\mathrm{sec}^{2}$(x)",
+        r"3 \(sec^2\) x",
         "3 sec^2 x",
         r"3 \mathrm{sec}^{2}\ x",
         r"3 sec^2 \theta",
