@@ -307,6 +307,7 @@ def test_a_request_is_checked_against_the_pool_of_an_offloaded_model():
     [
         ("group", True, 14, False, [0.75, 1.0]),  # 2 held + 14 free - 4 for the system, of 16 GB
         ("group", True, 40, False, [1.0, 1.0]),
+        ("group", True, 3, False, [1 / 16, 1.0]),  # 1 short of the 4: out of what PyTorch holds
         ("none", True, 14, False, []),
         ("group", False, 14, False, []),
         ("group", True, 14, True, []),
@@ -325,7 +326,8 @@ def test_a_picture_leaves_ram_to_the_system(
     monkeypatch.setattr(
         torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
     )
-    seen = []
+    seen, given_back = [], []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: given_back.append(1))
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
     if off:
         monkeypatch.setenv(rocm_card_room.ROOM_ENV, "0")
@@ -333,6 +335,7 @@ def test_a_picture_leaves_ram_to_the_system(
     with rocm_card_room.render_room(state):
         assert rocm_card_room.ram_is_limited() is bool(limits)
     assert seen == limits and not rocm_card_room.ram_is_limited()
+    assert bool(given_back) is (ram_free_gib == 3)
 
 
 def test_the_limit_is_set_on_the_models_own_gpu(monkeypatch):

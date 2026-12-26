@@ -173,22 +173,35 @@ def _case_units(rank, world, tmp):
         def _get_train_sampler(self, *args, **kwargs):
             return None
 
-    out["dpo"] = _raised(lambda: pp_env.pp_trainer_refusals(DPOTrainer, args, lay))
-    out["grpo"] = _raised(lambda: pp_env.pp_trainer_refusals(UnslothGRPOTrainer, args, lay))
-    out["custom_loss"] = _raised(lambda: pp_env.pp_trainer_refusals(MyTrainer, args, lay))
+    # A loss other than the schedule's causal LM loss: the last stage runs the trainer's own step (pp_driver.py),
+    # which has no native FSDP2 replicas.
+    import types
+
+    fsdp2 = types.SimpleNamespace(
+        tp = 1, dp = 2, pp = 2, fsdp2 = True, schedule = "1f1b", env_vars = "UNSLOTH_PP_SIZE=2"
+    )
+    for name, cls in (
+        ("dpo", DPOTrainer),
+        ("grpo", UnslothGRPOTrainer),
+        ("custom_loss", MyTrainer),
+    ):
+        out[name] = (
+            pp_env.driver_reason(cls, args),
+            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, lay)),
+            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, fsdp2)),
+        )
+    out["scheduled"] = [
+        pp_env.driver_reason(cls, args) for cls in (PlainSubclass, transformers.Trainer)
+    ]
     out["plain"] = _raised(lambda: pp_env.pp_trainer_refusals(PlainSubclass, args, lay))
     out["trainer"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, args, lay))
     out["best"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
     best.save_only_model = True
     out["best_only"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
-    # Failing before: label smoothing and compute_loss_func were accepted and silently skipped.
-    out["smoothing"] = _raised(
-        lambda: pp_env.pp_trainer_refusals(transformers.Trainer, smoothed, lay)
-    )
-    out["loss_func"] = _raised(
-        lambda: pp_env.pp_trainer_refusals(
-            transformers.Trainer, args, lay, compute_loss_func = lambda *a, **k: None
-        )
+    # Never skipped by the schedule: label smoothing and compute_loss_func run in the trainer's own step.
+    out["smoothing"] = pp_env.driver_reason(transformers.Trainer, smoothed)
+    out["loss_func"] = pp_env.driver_reason(
+        transformers.Trainer, args, compute_loss_func = lambda *a, **k: None
     )
     if SFTTrainer is not None:
         out["packing"] = _raised(lambda: pp_env.pp_trainer_refusals(SFTTrainer, packed, lay))
@@ -825,11 +838,16 @@ def test_pp_env_layout_and_refusals():
         and "UNSLOTH_PP_SIZE=2 (pipeline parallel)" in res["refuse_vllm"]
     )
     assert "full finetuning" in res["refuse_full_ft"] and res["refused_before_load"]
-    for key in ("dpo", "grpo"):
-        assert (
-            "Trainer / SFTTrainer only" in (res[key] or "") and "UNSLOTH_PP_SIZE=2" in res[key]
-        ), res[key]
-    assert "overrides compute_loss" in (res["custom_loss"] or ""), res["custom_loss"]
+    for key, why in (
+        ("dpo", "computes its own loss"),
+        ("grpo", "computes its own loss"),
+        ("custom_loss", "overrides compute_loss"),
+    ):
+        reason, alone, fsdp2 = res[key]
+        assert why in reason and alone is None, res[key]
+        assert why in fsdp2 and "native FSDP2 over the replicas" in fsdp2, res[key]
+        assert "UNSLOTH_PP_SIZE=2" in fsdp2, res[key]
+    assert res["scheduled"] == [None, None], res["scheduled"]
     assert res["plain"] is None and res["trainer"] is None, (res["plain"], res["trainer"])
     assert res["best"] is None, res["best"]
     assert "save_only_model" in (res["best_only"] or ""), res["best_only"]

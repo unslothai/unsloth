@@ -2,10 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_RESOLUTION,
   resolutionFor,
+  startSizeAfterPick,
 } from "../src/features/images/image-generation-defaults.ts";
 
 const QWEN21 = "Qwen/Qwen-Image-2.1";
@@ -108,4 +110,69 @@ test("SDXL base keeps 1024", () => {
       repo,
     );
   }
+});
+
+test("a load that renders on the CPU starts at the size the backend names", () => {
+  const cpu = { width: 512, height: 512 };
+  const build = { modelKind: "gguf", transformerQuant: null, defaultSize: cpu };
+  assert.deepEqual(resolutionFor("unsloth/FLUX.2-klein-4B-GGUF", build), cpu);
+  assert.deepEqual(resolutionFor("unsloth/MiniMax-H3-Image-GGUF", build), cpu);
+  // A card (CUDA, ROCm, Vulkan, Metal) names none.
+  for (const defaultSize of [null, undefined]) {
+    assert.deepEqual(
+      resolutionFor("unsloth/FLUX.2-klein-4B-GGUF", { ...build, defaultSize }),
+      DEFAULT_RESOLUTION,
+    );
+  }
+});
+
+test("a finished pick moves only a size the page put there", () => {
+  const cpu = { width: 512, height: 512 };
+  const fromPage = (width: number, height: number, fromLoad = false) => ({ width, height, fromLoad });
+  const started = { ...cpu, fromLoad: true };
+  // Fresh form, and MiniMax-H3-Image's own 2048 which the pick had just filled in.
+  assert.deepEqual(startSizeAfterPick(DEFAULT_RESOLUTION, fromPage(1024, 1024), cpu, DEFAULT_RESOLUTION), started);
+  assert.deepEqual(
+    startSizeAfterPick({ width: 2048, height: 2048 }, fromPage(2048, 2048), cpu, DEFAULT_RESOLUTION),
+    started,
+  );
+  // The user's size stays, 1024x1024 included once it was raised by hand.
+  assert.equal(startSizeAfterPick({ width: 768, height: 768 }, null, cpu, DEFAULT_RESOLUTION), null);
+  assert.equal(startSizeAfterPick(DEFAULT_RESOLUTION, null, cpu, DEFAULT_RESOLUTION), null);
+  assert.equal(startSizeAfterPick({ width: 768, height: 768 }, fromPage(1024, 1024), cpu, DEFAULT_RESOLUTION), null);
+  assert.equal(startSizeAfterPick(cpu, started, cpu, DEFAULT_RESOLUTION), null);
+});
+
+test("a load that names no size changes nothing, except to undo an earlier CPU start", () => {
+  const cpu = { width: 512, height: 512, fromLoad: true };
+  for (const named of [null, undefined]) {
+    assert.equal(
+      startSizeAfterPick(DEFAULT_RESOLUTION, { ...DEFAULT_RESOLUTION, fromLoad: false }, named, DEFAULT_RESOLUTION),
+      null,
+    );
+    assert.equal(startSizeAfterPick(cpu, null, named, DEFAULT_RESOLUTION), null);
+    assert.deepEqual(startSizeAfterPick(cpu, cpu, named, DEFAULT_RESOLUTION), {
+      ...DEFAULT_RESOLUTION,
+      fromLoad: false,
+    });
+    // SDXL-Turbo is a 512 px model everywhere.
+    assert.equal(startSizeAfterPick(cpu, cpu, named, resolutionFor("stabilityai/sdxl-turbo", {})), null);
+  }
+});
+
+test("a size the user picks counts as chosen even when the form already shows it", () => {
+  const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  const choices = [
+    "const changeAspect = (key: string) => {",
+    "const changeWidth = (v: number) => {",
+    "const changeHeight = (v: number) => {",
+    "const flipDimensions = () => {",
+    "if (!preset) return;",
+  ];
+  for (const start of choices) {
+    const at = source.indexOf(start);
+    assert.notEqual(at, -1, start);
+    assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
+  }
+  assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
 });

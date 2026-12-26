@@ -572,10 +572,14 @@ def convert_model_to_float8_training(
     try:
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
         from torchao.float8.float8_linear import Float8Linear
+        if isinstance(convert_to_float8_training, type):
+            raise ImportError("torchao is a stand-in")
     except Exception as e:
+        from ..import_fixes import require_torchao, torchao_install_hint
+        require_torchao("`float8_training`")
         raise ImportError(
-            "Unsloth: float8_training needs torchao with torchao.float8: `pip install torchao`. "
-            f"({type(e).__name__}: {e})"
+            "Unsloth: the installed torchao has no working torchao.float8, which float8_training needs "
+            f"({type(e).__name__}: {e}). Update it with {torchao_install_hint(upgrade = True)}"
         ) from e
     from dataclasses import replace
 
@@ -2033,6 +2037,9 @@ def _fp8_linear_to_16bit(module, dtype):
             forward = module.__dict__.get("forward")
             if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
                 del module.__dict__["forward"]
+            hooked = module.__dict__.get("_old_forward")
+            if getattr(hooked, "__name__", None) == "_float8_tensor_linear_forward":
+                module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
         elif block is not None:
             dense = _blockwise_weight_dequant_any_shape(
                 module.weight, module.weight_scale_inv, [int(block[0]), int(block[1])], dtype
