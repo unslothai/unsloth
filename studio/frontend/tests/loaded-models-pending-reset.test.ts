@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pending rows are only retired by a lifecycle event, which is not heard while disabled.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -52,7 +50,6 @@ test("the hook drops pending loads once recording is turned off", () => {
 });
 
 test("the clear runs once per transition, not on every render", () => {
-  // Render-time setState must be guarded by a change, or it re-renders forever.
   assert.match(
     SOURCE,
     /const \[wasTracking, setWasTracking\] = useState\(track\);\s*if \(wasTracking !== track\) \{\s*setWasTracking\(track\);/,
@@ -108,7 +105,6 @@ test("the resident row wins once the replacement has committed", () => {
 });
 
 test("a status loading row still suppresses the announcement", () => {
-  // Chat and dictation report their own loading rows.
   const loadingRow: LoadedModelEntry[] = [
     {
       id: "chat:models/qwen3-0.6b.gguf",
@@ -139,7 +135,7 @@ test("an unnamed announcement defers to any row for its runtime", () => {
   assert.deepEqual(withPendingLoads(resident, pending), resident);
 });
 
-// Recording must continue while the card is closed, or images/video loads cannot reopen it.
+// Recording continues while closed, so image/video loads can reopen the card.
 test("recording is gated on the preference, not on whether the card shows", () => {
   const SOURCE = readSrc("features/loaded-models/use-loaded-models.ts");
   assert.match(
@@ -157,7 +153,6 @@ test("recording is gated on the preference, not on whether the card shows", () =
   const INDICATOR = readSrc(
     "features/loaded-models/loaded-models-indicator.tsx",
   );
-  // Reachability carries the auth gate; dismissal must not stop recording.
   assert.match(
     INDICATOR,
     /useLoadedModels\(\s*enabled,\s*showIndicator && reachable,?\s*\)/,

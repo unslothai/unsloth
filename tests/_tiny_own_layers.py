@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tiny random checkpoints of the models whose layers Unsloth ships, for the context parallel tests."""
-
 import os
 import sys
 
@@ -12,7 +10,6 @@ OWN_LAYERS = ("nemochonk", "deepseek_v41")
 
 
 def save(name, path, tokenizer, vocab_size):
-    """Write a tiny ``name`` checkpoint and ``tokenizer`` to ``path``."""
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path[:0] = [p for p in (os.path.dirname(here), here) if p not in sys.path]
     path = str(path)

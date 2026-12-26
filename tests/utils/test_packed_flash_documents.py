@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed rows on Unsloth's own models keep their documents apart on the flash-attn path, in training and
-in eval (where use_cache stays on), and Mistral's window matches transformers' (k > q - sliding_window)."""
 
 import pytest
 import torch
@@ -127,7 +125,7 @@ def test_packed_documents_do_not_attend_across_each_other(model, fake_flash):
 
 
 def test_flash_window_matches_sdpa(model, monkeypatch):
-    # One document longer than the window: dense flash and SDPA must drop the same keys.
+    # The document exceeds the window: dense flash and SDPA must drop the same keys.
     from unsloth.utils import attention_dispatch as ad
 
     torch.manual_seed(1)
@@ -142,7 +140,6 @@ def test_flash_window_matches_sdpa(model, monkeypatch):
 @pytest.mark.parametrize("window", [WINDOW, None])
 @pytest.mark.parametrize("flash", [False, True])
 def test_packed_eval_keeps_documents_apart(model, monkeypatch, window, flash):
-    # Eval builds a causal mask over the whole row unless the row is packed (padding-free eval batches are).
     torch.manual_seed(2)
     docs = [torch.randint(5, 100, (n,), device = "cuda") for n in LENGTHS]
     packed = torch.cat(docs)[None]

@@ -14,7 +14,7 @@ export const PARALLEL_PLAN_PATH = "/api/train/parallel/plan";
 
 export type ParallelResult<T> =
   | { kind: "ok"; value: T }
-  /** A backend without the multi-GPU routes: the UI stays as before and sends nothing new. */
+  /** A backend without multi-GPU routes: the UI sends nothing new. */
   | { kind: "unsupported" }
   | { kind: "error"; message: string };
 

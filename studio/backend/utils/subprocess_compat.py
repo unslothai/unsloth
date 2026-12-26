@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-platform subprocess helpers for the Unsloth Studio backend."""
-
 import contextlib
 import subprocess
 import sys
@@ -14,7 +12,7 @@ _SEM_FAILCRITICALERRORS = 0x0001
 
 
 def _process_error_mode_state() -> types.ModuleType:
-    """One per process: the installer imports this file as backend.utils.subprocess_compat, the backend as utils.subprocess_compat."""
+    """Per-process state: this file is imported under two module names."""
     name = "_unsloth_windows_error_mode"
     state = sys.modules.get(name)
     if state is None:
@@ -30,7 +28,6 @@ _ERROR_MODE = _process_error_mode_state()
 
 
 def windows_hidden_subprocess_kwargs() -> dict[str, object]:
-    """Empty off Windows, so callers can always unpack it without a platform check."""
     if sys.platform != "win32":
         return {}
 
@@ -51,7 +48,7 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
-_PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
+_PROCESS_POWER_THROTTLING = 4
 _POWER_THROTTLING_EXECUTION_SPEED = 0x1
 _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
     0x4  # Windows 11; Windows 10 refuses the call with it set
@@ -59,9 +56,7 @@ _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
 
 
 def windows_disable_power_throttling(process) -> int:
-    """Opt a started child (a subprocess.Popen) out of Windows power throttling (EcoQoS): full execution speed, and timer
-    resolution requests honoured while it has no visible window. Returns the ControlMask Windows accepted (0x5 on
-    Windows 11, 0x1 on Windows 10), 0 off Windows or when refused. The opt-out lasts for the life of the process."""
+    """Returns the accepted ControlMask, 0 off Windows or when refused."""
     if sys.platform != "win32":
         return 0
     handle = getattr(process, "_handle", None)
@@ -105,8 +100,7 @@ def _apply_held_error_mode(kernel32) -> None:
 
 @contextlib.contextmanager
 def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) -> Iterator[None]:
-    """The child inherits SEM_FAILCRITICALERRORS, so a missing DLL exits 0xC0000135 instead of a modal box.
-    Process-wide: mode = the one before the first holder | every holder's flags; the last out restores it."""
+    """SetErrorMode is process-wide; the last holder out restores it."""
     if sys.platform != "win32":
         yield
         return
@@ -131,8 +125,6 @@ def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) 
 
 
 def turn_windows_loader_error_boxes_off() -> None:
-    """For the rest of this process and the children it starts: a DLL Windows refuses (Smart App Control) or
-    cannot read fails its import instead of opening a box over the app."""
     if sys.platform != "win32":
         return
     try:
@@ -155,7 +147,7 @@ def survive_refused_windows_libraries(
         "_windows_hub_refs",
     ),
 ) -> None:
-    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
+    """Call before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
     try:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Granite 3.0-3.2 attention dropout NaNs float16 training, so a float16 load turns it off (#3002)."""
-
 from __future__ import annotations
 
 import pytest
@@ -38,7 +36,7 @@ def test_float16_granite_attention_dropout_is_turned_off(capsys):
     assert _dropouts(model) == [0.1, 0.1]
     _drop_float16_overflowing_attention_dropout(model, torch.float16)
     assert _dropouts(model) == [0.0, 0.0]
-    # The config is left alone so a saved or merged model keeps the checkpoint's value.
+    # The config is left alone so a saved model keeps the checkpoint's value.
     assert model.config.attention_dropout == 0.1
     assert "attention dropout" in capsys.readouterr().out
     _drop_float16_overflowing_attention_dropout(model, torch.float16)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cut point for thread-less chats, reused so the prompt cache hits; process-local, lost on restart."""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,7 +46,6 @@ def _key(messages: list[dict], scope) -> Optional[str]:
 
 
 def recall(messages: list[dict], scope = None) -> int:
-    """The cut this conversation last took, or 0. Only replayed onto the same history."""
     key = _key(messages, scope)
     if key is None:
         return 0
@@ -64,7 +61,7 @@ def recall(messages: list[dict], scope = None) -> int:
         _entries.move_to_end(key)
         _entries[key] = (dropped, span, anchor, now)
     _, turns = _split(messages)
-    # Up to the last removed turn: a conversation sharing only the opening (another user's, or edited) differs here.
+    # A conversation sharing only the opening turns differs here.
     if span >= len(turns) or _digest(turns[:span]) != anchor:
         return 0
     return dropped
@@ -76,7 +73,6 @@ def remember(
     dropped: int,
     scope = None,
 ) -> None:
-    """Record that ``messages`` (the uncut request) became ``kept`` by losing ``dropped`` oldest turns."""
     key = _key(messages, scope)
     _, turns = _split(messages)
     if key is None or not 0 < dropped < len(turns):

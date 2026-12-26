@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An explicit 16bit load of a block-fp8 checkpoint dequantizes it on the FastLanguageModel path too."""
-
 import inspect
 import json
 import os
@@ -32,7 +30,7 @@ _BLOCK_FP8 = {
 
 @pytest.fixture(autouse = True)
 def _restore_fp8_integration(monkeypatch):
-    # The real fp8 loads below patch Fp8Dequantize process-wide; later test files check the unpatched class.
+    # Real fp8 loads patch Fp8Dequantize process-wide; later test files check the unpatched class.
     try:
         import transformers.integrations.finegrained_fp8 as fp8_integration
     except Exception:
@@ -139,7 +137,6 @@ except Exception:
     if load_in_16bit:
         assert fp8 == 0 and dequantize == "True", seen[-1]
     else:
-        # Without the explicit flag nothing changes: transformers decides, as before.
         assert dequantize == "None", seen[-1]
 
 
@@ -200,7 +197,7 @@ def test_dequantized_load_saves_and_reloads_16bit_weights(tmp_path, arch):
     model = AutoModelForCausalLM.from_pretrained(
         str(src), dtype = torch.bfloat16, device_map = "cuda", quantization_config = config
     )
-    # transformers >= 5.27 deletes the conversions of a dequantizing load itself: nothing left to drop.
+    # transformers >= 5.27 deletes a dequantizing load's conversions itself, leaving nothing to drop.
     dropped = _drop_fp8_dequantize_conversions(model)
     assert dropped > 0 or "_weight_conversions" not in vars(model)
     assert getattr(model, "_unsloth_fp8_dequantized", False)
@@ -219,7 +216,7 @@ def test_dequantized_load_saves_and_reloads_16bit_weights(tmp_path, arch):
 
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
 def test_transformers_own_dequantize_is_marked_and_saves_16bit(tmp_path):
-    """No GPU: transformers dequantizes by itself, the branch it takes below sm89 too."""
+    """No GPU: transformers dequantizes by itself, as it also does below sm89."""
     src, dst = tmp_path / "src", tmp_path / "saved"
     src.mkdir()
     _write_tiny_block_fp8_llama(str(src))
@@ -251,15 +248,14 @@ print("DTYPES", ",".join(sorted(dtypes)))
         if l.startswith(("DROPPED", "MARKED", "KEPT", "DTYPES"))
     )
     assert "DTYPES" in lines, (out.stdout[-2000:], out.stderr[-2000:])
-    # Newer transformers delete the conversions of a dequantizing load themselves: nothing left to drop.
+    # Newer transformers may leave nothing to drop.
     assert int(lines["DROPPED"]) > 0 or lines["KEPT"] == "0", lines
     assert lines["MARKED"] == "1", lines
     assert lines["DTYPES"] == "BF16", lines
 
 
 def test_a_dequantized_fp8_load_gets_no_bitsandbytes_stamp():
-    # transformers deletes the fp8 config of a dequantizing load, so the quant type reads None like an
-    # unquantized load; the default load_in_4bit stamp then put a bnb config over 16bit weights.
+    # A dequantizing load's quant type reads None, so it must not get the default bnb stamp.
     import ast
 
     path = os.path.join(
@@ -277,7 +273,7 @@ def test_a_dequantized_fp8_load_gets_no_bitsandbytes_stamp():
 
     stamps = [v for v in assigned("_stamp_bnb") if "_quant" in v]
     assert len(stamps) == 2 and all("_unsloth_fp8_dequantized" in v for v in stamps), stamps
-    # A config object (FineGrainedFP8Config kept by an sm89+ fp8 load) is read too.
+    # A config object, such as FineGrainedFP8Config on sm89+, is read too.
     quants = assigned("_quant")
     assert len(quants) == 2 and all("_loaded_quant_method" in v for v in quants), quants
 
@@ -296,7 +292,7 @@ def test_loaded_quant_method_reads_dicts_and_config_objects():
 
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
 def test_only_a_load_without_fp8_config_is_marked_dequantized():
-    # sm89+ keeps FP8Linear and its fp8 quantization_config: the bitsandbytes stamp must still see fp8.
+    # sm89+ keeps the fp8 quantization_config: the bitsandbytes stamp must still see fp8.
     from transformers.integrations.finegrained_fp8 import Fp8Dequantize
     from unsloth.models.loader_utils import _drop_fp8_dequantize_conversions
 

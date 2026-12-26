@@ -30,14 +30,13 @@ export function listNumber(n: number, format: string | undefined): string {
     return `${n}${suffix}`;
   }
   const lower = format?.startsWith("lower");
-  // Out-of-range counters read as decimals, like CSS (roman stops at 3999); this also bounds the loops below.
   const limit = format?.endsWith("Roman") ? 3999 : format?.endsWith("Alpha") ? Number.MAX_SAFE_INTEGER : 26 * 256;
   if (n < 1 || n > limit || !Number.isInteger(n) || !(lower || format?.startsWith("upper"))) {
     return format === "decimalZero" && n >= 0 && n < 10 ? `0${n}` : String(n);
   }
   let text = "";
   if (format!.endsWith("Roman")) text = romanNumeral(n);
-  // CSS lower-alpha is bijective (z, aa, ab); Word's lowerLetter repeats the letter (z, aa, bb).
+  // Word's lowerLetter repeats the letter (aa, bb), unlike CSS.
   else if (format!.endsWith("Alpha")) for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) text = String.fromCharCode(97 + ((k - 1) % 26)) + text;
   else text = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
   return lower ? text : text.toUpperCase();

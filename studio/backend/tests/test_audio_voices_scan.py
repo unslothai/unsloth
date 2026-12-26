@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""list_voices resolves the folder once, with the same skips and order as before."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,7 @@ def test_skips_corrupt_partial_and_lone_entries_and_keeps_order():
 
     listed = [v["id"] for v in audio_voices.list_voices()]
     assert listed == [newest, max(tie_a, tie_b), min(tie_a, tie_b), no_epoch]
-    # The count create() checks includes a sidecar whose WAV is gone, as before.
+    # The count create() checks includes a sidecar whose WAV is gone.
     assert len(audio_voices._ids()) == 5
 
 

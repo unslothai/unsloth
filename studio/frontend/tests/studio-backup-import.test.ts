@@ -726,8 +726,7 @@ test("a fork keeps its badge when only the branch-point message is gone", async 
 });
 
 test("a settings snapshot this build rejects costs the settings, not the chat", async () => {
-  // The backend bounds settings with ge/le, so a newer backup's value can 422 this build;
-  // retry without settings rather than drop the chat.
+  // A newer backup's settings can 422 this build.
   const saved: ThreadRecord[] = [];
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   const module = loadWithStubs<Module>(
