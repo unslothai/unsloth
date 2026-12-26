@@ -27,6 +27,7 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
+from .fp8 import _fp8_add_pays, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # UNSLOTH_NVFP4_TRACED_OPAQUE=0 restores the dense-dequantize order in matmul_lora.
@@ -195,7 +196,7 @@ except Exception:
 def _bnb_required(*args, **kwargs):
     raise RuntimeError(
         "Unsloth: 4bit QLoRA needs `bitsandbytes`, which is not installed. "
-        "16bit LoRA and full finetuning work without it."
+        "Install it with `pip install bitsandbytes`; 16bit LoRA and full finetuning work without it."
     )
 
 
@@ -358,6 +359,22 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+def _fp8_add_operands(W, W_quant):
+    if isinstance(W, Float8Tensor):
+        if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
+            return None
+        if tuple(W.block_size) != (1, W.shape[1]):
+            return None
+        codes, scale = W.qdata, W.scale
+    else:
+        codes, scale = W, W_quant
+        if not isinstance(scale, torch_Tensor) or getattr(W, "input_scale_ub", None) is not None:
+            return None
+    if not _is_per_row_scale(codes, scale) or _nvfp4_is_transposed_view(codes):
+        return None
+    return codes, scale
 
 
 def QUANT_STATE(W):
@@ -729,8 +746,7 @@ def _quant_type(quant_state):
     return getattr(quant_state, "quant_type", "nf4")
 
 
-# Eager scratch buffers, default stream only: other streams, compiling and graph capture get fresh outputs.
-# Allocated outside inference mode so training can write them.
+# Eager default-stream scratch only (not compile/capture); made outside inference mode so training can write
 _SCRATCH = {}
 _DEFAULT_STREAMS = {}
 
@@ -1958,8 +1974,20 @@ def _bnb_gemm_4bit_device_rule(device):
     return rule
 
 
+def _shim_radeon_rows():
+    """The stand-in's own fused 4-bit linear for Radeon (nf4_rows_hip.py), or None."""
+    if not getattr(bnb, "__unsloth_shim__", False) or not _is_rocm_torch(torch):
+        return None
+    from . import nf4_rows_hip
+
+    return nf4_rows_hip
+
+
 def _bnb_picks_fused(X, quant_state, rows):
     """bitsandbytes' fused-or-dequantize choice, cached per device (QuantStates move between GPUs in place)."""
+    own = _shim_radeon_rows()
+    if own is not None:
+        return own.applies(X, quant_state)
     picks = getattr(quant_state, "_unsloth_bnb_picks", None)
     key = (X.device.index, rows, X.dtype)
     take = None if picks is None else picks.get(key)
@@ -1997,7 +2025,9 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             _BNB_GEMM_4BIT = (
                 bnb is not None
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
-                and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
+                and (
+                    hasattr(torch.ops.bitsandbytes, "gemm_4bit") or _shim_radeon_rows() is not None
+                )
                 # A context-free sm89 card counts: its per-device check decides on the first call there.
                 and any(
                     _bnb_gemm_4bit_arch_ok(i, unknown = True)
@@ -2679,8 +2709,7 @@ def fast_linear_forward(
         if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
-        # Trainable adapters under grad must not come here: the cached cast is detached.
-        # Nor a caller's temp_lora, which must get X @ A.T.
+        # Not for trainable adapters under grad (the cached cast is detached) nor a temp_lora caller (needs X @ A.T)
         A = B = None
         take = _rocm_skinny_supported(X.device)
         if take and lora_A is not None:
@@ -2853,8 +2882,7 @@ def _autocast_available(device_type):
 
 
 def _lora_16bit_autocast_swap(X, W, W_quant):
-    """bf16 X under an fp16 autocast with a bf16 base weight, whose base product can overflow fp16.
-    Not the reverse: fp16 X keeps the bf16 autocast for its range."""
+    """bf16 X and base weight under fp16 autocast (product can overflow); fp16 X keeps bf16 autocast for its range"""
     # Meta and other devices without autocast raise in is_autocast_enabled.
     if (
         X.dtype is not torch.bfloat16
@@ -3036,9 +3064,9 @@ def _lora_fused_ok(
     W_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
-    # In fp16 a rank-r term rounded on its own can overflow; allow_fp16 is for DoRA, where PEFT rounds it anyway.
-    # addmm_ is not autocast, so the weight must dequantize to `dtype`.
+    # fp16 can overflow a lone rank-r term; allow_fp16: DoRA (PEFT rounds it anyway). addmm_ needs W in dtype
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
         if allow_fp16
@@ -3046,7 +3074,7 @@ def _lora_fused_ok(
     ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
-        return False
+        return fp8 and dtype == torch.bfloat16 and _fp8_add_operands(W, W_quant) is not None
     # A DTensor's placements would be lost in the plain accumulator.
     if isinstance(W, _LORA_DTENSOR):
         return False
@@ -3057,7 +3085,10 @@ def _lora_fused_ok(
         return False
     if getattr(type(W_quant), "_unsloth_fp8_dgrad", False):
         return W_quant.dtype == dtype
-    if type(W_quant) is Int4QuantState or _is_packed_state(W_quant):
+    if type(W_quant) is Int4QuantState:
+        # Training decodes the weight for a 16-bit GEMM anyway; outside it a few rows run on the packed weight.
+        return getattr(W_quant, "training", False) and getattr(W_quant, "dtype", None) == dtype
+    if _is_packed_state(W_quant):
         return False
     if W_quant is None:
         # A wrapper subclass (TorchAO NF4Tensor) can report a float dtype over packed storage.
@@ -3082,6 +3113,14 @@ def _shares_storage(out, *tensors):
 
 
 from . import dequant_cache as _dequant_cache
+
+
+def _lora_factors(X, A, B, XA, dtype):
+    if XA is None:
+        XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+    if XA.dtype is not dtype:
+        XA = XA.to(dtype)
+    return XA, B.t() if B.dtype is dtype else B.t().to(dtype)
 
 
 def matmul_lora(
@@ -3150,9 +3189,11 @@ def matmul_lora(
     if XA is not None and out is not None and _shares_storage(out, XA):
         XA = None
 
+    fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
     lora_first = (
         A is not None
         and fused
+        and (not fp8 or _is_compiling() or _fp8_add_pays(X, *W.shape))
         # The op has no forward-mode or batching rule, and a traced beta=0 addmm under jvp crashes.
         and not (_is_compiling() and (_functorch_active() or _forward_ad_active()))
         # A DTensor operand's placements would be lost in the plain accumulator (W is checked below).
@@ -3162,7 +3203,7 @@ def matmul_lora(
             or isinstance(B, _LORA_DTENSOR)
             or isinstance(XA, _LORA_DTENSOR)
         )
-        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype))
+        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype, fp8 = True))
         # A caller's buffer must already be the output and must not share storage with an operand.
         and (
             out is None
@@ -3173,7 +3214,14 @@ def matmul_lora(
             )
         )
     )
-    if isinstance(W, Float8Tensor):
+    if lora_first and fp8 and _is_compiling() and not _fp8_add_pays(X, *W.shape):
+        lora_first = False
+    if lora_first and fp8:
+        XA, Bt = _lora_factors(X, A, B, XA, dtype)
+        done = fp8_linear_add(X, *_fp8_add_operands(W, W_quant), XA, Bt, float(s))
+        out = done if out is None else out.copy_(done)
+        A = None
+    elif isinstance(W, Float8Tensor):
         assert W.ndim == 2
         block = float8_block_linear(X, W)
         if block is not None:
@@ -3187,7 +3235,7 @@ def matmul_lora(
             out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
-    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:
+    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1 and not lora_first:
         # Forward orientation: few rows use the fused kernel, the rest decode once + cuBLAS.
         out = _int4_matmul(X, W, W_quant, out = out)
     elif (
@@ -3199,14 +3247,26 @@ def matmul_lora(
         and not (_functorch_active() or _forward_ad_active())
     ):
         # Decode inside the opaque NVFP4 op: AOTAutograd would save a dense weight for backward in every layer.
-        if lora_first and not torch.is_grad_enabled() and type(s) in (int, float):
-            # No backward for nvfp4_lora_first: grad-enabled callers take the else branch.
+        from .nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
+        if (
+            lora_first
+            and type(s) in (int, float)
+            and (not torch.is_grad_enabled() or X.shape[0] > LORA_ADD_FEW_ROWS)
+        ):
             if XA is None:
                 XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
             Bt = B.t() if B.dtype is dtype else B.t().to(dtype)
-            out = nvfp4_lora_first(
-                X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
-            )
+            if not torch.is_grad_enabled():
+                out = nvfp4_lora_first(
+                    X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
+                )
+            else:
+                delta = torch.addmm(
+                    XA.new_zeros(1, dtype = dtype), XA.to(dtype), Bt, beta = 0, alpha = float(s)
+                )
+                out = nvfp4_linear_add(delta, X, W, W_quant.scale, W_quant.global_scale)
+                if out.dtype != dtype:
+                    out = out.to(dtype)
             A = None
         else:
             out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)

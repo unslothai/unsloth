@@ -117,6 +117,14 @@ test("only a saved local checkpoint can resume a reasoning-only length stop", ()
   }
 });
 
+test("a thought Studio ended for repeating is not reported as out of tokens", () => {
+  const check = createReasoningOnlyLengthCheck({ cap: null, contextLength: 262144, local: true });
+  check.observe({ choices: [{ delta: { reasoning_content: "again and again" } }] });
+  check.observe({ choices: [], repeating: true });
+  check.observe({ choices: [{ finish_reason: "length" }] });
+  assert.doesNotThrow(check.throwIfReasoningOnlyLength);
+});
+
 test("thinking that runs out of Max Tokens throws the Max Tokens advice", () => {
   assert.throws(
     () => reasoningOnlyRun("length").throwIfReasoningOnlyLength(),

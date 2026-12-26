@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Supply-chain audit on every PR (deliberately unfiltered), push to main, nightly and dispatch.
-
 name: Security audit
 
 on:
@@ -17,7 +15,6 @@ on:
       - 'studio/src-tauri/Cargo.toml'
       - 'scripts/scan_packages.py'
       - 'scripts/scan_packages_baseline.json'
-      # Scripts and inputs the gating steps read on a pull request.
       - 'scripts/lockfile_supply_chain_audit.py'
       - 'studio/package-lock.json'
       - 'studio/backend/core/data_recipe/oxc-validator/package-lock.json'
@@ -25,8 +22,7 @@ on:
       - 'scripts/scan_npm_packages.py'
       - 'scripts/scan_npm_packages_baseline.json'
       - 'scripts/check_new_install_scripts.py'
-      # Not tests/security/**: those suites run in workflow-trigger-lint.yml
-      # (tests/studio/test_short_job_absorption.py keeps them there).
+      # Not tests/security/**: those suites run in workflow-trigger-lint.yml.
       - '.github/workflows/security-audit.yml'
   push:
     branches: [main]
@@ -35,21 +31,15 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # The event is part of the group so a scheduled run and a push to main cannot
-  # coalesce. Both resolve to refs/heads/main, and the default queue: single keeps
-  # only one pending run, so without this a merge burst silently drops the nightly:
-  # cancel-in-progress protects the running run, never the pending one.
+  # The event keeps a scheduled run and a push to main apart, so a merge burst cannot drop the nightly.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main, a running run is never cancelled; a newer push replaces the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-# ──────────────────────────────────────────────────────────────────────
-# Network retry knobs only; no integrity check is relaxed.
+# Retries only; no integrity check is relaxed.
 env:
   PIP_RETRIES: "10"
   PIP_DEFAULT_TIMEOUT: "60"
@@ -62,16 +52,12 @@ env:
   NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "60000"
 
 jobs:
-  # ─────────────────────────────────────────────────────────────────────
-  # pip-audit + npm audit + cargo audit on one runner; each step is continue-on-error so
-  # one finding does not suppress the others.
-  # ─────────────────────────────────────────────────────────────────────
+  # Each audit step runs even if another fails.
   advisory-audit:
     name: advisory audit (pip + npm + cargo)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      # Per-job egress allowlist. Audit mode for now: logs dialed hosts, does not block them.
       - name: Harden runner (egress block)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -118,7 +104,7 @@ jobs:
       - name: Install pip-audit + cargo-audit
         # cargo-audit >= 0.22 is needed for CVSS 4.0 advisories (0.21 fails to parse them).
         run: |
-          retry() {  # retry <max-attempts> <command...> with exponential backoff
+          retry() {
             local max="$1"; shift
             local n=1 delay=5
             until "$@"; do
@@ -136,8 +122,7 @@ jobs:
       # ─────────────────────────────────────────────────────────────
       # ─────────────────────────────────────────────────────────────
       - name: Build filtered Python requirements set
-        # Build audit-reqs/ from pyproject (core + huggingfacenotorch extras) and the backend
-        # requirements with `git+` lines stripped (pip-audit -r would clone them).
+        # `git+` lines are stripped because pip-audit -r would clone them.
         run: |
           mkdir -p audit-reqs
           python <<'PY' > audit-reqs/unsloth-deps.txt
@@ -245,10 +230,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # Structural lockfile scan (non-registry URLs, missing integrity, IOC strings); catches
-      # attacks before an advisory exists.
-      # ─────────────────────────────────────────────────────────────
+      # Catches attacks before an advisory exists.
       - name: Lockfile supply-chain audit (pre-install scan)
         run: |
           python3 scripts/lockfile_supply_chain_audit.py
@@ -279,6 +261,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: npm audit (oxc-validator runtime + Tauri CLI holder)
+        # No --omit=dev: a malicious dev dependency can still steal CI secrets.
         continue-on-error: true
         run: |
           set +e
@@ -330,7 +313,7 @@ jobs:
           if ! echo "${OSV_SHA256}  /tmp/osv-scanner" | sha256sum -c -; then
             echo "::error::osv-scanner checksum mismatch; refusing to execute" >&2
             rm -f /tmp/osv-scanner
-            exit 1   # integrity failure: hard-fail
+            exit 1
           fi
           chmod +x /tmp/osv-scanner
           /tmp/osv-scanner --version
@@ -367,9 +350,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # Semgrep catches first-party logic bugs that pattern scanning cannot.
-      # ─────────────────────────────────────────────────────────────
+      # Finds logic bugs that pattern scans miss.
       - name: Semgrep (supply-chain + python rule packs)
         continue-on-error: true
         run: |
@@ -442,13 +423,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # Trivy is not used: its action tags were hijacked in the litellm 1.82.7 compromise.
-      # ─────────────────────────────────────────────────────────────
+      # No Trivy: its action tags were hijacked.
 
-      # ─────────────────────────────────────────────────────────────
-      # TruffleHog: verified secrets only; full repo on push to main, base..head on PRs.
-      # ─────────────────────────────────────────────────────────────
+      # Verified secrets only; PRs scan base..head.
       - name: TruffleHog (secrets in diff)
         continue-on-error: true
         uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
@@ -489,10 +466,7 @@ jobs:
             ls sbom/ | sed 's/^/- sbom\//'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # Mutable tags were the tj-actions attack vector; flag every non-SHA-pinned uses: line in the
-      # workflows tree. Warn-only initially so the existing baseline does not block PRs.
-      # ─────────────────────────────────────────────────────────────
+      # Mutable tags enabled the tj-actions attack.
       - name: GitHub Actions pinning verifier
         continue-on-error: true
         run: |
@@ -540,9 +514,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # Report requirements lacking hash pins (--require-hashes); conversion is a roadmap item.
-      # ─────────────────────────────────────────────────────────────
+      # Advisory: requirements may lack hash pins.
       - name: Hash-pin verifier (Python requirements)
         continue-on-error: true
         run: |
@@ -606,8 +578,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────
   # ─────────────────────────────────────────────────────────────────────
   pip-scan-packages:
-    # Download (never install) the transitive closure and pattern-scan archives for malicious
-    # payloads pip-audit cannot see. Sharded by load; triton-kernels.txt is git+-only.
+    # Archives are downloaded, never installed; triton-kernels.txt is git+-only.
     name: ${{ matrix.shard.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -624,8 +595,7 @@ jobs:
           - name: 'pip scan-packages :: extras'
             id: extras
             files: 'extras on-demand'
-          # scan_packages.py keeps the first requirement per package name, so each torchcodec line
-          # needs its own shard.
+          # scan_packages.py keeps the first requirement per package name, so each torchcodec line needs its own shard.
           - name: 'pip scan-packages :: audio-torch290'
             id: audio-torch290
             files: 'audio-torch290'
@@ -633,7 +603,6 @@ jobs:
             id: audio-torch280
             files: 'audio-torch280'
     steps:
-      # Egress block: this job only fetches PyPI archives.
       - name: Harden runner (egress block)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -659,8 +628,7 @@ jobs:
         run: python -m pip install --upgrade pip requests packaging
 
       - name: Build filtered requirements set
-        # Same input transform as advisory-audit; `git+` specs are stripped because `pip download`
-        # cannot resolve them.
+        # `git+` specs are stripped because `pip download` cannot resolve them.
         run: |
           mkdir -p audit-reqs
           python <<'PY' > audit-reqs/unsloth-deps.txt
@@ -733,8 +701,7 @@ jobs:
           grep -q "Standalone pre-install package scanner" scripts/scan_packages.py
 
       - name: Scan declared + transitive Python deps
-        # Exits 1 only on non-baselined CRITICAL/HIGH findings (baseline:
-        # scripts/scan_packages_baseline.json). One `pip download` per shard dedups the closure.
+        # Fails only on non-baselined CRITICAL/HIGH findings; one `pip download` per shard dedups the closure.
         env:
           SHARD_FILES: ${{ matrix.shard.files }}
           # "1" = blocking; set "0" to return to advisory.
@@ -793,13 +760,12 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────
   # ─────────────────────────────────────────────────────────────────────
   npm-scan-packages:
-    # Fetch and verify tarballs directly (no npm install); stdlib-only; tarballs are hostile.
+    # Tarballs are hostile: fetch and verify them directly, with no npm install.
     name: npm scan-packages (Unsloth frontend tarballs)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: []
     steps:
-      # Egress: registry.npmjs.org plus GitHub for checkout/setup machinery.
       - name: Harden runner (egress block)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -856,10 +822,7 @@ jobs:
           path: logs-scan-npm.txt
           retention-days: 30
 
-  # ─────────────────────────────────────────────────────────────────────
-  # `npm audit signatures` (advisory) plus check_new_install_scripts.py, which blocks newly
-  # added dependencies that ship install hooks.
-  # ─────────────────────────────────────────────────────────────────────
+  # npm audit signatures is advisory.
   npm-provenance-and-install-scripts:
     name: npm provenance + new install-script diff
     runs-on: ubuntu-latest
@@ -895,7 +858,7 @@ jobs:
         # --ignore-scripts is mandatory: no third-party hook may run here.
         working-directory: studio/frontend
         run: |
-          retry() {  # retry <max-attempts> <command...> with exponential backoff
+          retry() {
             local max="$1"; shift
             local n=1 delay=5
             until "$@"; do

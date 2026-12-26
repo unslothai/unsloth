@@ -86,6 +86,13 @@ try:
 except Exception:
     pass
 
+# Windows: Unsloth's own 4-bit kernels answer for bitsandbytes here too (image pipelines, the checks below).
+try:
+    from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
+    _install_bnb_stand_in()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -2317,6 +2324,7 @@ app.add_middleware(
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
         "X-Unsloth-Refusal",
+        "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
@@ -2759,9 +2767,14 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
 
 @app.get("/api/studio/install-source")
-def studio_install_source(_current_subject: str = Depends(get_current_subject)):
+def studio_install_source(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
     """Return source-aware install metadata without remote update checks."""
-    return get_studio_install_source_status(UNSLOTH_VERSION)
+    return redact_inventory_host_paths(
+        get_studio_install_source_status(UNSLOTH_VERSION), via_api_key = via_api_key
+    )
 
 
 @app.get("/api/studio/update-status")
@@ -3135,6 +3148,14 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
+def _probe_media_gguf_limits() -> dict[str, float]:
+    try:
+        from core.inference.mac_native_route import largest_gguf_gib
+        return largest_gguf_gib()
+    except Exception:  # noqa: BLE001 -- must never fail a status request
+        return {}
+
+
 def _probe_media_cards() -> dict[str, dict]:
     try:
         from core.inference.diffusion_device import (
@@ -3172,15 +3193,18 @@ _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
+_media_gguf_limits: dict[str, float] = {}
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch and torchao; never call from a route that has not already loaded them."""
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
+    global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
+    _media_gguf_limits = _probe_media_gguf_limits()
     return _dense_quant_capability
 
 
@@ -3571,6 +3595,7 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
+        "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
         "media_capabilities_pending": _media_capabilities_pending(),
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
@@ -3727,8 +3752,31 @@ def get_hardware_info(
     )
     from utils.hardware.hardware import _backend_label
 
+    gpu_summary = get_gpu_summary()
+    devices = get_backend_visible_gpu_info().get("devices", []) if include_details else []
+    if not gpu_summary.get("gpu_name"):
+        # No torch GPU (chat-only install): name the cards llama.cpp runs on (#22093).
+        try:
+            inference_devices = _get_cached_system_gpu_info(logger)[1].get("devices", [])
+        except Exception as e:
+            logger.debug("Inference GPU inventory failed: %s", e)
+            inference_devices = []
+        # A shared-memory total is borrowed RAM, not VRAM.
+        dedicated = sorted(
+            (d for d in inference_devices if not d.get("shared_memory")),
+            key = lambda d: d.get("visible_ordinal", 0),
+        )
+        devices = devices or dedicated
+        if dedicated:
+            # No free figure: the LoRA / QLoRA picker reads it, and torch cannot train on this card.
+            gpu_summary = {
+                "gpu_name": dedicated[0].get("name"),
+                "vram_total_gb": dedicated[0].get("memory_total_gb"),
+                "vram_free_gb": None,
+            }
+
     body = {
-        "gpu": get_gpu_summary(),
+        "gpu": gpu_summary,
         "device_backend": _backend_label(get_device()),
         "versions": get_package_versions(),
         **export_capability(),
@@ -3738,7 +3786,6 @@ def get_hardware_info(
         from utils.audio_cpp_update import get_installed_audio_cpp_version
         from utils.llama_cpp_update import get_installed_llama_version
 
-        devices = get_backend_visible_gpu_info().get("devices", [])
         body["gpus"] = [
             {
                 "name": d.get("name"),

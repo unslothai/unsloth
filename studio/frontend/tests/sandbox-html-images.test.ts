@@ -68,6 +68,24 @@ test("no requests for absolute, active, malformed or escaping references", async
   assert.equal(calls, 0);
 });
 
+test("a page asks for its images as the side that wrote it, and names a later one", async () => {
+  const later: string[] = [];
+  const calls: string[] = [];
+  await embedSandboxImages(
+    "<img src=kept.png><img src=big.png>",
+    { sessionId: "project-p1@0\u0000left", file: "index.html" },
+    async (path) => {
+      calls.push(String(path));
+      const response = png();
+      if (String(path).includes("big")) response.headers.set("X-Unsloth-File-Changed", "1");
+      return response;
+    },
+    { onLaterVersion: (name) => later.push(name) },
+  );
+  assert.deepEqual(calls, ["kept", "big"].map((name) => `/api/inference/sandbox/project-p1%400/${name}.png?chat=left`));
+  assert.deepEqual(later, ["big.png"]);
+});
+
 test("missing, oversized and non-image responses leave their references alone", async () => {
   const failures = "<img src=a.png><img src=b.png><img src=c.png><img src=e.png><img src=f.png><img src=g.png>";
   let readText = false;

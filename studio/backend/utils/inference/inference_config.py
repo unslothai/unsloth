@@ -65,20 +65,30 @@ def get_family_inference_params(model_id: str) -> Dict[str, Any]:
     return dict(_FAMILY_DEFAULTS[family]) if family else {}
 
 
-# Qwen4 1-bit and smallest 2-bit quants loop on long outputs; a min_p floor and presence penalty stop that.
-_QWEN4_LOW_BIT_LABEL_RE = re.compile(r"(?:^|[-_./\\:\s])(?:ud-)?(iq1_s|iq1_m|iq2_xxs)(?:$|[-_.\s])")
-_QWEN4_LOW_BIT_SAMPLING = {"min_p": 0.01, "presence_penalty": 1.5}
+# The smallest quants of these families loop on long outputs; a min_p floor and presence penalty stop that.
+_LOW_BIT_SAMPLING = {"min_p": 0.01, "presence_penalty": 1.5}
+_QUANT_LABEL_RE = re.compile(r"(?:^|[-_./\\:@\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)")
+_LOW_BIT_QUANT_RE = re.compile(r"iq1_|iq2_xxs(?:_|$)")
+
+
+def _is_low_bit_quant(*names: Optional[str]) -> bool:
+    """The first name with a quant label decides, and in a path its last label: a file outranks its folders."""
+    for name in names:
+        labels = _QUANT_LABEL_RE.findall(name.lower()) if isinstance(name, str) else []
+        if labels:
+            return _LOW_BIT_QUANT_RE.match(labels[-1]) is not None
+    return False
 
 
 def low_bit_sampling_overrides(
     model_identifier: Optional[str], variant: Optional[str] = None
 ) -> Dict[str, Any]:
-    if not isinstance(model_identifier, str) or get_inference_family(model_identifier) != "qwen4":
+    if not isinstance(model_identifier, str):
         return {}
-    for text in (variant, model_identifier):
-        if isinstance(text, str) and _QWEN4_LOW_BIT_LABEL_RE.search(text.lower()):
-            return dict(_QWEN4_LOW_BIT_SAMPLING)
-    return {}
+    name = _bare_model_id(model_identifier)
+    if get_inference_family(name) != "qwen4" and _qwen_card_thinking(name) is None:
+        return {}
+    return dict(_LOW_BIT_SAMPLING) if _is_low_bit_quant(variant, name) else {}
 
 
 def _has_specific_yaml(model_identifier: str) -> bool:
@@ -194,22 +204,27 @@ _QWEN_CARD_THINKING = {
 }
 
 
+def _bare_model_id(model_id: str) -> str:
+    return unquote(model_id) if model_id.startswith("ollama-manifest:") else model_id
+
+
+def _qwen_card_thinking(name: str) -> Optional[tuple]:
+    family = get_inference_family(name)
+    cards = [card for card in _QWEN_CARD_RE.findall(name.lower()) if card[0] == family]
+    if not cards:
+        return None
+    return _QWEN_CARD_THINKING.get("-".join(cards[-1])) or _QWEN_CARD_THINKING[family]
+
+
 @lru_cache(maxsize = 128)
 def qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
-    if model_id.startswith("ollama-manifest:"):
-        model_id = unquote(model_id)
     base = _QWEN3_THINKING_SAMPLING[thinking]
-    family = get_inference_family(model_id)
-    cards = [card for card in _QWEN_CARD_RE.findall(model_id.lower()) if card[0] == family]
+    name = _bare_model_id(model_id)
+    family = get_inference_family(name)
     if thinking and family and family.endswith("-thinking"):
         return {**base, "temperature": _FAMILY_DEFAULTS[family]["temperature"]}
-    if not thinking or not cards:
-        return base
-    # The last match: a file name outranks its folders.
-    temperature, presence = (
-        _QWEN_CARD_THINKING.get("-".join(cards[-1])) or _QWEN_CARD_THINKING[family]
-    )
-    return {**base, "temperature": temperature, "presence_penalty": presence}
+    card = _qwen_card_thinking(name) if thinking else None
+    return {**base, "temperature": card[0], "presence_penalty": card[1]} if card else base
 
 
 def _clean_sampling_value(field: str, val: Any):
@@ -322,10 +337,11 @@ def resolve_effective_sampling(
             **recommended,
             **_QWEN3_THINKING_SAMPLING[False],
             "presence_penalty": 1.5,
-            **low_bit_sampling_overrides(model_id, variant),
         }
     elif thinking is False and family in ("kimi-k2.5", "kimi-k2.6"):
         recommended = {**recommended, "temperature": 0.6}  # instant mode, as in the Chat UI
+    if thinking is not None:
+        recommended = {**recommended, **low_bit_sampling_overrides(model_id, variant)}
     recommended = {**recommended, **(extra_sampling or {})}
     saved = _saved_sampling(model_id)
     if saved:

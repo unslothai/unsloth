@@ -8,8 +8,10 @@ import io
 import json
 import os
 import sqlite3
+import struct
 import sys
 import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
@@ -3068,6 +3070,23 @@ def test_a_move_across_drives_merges_skips_and_waits(client, tmp_path, monkeypat
     assert _files(old) == [] and _videos() == new.resolve()
 
 
+def test_a_save_that_finishes_right_after_a_pass_is_moved_too(client, tmp_path, monkeypatch):
+    old = _videos()
+    (old / ".late.mp4.tmp").write_text("late")
+    real, passes = library._move_entries, []
+
+    def move_then_finish(source, *args, **kwargs):
+        real(source, *args, **kwargs)
+        passes.append(source)
+        if len(passes) == 2:  # the first pass of the settle window
+            os.replace(old / ".late.mp4.tmp", old / "late.mp4")
+
+    monkeypatch.setattr(library, "_move_entries", move_then_finish)
+    new = tmp_path / "videos"
+    assert _move(client, "videos", str(new)).status_code == 200
+    assert _files(new) == ["late.mp4"] and _files(old) == []
+
+
 def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_path):
     [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
     new = tmp_path / "uploads"
@@ -3871,6 +3890,37 @@ def _stream_url(client, item_id):
 
 def _stream(item_id, token):
     return _app(None).get("/api/library/items/stream", params = {"id": item_id, "token": token})
+
+
+def test_a_long_audio_item_gets_its_bars_from_the_server(client):
+    rate = 8000
+    samples = bytearray()
+    for bar in range(240):
+        level = 32000 if bar == 120 else 8000
+        samples += struct.pack("<h", level) * 100
+    data = io.BytesIO()
+    with wave.open(data, "wb") as writer:
+        writer.setparams((1, 2, rate, 0, "NONE", ""))
+        writer.writeframes(bytes(samples))
+    [song, note, fake] = _upload(
+        client,
+        ("song.wav", data.getvalue(), "audio/wav"),
+        ("note.txt", b"words", "text/plain"),
+        ("fake.mp3", b"not audio at all" * 40, "audio/mpeg"),
+    )
+
+    def peaks(item_id):
+        return client.get("/api/library/items/peaks", params = {"id": item_id})
+
+    bars = peaks(song).json()["peaks"]
+    assert len(bars) == 240
+    assert bars[120] == 1.0 and set(bars[:120] + bars[121:]) == {0.25}
+    assert peaks(note).status_code == 404
+    assert peaks("upload:missing").status_code == 404
+    assert peaks("attachment:m:a").status_code == 404
+    assert peaks(fake).status_code == 400
+    bare = _app(None).get("/api/library/items/peaks", params = {"id": song})
+    assert bare.status_code in (401, 403)
 
 
 def test_audio_and_video_stream_from_a_signed_link_with_ranges(client):

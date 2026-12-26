@@ -12,7 +12,7 @@ import {
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// WebKit re-checks :has() styles document-wide per keystroke, so the hint marks itself.
+// WebKit rechecks :has() document-wide per key, so the hint marks itself.
 const FIELD_ROW = ":is(.diffusion-surface, .hint-on-hover) *";
 
 function useNearFocus(hint: RefObject<HTMLElement | null>): void {

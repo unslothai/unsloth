@@ -65,7 +65,7 @@ def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers)
 
 
 def test_the_measured_classes_are_the_ones_unsloth_changed(answers):
-    """Else the test above sees only what Transformers ships, not Unsloth's patched classes."""
+    """Else only Transformers' classes are seen, not Unsloth's patched ones."""
     assert answers[f"{PATCHED} attention"].startswith("unsloth")
     assert PATCHED not in ROWS_KEPT_APART
 

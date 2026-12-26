@@ -21,6 +21,7 @@ import { SandboxFiles } from "./sandbox-files-view";
 import { folderSession, isSandboxToolResult, type SandboxFile } from "./sandbox-files";
 import { MAX_PICTURES_BELOW_CARD } from "./tool-pictures";
 import { PicturesBelowCard, ToolPictures } from "./tool-ui-python";
+import { useSideSession } from "./use-side-session";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
 import {
@@ -54,7 +55,7 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
     : null;
   const files = structured?.files ?? [];
   const images = structured?.images ?? [];
-  const sessionId = structured ? folderSession(structured) : "";
+  const sessionId = useSideSession(structured ? folderSession(structured) : "");
   const output =
     structured !== null
       ? toolResultText(structured.text)

@@ -206,6 +206,8 @@ from ._utils import (
     _offload_embedding_for_room,
     _prepare_model_for_qat,
     load_layers_to_host,
+    TORCHAO_SWAP_NEEDS_ZOO,
+    block_swap_takes_torchao,
     resolve_model_class,
     resolve_remote_code_model_class,
     attention_class_for_load,
@@ -249,6 +251,7 @@ from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
     fp8_checkpoint_before_peft,
@@ -292,6 +295,7 @@ from ._utils import (
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
+    _loaded_quant_method,
     _bnb_bits_requested,
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
@@ -416,6 +420,7 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from ._gc_load_scope import gc_freeze_during_peft
 from .fp8_to_nf4 import UNSLOTH_FP8_TO_NF4_ATTR
 from .nf4_hybrid import (
     nf4_hybrid_auto_offload_decision,
@@ -635,8 +640,7 @@ _MODALITY_SUB_CONFIGS = (
 
 
 def _align_root_hook_with_input_embeddings(model):
-    """Remote text models may build masks on the root hook's device, so point it at the input embedding's. Not with
-    vision / audio towers: the hook moves every input."""
+    """Point remote models' root hook at the input embedding's device; not with vision/audio towers (moves inputs)"""
     if "transformers_modules" not in (getattr(type(model), "__module__", "") or ""):
         return None
     config = getattr(model, "config", None)
@@ -773,8 +777,7 @@ def _attach_bnb_multidevice_hooks(
 ):
     if fast_inference:
         return
-    # Before the bnb gate: the rebuild happens whatever the quantization.
-    # Not under offload: _embedding_dispatch_device reads this hook to place the ids.
+    # Before the bnb gate: applies to any quantization. Not under offload: _embedding_dispatch_device reads the hook
     if not offload_embedding:
         repaired = _repair_dispatch_hooks(model)
         if repaired:
@@ -1150,7 +1153,8 @@ def _host_offloaded_embeddings(model):
     return [
         module
         for module in model.modules()
-        if getattr(module, "_unsloth_offload_hooks_installed", False)
+        if module.__dict__.get("_unsloth_media_tower_in_ram")  # media_towers.py
+        or getattr(module, "_unsloth_offload_hooks_installed", False)
         and getattr(getattr(module, "weight", None), "device", None) is not None
         and module.weight.device.type == "cpu"
     ]
@@ -1201,12 +1205,26 @@ def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
         if not isinstance(original, property):
             return False
 
+        import weakref
+
+        last = weakref.WeakKeyDictionary()
+
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
-                self, "_unsloth_embedding_on_cpu", False
+            media = getattr(self, "_unsloth_media_in_ram", False)
+            if (
+                media
+                or getattr(self, "_unsloth_embedding_offloaded", False)
+                or getattr(self, "_unsloth_embedding_on_cpu", False)
             ):
+                # The walk passes every tower weight (about 0.6 ms) and generate asks twice per token.
+                media = media and not torch.compiler.is_compiling()
+                param = last[self]() if media and self in last else None
+                if param is not None and param.device.type not in ("cpu", "meta"):
+                    return param.device
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
+                        if media:
+                            last[self] = weakref.ref(param)
                         return param.device
             return original.fget(self)
 
@@ -1307,8 +1325,7 @@ _EXTRA_EMBEDDING_MIN_BYTES = 256 * 2**20
 
 
 def _head_weight_no_decode(out_embed):
-    """A packed head gives its stored tensor: decoding its `.weight` ran out of memory during the load. It is never tied
-    to the input embedding, so identity checks still hold."""
+    """Packed head: give the stored tensor, decoding .weight ran out of memory; never tied, so identity checks hold"""
     if out_embed is None:
         return None
     if getattr(out_embed, "_unsloth_packed_lm_head", False) or getattr(
@@ -2561,8 +2578,7 @@ def _overlay_is_configured(model):
 
 
 def _has_media_token_types(kwargs):
-    """Token-type id values signal media, not their presence: text-only prompts emit the ids too. An `inputs_embeds`
-    request carries no other signal."""
+    """The id values signal media, not their presence (text-only emits ids too); inputs_embeds has no other signal"""
     for name in _TOKEN_TYPE_KWARGS:
         ids = kwargs.get(name)
         if ids is None:
@@ -3414,8 +3430,7 @@ def _compat_tokenizer_dir(
     local_files_only = False,
     revision = None,
 ):
-    """Local folder of a repo's tokenizer-compat/, else None. Qwen4's root tokenizer is tiktoken remote code, which
-    transformers converts without trust_remote_code only from a local folder."""
+    """tokenizer-compat/ folder or None: Qwen4's tiktoken root tokenizer converts without remote code only locally"""
     try:
         from transformers.utils import cached_file
 
@@ -3766,8 +3781,7 @@ def _mxfp4_lora_keeps_experts_packed(
     use_safetensors = None,
     num_layers = None,
 ):
-    """LoRA uses unsloth_zoo's packed MXFP4 experts: native matmul_ogs has no backward. Off under CPU / disk offload,
-    where zoo would dequantize every expert to 16 bit."""
+    """LoRA uses zoo's packed MXFP4 experts (no matmul_ogs backward); not on CPU/disk offload: zoo decodes all to 16b"""
     # In-memory configs carry the QuantizationMethod enum, not a string.
     quant_method = getattr(quant_method, "value", quant_method)
     if full_finetuning or str(quant_method).lower() != "mxfp4":
@@ -5823,6 +5837,12 @@ class FastBaseModel:
             )
         if (
             _offload_layers
+            and _loaded_quant_method(auto_config) == "torchao"
+            and not block_swap_takes_torchao()
+        ):
+            _offload_layers = refuse_block_swap_load(_offload_layers, TORCHAO_SWAP_NEEDS_ZOO)
+        if (
+            _offload_layers
             and not _auto_offload_multi_gpu
             and block_swap_load_device(device_map) is None
         ):
@@ -6269,8 +6289,7 @@ class FastBaseModel:
                 model = _text_trainable_core(
                     model, text_intent = bool(text_only) if text_intent is None else bool(text_intent)
                 )
-                # After extraction, so a discarded vision / audio tower on an older card does not count.
-                # Forced float32 loads bf16 only to cast to float16 later, so pass no dtype here.
+                # After extraction so dropped towers don't count; forced float32 passes no dtype (bf16 is only cast to fp16)
                 check_mixed_gpu_placement(model, None if do_forced_float32 else dtype)
                 # Save the standalone decoder under its own names, not the composite prefix it was read from.
                 _drop_text_only_key_mapping(model, _text_key_mapping)
@@ -7046,8 +7065,7 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
-        # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
-        # The helper reads only the default safetensors: skip loads that selected other weight files.
+        # Restore before post_patch_model upcasts rounded norms; skip other weight files (only default safetensors read)
         if (
             full_finetuning
             and not fast_inference
@@ -7143,6 +7161,7 @@ class FastBaseModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @gc_freeze_during_peft
     @seed_default_lora_init
     def get_peft_model(
         model,
@@ -8043,8 +8062,7 @@ class FastBaseModel:
         except ImportError:
             pass
 
-        # GRPO needs hidden states off here. UNSLOTH_RETURN_LOGITS is left alone: a "1" forced here looks like a user's
-        # own "1" (#3071).
+        # GRPO needs hidden states off; leave UNSLOTH_RETURN_LOGITS: a forced "1" looks like a user's (#3071)
         os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "0"
         if torch_compiler_set_stance is not None:
             torch_compiler_set_stance(stance = "default", skip_guard_eval_unsafe = False)
@@ -8091,7 +8109,7 @@ class FastBaseModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)

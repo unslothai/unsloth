@@ -30,6 +30,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.rag import config, folder_sync, ingestion, reembed, retrieval, store
+from core.rag.page_text import merge_page_text
 from storage import rag_db
 from utils.account_context import (
     OWNER,
@@ -1190,8 +1191,7 @@ def _page_text(
 ) -> str:
     # raw: leading whitespace is content (an empty TSV cell, a code block).
     original = page.text if raw else page.text.strip()
-    scanned = scanned_text.get(page.page_number, "")
-    return scanned if original in scanned else "\n\n".join(filter(None, [original, scanned]))
+    return merge_page_text(original, scanned_text.get(page.page_number, ""))
 
 
 def _length_before(pages: list, texts: dict[int, str], page_number: int) -> int:

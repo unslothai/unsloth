@@ -117,7 +117,7 @@ def _fast_base_model():
             helpers[node.targets[0].id] = node
     stubbed = {
         "_pipeline_keeps_replica": lambda model: False,
-        "enable_fp8_lora": lambda model: [],
+        "enable_fp8_lora_for_training": lambda model: [],
         "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
         "demote_for_training": lambda model: (0, 0),
@@ -221,7 +221,7 @@ def _fast_llama_for_training():
         arm_gradient_checkpointing = lambda model, checkpointing = None: False,
         set_module_gradient_checkpointing = lambda module, flag: None,
         _tensor_parallel_for_training = lambda model: None,
-        enable_fp8_lora = lambda model: [],
+        enable_fp8_lora_for_training = lambda model: [],
         _decode_graphs = types.SimpleNamespace(release_for_training = lambda model: None),
         demote_for_training = lambda model: (0, 0),
     )

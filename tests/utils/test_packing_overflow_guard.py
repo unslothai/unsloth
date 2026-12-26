@@ -39,7 +39,7 @@ def _skips_truncation(packing, strategy):
     return namespace["_f"](packing, SimpleNamespace(packing_strategy = strategy), pack_dataset)
 
 
-# Only plain bfd truncates overflow itself, so pre-truncating is equivalent there.
+# Only plain bfd truncates overflow itself, so pre-truncating is equivalent.
 @pytest.mark.parametrize("strategy", ["wrapped", "bfd_split", "bfd-requeue"])
 def test_overflow_keeping_strategies_skip_early_truncation(strategy):
     assert _skips_truncation(True, strategy) is True

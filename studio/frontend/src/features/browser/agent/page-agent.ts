@@ -60,7 +60,7 @@ export type AgentAnswer = {
   doc?: string;
 };
 
-/** evaluate: native views splice the script in past the CSP as `run`; the proxied frame compiles it. */
+/** evaluate: native views splice `run` in past the CSP; the proxied frame compiles it. */
 export type PageAgent = {
   run: (command: Record<string, unknown>) => Record<string, unknown>;
   evaluate: (id: string, doc: unknown, run: () => unknown) => Record<string, unknown>;
@@ -96,7 +96,7 @@ export function installPageAgent(): PageAgent {
     "spinbutton",
     "treeitem",
   ]);
-  // Mirrors gate.ts; this function ships as source and can't import it.
+  // Mirrors gate.ts; ships as source, so no import.
   const SECRET = /\b(current-password|new-password|one-time-code|cc-[a-z-]+)\b/i;
   const SECRET_NAME = /\b(password|passcode|card ?number|cvc|cvv|security code|ssn|social security)\b/i;
   const TEXT_INPUTS = new Set([
@@ -294,7 +294,7 @@ export function installPageAgent(): PageAgent {
       if (text.trim()) return clean(text, max);
     }
     const field = el as HTMLInputElement;
-    // field.labels searches the whole page, which is slow on large pages.
+    // field.labels searches the whole page, slow on large ones.
     const labels = el.id || el.closest("label") ? field.labels : null;
     if (labels?.length) {
       const text = Array.from(labels)
@@ -473,7 +473,6 @@ export function installPageAgent(): PageAgent {
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((word) => b.includes(word));
   const kept = (before: string[], now: string[]) => before.filter((word) => now.includes(word)).length;
   const FIELD_ROLES = new Set(["textbox", "searchbox", "password", "combobox", "slider", "spinbutton", "file-input"]);
-  // Row words tell records apart only for controls named alike.
   let named = new Map<string, Words>();
   const remember = (el: Element, role: string, called: string) => {
     if (FIELD_ROLES.has(role)) return;
@@ -558,7 +557,7 @@ export function installPageAgent(): PageAgent {
     let bufferKeepsLines = false;
     let bufferCode = false;
     let overflow = false;
-    // Tracked apart: calling endsWith on a long concatenated buffer for every line is quadratic.
+    // Tracked apart: endsWith on a long buffer for every line is quadratic.
     let lineOpen = false;
     // Counts collapsed length, so the budget stop never cuts text that fits.
     let bufferChars = 0;
@@ -692,7 +691,6 @@ export function installPageAgent(): PageAgent {
           flush();
           if (shown && started) {
             const left = budget - used - 1;
-            // A whole field value would crowd out later controls.
             const room = el === root ? left : Math.min(left, FIELD_CHARS);
             let line = elementLine(el, role, room);
             const fits = line.length <= room;
@@ -760,7 +758,7 @@ export function installPageAgent(): PageAgent {
       }
       const block = BLOCK.test(style.display);
       const codeLine = block && inPre > 0;
-      // Code lines share one buffer, so off-screen or unsized lines must stop here.
+      // Code lines share a buffer: stop off-screen or unsized ones here.
       if (codeLine && !(shown && sized(rect))) return;
       const ariaRole = el.getAttribute("role")?.trim().split(/\s+/)[0] ?? "";
       // A row holding block content is layout, read line by line.
@@ -886,7 +884,6 @@ export function installPageAgent(): PageAgent {
   const openDialog = (): Element | null =>
     Array.from(document.querySelectorAll("dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]")).filter(drawn).pop() ?? null;
 
-  // Scrolling down resumes where the view was cut, not past text never shown.
   let leftOff: WeakRef<Element> | null = null;
   let resume: WeakRef<Element> | null = null;
   const snapshot = (fullPage: boolean, ref?: string): Record<string, unknown> => {
@@ -919,7 +916,7 @@ export function installPageAgent(): PageAgent {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hits: string[] = [];
     const links: string[] = [];
-    // Apply the snapshot's hiding rules, so search can't leak hidden text.
+    // Snapshot's hiding rules, so search can't leak hidden text.
     const visible = (el: Element) => {
       if (!sized(el.getBoundingClientRect())) return false;
       for (let node: Element | null = el; node; node = parentOf(node)) if ((node as HTMLElement).hidden === true || ariaHidden(node)) return false;
@@ -991,7 +988,7 @@ export function installPageAgent(): PageAgent {
       ? { x: command.x, y: command.y }
       : null;
 
-  // A closed shadow root hides cursor moves from observers; style via CSSOM, as CSP may block <style>.
+  // Closed shadow root hides cursor moves from observers; style via CSSOM, as CSP may block <style>.
   const cursor = (() => {
     const SVG = "http://www.w3.org/2000/svg";
     const IDLE_MS = 4000;
@@ -1058,10 +1055,10 @@ export function installPageAgent(): PageAgent {
       shown = false;
       return parts;
     };
-    // Put the cursor in the topmost modal, popover or fullscreen element; a popover of its own could block clicks.
+    // Cursor goes in the top layer element; its own popover could block clicks.
     const layer = (): Element => {
       let top: Element | null = document.fullscreenElement;
-      // Queried apart: a selector this engine doesn't know would void the other.
+      // Queried apart: an unknown selector would void the other.
       for (const selector of ["dialog:modal", ":popover-open"]) {
         try {
           const open = document.querySelectorAll(selector);
@@ -1129,7 +1126,7 @@ export function installPageAgent(): PageAgent {
       },
     };
   })();
-  /** Where an action will land, taken before it runs, as a click can remove its own target. */
+  /** Aim before acting, as a click can remove its own target. */
   const aimAt = (command: Record<string, unknown>): Point | null => {
     const op = command.op;
     if (op !== "click" && op !== "type" && op !== "select" && op !== "pointer") return null;
@@ -1206,7 +1203,7 @@ export function installPageAgent(): PageAgent {
       formHasPassword: passwords.length > 0,
       formPasswordFilled: passwords.some((field) => field.value !== ""),
       submits,
-      // The panel gates the label of the option choose() will pick, not the model's words.
+      // The panel gates the option choose() will pick, not the model's words.
       ...(el instanceof HTMLSelectElement && typeof value === "string"
         ? { option: clean(findOption(el, value)?.text ?? "", 200) }
         : {}),
@@ -1343,7 +1340,7 @@ export function installPageAgent(): PageAgent {
   const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]";
   const pressAt = (el: Element, at: Point, expect?: unknown, sig?: unknown) => {
     hoverTo(el, at);
-    // A hover handler can open an overlay or rewire the target, so check again.
+    // Hover handlers can change the target.
     if (expect && stillAt(at, expect, sig) !== el) {
       throw new AgentError("the page changed under that point; take a screenshot to see it again.");
     }
@@ -1555,7 +1552,7 @@ export function installPageAgent(): PageAgent {
 
   const setValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    // The prototype's setter, so frameworks that wrap the element's own setter see the change.
+    // Prototype setter, so frameworks wrapping the element's setter see it.
     Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1924,7 +1921,7 @@ export function installPageAgent(): PageAgent {
           return {
             ok: true,
             quietMs: Math.round(performance.now() - lastMutation),
-            // Omitted where nothing counts requests (native views), so a wait can't take that for none open.
+            // Omitted in native views, which count no requests; 0 would read as none open.
             ...(typeof pending === "function" ? { requests: Number(pending(since)) || 0 } : {}),
             title: document.title,
             ...view(),

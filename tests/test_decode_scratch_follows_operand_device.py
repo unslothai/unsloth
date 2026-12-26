@@ -33,7 +33,7 @@ def _record_empty(monkeypatch, module_name):
 
 
 def _run(fn, *args, **kwargs):
-    # The fakes only carry what the allocation prologue reads; later code may fail.
+    # The fakes only serve the allocation prologue; later code may fail.
     try:
         fn(*args, **kwargs)
     except _Stop:

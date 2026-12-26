@@ -252,7 +252,7 @@ test("adopting a connected model takes the chat's saved Thinking", () => {
   );
   assert.match(
     page,
-    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? store\.reasoningEnabled\)\s*: store\.reasoningEnabled;/,
+    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? liveThinking\)\s*: liveThinking;/,
   );
   assert.equal(page.match(/: adoptedThinking\s*: true\s*: adoptedThinking,/g)?.length, 2);
 });

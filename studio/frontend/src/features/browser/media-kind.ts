@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Avoids file-kind.ts's chat import.
+// Avoids file-kind.ts chat import.
 
 export type Media = "image" | "video" | "audio";
 

@@ -65,7 +65,7 @@ def test_4bit(tensors, monkeypatch):
     assert BNB._nf4_lora_add(layer, x) is None
     monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0])
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
-    # A training step compiles its blocks: there is no limit while they are traced, so no guard on the rows.
+    # No row limit while blocks are traced, so no guard on rows.
     monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     for name, value in dict(_TRACE = True, _CACHEABLE = True, _TRACE_BF16 = True).items():
@@ -115,7 +115,7 @@ def test_detaching_the_int8_base_removes_it(tensors):
     "card, linear, forward, lora_add",
     [
         ((12, 0), "auto", True, True),
-        ((8, 6), "auto", False, True),  # bitsandbytes >= 0.50 keeps its forward here
+        ((8, 6), "auto", False, True),  # bitsandbytes >= 0.50 keeps its forward
         ((8, 6), "0", False, False),
         ((7, 0), "auto", False, False),
     ],

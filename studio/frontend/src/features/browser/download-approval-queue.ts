@@ -16,7 +16,7 @@ export type DownloadRequest = {
   label: string;
   name: string;
   dangerous: boolean;
-  /** From the agent's tab, so another file's answer never settles it. */
+  /** Agent's tab: another file's answer never settles it. */
   agent: boolean;
   resolve: (allow: boolean) => void;
 };

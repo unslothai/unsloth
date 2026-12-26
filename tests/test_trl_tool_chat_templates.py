@@ -99,7 +99,7 @@ def test_training_template_follows_the_matching_family(patched):
 
 
 def test_repaired_template_keeps_the_training_family_of_its_original(patched):
-    from unsloth.import_fixes import _repaired_chat_template
+    from unsloth._chat_template_repairs import repaired_chat_template
     _, originals = patched
     known = {
         value
@@ -107,13 +107,13 @@ def test_repaired_template_keeps_the_training_family_of_its_original(patched):
         if name.endswith("_chat_template")
         and not name.endswith("_training_chat_template")
         and isinstance(value, str)
-        and _repaired_chat_template(value) != value
+        and repaired_chat_template(value) != value
     }
     if not known:
         pytest.skip("this TRL knows no template that Unsloth repairs")
     for template in known:
         want = originals["get_training_chat_template"](_tokenizer(template))
-        got = trl_utils.get_training_chat_template(_tokenizer(_repaired_chat_template(template)))
+        got = trl_utils.get_training_chat_template(_tokenizer(repaired_chat_template(template)))
         assert got == want
 
 

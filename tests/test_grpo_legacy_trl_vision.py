@@ -121,6 +121,7 @@ class _Trainer:
 def _run_legacy(processor_output, inputs, completion_ids):
     import torch
 
+    from unsloth._row_tools import row_template_options
     from unsloth.models.rl_replacements import (
         _unsloth_grpo_clean_video_prompts,
         _unsloth_grpo_image_cell,
@@ -136,6 +137,7 @@ def _run_legacy(processor_output, inputs, completion_ids):
     namespace = {
         "torch": torch,
         "_unsloth_grpo_vision_inputs": _unsloth_grpo_vision_inputs,
+        "_unsloth_row_template_options": row_template_options,
         "_unsloth_grpo_image_cell": _unsloth_grpo_image_cell,
         "_unsloth_grpo_clean_video_prompts": _unsloth_grpo_clean_video_prompts,
         "_unsloth_grpo_video_inputs": _unsloth_grpo_video_inputs,

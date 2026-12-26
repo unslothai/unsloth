@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CPU stands in for the Radeon; RDNA kernels are replaced by reference maths."""
+"""CPU stands in for the Radeon; reference maths replaces RDNA kernels."""
 
 from __future__ import annotations
 

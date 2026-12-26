@@ -35,6 +35,7 @@ def _tagged(tag, body):
 
 @pytest.fixture
 def counters(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
     monkeypatch.setattr(hw, "_rocm_win_counter_cache", {}, raising = False)
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(gpu_query, "enabled", lambda: True)

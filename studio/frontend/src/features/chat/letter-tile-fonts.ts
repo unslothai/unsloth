@@ -13,7 +13,7 @@ async function settled(fonts: TileFonts, { family, letter }: TileText) {
   await fonts.ready;
 }
 
-/** Repaints after late fonts load, waiting once per font: awaiting fonts.ready each time froze WebKitGTK (#24580). */
+/** Waits once per font: awaiting fonts.ready each time froze WebKitGTK (#24580). */
 export function createFontRepaint(
   repaint: () => void,
 ): (fonts: TileFonts | undefined, drawn: readonly TileText[]) => void {

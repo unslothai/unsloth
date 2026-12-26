@@ -220,7 +220,6 @@ def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
 
 
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
-    """Zoo's generated module wraps the function in torch.compile."""
     import functools
 
     model = _tiny_qwen3_moe()
@@ -273,7 +272,7 @@ def _aux_and_router_grads(model, mask):
 @pytest.mark.parametrize("masked", [False, True])
 def test_installed_into_the_causal_lm_forward(monkeypatch, masked):
     model = _tiny_qwen3_moe()
-    # Unsloth's fused forward runs in a copy of the modeling module's globals.
+    # Unsloth's fused forward runs in a copy of the modeling globals.
     scope = _forward_globals(model)
     original = scope["load_balancing_loss_func"]
     mask = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]) if masked else None

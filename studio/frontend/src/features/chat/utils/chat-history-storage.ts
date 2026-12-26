@@ -99,7 +99,7 @@ export function registerNewThreadIdSource(
   };
 }
 
-function isPendingNewThread(threadId: string): boolean {
+export function isPendingNewThread(threadId: string): boolean {
   if (writtenThreadIds.has(threadId)) return false;
   for (const source of newThreadIdSources) {
     if (source() === threadId) return true;
@@ -292,7 +292,7 @@ function sortMessages(messages: MessageRecord[]): MessageRecord[] {
 }
 
 export function isExpectedBackgroundChatStorageError(error: unknown): boolean {
-  // Match the transport marker, not the copy text, which may change.
+  // Match the marker, not the copy text.
   if (
     error instanceof Error &&
     (error as { unslothTransportFailure?: boolean }).unslothTransportFailure ===
@@ -912,7 +912,7 @@ function orStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   return Promise.race([work, stopped]).finally(() => signal.removeEventListener("abort", stop));
 }
 
-/** The saved reply or undefined; retries, then throws, so a failed read never passes as "not saved". */
+/** Undefined means not saved; a failed read retries, then throws. */
 export async function getSettledReply(
   threadId: string,
   messageId: string,

@@ -2502,6 +2502,17 @@ def _local_pipeline_component_is_complete(
     )
 
 
+def _names_a_share(spec: Sequence[Any]) -> bool:
+    from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+    source = spec[2] if len(spec) >= 3 and isinstance(spec[2], dict) else {}
+    repos = (source.get("pretrained_model_name_or_path"), source.get("repo"))
+    return (
+        any(isinstance(repo, str) and is_network_share(repo.strip()) for repo in repos)
+        and not private_sources_allowed()
+    )
+
+
 def local_pipeline_components_are_complete(
     root: Path | str,
     filename: str,
@@ -2537,15 +2548,14 @@ def local_pipeline_components_are_complete(
     twin_only = False
     try:
         for name, spec in payload.items():
-            if (
-                name.startswith("_")
-                or not isinstance(spec, (list, tuple))
-                or len(spec) < 2
-                or not (isinstance(spec[0], str) and isinstance(spec[1], str))
-            ):
+            if name.startswith("_") or not isinstance(spec, (list, tuple)):
                 continue
             if name in {"", ".."} or "\\" in name or Path(name).name != name:
                 return False
+            if _names_a_share(spec):
+                return False
+            if len(spec) < 2 or not (isinstance(spec[0], str) and isinstance(spec[1], str)):
+                continue
             if (
                 name in excluded_components
                 or name in unloaded
@@ -2692,6 +2702,28 @@ def _diffusers_package_has_file(relative: str) -> Optional[bool]:
     if not locations:
         return None
     return any((Path(location) / relative).is_file() for location in locations)
+
+
+def diffusers_model_source(class_name: str) -> Optional[str]:
+    """The model's source without the slow diffusers import. Empty: no such model here; None: ask the class itself."""
+    if "diffusers" in sys.modules:
+        return None
+    try:
+        for location in importlib.util.find_spec("diffusers").submodule_search_locations:
+            exported = (Path(location) / "__init__.py").read_text(encoding = "utf-8")
+            if class_name not in exported:
+                return "" if "_import_structure" in exported else None
+            models = Path(location) / "models"
+            table = (models / "__init__.py").read_text(encoding = "utf-8")
+            for module, names in re.findall(
+                r'_import_structure\["([\w.]+)"\][^\[\n]*\[([^\]]*)\]', table
+            ):
+                if f'"{class_name}"' in names:
+                    source = (models / f"{module.replace('.', '/')}.py").read_text(encoding = "utf-8")
+                    return source if f"class {class_name}(" in source else None
+    except Exception:  # noqa: BLE001 -- the caller imports diffusers instead
+        pass
+    return None
 
 
 _DIFFUSERS_MAIN_PIN = Path(__file__).resolve().parents[2] / "requirements" / "diffusers-main.txt"
@@ -3022,6 +3054,15 @@ _SD_CPP_REQUANTABLE_TE_REPOS = frozenset(
 
 
 def sd_cpp_text_encoder_quant() -> Optional[str]:
+    tag = _picked_text_encoder_quant()
+    if tag is None:
+        from .diffusion_memory import small_windows_radeon_pc
+        if small_windows_radeon_pc():
+            return "Q4_K_M"
+    return tag
+
+
+def _picked_text_encoder_quant() -> Optional[str]:
     raw = (os.environ.get(SD_CPP_TEXT_ENCODER_QUANT_ENV) or "").strip().lower()
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
@@ -3044,7 +3085,7 @@ _SD_CPP_TEXT_ENCODER_CACHED_ORDER = ("BF16", "Q8_0", "Q4_K_M")
 
 def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str) -> tuple[str, ...]:
     """Cached Q8_0 / Q4_K_M from older builds also serve cache-only loads, unless the TE quant env var is set."""
-    if sd_cpp_text_encoder_quant() is not None:
+    if _picked_text_encoder_quant() is not None:
         return ()
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()
@@ -3054,7 +3095,8 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
         for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        if tag != match.group(1)
+        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
+        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
     )
 
 

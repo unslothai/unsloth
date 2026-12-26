@@ -2,11 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which test files of a suite a pull request can affect, and the fewest jobs that run them.
-
-The nightly and main runs of distributed-cpu-ci.yml and core-repo-tests-ci.yml record which functions of unsloth/ every
-test file runs, in every process (tests/_shared/ran_record.py). `merge` joins those records, `plan` compares a pull
-request with them. Anything the record does not cover, and any error here, runs the test file or everything."""
+"""Plans the test files a change can affect; what the record does not cover, or any error, runs them."""
 
 from __future__ import annotations
 
@@ -29,7 +25,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-# Suite: its workflow, and the jobs whose test files it plans ("floor": the same files at the lowest pins).
+# Suite: its workflow and planned jobs ("floor": the same files at the lowest pins).
 SUITES = {
     "distributed": (
         ".github/workflows/distributed-cpu-ci.yml",
@@ -71,7 +67,7 @@ LOADED = re.compile(
 )
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Harmless where the module loads, as written: wrapping decorators, and calls that cannot fail without arguments.
+# Harmless at module load: decorators that only wrap, and calls that cannot fail without arguments.
 DECORATORS = set(
     "property staticmethod classmethod functools.cache functools.lru_cache functools.cached_property "
     "abc.abstractmethod contextlib.contextmanager torch.no_grad() torch.inference_mode()".split()
@@ -88,10 +84,7 @@ class Everything(Exception):
 
 
 def units(source: str, layout = None) -> dict:
-    """{key: (hash, names it uses, names it binds)}; "f:" a function, "c:" a class body, "i:" an import, "s:" another
-    module statement ("s:!" one that binds no name). Comments, docstrings and positions do not count, and a nested
-    function is a unit of its own. Among the names, "!load" marks what can do more than bind a name where the module
-    loads and "!x.y" the module an import takes. `layout` gets (key, the if / try branches around it) in order."""
+    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement"""
     out, place = {}, []
     ready = {
         *dir(builtins),
@@ -297,7 +290,7 @@ def _without_docstring(body: list) -> list:
 
 
 def _pure(n) -> bool:
-    """Whether a statement or expression at module level is known to only make a value and not to fail."""
+    """Whether a module-level statement or expression is known to only make a value and not to fail."""
     if isinstance(n, ast.Assign):
         for t in n.targets:
             pairs = isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple)
@@ -397,7 +390,6 @@ def _number(n) -> bool:
 
 
 def _in_stdlib(module: str, name: str) -> bool:
-    """Whether the standard library has a module and, unless empty, a name in it."""
     top = module.split(".")[0]
     if top not in sys.stdlib_module_names or top in ("this", "antigravity"):
         return False
@@ -426,7 +418,7 @@ def _signature(n, lazy: bool, known) -> list:
 
 
 def _plain_type(n) -> bool:
-    """Whether an annotation or a base takes only built-in names, torch.Tensor and the like, or the standard library."""
+    """Whether an annotation or base uses only built-in, known torch or standard library names."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
     if isinstance(n, ast.Attribute):
         return ast.unparse(n) in known or _pure(n)
@@ -514,7 +506,7 @@ class Git:
         return self._units[blob]
 
     def moved(self, before: str, after: str) -> bool:
-        """Whether the module statements both versions have come in another order or under another if / try."""
+        """Whether module statements in both versions changed order or moved under another if / try."""
         old, new = [], []
         for blob, layout in ((before, old), (after, new)):
             units(self.run("cat-file", "blob", blob), layout)
@@ -530,7 +522,6 @@ class Git:
         return self._words[blob]
 
     def names(self, blob) -> set:
-        """Every name the file uses, and those of the modules it imports."""
         if blob not in self._names:
             names = set().union(*(unit[1] for unit in self.units(blob).values()))
             self._names[blob] = names.union(*(n[1:].split(".") for n in names if n[0] == "!"))
@@ -548,12 +539,8 @@ class Git:
         ]
 
 
-# The record
-
-
 class Record:
-    """What each test file ran, turned around: function -> the test files that ran it. A test file of the floor pins
-    is "floor:tests/x.py"."""
+    """function -> the test files that ran it; a test file of the floor pins is "floor:tests/x.py"."""
 
     def __init__(self, data: dict, words: dict):
         self.units, self.blobs = data["units"], data["blobs"]
@@ -604,7 +591,7 @@ class Record:
                 self.methods[f"{path}:{function}"].add(name)
 
     def named(self, name: str, path: str) -> set:
-        """The tests with a file, their own or a helper, that names both something of a module and the module."""
+        """The tests with a file, their own or a helper, that names both the module and something in it."""
         module = _module(path)
         found = {i for i, words in self.texts.items() if name in words and module in words}
         tests = {test for test in self.files if not found.isdisjoint(self.takes.get(test, ()))}
@@ -622,13 +609,11 @@ class Record:
 
 
 def _bound(units: dict) -> set:
-    """The names a module has."""
     names = {name for unit in units.values() for name in unit[2]}
     return names | {key[2:] for key in units if key[0] in "fc" and "." not in key}
 
 
 def _module(path: str) -> str:
-    """The name an import has for a file."""
     return Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
 
 
@@ -639,7 +624,6 @@ def select(
     record: Record,
     suite: str = "distributed",
 ) -> set:
-    """The recorded test files a change from base to head can affect."""
     workflow, patterns = SUITES[suite][0], _trigger_paths(suite)
     changed, tests = git.changed(base, head), set()
     queue = []
@@ -657,8 +641,7 @@ def select(
         return record.imported.get(f"{path}:<module>", set()) | record.of_module.get(path, set())
 
     def safe_import(unit, others, added):
-        """Whether an import cannot fail or run anything: names the standard library has, or the end of an import from
-        a module of unsloth/ that `others`, the imports after the change, still take."""
+        """Whether an import cannot fail or act: stdlib names, or an unsloth module that `others` still import."""
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
             top = origin.split(".")[0]
             if top and top != "unsloth":
@@ -725,7 +708,7 @@ def select(
     tests |= set().union(*record.programs.values())
     if not queue and not names:
         return tests
-    # Merged after the record: such a function may call what this change touches, and no test is known to run it.
+    # Functions merged after the record may call what this change touches, and no test is known to run them.
     newer = {
         (path, key)
         for path, blob in tree.items()
@@ -752,7 +735,6 @@ def select(
         imported = all("i:" + name in git.units(tree.get(path)) for path in paths)
 
         def taken(unit):
-            """Whether an import takes something from one of the changed files."""
             return package or any(stems & set(n[1:].split(".")) for n in unit[1] if n[0] == "!")
 
         for path, blob in tree.items():
@@ -773,8 +755,7 @@ def select(
                     names[name].add(path)  # from .module import *: the name is this file's too
 
     def climb(path, name):
-        """Queues the newer units that lead to a function, through any chain of callers. Past its callers a name
-        links by itself only when one file defines it and it has several words: `forward` or `strip` are everywhere."""
+        """Past direct callers a name links by itself only if one file defines it and it has several words."""
         todo = [(path, name, 0)]
         while todo:
             path, name, depth = todo.pop()  # 0: the function, 1: its callers, 2: theirs and so on
@@ -856,7 +837,7 @@ def select(
 
 
 def _with_helpers(git: Git, commit: str, record: Record) -> None:
-    """Adds to the words of each test file those of the files of tests/ it takes, and of the ones they take."""
+    """Adds to each test file's words those of the tests/ helpers it takes, transitively."""
     files, of = collections.defaultdict(list), git.tree(commit)
     for path, blob in of.items():
         if path.startswith("tests/") and path.endswith(".py"):
@@ -895,7 +876,6 @@ def _loaders(changed: str, record: Record) -> set:
 
 
 def _requirements() -> set:
-    """The requirement files the install step reads."""
     found, todo = set(), [REQUIREMENTS + "studio.txt"]
     while todo:
         path = todo.pop()
@@ -1029,7 +1009,7 @@ def pack_files(
     prefix = "affected",
     most = None,
 ) -> list:
-    """Matrix entries for tests/_shared/file_processes.py: whole files, the longest first, in jobs of equal length."""
+    """Matrix entries for tests/_shared/file_processes.py: whole files, longest first, in jobs of equal length."""
     cost = {path: seconds.get(path, UNKNOWN_SECONDS) + FILE_SECONDS for path in tests}
     if not cost:
         return []
@@ -1138,8 +1118,7 @@ def plan(
 
 
 def merge(folder: str, out: str) -> None:
-    """Joins the shards' records. A test file counts only when all of it ran and passed in every part, in jobs whose
-    recorder had no error."""
+    """A test file counts only when all of it ran and passed in every part, in jobs whose recorder had no error."""
     packs = []
     for path in sorted(glob.glob(f"{folder}/**/*.json.gz", recursive = True)):
         with gzip.open(path, "rt", encoding = "utf-8") as f:

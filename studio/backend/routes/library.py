@@ -498,6 +498,28 @@ async def get_item_stream_url(
     return {"url": f"/api/library/items/stream?{query}"}
 
 
+@router.get("/items/peaks")
+async def get_item_peaks(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    from core.inference import audio_inputs, audio_peaks
+
+    id = _from_caller(id)
+
+    def _read() -> list[float]:
+        if not (_stream_type(id) or "").startswith("audio/"):
+            raise LookupError(id)
+        with library.open_item(id) as item:
+            return audio_peaks.file_peaks(item.handle)
+
+    try:
+        return {"peaks": await audio_peaks.limited(_read)}
+    except audio_inputs.AudioInputError as exc:
+        raise HTTPException(status_code = exc.status, detail = exc.detail) from None
+    except (LookupError, ValueError):
+        raise HTTPException(status_code = 404, detail = "Item not found")
+
+
 @router.api_route("/items/stream", methods = ["GET", "HEAD"])
 async def stream_item(
     request: Request,

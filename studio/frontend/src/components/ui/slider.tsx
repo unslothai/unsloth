@@ -4,6 +4,7 @@
 import { Slider as SliderPrimitive } from "radix-ui";
 import * as React from "react";
 
+import { useTouchSlide } from "@/hooks/use-touch-slide";
 import { cn } from "@/lib/utils";
 
 const THUMB_SIZE_PX = 20;
@@ -16,6 +17,32 @@ function getThumbInBoundsOffset(width: number, percent: number) {
   if (percent >= 100) return -halfWidth;
 
   return halfWidth - (percent / halfPercent) * halfWidth;
+}
+
+function SliderSurface(props: React.ComponentProps<"span"> & { "data-orientation"?: string }) {
+  const slide = useTouchSlide(props, props["data-orientation"] === "vertical");
+  return (
+    <span
+      {...props}
+      {...slide}
+      onPointerDown={(event) => {
+        slide.onPointerDown(event);
+        event.nativeEvent.preventDefault();
+      }}
+    />
+  );
+}
+
+function SliderRoot({ children, className, ...props }: React.ComponentProps<typeof SliderPrimitive.Root>) {
+  return (
+    <SliderPrimitive.Root
+      asChild={true}
+      className={cn("data-horizontal:touch-pan-y data-vertical:touch-pan-x", className)}
+      {...props}
+    >
+      <SliderSurface>{children}</SliderSurface>
+    </SliderPrimitive.Root>
+  );
 }
 
 type SliderProps = React.ComponentProps<typeof SliderPrimitive.Root> & {
@@ -86,7 +113,7 @@ function Slider({
         : `calc(${fillPercent}% + ${getThumbInBoundsOffset(thumbWidth, fillPercent)}px)`;
 
   return (
-    <SliderPrimitive.Root
+    <SliderRoot
       data-slot="slider"
       defaultValue={defaultValue}
       value={value}
@@ -95,7 +122,7 @@ function Slider({
       orientation={orientation}
       onValueChange={handleValueChange}
       className={cn(
-        "data-horizontal:min-h-(--slider-thumb-size) data-vertical:min-h-40 data-vertical:min-w-(--slider-thumb-size) relative flex w-full touch-none items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:w-auto data-vertical:flex-col",
+        "data-horizontal:min-h-(--slider-thumb-size) data-vertical:min-h-40 data-vertical:min-w-(--slider-thumb-size) relative flex w-full items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:w-auto data-vertical:flex-col",
         className,
       )}
       {...props}
@@ -134,8 +161,8 @@ function Slider({
           className="ring-(--slider-fill)/30 relative z-10 size-(--slider-thumb-size) rounded-full bg-(--slider-thumb) shadow-(--slider-thumb-shadow) block shrink-0 select-none cursor-pointer disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-4 focus-visible:outline-hidden"
         />
       ))}
-    </SliderPrimitive.Root>
+    </SliderRoot>
   );
 }
 
-export { Slider };
+export { Slider, SliderRoot };

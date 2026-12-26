@@ -7,6 +7,7 @@ import logging
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -120,8 +121,28 @@ def read_memory() -> str:
     return raw.decode("utf-8", errors = "ignore")
 
 
-def write_memory(text: str) -> str:
-    body = text.replace("\r\n", "\n").strip()
+class MemoryChanged(ValueError):
+    pass
+
+
+_replace_lock = threading.Lock()
+
+
+def _memory_body(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def write_memory(text: str, *, base: Optional[str] = None) -> str:
+    body = _memory_body(text)
+    with _replace_lock:
+        if base is not None and _memory_body(read_memory()) not in (_memory_body(base), body):
+            raise MemoryChanged(
+                "Custom instructions were changed somewhere else. Load the latest text and try again."
+            )
+        return _write_memory(body)
+
+
+def _write_memory(body: str) -> str:
     data = (body + "\n").encode("utf-8") if body else b""
     limit = max_agents_md_bytes()
     if len(data) > limit:

@@ -70,7 +70,7 @@ export interface ChatPreferencesState {
   setNotifyWhenReplyFinishes: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
-  /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
+  /** New chat composer height, 0 (top) to 100 (bottom). */
   newChatComposerPosition: number;
   setNewChatComposerPosition: (value: number) => void;
   showTurnNavigation: boolean;

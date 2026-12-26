@@ -8,7 +8,7 @@ import os
 import re
 from bisect import bisect_right
 from collections import Counter
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import accumulate, zip_longest
 from statistics import median
 from typing import NamedTuple
@@ -18,6 +18,7 @@ from . import store
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
 _NUMBER_CELL = re.compile(r"(?:^|[,;\t|])[^\w,;\t|]{0,20}\d")
+_LEADING_DIGIT = re.compile(r"\W*\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _DATE = re.compile(r"\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b|\d{1,2}:\d\d\b")
 _CODE = re.compile(r"[\d()+/:.\s-]*\d")
@@ -37,7 +38,7 @@ def _cells(line: str, delimiter: str | None) -> list[str]:
         except csv.Error:
             return []
     # Passages are stripped, so a row whose first cell is empty starts at the separator.
-    return [cell.strip() for cell in re.sub(r"^\| ", " | ", line).split(" | ")]
+    return [cell.strip() for cell in (f" {line}" if line.startswith("| ") else line).split(" | ")]
 
 
 def _is_count(cell: str) -> bool:
@@ -50,6 +51,8 @@ def _is_date(cell: str) -> bool:
 
 
 def _kind(cell: str) -> str:
+    if not _LEADING_DIGIT.match(cell):
+        return ""
     if _is_count(_UNIT.sub("", cell.strip("<>~≈≤≥*† "))):
         return "number"
     return "date" if _is_date(cell) else ""
@@ -57,6 +60,38 @@ def _kind(cell: str) -> str:
 
 def _is_amount(cell: str) -> bool:
     return _kind(cell) == "number" and not _YEAR.fullmatch(cell)
+
+
+def _amount_in_row(delimiter: str | None) -> str:
+    """Finds a cell that `_is_amount`, such as $12.00, "1,234" or 5 kg, without splitting the row.
+
+    Misses rare spellings, never the other way round.
+    """
+
+    def amount(digits: str, end: str) -> str:
+        return (
+            rf"(?!(?:19|20)\d\d{end})[-+]?[$€£¥]?\d{digits}*"
+            rf"(?: ?[%$€£¥]|(?<=\d) ?[^\W\d_]{{1,4}})?{end}"
+        )
+
+    if not delimiter:
+        return rf"(?:\| )?(?:[^|\n]* \| )*?{amount('[0-9.,]', r'(?: [|] |$)')}"
+    mark = re.escape(delimiter)
+    plain = amount("[0-9.]" if delimiter == "," else "[0-9.,]", rf" ?(?:{mark}|$)")
+    quoted = amount("[0-9.,]", rf'"(?:{mark}|$)')
+    return rf'(?:(?:"[^"\n]*"|[^"{mark}\n]*){mark})*?(?: ?{plain}|"{quoted})'
+
+
+class _Row(NamedTuple):
+    cells: list[str]
+    kinds: list[str]
+
+
+# Consecutive rows of words are compared with the same rows below them.
+@lru_cache(maxsize = 16)
+def _parsed(line: str, delimiter: str | None) -> _Row:
+    cells = _cells(line, delimiter)
+    return _Row(cells, list(map(_kind, cells)))
 
 
 class _Table(NamedTuple):
@@ -145,16 +180,18 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
     )
 
 
-def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
+def _names_over_numbers(row: _Row, below: _Row) -> list[str]:
     # A date over a date, or a year over a year, is a row; over a number it can be a column name.
     named = [
         cell
-        for cell, value in zip(row, below)
+        for cell, kind, value, value_kind in zip(*row, *below)
         if cell
-        and _kind(value)
-        and (_kind(cell) != "number" or (_YEAR.fullmatch(cell) and not _YEAR.fullmatch(value)))
-        and not (_is_date(cell) and _is_date(value))
+        and value_kind
+        and not (kind == value_kind == "date" or (_is_date(cell) and _is_date(value)))
+        and (kind != "number" or (_YEAR.fullmatch(cell) and not _YEAR.fullmatch(value)))
     ]
+    if not named:
+        return []
     lowered = {cell.lower() for cell in named}
     if len(lowered) < len(named) or lowered & _MISSING:
         return []
@@ -200,33 +237,41 @@ class _Sheet:
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
         end = rf" ?(?:{mark}|$)"
         cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*{end})[^{mark}\n]*"
-        worded = re.compile(rf"^{cell}(?:{mark}{cell})*$", re.MULTILINE)
+        worded = re.compile(
+            rf"^(?={cell}(?:{mark}{cell})*$)(?!{_amount_in_row(self.delimiter)})", re.MULTILINE
+        )
         for match in worded.finditer(text, self.tables[0].body):
             i = bisect_right(self.starts, match.start()) - 1
-            row = self._row(i) or self.broken.get(i) or []
-            if (
-                match.start() < self.tables[-1].body
-                or sum(map(bool, row)) < 2
-                or any(map(_is_amount, row))
+            if match.start() < self.tables[-1].body:
+                continue
+            if i in self.broken:
+                row = _Row(self.broken[i], list(map(_kind, self.broken[i])))
+            else:
+                row = _parsed(self.lines[i], self.delimiter)
+            if sum(map(bool, row.cells)) < 2 or (
+                "number" in row.kinds and any(map(_is_amount, row.cells))
             ):
                 continue
-            shared = _shares_name(row, names)
+            shared = _shares_name(row.cells, names)
             if shared and self._add_table(i):
                 names = self.tables[-1].names
             elif shared or (self.tables[-1].names and self._ends_table(i, row)):
                 self.tables.append(_Table(self.starts[i], self.starts[i + 1], "", [], 0, []))
 
-    def _ends_table(self, i: int, row: list[str]) -> bool:
+    def _ends_table(self, i: int, row: _Row) -> bool:
         # The rows below can be broken up by a line break in a cell, or miss their numbers.
         k = bisect_right(self._with_numbers, i)
-        found = (_names_over_numbers(row, self._row(j)) for j in self._with_numbers[k : k + 3])
+        if k == len(self._with_numbers):
+            return False
+        below = (_parsed(self.lines[j], self.delimiter) for j in self._with_numbers[k : k + 3])
+        found = (_names_over_numbers(row, other) for other in below)
         named = next(filter(None, found), [])
         if len(named) != 1:
             return bool(named)
         # One word over a number can be a remark such as "closed", which other rows have too.
         name = named[0]
         known = any(name in table.names for table in self.tables)
-        return known or self._held_by[row.index(name), name] < 2
+        return known or self._held_by[row.cells.index(name), name] < 2
 
     @cached_property
     def _with_numbers(self) -> list[int]:

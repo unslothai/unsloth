@@ -240,7 +240,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1010"),
             patch.object(stack_mod, "_installed_rocm_wheel_family", return_value = None),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -278,7 +277,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(
                 stack_mod, "_multiarch_device_pack_installed", return_value = not pack_missing
             ),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -312,7 +310,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1151"),
             patch.object(stack_mod, "_multiarch_device_pack_installed", return_value = True),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):

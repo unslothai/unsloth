@@ -15,6 +15,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
+from utils.account_context import is_owner_context
 from utils.paths.sensitive import is_sensitive_path_component
 
 LIST_MAX_ENTRIES = 500
@@ -332,17 +333,24 @@ def _git_env(root: str) -> dict:
     return env
 
 
+class GitUnconfinable(PermissionError):
+    pass
+
+
 def _account_confinement():
-    """A managed account's git runs under its tools' confinement."""
-    if os.name == "nt":
+    """A managed account's git runs under its tools' confinement, or not at all."""
+    if is_owner_context():
         return None
     try:
         from core.inference.tool_confinement import account_confinement
         from core.inference.tools import _SANDBOX_SITE_DIR
         confinement = account_confinement(_SANDBOX_SITE_DIR)
-    except Exception:
-        return None
-    return confinement if confinement is not None and confinement.confines else None
+    except Exception as exc:
+        # The account can point .git at any repository the server can read.
+        raise GitUnconfinable(
+            "Git is unavailable for this account: this host cannot confine it to your workspace."
+        ) from exc
+    return confinement if confinement.confines else None
 
 
 def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
