@@ -514,17 +514,16 @@ def test_numeric_match_reads_latex_digit_group_commas():
     assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
 
 
-def test_numeric_match_requires_digits_around_latex_fraction_commas():
+def test_numeric_match_requires_three_digits_after_a_latex_group_comma():
     completions = [
-        r"\frac{1,,000}{4}",
-        r"\frac{1,}{2}",
-        r"\frac{1}{2,,000}",
-        r"\frac{1}{2,}",
-        r"\frac{1,000}{4}",
-        r"\frac{1}{2,000}",
+        r"(1{,}2)",
+        r"1,\!23",
+        r"1{,}2345",
+        r"\frac{1{,}000}{4}",
+        r"\frac{1}{2,\!000}",
     ]
-    answers = ["250", "0.5", "0.0005", "0.5", "250", "0.0005"]
-    assert _score({"type": "numeric_match"}, completions, answers) == [0, 0, 0, 0, 1, 1]
+    answers = ["12", "123", "12345", "250", "0.0005"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [0, 0, 0, 1, 1]
 
 
 def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
