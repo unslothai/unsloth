@@ -1212,6 +1212,14 @@ class TestStudioRocmGgufOnTheGpu:
         # install.sh falls back to the CPU bundle on a failed Vulkan install
         assert "assert m.get('backend') == 'vulkan'" in body
 
+    def test_audio_cpp_is_installed_as_the_vulkan_bundle(self):
+        body = self._body()
+        install = body[
+            body.index(". /etc/unsloth-rocm-build") : body.index("bash install.sh --local")
+        ]
+        assert "UNSLOTH_AUDIO_CPP_ACCELERATOR=vulkan" in install, install
+        assert "audio.cpp/UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json" in body
+
     def test_the_radv_driver_is_installed(self):
         body = self._body()
         apt = re.search(r"apt-get install -y --no-install-recommends \\\n\s+([^\n]+)", body).group(

@@ -1133,6 +1133,11 @@ _start_studio_venv_replacement() {
         _VENV_ROLLBACK_DIR=""
         return 1
     fi
+    for _dd_dist in "$_candidate"/lib/python*/site-packages/data_designer-*.dist-info; do
+        if [ -d "$_dd_dist" ]; then
+            export UNSLOTH_DATA_RECIPES_PREFETCH=1
+        fi
+    done
     # Clear rollback state before deleting so a signal cannot restore a half-deleted backup.
     if [ "${_NO_ROLLBACK:-false}" = true ]; then
         _VENV_ROLLBACK_ACTIVE=false
@@ -5839,8 +5844,7 @@ get_torch_index_url() {
             echo "[WARN] Details: studio/ROCM_RDNA2_APU.md. Override with UNSLOTH_TORCH_INDEX_URL if you want ROCm anyway." >&2
             echo "$_base/cpu"; return
         fi
-        # end of the miscomputing-arch gate -- tests/sh/test_rocm_bad_arch_gate.sh lifts
-        # the block between the header comment above and this line, so keep both exact.
+        # end of the miscomputing-arch gate (tests match these words; keep them)
         # RDNA 1 / Polaris / gfx1153 / gfx90c (Renoir-Barcelo iGPU) read fine and still have no wheels: no pytorch.org tag and no
         # AMD per-arch index carries their kernels (at most the opt-in multi-arch index does), so the generic tag below installed a multi-GB
         # torch that faults on its first GPU op (#8529). Only when EVERY probed arch is one, so
