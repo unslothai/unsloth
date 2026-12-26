@@ -2068,7 +2068,7 @@ def _pp_training_step(
     # All dp replicas start a window or none does: a buffering replica runs no collective until the last batch.
     ga = int(getattr(self.args, "gradient_accumulation_steps", 1) or 1)
     start = window is None and ga > 1 and _fold_requested()
-    plan_pieces(self, stage, input_ids.shape[1], ga if start else 1)
+    plan_pieces(self, stage, input_ids.shape[1], ga if start else 1, padded = documents is None)
     side = {} if documents is not None else extra
     if window is not None or (
         start and _dp_agree(stage, _foldable(self, stage, input_ids, side, n), 0)

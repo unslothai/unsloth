@@ -166,6 +166,59 @@ def test_the_longest_row_of_the_dataset_must_fit(lengths, max_length, want, monk
     assert pp_env.resolve_microbatches(stage, 4)[0] == want
 
 
+@pytest.mark.parametrize(
+    "length, padded, want",
+    [
+        (100, True, 1),
+        (2048, True, 4),  # a collator that pads every batch to a fixed width
+        (2048, False, 1),  # packed documents: the batch is as long as all of its tokens
+    ],
+)
+def test_the_width_a_collator_pads_to_must_fit(length, padded, want, monkeypatch):
+    import torch.distributed as dist
+    from datasets import Dataset
+    from unsloth.models import pp_env, pp_pieces
+
+    monkeypatch.setattr(dist, "all_reduce", lambda *a, **k: None)
+    monkeypatch.setattr(pp_pieces, "_applies", lambda stage: True)
+    monkeypatch.setattr(pp_pieces, "_tokens_that_fit", lambda stage, config: 900)
+    monkeypatch.setattr(pp_env, "_comm_device", lambda stage: torch.device("cpu"))
+    parts = types.SimpleNamespace(decoder = None, layers = [torch.nn.Linear(8, 8)])
+    stage = _stage(parts = parts, start = 0, end = 1, group = None)
+    data = Dataset.from_dict({"input_ids": [[1] * 100] * 8})
+    args = types.SimpleNamespace(per_device_train_batch_size = 4, max_length = 2048)
+    trainer = types.SimpleNamespace(args = args, model = None, train_dataset = data, eval_dataset = None)
+    pp_pieces.plan_pieces(trainer, stage, length, padded = padded)
+    assert pp_env.resolve_microbatches(stage, 4)[0] == want
+
+
+@pytest.mark.parametrize(
+    "targets, fused, whole",
+    [(["q_proj"], "1", False), (["q_proj", "lm_head"], "1", True), (["q_proj"], "0", True)],
+)
+def test_logits_are_reserved_where_the_loss_needs_them_whole(targets, fused, whole, monkeypatch):
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from unsloth.models import pp_pieces
+
+    monkeypatch.setenv("UNSLOTH_PP_FUSED_CE", fused)
+    monkeypatch.setattr(pp_pieces, "_usable_bytes", lambda stage: 64 * GIB)
+    config = LlamaConfig(
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        vocab_size = 4096,
+        tie_word_embeddings = False,
+    )
+    model = get_peft_model(LlamaForCausalLM(config), LoraConfig(r = 4, target_modules = targets))
+    parts = types.SimpleNamespace(inner = model.get_base_model())
+    stage = types.SimpleNamespace(is_last = True, parts = parts, module = model)
+    state = sum(12 * p.numel() for p in model.parameters() if p.requires_grad)
+    each = 512 * 32 + (10 * 4096 if whole else 0)
+    assert pp_pieces._tokens_that_fit(stage, config) == (62 * GIB - state) // each
+
+
 def test_a_second_trainer_on_the_model_plans_for_its_own_rows(monkeypatch):
     import torch.distributed as dist
     from datasets import Dataset

@@ -4,6 +4,8 @@
 """Micro-batches per pipeline step when UNSLOTH_PP_MICROBATCHES is unset, chosen once per trainer before its first step
 (a later change compiles the layers again)."""
 
+import os
+
 import torch
 
 # Multiply-adds worth one more launch of a layer; mixtures of experts launch more kernels.
@@ -63,17 +65,25 @@ def _usable_bytes(stage):
     return usable_cuda_bytes(stage.device) if stage.device.type == "cuda" else 0
 
 
+def _whole_logits(inner):
+    from .fused_label_smoothing import output_head_not_fusable
+    from .pp_native import _is_causal_lm_loss
+
+    head = getattr(inner, "lm_head", None)
+    off = os.environ.get("UNSLOTH_PP_FUSED_CE", "1").strip().lower() in ("0", "false", "no", "off")
+    return (
+        off
+        or head is None
+        or not _is_causal_lm_loss(getattr(inner, "loss_function", None))
+        or output_head_not_fusable(head)
+    )
+
+
 def _tokens_that_fit(stage, config):
     """Tokens of one micro-batch the free memory takes for sure: 512 bytes per hidden unit and token in one layer
     (256 values of 2 bytes, measured up to 200), the logits if the loss needs them whole, gradients, optimizer state."""
-    from .pp_native import _is_causal_lm_loss
-
-    inner = stage.parts.inner
     each = 512 * config.hidden_size
-    if stage.is_last and not (
-        getattr(inner, "lm_head", None) is not None
-        and _is_causal_lm_loss(getattr(inner, "loss_function", None))
-    ):
+    if stage.is_last and _whole_logits(stage.parts.inner):
         each += 10 * config.vocab_size
     state = sum(12 * p.numel() for p in stage.module.parameters() if p.requires_grad)
     return max(0, _usable_bytes(stage) - state - _RESERVE) // each
@@ -95,6 +105,7 @@ def plan_pieces(
     stage,
     length,
     batches = 1,
+    padded = True,
 ):
     stage.__dict__[_PLAN] = trainer.__dict__.get(_PLAN)
     if _PLAN in trainer.__dict__:
@@ -108,6 +119,8 @@ def plan_pieces(
 
     rows = int(getattr(trainer.args, "per_device_train_batch_size", None) or 0)
     longest, usual = (_row_tokens(trainer, rows, length) if rows else None) or (0, 0)
+    if padded and longest:
+        longest = max(longest, length)  # a collator may pad further than the longest row
     config = getattr(stage.parts.decoder, "config", None)
     layers = stage.parts.layers[stage.start : stage.end]
     each = max((layer_work(layer, config) for layer in layers), default = 0.0)
