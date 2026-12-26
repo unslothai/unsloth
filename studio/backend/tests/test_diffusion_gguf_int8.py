@@ -64,9 +64,18 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
     [
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B", "flux-2-klein-4b-Q4_K_M.gguf", True),
         ("flux.2-klein", None, "flux-2-klein-4b-Q4_K_M.gguf", True),
-        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", False),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", True),
         # the download plan asks before the base is known
-        ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", False),
+        ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", True),
+        ("flux.2-klein", None, "flux-2-klein-base-9b-Q4_K_M.gguf", False),
+        # the KV model takes the 9B's text encoder and VAE, so only its own name tells it apart
+        (
+            "flux.2-klein",
+            "black-forest-labs/FLUX.2-klein-9B",
+            "flux-2-klein-9b-kv-Q4_K_M.gguf",
+            False,
+        ),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9b-kv", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
         # either name is enough, whatever the other one says
@@ -77,6 +86,20 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
 )
 def test_a_family_member_without_compared_pictures_runs_as_stored(family, base, gguf_name, taken):
     assert gi8.takes(_BY_NAME[family], _target(), gguf_name, base) is taken
+
+
+@pytest.mark.parametrize(
+    "gguf_name, repo, own_base, taken",
+    [
+        ("m-Q4_K_M.gguf", "x/FLUX.2-klein-9B-GGUF", None, True),
+        ("m-Q4_K_M.gguf", "x/FLUX.2_klein_9b_KV-GGUF", None, False),
+        ("m-Q4_K_M.gguf", "x/some-files", "black-forest-labs/FLUX.2-klein-9b-kv", False),
+        ("klein-9b-kv-Q4_K_M.gguf", "x/some-files", None, False),
+    ],
+)
+def test_klein_9b_kv_beside_the_stock_9b_base_runs_as_stored(gguf_name, repo, own_base, taken):
+    fam, base = _BY_NAME["flux.2-klein"], "black-forest-labs/FLUX.2-klein-9B"
+    assert gi8.takes(fam, _target(), gguf_name, base, repo, own_base) is taken
 
 
 @pytest.mark.parametrize(
