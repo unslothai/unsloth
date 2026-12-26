@@ -153,7 +153,12 @@ def pipeline_parallel_env_apply(model, layout):
         from .ep_native import ep_env_apply, ep_env_size
 
         if ep_env_size() > 1:  # the experts of this stage's blocks, over the stage's ranks
+            import torch.distributed as dist
+
             ep_env_apply(model)
+            split = [None] * dist.get_world_size()
+            dist.all_gather_object(split, stage.expert_parallel > 1)
+            stage.shared_experts = any(split)
     return stage
 
 
@@ -362,7 +367,7 @@ def replica_refusal(stage, what):
             "UNSLOTH_PP_KEEP_REPLICA=0). Save the adapter (model.save_pretrained / PipelineParallel.save_adapter) "
             f"and run `{what}` on one GPU.{hint}"
         )
-    if stage.tp_mesh is not None or stage.dp_mesh is not None or stage.expert_parallel > 1:
+    if stage.tp_mesh is not None or stage.dp_mesh is not None or stage.shared_experts:
         dim = (
             "tensor parallel (UNSLOTH_TP_SIZE)"
             if stage.tp_mesh is not None

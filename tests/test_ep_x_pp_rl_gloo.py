@@ -22,6 +22,7 @@ GRPO = dict(
 # Every arm samples by the prompt, not by its rank's seed. The batch with the widest prompts ends after 3 tokens.
 _ROLLOUTS = """
 from unsloth.models import pp_driver
+from unsloth.models.pp_env import replica_refusal
 pp_driver.PipelineDriver._parts = lambda self, tokens: 2 if tokens % 8 else 4
 if four:  # 4-bit experts compute in bf16, which rounds each rank's part of a sum: float32 shows the layout alone
     for name, module in list(sys.modules.items()):
@@ -83,7 +84,10 @@ def _compare(
     run = pp_gloo_train.RUN
     for anchor, code in (
         ("trainer.train(", _ROLLOUTS),
-        ("times = times,", "rollouts = rollouts, "),
+        (
+            "times = times,",
+            "rollouts = rollouts, refusal = stage and replica_refusal(stage, 'generate'), ",
+        ),
     ):
         assert run.count(anchor) == 1, anchor
         run = run.replace(anchor, code + anchor)
@@ -93,6 +97,8 @@ def _compare(
     args = args or {}
     [one] = train(str(tmp_path), "one", path, args = dict(args, gradient_accumulation_steps = 2), **kw)
     four = train(str(tmp_path), "four", path, "ep=2,pp=2", 4, args = args, **kw)
+    # Every rank refuses to rebuild the whole model, or the others wait for it.
+    assert all("UNSLOTH_EP_SIZE" in (r["refusal"] or "") for r in four)
     drivers = [r for r in four if "stage 1 / 2" in r["stage"]]
     assert len(drivers) == 2 and drivers[0]["driver"]["backwards"] > 0
     for got in drivers:
@@ -124,9 +130,9 @@ def test_grpo_matches_one_process(family, bits, tmp_path, monkeypatch):
 
 def test_grpo_with_experts_in_the_first_stage_only(tmp_path, monkeypatch):
     """The last stage samples and cuts the batches: it has to keep step with its replica for the first one's experts."""
-    _, drivers = _compare(
-        tmp_path, monkeypatch, "qwen3_moe", "grpo", 5e-6, GRPO, dense = (2, 3), timeout = 400
-    )
+    kw = dict(dense = (1, 2, 3), timeout = 400)
+    _, drivers = _compare(tmp_path, monkeypatch, "qwen3_moe", "grpo", 5e-6, GRPO, **kw)
+    assert not any("experts" in name for d in drivers for name in d["weights"])
     widths = [[len(r[0]) for r in d["rollouts"]] for d in drivers]
     assert widths[0] != widths[1], widths
 

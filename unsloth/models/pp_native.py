@@ -2860,6 +2860,8 @@ class PipelineParallel:
         self.dp_mesh = None  # set by shard_model (FSDP2 over the data parallel dimension)
         # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
+        # Any stage's experts are split over its ranks, not only this one's; it may hold dense layers alone.
+        self.shared_experts = False
         self._kept = (
             None  # PPConfig.keep_replica: [(container, key, module, stub)] of the other stages
         )
