@@ -452,15 +452,15 @@ def _doc_column(key: str) -> str:
     return key
 
 
-def _gold_options(value, top = True):
+def _gold_options(value, top = True, *, strip = True):
     # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
     if value is None:
         # an absent answer, not the word "None"
         return []
     if isinstance(value, list):
-        options = [o for item in value if item is not None for o in _gold_options(item, False)]
+        options = [o for item in value for o in _gold_options(item, False, strip = strip)]
         return options or ([str(value)] if top else [])
-    return [str(value).rstrip()]
+    return [str(value).rstrip() if strip else str(value)]
 
 
 # the task's scorer; doc_to_target is a callable because lm-eval parses bracketed template results as lists
@@ -469,7 +469,8 @@ GOLD_OPTIONS
 
 def doc_to_target(row):
     value = row[TARGET_KEY]
-    return value if isinstance(value, list) else str(value)
+    # lm-eval takes the first option as the few-shot answer and expects a string.
+    return _gold_options(value, strip = False) if isinstance(value, list) else str(value)
 
 
 def process_results(doc, results):
