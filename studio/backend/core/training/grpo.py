@@ -158,7 +158,7 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
@@ -431,6 +431,14 @@ def _exact_match(spec: dict) -> Callable:
     return reward
 
 
+def _uses_scientific_notation(text: str) -> bool:
+    """Only the number being graded counts, not earlier steps in the solution."""
+    last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
+    if last and "e" in last.lower():
+        return True
+    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -453,7 +461,7 @@ def _numeric_match(spec: dict) -> Callable:
             limit = tolerance
             # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
             if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
-                _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
+                _uses_scientific_notation(reference) or _uses_scientific_notation(text)
             ):
                 limit = tolerance * abs(want)
             scores.append(1.0 if abs(got - want) <= limit else 0.0)
