@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Faster MiniMax-H3 video VAE encode/decode: Triton GroupNorm/SiLU/pad, RMSNorm/rope/SwiGLU fusions
-and tile batching around Diffusers' own matmuls/convs; UNSLOTH_H3_VAE_FAST=0 disables all;
-int8_decoder runs on the default / max tiers (UNSLOTH_H3_VAE_INT8=0 keeps it float, =1 adds it to eager);
-CUDA or ROCm + Triton; ROCm and MPS also take the exact single-frame encoder lowering, else stock. HIP has no
-round-to-nearest multiply / add intrinsics, so there the two rounding kernels use plain multiply / add launched with
-enable_fp_fusion=False (no fma contraction: the same rounding), and the INT8 decoder stays off (no libdevice.rint)."""
+"""Faster MiniMax-H3 video VAE (CUDA/ROCm + Triton; MPS: single-frame encode only); UNSLOTH_H3_VAE_FAST=0: off"""
 
 from __future__ import annotations
 
@@ -28,8 +23,7 @@ H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
 # "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
 H3_VAE_INT8_QUANT_CARD_ENV = "UNSLOTH_H3_VAE_INT8_QUANT_ON_CARD"
 _QUANT_CARD_SLACK_BYTES = 1 << 30
-# "0": batched tile decode keeps every tile for diffusers' _stitch_tiles (only with the canvas off: by default the
-# tiles are composited into one canvas, diffusion_vae_canvas).
+# "0" keeps every tile for diffusers' _stitch_tiles; read only with the canvas off.
 H3_VAE_STREAM_STITCH_ENV = "UNSLOTH_H3_VAE_STREAM_STITCH"
 # sha256[:16] of the mirrored AutoencoderKLMiniMaxH3._stitch_tiles source (0.42.1).
 _STITCH_TILES_SHA = frozenset({"ae481626afa30528"})
@@ -1374,8 +1368,7 @@ _STITCH_KNOWN: dict = {}
 
 
 class _TileStitcher:
-    """With the canvas off (``UNSLOTH_DIFFUSION_VAE_CANVAS=0``), ``_stitch_tiles`` one tile at a time: keeps only the ORIGINAL neighbour strips the stock blend reads (copies,
-    so each decoder batch is freed), fills one row buffer at a time and joins the rows at the end; bit-identical."""
+    """With the VAE canvas off, stitches tile by tile, copying only the original strips the blend reads; bit-identical."""
 
     __slots__ = (
         "vae",
@@ -1656,15 +1649,13 @@ def _quantize_int8_weight(w: Any, hadamard: Any) -> tuple:
 
 
 def _host_quant_card(weights: list) -> Optional[Any]:
-    """The CUDA card that quantizes a decoder kept in system RAM (an offloaded or streamed load), or None for the CPU:
-    about 0.5 GB of card memory for a few seconds. Never raises."""
+    """The CUDA card that quantizes a decoder kept in system RAM, or None for the CPU."""
     try:
         if _env(H3_VAE_INT8_QUANT_CARD_ENV) in _FALSE or not weights:
             return None
         import torch
 
-        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32 (process-wide, another load may set it); fp32
-        # weights would not
+        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32; fp32 weights would not.
         if any(
             w.device.type != "cpu" or w.dtype not in (torch.float16, torch.bfloat16)
             for w in weights
@@ -1696,8 +1687,7 @@ def _release_card_scratch() -> None:
 
 
 def _stage_int8(linears: list, group: int, card: Any) -> list:
-    """``(linear, codes, scales, rotated)`` per Linear, on the weight's own device; ``card`` only computes, one weight
-    at a time."""
+    """Results stay on the weight's own device; card only computes."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -1725,8 +1715,7 @@ def _stage_int8(linears: list, group: int, card: Any) -> list:
 
 
 def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> int:
-    """Quantize decoder block Linears to ConvRot W8A8, leaving ``keep_blocks`` float. Every weight is quantized
-    before any module is touched, so a failure leaves the decoder fully float. Returns the bytes freed."""
+    """Quantizes every weight before touching a module, so a failure leaves the decoder float."""
     import torch
 
     decoder = getattr(vae, "decoder", None)
@@ -1965,8 +1954,7 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
 
 
 def _stacked_conv3d(conv: Any, x: Any, stack_bytes: int) -> Any:
-    """The causal ``conv`` over ``x`` as Conv2d, the ``kt`` input frames of each output frame laid side by side as
-    channels: MIOpen's float32 Conv3d unfolds the whole input first. Not float16: its latents are 1000 times less exact."""
+    """Causal conv as Conv2d, kt frames as channels: MIOpen's float32 Conv3d unfolds the whole input first."""
     import torch
     import torch.nn.functional as F
 
@@ -2048,8 +2036,7 @@ def _install_rocm_stacked_encoder(vae: Any) -> int:
 
 
 def _rocm_pitch_decoder(vae: Any) -> Any:
-    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
-    Windows is opt-in: HIP stages ~4 GiB of host pages."""
+    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights."""
     pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
     if pitch_env in _FALSE or not _on_rocm():
         return None
@@ -2325,8 +2312,7 @@ def h3_vae_u8_sink_enabled() -> bool:
 
 
 def h3_sink_decode_ok(vae: Any) -> bool:
-    """True when ``vae._decode`` is the stock 0.42.1 loop with nothing layered over it on the instance (a Sol decoder,
-    an OOM ladder or a test double keeps the full-clip decode)."""
+    """True when vae._decode is the stock 0.42.1 loop with no instance override."""
     if vae is None or "_decode" in getattr(vae, "__dict__", {}):
         return False
     cls = type(vae)
@@ -2344,8 +2330,7 @@ def h3_sink_decode_ok(vae: Any) -> bool:
 
 
 def _sink_layout(vae: Any, latent_frames: int) -> tuple:
-    """(pad_tokens, num_chunks, frames): the 0.42.1 loop's padding and chunk count, and the frame count it returns
-    when every clip of ``n`` latent frames decodes to ``n * temporal_compression_ratio`` frames."""
+    """(pad_tokens, num_chunks, frames) of the diffusers 0.42.1 loop, if n latent frames decode to n * ratio frames."""
     tcs = int(vae.tokens_chunk_size)
     drop = int(vae.config.token_drop)
     ratio = int(vae.temporal_compression_ratio)
@@ -2389,10 +2374,7 @@ def h3_sink_frames(vae: Any, latent_frames: int) -> int:
 
 
 def h3_sink_decode(vae: Any, z: Any, sink: Any) -> Any:
-    """``AutoencoderKLMiniMaxH3._decode`` (diffusers 0.42.1) that hands each finished chunk to ``sink.put(chunk,
-    offset)`` instead of keeping it: only the cross-fade overlap (a copy, so its clip is freed) stays on the device.
-    ``sink.begin(frames, clip)`` sees the first clip; it returns False to decline, and then this is the stock loop.
-    Returns a (1, C, frames, H, 0) placeholder once ``sink.finish()`` ran, else the full clip."""
+    """Mirrors diffusers 0.42.1 _decode; returns a zero-width placeholder once sink.finish() ran."""
     import torch
 
     tokens_chunk_size = vae.tokens_chunk_size

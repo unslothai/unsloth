@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gc.freeze setup heap in outermost train() (nested calls no-op) and after its first step;
-unfreeze on exit unless caller already froze; UNSLOTH_GC_FREEZE=0 / UNSLOTH_GC_FREEZE_AFTER_STEP=0."""
+"""Freeze the setup heap during the outermost train(), unless the caller already froze it."""
 
 import functools
 import gc
@@ -27,7 +26,6 @@ _ACTIVE_TRAINERS = []
 
 
 def active_trainer():
-    """The innermost Trainer.train in progress, else None."""
     for ref in reversed(_ACTIVE_TRAINERS):
         trainer = ref()
         if trainer is not None:
@@ -36,7 +34,6 @@ def active_trainer():
 
 
 def active_trainer_state():
-    """TrainerState of the innermost Trainer.train in progress, else None."""
     return getattr(active_trainer(), "state", None)
 
 
@@ -109,8 +106,6 @@ def _first_step_callback():
 
 
 class unsloth_gc_train_scope:
-    """Context manager: `gc.collect(); gc.freeze()` on the outermost entry, `gc.unfreeze()` on exit."""
-
     __slots__ = ()
 
     def __enter__(self):
@@ -123,7 +118,6 @@ class unsloth_gc_train_scope:
 
 
 def patch_trainer_train_gc_scope(trainer_class):
-    """Wrap `trainer_class.train` once so every call runs inside `unsloth_gc_train_scope`."""
     original_train = trainer_class.__dict__.get("train")
     if original_train is None or getattr(original_train, "_unsloth_gc_train_scope", False):
         return False

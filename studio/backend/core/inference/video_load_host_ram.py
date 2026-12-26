@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host RAM a video load leaves for its first render: the host weights its first onloads pin and Inductor's compile
-workers. On Wan 2.2 5B (int8, whole-module offload, 16 GB card) the pins, the pageable copies they replaced (kept by
-glibc until the render's end trim) and 32 compile workers stacked to ~35 GiB of anonymous + pinned memory through the
-first render, so a 32 GB host swaps. The workers are sized here to what the pins leave; the pin path trims its heap.
-
-``UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM=0`` keeps Inductor's own compile worker count.
-
-When the largest mapped component would pass the pin gate with no workers alive, the workers are sized with the
-gate's reserve so they cannot leave that pin short (a pageable text encoder re-reads GiBs per new prompt).
-``UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM=0`` sizes with the host reserve only.
-"""
+"""Sizes Inductor's compile workers so they leave host RAM to pin weights such as the text encoder."""
 
 from __future__ import annotations
 
@@ -20,12 +10,11 @@ from typing import Any, Optional
 
 COMPILE_POOL_HOST_RAM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM"
 COMPILE_POOL_PIN_ROOM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM"
-# RssAnon of one Inductor compile worker (a fresh interpreter importing torch + Triton): 32 workers held 12 GiB on a
-# 192-CPU host (torch 2.13), ~375 MiB each; rounded up.
+# RssAnon of one worker, rounded up.
 COMPILE_WORKER_MIB = 400
 _MIB = 1 << 20
 _capped_to: Optional[int] = None
-# Inductor's compile_threads before the first cap (None = decided at its first compile), restored when a load fits.
+# Inductor's compile_threads before the first cap; None = decided at its first compile.
 _original_threads: Any = None
 
 
@@ -34,7 +23,6 @@ def _env_off(name: str) -> bool:
 
 
 def _file_mapped_ranges() -> list:
-    """Sorted (start, end) of this process's regular-file mappings (mmapped checkpoints); [] off Linux."""
     out = []
     try:
         with open("/proc/self/maps", "r", encoding = "utf-8", errors = "replace") as fh:
@@ -43,7 +31,7 @@ def _file_mapped_ranges() -> list:
                 if len(parts) < 6:
                     continue
                 path = parts[5].strip()
-                # pinned chunks map /dev/nvidia* or /dev/zero; memfd / SysV segments are shared memory, not a file
+                # Pinned chunks map /dev/nvidia* or /dev/zero; memfd and SysV segments are shared memory.
                 if not path.startswith("/") or path.startswith(("/dev/", "/memfd:", "/SYSV")):
                     continue
                 start, end = parts[0].split("-", 1)
@@ -55,9 +43,7 @@ def _file_mapped_ranges() -> list:
 
 
 def mapped_host_mib(modules: Any) -> int:
-    """MiB of ``modules``' host weights read from a file mapping (a checkpoint mmap): page cache the dense load
-    needs beside it that ``MemAvailable`` still counts as free. Weights already in anonymous memory are 0 here (the
-    available reading has them); each storage once; 0 off Linux."""
+    """MiB of mmapped host weights: MemAvailable still counts this page cache as free."""
     import bisect
 
     ranges = _file_mapped_ranges()
@@ -88,8 +74,7 @@ def mapped_host_mib(modules: Any) -> int:
 
 
 def _host_storages(tensor: Any, depth: int = 0) -> list:
-    """CPU storages behind ``tensor``. A traceable subclass (torchao int8 / fp8 weights) has no storage of its own:
-    its packed inner tensors hold the mapped bytes."""
+    """A traceable subclass (torchao int8 / fp8) has no storage of its own; its inner tensors do."""
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
         try:
@@ -115,8 +100,7 @@ def compile_workers_for_host(
     reserve_mib: int,
     worker_mib: int = COMPILE_WORKER_MIB,
 ) -> Optional[int]:
-    """Compile workers that fit beside the pins still to come and the reserve, when fewer than ``current``; None keeps
-    Inductor's count (it fits, or the host or the count is unreadable). 1 = compile in-process, no pool."""
+    """None keeps Inductor's count; 1 compiles in-process without a pool."""
     try:
         current = int(current)
     except Exception:  # noqa: BLE001
@@ -135,7 +119,6 @@ def pin_room_reserve_mib(
     pin_reserve_mib: Optional[int],
     host_reserve_mib: int,
 ) -> int:
-    """The pin gate's reserve when the largest pending pin fits beside it with no workers alive, else the host one."""
     reserve = max(0, int(host_reserve_mib))
     if available_mib is None or pin_reserve_mib is None or int(largest_pending_mib) <= 0:
         return reserve
@@ -145,8 +128,6 @@ def pin_room_reserve_mib(
 
 
 def _pin_gate_reserve_mib(device: Any = None) -> Optional[int]:
-    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on the load's
-    ``device`` (integrated GPU), or unreadable."""
     try:
         from . import diffusion_memory as dm
         from .host_pinning import host_pinning_allowed
@@ -184,10 +165,7 @@ def _compile_threads_knob() -> Any:
 
 
 def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
-    """Shut down Inductor's cached compile worker pool after its worker count changed: ``AsyncCompile`` builds its
-    pool once (``lru_cache``) at the count of that moment, so a new count only reaches a pool started after it. Only
-    while no compile runs (dynamo's compile lock free); the next compile, or the re-warm, starts the pool at the new
-    count. Never raises; True when a pool was shut down."""
+    """AsyncCompile caches its pool, so a new worker count only reaches a pool started after it."""
     try:
         from torch._dynamo import convert_frame
         from torch._inductor import async_compile as ac
@@ -239,9 +217,7 @@ def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
 
 
 def lift_compile_worker_cap(logger: Any = None) -> bool:
-    """Inductor's own worker count again once the video model that set a cap is gone, so a later load (an image
-    model, which never re-judges it) does not compile with the cap; a pool at the capped count is shut down and not
-    re-warmed (nothing is loaded). Never raises; True when a cap was lifted."""
+    """Call once the video model that set the cap is gone; a later image load never re-judges it."""
     global _capped_to
     try:
         if _capped_to is None:
@@ -265,10 +241,6 @@ def cap_compile_workers(
     logger: Any = None,
     device: Any = None,
 ) -> Optional[int]:
-    """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
-    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). A worker pool an earlier
-    compile started at another count is restarted at the new one. ``device``: the load's GPU, whose pin policy
-    prices the pins still to come. Never raises."""
     before = _compile_threads_knob()
     cap = _cap_compile_workers(pipe, logger, device)
     try:
@@ -301,8 +273,7 @@ def _cap_compile_workers(
         current = _inductor_default_threads()
         total, available = small_host.host_ram_mib()
         components = getattr(pipe, "components", None)
-        # A pin of a mapped weight adds a pinned copy the page cache did not count; one of an anonymous weight frees
-        # the pageable copy it replaces (trimmed after the pin), so only the mapped ones are still to come.
+        # Pinning an anonymous weight frees its pageable copy, so only mapped weights are still to come.
         mods = components if isinstance(components, dict) else {}
         pending = mapped_host_mib(mods)
         reserve = small_host.host_reserve_mib(total)

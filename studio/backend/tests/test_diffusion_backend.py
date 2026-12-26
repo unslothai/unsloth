@@ -14684,6 +14684,29 @@ def test_a_resident_nvidia_int8_that_cannot_compile_still_declines(
     backend.unload()
 
 
+@pytest.mark.parametrize("pinned", ["int8", None])
+def test_a_fixed_int8_converts_the_16_bit_files_without_a_compile(
+    fake_runtime, tmp_path, monkeypatch, pinned
+):
+    """Auto does not: it takes INT8 without a compile only from an INT8 file (``_pipeline_planned_denoiser_scheme``)."""
+    from core.inference import diffusion as dmod
+
+    backend = DiffusionBackend()
+    calls, _ = _stub_nvidia_offload_host(backend, monkeypatch)
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: False)
+    monkeypatch.setattr(dmod, "_uncompiled_int8_runs", lambda target: True)
+    status = backend.load_pipeline(
+        "Qwen/Qwen-Image-2512",
+        model_kind = "pipeline",
+        transformer_quant = pinned,
+        memory_mode = "fast",
+        _base_local_dir = str(tmp_path),
+    )
+    assert len(calls) == int(pinned == "int8")
+    assert status["transformer_quant"] == pinned
+    backend.unload()
+
+
 def test_an_offloaded_nvidia_int8_ignores_the_compile_requirement(
     fake_runtime, tmp_path, monkeypatch
 ):
