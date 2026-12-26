@@ -841,41 +841,6 @@ class AudioCppServer:
             raise AudioCppRequestError(status, _error_detail(data))
         return ctype
 
-    def post_multipart(
-        self,
-        path: str,
-        fields: dict[str, str],
-        file_name: str,
-        file_bytes: bytes,
-        file_type: str,
-        **kwargs,
-    ) -> tuple[str, bytes]:
-        boundary = uuid.uuid4().hex
-        parts: list[bytes] = []
-        for name, value in fields.items():
-            parts.append(
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode(
-                    "utf-8"
-                )
-            )
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file_name}"\r\n'
-            f"Content-Type: {file_type}\r\n\r\n".encode("utf-8")
-            + file_bytes
-            + b"\r\n"
-        )
-        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-        status, ctype, data = self.request(
-            "POST",
-            path,
-            body = b"".join(parts),
-            content_type = f"multipart/form-data; boundary={boundary}",
-            **kwargs,
-        )
-        if not 200 <= status < 300:
-            raise AudioCppRequestError(status, _error_detail(data))
-        return ctype, data
-
     def stop(self) -> None:
         process = self.process
         if process.poll() is None:

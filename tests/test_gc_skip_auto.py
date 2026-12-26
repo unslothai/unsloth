@@ -1734,8 +1734,7 @@ def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
     from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
 
-    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
-    # torch.compile refuses for a whole model, also without Unsloth.
+    # torch.compile refuses the Transformers >= 5.25 wrapper.
     forward = Qwen3Attention.forward
     if forward.__globals__["__name__"].startswith("kernels."):
         monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)
