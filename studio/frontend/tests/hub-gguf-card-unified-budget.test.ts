@@ -14,13 +14,14 @@ import {
 
 registerBundlerResolver();
 
-const [ggufFit, variantSort, modelIdentity, ggufFilename, format] =
+const [ggufFit, variantSort, modelIdentity, ggufFilename, format, deleteBlocker] =
   await Promise.all([
     import("../src/lib/gguf-fit.ts"),
     import("../src/features/hub/lib/gguf-variant-sort.ts"),
     import("../src/features/hub/lib/model-identity.ts"),
     import("../src/features/hub/lib/gguf-filename.ts"),
     import("../src/features/hub/lib/format.ts"),
+    import("../src/features/hub/lib/delete-blocker.ts"),
   ]);
 
 const GiB = 1024 ** 3;
@@ -60,6 +61,7 @@ function loadCard(
       },
       "react/jsx-runtime": stubJsxRuntime(),
       "@/lib/gguf-fit": ggufFit,
+      "../lib/delete-blocker": deleteBlocker,
       "../lib/gguf-variant-sort": variantSort,
       "../lib/model-identity": modelIdentity,
       "../lib/gguf-filename": ggufFilename,

@@ -27,6 +27,7 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
+import { deleteBlocker } from "../lib/delete-blocker";
 import { formatBytes } from "../lib/format";
 import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
@@ -276,14 +277,11 @@ export function SafetensorsDownloadCard({
     !isActive &&
     !isLoadingThisModel &&
     !runPending;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
-  const canDelete =
-    hasCachedFiles &&
-    !downloading &&
-    !repoPeerActive &&
-    !isActive &&
-    !isLoadingThisModel &&
-    !runPending;
+  const deleteBlocked = deleteBlocker({
+    inUse: isActive,
+    loading: isLoadingThisModel || runPending,
+    downloading: downloading || repoPeerActive,
+  });
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -364,7 +362,7 @@ export function SafetensorsDownloadCard({
                 repoId={repoId}
                 label={repoId}
                 downloaded={isDownloaded}
-                canDelete={canDelete}
+                deleteBlocked={deleteBlocked}
                 onDelete={() => setDeleteRepoOpen(true)}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"
