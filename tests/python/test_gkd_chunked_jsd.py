@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GKD compute_loss routes through the chunked generalized JSD (#11554) and matches TRL."""
 
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ except Exception:
 if rl.distillation_chunked_jsd is None:
     pytest.skip("installed unsloth_zoo predates distillation_chunked_jsd", allow_module_level = True)
 
-# The two compute_loss layouts TRL shipped between 0.22.2 and 1.14.0, non-Liger branch only.
+# The two TRL 0.22.2 - 1.14.0 compute_loss layouts, non-Liger branch only.
 PROMPT_LAYOUT = """
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         student_outputs = model(
@@ -68,7 +67,7 @@ def test_both_layouts_are_recognised():
 
 
 def test_installed_trl_layout_is_recognised():
-    """Read TRL's file, not the class: importing unsloth has already rebound the class to the patched one."""
+    """Read TRL's file because importing unsloth rebinds the class to the patched one."""
     import importlib.util
 
     for name in ("trl.trainer.gkd_trainer", "trl.experimental.gkd.gkd_trainer"):
@@ -183,7 +182,7 @@ def test_quantized_and_adapted_heads_fall_back():
     saved = peft.get_peft_model(
         Tiny(), peft.LoraConfig(target_modules = ["proj"], modules_to_save = ["lm_head"], r = 2)
     )
-    # A modules_to_save head is one dense Linear per adapter: the chunked loss reads the active copy (#24114).
+    # A modules_to_save head is one Linear per adapter; the chunked loss reads the active copy (#24114).
     saved_head = saved.base_model.model.lm_head
     assert (
         rl._unsloth_gkd_dense_head(saved.base_model.model) is saved_head.modules_to_save["default"]
@@ -198,7 +197,7 @@ def test_quantized_and_adapted_heads_fall_back():
 
 
 class _TinyLM(torch.nn.Module):
-    """Honours UNSLOTH_RETURN_HIDDEN_STATES like Unsloth's compiled forwards: hidden states come back as ``.logits``."""
+    """.logits holds the hidden states when UNSLOTH_RETURN_HIDDEN_STATES is set."""
 
     __UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = True
 
@@ -246,8 +245,8 @@ def _inputs(vocab):
     g = torch.Generator().manual_seed(0)
     input_ids = torch.randint(0, vocab, (3, 21), generator = g)
     labels = input_ids.clone()
-    labels[:, :7] = -100  # prompt
-    labels[1, 17:] = -100  # right padding
+    labels[:, :7] = -100
+    labels[1, 17:] = -100
     return {
         "input_ids": input_ids,
         "attention_mask": torch.ones_like(input_ids),
@@ -339,7 +338,6 @@ def test_fallbacks_return_none(monkeypatch):
 
 
 def test_forward_without_hidden_states_finishes_on_trl_math(monkeypatch):
-    """A teacher that ignores the flag returns real logits; the call must still match TRL, densely."""
     vocab = 97
     student, teacher = _TinyLM(vocab, 16, 0.0, 1), _TinyLM(vocab, 24, 5.0, 2)
     type(teacher)
@@ -366,7 +364,6 @@ def test_forward_without_hidden_states_finishes_on_trl_math(monkeypatch):
 
 
 def test_generated_items_are_self_contained():
-    """RL_PRE_ITEMS carries every helper the rewritten compute_loss calls into the generated module."""
     pre = "\n".join(rl.RL_PRE_ITEMS["gkd_trainer"])
     for name in (
         "_unsloth_gkd_chunked_loss",
@@ -390,9 +387,7 @@ def test_generated_items_are_self_contained():
 
 
 def _jsd_source():
-    """TRL's own ``generalized_jsd_loss`` from the installed file (the class may already be the generated one)."""
     import importlib.util
-
     for name in ("trl.experimental.gkd.gkd_trainer", "trl.trainer.gkd_trainer"):
         try:
             spec = importlib.util.find_spec(name)
@@ -485,7 +480,6 @@ def test_batch_encoding_inputs_take_the_chunked_path():
 
 
 def test_dense_fallback_projects_on_the_head_device():
-    """A dispatched model can leave its final hidden states on another device than a tied lm_head."""
     head = torch.nn.Linear(4, 5).to("meta")
     logits = rl._unsloth_gkd_project(torch.randn(2, 3, 4), head, 0.5, 30.0)
     assert logits.device == head.weight.device and logits.shape == (2, 3, 5)
@@ -496,7 +490,6 @@ def test_dense_fallback_projects_on_the_head_device():
     reason = "needs a second device to split hidden states from the head",
 )
 def test_chunked_loss_with_heads_on_another_device():
-    """A dispatched model can return hidden states from one device while a tied lm_head sits on another."""
     vocab = 97
     student, teacher = _TinyLM(vocab, 16, 0.0, 1), _TinyLM(vocab, 24, 5.0, 2)
     trainer, inputs = _trainer(0.5, student, teacher), _inputs(vocab)
@@ -511,7 +504,7 @@ def test_chunked_loss_with_heads_on_another_device():
 
 
 def test_offloaded_meta_heads_fall_back():
-    """Accelerate CPU / disk offload keeps weights on meta between forwards; only the hooked forward can read them."""
+    """Accelerate CPU / disk offload keeps weights on meta between forwards."""
     model = _TinyLM(97, 16, 0.0, 1)
     assert rl._unsloth_gkd_dense_head(model) is model.lm_head
     model.lm_head.to("meta")
@@ -519,7 +512,7 @@ def test_offloaded_meta_heads_fall_back():
 
 
 def test_ddp_find_unused_with_trainable_head_falls_back():
-    """DDP(find_unused_parameters=True) marks a head skipped in forward as unused, then its grad hook fires twice."""
+    """DDP(find_unused_parameters=True) marks a skipped head unused, then its grad hook fires twice."""
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 5.0, 2)
     ddp = torch.nn.parallel.DistributedDataParallel.__new__(
         torch.nn.parallel.DistributedDataParallel
@@ -539,7 +532,7 @@ def test_ddp_find_unused_with_trainable_head_falls_back():
 
 
 def test_minicpm3_scales_hidden_states_before_the_head_so_falls_back():
-    """MiniCPM3 divides hidden states by logits_scaling before lm_head; hidden_states[-1] predates that."""
+    """MiniCPM3 divides hidden states by logits_scaling before lm_head."""
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 5.0, 2)
     teacher.config.model_type = "minicpm3"
     trainer = _trainer(0.5, student, teacher)
@@ -553,7 +546,6 @@ def test_minicpm3_scales_hidden_states_before_the_head_so_falls_back():
     reason = "needs a second device to split hidden states from the head",
 )
 def test_dense_fallback_colocates_with_the_labels():
-    """One forward returns logits on the input device, the other hidden states projected on its head's device."""
     vocab = 97
     student, teacher = _TinyLM(vocab, 16, 0.0, 1), _TinyLM(vocab, 24, 5.0, 2)
     real_forward = teacher.forward
@@ -577,7 +569,6 @@ def test_dense_fallback_colocates_with_the_labels():
 
 
 def test_prediction_head_before_the_decoder_falls_back():
-    """ModernBERT-decoder / RoBERTa-style: logits = decoder(lm_head(hidden)), so hidden states alone miss lm_head."""
     model = _TinyLM(97, 16, 0.0, 1)
     decoder = model.lm_head
     model.lm_head = torch.nn.Sequential(
@@ -589,7 +580,7 @@ def test_prediction_head_before_the_decoder_falls_back():
 
 
 class _MaskBlindLM(_TinyLM):
-    """Causal and position aware, and like Unsloth's training forward it ignores ``attention_mask``."""
+    """Like Unsloth's training forward, this model ignores `attention_mask`."""
 
     def forward(self, input_ids, attention_mask):
         x = self.embed[input_ids]
@@ -602,7 +593,6 @@ class _MaskBlindLM(_TinyLM):
 
 @pytest.mark.parametrize("shift", ["prompt", "shift"])
 def test_left_padded_rows_score_as_if_unpadded(shift, monkeypatch):
-    """TRL's DataCollatorForChatML left-pads; a mask-blind forward must not see the pads."""
     monkeypatch.setenv("UNSLOTH_GKD_CHUNK_SIZE", "8")
     vocab, pad = 97, 0
     student, teacher = _MaskBlindLM(vocab, 16, 0.0, 1), _MaskBlindLM(vocab, 24, 0.0, 2)
@@ -696,14 +686,14 @@ def _spy_jsd(calls, accepts_scaler):
 @pytest.mark.parametrize("enabled", [True, False, None])
 @pytest.mark.parametrize("accepts_scaler", [True, False])
 def test_fp16_grad_scaler_reaches_the_chunked_jsd(enabled, accepts_scaler, monkeypatch):
-    # The zoo differentiates inside its forward: an unscaled FP16 grad underflows before scaler.scale(loss).backward().
+    # The zoo differentiates inside its forward, where an unscaled FP16 grad underflows.
     vocab = 97
     student, teacher = _TinyLM(vocab, 16, 0.0, 1), _TinyLM(vocab, 24, 0.0, 2)
     trainer, inputs = _trainer(0.5, student, teacher), _inputs(vocab)
     scaler = None if enabled is None else _Scaler(enabled)
     trainer.accelerator = types.SimpleNamespace(unwrap_model = lambda m: m, scaler = scaler)
     calls = []
-    # The legacy zoo route (a zoo without fused_linear_jsd); the fused route has its own scaler test.
+    # This tests the legacy route of a zoo without fused_linear_jsd.
     monkeypatch.setattr(rl, "_unsloth_fused_linear_jsd", None)
     monkeypatch.setattr(rl, "distillation_chunked_jsd", _spy_jsd(calls, accepts_scaler))
     forwards = []
@@ -732,7 +722,6 @@ _GLOBAL_HOOKS = {
 
 @pytest.mark.parametrize("hook", list(_GLOBAL_HOOKS))
 def test_global_module_hooks_fall_back(hook):
-    """The chunked JSD reads the head weights directly, so a torch global module hook would never see the heads."""
     from torch.nn.modules import module as module_hooks
 
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
@@ -761,7 +750,6 @@ def test_global_module_hooks_fall_back(hook):
     ],
 )
 def test_hooked_heads_fall_back(which, register):
-    """A forward / backward hook on either head (a probe, a logit filter) only runs when the head is called."""
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
     layout = {"shift": "shift", "num_items_in_batch": False}
     head = (student if which == "student" else teacher).lm_head
@@ -775,7 +763,7 @@ def test_hooked_heads_fall_back(which, register):
 
 
 def test_trl_activation_offloading_head_hooks_keep_the_chunked_jsd():
-    """TRL's activation_offloading pair on lm_head only pauses offloading, so it must not force the dense path."""
+    """TRL's activation_offloading hooks only pause offloading, so they must not force the dense path."""
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
     layout = {"shift": "shift", "num_items_in_batch": False}
     pre, post = (lambda *a: None), (lambda *a: None)

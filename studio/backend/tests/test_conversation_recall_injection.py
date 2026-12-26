@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How recalled turns get back into a compacted request, and what must not ride along."""
-
 import json
 import os
 import sys
@@ -63,7 +61,6 @@ def _truncated_turn(
     fits = True,
     dropped_messages = 4,
 ):
-    """A stored turn carrying a context-truncation record, with per-test overrides."""
     return {
         "role": role,
         "content": content,
@@ -74,7 +71,6 @@ def _truncated_turn(
 
 
 def test_recall_runs_even_when_document_rag_is_off(archived):
-    """Conversation recall runs even when document RAG is off, since it recalls the chat's own turns."""
     built = tools_mod.build_conversation_recall(_conversation(), THREAD, style = "tool")
 
     assert built is not None
@@ -83,7 +79,6 @@ def test_recall_runs_even_when_document_rag_is_off(archived):
 
 
 def test_tool_style_matches_the_rag_autoinject_shape(archived):
-    """The UI renders forced retrieval through the existing tool-card path."""
     built = tools_mod.build_conversation_recall(_conversation(), THREAD, style = "tool")
 
     assert [event["type"] for event in built["events"]] == [
@@ -99,7 +94,6 @@ def test_tool_style_matches_the_rag_autoinject_shape(archived):
 
 
 def test_inline_style_returns_a_prefix_and_no_forged_tool_messages(archived):
-    """The plain path sends no tools array; a tool role there is a template hazard."""
     built = tools_mod.build_conversation_recall(_conversation(), THREAD, style = "inline")
 
     assert built["messages"] == []
@@ -141,7 +135,6 @@ def test_prefix_user_text_handles_content_parts():
 
 
 def test_archive_and_recall_reports_counts_only(archived):
-    """Only counts ride the context_truncated SSE event to the client; message text must not."""
     before = _conversation() + [{"role": "user", "content": "evicted turn"}]
     after = _conversation()
 
@@ -227,7 +220,6 @@ def test_a_refused_fit_still_archives_what_it_evicted(archived):
 
 
 def test_a_shrunken_window_hands_the_respawn_refit_a_reduced_refusal():
-    """A smaller window can produce a reduced prompt with `fits` false."""
     from core.inference.context_window import fit_rolling_context
 
     latest = {"role": "user", "content": "latest" * 133}
@@ -351,7 +343,6 @@ def test_compaction_nudge_only_fires_when_the_tool_is_present():
 
 
 def _fake_studio_db(monkeypatch, messages):
-    """Stand in for storage.studio_db.list_chat_messages."""
     import sys
     import types
 
@@ -382,7 +373,6 @@ def test_sticky_boundary_reads_the_newest_assistant_truncation(monkeypatch):
 
 
 def test_sticky_boundary_ignores_a_sibling_branchs_assistant_turn(monkeypatch):
-    """Sticky boundary must come from this branch's reply, since the newest row may be a sibling."""
     from core.inference import llama_cpp
 
     _fake_studio_db(
@@ -564,7 +554,6 @@ def test_sticky_boundary_anchor_never_deepens_the_cut(monkeypatch):
 
 
 def test_sticky_boundary_ignores_an_anchor_the_branch_no_longer_has(monkeypatch):
-    """The anchor's own turn can be the one deleted. Fall back to the recorded count."""
     from core.inference import llama_cpp
 
     _fake_studio_db(monkeypatch, [_anchored_row(2, "a text this branch does not have")])
@@ -613,9 +602,7 @@ def test_branch_boundary_anchor_names_the_first_kept_message():
 
 
 def test_sticky_boundary_falls_back_for_turns_saved_before_the_boundary_existed(monkeypatch):
-    """Rows written by an earlier build carry only the dropped count."""
     from core.inference import llama_cpp
-
     _fake_studio_db(
         monkeypatch,
         [
@@ -627,7 +614,6 @@ def test_sticky_boundary_falls_back_for_turns_saved_before_the_boundary_existed(
 
 
 def test_the_recall_reserve_is_dropped_once_archiving_has_failed(monkeypatch):
-    """Drop the recall reserve once archiving fails: the embedder cannot start, so nothing is recalled."""
     from core.inference import llama_cpp
     from core.rag import conversation_archive as archive
 
@@ -640,7 +626,6 @@ def test_the_recall_reserve_is_dropped_once_archiving_has_failed(monkeypatch):
 
 
 def test_sticky_boundary_only_matches_assistant_messages(monkeypatch):
-    """Match only assistant messages; a user message that merely contains 'Done' must not count."""
     from core.inference import llama_cpp
 
     _fake_studio_db(
@@ -753,7 +738,6 @@ def test_recall_is_sized_by_the_room_the_fit_actually_obtained():
 
 
 def test_a_tool_loop_retrieval_leaves_room_for_the_turn_it_enables():
-    """A tool-loop retrieval leaves room for the reply that follows it."""
     from core.inference import llama_cpp
 
     single_shot = llama_cpp._retrieval_budget(3000, 3000, 747)
@@ -961,12 +945,38 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
 def test_a_filter_sent_empty_is_no_filter(archived):
     """Some models spell out every optional argument, with "" and 0 for those they do not mean."""
     empty = {"exact": False, "role": "", "turn": 0, "end_turn": 0, "context": 0, "cursor": ""}
-    scope = {"thread_id": THREAD, "branch_messages": [{"role": "user", "content": "a bird"}]}
+    said = [{"role": "user", "content": "a bird"}, {"role": "assistant", "content": "Yes."}]
+    scope = {"thread_id": THREAD, "branch_messages": said}
     search = tools_mod._search_conversation
     assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
     assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
     assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
-    assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
+
+
+@pytest.mark.parametrize(
+    "made_up, found",
+    [
+        ({"turn": -1}, "a bird"),
+        ({"turn": "any"}, "a bird"),
+        ({"turn": 2, "end_turn": 1}, "bird two"),
+        ({"end_turn": -1}, "a bird"),
+        ({"context": -1}, "[1.1.2 user] …bird"),
+        ({"context": 10**9}, "a bird"),
+        ({"context": "all"}, "a bird"),
+        ({"cursor": 7}, "a bird"),
+    ],
+)
+def test_an_option_that_makes_no_sense_is_no_error(archived, made_up, found):
+    said = [
+        {"role": "user", "content": "a bird"},
+        {"role": "assistant", "content": "Yes."},
+        {"role": "user", "content": "bird two"},
+        {"role": "assistant", "content": "Yes."},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": said}
+    page = tools_mod._search_conversation({"query": "bird", "exact": True, **made_up}, scope)
+    assert found in page
+    assert ("[1." in page) == (made_up.get("turn") != 2)
 
 
 def test_transcript_range_paging_fits_including_cursor(archived):
@@ -1105,7 +1115,6 @@ def test_conversation_search_prices_only_what_the_model_reads(archived, monkeypa
             {"query": "pelicans", "top_k": top_k},
             {"thread_id": THREAD, "budget_tokens": budget, "token_counter": lambda t: len(t) // 4},
         )
-        # The source card still receives the citation data the model does not read.
         assert tools_mod.RAG_SOURCES_SENTINEL in answer
         return strip_result_for_model(answer, "search_conversation").count("<chunk ")
 
@@ -1141,7 +1150,6 @@ def test_the_conversation_tool_survives_studios_explicit_allowlist(monkeypatch):
 
 
 def test_an_omitted_top_k_falls_through_to_the_configured_default(archived, monkeypatch):
-    """An omitted top_k uses the configured default, not the ceiling, since eight turns fill the window."""
     seen = {}
 
     def fake_recall(
@@ -1164,7 +1172,6 @@ def test_an_omitted_top_k_falls_through_to_the_configured_default(archived, monk
 
 
 def test_a_thread_that_cannot_be_archived_holds_back_no_reserve(monkeypatch):
-    """A thread that cannot be archived holds no reserve, since nothing can be recalled into it."""
     from core.inference import llama_cpp
     from core.rag import conversation_archive
 
@@ -1211,8 +1218,7 @@ def test_the_forced_recall_searches_for_the_USERS_question(archived, monkeypatch
 
 
 def test_the_forced_recall_skips_notices_a_tool_loop_added_to_its_branch(archived, monkeypatch):
-    """A tool loop's live branch ends on its own user-role notices; query_messages names the
-    user's question so the final pass does not search for the budget nudge (#16187)."""
+    """The final pass searches the user's question, not the tool loop's notices (#16187)."""
     seen = {}
 
     def fake_recall(thread_id, query, **kwargs):
@@ -1263,7 +1269,7 @@ def test_archive_and_recall_hands_query_messages_to_the_recall(archived, monkeyp
 
 
 def test_a_model_initiated_search_is_filtered_to_the_request_branch(archived, monkeypatch):
-    """A model-initiated search must be branch-filtered too, or a replaced reply returns through it."""
+    """A model-initiated search must filter to the request branch, or replaced replies return."""
     seen = {}
 
     def fake_recall(
@@ -1290,7 +1296,6 @@ def test_a_model_initiated_search_is_filtered_to_the_request_branch(archived, mo
 
 
 def test_inline_recall_anchors_only_the_turn_it_rewrote(archived, monkeypatch):
-    """Inline recall rewrites the latest user message in place, so anchor only that turn."""
     from core.inference import llama_cpp
 
     conversation = [
@@ -1509,7 +1514,6 @@ def test_a_conversation_search_charges_token_dense_text_properly(archived, monke
 
 
 def test_a_tool_exchange_this_request_created_stays_on_the_branch(monkeypatch):
-    """A tool exchange this request created stays on its branch, though the client never sent it."""
     from pathlib import Path
 
     source = Path(__file__).resolve().parent.parent / "core/inference/llama_cpp.py"
@@ -1530,7 +1534,6 @@ INSTRUCTION = (
 
 
 def _instructed_thread(thread_id = THREAD):
-    """A thread whose instruction is archived and whose newest message is filler."""
     from storage import studio_db
 
     turns = [
@@ -1570,7 +1573,6 @@ def _instructed_thread(thread_id = THREAD):
 def test_an_anaphoric_latest_message_recalls_the_governing_instruction(
     rag_home, rag_conn, stub_embeddings
 ):
-    """A bare 'continue' must still recall the governing instruction, not return nothing at all."""
     turns = _instructed_thread()
     branch = turns + [{"role": "user", "content": "continue"}]
 
@@ -1585,7 +1587,6 @@ def test_an_anaphoric_latest_message_recalls_the_governing_instruction(
 def test_a_short_self_contained_request_keeps_the_only_recall_slot(
     rag_home, rag_conn, stub_embeddings
 ):
-    """Short self-naming requests must not count as thin, or the anchor takes the only recall slot."""
     turns = _instructed_thread()
     branch = turns + [{"role": "user", "content": "section 3"}]
 
@@ -1622,7 +1623,6 @@ def test_a_substantive_latest_message_still_drives_the_query_alone(
 def test_no_earlier_instruction_means_no_second_query(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    """A thread of nothing but filler must behave exactly as it does today."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -1692,7 +1692,6 @@ def test_both_recall_styles_state_that_a_later_turn_supersedes_an_earlier_one(ar
 
 
 def test_a_single_recalled_turn_makes_no_ordering_claim(archived):
-    """A single passage has no order; the backoff's last rung is tightest, so skip the header."""
     built = tools_mod.build_conversation_recall(_conversation(), THREAD, style = "inline", top_k = 1)
 
     assert built is not None
@@ -2306,6 +2305,124 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
     assert resent[3] is chat[3]
 
 
+def test_a_cursor_no_result_gave_and_a_question_not_said_word_for_word_still_find_the_turn(
+    archived,
+):
+    scope = {"thread_id": THREAD}
+    asked = {"query": "which limerick about pelicans was it", "role": "user", "turn": 1}
+    for cursor in ("turn:1", "None", "next_turn", ""):
+        found = tools_mod._search_conversation({**asked, "cursor": cursor}, scope)
+        assert "write me a limerick about pelicans" in found
+    exact = tools_mod._search_conversation({**asked, "exact": True}, scope)
+    assert exact == conversation_archive.NO_TURNS_MATCHED
+    tight = {**scope, "budget_tokens": 8}
+    no_words = tools_mod._search_conversation({"query": "", "role": "tool"}, tight)
+    assert no_words == conversation_archive.NO_TURNS_MATCHED
+    past_the_end = {"query": "pelicans", "cursor": "9.1.0"}
+    assert (
+        tools_mod._search_conversation(past_the_end, scope) == conversation_archive.NO_TURNS_MATCHED
+    )
+
+
+@pytest.mark.parametrize("copied", ["{}", " {}", "cursor={}", "[{} assistant]"])
+def test_a_cursor_copied_with_its_label_goes_on_and_does_not_start_over(archived, copied):
+    scope, args = {"thread_id": THREAD}, {"query": "", "top_k": 1}
+    cursor = tools_mod._search_conversation(args, scope).split("cursor=")[1]
+    page = tools_mod._search_conversation({**args, "cursor": copied.format(cursor)}, scope)
+    assert page.startswith(f"[{cursor} assistant]") and "pelicans" not in page
+
+
+def test_a_role_that_is_none_is_left_out(archived):
+    for role in ("any", "memory"):
+        for query in ("pelicans", "", "which limerick about pelicans was it"):
+            args = {"query": query, "role": role}
+            assert "limerick about pelicans" in tools_mod._search_conversation(
+                args, {"thread_id": THREAD}
+            )
+
+
+def test_a_copied_question_does_not_find_itself(archived):
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a limerick in a file"},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    search = tools_mod._search_conversation
+    found = search({"query": asked, "cursor": "None"}, scope)
+    assert "about pelicans" in found and asked not in found
+    exact = {"exact": True, "query": asked}
+    assert search(exact, scope) == conversation_archive.NO_TURNS_MATCHED
+    row = "[3.2.0 tool c1] a limerick in a file"
+    assert row in search({"query": "a limerick in a file", "exact": True}, scope)
+    pages = search({"query": "", "top_k": 8}, scope)
+    assert asked in pages and row in pages
+    done = [*branch, {"role": "assistant", "content": "It was about pelicans."}]
+    assert asked in search(exact, {**scope, "branch_messages": done})
+
+
+def test_a_picture_from_a_tool_does_not_stand_in_for_the_question(archived):
+    from core.inference.mcp_images import IMAGE_TURN_TEXT
+
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "mcp__x__chart", "arguments": "{}"}}
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a chart"},
+        {"role": "user", "content": [{"type": "text", "text": IMAGE_TURN_TEXT}, picture]},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    page = tools_mod._search_conversation({"query": asked, "exact": True}, scope)
+    assert page == conversation_archive.NO_TURNS_MATCHED
+
+
+def test_a_file_in_the_message_being_answered_is_searched(archived):
+    """The prompt may hold only its first lines."""
+    note = (
+        "[log.txt: its text is below, so answer from it. For calculations, the python tool has the "
+        'file at path = "log.txt"]\n'
+    )
+    file = "<attachment name=log.txt>\n" + "all fine\n" * 50 + "pump 7 failed\n</attachment>"
+    branch = [{"role": "user", "content": f"What failed?\n{note}{file}"}]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    assert "pump 7 failed" in tools_mod._search_conversation(
+        {"query": "pump", "exact": True}, scope
+    )
+
+
+def test_a_search_that_falls_back_stays_in_its_own_chat(archived):
+    from storage import studio_db
+
+    other, text = "thread-other", "my walrus boat is called Zanzibar"
+    studio_db.upsert_chat_thread(
+        {"id": other, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    studio_db.upsert_chat_message(
+        {
+            "id": "other-0",
+            "threadId": other,
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "createdAt": 2,
+        }
+    )
+    conversation_archive.archive_turns(other, [{"role": "user", "content": text}])
+    asked = {"query": "what is my walrus boat called", "role": "user", "cursor": "None"}
+    search = tools_mod._search_conversation
+    assert "Zanzibar" in search(asked, {"thread_id": other})
+    for named in ({}, {"thread_id": other}):
+        assert "Zanzibar" not in search({**asked, **named}, {"thread_id": THREAD})
+    assert "nothing to search" in search(asked, {"thread_id": "temporary"})
+
+
 @pytest.mark.parametrize(
     "closing",
     [
@@ -2327,7 +2444,6 @@ def test_a_quoted_text_cannot_end_its_own_quote(closing):
         assert block.count("</recalled_conversation>") == 1 and block.endswith("tion>\n\n")
         assert "Open 9 to 5, a < b." in block and "New message" in block
         assert closing not in block.split("New message")[0]
-    # Citations keep the text as it is.
     assert source["text"] == page
 
 

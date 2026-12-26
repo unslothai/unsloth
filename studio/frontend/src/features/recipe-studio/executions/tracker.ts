@@ -17,7 +17,6 @@ import type {
 } from "../execution-types";
 import {
   DATASET_PAGE_SIZE,
-  delay,
   mapJobStatus,
   normalizeAnalysis,
   normalizeDatasetRows,
@@ -89,7 +88,26 @@ function normalizeCompletedProgress(input: {
   return { progress, columnProgress };
 }
 
-export async function trackRecipeExecution({
+// One tracker per job for the life of the page: opening the recipe again must not add an event
+// stream and two polls to the ones that are still running.
+const trackedJobs = new Map<string, Promise<TrackRecipeExecutionResult>>();
+
+export function trackRecipeExecution(
+  params: TrackRecipeExecutionParams,
+): Promise<TrackRecipeExecutionResult> {
+  const { jobId } = params;
+  const running = trackedJobs.get(jobId);
+  if (running) {
+    return running;
+  }
+  const tracked = followRecipeJob(params).finally(() => {
+    trackedJobs.delete(jobId);
+  });
+  trackedJobs.set(jobId, tracked);
+  return tracked;
+}
+
+async function followRecipeJob({
   label,
   kind,
   rows,
@@ -253,7 +271,12 @@ export async function trackRecipeExecution({
           if (dataset.length > 0 || datasetTotal > 0) {
             latestExecution = {
               ...latestExecution,
-              dataset,
+              // The same rows keep their reference, or the open table is rebuilt at every poll.
+              dataset:
+                JSON.stringify(dataset) ===
+                JSON.stringify(latestExecution.dataset)
+                  ? latestExecution.dataset
+                  : dataset,
               datasetTotal,
               datasetPage,
               datasetPageSize,
@@ -287,19 +310,16 @@ export async function trackRecipeExecution({
   }
 
   if (lastStatus === "completed") {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const finalStatus = await getRecipeJobStatus(jobId);
-        latestExecution = applyExecutionStatusSnapshot(
-          latestExecution,
-          finalStatus,
-        );
-      } catch {
-        break;
-      }
-      if (attempt < 2) {
-        await delay(250);
-      }
+    // One read is final: the usage lines precede job.completed on the job's one queue, and the
+    // manager applies each event under the lock that this read takes.
+    try {
+      const finalStatus = await getRecipeJobStatus(jobId);
+      latestExecution = applyExecutionStatusSnapshot(
+        latestExecution,
+        finalStatus,
+      );
+    } catch {
+      // The event and the results below are enough.
     }
 
     const completedPayload = completedEventPayload as Record<

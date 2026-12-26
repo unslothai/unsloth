@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Use ReturnAsStream, not ReportEvents: ReportEvents streams trace data during the measured window."""
-
 from __future__ import annotations
 
 import base64
@@ -16,11 +14,11 @@ from typing import Any, Callable, Sequence
 from ..analysis import CellFailure
 
 
-# L0 is the only level headline numbers may come from.
+# Headline numbers may come only from L0.
 L0 = "L0"
 L1 = "L1"
 L2 = "L2"
-# Every timing from L3 is discarded; only integers cross the boundary.
+# L3 timings are discarded; only integers cross the boundary.
 L3 = "L3"
 
 LEVELS = (L0, L1, L2, L3)
@@ -32,7 +30,7 @@ _TIMELINE_CATEGORIES: tuple[str, ...] = (
     "blink.user_timing",
     "toplevel",
     "toplevel.flow",
-    # scheduler adds no events, only typed args (task_type, queue_name) on toplevel slices.
+    # scheduler adds only typed args (task_type, queue_name) to toplevel slices.
     "scheduler",
     # sequence_manager does NOT carry queue names.
     "sequence_manager",
@@ -48,7 +46,7 @@ _STACK_CATEGORIES: tuple[str, ...] = (
     "disabled-by-default-v8.gc",
 )
 
-# V8 hard-codes a 100 us tracing profiler interval; the .hires category no longer works.
+# V8 hard-codes a 100 us tracing profiler interval; .hires no longer works.
 TRACING_PROFILER_INTERVAL_US = 100
 
 CATEGORIES_BY_LEVEL: dict[str, tuple[str, ...]] = {
@@ -58,10 +56,10 @@ CATEGORIES_BY_LEVEL: dict[str, tuple[str, ...]] = {
     L3: _TIMELINE_CATEGORIES + _STACK_CATEGORIES,
 }
 
-# Larger than the 200 MB default: an overflow costs a whole cell.
+# An overflow costs a whole cell, so exceed the 200 MB default.
 DEFAULT_BUFFER_KB = 640 * 1024
 
-# tracing_handler.cc clamps this to a 250 ms floor; 500 ms matches DevTools.
+# tracing_handler.cc clamps this to at least 250 ms.
 BUFFER_POLL_MS = 500
 
 BUFFER_WARN_FRACTION = 0.80
@@ -69,8 +67,6 @@ BUFFER_WARN_FRACTION = 0.80
 
 @dataclass
 class TraceResult:
-    """One captured trace plus every integrity fact needed to trust it."""
-
     level: str
     categories: tuple[str, ...]
     text: str
@@ -92,8 +88,7 @@ class TraceResult:
         return len(self.text)
 
     def integrity(self) -> dict[str, Any]:
-        """No buffer events means max_percent_full is unmeasured, not zero, so overflow cannot pass
-        as empty."""
+        """No buffer events means max_percent_full is unmeasured, not zero."""
         from ..analysis import measured, merge, unmeasured
 
         if self.buffer_polls > 0:
@@ -137,8 +132,6 @@ class TraceResult:
 
 
 class TraceCapture:
-    """Only one tracing session may exist per browser, so a second Tracing.start is refused here."""
-
     def __init__(
         self,
         cdp: Any,
@@ -167,7 +160,7 @@ class TraceCapture:
     def _subscribe(self) -> None:
         if self._subscribed:
             return
-        # Playwright passes params as the single positional argument, None for a param-less event.
+        # Playwright passes params as one positional argument, None if there are none.
         self.cdp.on("Tracing.bufferUsage", self._on_buffer_usage)
         self.cdp.on("Tracing.tracingComplete", self._on_complete)
         self._subscribed = True
@@ -182,7 +175,6 @@ class TraceCapture:
 
     def start(self) -> None:
         if self.level == L0:
-            # L0 is a no-op rather than an error so one code path runs every level.
             self._running = True
             self._t_start = time.perf_counter()
             return
@@ -252,7 +244,7 @@ class TraceCapture:
                     f"Tracing.tracingComplete did not arrive within {timeout_s:.0f}s",
                 )
             self._wait(50)
-        # dataLossOccurred can arrive before the stream handle on a very small trace.
+        # dataLossOccurred can arrive before the stream handle.
         grace = time.time() + 5.0
         while "stream" not in self._complete and time.time() < grace:
             self._wait(50)
@@ -309,7 +301,6 @@ class TraceCapture:
         try:
             self.cdp.send("IO.close", {"handle": handle})
         except Exception:
-            # Failing to close the stream leaks a browser temp file but does not invalidate the trace.
             pass
         blob = "".join(parts)
         raw = base64.b64decode(blob) if binary else blob.encode("utf-8")
@@ -320,8 +311,6 @@ class TraceCapture:
 
 @dataclass
 class OverheadLedger:
-    """The gate is that overhead does not grow with length; constant overhead only shifts the intercept."""
-
     cells: dict[str, dict[str, float]] = field(default_factory = dict)
     growth_tolerance: float = 0.15
 
@@ -350,7 +339,7 @@ class OverheadLedger:
         return out
 
     def disqualified_levels(self, rung_order: Sequence[str]) -> dict[str, str]:
-        """rung_order must be smallest first; skipped rungs (no L0 or level) narrow the claim."""
+        """rung_order must be smallest first."""
         out: dict[str, str] = {}
         for level in (L1, L2, L3):
             series = [
@@ -384,7 +373,6 @@ def cross_check_with_metrics(
     metrics: dict[str, float],
     tolerance: float = 0.05,
 ) -> dict[str, Any]:
-    """Disagreement with Performance.getMetrics TaskDuration is strong evidence the trace is incomplete."""
     task_duration_s = metrics.get("TaskDuration")
     if task_duration_s is None:
         raise CellFailure(
@@ -411,7 +399,7 @@ def cross_check_with_metrics(
 
 
 class MetricsWindow:
-    """Read metrics inside the trace window only; a wider window causes false disagreement."""
+    """Read metrics only inside the trace window, or they falsely disagree."""
 
     def __init__(self, cdp: Any) -> None:
         self.cdp = cdp
@@ -437,13 +425,12 @@ class MetricsWindow:
 
 
 def read_metrics(cdp: Any) -> dict[str, float]:
-    """A disabled Performance domain makes getMetrics error; swallowing it skips the check."""
     res = cdp.send("Performance.getMetrics")
     return {m["name"]: m["value"] for m in res.get("metrics", [])}
 
 
 def enable_metrics(cdp: Any, *, time_domain: str = "timeTicks") -> None:
-    """Use timeTicks, not threadTicks: RunTask.dur is wall time, so CPU time would read as disagreement."""
+    """Use timeTicks: RunTask.dur is wall time, so threadTicks CPU time would disagree."""
     cdp.send("Performance.enable", {"timeDomain": time_domain})
 
 
@@ -458,15 +445,11 @@ def load_trace_json(result: TraceResult) -> dict[str, Any]:
     return json.loads(result.text)
 
 
-# One trace per window so per-window numbers exist at close(); Tracing.start is timed as overhead.
-
 from ..analysis import assert_no_bare_zero, measured, merge, unmeasured  # noqa: E402
 from . import register_instrument  # noqa: E402
 
 
 class TracingInstrument:
-    """Timeline trace per window, with task origins and, at L2+, named frames."""
-
     name = "tracing"
     level = 1
 
@@ -486,20 +469,18 @@ class TracingInstrument:
         self.ctx = ctx
 
     def start_cell(self, cell: Any) -> None:
-        # ctx.page and ctx.cdp may be replaced after crash recovery, so never cache them in attach.
+        # ctx.page and ctx.cdp may change after crash recovery; never cache them in attach.
         self.cell = cell
         self.cdp = getattr(self.ctx, "cdp", None)
         self._overhead_ms = 0.0
         self._windows = 0
         self._failed_windows = []
         lvl = int(getattr(cell, "instrument_level", 1) or 1)
-        # L3 reuses L2's categories; its extras are other instruments.
         self.trace_level = L1 if lvl <= 1 else (L2 if lvl == 2 else L3)
         if self.cdp is not None:
             try:
                 enable_metrics(self.cdp)
             except Exception:
-                # Metrics are only a cross-check; losing them costs nothing else.
                 pass
 
     def open(self, window: Any) -> None:
@@ -517,7 +498,7 @@ class TracingInstrument:
             self.capture = None
             self.metrics = None
         else:
-            # Keep a started capture: dropping it leaves the per-browser tracing session running.
+            # Keep a started capture: dropping it leaves the browser's tracing session running.
             try:
                 self.metrics = MetricsWindow(self.cdp)
                 self.metrics.open()
@@ -559,7 +540,6 @@ class TracingInstrument:
         return payload
 
     def end_cell(self, cell: Any) -> dict | None:
-        # overhead_ms is measured wall cost, required at level >= 1 for the growth gate.
         out = merge(
             measured("overhead_ms", round(self._overhead_ms, 3)),
             measured("windows_traced", self._windows),
@@ -622,7 +602,6 @@ class TracingInstrument:
             },
         )
 
-        # A disagreement means the trace is missing tasks; reported but does not void the window.
         try:
             if self.metrics is not None:
                 payload.update(
@@ -642,7 +621,6 @@ class TracingInstrument:
                 unmeasured("task_duration_crosscheck_drift", f"{type(exc).__name__}: {exc}")
             )
 
-        # Named frames need L2+; at L1 return null with a reason, never an empty list.
         if self.trace_level == L1:
             payload.update(
                 unmeasured(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Studio prints only the password file path, so studio-password prints the credential itself."""
-
 from __future__ import annotations
 
 import os
@@ -46,8 +44,6 @@ def _auth_db(
     must_change: int | None,
     legacy: bool = False,
 ) -> None:
-    """auth.db as the backend creates it; None = the file exists but no admin row;
-    legacy = the schema from before must_change_password existed."""
     auth = home / "auth"
     auth.mkdir(exist_ok = True)
     conn = sqlite3.connect(auth / "auth.db")
@@ -79,8 +75,7 @@ def _run(
     services_up: bool = True,
     curl: str | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run the shipped script against *home*, with curl stubbed: the ready probes
-    must never reach a real Studio on the test host."""
+    """Stub curl so the ready probes never reach a real Studio on the test host."""
     bin_dir = home / "stub-bin"
     _stub(bin_dir, "curl", curl or ("exit 0\n" if services_up else "exit 7\n"))
     _stub(
@@ -91,7 +86,7 @@ def _run(
         UNSLOTH_STUDIO_HOME = str(home),
         UNSLOTH_STUDIO_PASSWORD_WAIT = wait,
         UNSLOTH_STUDIO_READY_WAIT = "2",
-        # Colour splits the matched lines; colour has its own test below.
+        # Colour would split the matched lines.
         NO_COLOR = "1",
     )
     e.update(env or {})
@@ -122,8 +117,7 @@ def test_the_generated_password_is_printed_once_studio_writes_it(tmp_path: Path)
 
 @behavioural
 def test_a_stale_file_from_an_interrupted_launch_is_not_printed(tmp_path: Path):
-    """The CLI writes the bootstrap file before committing the admin row, so an interrupted launch
-    leaves a stale file; the wrapper reads it only once the row exists."""
+    """The CLI writes the bootstrap file before the admin row, so an interrupted launch leaves it stale."""
     auth = tmp_path / "auth"
     auth.mkdir()
     (auth / ".bootstrap_password").write_bytes(b"stale one\n")
@@ -185,7 +179,6 @@ def test_the_ready_probes_bypass_a_container_wide_proxy(tmp_path: Path):
 
 @behavioural
 def test_a_tls_studio_is_probed_and_shown_over_https(tmp_path: Path):
-    # The stub answers only the -k HTTPS probe, as an env-TLS Studio would.
     res = _run(
         tmp_path,
         env = {
@@ -248,9 +241,7 @@ def test_a_disabled_timeout_drops_the_shutdown_note(tmp_path: Path, value: str):
 @behavioural
 @pytest.mark.parametrize("value", ["abc", "", "  ", "1.5", "- 5", "1 000"])
 def test_a_malformed_timeout_keeps_the_note_like_the_backend_does(tmp_path: Path, value: str):
-    """bootstrap_timeout.py strips only the surrounding whitespace and falls back
-    to 3600 on a typo rather than disabling, so Studio still stops after an hour;
-    the note must not vanish. "- 5" and "1 000" are typos, not numbers."""
+    """The backend strips outer whitespace and falls back to 3600 on a typo; "- 5" and "1 000" are typos."""
     auth = tmp_path / "auth"
     auth.mkdir()
     (auth / ".bootstrap_password").write_bytes(b"abc\n")
@@ -335,6 +326,45 @@ def test_the_summary_does_not_warn_when_the_data_is_on_a_volume_or_unknown(tmp_p
         assert "WARNING" not in res.stdout + res.stderr, res.stdout + res.stderr
 
 
+@behavioural
+def test_the_summary_warns_when_the_models_go_with_the_container(tmp_path: Path):
+    (tmp_path / "src/studio/backend").mkdir(parents = True)
+    (tmp_path / "unsloth_studio").mkdir()
+    _stub(
+        tmp_path / "unsloth_studio/bin",
+        "python",
+        '[[ "$PWD $*" == */src/studio/backend" -m utils.docker_data" ]] || exit 1\n'
+        "printf '%s\\n' unsloth-models:/workspace/.cache/huggingface/hub 'unsloth-models-2:/srv/my models/hub'\n",
+    )
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert "WARNING: downloaded models are lost when this container is removed." in res.stdout
+    assert (
+        "add -v unsloth-models:/workspace/.cache/huggingface/hub "
+        '-v "unsloth-models-2:/srv/my models/hub" (it starts empty)' in res.stdout
+    ), res.stdout
+    assert "trained models are lost" not in res.stdout
+
+
+@behavioural
+def test_the_summary_ends_when_the_models_check_hangs(tmp_path: Path):
+    (tmp_path / "src/studio/backend").mkdir(parents = True)
+    (tmp_path / "unsloth_studio").mkdir()
+    _stub(tmp_path / "unsloth_studio/bin", "python", "echo unsloth-models:/models\n")
+    _stub(
+        tmp_path / "stub-bin",
+        "timeout",
+        'echo "$*" > "$UNSLOTH_STUDIO_HOME/probe"\nprintf "unsloth-models:/partial"\nexit 124\n',
+    )
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert (
+        (tmp_path / "probe").read_text(encoding = "utf-8").strip().endswith(" -m utils.docker_data")
+    )
+    assert "WARNING" not in res.stdout
+    assert res.stdout.rstrip().endswith("=" * 72)
+
+
 def _run_wrapper(
     home: Path,
     *,
@@ -361,8 +391,6 @@ def _run_wrapper(
 def test_stored_means_an_admin_row_whose_password_was_changed(
     tmp_path: Path, db: str, stored: bool
 ):
-    """A bare auth.db from an interrupted first launch, or a seeded admin row nobody changed, still
-    accepts an initial password; only must_change_password=0 counts as stored."""
     if db == "empty":
         _auth_db(tmp_path, must_change = None)
     elif db == "seeded":
@@ -395,8 +423,7 @@ def test_initialized_means_the_admin_row_is_committed(tmp_path: Path, db: str, i
 
 @behavioural
 def test_a_home_with_uri_characters_still_finds_the_database(tmp_path: Path):
-    """The read-only open goes through SQLite's URI syntax, where an unquoted ? or #
-    in the path ends the filename early and both checks then see no database."""
+    """SQLite URI syntax ends the filename at an unquoted ? or #."""
     home = tmp_path / "studio?x#y"
     home.mkdir()
     _auth_db(home, must_change = 0)
@@ -413,8 +440,6 @@ def test_the_first_spawn_applies_the_initial_password(tmp_path: Path):
 
 @behavioural
 def test_a_respawn_after_the_password_is_stored_gets_no_initial_password(tmp_path: Path):
-    """The file is still there (the launcher writes it once per boot) and even a
-    stray UNSLOTH_STUDIO_PASSWORD in the environment must not reach the CLI."""
     (tmp_path / "initial").write_text("hunter22hunter", encoding = "utf-8")
     _auth_db(tmp_path, must_change = 0)
     res = _run_wrapper(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD": "hunter22hunter"})
@@ -431,8 +456,7 @@ def test_a_respawn_while_the_seeded_password_is_still_active_retries_it(tmp_path
 
 @behavioural
 def test_the_staged_password_reaches_the_cli_byte_for_byte(tmp_path: Path):
-    """A secret injector may append a newline; the CLI, not the wrapper, decides what
-    to make of it."""
+    """The CLI, not the wrapper, decides what to do with a trailing newline."""
     (tmp_path / "initial").write_text("hunter22\n", encoding = "utf-8")
     res = _run_wrapper(tmp_path)
     assert res.stdout == "hunter22\n|studio -H 0.0.0.0 -p 8000\n", repr(res.stdout)
@@ -445,7 +469,6 @@ def test_no_file_means_no_initial_password(tmp_path: Path):
 
 
 def _launcher_banner_block() -> str:
-    """The banner decision, verbatim from studio_launch.sh."""
     source = LAUNCH.read_text(encoding = "utf-8")
     start = source.index("INITIAL_FILE=")
     end = source.index('echo "Unsloth Studio  ->', start)
@@ -486,9 +509,7 @@ def _banner(tmp_path: Path, *, env_password: str | None, stored: bool) -> dict:
 
 @behavioural
 def test_the_initial_password_goes_to_a_private_file_not_supervisord(tmp_path: Path):
-    """supervisord keeps its environment for every respawn of the studio program,
-    and `unsloth studio` exits 1 when handed an initial password after one is
-    stored; a crash or unsloth-studio-update restart then parked Studio in FATAL."""
+    """`unsloth studio` exits 1 if given an initial password after one is stored; respawns must not inherit it."""
     got = _banner(tmp_path, env_password = "hunter22hunter", stored = False)
     assert got["inherited"] == "<unset>"
     assert got["file"] == "hunter22hunter"
@@ -516,7 +537,6 @@ def test_a_fresh_home_without_the_env_generates(tmp_path: Path):
 
 
 def _launch_jupyter(tmp_path: Path, password: str | None) -> dict:
-    """The launcher's JupyterLab parts, verbatim, then what a service started after them inherits."""
     source = LAUNCH.read_text(encoding = "utf-8")
     setup = source[source.index("JUPYTER_CONFIG_DIR=") : source.index("PUBLIC_SSH_KEY=")]
     end = source.index("# UNSLOTH_STUDIO_PASSWORD only sets")
@@ -598,8 +618,6 @@ def test_the_image_wires_the_scripts_in():
 
 
 def test_the_summary_is_coloured_unless_no_color_is_set(tmp_path: Path):
-    """The summary block is coloured so it stands out in a long startup log beside supervisord and
-    Jupyter lines; NO_COLOR is the documented way to turn colour off."""
     env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "generated"}
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()

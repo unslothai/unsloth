@@ -26,6 +26,7 @@ import { downloadImagePart } from "./image";
 import {
   isSandboxToolResult,
   type SandboxFile,
+  folderSession,
   sandboxFilePath,
 } from "./sandbox-files";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
@@ -35,6 +36,8 @@ import {
   ToolFallbackTrigger,
 } from "./tool-fallback";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 
 function ImageGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={ImageIcon} {...props} />;
@@ -44,23 +47,9 @@ function VideoGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={FlimSlateIcon} {...props} />;
 }
 
-/**
- * Renders the synthetic `_toolEvent` chunks emitted by
- * `_stream_openai_responses` when OpenAI's Responses-API `image_generation`
- * tool fires. The backend stashes the base64 image on `image_b64` of the
- * tool_end event (keeping the JSON small); the adapter repackages it into a
- * structured `result` (image_b64, image_mime e.g. "image/png", size? e.g.
- * "1024x1024", quality?, background?).
- * The `tool_start` carries the revised prompt as `args.prompt` plus
- * `args.kind: "image"`. Without this, ToolFallback would print the prompt as
- * JSON with an empty Result block (the "no image" symptom).
- *
- * `generate_image` (the image model loaded in Unsloth) shares this card. Its result is the
- * sandbox wrapper, so the image is fetched from the chat's sandbox, and it has no Edit: that needs
- * an OpenAI image-generation call id. A failed call answers with an "Error: ..." string.
- */
+/** This image card also renders generate_image; that sandbox result has no Edit (it needs an OpenAI call id). */
 interface ImageGenerationArgs {
-  // Straight off the wire; the provider decides the JSON type, not this file.
+  // The provider, not this file, decides the JSON type.
   prompt?: unknown;
   kind?: string;
   openai_image_generation_call_id?: unknown;
@@ -94,8 +83,7 @@ type SandboxMediaResult = {
 const sandboxMediaResult = (result: unknown): SandboxMediaResult | null =>
   isSandboxToolResult(result) ? (result as SandboxMediaResult) : null;
 
-// Success is always an object (the sandbox wrapper or the hosted image); a plain string is an
-// "Error: ..." from the tool, or the loop's own text for a stopped or skipped call.
+// A string result is an error or the loop's text for a stopped or skipped call.
 const toolErrorText = (result: unknown): string =>
   typeof result === "string" ? result.trim() : "";
 
@@ -145,7 +133,7 @@ const formatGeneratedImageLabel = (prompt: string): string => {
     : `Generated image: ${prompt}`;
 };
 
-// Takes text: `size?.match` guards nullish only, so `"size": 1024` reached `.match` on a number.
+// Takes text: `size?.match` guards only nullish, and a number has no .match.
 const parseImageSize = (
   size: string,
 ): { width: number; height: number } | null => {
@@ -188,10 +176,7 @@ const loadingDots = Array.from({ length: 64 }, (_, index) => {
   );
 });
 
-/**
- * A generate_image or generate_video result: the file in the chat's sandbox, fetched with auth,
- * with Download and no Edit. The ref sits on the frame so the lazy fetch starts near the viewport.
- */
+/** The ref sits on the frame so the lazy fetch starts near the viewport. */
 function SandboxMediaFigure({
   kind,
   url,
@@ -287,6 +272,7 @@ function SandboxMediaFigure({
           </div>
         ) : null}
       </div>
+      <VersionNote state={state} url={url} />
       {caption ? (
         <figcaption className="line-clamp-4 w-full whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
           {caption}
@@ -331,11 +317,12 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     typeof (result as ImageGenerationResult).image_b64 === "string";
   const imageResult = isImageResult ? (result as ImageGenerationResult) : null;
   const localResult = isImageResult ? null : sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const localImageName = localResult?.images.find(
     (name): name is string => typeof name === "string" && name.length > 0,
   );
   const errorText = toolErrorText(result);
-  // Coerced like `prompt`: .match, .toLowerCase and Array.join throw on a non-string.
+  // Coerced: the string methods used on these would throw on a non-string.
   const size = toolArgText(imageResult?.size);
   const quality = toolArgText(imageResult?.quality);
   const imageDimensions = parseImageSize(size);
@@ -496,7 +483,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && localImageName ? (
           <SandboxMediaFigure
             kind="image"
-            url={sandboxFilePath(localResult.sessionId, localImageName)}
+            url={sandboxFilePath(sessionId, localImageName)}
             filename={baseName(localImageName)}
             title={imageTitle}
             caption={captionPrompt}
@@ -535,7 +522,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
                 />
               </button>
               <div
-                // Out of find-in-page's reach: these actions are invisible until hover from `sm` up.
+                // Hidden from find-in-page: these actions are invisible until hover from `sm` up.
                 {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 bg-gradient-to-t from-black/55 via-black/20 to-transparent p-3 opacity-100 transition-opacity sm:opacity-0 sm:group-hover/generated-image:opacity-100 sm:group-focus-within/generated-image:opacity-100"
               >
@@ -602,7 +589,6 @@ ImageGenerationToolUI.displayName = "ImageGenerationToolUI";
 
 const VIDEO_FILE = /\.(mp4|webm|mov)$/i;
 
-/** `generate_video`: the .mp4 the video model loaded in Unsloth wrote into the chat's sandbox. */
 const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   toolCallId,
   args,
@@ -612,6 +598,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   const prompt = toolArgText((args as { prompt?: unknown })?.prompt).trim();
   const isRunning = isToolCallRunning(status);
   const localResult = sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const videoFile = localResult?.files?.find((file) =>
     VIDEO_FILE.test(file.name),
   );
@@ -651,7 +638,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && videoFile ? (
           <SandboxMediaFigure
             kind="video"
-            url={sandboxFilePath(localResult.sessionId, videoFile.name)}
+            url={sandboxFilePath(sessionId, videoFile.name)}
             filename={baseName(videoFile.name)}
             title={prompt || "Generated video"}
             caption={prompt}

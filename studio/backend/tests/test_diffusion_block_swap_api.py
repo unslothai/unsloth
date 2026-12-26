@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""block_swap through the diffusion training API: request validation, forwarding, refusals, family flag, status."""
 
 from __future__ import annotations
 
@@ -26,7 +25,6 @@ _FLUX = {**_BODY, "base_model": "black-forest-labs/FLUX.1-dev", "base_precision"
 
 @pytest.fixture
 def dit_route(client, monkeypatch):  # noqa: F811
-    """A DiT start that reaches the service on a CPU runner: hardware probes pinned to a discrete CUDA card."""
     import routes.training as tr
 
     freed: list = []
@@ -60,7 +58,6 @@ def test_route_forwards_block_swap_to_the_dit_trainer(dit_route, value, sent):
     r = _start(dit_route, block_swap = value)
     assert r.status_code == 200, r.text
     assert dit_route._fake.started_with["block_swap"] == sent
-    # The forwarded string is what the trainer parses.
     cfg = common._config_from_dict(dit_route._fake.started_with)
     assert swap.block_swap_request(cfg) == ("auto" if value == "auto" else 14)
 
@@ -112,13 +109,12 @@ def test_route_refuses_block_swap_on_the_fp16_fallback(dit_route, monkeypatch):
 
 @pytest.mark.parametrize("value", ["off", 0])
 def test_route_off_is_accepted_everywhere(dit_route, value):
-    # SDXL with an explicit off is today's request plus a no-op field.
     r = dit_route.post("/api/train/diffusion/start", json = {**_BODY, "block_swap": value})
     assert r.status_code == 200, r.text
 
 
 def test_start_error_reads_only_the_request_not_the_env(monkeypatch):
-    # The operator env still reaches the trainer; the route only judges what the request asked for.
+    # The route judges only the request; the operator env still reaches the trainer.
     monkeypatch.setenv(swap.BLOCK_SWAP_ENV, "auto")
     cfg = DiffusionLoraConfig(
         base_model = "stabilityai/sdxl-turbo", data_dir = "d", output_dir = "o"
@@ -171,7 +167,7 @@ def test_status_reports_the_resolved_block_swap():
 
 
 def test_trainer_emits_the_resolved_block_swap_event():
-    # The status fold above is only reachable if the trainer emits the event right after the install.
+    # The status fold needs the trainer to emit this event right after the install.
     import inspect
 
     from core.training import diffusion_dit_trainer as dit

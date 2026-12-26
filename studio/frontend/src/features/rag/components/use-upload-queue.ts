@@ -4,8 +4,15 @@
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Queues items added during an upload and runs them when it ends; items queued for one `key`
- *  (destination) are dropped with a toast if the surface moves to another. */
+function reportNotAdded(count: number): void {
+  toast.info(
+    count === 1
+      ? "A queued file was not added"
+      : `${count} queued files were not added`,
+    { description: "You moved away before the earlier upload finished." },
+  );
+}
+
 export function useUploadQueue<T>(
   run: (items: T[]) => void,
   busy: boolean,
@@ -21,7 +28,7 @@ export function useUploadQueue<T>(
   const enqueue = useCallback(
     (items: T[]) => {
       if (items.length === 0) return;
-      // A folder walk resolves late: latestRun may point at another destination by now.
+      // A folder walk resolves late: latestRun may point at another destination.
       if (key !== latestKey.current) {
         toast.info(
           items.length === 1
@@ -51,12 +58,7 @@ export function useUploadQueue<T>(
     if (pending.key !== key) {
       queue.current = { key, items: [] };
       setQueued(0);
-      toast.info(
-        pending.items.length === 1
-          ? "A queued file was not added"
-          : `${pending.items.length} queued files were not added`,
-        { description: "You moved away before the earlier upload finished." },
-      );
+      reportNotAdded(pending.items.length);
       return;
     }
     if (busy) return;
@@ -64,6 +66,14 @@ export function useUploadQueue<T>(
     setQueued(0);
     latestRun.current(pending.items);
   }, [busy, key]);
+
+  useEffect(
+    () => () => {
+      if (queue.current.items.length > 0)
+        reportNotAdded(queue.current.items.length);
+    },
+    [],
+  );
 
   return { enqueue, queued };
 }

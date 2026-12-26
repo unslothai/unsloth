@@ -21,7 +21,7 @@ let lastLocalEventAt = Number.NEGATIVE_INFINITY;
 let dispatching = false;
 
 function dispatchRemoteChange(): void {
-  // This tab's own writes move the counter too; while it is busy, a chunk-style event is enough.
+  // Own writes move the counter too, so coalesce while this tab is busy.
   const coalesce = Date.now() - lastLocalEventAt < 2 * REMOTE_HISTORY_POLL_MS;
   dispatching = true;
   try {
@@ -63,7 +63,7 @@ function start(current: RemoteHistorySync): void {
   poll();
 }
 
-/** Picks up chat writes made on another device: the sidebar refreshes, the open thread re-reads. */
+/** Picks up chat writes from other devices. */
 export function watchRemoteHistory(watcher: RemoteHistoryWatcher): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return () => {};

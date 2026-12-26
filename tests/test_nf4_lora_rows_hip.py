@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""4-bit base + LoRA in one launch on Radeon (unsloth/kernels/nf4_lora_rows_hip.py): which calls it takes (anywhere),
-its products against float64 and a whole layer against base and LoRA one by one (on a Radeon it supports)."""
-
 import types
 
 import pytest
@@ -44,7 +41,7 @@ def taken(monkeypatch):
     """CPU tensors stand for a Radeon's: records what would be launched."""
     calls = []
     monkeypatch.setattr(L, "_on_this_card", lambda device: True)
-    monkeypatch.setattr(L, "_FAILED", [])
+    monkeypatch.setattr(L, "_FAILED", {})
 
     def launch(X, W, *parts):
         calls.append((tuple(X.shape), parts[-3]))
@@ -79,7 +76,7 @@ def test_which_calls_it_takes(taken):
     assert refused(X = X.float())
     assert refused(X = _tensors(128, 256, 16, 17)[0])
     assert refused(bias = torch.zeros(128))
-    assert refused(out = torch.zeros(4, 1, 128))  # fp32
+    assert refused(out = torch.zeros(4, 1, 128))
     assert refused(out = torch.zeros(4, 1, 64, dtype = X.dtype))
     assert refused(out = torch.zeros(1, 1, 128, dtype = X.dtype).expand(4, 1, 128))
     assert refused(out = torch.zeros(4, 1, 256, dtype = X.dtype)[:, :, ::2])
@@ -102,7 +99,7 @@ def test_the_result_lands_in_the_callers_buffer(taken, rows):
 
 
 def test_a_result_in_a_wider_buffer_is_the_next_input(taken):
-    """The MLP leaves its result in a wider buffer, so from two rows on the next layer's rows lie apart."""
+    """A wider result buffer leaves the rows apart from two rows on."""
     W = torch.zeros(1, dtype = torch.uint8)
     X, A, B = _tensors(256, 256, 16, 4)
     for width in (512, 300):

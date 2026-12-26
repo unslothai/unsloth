@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Hub remote code imports these, nothing in this repo does, so an unused-package sweep drops them."""
+"""Hub remote code imports these."""
 
 from __future__ import annotations
 
