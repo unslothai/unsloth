@@ -85,7 +85,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
     monkeypatch.delenv(SWITCH, raising = False)
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
-    # The stand-in torch lacks the pin's torch.compiler.
+    # The pin asks torch.compiler, which the stand-in torch lacks.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     placed = video_mod.apply_memory_plan
 
@@ -122,7 +122,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
         return events, error
 
     yield run
-    # processor_class cached a stand-in torch class; later tests need the real one.
+    # processor_class cached a class built on the stand-in torch; later tests need the real one.
     from core.inference.video_ltx25_stg_gates import processor_class
 
     processor_class.cache_clear()

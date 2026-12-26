@@ -69,7 +69,7 @@ def test_prompt_length_is_left_alone_without_a_clamp():
 
 
 def test_unset_prompt_length_stays_below_a_small_clamp():
-    # ORPO/CPO/KTO make None 128: must be below max_length.
+    # ORPO / CPO / KTO resolve None to 128, which must stay below max_length.
     assert _run(64, 1024, max_prompt_length = None).max_prompt_length == 32
     assert _run(512, 1024, max_prompt_length = None).max_prompt_length is None
 

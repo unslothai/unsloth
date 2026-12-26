@@ -24,7 +24,7 @@ MIN_ADAPTER_BYTES = 4096
 
 
 class StudioError(RuntimeError):
-    """An Unsloth HTTP call that failed the payload."""
+    """An HTTP call to Unsloth that did not do what the payload needed."""
 
 
 class Studio:

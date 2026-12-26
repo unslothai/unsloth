@@ -37,7 +37,7 @@ def pwsh_env(env: dict | None = None) -> dict:
 
 
 class PwshInterpreterCrash(AssertionError):
-    """Interpreter died with no verdict. Says nothing on the script."""
+    """The interpreter died before producing a verdict. Says nothing about the script."""
 
 
 def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:

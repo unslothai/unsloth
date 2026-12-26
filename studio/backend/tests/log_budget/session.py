@@ -72,10 +72,10 @@ ALL_POLLS: dict[str, tuple[float, str]] = {**IDLE_POLLS, **BUSY_POLLS}
 STEADY_IDLE_SECONDS = 30 * 60
 BUSY_SECONDS = 5 * 60
 
-# Add none to pass new endpoints.
+# Don't add entries to pass new endpoints.
 KNOWN_UNCLASSIFIED_POLLS: frozenset[str] = frozenset()
 
-# Raises are a product decision.
+# Raising these is a product decision.
 STEADY_IDLE_LINE_ENVELOPE = 1170
 BUSY_LINE_ENVELOPE = 195
 

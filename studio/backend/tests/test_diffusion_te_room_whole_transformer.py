@@ -251,7 +251,7 @@ def test_a_load_hands_the_encoder_share_to_the_placement(
         unpriced_references_ok = False,
         **kwargs,
     ):
-        # FLUX.2 klein edits are unpriced: plan gets no table, loaded weights measured seeds
+        # FLUX.2 klein's edits have no price: its plan gets no table, its loaded weights get the measured seeds
         return table if family == "z-image" or unpriced_references_ok else None
 
     monkeypatch.setattr(dmod, "_calibrated_activation", calibrated)

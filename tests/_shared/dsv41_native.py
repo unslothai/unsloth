@@ -3,7 +3,7 @@
 
 
 def native_experts_forward(modeling):
-    """zoo may edit"""
+    """zoo may patch it"""
     for value in vars(modeling._DeepseekV41Experts).values():
         if getattr(value, "__qualname__", "") == "_DeepseekV41Experts.forward":
             return value

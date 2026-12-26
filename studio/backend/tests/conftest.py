@@ -850,7 +850,7 @@ def _drain_sandbox_movers(timeout: float = 30.0) -> None:
 
 @pytest.fixture(autouse = True)
 def _no_sandbox_mover_outlives_its_test(monkeypatch):
-    # monkeypatch: sandbox movers drain before HOME is restored.
+    # monkeypatch makes sandbox movers drain before HOME is restored.
     _drain_sandbox_movers()
     yield
     _drain_sandbox_movers()

@@ -1340,7 +1340,7 @@
 			);
 		}
 
-		// Completed messages only: containing a streaming block would change its final output.
+		// Completed messages only: containment on a streaming block would change its finalised output.
 		var blocks = [];
 		for (var r = 0; r < roots.length; r++) {
 			var bs = codeBlocksIn(roots[r]);
@@ -1684,7 +1684,7 @@
 			return fn.call(port, event);
 		}
 
-		// Set via the prototype accessor first so the real port calls dispatch.
+		// Set through the prototype accessor first so the real port calls the dispatcher.
 		port.onmessage = dispatch;
 
 		Object.defineProperty(port, "onmessage", {

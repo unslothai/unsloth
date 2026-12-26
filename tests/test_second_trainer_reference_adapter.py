@@ -70,7 +70,7 @@ def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
 
 
 def _add_ref_again(model, config, monkeypatch):
-    """Unsloth must not delete "ref": PEFT 0.21+ then refuses the name, older PEFT overwrites the adapter."""
+    """Unsloth must not delete this "ref": PEFT 0.21+ then refuses the name, older PEFT overwrites the adapter."""
     before, deleted = model.peft_config["ref"], []
     monkeypatch.setattr(model, "delete_adapter", deleted.append)
     if Version(peft.__version__) >= Version("0.21.0"):
