@@ -9844,7 +9844,6 @@ main()
     }
 
     # uv splits -r paths on spaces; `uv pip install unsloth --torch-backend=cpu` resolves to unsloth==2024.8.
-    # Mirrors uv_safe_path in uv_path_safety.py.
     function Get-UvSafeRequirementsPath {
         param([Parameter(Mandatory = $true)][string]$Path)
         if (-not $Path.Contains(" ")) { return @{ Path = $Path; Temporary = $false } }

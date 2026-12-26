@@ -118,6 +118,11 @@ if sys.platform == "win32":
 
     let_mcp_run_without_pywin32()
 
+    # Pictures, search and tokenizing run in this process, and Studio often has no visible window.
+    from utils.windows_power import full_speed_without_window
+
+    full_speed_without_window()
+
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
 _system_gpu_cache: Optional[tuple[float, tuple[dict[str, Any], dict[str, Any]]]] = None

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Another block size is another order of the same float32 sum, so a norm of our regions gets one size, untimed, in every
-pass. Inductor offers a second one for widths above 2048 (Gemma 4 E4B: 2560) and, as half the block, where a norm needs
-many registers (E2B: 1536)."""
-
 import contextlib
 import importlib.util
 import inspect
@@ -25,7 +21,6 @@ _PATH = os.path.join(
 )
 PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
 WIDTHS = [1536, 2560]
-# An RTX 3090 and an RTX 50 card, whose default block is smaller.
 CARDS = [dict(cc = 86, major = 8), dict(cc = 120, major = 12)]
 
 
@@ -42,8 +37,6 @@ class _Generated(BaseException):
 
 
 class _Layer(torch.nn.Module):
-    """A post-attention norm, a residual add and (`norms` = 2) the next norm, which Inductor fuses into one kernel."""
-
     def __init__(self, width, norms):
         super().__init__()
         self.norms = norms
@@ -67,7 +60,6 @@ def _hooked(
     name,
     switch = None,
 ):
-    """The module with its hook installed as patch_block_compile does; monkeypatch removes the hook after the test."""
     from torch._inductor.codegen.triton import TritonKernel
 
     if switch is None:
@@ -87,7 +79,7 @@ def _hooked(
 def _options(M):
     import torch._inductor.config as inductor_config
 
-    # A torch that renames any of this must fail here, not skip: the fix is one of these options.
+    # A torch that renames any of these options must fail here, not skip.
     assert hasattr(inductor_config, "cpu_backend") and hasattr(
         inductor_config, "dynamic_scale_rblock"
     )
@@ -102,7 +94,7 @@ def _options(M):
 
 
 def _norm_kernels(monkeypatch, run):
-    """[sizes, half the block too?] of every norm kernel in the first graph `run` compiles, on each of CARDS."""
+    """[sizes, half the block too?] per norm kernel in run's first graph, on each of CARDS."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
@@ -201,7 +193,7 @@ def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
 
 @pytest.mark.parametrize("width", WIDTHS)
 def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
-    """Adapter without gradients: the first pass of a checkpointed layer. Neither: the reference of DPO, KTO and GRPO."""
+    """Adapter without gradients is checkpointing's first pass; neither is the DPO, KTO and GRPO reference."""
     gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
     peft = pytest.importorskip("peft")
     M = _hooked(monkeypatch, "_ublock_gemma4")
