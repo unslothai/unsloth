@@ -212,11 +212,18 @@ def test_installer_leaves_ziglang_to_the_first_kernel(ips, monkeypatch):
     assert ips._calls == []
 
 
-def test_installer_adds_ziglang_when_asked_to(ips, monkeypatch):
+def test_installer_adds_ziglang_when_asked_to(ips, monkeypatch, tmp_path):
     monkeypatch.setattr(ips.shutil, "which", lambda n: None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_USER_CC_FALLBACK", "1")
     ips._ensure_user_c_compiler()
     assert ips._calls == [("Installing a user-level C compiler", ips.ZIGLANG_SPEC)]
+    # The next update runs without the variable, and nothing was compiled yet.
+    monkeypatch.delenv("UNSLOTH_USER_CC_FALLBACK")
+    monkeypatch.setattr(ips, "_installed_distribution_version", lambda n: "0.17.1")
+    monkeypatch.setattr(ips, "_uninstall_distribution", lambda n: pytest.fail("removed"))
+    ips._ensure_user_c_compiler()
 
 
 @pytest.mark.parametrize(
@@ -240,9 +247,13 @@ def test_update_removes_a_ziglang_that_nothing_uses(
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     if cc:
         monkeypatch.setenv("CC", cc)
+    monkeypatch.delenv("ZIG_GLOBAL_CACHE_DIR", raising = False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    # Each start of Studio writes the shim, so it does not say that a kernel was built.
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / _linux_cc.SHIM_NAME).write_text("")
     if used:
-        (tmp_path / "bin").mkdir()
-        (tmp_path / "bin" / _linux_cc.SHIM_NAME).write_text("")
+        (tmp_path / "cache" / "zig" / "o").mkdir(parents = True)
     ips._ensure_user_c_compiler()
     assert gone == ["ziglang"] * removed and ips._calls == []
 
@@ -518,6 +529,35 @@ def test_no_download_is_offered(studio_env, monkeypatch, caplog, case):
 def test_a_caller_that_can_do_without_triton_downloads_nothing(studio_env):
     assert _linux_cc.ensure_linux_c_compiler(_log, warn = False, download = False) is None
     assert os.environ["CC"] == ""
+
+
+@needs_linux
+@pytest.mark.parametrize("now", ["gcc", "download", "nothing"])
+def test_an_inherited_shim_without_its_zig_is_not_kept(studio_env, monkeypatch, now):
+    # An update removed the ziglang of a running Studio, and its workers inherit CC.
+    shim = _linux_cc.write_shim("/gone/zig", "cc")
+    monkeypatch.setenv("CC", shim)
+    if now == "gcc":
+        _which_only(monkeypatch, {"gcc": "/usr/bin/gcc"})
+    found = _linux_cc.ensure_linux_c_compiler(_log, warn = False, download = now != "nothing")
+    if now == "download":
+        assert found == shim == os.environ["CC"] and "/gone/zig" not in Path(shim).read_text()
+        return
+    assert found == ("/usr/bin/gcc" if now == "gcc" else None)
+    assert "CC" not in os.environ
+
+
+@needs_linux
+def test_the_shim_of_another_environment_is_kept(studio_env, monkeypatch):
+    monkeypatch.setenv("CC", "/studio/bin/" + _linux_cc.SHIM_NAME)
+    assert _linux_cc.ensure_linux_c_compiler(_log) == "/studio/bin/" + _linux_cc.SHIM_NAME
+
+
+@needs_linux
+def test_vllm_on_amd_accepts_a_compiler_that_can_be_downloaded(studio_env, monkeypatch):
+    assert _linux_cc.compiler_can_be_had() and not studio_env.log.exists()
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert not _linux_cc.compiler_can_be_had()
 
 
 def test_the_installer_and_the_shim_agree(ips):

@@ -67,6 +67,10 @@ def ziglang_binary() -> str | None:
     return None
 
 
+def _is_our_shim(cc: str | None) -> bool:
+    return bool(cc) and os.path.basename(cc) == SHIM_NAME and os.path.dirname(cc) in _shim_dirs()
+
+
 def compiler_is_pending() -> bool:
     """CC is our shim and zig is not there: not downloaded yet, or the download failed."""
     cc = os.environ.get("CC") or ""
@@ -87,6 +91,14 @@ def _may_download() -> bool:
         return False
     # Without Python.h the compiler alone does not help.
     return os.path.isfile(os.path.join(sys.prefix, _STUDIO_MANIFEST)) and python_headers_present()
+
+
+def compiler_can_be_had() -> bool:
+    """A compiler is there, or Triton's first compilation would download one."""
+    return system_c_compiler() is not None or (
+        _fallback_enabled()
+        and bool(shutil.which("cc") or ziglang_binary() is not None or _may_download())
+    )
 
 
 def _lock_path() -> str:
@@ -331,6 +343,12 @@ def ensure_linux_c_compiler(
         return None
     _use_installer_python_headers()
     found = system_c_compiler()
+    if _is_our_shim(found):
+        # Inherited from Studio, or set before an update removed its zig: look again.
+        os.environ.pop("CC", None)
+        found = system_c_compiler()
+        if found:
+            _clear_triton_compiler_cache()
     if found:
         return found
     if not _fallback_enabled():
