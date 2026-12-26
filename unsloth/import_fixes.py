@@ -2156,6 +2156,59 @@ def _has_inline_reasoning(content):
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _writes_a_second_think_block(chat_template, render):
+    """True for Qwen3.8 and DeepSeek V4.1: they write <think></think> from reasoning_content before every reply, so
+    reasoning inside the content comes out as <think></think><think>...</think>. Qwen3 and 3.5 take it from the content."""
+    if "reasoning_content" not in chat_template or "<think>" not in chat_template:
+        return False
+
+    def shown(**reply):
+        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **reply}]
+        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
+        return "".join(text.split())
+
+    try:
+        return "<think></think><think>R</think>A" in shown(content = "<think>R</think>A") and (
+            "<think>R</think>A" in shown(content = "A", reasoning_content = "R")
+        )
+    except Exception:
+        return False
+
+
+def _split_inline_reasoning(content):
+    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
+    replies whose prompt already held it."""
+    if isinstance(content, (list, tuple)):
+        part = content[0] if content else None
+        split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
+        return split and (split[0], [{**part, "text": split[1]}, *content[1:]])
+    if not isinstance(content, str) or "</think>" not in content:
+        return None
+    reasoning, answer = content.split("</think>", 1)
+    reasoning = reasoning.strip().removeprefix("<think>")
+    if "<think>" in reasoning:
+        return None
+    return reasoning.strip(), answer.lstrip()
+
+
+def _inline_reasoning_as_field(conversations):
+    def separate(message):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return message
+        if any(message.get(name) for name in _REASONING_FIELDS):
+            return message
+        split = _split_inline_reasoning(message.get("content"))
+        return {**message, "reasoning_content": split[0], "content": split[1]} if split else message
+
+    return [
+        [separate(message) for message in conversation]
+        if isinstance(conversation, (list, tuple))
+        else conversation
+        for conversation in conversations
+    ]
+
+
 def _reasoning_under_template_names(conversations, fields):
     changed = False
     result = []
@@ -2355,6 +2408,10 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            if isinstance(chat_template, str) and _writes_a_second_think_block(
+                chat_template, original
+            ):
+                conversations = _inline_reasoning_as_field(conversations)
             if (
                 isinstance(chat_template, str)
                 and _has_several_calls(conversations)
