@@ -1473,7 +1473,7 @@ def _rtf_text(data: str) -> str:
             if word == "bin":
                 # Raw bytes follow; a negative length would rewind and loop forever.
                 pos = min(len(data), pos + max(int(arg or 0), 0))
-                # The control word and its binary data count as one Unicode fallback character.
+                # \bin and its data count as one Unicode fallback character.
                 to_skip = max(to_skip - 1, 0)
                 continue
             if word == "ansicpg" and arg:
