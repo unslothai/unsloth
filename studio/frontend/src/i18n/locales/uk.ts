@@ -4111,6 +4111,7 @@ export const uk = {
             matplotlib: "Кеш шрифтів Matplotlib",
             vllm: "Кеш vLLM",
             unslothCompiled: "Скомпільовані модулі Unsloth",
+            mlxDiffusion: "Моделі зображень, перетворені для Mac",
             hfXet: "Кеш передавання Hugging Face",
             hfAssets: "Кеш ресурсів Hugging Face",
             hfDatasets: "Кеш наборів даних Hugging Face",

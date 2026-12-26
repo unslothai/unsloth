@@ -279,6 +279,7 @@ import {
   useCachedLoraAdapters,
   useGgufVariantsCacheVersion,
 } from "@/features/hub";
+import { rereadPendingExtras } from "@/features/hub/inventory";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
@@ -2205,25 +2206,31 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer cannot name the Hub's tables.
-    listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal })
+    const read = () =>
+      listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal });
+    const show = (response: Awaited<ReturnType<typeof read>>) => {
+      if (controller.signal.aborted) return;
+      const tables = response.engram_tables ?? [];
+      const variant = response.variants.find(
+        (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
+      );
+      const own = variant?.engram_precision ?? null;
+      if (tables.length === 0 || !variant || !own) {
+        setListing(null);
+        return;
+      }
+      setListing({
+        tables,
+        own,
+        ready: variant.engram_ready ?? [],
+        quantDownloaded: variant.downloaded === true,
+        supported: response.engram_supported ?? null,
+      });
+    };
+    read()
       .then((response) => {
-        if (controller.signal.aborted) return;
-        const tables = response.engram_tables ?? [];
-        const variant = response.variants.find(
-          (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
-        );
-        const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) {
-          setListing(null);
-          return;
-        }
-        setListing({
-          tables,
-          own,
-          ready: variant.engram_ready ?? [],
-          quantDownloaded: variant.downloaded === true,
-          supported: response.engram_supported ?? null,
-        });
+        show(response);
+        return rereadPendingExtras(response, read, show, controller.signal);
       })
       .catch(() => {});
     return () => controller.abort();

@@ -29,14 +29,12 @@ FAMILIES = frozenset(
         "flux.1-kontext",
     }
 )
-# Their INT8 builds are not rotated, so they have no rotation table. ``diffusion_gguf_w8a8.mark`` rotates every layer it
-# takes from such a family: the attention and MLP of each block, for the Qwen models on its image side only.
+# These families' INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates the layers it takes.
 ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit", "flux.1", "flux.1-kontext"})
-# Members of these families whose pictures were not compared.
 NOT_COMPARED = frozenset({"nvidia/Qwen-Image-Flash"})
-# The same for a model without a base of its own in the family table: FLUX.1-Krea-dev in any spelling.
+# FLUX.1-Krea-dev has no base of its own in the family table, so its name keeps it out.
 NOT_COMPARED_NAMES = {"flux.1": ("krea",)}
-# Of these families only this release was compared: the older Edit files stay as stored.
+# Of these families only this release was compared; others run as stored.
 COMPARED_RELEASE = {"qwen-image-edit": "qwen-image-edit-2511"}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
@@ -66,8 +64,7 @@ def takes(
     base_repo: Optional[str],
     *names: Optional[str],
 ) -> bool:
-    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV or Krea-dev file can be the stock
-    model's, and their pictures were not compared."""
+    """A klein 9B KV or Krea-dev file can have the stock model as base_repo, so names must carry its own repo and base."""
     import torch
 
     from .diffusion_families import family_pipeline_class, named_variant_base
@@ -98,7 +95,6 @@ def _named(keys: tuple[str, ...], *names: Optional[str]) -> bool:
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
-    """The first of ``names`` that spells the model decides."""
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
@@ -112,14 +108,12 @@ def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
 
 
 def _rotated(family: Optional[str]) -> bool:
-    """Unrotated INT8 costs accuracy."""
     from .diffusion_transformer_quant import (
         INT8_CONVROT_ENV,
         TQ_INT8,
         convrot_spec_for_scheme,
         int8_convrot_enabled,
     )
-
     if family in ROTATED_BY_THE_ROUTE:
         switch = (os.environ.get(INT8_CONVROT_ENV) or "").strip().lower()
         return switch not in ("0", "off", "false", "no")

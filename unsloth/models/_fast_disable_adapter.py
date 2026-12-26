@@ -10,6 +10,7 @@ import weakref
 
 import torch
 
+from .._module_walk import walk_modules
 from . import _initial_lora_reference as _initial
 
 __all__ = ["patch_peft_disable_adapter"]
@@ -46,7 +47,7 @@ def _scan(model):
     except Exception:
         FSDPModule = ()
     layers = []
-    for module in model.modules():
+    for module in walk_modules(model):
         if wrappers and isinstance(module, wrappers):
             return None
         if (FSDPModule and isinstance(module, FSDPModule)) or "FullyShardedDataParallel" in type(

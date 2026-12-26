@@ -4005,6 +4005,7 @@ export const sv = {
             matplotlib: "Teckensnittscache för Matplotlib",
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
+            mlxDiffusion: "Bildmodeller konverterade för Mac",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
