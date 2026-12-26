@@ -35,9 +35,12 @@ ERR_OTHER_ACCOUNT = (
 )
 # As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
 _MAX_CONNECTED_PER_REPLY = 10
-ERR_ENOUGH_ORDERED = (
-    f"Error: this reply already ordered {_MAX_CONNECTED_PER_REPLY} pictures on the user's own account. "
-    "Stop calling generate_image and ask the user before making more."
+# Not an "Error: ..." text: the loop would tell the model to try another way.
+ENOUGH_ORDERED = (
+    "Paused: this reply already ordered {ordered} pictures from {model}, and each one is billed to the user's own "
+    "account. {made} arrived; they are in this chat and in the Images gallery. Do not call generate_image again in "
+    "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
+    "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
@@ -732,12 +735,13 @@ def _run_connected(
         return f"Error: invalid generate_image arguments: {exc}"
     if ordered is not None:
         if len(ordered) >= _MAX_CONNECTED_PER_REPLY:
-            return ERR_ENOUGH_ORDERED
-        ordered.append(model)
+            return ENOUGH_ORDERED.format(ordered = len(ordered), made = sum(ordered), model = model)
+        ordered.append(False)
+        turn = len(ordered) - 1
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _external_image_generation(request, None)), loop
     )
-    return _await_render(
+    text = _await_render(
         future,
         future.cancel,
         prompt,
@@ -747,6 +751,9 @@ def _run_connected(
         account,
         late = STILL_DRAWING,
     )
+    if ordered is not None:
+        ordered[turn] = text.startswith("Generated")
+    return text
 
 
 def _await_render(

@@ -249,17 +249,43 @@ def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
     assert sent.size == (2048, 4096) and not sent.getexif().get(0x0112)
 
 
-def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat):
+def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
     from core.inference import chat_media_swap, generate_image_tool
+    from routes import inference as routes
 
     run, calls, _workdir = chat
+    draw = routes._external_image_generation
+
+    async def refuse_the_third(body, request):
+        done = await draw(body, request)
+        if len(calls) == 3:
+            raise routes.HTTPException(status_code = 502, detail = "refused")
+        return done
+
+    monkeypatch.setattr(routes, "_external_image_generation", refuse_the_third)
     token = chat_media_swap.connected_orders.set([])
     try:
         said = [run({"prompt": "a fox"}) for _ in range(12)]
     finally:
         chat_media_swap.connected_orders.reset(token)
     assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
-    assert "ask the user" in said[-1] and said[9].startswith("Generated")
+    assert said[9].startswith("Generated") and not said[-1].startswith("Error")
+    assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
+    assert "in their next message" in said[-1]
+
+
+def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+
+    monkeypatch.setattr(media_chat_tools, "server_loop", lambda: object())
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda _task: None)
+    monkeypatch.setattr(chat_media_swap, "swap_enabled", lambda: False)
+    token = chat_media_swap.connected_orders.set([True] * 10)
+    try:
+        said = generate_image_tool.run_generate_image({"prompt": "a fox"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+    assert said == generate_image_tool.ERR_NOT_LOADED
 
 
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
