@@ -15853,7 +15853,6 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
 
 
 def _lora_base_precision(config: ModelConfig, requested_4bit: bool) -> Optional[str]:
-    """FP8 / NVFP4 / MXFP4 for a LoRA trained on such a base, else None: _effective_load_in_4bit then decides alone."""
     from core.training.low_precision import base_precision_for_chat
     return base_precision_for_chat(config, requested_4bit)
 

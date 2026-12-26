@@ -47,16 +47,13 @@ def lora_base_precision_env(precision: str) -> dict[str, str]:
     return dict(env)
 
 
-# Beside a saved LoRA: from_pretrained's own values for the low-bit base it was trained on, with the model they belong
-# to. Core writes and reads it for a base load_in_fp8 converted (unsloth/_fp8_adapter.py); Studio adds the bases Core
-# has no note for. fp8_lora is none of them: its base is restored to 16-bit.
+# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py); fp8_lora is left out: its base is restored to 16-bit.
 BASE_PRECISION_NOTE = "unsloth_base_precision.json"
 _MOE_EXPERTS_KEY = "moe_experts_quantize"
 QUANTIZED_LORA_BASE_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts", "nvfp4", "mxfp4")
 
 
 def _note_of(precision: str) -> dict[str, Any]:
-    """{"load_in_fp8": true | "block"} or {"load_in_4bit": "nvfp4" | "mxfp4"}, plus the experts' format if it has one."""
     note = {k: v for k, v in LORA_BASE_PRECISION_LOAD_KWARGS[precision].items() if v is not False}
     experts = LORA_BASE_PRECISION_ENV.get(precision, {}).get("UNSLOTH_MOE_EXPERTS_QUANTIZE")
     return {**note, _MOE_EXPERTS_KEY: experts} if experts else note
@@ -79,11 +76,10 @@ def _read_json(path: Path) -> dict:
 
 
 def write_base_precision_note(adapter_dir: Any, precision: Optional[str]) -> None:
-    """Record ``precision`` beside a finished LoRA, or remove the note of an earlier run in the same folder."""
     folder = Path(str(adapter_dir))
     path = folder / BASE_PRECISION_NOTE
     if precision is None:
-        # false: Core's own note, which only keeps the base's pinned revision.
+        # Core's note with load_in_fp8 false keeps only the base's pinned revision: leave it.
         if _read_json(path).get("load_in_fp8") is not False:
             path.unlink(missing_ok = True)
         return
@@ -104,7 +100,6 @@ def _base_precision_note(adapter_path: Any) -> dict:
 
 
 def copy_base_precision_note(adapter_path: Any, exported_dir: Any) -> None:
-    """The exported LoRA keeps the note of the LoRA it was loaded from."""
     note = _base_precision_note(adapter_path)
     if note:
         Path(str(exported_dir), BASE_PRECISION_NOTE).write_text(
@@ -113,16 +108,13 @@ def copy_base_precision_note(adapter_path: Any, exported_dir: Any) -> None:
 
 
 def recorded_base_precision(adapter_path: Any) -> Optional[str]:
-    """The format of the base a local LoRA was trained on; None without a note, or with one that belongs to another base.
-    A checkpoint-N folder without its own note reads the one of its finished run."""
     note = _base_precision_note(adapter_path)
     flags = {k: v for k, v in note.items() if k not in ("model_name", "revision")}
     return next((p for p in QUANTIZED_LORA_BASE_PRECISIONS if _note_of(p) == flags), None)
 
 
 def base_precision_for_chat(config: Any, load_in_4bit: bool) -> Optional[str]:
-    """The low-bit format Chat loads this LoRA's base in: the one it was trained on, unless 4-bit is switched off (the
-    16-bit choice) or no card here runs it. Torch-free, for the server's memory checks; the load itself asks Core."""
+    """The low-bit format Chat loads this LoRA's base in, else None. Torch-free for the server's memory checks; the load itself asks Core."""
     if (
         not load_in_4bit
         or not getattr(config, "is_lora", False)
@@ -165,8 +157,7 @@ def _not_applied(precision: str, reason: Any) -> str:
 
 
 def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
-    """from_pretrained kwargs that load a LoRA's base in ``precision``, or None (with a log line) where Core refuses it.
-    Sets the environment Core reads during the load: call it in a process that loads one model."""
+    """from_pretrained kwargs for ``precision``, or None where Core refuses it. Sets env vars Core reads: call it only in a process that loads one model."""
     kwargs = LORA_BASE_PRECISION_LOAD_KWARGS[precision]
     try:
         env = lora_base_precision_env(precision)
@@ -181,8 +172,7 @@ def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
 
 
 def base_precision_weight_share(precision: Optional[str], config: Any) -> float:
-    """Size of the loaded weights against the checkpoint of ``config``; embeddings, norms and the output head stay
-    16-bit. 1.0 for an already quantized checkpoint and for an MoE whose routed experts load_in_fp8 keeps in 16-bit."""
+    """Loaded size against the checkpoint: embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
     if precision not in QUANTIZED_LORA_BASE_PRECISIONS or getattr(
         config, "quantization_config", None
     ):

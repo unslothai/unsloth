@@ -123,7 +123,6 @@ def test_report_low_precision_quiet_when_fp8_applied(monkeypatch):
 
 
 def test_fp8_base_on_int8_kernels_does_not_warn(monkeypatch):
-    """After get_peft_model an FP8 base on RTX 40 / 50 shows no FP8 layer, though the load converted them all."""
     trainer, recorded, module = _trainer("fp8", _model({"quant_method": "fp8"}))
     trainer._applied_base_precision = module.applied_base_precision(
         "fp8", {"Linear[Float8Tensor]": 196}

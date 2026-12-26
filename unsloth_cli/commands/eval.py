@@ -194,8 +194,7 @@ def _trained_in_4bit(model: str) -> bool:
 
 
 def _trained_base_kwargs(model: str) -> dict:
-    """from_pretrained kwargs of the FP8 / NVFP4 / MXFP4 base a Studio LoRA was trained on; {} for any other model, and
-    on hardware without the format, where Core reads "nvfp4" as its ordinary 4-bit (Mac, CPU)."""
+    """from_pretrained kwargs of the low-bit base a Studio LoRA was trained on, else {}; on Mac/CPU Core reads "nvfp4" as plain 4-bit."""
     if not (Path(model) / "adapter_config.json").is_file():
         return {}
     from unsloth_cli._inference import ensure_studio_backend_path

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA trained on an FP8 / NVFP4 / MXFP4 base recorded only "not bitsandbytes 4-bit", so Chat loaded the base in
-16-bit: two to four times the memory it was trained with. Nothing here loads a model."""
+"""Regression: Chat reloaded a LoRA's FP8 / NVFP4 / MXFP4 base in 16-bit, two to four times the memory it was trained with."""
 
 import inspect
 import json
@@ -76,7 +75,6 @@ def test_the_finished_lora_has_a_note_of_its_base_format(tmp_path, precision, no
     written = json.loads((tmp_path / BASE_PRECISION_NOTE).read_text())
     assert written == {**note, "model_name": "org/base", "revision": None}
     assert recorded_base_precision(tmp_path) == precision
-    # A later 16-bit run in the same folder.
     trainer._applied_base_precision = None
     UnslothTrainer._patch_adapter_config(trainer, str(tmp_path))
     assert not (tmp_path / BASE_PRECISION_NOTE).exists()
@@ -92,7 +90,6 @@ def test_the_note_core_wrote_is_read_and_keeps_its_revision(tmp_path):
 
 
 def test_cores_note_of_a_pinned_revision_stays(tmp_path):
-    """Without FP8 Core's note only keeps the base's revision: no trained format, and not Studio's to delete."""
     _adapter(tmp_path)
     core = {"load_in_fp8": False, "model_name": "org/base", "revision": "abc"}
     (tmp_path / BASE_PRECISION_NOTE).write_text(json.dumps(core))
@@ -118,9 +115,9 @@ def test_a_note_of_another_base_or_a_newer_format_is_ignored(tmp_path):
         ("fp8", {"Linear[Float8Tensor]": 3}, "fp8"),
         ("fp8_block", {"Linear[float8_e4m3fn]": 3}, "fp8_block"),
         ("mxfp4", {"_UnslothNVFP4Linear": 3}, "mxfp4"),
-        ("fp8", {}, None),  # an already quantized checkpoint kept its own format
+        ("fp8", {}, None),
         ("nvfp4", {}, None),
-        ("fp8_lora", {"Linear[fp8_lora]": 3}, None),  # restored to 16-bit after training
+        ("fp8_lora", {"Linear[fp8_lora]": 3}, None),
         ("default", {"Linear[Float8Tensor]": 3}, None),
     ],
 )
@@ -178,7 +175,6 @@ def test_a_card_without_the_format_gets_16bit_and_a_line(
 
 
 def test_unsloth_eval_asks_for_the_format_only_where_it_runs(tmp_path, card):
-    """On a Mac or the CPU Core takes load_in_4bit = "nvfp4" for its ordinary 4-bit: another base than was trained on."""
     pytest.importorskip("typer")
     from unsloth_cli.commands.eval import _trained_base_kwargs
 
@@ -218,7 +214,6 @@ _MOE = dict(_DENSE, num_experts = 8, moe_intermediate_size = 32)
         (None, _DENSE, 30.0),
         ("fp8", _DENSE, 18.5),
         ("nvfp4", _DENSE, 12.5),
-        # load_in_fp8 keeps the routed experts, most of the weights, in 16-bit.
         ("fp8", _MOE, 30.0),
         ("fp8_block", _MOE, 30.0),
         ("fp8_block_experts", _MOE, 18.5),

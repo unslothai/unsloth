@@ -1478,7 +1478,6 @@ class InferenceBackend:
 
             from core.training.low_precision import base_precision_load_kwargs
 
-            # A LoRA trained on an FP8 / NVFP4 / MXFP4 base gets the same base back; 16-bit where Core refuses it.
             precision_kwargs = lora_base_precision and base_precision_load_kwargs(
                 lora_base_precision
             )
