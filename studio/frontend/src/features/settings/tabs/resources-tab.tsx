@@ -206,7 +206,7 @@ function MetricTile({
         <span
           title={value}
           className={cn(
-            "truncate font-mono text-ui-14 font-medium leading-tight tabular-nums",
+            "truncate font-mono text-sm/tight font-medium tabular-nums",
             showUsage && !percentKnown
               ? "text-muted-foreground/70"
               : "text-foreground",

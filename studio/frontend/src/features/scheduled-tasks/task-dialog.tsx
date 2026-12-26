@@ -165,10 +165,10 @@ function Row({
                 aria-label={hint}
                 className="relative inline-flex rounded text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <HugeiconsIcon icon={InformationCircleIcon} className="size-[var(--ui-icon-size-hint)]" />
+                <HugeiconsIcon icon={InformationCircleIcon} className="size-(--ui-icon-size-hint)" />
               </button>
             </TooltipTrigger>
-            <TooltipContent className="max-w-[calc(300px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
+            <TooltipContent className="max-w-[calc(300px*var(--ui-space-scale,1))] text-ui-11/snug">
               {hint}
             </TooltipContent>
           </Tooltip>

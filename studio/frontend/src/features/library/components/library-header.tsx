@@ -237,7 +237,7 @@ export function LibraryHeader({
     >
       <div
         ref={controlsRef}
-        className={cn("pointer-events-auto", stacked && "max-w-full [&>*]:flex-wrap [&>*]:gap-y-2 max-md:relative max-md:w-full max-md:[&>*]:flex-nowrap")}
+        className={cn("pointer-events-auto", stacked && "max-w-full *:flex-wrap *:gap-y-2 max-md:relative max-md:w-full max-md:*:flex-nowrap")}
       >
         {controls}
       </div>

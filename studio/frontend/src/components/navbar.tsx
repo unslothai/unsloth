@@ -60,7 +60,7 @@ function PhoneBar() {
     <header
       ref={ref}
       data-covering={title !== null || undefined}
-      className="modal-pe-live pointer-events-none sticky top-0 z-[45] -mb-[var(--studio-chat-header-height,48px)] flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-center gap-1 border-b border-transparent px-1 transition-colors duration-150 data-covering:pointer-events-auto data-covering:border-border/60 data-covering:bg-background"
+      className="modal-pe-live pointer-events-none sticky top-0 z-45 -mb-(--studio-chat-header-height,48px) flex h-(--studio-chat-header-height,48px) shrink-0 items-center gap-1 border-b border-transparent px-1 transition-colors duration-150 data-covering:pointer-events-auto data-covering:border-border/60 data-covering:bg-background"
     >
       <SidebarTrigger className="pointer-events-auto !size-[calc(40px*var(--ui-space-scale,1))]" />
       {title !== null && (
@@ -83,12 +83,12 @@ export function Navbar() {
 
   return (
     <>
-      <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-[var(--studio-chat-header-height,48px)]">
+      <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-(--studio-chat-header-height,48px)">
         {usesNativeMacTitlebar && (
           <div
             data-tauri-drag-region
             aria-hidden="true"
-            className="pointer-events-auto absolute inset-x-0 top-0 h-[var(--studio-mac-titlebar-height,34px)] select-none"
+            className="pointer-events-auto absolute inset-x-0 top-0 h-(--studio-mac-titlebar-height,34px) select-none"
           />
         )}
       </header>
@@ -97,7 +97,7 @@ export function Navbar() {
         <DesktopTitlebarNavigation
           expanded={false}
           onToggleSidebar={togglePinned}
-          className="modal-pe-live pointer-events-auto absolute left-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))] top-px z-[60]"
+          className="modal-pe-live pointer-events-auto absolute left-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))] top-px z-60"
         />
       )}
     </>

@@ -208,7 +208,7 @@ export function RunSettingsPicker({
         <DropdownMenuContent
           align="start"
           sideOffset={4}
-          className="menu-soft-surface max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-max min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(36rem,calc(100vw-2rem))] rounded-lg border-0 p-1 ring-0"
+          className="menu-soft-surface max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-max min-w-(--radix-dropdown-menu-trigger-width) max-w-[min(36rem,calc(100vw-2rem))] rounded-lg border-0 p-1 ring-0"
         >
           <DropdownMenuLabel className={SECTION}>
             {t("modelConfigPage.savedSettings.defaultSection")}

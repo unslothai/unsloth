@@ -331,7 +331,7 @@ export function LoadedModelsIndicator({
       className={cn(
         // A drop must not flash at the start spot under reduce motion.
         "pointer-events-none transition-none",
-        position && "fixed z-[9999] w-fit",
+        position && "fixed z-9999 w-fit",
         !position &&
           (positioned
             ? "fixed bottom-4 right-4 z-50"

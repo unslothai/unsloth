@@ -140,7 +140,7 @@ const FileCardBody: FC<{
   icon?: ReactNode;
   preview?: ReactNode;
 }> = ({ name, kind, center, icon, preview }) => (
-  <span className="flex h-full w-full flex-col">
+  <span className="flex size-full flex-col">
     {preview ? (
       <span className="min-h-0 flex-1 overflow-hidden">{preview}</span>
     ) : (
@@ -148,7 +148,7 @@ const FileCardBody: FC<{
     )}
     <span className={cn("flex min-w-0 items-center gap-1.5 px-2.25 pb-[calc(var(--spacing)*1.75-1px)]", preview && "pt-[calc(var(--spacing)*1.75-3px)]")}>
       {icon ?? <AttachmentKindIcon kind={kind} className="size-3.25" />}
-      <span className="min-w-0 truncate text-ui-11p5 leading-ui-15 text-foreground">
+      <span className="min-w-0 truncate text-ui-11p5/ui-15 text-foreground">
         {name}
       </span>
     </span>
@@ -174,7 +174,7 @@ const CardImageOrBody: FC<{
           const { naturalWidth, naturalHeight } = event.currentTarget;
           if (naturalWidth > 0 && naturalHeight > 0) onRatio?.(naturalWidth / naturalHeight);
         }}
-        className="h-full w-full object-cover object-top"
+        className="size-full object-cover object-top"
       />
     );
   }
@@ -281,7 +281,7 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                 </span>
                 {/* Add to chat may leave a passage without a comment. */}
                 {item.request ? (
-                  <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                  <span className="whitespace-pre-wrap wrap-break-word text-ui-14 text-foreground">{item.request}</span>
                 ) : null}
               </div>
             ))}
@@ -365,7 +365,7 @@ const PastedTextAttachmentUI: FC<{
       >
         <span
           className={cn(
-            "mx-2.5 mt-2.5 min-w-0 flex-1 overflow-hidden whitespace-pre-wrap break-words text-ui-11 leading-ui-15 text-foreground [mask-image:linear-gradient(to_bottom,black_45%,transparent)]",
+            "mx-2.5 mt-2.5 min-w-0 flex-1 overflow-hidden whitespace-pre-wrap wrap-break-word text-ui-11/ui-15 text-foreground mask-[linear-gradient(to_bottom,black_45%,transparent)]",
             longNote ? "mb-11" : "mb-7",
           )}
         >
@@ -419,7 +419,7 @@ const PastedTextAttachmentUI: FC<{
           {longNote ? (
             <span
               title={longNote}
-              className="truncate text-ui-10 leading-ui-15 text-amber-700 dark:text-amber-300"
+              className="truncate text-ui-10/ui-15 text-amber-700 dark:text-amber-300"
             >
               {longNote}
             </span>
@@ -477,7 +477,7 @@ const FailedFile: FC = () => {
     await composer.addAttachment(file).catch(() => undefined);
   };
   return (
-    <div className="pointer-events-none absolute inset-x-px top-px bottom-7.5 flex flex-col items-center justify-center gap-1.5 rounded-t-[13px] bg-background px-2 text-center text-ui-11 leading-tight text-muted-foreground">
+    <div className="pointer-events-none absolute inset-x-px top-px bottom-7.5 flex flex-col items-center justify-center gap-1.5 rounded-t-[13px] bg-background px-2 text-center text-ui-11/tight text-muted-foreground">
       {failure.password && file ? (
         <PdfPasswordForm
           file={file}
@@ -526,7 +526,7 @@ const LongFile: FC = () => {
   return note === null ? null : (
     <p
       title={note}
-      className="absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11 leading-tight text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+      className="absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11/tight text-amber-900 dark:bg-amber-950 dark:text-amber-200"
     >
       {note}
     </p>
@@ -642,12 +642,12 @@ const SentImageThumb: FC<{ name: string; kind: AttachmentFileKind }> = ({
       <img
         src={src}
         alt={name || "Attachment preview"}
-        className="h-full w-full object-cover"
+        className="size-full object-cover"
       />
     );
   }
   return (
-    <span className="flex h-full w-full items-center justify-center bg-muted">
+    <span className="flex size-full items-center justify-center bg-muted">
       <AttachmentKindIcon kind={kind} className="size-6" />
     </span>
   );

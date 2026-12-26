@@ -141,7 +141,7 @@ function CardFrame({
   const select = useCardSelection(selectKey);
   const { selected = false, selecting = false } = select ?? {};
   return (
-    <div className="group/library-card has-[:focus-visible]:[--card-time-opacity:1] relative">
+    <div className="group/library-card has-focus-visible:[--card-time-opacity:1] relative">
       <button
         type="button"
         aria-label={label}
@@ -263,7 +263,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
             <span
               className={cn(
                 GLASS_SURFACE,
-                "pointer-events-none absolute bottom-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none opacity-[var(--card-time-opacity,0)] transition-opacity group-hover/library-card:opacity-100 pointer-coarse:opacity-100",
+                "pointer-events-none absolute bottom-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none opacity-(--card-time-opacity,0) transition-opacity group-hover/library-card:opacity-100 pointer-coarse:opacity-100",
               )}
             >
               {formatCardTime(item.updatedAt, locale)}
@@ -275,7 +275,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
           className="grid aspect-square grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] px-5 pt-5 pb-3.5"
           style={{ minHeight: CARD_MIN_HEIGHT }}
         >
-          <p className="line-clamp-2 min-h-[2.75em] break-all font-medium text-ui-13p5 leading-snug text-foreground">
+          <p className="line-clamp-2 min-h-[2.75em] break-all font-medium text-ui-13p5/snug text-foreground">
             {item.name}
           </p>
           <div className="flex flex-col items-center before:flex-5 after:flex-7">
@@ -284,7 +284,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
           {/* One line: a date that does not fit wraps onto a hidden second line. */}
           <p
             className={cn(
-              "flex h-[1lh] flex-wrap overflow-hidden pr-6 text-ui-12 tabular-nums text-muted-foreground",
+              "flex h-lh flex-wrap overflow-hidden pr-6 text-ui-12 tabular-nums text-muted-foreground",
               playable && "pl-8",
             )}
           >

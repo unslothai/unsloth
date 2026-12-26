@@ -516,7 +516,7 @@ export function ChatSearchDialog() {
           opener.focus({ preventScroll: true });
         }
       }}
-      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(680px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(680px*var(--ui-space-scale,1))]"
+      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(680px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(680px*var(--ui-space-scale,1))]"
       overlayClassName="bg-transparent supports-backdrop-filter:backdrop-blur-none"
     >
       <Command
@@ -605,7 +605,7 @@ export function ChatSearchDialog() {
           onPointerMove={() => setMoved(true)}
           className={cn(
             "cmd-native-scrollbar hover-scrollbar px-3 py-1.5",
-            "data-[more-below]:[mask-image:linear-gradient(to_bottom,#000_calc(100%-56px),rgb(0_0_0/0.55)_calc(100%-24px),transparent)]",
+            "data-[more-below]:mask-[linear-gradient(to_bottom,#000_calc(100%-56px),rgb(0_0_0/0.55)_calc(100%-24px),transparent)]",
             compactList ? "max-h-[calc(420px*var(--ui-space-scale,1))]" : "h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh]",
           )}
         >

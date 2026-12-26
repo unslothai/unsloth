@@ -73,7 +73,7 @@ const TokenCount: FC<{ text: string }> = ({ text }) => (
   <>
     {text.split(".").map((part, i) => (
       <span key={i}>
-        {i > 0 ? <span className="-mx-[0.088ch] text-[0.85em]">.</span> : null}
+        {i > 0 ? <span className="mx-[-0.088ch] text-[0.85em]">.</span> : null}
         {part}
       </span>
     ))}

@@ -77,7 +77,7 @@ export function LogDetails({
         <pre
           ref={logRef}
           onScroll={handleScroll}
-          className="log-details-log max-h-36 overflow-auto whitespace-pre-wrap break-words py-3 pr-1.5 pl-3.5 font-mono text-ui-10 leading-relaxed text-muted-foreground"
+          className="log-details-log max-h-36 overflow-auto whitespace-pre-wrap wrap-break-word py-3 pr-1.5 pl-3.5 font-mono text-ui-10 leading-relaxed text-muted-foreground"
         >
           {text}
         </pre>

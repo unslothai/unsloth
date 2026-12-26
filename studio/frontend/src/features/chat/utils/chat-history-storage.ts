@@ -45,7 +45,7 @@ import {
   markChatThreadsDeleted,
 } from "./chat-thread-tombstones";
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
-// eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
+ 
 import { setForkBoundary } from "../stores/fork-boundary-store";
 
 const stoppedByUser = new Set<string>();

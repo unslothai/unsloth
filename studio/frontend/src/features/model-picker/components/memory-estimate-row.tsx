@@ -102,7 +102,7 @@ function MemoryFigure({
   return (
     <div className="flex min-h-8 min-w-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <span className="text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground">
+        <span className="text-ui-13/tight font-medium tracking-nav text-muted-foreground">
           {label}
         </span>
         {warning && <span className="text-ui-12 text-amber-700 dark:text-amber-400">{warning}</span>}
@@ -157,7 +157,7 @@ function MemoryBreakdownLine({
         {value}
       </span>
       {note ? (
-        <span className="col-span-2 min-w-0 text-ui-11 leading-relaxed text-muted-foreground/80">
+        <span className="col-span-2 min-w-0 text-ui-11/relaxed text-muted-foreground/80">
           {glueNoteItems(note)}
         </span>
       ) : null}
@@ -349,12 +349,12 @@ export function MemoryEstimateRow({
               key={label}
               className="flex min-h-8 min-w-0 items-center justify-between gap-3"
             >
-              <span className="text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground">
+              <span className="text-ui-13/tight font-medium tracking-nav text-muted-foreground">
                 {label}
               </span>
               <span
                 data-memory-placeholder=""
-                className="h-8 w-[calc(96px*var(--ui-space-scale,1))] shrink-0 animate-pulse rounded-full bg-[var(--panel-input-surface)] motion-reduce:animate-none"
+                className="h-8 w-[calc(96px*var(--ui-space-scale,1))] shrink-0 animate-pulse rounded-full bg-(--panel-input-surface) motion-reduce:animate-none"
               />
             </div>
           ))}
@@ -542,7 +542,7 @@ export function MemoryEstimateRow({
       {advisory && !(loaded && advisory.tone === "muted") && (
         <p
           data-memory-advisory=""
-          className={`mt-1.5 text-pretty text-ui-12 leading-relaxed ${advisory.tone === "warn" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
+          className={`mt-1.5 text-pretty text-ui-12/relaxed ${advisory.tone === "warn" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
         >
           {advisory.text}
         </p>

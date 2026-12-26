@@ -633,7 +633,7 @@ test("an older Decision API settings response cannot replace a newer one", () =>
   )?.[1];
   assert.ok(refresh);
   const settingsRequest = refresh.match(
-    /loadSystemOneSettings\(\)\.then\(([\s\S]*?)\n      \);/,
+    /loadSystemOneSettings\(\)\.then\(([\s\S]*?)\n {6}\);/,
   )?.[1];
   assert.ok(settingsRequest);
   assert.equal(

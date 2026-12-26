@@ -1077,7 +1077,7 @@ function GpuMemorySettings({
             {showSplit && splitIsCustom && (
               <button
                 type="button"
-                className="ml-auto shrink-0 rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground"
+                className="ml-auto shrink-0 rounded-sm px-1 text-ui-12 text-muted-foreground hover:text-foreground"
                 onClick={() => update({ tensorSplit: null })}
               >
                 {t("modelConfigPage.gpus.resetSplit")}
@@ -3166,7 +3166,7 @@ function ExtraArgsRow({
             placeholder="--rope-scaling yarn --yarn-orig-ctx 32768"
             aria-label={t("modelConfigPage.extraArgs.aria")}
             aria-describedby={diagnostics.length > 0 ? adviceId : undefined}
-            className="block size-full resize-none bg-transparent px-3.5 py-2.5 text-left font-mono text-ui-12 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+            className="block size-full resize-none bg-transparent px-3.5 py-2.5 text-left font-mono text-ui-12/relaxed text-foreground outline-none placeholder:text-muted-foreground"
           />
         </div>
         {(tokenCount > 0 || diagnostics.length > 0) && (
@@ -5164,7 +5164,7 @@ export function ModelConfigPage({
           "mt-5",
           // -bottom-4.5 and negative margins cover the scroller's 18px padding.
           variant === "page" &&
-            "sticky -bottom-4.5 z-10 -mb-4.5 -ml-[var(--run-settings-pad-l,calc(var(--spacing)*7))] -mr-[var(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2)))] bg-popover pb-4.5 pl-[var(--run-settings-pad-l,calc(var(--spacing)*7))] pr-[var(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2)))] dark:bg-sidebar",
+            "sticky -bottom-4.5 z-10 -mb-4.5 -ml-(--run-settings-pad-l,--spacing(7)) -mr-(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2))) bg-popover pb-4.5 pl-(--run-settings-pad-l,--spacing(7)) pr-(--run-settings-pad-r,calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2))) dark:bg-sidebar",
         )}
       >
       <div className="flex flex-col gap-3.5 border-t border-border pt-4.25">

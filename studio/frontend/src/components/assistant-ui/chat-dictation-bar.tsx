@@ -244,7 +244,7 @@ export const ChatDictationBar: FC<{
         ref={rowRef}
         aria-hidden="true"
         className={cn(
-          "unsloth-dictation-wave grid h-10 min-w-0 flex-1 items-center overflow-hidden px-3 [mask-image:linear-gradient(to_right,transparent,#000_8%,#000_92%,transparent)]",
+          "unsloth-dictation-wave grid h-10 min-w-0 flex-1 items-center overflow-hidden px-3 mask-[linear-gradient(to_right,transparent,#000_8%,#000_92%,transparent)]",
           failed && "hidden",
         )}
         style={{

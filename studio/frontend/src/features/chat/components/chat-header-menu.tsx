@@ -358,7 +358,7 @@ function ChatMenuItems({
         <DropdownMenuSubContent
           className={cn(
             MENU,
-            "max-h-[var(--radix-dropdown-menu-content-available-height)] w-56 overflow-y-auto",
+            "max-h-(--radix-dropdown-menu-content-available-height) w-56 overflow-y-auto",
           )}
         >
           <DropdownMenuLabel className={LABEL}>
