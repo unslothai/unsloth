@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
@@ -162,4 +163,10 @@ test("leaving another computer brings back this one's settings, also after a rel
   assert.deepEqual(pick({ leavesComputer: true }), { apply: local, kept: null });
   assert.deepEqual(pick({ computer, leavesComputer: true }), { apply: computer, kept: local });
   assert.deepEqual(pick({}), { apply: null, kept: null });
+});
+
+test("the price note says who charges, never whose account pays: a member draws on the owner's connection", () => {
+  const source = readFileSync(new URL("../src/features/images/lib/connected-models.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /your account/);
+  assert.match(source, /which charges for each image\./);
 });

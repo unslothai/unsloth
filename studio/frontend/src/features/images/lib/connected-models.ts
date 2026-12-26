@@ -196,5 +196,5 @@ export function runNote(model: ConnectedImageModel): string {
 }
 
 function billingNote(model: Pick<ConnectedImageModel, "provider_name">): string {
-  return `Your prompt and images go to ${model.provider_name}, which bills your account for each image.`;
+  return `Your prompt and images go to ${model.provider_name}, which charges for each image.`;
 }
