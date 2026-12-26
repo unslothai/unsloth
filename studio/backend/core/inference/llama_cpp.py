@@ -11276,12 +11276,16 @@ def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
 
 
 def _cuda_own_context_argv(cmd: Sequence[str], own_mib: int) -> list[str]:
+    return _fit_target_lowered_argv(cmd, -own_mib if _argv_moe_cache_enabled(cmd) else 0)
+
+
+def _fit_target_lowered_argv(cmd: Sequence[str], by_mib: float) -> list[str]:
     target = _single_device_fit_margin(cmd, None)
-    if not own_mib or target is None or not _argv_moe_cache_enabled(cmd):
+    if not by_mib or target is None:
         return list(cmd)
     out = _single_fit_target_argv(cmd)
     at = next(k for k, a in enumerate(out) if a in ("--fit-target", "-fitt"))
-    out[at + 1] = str(int(target) + own_mib)
+    out[at + 1] = str(max(0, int(target - by_mib)))
     return out
 
 
@@ -43793,6 +43797,8 @@ class LlamaCppBackend:
             _vram_frac = _active_vram_fraction()
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _cuda_own_context_mib = 0
+            _cuda_fit_raise_mib = 0.0
+            _cuda_fit_withdrawn_mib = 0.0
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -56565,6 +56571,7 @@ class LlamaCppBackend:
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
+                            _cuda_fit_raise_mib = _extra_mib
                             _cuda_own_context_mib = _cuda_own_context_room_mib(
                                 _windows_fit_probe[1], _pending_mib
                             )
@@ -59941,6 +59948,7 @@ class LlamaCppBackend:
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     nonlocal _spill_chain_batch_pair
+                    nonlocal _cuda_own_context_mib, _cuda_fit_raise_mib, _cuda_fit_withdrawn_mib
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
@@ -59967,7 +59975,10 @@ class LlamaCppBackend:
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
                     for _spawn_attempt in range(
-                        5 + _CTX_HALVE_MAX + int(_plain_window or bool(_long_ctx))
+                        5
+                        + _CTX_HALVE_MAX
+                        + bool(_cuda_fit_raise_mib)
+                        + int(_plain_window or bool(_long_ctx))
                     ):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
@@ -60972,7 +60983,10 @@ class LlamaCppBackend:
                         run_cmd = self._reconcile_kv_parking(run_cmd, _attempt_env)
                         # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
                         _spawn_argv = self._device_fit_target_argv(
-                            list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
+                            _fit_target_lowered_argv(run_cmd, _cuda_fit_withdrawn_mib),
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            extra_args,
                         )
                         if (
                             sys.platform.startswith("linux")
@@ -61234,6 +61248,27 @@ class LlamaCppBackend:
                                 "The launch with the grown context failed. Retrying the stock plan. Crash log: %s",
                                 self._llama_log_path,
                             )
+                            continue
+                        # Slow beats refused: llama.cpp loads nothing it cannot place within the margin.
+                        if (
+                            _cuda_fit_raise_mib
+                            and _startup_crashed
+                            and any(
+                                marker in line
+                                for line in self._stdout_lines[-200:]
+                                for marker in (_FIT_REFUSED_AT_CTX_MARKER, _FIT_REFUSED_LOAD_MARKER)
+                            )
+                            and not _load_cancelled()
+                        ):
+                            logger.warning(
+                                "llama-server refused to load beside the programs that use this card; "
+                                "retrying with --fit-target %.0f MiB lower. Crash log: %s",
+                                _cuda_fit_raise_mib + _cuda_own_context_mib,
+                                self._llama_log_path,
+                            )
+                            _cuda_fit_withdrawn_mib = _cuda_fit_raise_mib
+                            _cuda_fit_raise_mib = 0.0
+                            _cuda_own_context_mib = 0
                             continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
                         # fit problems.
@@ -63299,7 +63334,10 @@ class LlamaCppBackend:
                                 else None
                             )
                             if not self._start_llama_process(
-                                _cuda_own_context_argv(cmd, _cuda_own_context_mib),
+                                _cuda_own_context_argv(
+                                    _fit_target_lowered_argv(cmd, _cuda_fit_withdrawn_mib),
+                                    _cuda_own_context_mib,
+                                ),
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,

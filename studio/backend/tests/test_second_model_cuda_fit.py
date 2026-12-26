@@ -99,3 +99,57 @@ def test_an_expert_cache_launch_and_its_text_only_retry_keep_the_floor(tmp_path)
         launched = [plans[c][0][argv] for c in cells]
         assert all("--moe-cache-mib" in a for a in launched)
         assert [cuda - float(_fit_target(a)) for a in launched] == [5608 - 1024 - OWN, 512]
+
+
+REFUSED = [
+    "E common_fit_check_shortfall: the model does not fit at this context size: CUDA0 is 220 MiB "
+    "short of its free memory target",
+    "E common_fit_refuses_load: not loading the model: CUDA0 is 220 MiB short",
+]
+
+
+def _spawned(
+    tmp_path,
+    *,
+    refuses_above,
+    output = REFUSED,
+    total = TOTAL,
+):
+    import _sidecar_fit_helpers as h
+
+    backend, gguf = h.placement._backend(tmp_path, vulkan = False, memory = [(0, 3000, total)])
+    backend.probe_server_capabilities = lambda _binary = None: dict(h.CAPS)
+    backend._get_gguf_size_bytes = lambda _path: 25 * GIB
+
+    def fits(cmd):
+        return float(_fit_target(cmd) or 1024) <= refuses_above
+
+    return h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: fits(cmd),
+        crash = lambda i, cmd: None if fits(cmd) else 1,
+        stdout = lambda i, cmd: () if fits(cmd) else output,
+    )
+
+
+def test_a_launch_the_margin_refuses_gets_the_old_margin(tmp_path, small_card):
+    cmds = _spawned(tmp_path, refuses_above = 1024)
+    assert cmds.loaded is True
+    assert [_fit_target(c) for c in cmds] == [str(1024 + CUDA_FREE - 3000), "1024"]
+    first, last = ([a for a in c if a != _fit_target(c)] for c in cmds)
+    assert first == last
+
+
+def test_a_launch_that_fits_is_not_repeated(tmp_path, small_card):
+    assert len(_spawned(tmp_path, refuses_above = 1e9)) == 1
+
+
+@pytest.mark.parametrize("case", ["other_crash", "switch_off"])
+def test_only_a_refusal_withdraws_the_margin(tmp_path, monkeypatch, small_card, case):
+    total, output = TOTAL, ["error: unknown model architecture"]
+    if case == "switch_off":
+        monkeypatch.setenv(lc._CUDA_FIT_COUNTS_OTHERS_ENV, "0")
+        total, output = 16303, REFUSED
+    cmds = _spawned(tmp_path, refuses_above = 0, output = output, total = total)
+    assert {_fit_target(c) for c in cmds if _fit_target(c)} == {str(1024 + CUDA_FREE - 3000)}
