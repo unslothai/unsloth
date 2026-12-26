@@ -158,6 +158,87 @@ def test_accelerate_finds_compiled_regions_as_before():
     assert found(model) is True is found.__wrapped__(model)
 
 
+def test_unwrap_model_still_unwraps_every_wrapper():
+    accelerate = pytest.importorskip("accelerate")
+    from unsloth import import_fixes
+
+    if not import_fixes.fix_accelerate_compiled_region_walks():
+        pytest.skip("this accelerate has no has_compiled_regions")
+    unwrap = accelerate.Accelerator.unwrap_model
+    model, lone = Net(), object()
+    assert unwrap(lone, model) is model
+    model.layers.__dict__["_modules"] = Counted(model.layers._modules)
+    assert unwrap(lone, model) is model and walks(unwrap, lone, model) == 0, TOO_MANY
+    assert unwrap(lone, nn.DataParallel(model)) is model
+    compiled = torch.compile(model)
+    assert unwrap(lone, compiled) is compiled
+    assert unwrap(lone, compiled, keep_torch_compile = False) is model
+    regions = Net()  # as accelerate's compile_regions leaves it
+    regions.layers[1].proj = torch.compile(regions.layers[1].proj)
+    regions.__dict__["_orig_mod"] = model
+    assert unwrap(lone, regions, keep_torch_compile = False) is model
+    assert unwrap(lone, regions) is regions
+
+    class Wrapped(torch.distributed.fsdp.FullyShardedDataParallel):
+        def __init__(self, module):
+            nn.Module.__init__(self)
+            self._fsdp_wrapped_module = module
+
+    assert unwrap(lone, Wrapped(model)) is model
+
+
+def test_checkpointing_switches_reach_the_same_modules():
+    transformers = pytest.importorskip("transformers")
+    from unsloth import _gc_kwargs
+
+    config = transformers.LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 32,
+        num_hidden_layers = 3,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    switch = transformers.PreTrainedModel._set_gradient_checkpointing
+    assert getattr(
+        switch, "_unsloth_flag_walk", False
+    ), "transformers changed: read the patch again"
+    states = []
+    for call in (switch, switch.__wrapped__):
+        model = transformers.LlamaForCausalLM(config)
+        model.model.embed_tokens.gradient_checkpointing = False  # one flag on a module of torch
+        seen = []
+        for enable in (True, False, True):
+            call(model, enable, print)
+            seen.append(
+                [
+                    (
+                        name,
+                        m.gradient_checkpointing,
+                        getattr(m, "_gradient_checkpointing_func", None),
+                    )
+                    for name, m in model.named_modules()
+                    if hasattr(m, "gradient_checkpointing")
+                ]
+            )
+        assert "modules" not in model.__dict__
+        states.append(seen)
+    assert states[0] == states[1] and len(states[0][0]) >= 5
+    with pytest.raises(ValueError):
+        switch(transformers.PreTrainedModel(config))
+    assert _gc_kwargs.walk_modules is walk_modules
+
+
+def test_a_step_does_not_search_for_gguf_layers_without_one(lora_model, monkeypatch):
+    from unsloth.models import gguf_packed
+
+    monkeypatch.setattr(gguf_packed, "_gguf_int8_live_mode", lambda: (True, True))
+    monkeypatch.setattr(
+        gguf_packed, "_gguf_int8_fused_bases", lambda *a: pytest.fail("no GGUF layer here")
+    )
+    assert walks(gguf_packed.prepare_gguf_int8, lora_model) == 1, TOO_MANY
+
+
 def test_quant_ident_reads_every_public_tensor():
     from unsloth.models._decode_graphs import _ident, _quant_ident
 

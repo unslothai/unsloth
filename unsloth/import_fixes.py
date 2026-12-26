@@ -11213,6 +11213,37 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def _fix_accelerate_unwrap_of_plain_models(torch):
+    """A GRPO step unwraps the model ten times, each a walk for compiled parts. A model without a wrapper comes back
+    as it is, whatever that walk finds."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "unwrap_model", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def unwrap_model(self, model, *args, **kwargs):
+        if (
+            not args
+            and not kwargs
+            and isinstance(model, torch.nn.Module)
+            # What accelerate unwraps: DDP, DataParallel, DeepSpeed; FSDP; torch.compile and compiled regions.
+            and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
+            and "_orig_mod" not in model.__dict__
+        ):
+            return model
+        return original(self, model, *args, **kwargs)
+
+    unwrap_model.__unsloth_patched__ = True
+    Accelerator.unwrap_model = unwrap_model
+    return True
+
+
 def fix_accelerate_compiled_region_walks():
     if importlib.util.find_spec("accelerate") is None:
         return False
@@ -11237,6 +11268,7 @@ def fix_accelerate_compiled_region_walks():
 
     has_compiled_regions.__unsloth_patched__ = True
     acc_other.has_compiled_regions = has_compiled_regions
+    _fix_accelerate_unwrap_of_plain_models(torch)
     utils = sys.modules.get("accelerate.utils")
     if getattr(utils, "has_compiled_regions", None) is original:
         utils.has_compiled_regions = has_compiled_regions
