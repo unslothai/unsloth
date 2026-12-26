@@ -105,6 +105,7 @@ def test_the_fused_loss_is_used_and_equals_the_loss_of_the_logits(tmp_path):
         importlib.metadata.version("triton")  # conftest.py may have put a stand-in into sys.modules
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("the GPU loader needs triton")
+    pytest.importorskip("tests.test_gguf_packed_glm5_next")._skip_unless_supported()
     env = dict(
         os.environ,
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
