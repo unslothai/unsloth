@@ -11408,6 +11408,19 @@ def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int
     return fd, path
 
 
+_COMMAND_ENV = "UNSLOTH_TERMINAL_COMMAND"
+
+
+def _owner_shell_argv(argv: "list[str]", env: "dict[str, str]") -> "list[str]":
+    """With other accounts present, the owner's command goes through the environment, which their tools cannot read."""
+    from auth import policy
+
+    if sys.platform != "linux" or argv[1] != "-c" or not policy.installation_is_multi_user():
+        return argv
+    env[_COMMAND_ENV] = argv[2]
+    return [argv[0], "-c", f'eval "unset {_COMMAND_ENV}; ${_COMMAND_ENV}"']
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Other accounts' tools can read /proc/<pid>/cmdline, so a confined command stays off argv."""
     argv = _get_shell_cmd(command)
@@ -27040,6 +27053,8 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
+            if confinement is None:
+                shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.

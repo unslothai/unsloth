@@ -339,6 +339,7 @@ import {
   incompleteNoticeKey,
   incompleteRemedyKey,
   continueBlocker,
+  splitInterruptedToolTurn,
   isContinuableContent,
   isInterruptedGeneration,
   isProviderReportedReason,
@@ -8516,11 +8517,13 @@ const CancelledIndicator: FC = () => {
   );
 };
 
-function readThoughtDuration(metadata: unknown): number | undefined {
+function readThoughtDuration(metadata: unknown, last: boolean): number | undefined {
   const custom = (metadata as { custom?: Record<string, unknown> } | undefined)
     ?.custom;
   const durations = custom?.reasoningDurations;
-  const value = Array.isArray(durations) ? durations[0] : custom?.reasoningDuration;
+  const value = Array.isArray(durations)
+    ? durations.at(last ? -1 : 0)
+    : custom?.reasoningDuration;
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
@@ -8580,7 +8583,20 @@ function useContinuation() {
       }),
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
-  // A tool-calling turn can't resume (the sibling run lacks call and result), but a Gemini ledger can replay.
+  const stamped = readIncompleteInfo(metadata);
+  // An interrupted tool-calling turn hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  const toolTurn = useMemo(
+    () =>
+      stamped?.reason === "interrupted" && geminiReplayTurns.length === 0
+        ? splitInterruptedToolTurn(messageContent)
+        : null,
+    [stamped?.reason, messageContent, geminiReplayTurns],
+  );
+  const resumed = useMemo(() => {
+    if (!toolTurn) return { partial, reasoning };
+    const tail = readContinuationSource(toolTurn.tail);
+    return tail.partial.trim() ? tail : { ...tail, partial: "" };
+  }, [toolTurn, partial, reasoning]);
   const continuable = useMemo(
     () =>
       isContinuableContent(messageContent, {
@@ -8598,7 +8614,6 @@ function useContinuation() {
     const activeModel = s.models.find((m) => m.id === s.params.checkpoint);
     return Boolean(activeModel?.isAudio && !activeModel.hasAudioInput);
   });
-  const stamped = readIncompleteInfo(metadata);
   const cancelled =
     status?.type === "incomplete" && status?.reason === "cancelled";
   const reason =
@@ -8606,7 +8621,7 @@ function useContinuation() {
       ? ("cancelled" as const)
       : stamped?.reason;
   const carriedReasoning = carriedThought(
-    { partial, reasoning },
+    resumed,
     { resumesThought: thoughtResumable, managedEngine },
   );
 
@@ -8622,14 +8637,15 @@ function useContinuation() {
   const blocker = eligible ? continueBlocker(messageContent) : null;
   const canResume =
     eligible &&
-    continuable &&
+    (continuable || toolTurn !== null) &&
     Boolean(
-      partial.trim() ||
+      toolTurn?.finished.length ||
+        resumed.partial.trim() ||
         carriedReasoning.trim() ||
         geminiReplayTurns.length > 0,
     );
 
-  const reasoningDuration = readThoughtDuration(metadata);
+  const reasoningDuration = readThoughtDuration(metadata, toolTurn !== null);
   const startContinuation = useCallback((): unknown => {
     const messages = aui.thread().getState().messages;
     const index = messages.findIndex((message) => message.id === messageId);
@@ -8639,7 +8655,7 @@ function useContinuation() {
     // Sibling of the resumed turn, so the branch picker can still reach the original.
     const parent = index > 0 ? messages[index - 1].id : null;
     const request: ContinuationRequest = {
-      partial,
+      partial: resumed.partial,
       ...(carriedReasoning ? { reasoning: carriedReasoning, reasoningDuration } : {}),
       ...((metadata as { custom?: { splitReasoningSeen?: unknown } } | undefined)?.custom
         ?.splitReasoningSeen === true
@@ -8650,6 +8666,9 @@ function useContinuation() {
       ...(answerParts.length > 0 ? { answerParts } : {}),
       ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
       ...providerCompactionContinuationFields(metadata),
+      ...(toolTurn?.finished.length
+        ? { carried: { content: toolTurn.finished, metadata } }
+        : {}),
     };
     const priorTiming = priorPassTiming(metadata);
     if (priorTiming) request.priorTiming = priorTiming;
@@ -8662,7 +8681,7 @@ function useContinuation() {
   }, [
     aui,
     messageId,
-    partial,
+    resumed,
     carriedReasoning,
     reasoningDuration,
     thoughtSignature,
@@ -8670,6 +8689,7 @@ function useContinuation() {
     answerParts,
     geminiReplayTurns,
     metadata,
+    toolTurn,
   ]);
 
   return {
@@ -8678,7 +8698,7 @@ function useContinuation() {
     completed: status?.type === "complete",
     canResume,
     blocker,
-    resumedChars: partial.length + carriedReasoning.length,
+    resumedChars: resumed.partial.length + carriedReasoning.length,
     reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
       ?.custom?.reasoningCheckpoint,
     startContinuation,
