@@ -40,8 +40,10 @@ def _run_post_init(model, trainer_model = None):
     trainer = SimpleNamespace(
         model = trainer_model if trainer_model is not None else model,
         processing_class = SimpleNamespace(pad_token_id = PAD),
+        evaluation_loop = lambda **kwargs: model.generate(**kwargs),
     )
     exec(_post_init_code(), {"os": os, "self": trainer, "model": model})
+    return trainer
 
 
 @pytest.fixture
@@ -424,7 +426,8 @@ def test_named_reference_adapter_routes_naturally(replay):
     assert tables() == hooks_before
 
 
-def test_old_policy_replay_installs_without_vllm(monkeypatch):
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_old_policy_replay_installs_without_vllm(monkeypatch, evaluate):
     if not hasattr(rr, "old_policy_replay_requested"):
         pytest.skip("needs an unsloth_zoo with R2 routing replay")
     monkeypatch.delenv(rr.ROUTING_REPLAY_ENV, raising = False)
@@ -432,7 +435,7 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
     rr.reset_routing_replay()
     model = _moe()
     del model.vllm_engine
-    _run_post_init(model)
+    trainer = _run_post_init(model)
     routers = [layer.mlp.gate for layer in model.model.layers]
     assert all(r._forward_hooks for r in routers), "R2 hooks were not installed"
     seen = {}
@@ -446,6 +449,10 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
         model.generate(input_ids = ids[:, :2], max_new_tokens = 2, do_sample = False, pad_token_id = PAD)
         model(input_ids = ids, attention_mask = torch.ones_like(ids))
     old = dict(seen)
+    if evaluate:
+        trainer.evaluation_loop(
+            input_ids = ids[:, -2:], max_new_tokens = 2, do_sample = False, pad_token_id = PAD
+        )
     with torch.no_grad():
         for r in routers:
             r.weight.add_(

@@ -38,6 +38,32 @@ def warn_routing_replay_inert(trainer_name):
     return requested
 
 
+def isolate_eval_routes(trainer):
+    """Evaluation can generate between two GRPO iterations over the same training rollout."""
+    from functools import wraps
+    from unsloth_zoo import routing_replay as rr
+
+    if not getattr(getattr(rr, "_STATE", None), "r2_on", False):
+        return
+    original = trainer.evaluation_loop
+
+    @wraps(original)
+    def evaluation_loop(*args, **kwargs):
+        state = rr._STATE
+        if not state.r2_on:
+            return original(*args, **kwargs)
+        # Swap tables so evaluation neither sees nor clears the buffered rollout's routes.
+        saved = state.r2_exact, state.r2_unpadded, state.r2_rollout, state.r2_generating
+        state.r2_exact, state.r2_unpadded = type(state.r2_exact)(), type(state.r2_unpadded)()
+        state.r2_rollout, state.r2_generating = 0, False
+        try:
+            return original(*args, **kwargs)
+        finally:
+            state.r2_exact, state.r2_unpadded, state.r2_rollout, state.r2_generating = saved
+
+    trainer.evaluation_loop = evaluation_loop
+
+
 def routing_replay_hook_snapshot(model):
     """Hook ids on every module of `model`, taken before install_routing_replay."""
     return {
