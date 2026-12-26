@@ -13048,7 +13048,7 @@ def _edit_file_resolve(
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                inner = candidate[len(prefix) :].lstrip("/")
+                inner = candidate[len(prefix) :].lstrip("/\\")
                 mounted = os.path.exists(prefix)
                 if not mounted:
                     candidate = inner
@@ -13057,7 +13057,8 @@ def _edit_file_resolve(
         return None, "Error: 'path' is required."
     target = candidate if os.path.isabs(candidate) else os.path.join(workdir, candidate)
     try:
-        target = os.path.realpath(target)
+        if disable_sandbox or not _is_share_outside_workdir(target, workdir):
+            target = os.path.realpath(target)
     except (OSError, ValueError):
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access already runs python/terminal unsandboxed; confining this only pushes models to cat.
@@ -25556,9 +25557,18 @@ def _extract_missing_abs_path(output: str) -> str | None:
     return None
 
 
+def _is_share_outside_workdir(path: str, workdir: str) -> bool:
+    from utils.paths.path_utils import is_share_outside
+
+    # The real workdir too: a mapped drive resolves to its share.
+    return is_share_outside(path, workdir, os.path.realpath(workdir), pathmod = os.path)
+
+
 def _is_outside_workdir(abs_path: str, workdir: str | None = None) -> bool:
     """Judged against the real workdir, since project sessions run outside ~/studio_sandbox."""
     try:
+        if _is_share_outside_workdir(abs_path, workdir or sandbox_root()):
+            return True
         root = os.path.realpath(workdir or sandbox_root())
         rp = os.path.realpath(abs_path)
     except (OSError, ValueError):
@@ -25597,9 +25607,15 @@ _SCRIPT_RUNNERS = {".py": "python", ".sh": "bash", ".js": "node", ".mjs": "node"
 
 
 def _with_script_runner(command: str) -> str:
+    from utils.paths.path_utils import is_share_outside
+
     target = command.strip().split(None, 1)[0] if command.strip() else ""
     runner = _SCRIPT_RUNNERS.get(os.path.splitext(target)[1].lower())
-    if runner is None or not os.path.isabs(target) or os.access(target, os.X_OK):
+    if runner is None or not os.path.isabs(target):
+        return command
+    if is_share_outside(target, *os_sandbox.trusted_tool_folder_roots(), pathmod = os.path):
+        return command
+    if os.access(target, os.X_OK):
         return command
     real = os.path.realpath(target)
     if not os.path.isfile(real) or not any(
