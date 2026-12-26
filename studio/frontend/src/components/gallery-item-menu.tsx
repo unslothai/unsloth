@@ -32,6 +32,7 @@ export function GalleryItemMenu({
   onToggleFavorite,
   onToggleArchive,
   onDelete,
+  deleteLabel = "Delete",
   onDownload,
   onAddToProject,
   leadingItems,
@@ -42,11 +43,12 @@ export function GalleryItemMenu({
   onOpenChange,
   className,
 }: {
-  archived: boolean;
+  archived?: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
-  onToggleArchive: () => void;
+  onToggleArchive?: () => void;
   onDelete: () => void;
+  deleteLabel?: string;
   onDownload?: () => void;
   onAddToProject?: (projectId: string) => Promise<{ already: boolean }>;
   leadingItems?: ReactNode;
@@ -140,14 +142,16 @@ export function GalleryItemMenu({
           </DropdownMenuItem>
         ) : null}
         {project.submenu}
-        <DropdownMenuItem onClick={onToggleArchive}>
-          <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
-          {archived ? "Restore from archive" : "Archive"}
-        </DropdownMenuItem>
+        {onToggleArchive && (
+          <DropdownMenuItem onClick={onToggleArchive}>
+            <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
+            {archived ? "Restore from archive" : "Archive"}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={onDelete}>
           <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
-          Delete
+          {deleteLabel}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

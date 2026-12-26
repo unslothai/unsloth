@@ -1,84 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  ImageAdd01Icon,
-  PlusSignIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useRef } from "react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-
-import { WORKFLOW_TABS, type WorkflowId } from "./workflows";
-
-const START: Record<Exclude<WorkflowId, "create">, string> = {
-  edit: "Pick a picture to edit",
-  transform: "Pick a picture to redraw",
-  inpaint: "Pick a picture to paint on",
-  extend: "Pick a picture to extend",
-  upscale: "Pick a picture to enlarge",
-  reference: "Pick a picture to go by",
-};
-
-/** A tool with nothing to work on yet. */
-export function ToolStart({
-  workflow,
-  hasPictures,
-  onFile,
-}: {
-  workflow: Exclude<WorkflowId, "create">;
-  hasPictures: boolean;
-  onFile: (file: File) => void;
-}) {
-  const input = useRef<HTMLInputElement>(null);
-  const tab = WORKFLOW_TABS.find(({ id }) => id === workflow);
-  return (
-    <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-      {tab && (
-        <HugeiconsIcon
-          icon={tab.icon}
-          strokeWidth={1.5}
-          className="size-10 text-muted-foreground"
-        />
-      )}
-      <h2 className="font-heading text-xl font-medium">{START[workflow]}</h2>
-      <p className="text-balance text-sm text-muted-foreground">
-        {tab?.hint}.{" "}
-        {hasPictures
-          ? "Choose one of yours on the right, or drop one here."
-          : "Drop one here, or upload it."}
-      </p>
-      <input
-        ref={input}
-        type="file"
-        accept="image/*"
-        aria-label="Upload a picture to work on"
-        className="hidden"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) onFile(file);
-        }}
-      />
-      <Button
-        type="button"
-        variant="secondary"
-        className="mt-1 gap-2 rounded-full"
-        onClick={() => input.current?.click()}
-      >
-        <HugeiconsIcon
-          icon={ImageAdd01Icon}
-          strokeWidth={1.75}
-          className="size-4"
-        />
-        Upload a picture
-      </Button>
-    </div>
-  );
-}
 
 export interface ExtendSides {
   top: boolean;

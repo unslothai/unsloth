@@ -630,7 +630,7 @@ export function MediaViewer({
                   rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4",
                 )}
               >
-                <div className="pointer-events-auto flex w-full items-center gap-4 rounded-3xl bg-card p-3 pl-5 text-foreground shadow-[var(--composer-shadow,0_0_0_1px_var(--border))] max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:pl-3">
+                <div className="pointer-events-auto flex w-full items-center gap-4 rounded-[20px] bg-card p-3 pl-5 text-foreground shadow-[var(--composer-shadow,0_0_0_1px_var(--border))] max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:pl-3">
                   {footer}
                 </div>
               </div>

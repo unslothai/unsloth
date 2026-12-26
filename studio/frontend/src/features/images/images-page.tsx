@@ -266,7 +266,7 @@ import {
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
-import { ExtendPreview, type ExtendSides, ToolStart } from "./tool-stage";
+import { ExtendPreview, type ExtendSides } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
 import { restorableSlots } from "./lib/edit-history";
@@ -6817,6 +6817,8 @@ export function ImagesPage({
         </>
       );
   const stageShown = workflow !== "create";
+  // With no picture at all, a tool offers the examples to try it on.
+  const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
   const stageUpload = uploadOnStage ? initImage : null;
   const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
@@ -6963,6 +6965,11 @@ export function ImagesPage({
     const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
     if (dataUrl && claimed === editRequest.current) onRead(dataUrl);
   };
+  const readExample = ({ src, name }: WallExample, onRead: (dataUrl: string) => void) =>
+    void fetch(src)
+      .then((answer) => answer.blob())
+      .then((blob) => readFile(new File([blob], name, { type: blob.type }), onRead))
+      .catch(() => toast.error("Could not open the example"));
   const readItem = (item: LibraryItem, onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
@@ -7018,7 +7025,21 @@ export function ImagesPage({
     },
   ];
   const recallPrompt = usePromptHistory("image", setPrompt);
-  const takeExample = ({ prompt: words, style, size: [w, h] }: WallExample, use: ExampleUse) => {
+  const takeExample = (example: WallExample, use: ExampleUse) => {
+    if (use === "edit" || use === "video") {
+      const blocked = use === "edit" && toolList.find(({ id }) => id === "edit")?.blocked;
+      if (blocked) return void toast.info(blocked, { id: "create-tool", action: tools.fix });
+      if (use === "edit") setWorkflow("edit");
+      return readExample(
+        example,
+        use === "edit" ? workOn : (dataUrl) => {
+          useVideoStartHandoffStore.getState().offer({ dataUrl });
+          void navigateSelf({ to: "/video" });
+        },
+      );
+    }
+    const { prompt: words, style, size: [w, h] } = example;
+    if (stageShown) showWall();
     const typed = prompt.trim().replace(/[\s,.;]+$/, "");
     const subject = typed || "Your subject";
     ideas.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
@@ -7341,7 +7362,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER, stageShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER, !wallShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7358,7 +7379,7 @@ export function ImagesPage({
               }}
             />
             <ToolRail {...tools} floating={true} dataTour="images-tools" />
-            {stageShown && (
+            {!wallShown && (
               <PictureStrip
                 active={active}
                 current={stageUpload || !selected ? null : `image:${selected.id}`}
@@ -7417,14 +7438,23 @@ export function ImagesPage({
                 </>
               )}
             />
-            <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
+            <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
               <MediaWall
-                active={active && !stageShown}
+                active={active && wallShown}
                 kind="image"
                 pending={wallPending}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
+                toolStart={
+                  workflow === "create"
+                    ? undefined
+                    : {
+                        label: activeWorkflowTab.label,
+                        icon: activeWorkflowTab.icon,
+                        onPick: (example) => readExample(example, workOn),
+                      }
+                }
                 empty={
                   busy === "generating" || !settingUp ? null : (
                     <div className="flex justify-center pt-12 text-center">
@@ -7437,7 +7467,7 @@ export function ImagesPage({
             <div
               className={cn(
                 "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
-                !stageShown && "hidden",
+                wallShown && "hidden",
               )}
             >
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -7587,13 +7617,7 @@ export function ImagesPage({
                         )}
                       </div>
                     </>
-                  ) : busy === "generating" || workflow === "create" ? null : (
-                    <ToolStart
-                      workflow={workflow}
-                      hasPictures={images.length > 0}
-                      onFile={(file) => void readFile(file, workOn)}
-                    />
-                  )}
+                  ) : null}
 
                   {busy === "generating" && (
                     <div

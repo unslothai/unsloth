@@ -40,6 +40,12 @@ interface CreateView {
   /** Library id of the result open in the viewer. */
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
+  /** Examples are not in the Library, so what was starred or removed is kept here. */
+  starredExamples: readonly string[];
+  removedExamples: readonly string[];
+  setExamples: (
+    next: Partial<Pick<CreateView, "starredExamples" | "removedExamples">>,
+  ) => void;
   /** Speech is on its way into the prompt, so nothing runs yet. */
   dictating: boolean;
   setDictating: (dictating: boolean) => void;
@@ -73,6 +79,9 @@ export const useCreateView = create<CreateView>()(
       setPicked: (picked) => set({ picked }),
       viewing: null,
       setViewing: (viewing) => set({ viewing }),
+      starredExamples: [],
+      removedExamples: [],
+      setExamples: (next) => set(next),
       dictating: false,
       setDictating: (dictating) => set({ dictating }),
     }),
@@ -84,11 +93,20 @@ export const useCreateView = create<CreateView>()(
         ...(stored as CreateView),
         tileHeight: TILE_HEIGHT.initial,
       }),
-      partialize: ({ tileHeight, panelOpen, stacked, everything }) => ({
+      partialize: ({
         tileHeight,
         panelOpen,
         stacked,
         everything,
+        starredExamples,
+        removedExamples,
+      }) => ({
+        tileHeight,
+        panelOpen,
+        stacked,
+        everything,
+        starredExamples,
+        removedExamples,
       }),
     },
   ),

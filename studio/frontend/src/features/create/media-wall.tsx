@@ -24,6 +24,7 @@ import {
   useState,
 } from "react";
 
+import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
 import { Button } from "@/components/ui/button";
 import {
@@ -71,10 +72,14 @@ import { cn } from "@/lib/utils";
 import { StopRing } from "./composer";
 import { useCreateView } from "./create-store";
 import {
+  ExampleEntries,
   type ExampleUse,
   ExampleViewer,
   type WallExample,
+  downloadExample,
   exampleKey,
+  removeExample,
+  useExampleStar,
 } from "./example-viewer";
 import { useWallStacks } from "./use-wall-stacks";
 import {
@@ -116,6 +121,8 @@ const TILE_NOTE =
 /** A bare white icon: the shade behind it is the picture's own, darkened while the tile is pointed at. */
 const TILE_BUTTON =
   "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
+const TILE_SHADE =
+  "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden";
 const ON_HOVER =
   "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
@@ -298,6 +305,22 @@ function TileButton({
   );
 }
 
+function openOnRightClick(
+  event: MouseEvent<HTMLElement>,
+  setMenuOpen: (open: boolean) => void,
+) {
+  // Not from the portalled menu or its dialogs, which bubble here too.
+  if (!event.currentTarget.contains(event.target as Node)) return;
+  event.preventDefault();
+  const show = () => setMenuOpen(true);
+  // Opened under a held button, the menu would take its release as a pick.
+  if (event.buttons === 0) show();
+  else
+    window.addEventListener("pointerup", () => setTimeout(show), {
+      once: true,
+    });
+}
+
 const WallTile = memo(function WallTile({
   item,
   versions,
@@ -373,19 +396,7 @@ const WallTile = memo(function WallTile({
       }}
       onFocus={() => setKeyboard(!clicked.current)}
       onBlur={() => setKeyboard(false)}
-      onContextMenu={(event) => {
-        // Not from the portalled menu or its dialogs, which bubble here too.
-        if (picking || !event.currentTarget.contains(event.target as Node))
-          return;
-        event.preventDefault();
-        const show = () => setMenuOpen(true);
-        // Opened under a held button, the menu would take its release as a pick.
-        if (event.buttons === 0) show();
-        else
-          window.addEventListener("pointerup", () => setTimeout(show), {
-            once: true,
-          });
-      }}
+      onContextMenu={(event) => picking || openOnRightClick(event, setMenuOpen)}
     >
       {visual ? (
         <div className="absolute inset-0 overflow-hidden rounded-[14px] bg-muted">
@@ -423,10 +434,7 @@ const WallTile = memo(function WallTile({
         <>
           {visual && (
             <span
-              className={cn(
-                "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden",
-                menuOpen ? "opacity-100" : ON_HOVER,
-              )}
+              className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)}
             />
           )}
           <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden">
@@ -512,31 +520,108 @@ export interface WallAction {
   run: (item: LibraryItem) => void;
 }
 
-function ExampleTile({ example }: { example: WallExample }) {
+function ExampleTile({
+  example,
+  active,
+  onUse,
+  toolStart,
+}: {
+  example: WallExample;
+  active: boolean;
+  onUse: (example: WallExample, use: ExampleUse) => void;
+  toolStart?: ToolStart;
+}) {
   const setViewing = useCreateView((s) => s.setViewing);
+  const star = useExampleStar(example.id);
+  const [menuOpen, setMenuOpen] = useState(false);
   const versions = (example.versions?.length ?? 0) + 1;
+  const action = toolStart ?? { label: "Edit", icon: Edit03Icon };
+  const act = () =>
+    toolStart ? toolStart.onPick(example) : onUse(example, "edit");
+  const [keyboard, setKeyboard] = useState(false);
   return (
-    <button
-      type="button"
-      aria-label={example.name}
-      onClick={() => setViewing(exampleKey(example))}
-      className="group/tile relative block size-full cursor-pointer overflow-hidden rounded-[14px] bg-muted text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+    <div
+      className="group group/tile @container/tile absolute inset-0"
+      data-keyboard={keyboard || undefined}
+      onFocus={(event) => setKeyboard(event.target.matches(":focus-visible"))}
+      onBlur={() => setKeyboard(false)}
+      onContextMenu={(event) => openOnRightClick(event, setMenuOpen)}
     >
       <img
         src={example.src}
         alt=""
         draggable={false}
         decoding="async"
-        className="size-full object-cover"
+        className="size-full rounded-[14px] bg-muted object-cover"
       />
-      <span className="absolute inset-0 bg-black opacity-0 transition-opacity duration-150 group-hover/tile:opacity-15" />
-      {versions > 1 && (
-        <span className={cn(TILE_NOTE, "absolute right-2.5 bottom-2.5")}>
-          {versions} versions
+      <button
+        type="button"
+        aria-label={
+          toolStart ? `${toolStart.label}: ${example.name}` : example.name
+        }
+        onClick={toolStart ? act : () => setViewing(exampleKey(example))}
+        className="absolute inset-0 cursor-pointer rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      />
+      <span className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)} />
+      <div className="absolute top-2 right-2 flex items-center gap-1">
+        <span
+          className={cn(
+            ON_HOVER,
+            "has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
+          )}
+        >
+          <GalleryItemMenu
+            variant="overlay"
+            className={cn(
+              TILE_BUTTON,
+              "pointer-coarse:bg-black/45 [&_svg]:size-5!",
+            )}
+            noun="image"
+            active={active}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            favorite={star.favorite}
+            onToggleFavorite={star.toggle}
+            onDownload={() => downloadExample(example)}
+            onDelete={() => removeExample(example.id)}
+            deleteLabel="Remove example"
+            leadingItems={<ExampleEntries example={example} onUse={onUse} />}
+          />
         </span>
-      )}
-    </button>
+        <TileButton
+          label={star.favorite ? "Remove from favorites" : "Add to favorites"}
+          icon={StarPointedIcon}
+          pressed={star.favorite}
+          onClick={star.toggle}
+          className={
+            star.favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
+          }
+        />
+      </div>
+      <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5">
+        {versions > 1 && !toolStart && (
+          <span className={TILE_NOTE}>{versions} versions</span>
+        )}
+        <TileButton
+          label={action.label}
+          icon={action.icon}
+          side="top"
+          onClick={act}
+          className={cn(
+            ON_HOVER,
+            "pointer-events-auto hidden group-hover/tile:grid group-data-[keyboard]/tile:grid pointer-coarse:hidden",
+          )}
+        />
+      </div>
+    </div>
   );
+}
+
+/** A tool that needs a picture is open: an example is one to work on. */
+export interface ToolStart {
+  label: string;
+  icon: IconSvgElement;
+  onPick: (example: WallExample) => void;
 }
 
 /** Generated media, newest first: the page's own kind, or all of it. */
@@ -549,6 +634,7 @@ export function MediaWall({
   menuItems,
   examples,
   onExample,
+  toolStart,
   empty,
 }: {
   active: boolean;
@@ -561,6 +647,7 @@ export function MediaWall({
   menuItems?: (item: LibraryItem) => ReactNode;
   examples?: readonly WallExample[];
   onExample?: (example: WallExample, use: ExampleUse) => void;
+  toolStart?: ToolStart;
   /** Instead of the examples, or under them. */
   empty: ReactNode;
 }) {
@@ -797,14 +884,34 @@ export function MediaWall({
   const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
-  const offered =
-    onExample &&
-    !narrowed &&
-    status !== "idle" &&
-    status !== "loading" &&
-    items.length === 0
-      ? examples
-      : undefined;
+  const starredExamples = useCreateView((s) => s.starredExamples);
+  const removedExamples = useCreateView((s) => s.removedExamples);
+  const setExamples = useCreateView((s) => s.setExamples);
+  const none = items.length === 0;
+  const forTool = Boolean(toolStart);
+  const offered = useMemo(() => {
+    // Never while the user's own are still loading.
+    if (!examples || status === "idle" || status === "loading") return;
+    const kept = examples.filter(({ id }) => !removedExamples.includes(id));
+    const plain = origin === "all" && query.trim() === "";
+    let some: readonly WallExample[] = [];
+    if (forTool) some = kept;
+    else if (starred && plain)
+      some = kept.filter(({ id }) => starredExamples.includes(id));
+    else if (none && !narrowed) some = kept;
+    return some.length > 0 ? some : undefined;
+  }, [
+    examples,
+    status,
+    removedExamples,
+    starredExamples,
+    origin,
+    query,
+    forTool,
+    starred,
+    none,
+    narrowed,
+  ]);
   const rows = useMemo(() => {
     const height = tileHeight * wideScale(view.width);
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
@@ -817,16 +924,16 @@ export function MediaWall({
         height * 0.46,
         GAP,
       );
-    const examples = (offered ?? []).map(({ size: [w, h] }) => w / h);
-    return examples.length > 0
-      ? balancedRows([...ratios, ...examples], view.width, height, GAP)
-      : justifiedRows(
-          [...ratios, ...items.map(wallRatio)],
-          view.width,
-          height,
-          GAP,
-        );
-  }, [pendingRatios, items, offered, kind, view.width, tileHeight]);
+    const all = [
+      ...ratios,
+      ...items.map(wallRatio),
+      ...(offered ?? []).map(({ size: [w, h] }) => w / h),
+    ];
+    // Only the examples are known to be enough to fill their rows.
+    return (
+      offered && items.length === 0 && !starred ? balancedRows : justifiedRows
+    )(all, view.width, height, GAP);
+  }, [pendingRatios, items, offered, starred, kind, view.width, tileHeight]);
   const last = rows[rows.length - 1];
   const nothing = items.length === 0 && shown.length === 0 && !offered;
 
@@ -857,7 +964,8 @@ export function MediaWall({
         )}
       >
         {nothing ? (
-          status === "loading" ? null : narrowed && all.length > 0 ? (
+          status === "loading" ? null : narrowed &&
+            (all.length > 0 || examples) ? (
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
               {query.trim()
                 ? "Nothing matches your search."
@@ -869,15 +977,23 @@ export function MediaWall({
               </Button>
             </div>
           ) : (
-            empty
+            <>
+              {examples && none && removedExamples.length > 0 && (
+                <div className="flex justify-center pt-[18vh]">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setExamples({ removedExamples: [] })}
+                  >
+                    Bring back the examples
+                  </Button>
+                </div>
+              )}
+              {empty}
+            </>
           )
         ) : (
           <>
-            {offered && (
-              <p className="px-0.5 pb-3 text-ui-13 text-muted-foreground">
-                Open an example to use its prompt or style.
-              </p>
-            )}
             <ul
               className="relative"
               style={{ height: last ? last.top + last.height : 0 }}
@@ -888,7 +1004,8 @@ export function MediaWall({
                   const index = row.from + offset;
                   const tile = shown[index];
                   const item = items[index - shown.length];
-                  const example = offered?.[index - shown.length];
+                  const example =
+                    offered?.[index - shown.length - items.length];
                   const style = {
                     left,
                     top: row.top,
@@ -899,7 +1016,12 @@ export function MediaWall({
                   if (example)
                     return (
                       <li key={example.src} className="absolute" style={style}>
-                        <ExampleTile example={example} />
+                        <ExampleTile
+                          example={example}
+                          active={active}
+                          onUse={onExample as NonNullable<typeof onExample>}
+                          toolStart={toolStart}
+                        />
                       </li>
                     );
                   return (

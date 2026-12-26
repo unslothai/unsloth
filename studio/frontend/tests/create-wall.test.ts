@@ -400,5 +400,8 @@ test("an empty gallery shows examples, small enough to ship", () => {
   assert.ok(bytes < 3_000_000, `${bytes} bytes`);
   const wall = readSrc("features/create/media-wall.tsx");
   // Never while the user's own are still loading.
-  assert.match(wall, /status !== "loading" &&\s+items\.length === 0/);
+  assert.match(wall, /status === "idle" \|\| status === "loading"\) return;/);
+  // A tool with no picture offers them too, and a starred one is among the favorites.
+  assert.match(wall, /if \(forTool\) some = kept;/);
+  assert.match(wall, /starredExamples\.includes\(id\)/);
 });

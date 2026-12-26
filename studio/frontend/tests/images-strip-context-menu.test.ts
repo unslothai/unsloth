@@ -8,7 +8,9 @@ import { readSrc } from "./helpers/kit.ts";
 
 test("a right-click on a wall tile opens its menu once the button is up, and only from the tile itself", () => {
   const tile = readSrc("features/create/media-wall.tsx");
-  const handler = tile.slice(tile.indexOf("onContextMenu={"), tile.indexOf("{visual ? ("));
+  const start = tile.indexOf("function openOnRightClick(");
+  const handler = tile.slice(start, tile.indexOf("\n}\n", start));
+  assert.equal(tile.match(/openOnRightClick\(event, setMenuOpen\)/g)?.length, 2);
   assert.match(handler, /!event\.currentTarget\.contains\(event\.target as Node\)/);
   assert.match(handler, /event\.buttons === 0[\s\S]*"pointerup"/);
   assert.match(tile, /open=\{menuOpen\}\s*onOpenChange=\{setMenuOpen\}/);

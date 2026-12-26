@@ -45,7 +45,7 @@ test("the canvas, viewer and downloads read only the original", () => {
 });
 
 test("the thumbnail placeholder offers no action that needs the original", () => {
-  const placeholder = between(page, ") : selected ? (", ') : busy === "generating" || workflow');
+  const placeholder = between(page, ") : selected ? (", ") : null}");
   assert.ok(placeholder.includes("src={selectedThumb}"));
   for (const action of ["downloadImage", "setViewing"]) {
     assert.ok(!placeholder.includes(action), action);

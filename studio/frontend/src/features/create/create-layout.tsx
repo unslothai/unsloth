@@ -123,9 +123,10 @@ function MediaSwitch({
   const navigate = useNavigate();
   const items = useLibraryStore((s) => s.items);
   const starred = useLibraryFavoritesStore((s) => s.ids);
+  const examples = useCreateView((s) => s.starredExamples.length > 0);
   const any = useMemo(
-    () => hasFavoriteImages(items, starred),
-    [items, starred],
+    () => examples || hasFavoriteImages(items, starred),
+    [examples, items, starred],
   );
   const favorites = useCreateView((s) => s.favorites);
   const setFavorites = useCreateView((s) => s.setFavorites);

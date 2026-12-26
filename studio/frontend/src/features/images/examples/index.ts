@@ -14,15 +14,12 @@ import fox from "./fox.webp";
 import foxHat from "./fox-hat.webp";
 import foxWatercolor from "./fox-watercolor.webp";
 import hello from "./hello.webp";
-import house from "./house.webp";
 import leap from "./leap.webp";
-import perfume from "./perfume.webp";
 import poppy from "./poppy.webp";
 import profile from "./profile.webp";
 import station from "./station.webp";
 import turtle from "./turtle.webp";
 import valley from "./valley.webp";
-import waterfall from "./waterfall.webp";
 import yacht from "./yacht.webp";
 import yachtRed from "./yacht-red.webp";
 import yachtSunset from "./yacht-sunset.webp";
@@ -41,9 +38,9 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     versions: [
       {
         src: foxHat,
-        change: "Give it a red knitted hat",
+        change: "Move closer and add a red knitted hat",
         prompt:
-          "Realistic wildlife photograph of a red fox sitting on a forest path, wearing a small red knitted beanie between its ears, bushy tail curled around its feet, looking at the camera, soft green light through tall trees, telephoto lens, blurred background",
+          "Realistic wildlife portrait of a red fox in a green forest, head tilted to one side, wearing a chunky hand-knitted red wool hat with a pom-pom, its ears poking out through the knit, looking at the camera, soft morning light, telephoto lens, blurred background",
       },
       {
         src: foxWatercolor,
@@ -54,14 +51,14 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "valley",
-    name: "Foggy valley at sunrise",
-    src: valley,
+    id: "cloud",
+    name: "Cloud in a room",
+    src: cloud,
     size: [1360, 768],
     prompt:
-      "Realistic landscape photograph of a pine valley filled with fog at sunrise, seen from a high ridge, layers of blue mountains, golden light catching the treetops",
+      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
     style:
-      "realistic landscape photograph, golden sunrise light, layers of distance, wide view, fine detail",
+      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
   },
   {
     id: "poppy",
@@ -82,6 +79,26 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Realistic photograph of a black cat resting on a stack of old books beside a rainy window, eyes half open, soft gray daylight, raindrops on the glass",
     style:
       "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
+  },
+  {
+    id: "afterglow",
+    name: "Chrome lettering",
+    src: afterglow,
+    size: [1024, 1024],
+    prompt:
+      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
+    style:
+      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
+  },
+  {
+    id: "valley",
+    name: "Foggy valley at sunrise",
+    src: valley,
+    size: [1360, 768],
+    prompt:
+      "Realistic landscape photograph of a pine valley filled with fog at sunrise, seen from a high ridge, layers of blue mountains, golden light catching the treetops",
+    style:
+      "realistic landscape photograph, golden sunrise light, layers of distance, wide view, fine detail",
   },
   {
     id: "cake",
@@ -108,16 +125,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "hello",
-    name: "Foil lettering",
-    src: hello,
-    size: [1152, 864],
-    prompt:
-      'Bold condensed typography poster, the words "Hello again" in huge crinkled holographic foil letters with rainbow reflections, on glossy deep red paper',
-    style:
-      "huge crinkled holographic foil letters, rainbow reflections, glossy deep red paper, bold condensed typography poster",
-  },
-  {
     id: "turtle",
     name: "Sea turtle",
     src: turtle,
@@ -136,6 +143,16 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Street fashion photo from a very low angle, a dancer mid-jump in oversized orange trousers and a cobalt jacket, purple sneakers close to the lens, clear blue sky",
     style:
       "street fashion photo from a very low angle, wide lens, bold colors, crisp midday sun, clear blue sky",
+  },
+  {
+    id: "crispy",
+    name: "Toast lettering",
+    src: crispy,
+    size: [864, 1152],
+    prompt:
+      'The word "CRISPY" built from toasted bread letters with melting butter, on a pale stone table against a sky blue wall, crumbs around, studio food photography',
+    style:
+      "letters built from toasted bread with melting butter, pale stone table, sky blue wall, studio food photography",
   },
   {
     id: "yacht",
@@ -162,24 +179,14 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "house",
-    name: "House by the lake",
-    src: house,
-    size: [1152, 864],
+    id: "profile",
+    name: "Painted profile",
+    src: profile,
+    size: [1024, 1024],
     prompt:
-      "Realistic architecture photograph of a low modern timber and glass house beside a still lake at blue hour, warm lights inside, pine trees reflected in the water",
+      "Flat gouache painting of a woman in side profile with a long braided ponytail, big orange earring and a cobalt blue coat, dusty pink background, dry brush texture",
     style:
-      "realistic architecture photograph at blue hour, warm lights inside, still reflections",
-  },
-  {
-    id: "waterfall",
-    name: "Waterfall and hiker",
-    src: waterfall,
-    size: [864, 1152],
-    prompt:
-      "Realistic photograph of a tall waterfall falling into a mossy green gorge, thin mist, one tiny hiker in a yellow jacket for scale, overcast light, long exposure",
-    style:
-      "realistic nature photograph, thin mist, overcast light, long exposure, one tiny figure for scale",
+      "flat gouache painting, simple bold shapes, dusty pink background, dry brush texture",
   },
   {
     id: "station",
@@ -192,53 +199,13 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "hand-painted anime background, huge white summer clouds, long afternoon shadows",
   },
   {
-    id: "crispy",
-    name: "Toast lettering",
-    src: crispy,
-    size: [864, 1152],
-    prompt:
-      'The word "CRISPY" built from toasted bread letters with melting butter, on a pale stone table against a sky blue wall, crumbs around, studio food photography',
-    style:
-      "letters built from toasted bread with melting butter, pale stone table, sky blue wall, studio food photography",
-  },
-  {
-    id: "perfume",
-    name: "Perfume bottle",
-    src: perfume,
+    id: "hello",
+    name: "Foil lettering",
+    src: hello,
     size: [1152, 864],
     prompt:
-      "Product photo of an amber glass perfume bottle on wet black stone, golden light through the glass, an orange slice beside it, dramatic side light",
+      'Bold condensed typography poster, the words "Hello again" in huge crinkled holographic foil letters with rainbow reflections, on glossy deep red paper',
     style:
-      "product photo on wet black stone, golden light, dramatic side light, macro detail",
-  },
-  {
-    id: "profile",
-    name: "Painted profile",
-    src: profile,
-    size: [1024, 1024],
-    prompt:
-      "Flat gouache painting of a woman in side profile with a long braided ponytail, big orange earring and a cobalt blue coat, dusty pink background, dry brush texture",
-    style:
-      "flat gouache painting, simple bold shapes, dusty pink background, dry brush texture",
-  },
-  {
-    id: "cloud",
-    name: "Cloud in a room",
-    src: cloud,
-    size: [1360, 768],
-    prompt:
-      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
-    style:
-      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
-  },
-  {
-    id: "afterglow",
-    name: "Chrome lettering",
-    src: afterglow,
-    size: [1024, 1024],
-    prompt:
-      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
-    style:
-      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
+      "huge crinkled holographic foil letters, rainbow reflections, glossy deep red paper, bold condensed typography poster",
   },
 ];
