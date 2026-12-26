@@ -70,7 +70,7 @@ def _adapter_off(student):
         return
     student._unsloth_adapter_off_depth = 1
     try:
-        with student.disable_adapter():
+        with student.disable_adapter(), _dropout_off(_neftune_embeddings(student)):
             yield
     finally:
         student._unsloth_adapter_off_depth = 0
@@ -78,7 +78,7 @@ def _adapter_off(student):
 
 @contextlib.contextmanager
 def _dropout_off(dropouts):
-    # Dropout only: the model's training flag also picks Unsloth's padding-free and checkpointing paths.
+    # Only these modules: the model's training flag also picks Unsloth's padding-free and checkpointing paths.
     live = [m for m in dropouts if m.training]
     for m in live:
         m.training = False
@@ -87,6 +87,15 @@ def _dropout_off(dropouts):
     finally:
         for m in live:
             m.training = True
+
+
+def _neftune_embeddings(model):
+    # NEFTune's hook adds its noise while the input embedding (or PEFT's wrapper of it) is in training mode.
+    try:
+        embeddings = model.get_input_embeddings()
+    except (AttributeError, NotImplementedError):
+        return ()
+    return () if getattr(embeddings, "neftune_noise_alpha", None) is None else (embeddings,)
 
 
 def _base_module(module):
@@ -1175,7 +1184,9 @@ def wrap_grpo_on_policy_distillation(trainer_cls):
     def _generate_and_score_completions(self, *args, **kwargs):
         output = original(self, *args, **kwargs)
         if getattr(self, "_unsloth_distillation_coef", 0.0):
-            output = grpo_add_distillation_advantages(self, output)
+            # The tokens were sampled without NEFTune noise: score them without it under the student too.
+            with _dropout_off(_neftune_embeddings(self.model)):
+                output = grpo_add_distillation_advantages(self, output)
         return output
 
     _generate_and_score_completions._unsloth_distillation_wrapped = True
