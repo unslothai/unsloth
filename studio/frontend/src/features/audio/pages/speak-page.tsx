@@ -130,8 +130,8 @@ export function SpeakConnectionRail({
         </PanelGroup>
         <PanelGroup title="Runs on">
           <p className="text-ui-12 leading-normal text-muted-foreground">
-            {connection.providerName}. Your text goes there, and it may bill
-            your account for each clip.
+            {connection.providerName}. Your text goes there, and it may charge
+            for each clip.
           </p>
         </PanelGroup>
       </RailAdvanced>
