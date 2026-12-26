@@ -51,7 +51,6 @@ export interface StampContext {
 }
 
 export interface StampLayout {
-  /** The model, then the date, shrinks so the seed is never clipped. */
   text: string;
   fontPx: number;
   barHeight: number;

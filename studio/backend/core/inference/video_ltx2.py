@@ -26,7 +26,7 @@ LTX23_EXTRAS_REPO = "unsloth/LTX-2.3-GGUF"
 
 
 def _live_cache_dir() -> str:
-    """Read from utils: importing diffusion.hub_cache_dir would be circular."""
+    """Importing diffusion.hub_cache_dir would be circular."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -1510,7 +1510,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _module_devices(module: Any) -> set:
-    """All devices the submodules are on; a move that failed partway leaves more than one."""
+    """Submodule devices; a move that failed partway leaves more than one."""
     devices = set()
     for sub in module.modules():
         own = next(iter(sub.parameters(recurse = False)), None)

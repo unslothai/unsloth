@@ -74,7 +74,6 @@ def ungraphed_enabled() -> bool:
     return os.environ.get(UNGRAPHED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
 
-# Every row needs its own race prompt, and the neighbour check needs size - 1 others.
 MAX_RACE_SIZE = min(len(RACE_PROMPTS), len(NEIGHBOUR_PROMPTS) + 1)
 
 # Unseen by the race and its neighbour check; similar length keeps T5-bucket keys alike.
@@ -114,7 +113,7 @@ EXTRA_HELD_OUT_PROMPTS = (
 
 
 def _row_layout(pipe: Any, prompt: str, rows: int) -> Any:
-    """Layout key a prompt must share with its call's other rows; () means anything, None unknown."""
+    """Layout key all rows of a call must share; () means anything, None unknown."""
     try:
         from .diffusion_qwenimage21 import layout_key
     except Exception:  # noqa: BLE001
@@ -318,7 +317,7 @@ def _compile_state(state: Any) -> str:
 
 
 def topology(state: Any) -> str:
-    """A verdict on one card count or component/CFG/layer split says nothing about another."""
+    """Verdicts do not transfer across card counts or component/CFG/layer splits."""
     try:
         import torch
         count = int(torch.cuda.device_count()) if torch.cuda.is_available() else 0
@@ -326,7 +325,6 @@ def topology(state: Any) -> str:
         count = 0
     pipe = getattr(state, "pipe", None)
     parts = [f"cards{count}"]
-    # A tp2 denoiser runs every block on both cards, so one-card verdicts do not apply.
     tp = getattr(getattr(pipe, "transformer", None), "_unsloth_tp2", None)
     if tp is None:
         tp = getattr(pipe, "_unsloth_tp2", None)
@@ -472,7 +470,7 @@ def lookup(
     sizes: Sequence[int],
     steps: Any = None,
 ) -> dict[int, dict]:
-    """Verdicts by batch size; {} when there are none or no card identity."""
+    """Verdicts by size; {} with no card identity."""
     card = card_of(state)
     if card is None:
         return {}
@@ -666,7 +664,7 @@ def run_race(
     idle_safe: bool = False,
     finished: Optional[dict] = None,
 ) -> dict:
-    """idle_safe: no render's first step may compile or record a CUDA graph; a request would wait on it."""
+    """idle_safe: no first step may compile or record a CUDA graph, as a request would wait on it."""
     from . import diffusion_cuda_graph as cuda_graph
     from . import diffusion_prompt_cache as prompt_cache
     from .diffusion_batched import no_oom_split
@@ -743,7 +741,7 @@ def run_race(
         start = clock()
         with (
             dynamo_eager() if dynamo_off else _nullctx(),
-            # OOM backoff would time a split call as this size; let OOM reach the capacity rule.
+            # OOM backoff would time a split call as this size.
             no_oom_split(),
             cuda_graph.batch_rows(len(prompts), capture = capture, canvas = canvas),
             _graphs_bypassed(handles) if eager else _nullctx(),
@@ -830,7 +828,6 @@ def run_race(
         if earlier is None or earlier[0] != way:
             earlier = (way, {arm: [] for arm in arms}, [[] for _ in prompts])
         samples: dict[str, list] = earlier[1]
-        # Hashed after each timed solo, so serial timings exclude it.
         solo_digests: list = earlier[2]
         try:
             # Untimed warm-ups; a batched graph at this size records here.
@@ -922,7 +919,6 @@ def run_race(
             done = len(samples[arms[0]])
             if finished is not None and done and _execution_configuration(state) == configuration:
                 finished[size] = (way, samples, [digests[:done] for digests in solo_digests])
-            # No verdict for this size, so drop the graphs its warm-up recorded.
             report["sizes"][str(size)] = {
                 "aborted": "a request started waiting for the slot",
                 "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
@@ -993,7 +989,6 @@ def run_race(
         if verdict.get("failed"):
             _release_cached()  # after the drop, so the batched pool's blocks go back too
         if _execution_configuration(state) != configuration:
-            # Timings straddle two configurations: persist nothing and drop what the new handles recorded.
             for k in {int(x) for x in sizes}:
                 _drop_batched(tuple(getattr(state, "cuda_graphs", ()) or ()), k)
             raise RaceRefused(
@@ -1029,7 +1024,7 @@ def _drop_batched(
     size: int,
     kept: Optional[dict] = None,
 ) -> int:
-    """Drop batched graphs of size; with kept (_batched_keys before an attempt), only those the attempt added."""
+    """With kept (_batched_keys before an attempt), drops only graphs the attempt added."""
     dropped = 0
     for handle in handles:
         drop = getattr(handle, "drop_batched", None)
@@ -1147,7 +1142,6 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
                     overridden = _STANCE_STATE["overrides"] != overrides
                 stance.__exit__(None, None, None)
             if overridden:
-                # A stronger stance from another render ran this step eager, so its timing is invalid.
                 raise StanceOverridden(
                     "another render held a stronger torch.compile stance than fail_on_recompile "
                     "during this race step, so it ran eager"
@@ -1169,7 +1163,7 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
 _STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 1}
 _STANCE_LOCK = threading.Lock()
 _STANCE_HELD: dict = {}
-# overrides: times a fail_on_recompile holder (the idle race) found a stronger stance applied
+# overrides: times a stronger stance displaced a fail_on_recompile holder
 _STANCE_STATE: dict = {"restore": None, "applied": None, "entries": 0, "overrides": 0}
 
 
@@ -1254,7 +1248,6 @@ _COMPILED_ATTR = "_unsloth_batched_compiled_sizes"
 
 
 def compiled_sizes(state: Any, canvas: Optional[str] = None) -> set:
-    """Sizes this process already ran compiled and batched at this canvas_token."""
     found = getattr(state, _COMPILED_ATTR, None)
     if not isinstance(found, (set, frozenset)):
         return set()
@@ -1270,7 +1263,6 @@ def _mark_compiled(
         found = getattr(state, _COMPILED_ATTR, None)
         if not isinstance(found, set):
             found = set()
-            # object.__setattr__: the loaded state is a frozen dataclass.
             object.__setattr__(state, _COMPILED_ATTR, found)
         found.add((int(size), canvas))
     except Exception:  # noqa: BLE001 - unrecorded: the idle race keeps racing that size eager
@@ -1317,7 +1309,7 @@ def _neighbour_check(
     solo_digests: Optional[Sequence[Sequence[Optional[str]]]] = None,
     others: Optional[Sequence[str]] = None,
 ) -> dict:
-    """Neighbour-swap and A/A batch checks; rows_exact uses each request's own solo, not the same-path replay solo."""
+    """rows_exact uses each request's own solo, not the same-path replay solo."""
     size = len(prompts)
     others = list(others if others is not None else NEIGHBOUR_PROMPTS)[: size - 1]
     other_seeds = [9000 + 13 * i for i in range(size - 1)]
@@ -1479,7 +1471,7 @@ def canvas_token(width: Any, height: Any, guidance: Any, steps: Any, layout: Any
 
 
 def batched_graph_canvas(state: Any, size: int, canvas: Optional[str]) -> bool:
-    """Graphs key on tensor shapes: a same-size graph of another canvas replays nothing for this one."""
+    """Graphs key on tensor shapes, so another canvas's graph replays nothing here."""
     if canvas is None:
         return False
     for handle in getattr(state, "cuda_graphs", ()) or ():
@@ -1509,7 +1501,7 @@ def batched_graph_sizes_any(state: Any) -> Optional[set]:
 
 
 def batched_graph_sizes(state: Any) -> Optional[set]:
-    """Graphed batch sizes; handles without _batched are ignored, as they record new sizes on demand."""
+    """Handles without _batched are ignored, as they record new sizes on demand."""
     handles = [h for h in (getattr(state, "cuda_graphs", ()) or ()) if hasattr(h, "_batched")]
     if not handles:
         return None
@@ -1558,7 +1550,7 @@ def effective_verdict(
     state: Any,
     layout: Any = None,
 ) -> dict:
-    """_effective_verdict, also withholding eager wins that handles can't enforce or a newer batch graph could replay."""
+    """_effective_verdict, also withholding eager wins handles can't enforce or a newer batch graph could replay."""
     found = _withhold_unenforceable_eager(
         _effective_verdict(verdict, size, state, layout = layout),
         tuple(getattr(state, "cuda_graphs", ()) or ()),
@@ -1585,7 +1577,7 @@ def _effective_verdict(
         return verdict
     held = batched_graph_sizes(state)
     if held is None:
-        return verdict  # No step graphs: the graphed arm ran eager or on block graphs.
+        return verdict
     if verdict.get("ungraphed") and ungraphed_enabled():
         if int(size) in (batched_graph_sizes_any(state) or set()):
             return dict(

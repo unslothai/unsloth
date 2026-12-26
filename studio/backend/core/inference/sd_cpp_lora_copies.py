@@ -57,7 +57,7 @@ def _sweep_locked(root: str) -> None:
         if match is None or path in _live_dirs:
             continue
         pid = int(match[1])
-        # In a container our own pid may name a leftover from an earlier start.
+        # In a container our pid may name a leftover from an earlier start.
         if pid != os.getpid() and pid_is_running(pid):
             continue
         owner = _dir_identity(path)

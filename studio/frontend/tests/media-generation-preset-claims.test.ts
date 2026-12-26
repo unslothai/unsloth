@@ -133,7 +133,7 @@ test("a store with presets but no recipe still hydrates the library", () => {
 });
 
 test("video defers both status seeds to a preset picked during the load", () => {
-  // Duration and steps/guidance seed independently, so both must ask.
+  // Duration and steps/guidance seed separately, so both must ask.
   const asks = VIDEO.match(/pickRecipeSuperseded\.current\?\.\(\) \?\? false,/g) ?? [];
   assert.equal(asks.length, 2);
   const seed = VIDEO.slice(VIDEO.indexOf("const applyDefaults = shouldApplyModelDefaults("));

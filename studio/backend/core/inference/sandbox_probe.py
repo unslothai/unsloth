@@ -265,7 +265,7 @@ def _probe_preexec() -> None:
 
 
 def _end_probe_group(proc: subprocess.Popen) -> None:
-    """Kill the whole group, but only while the leader is unreaped: afterwards the id can name another group."""
+    """Kill only while the leader is unreaped: afterwards the id can name another group."""
     if proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -457,7 +457,7 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
             ),
             workdir = workdir,
             env = env,
-            # A setuid bwrap dies under no_new_privs, so the probe must set it like the launch.
+            # A setuid bwrap dies under no_new_privs, so the probe must set it too.
             preexec_fn = _probe_preexec,
             requested_mode = "required",
             execution_kind = "python",

@@ -5921,6 +5921,23 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
         return False
 
 
+def _engage_imports(speed_mode: Optional[str]) -> None:
+    """What a load with Speed on imports after the weights."""
+    try:
+        from .diffusion_speed import torch_compile_runtime_available
+
+        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+            return
+        import torch
+
+        if torch.cuda.is_available() and torch_compile_runtime_available():
+            from .diffusion_patch_backend import _helpers
+            _helpers()
+            bg_compile.warm_engage_imports(logger)
+    except Exception as exc:  # noqa: BLE001 - the load imports them itself
+        logger.debug("engage imports beside the download skipped: %r", exc)
+
+
 def _image_cast_cached(cands: list, variant: Optional[str]) -> list:
     if not cands or variant is not None:
         return []
@@ -6655,6 +6672,45 @@ class DiffusionBackend:
                     _kick_early_probe_prewarm(fam, target)
         except Exception:  # noqa: BLE001 - an early start only
             pass
+
+    def prepare_beside_download(
+        self,
+        fam: Any,
+        *,
+        int8: bool,
+        speed_mode: Optional[str] = None,
+        gpu_ordinal: Optional[int] = None,
+    ) -> None:
+        _engage_imports(speed_mode)
+        try:
+            from .rocm_bf16 import is_rocm_torch
+
+            import torch
+
+            # A Radeon has its own checks for the open page.
+            if not int8 or is_rocm_torch(torch):
+                return
+            target = self._target_for_ordinal(fam, gpu_ordinal)
+            from . import (  # noqa: F401 - the slow cold imports outside the lock
+                diffusion_convrot_quant,
+                diffusion_cuda_graph,
+                diffusion_flux_convrot_fused,
+                diffusion_int8_gemm,
+                diffusion_probe_cache,
+            )
+
+            if page_read_ahead._busy():  # outside the lock: it takes the training and chat locks
+                return
+            with self._load_cancel_lock:
+                if (
+                    self._state is None
+                    and self._loading is None
+                    and self._active_generate_cancel is None
+                    and not self._unload_waiters
+                ):
+                    _kick_early_probe_prewarm(fam, target)
+        except Exception as exc:  # noqa: BLE001 - an early start only
+            logger.debug("kernels beside the download skipped: %r", exc)
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
@@ -9321,6 +9377,8 @@ class DiffusionBackend:
                 )
                 forced_offline = True
 
+            from utils.torch_warmup import import_beside_download, wait_for_media_imports
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
@@ -9335,6 +9393,10 @@ class DiffusionBackend:
                     if real_prefetch
                     else None
                 )
+                if not offline:
+                    import_beside_download(
+                        self.load_progress, lambda: _engage_imports(kwargs.get("speed_mode"))
+                    )
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -9349,6 +9411,7 @@ class DiffusionBackend:
                 finally:
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
+                wait_for_media_imports("image load", logger)
                 kwargs["_base_local_dir"] = staged or base_snapshot
                 # Only a single-root prefetch vouches for all files: the access check may return just a manifest's dir.
                 if (
@@ -21661,8 +21724,7 @@ class DiffusionBackend:
                         q21_answer = q21_cards = None
 
                         def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
-                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the free
-                            memory of the card (of both, for a model in halves) is the same"""
+                            """(guard kwargs, verdict or refusal text, undo); reused while free memory of the card(s) is unchanged."""
                             nonlocal q21_answer, q21_cards
                             cur = cur or _guard_kwargs()
                             cards = q21_host_prefix.cards_memory(state.pipe, cur["device_memory"])

@@ -76,7 +76,6 @@ def world_size_from_rank_files(environ: Any = None) -> int:
 
 
 def world_size_from_env(environ: Any = None) -> int:
-    """A multi-node torchrun must be sized by the global WORLD_SIZE."""
     source = os.environ if environ is None else environ
     numbers = max(_positive_int(source.get(name), 1) for name in WORLD_SIZE_ENV_VARS)
     return max(numbers, world_size_from_rank_files(source))
@@ -111,7 +110,7 @@ def max_steps_dataset_rows(
 
 
 def effective_packing(config: dict, branch_never_packs: bool = False) -> bool:
-    """Pass the branch the model probe detected, not the client dataset flags."""
+    """Pass the model probe's branch, not the client dataset flags."""
     if not config.get("packing", False):
         return False
     return not branch_never_packs
@@ -209,10 +208,10 @@ def bound_dataset_rows(
     *,
     on_bound = None,
 ):
-    """Shuffled, because the head of an ordered corpus would train one slab; apply before formatting."""
+    """Shuffled, because an ordered corpus's head is one slab; apply before formatting."""
     if not max_train_rows or max_train_rows <= 0:
         return dataset
-    # DatasetDict len() is its split count, so guard on ops, not type.
+    # DatasetDict len() is its split count, so guard on ops.
     if not hasattr(dataset, "shuffle") or not hasattr(dataset, "select"):
         return dataset
     try:

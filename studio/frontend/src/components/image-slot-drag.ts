@@ -5,13 +5,12 @@ export const IMAGE_SLOT_DRAG_TYPE = "application/x-unsloth-image-slot";
 
 const NATIVE_IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif"];
 
-// Native drop follows dragend.
 const NATIVE_DROP_GRACE_MS = 1000;
 
 let draggedSlotImage: string | null = null;
 let endedAt: number | null = null;
 
-// Capture phase clears drag state before the slot's own onDragStart sets it again.
+// Capture phase: clears drag state before the slot's onDragStart sets it again.
 if (typeof document !== "undefined") {
   document.addEventListener(
     "dragstart",

@@ -425,7 +425,6 @@ def rocm_compile_switched_off(target: Any) -> bool:
 
 
 def fp16_compile_explicit_only(target: Any) -> bool:
-    """fp16 compiles only on an explicit tier: the deferred profile would not earn back the compile time."""
     return _is_float16(getattr(target, "dtype", None))
 
 
@@ -465,7 +464,6 @@ FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
 def unset_speed_on_fp16_card(
     speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
 ) -> str:
-    """reason comes from diffusion_transformer_quant.turing_int8_auto_eager_reason."""
     if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
         return effective_speed
     if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
@@ -484,6 +482,13 @@ def family_compiles_regionally(family: Any) -> bool:
         return True
     name = getattr(family, "transformer_class", None)
     if not isinstance(name, str) or not name:
+        return True
+    # Asked before the download: the diffusers import would hold up the first byte.
+    from .diffusion_families import diffusers_model_source
+
+    source = diffusers_model_source(name)
+    body = re.split(r"\n(?=[^\s)])", (source or "").partition(f"class {name}(")[2])[0]
+    if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
         return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
     try:
@@ -551,7 +556,7 @@ STEP_GRAPH_EAGER_W8A8_REASON = (
 
 
 def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
-    """The compiled W8A8 function never runs inside a CUDA graph capture, so the graph would bake eager kernels."""
+    """A CUDA graph capture bypasses the compiled W8A8 function and would bake eager kernels."""
     if (os.environ.get(STEP_GRAPH_NATIVE_W8A8_ENV) or "").strip().lower() in (
         "1",
         "true",
@@ -775,7 +780,6 @@ def apply_speed_optims(
         )
 
     if applied["compiled"] and _vae_decode_compile_allowed(pipe, mode):
-        # A U-Net keeps the decode recipe its whole-module compile was measured with.
         applied["compiled_vae_decode"] = _compile_vae_decode(
             pipe,
             logger,
@@ -854,7 +858,6 @@ def apply_speed_optims(
                     pass
         except Exception as exc:  # noqa: BLE001 - an unimportable graph layer means eager, never a failed load
             _warn(logger, "cuda graph eligibility", exc)
-        # Stashed either way: status reports why graphs are off.
         try:
             pipe._unsloth_cuda_graph_reason = reason
         except Exception:  # noqa: BLE001
@@ -904,7 +907,7 @@ def install_streamed_eager_int8_gemm(
     device: Any,
     logger: Any = None,
 ) -> bool:
-    """Call after placement; the prefetcher copies into the same parameters, so the device check sees each onload."""
+    """Call after placement; the prefetcher reuses the parameters, so the device check sees each onload."""
     if pipe is None or device is None:
         return False
     try:
@@ -964,7 +967,7 @@ def arm_graphs_after_placement(
     applied: dict,
     logger: Any = None,
 ) -> dict:
-    """Re-arm for the actual placement: a hook may now wrap the denoiser, or arming was deferred for offload."""
+    """Re-arm for actual placement: a hook may now wrap the denoiser, or arming was deferred for offload."""
     pending = bool(getattr(pipe, "_unsloth_cuda_graph_after_placement", False))
     hooked = bool(applied.get("cuda_graph")) and _denoiser_moves(pipe)
     if not (pending or hooked):
@@ -1130,7 +1133,7 @@ def _has_conv3d(vae: Any) -> bool:
 
 
 def _vae_channels_last_3d(vae: Any, logger: Any, *, fused: bool) -> bool:
-    """Converts per rank: Module.to(channels_last) raises on 5D weights. The encoder encodes slower in channels_last."""
+    """Converts per rank: Module.to(channels_last) raises on 5D weights; the encoder is slower in channels_last."""
     import torch
 
     name = type(vae).__name__
@@ -1185,7 +1188,7 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
 
 
 def _keep_attention_fp32(decoder: Any) -> Any:
-    """Metal attention overflows fp16, so run it in fp32. Call the result after the decoder's cast to restore fp32."""
+    """Metal attention overflows fp16: run it in fp32. Call the result after the decoder's cast to restore fp32."""
     import torch
 
     from .diffusion_vae_attn_chunked import _is_attention_module
@@ -1211,7 +1214,6 @@ def _keep_attention_fp32(decoder: Any) -> Any:
 
 
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 decode where fp32 would run: Wan on NVIDIA and Apple, LTX-2.x on NVIDIA without bf16."""
     mps = getattr(target, "device", None) == "mps"
     if not mps and getattr(target, "device", None) != "cuda":
         return False
@@ -1338,7 +1340,7 @@ def fused_qkv_added_bytes(pipe: Any) -> int:
         if _quantised_projections(pipe) or _layerwise_cast_projections(pipe):
             return 0
         if unfused_projections_will_drop(unet):
-            return 0  # the fused weights replace the projections they were built from
+            return 0
         total = 0
         for module in unet.modules():
             if not callable(getattr(module, "fuse_projections", None)) or getattr(
@@ -1378,7 +1380,7 @@ def compiled_shapes_are_static(pipe: Any, speed_mode: Optional[str]) -> bool:
 
 
 def _denoiser_dits(pipe: Any) -> list:
-    """Includes a second expert DiT: optims must reach all of them, else it runs eager while status says engaged."""
+    """Includes a second expert DiT, which would otherwise run eager while status says engaged."""
     return _targets.denoiser_dits(pipe)
 
 
@@ -1528,7 +1530,7 @@ def _compile_repeated_blocks(
         inductor_cfg = _inductor_config()
         if inductor_cfg is not None and hasattr(inductor_cfg, "emulate_precision_casts"):
             compile_config.set_knob(_INDUCTOR_MODULE, "emulate_precision_casts", True)
-            # Before the first compiled forward: otherwise every restart misses the FX graph cache on libdevice.
+            # Before the first compiled forward, else every restart misses the FX graph cache on libdevice.
             try:
                 from . import diffusion_aot_cache
                 diffusion_aot_cache.pin_triton_libdevice(logger)
@@ -1544,7 +1546,7 @@ def _compile_repeated_blocks(
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "compile_repeated_blocks", exc)
         return False
-    # A block whose attention runs inside sdpa_kernel would otherwise bypass AOTAutogradCache on every start.
+    # Blocks running attention inside sdpa_kernel otherwise bypass AOTAutogradCache on every start.
     try:
         from . import diffusion_aot_cache
 
@@ -1585,7 +1587,6 @@ def _compile_repeated_blocks(
         ):
             # Auto dynamic hits CantSplit on torchao stream-merging blocks and drops to eager.
             dit_kwargs["dynamic"] = False
-        # Read by auto_dynamic_active.
         transformer._unsloth_auto_dynamic = dit_kwargs["dynamic"] is None
         # Must run before the int8 swaps.
         _install_compile_patches(
@@ -1617,7 +1618,7 @@ def _compile_repeated_blocks(
                 )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "int8 fused-dequant gemm", exc)
-        # Probe the fused rotation + act quant on the denoiser's compute card, before the compile traces the Linears.
+        # Probe fused rotation + act quant on the denoiser's compute card, before the compile traces the Linears.
         try:
             from .diffusion_native_w8a8_cuda import install as install_native_rotq
             moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
@@ -1652,7 +1653,6 @@ def _compile_repeated_blocks(
             if stages_uncompiled(transformer):
                 continue
             engaged = True
-            # For callers compiling below an offload hook (MiniMax-H3).
             try:
                 transformer._unsloth_regional_compile_kwargs = dict(dit_kwargs)
             except Exception:  # noqa: BLE001 - not a settable module (tests/fakes)
@@ -1849,8 +1849,6 @@ def _carries_torchao_weights(module: Any) -> bool:
 
 
 def torchao_weight_tensors(module: Any) -> Iterator[Any]:
-    """A plain nn.Parameter may wrap the torchao subclass in its .data."""
-
     def _torchao(t: Any) -> bool:
         return t is not None and type(t).__module__.startswith("torchao")
 
@@ -1948,7 +1946,7 @@ class _CompileGuard:
                     if not is_compile_failure(exc):
                         raise
                     guard.fail(exc, owner)
-                    # The handled exception pins inductor's frames (and the traced fake tensors) through the retry.
+                    # The handled exception pins inductor's frames through the retry.
                     _drop_tracebacks(exc)
             return eager(*args, **kwargs)
 
@@ -2036,7 +2034,6 @@ def settle_compile_fallback(
     if dequant_error and "compiled_dequant" in updated:
         updated.remove("compiled_dequant")
     if tuple(updated) != optims:
-        # The load states are frozen dataclasses.
         object.__setattr__(state, "speed_optims", tuple(updated))
     return fallback
 
@@ -2164,7 +2161,6 @@ def _vae_contiguous(pipe: Any, logger: Any) -> bool:
         return False
 
 
-# VAE classes whose decode layout was measured; any other keeps channels_last.
 _VAE_LAYOUT_MEASURED: frozenset[str] = frozenset({"AutoencoderKL", "AutoencoderKLFlux2"})
 
 
@@ -2274,7 +2270,6 @@ def _compile_vae_decode(
 ) -> bool:
     """No cudagraphs: their capture would pin decode activations."""
     vae = getattr(pipe, "vae", None)
-    # An outer wrapper that must stay eager exposes the slot it calls through.
     outer = getattr(vae, "__dict__", {}).get("decode") if vae is not None else None
     owner = _decode_slot_owner(outer) or vae
     decode = getattr(owner, "decode", None) if vae is not None else None
@@ -2451,7 +2446,6 @@ def _enable_tf32(logger: Any) -> bool:
         return False
 
 
-# Families that went non-finite under fp16 accumulation.
 _FP16_ACCUM_DENY: frozenset[str] = frozenset()
 
 
@@ -2499,7 +2493,6 @@ def _quantised_projections(pipe: Any) -> bool:
     from .diffusion_native_quant import is_native_linear
     from .diffusion_packed_block import is_packed_block_linear
 
-    # The pipe-level fuse reaches any U-Net.
     for model in (*_denoiser_dits(pipe), getattr(pipe, "unet", None)):
         if model is None or not callable(getattr(model, "modules", None)):
             continue
@@ -2695,7 +2688,6 @@ def drop_unfused_projections(unet: Any, logger: Any = None) -> int:
 
 
 def restore_unfused_projections(unet: Any) -> int:
-    """Row slices are bit-exact: the fuse concatenated the weights unchanged."""
     if unet is None:
         return 0
     import torch

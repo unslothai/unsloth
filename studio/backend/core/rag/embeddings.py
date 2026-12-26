@@ -450,7 +450,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backports sentence-transformers 6.0's trust gate for repo-hosted classes."""
+    """Backports ST 6.0's trust gate for repo-hosted classes."""
     try:
         import inspect
         import sentence_transformers as st
@@ -1121,7 +1121,7 @@ def _st_load_preflight(model_name: str, token: str | bool | None = None) -> bool
         for model_config in model_configs.values():
             model_type = (model_config or {}).get("model_type")
             if isinstance(model_type, str):
-                # CONFIG_MAPPING has runtime-registered types; auto_map is no help without trust_remote_code.
+                # CONFIG_MAPPING has runtime-registered types; auto_map needs trust_remote_code.
                 from transformers import CONFIG_MAPPING
                 if model_type not in CONFIG_MAPPING:
                     return False
@@ -1298,7 +1298,7 @@ def _get_backend(model_name: str | None = None):
             key = "llama-server"
             _forced_backends[model] = key
         _backend_key = _backend_cache_key(raw, key)
-    # A llama shutdown can wait on an encode, so dispose outside the publication lock.
+    # A llama shutdown can wait on an encode, so dispose outside the lock.
     _dispose_replaced_backend(old, new)
     return new
 
@@ -1372,7 +1372,7 @@ def active_backend_is_llama(model_name: str | None = None) -> bool:
 
 
 def batches_across_documents(model_name: str | None = None) -> bool:
-    """Whether documents should share encode calls; not for CPU sentence-transformers (padding cost, #16715)."""
+    """Whether documents should share encode calls; not on CPU sentence-transformers (padding, #16715)."""
     if active_backend_is_llama(model_name) or config.is_connection_model(
         model_name or config.effective_embedding_model()
     ):
@@ -1556,7 +1556,7 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
 
 
 def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
-    """Imports sentence-transformers in the media window, so media loads wait only for the step in flight. A lost import race ends here instead of pinning the llama-server fallback."""
+    """Imports ST in the media window so media loads wait only for the step in flight; import races can't pin llama."""
     from utils import torch_warmup
 
     torch_warmup.join_background_warm()

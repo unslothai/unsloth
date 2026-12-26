@@ -1,0 +1,387 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from core.inference import diffusion_engine_router as r  # noqa: E402
+from core.inference import diffusion_memory as dm  # noqa: E402
+from core.inference import (  # noqa: E402
+    diffusion_small_host,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_multigpu,
+)
+from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
+from core.inference.diffusion_families import detect_family  # noqa: E402
+
+from .test_diffusion_apu_pool_offload import _pc  # noqa: E402
+
+MIB = 1024**2
+KLEIN = ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_K_M.gguf", 2484)
+KLEIN_BF16 = (KLEIN[0], "flux-2-klein-4b-BF16.gguf", 7392)
+Z = ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf", 3672)
+Z_Q8 = (Z[0], "z-image-turbo-Q8_0.gguf", 6890)
+KLEIN3 = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 3497)
+QWEN = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 12683)
+QWEN21 = ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", 4005)
+QWEN_Q8 = (QWEN[0], "qwen-image-2512-Q8_0.gguf", 20750)
+PICKS = (QWEN21, KLEIN, KLEIN_BF16, Z, Z_Q8, KLEIN3, QWEN, QWEN_Q8)
+
+
+@pytest.fixture
+def ryzen(monkeypatch):
+    from core.inference import mac_native_route as route
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    for name in (
+        "UNSLOTH_DIFFUSION_ENGINE",
+        "UNSLOTH_DIFFUSION_SD_CPP",
+        "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT",
+        "UNSLOTH_DIFFUSION_SD_CPP_DEVICE",
+    ):
+        monkeypatch.delenv(name, raising = False)
+
+    def use(
+        ram_gib,
+        windows = False,
+        integrated = True,
+        pool = None,
+    ):
+        pool = pool or ram_gib * (0.375 if windows else 0.5)
+        _pc(
+            monkeypatch,
+            ram_gib = ram_gib,
+            pool_gib = pool,
+            integrated = integrated,
+            platform = "win32" if windows else "linux",
+        )
+        if windows:
+            monkeypatch.setattr(
+                dm, "windows_apu_share_mib", lambda *_a, whole = False: (int(pool * 1024),) * 2
+            )
+        monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gib * 1024, 0))
+        monkeypatch.setattr(
+            "core.inference.host_pinning.rocm_is_integrated", lambda *_a: integrated
+        )
+        monkeypatch.setattr(route, "_LARGEST", {})
+        monkeypatch.setattr(dm, "_apu_dedicated_mib", 0)
+        monkeypatch.delenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", raising = False)
+        monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda _torch: True))
+        target = DiffusionDeviceTarget(
+            device = "cuda",
+            dtype = torch.bfloat16,
+            backend = "rocm",
+            vendor = "amd",
+            supports_model_cpu_offload = True,
+            supports_default_torch_compile = False,
+            supports_pinned_transfer = False,
+        )
+        for module in (r, route):
+            monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+        monkeypatch.setattr(route, "_GGUF_BYTES", {(p[0], p[1]): p[2] * MIB for p in PICKS})
+
+    monkeypatch.setattr(r, "native_binary_installed", lambda **_: True)
+    return use
+
+
+def _outgrows(pick, **kwargs):
+    from core.inference.mac_native_route import gguf_outgrows_torch
+    kwargs.setdefault("model_kind", "gguf")
+    return gguf_outgrows_torch(detect_family(pick[0]), pick[0], pick[1], **kwargs)
+
+
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize(
+    "ram_gib, pick, native",
+    [
+        (16, KLEIN, True),
+        (16, KLEIN3, True),
+        (16, Z, None),
+        (16, QWEN21, None),
+        (32, KLEIN, False),
+        (32, KLEIN3, False),
+        (32, Z, False),
+        (64, QWEN, False),
+        (8, KLEIN, False),
+        (16, KLEIN_BF16, False),
+        (16, Z_Q8, False),
+        (16, QWEN, False),
+    ],
+)
+def test_the_rule_per_pc(ryzen, ram_gib, pick, native, windows):
+    ryzen(ram_gib, windows)
+    assert _outgrows(pick) is (native if native is not None else not windows)
+
+
+def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
+    ryzen(16)
+    fam = detect_family(KLEIN[0])
+    pick = dict(model_kind = "gguf", gguf_filename = KLEIN[1])
+    assert r.predict_engine(fam, **pick) == "diffusers"
+    assert r.predict_engine(fam, **pick, outgrows_torch = _outgrows(KLEIN)) == "sd_cpp"
+    assert (
+        r.predict_engine(fam, **pick, outgrows_torch = _outgrows(KLEIN), engine = "diffusers")
+        == "diffusers"
+    )
+
+
+def test_the_plan_refuses_what_the_load_refuses_without_an_engine(ryzen, monkeypatch):
+    ryzen(16)
+    monkeypatch.setattr(r, "native_binary_installed", lambda **_: False)
+    monkeypatch.setattr(r, "_install_allowed", lambda: False)
+    fam = detect_family(KLEIN[0])
+    pick = dict(model_kind = "gguf", gguf_filename = KLEIN[1])
+    assert r.predict_engine(fam, **pick) == "diffusers"
+    with pytest.raises(ValueError, match = "native sd.cpp engine cannot load this model here"):
+        r.predict_engine(fam, **pick, outgrows_torch = True)
+
+
+def test_the_page_learns_which_files_load(ryzen):
+    from core.inference.mac_native_route import largest_gguf_gib
+
+    ryzen(16)
+    linux = largest_gguf_gib()
+    ryzen(16, windows = True)
+    windows = largest_gguf_gib()
+    for repo, name, mib in PICKS[:-2]:
+        if repo.lower() not in linux:
+            continue
+        for limits, on_windows in ((linux, False), (windows, True)):
+            ryzen(16, on_windows)
+            assert (mib / 1024 <= limits[repo.lower()]) is _outgrows((repo, name)), name
+    ryzen(32)
+    assert largest_gguf_gib() == {}
+    ryzen(16, integrated = False)
+    assert largest_gguf_gib() == {}
+
+
+def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):
+    from core.inference.diffusion_families import sd_cpp_text_encoders_for
+
+    names = lambda: [  # noqa: E731
+        sd_cpp_text_encoders_for(detect_family(p[0]), p[0], p[1])[0][1] for p in (KLEIN, Z)
+    ]
+    ryzen(16, windows = True)
+    assert names() == ["Qwen3-4B-Q4_K_M.gguf"] * 2
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "q8_0")
+    assert names() == ["Qwen3-4B-Q8_0.gguf"] * 2
+    for pc in (dict(ram_gib = 16), dict(ram_gib = 32, windows = True)):
+        ryzen(**pc)
+        assert names() == ["Qwen3-4B-BF16.gguf"] * 2
+
+
+def test_a_16_gb_windows_pc_never_falls_back_to_the_cached_bf16_encoder(ryzen):
+    from core.inference.diffusion_families import sd_cpp_text_encoder_cached_alternatives as others
+    from core.inference.diffusion_families import sd_cpp_text_encoders_for
+
+    def cached():
+        repo, name, kind = sd_cpp_text_encoders_for(detect_family(KLEIN[0]), KLEIN[0], KLEIN[1])[0][
+            :3
+        ]
+        return others(repo, name, kind)
+
+    ryzen(16, windows = True)
+    assert cached() == ("Qwen3-4B-Q8_0.gguf",)
+    ryzen(32, windows = True)
+    assert cached() == ("Qwen3-4B-Q8_0.gguf", "Qwen3-4B-Q4_K_M.gguf")
+
+
+def test_a_failed_engine_download_is_named_instead_of_pytorchs_refusal(ryzen, monkeypatch):
+    ryzen(16)
+
+    def failed(**_):
+        sd_cpp_backend.note_native_start_failure("install", "the download was refused")
+
+    monkeypatch.setattr(r, "ensure_sd_server_binary", failed)
+    monkeypatch.setattr(r, "ensure_sd_cpp_binary", failed)
+    activated = []
+    monkeypatch.setattr(r, "_activate", lambda *a: activated.append(a))
+    with pytest.raises(ValueError, match = "the download was refused.*more memory than this PC"):
+        r.select_and_activate_engine(
+            detect_family(KLEIN[0]),
+            model_kind = "gguf",
+            gguf_filename = KLEIN[1],
+            outgrows_torch = _outgrows(KLEIN),
+        )
+    assert not activated
+
+
+def test_what_keeps_pytorch(ryzen, monkeypatch):
+    ryzen(16, integrated = False)
+    assert _outgrows(KLEIN) is False
+    ryzen(16)
+    assert _outgrows(KLEIN, load_blocker = "a picked precision") is False
+    assert _outgrows(KLEIN, allow_oversized = True) is False
+    assert _outgrows(KLEIN, base_repo = "someone/my-klein") is False
+    assert _outgrows(KLEIN) is True
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", "0")
+    assert _outgrows(KLEIN) is False
+
+
+@pytest.fixture
+def engine_host(monkeypatch, tmp_path):
+    monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_mmap_keeps_cpu_repack", lambda _binary: True)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda *_a: True)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_vae_tile_size_in_pixels", lambda _binary: True)
+    monkeypatch.setattr(sd_cpp_backend, "binary_accelerator", lambda _binary: "vulkan")
+    monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 0)
+    sizes = {"diffusion_model": 2484, "llm": 7678, "vae": 160}
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
+
+    def flags(
+        free_mib,
+        integrated = True,
+        device = "cuda",
+        offload = (),
+        gpu_mib = 7500,
+    ):
+        monkeypatch.setattr(
+            "core.inference.host_pinning.rocm_is_integrated", lambda *_a: integrated
+        )
+        monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (16 * 1024, free_mib))
+        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
+        monkeypatch.setattr(dm, "_cuda_memory_reading", lambda _b, **_k: (gpu_mib, 7800, "", None))
+        return sd_cpp_backend._with_mmap_when_ram_short(
+            offload,
+            sd_cpp_args.SdCppModelFiles(**{k: k for k in sizes}),
+            "/x/sd-server",
+            device,
+            threading.Event(),
+            "flux.2-klein",
+        )
+
+    return flags
+
+
+SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap", "--diffusion-fa")
+WINDOWS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--diffusion-fa")
+
+
+def _tile(px):
+    return ("--vae-tiling", "--vae-tile-size", str(px))
+
+
+def test_the_decode_takes_tiles_that_fit_beside_the_image_model(engine_host, monkeypatch):
+    assert engine_host(11000, gpu_mib = 5200) == SHARED + _tile(768)
+    assert engine_host(7000) == SHARED + _tile(768)
+    assert engine_host(4000) == SHARED + _tile(256)
+
+
+@pytest.mark.parametrize("ram_gb", [16, 64])
+def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gb * 1024, None))
+    monkeypatch.setattr(dm, "windows_apu_share_mib", lambda *_a, whole = False: (7500, 7800))
+    if ram_gb == 16:
+        assert engine_host(13000) == WINDOWS + _tile(256)
+        assert engine_host(16466) == WINDOWS + _tile(1024)
+    else:
+        assert engine_host(13000) == SHARED + _tile(256)
+        assert engine_host(16466) == ()
+
+
+def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_host):
+    assert engine_host(11000) == SHARED + _tile(1024)
+    assert engine_host(16466) == ()
+    assert engine_host(16465) == SHARED + _tile(1024)
+    assert engine_host(None) == ()
+
+
+def test_the_rocm_build_always_has_flash_attention(engine_host, monkeypatch):
+    monkeypatch.setattr(sd_cpp_backend, "binary_accelerator", lambda _binary: "rocm")
+    assert engine_host(11000) == SHARED[:-1] + _tile(1024)
+
+
+def test_the_processor_fallback_drops_them():
+    for flags in (SHARED, WINDOWS):
+        assert sd_cpp_backend._cpu_backend_offload(flags + _tile(768), None, None) == []
+
+
+def test_cards_and_picked_memory_modes_are_unchanged(engine_host):
+    assert engine_host(11000, integrated = False) == ()
+    assert engine_host(11000, device = "cpu") == ()
+    assert engine_host(11000, device = "vulkan") == ()
+    assert engine_host(60000, offload = ("--offload-to-cpu",)) == ("--offload-to-cpu",)
+
+
+def test_the_card_the_user_picked_decides(ryzen, monkeypatch):
+    ryzen(16)
+    shared = dm._cuda_memory_reading
+    card = (7900, 8176, "discrete_vram", None)
+    seen = lambda own: lambda _b, *, ordinal = None: shared(_b) if ordinal == own else card  # noqa: E731
+    monkeypatch.setattr(dm, "_cuda_memory_reading", seen(1))
+    assert _outgrows(KLEIN) is False
+    assert _outgrows(KLEIN, gpu_ordinal = 1) is True
+    monkeypatch.setattr(dm, "_cuda_memory_reading", seen(None))
+    assert _outgrows(KLEIN) is True
+    assert _outgrows(KLEIN, gpu_ordinal = 0) is False
+
+
+def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypatch):
+    ryzen(12, pool = 9, windows = True)
+    assert _outgrows(KLEIN) is False
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 4096)
+    assert _outgrows(KLEIN) is True
+    assert dm.small_windows_radeon_pc() is True
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 16 * 1024)
+    assert dm.small_windows_radeon_pc() is False
+
+
+@pytest.mark.parametrize(
+    ("ram_gib", "forced", "build"),
+    [(16, None, "vulkan"), (16, "1", "rocm"), (32, None, "rocm")],
+)
+def test_16_gb_windows_pcs_take_the_vulkan_build_with_the_hip_sdk_too(
+    ryzen, monkeypatch, ram_gib, forced, build
+):
+    ryzen(ram_gib, windows = True)
+    if forced:
+        monkeypatch.setenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", forced)
+    else:
+        monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    monkeypatch.setattr(sd_cpp_backend, "_on_windows", lambda: True)
+    monkeypatch.setattr(sd_cpp_backend, "windows_hip_runtime_missing_dlls", lambda: [])
+    monkeypatch.setattr(sd_cpp_backend, "sd_cpp_vulkan_fallback_enabled", lambda: True)
+    monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: False)
+    assert sd_cpp_backend.preferred_accelerator("rocm") == build
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_pc_that_gives_the_gpu_most_of_its_memory_keeps_pytorch(ryzen, monkeypatch, windows):
+    ryzen(32, pool = 96, windows = windows)
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
+    for pick in (QWEN, QWEN_Q8, KLEIN_BF16):
+        assert _outgrows(pick) is False, pick[1]
+
+
+def test_memory_set_aside_for_the_gpu_holds_a_native_load(engine_host, monkeypatch):
+    assert engine_host(12000, gpu_mib = 90000) != ()
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
+    assert engine_host(12000, gpu_mib = 90000) == ()
+    assert engine_host(12000, gpu_mib = 2000) != ()
+
+
+@pytest.mark.parametrize(
+    ("card_gib", "ram_gib", "counted"), [(96, 31, 96), (0.5, 15, 0), (4, 28, 0), (None, 15, 0)]
+)
+def test_linux_counts_the_gpus_own_memory_only_where_pytorch_uses_it(
+    monkeypatch, card_gib, ram_gib, counted
+):
+    from core.inference import video_minimax_h3
+
+    size = None if card_gib is None else int(card_gib * 1024**3)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", None)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gib * 1024, 0))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_reading", lambda: (size, size))
+    assert dm.apu_dedicated_mib() == counted * 1024

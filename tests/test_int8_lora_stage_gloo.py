@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base on two pipeline stages: each stage converts its own layers at the first step, keeps the
-same layers out of int8 as one process, and trains as one process with the int8 base does. CPU gloo, the int8 weight
-codes multiplied in float32."""
+"""Automatic int8 LoRA base on two CPU gloo pipeline stages; int8 codes multiply in float32."""
 
 import os
 import sys
@@ -74,7 +72,7 @@ def model(tmp_path, monkeypatch):
 
     file = os.path.join(path, "model.safetensors")
     weights = load_file(file)
-    # One MLP that writes a huge activation: its output layer stays out of int8.
+    # Huge activation: that output layer stays out of int8.
     weights["model.layers.2.mlp.down_proj.weight"] *= 3000
     save_file(weights, file, metadata = {"format": "pt"})
     return path
@@ -169,7 +167,7 @@ def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
     )
     logs = [(tmp_path / f"two.{rank}.log").read_text() for rank in (0, 1)]
     found = [log.split("CONVERTS ")[1].split()[0] for log in logs]
-    # Every target layer of a stage, minus the one MLP output with the huge activation on the first stage.
+    # All targets but the first stage's huge-activation MLP output.
     assert found == [str(LAYERS // 2 * 7 - 1), str(LAYERS // 2 * 7)]
 
 
@@ -203,7 +201,7 @@ def test_a_second_trainer_keeps_and_records_the_int8_base(monkeypatch):
         assert stages._recorded(trainer, stage) == [5, 3]
         assert trainer._unsloth_int8_lora_auto_settled
     assert converted == [None]
-    # A resumed run on a new model: the stage may choose as many layers as it had, not more.
+    # A resumed stage may choose no more layers than it had.
     model.__dict__.pop(stages._LAYERS)
     trainer.__dict__.pop(stages._SETTLED)
     stages.settle(trainer, stage, {})

@@ -231,7 +231,7 @@ def hf_endpoint_unreachable(
         try:
             from utils.utils import hf_proxy_configured, hf_tcp_reachable
             if hf_proxy_configured():
-                # Through a proxy, a handshake only proves the proxy is up, not the hub.
+                # A proxy handshake proves only the proxy is up.
                 return proxy_timeouts_offline
             return not hf_tcp_reachable(min(timeout, 2.0), endpoint)
         except Exception:
@@ -304,7 +304,7 @@ _TRANSFORMERS_457_ARCHITECTURES: frozenset[str] = frozenset(
 
 _TRANSFORMERS_550_ARCHITECTURES: set[str] = {
     "DiffusionGemmaForBlockDiffusion",
-    # Matched by architecture: Nemotron-Labs-Diffusion shares model_type "nemotron" with autoregressive models.
+    # Nemotron-Labs-Diffusion shares model_type "nemotron" with AR models, so match architecture.
     "LLaDAModelLM",
     "LLaDAMoEModel",
     "LLaDAMoEModelLM",
@@ -592,7 +592,6 @@ def activate_transformers_for_subprocess(model_name: str, hf_token: str | None =
 
 
 def latest_tier_active_for(model_name: str, hf_token: str | None = None) -> bool:
-    """Mirrors worker routing; never raises."""
     try:
         # With no consented pin nothing routes to latest, so skip resolution.
         if latest_venv_pinned_version() is None:
@@ -633,7 +632,7 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
         else:
             resolved = _remote_lora_base(model_name, hf_token = hf_token) or model_name
         cfg = _load_config_json(resolved, hf_token)
-        # Activation also tiers by a local adapter's config.json, so read it if the base is unreadable.
+        # Activation also tiers by a local adapter's config.json.
         if (
             not isinstance(cfg, dict)
             and model_name != resolved
@@ -896,7 +895,7 @@ def _remote_lora_base(model_name: str, hf_token: str | None = None) -> str | Non
         if exc.code == 404:
             if answers is not None:
                 answers[key] = None
-            return None  # definitively not a LoRA; do not serve a stale cached base
+            return None  # not a LoRA; don't serve a stale cached base
         logger.debug("adapter_config.json fetch failed for '%s': %s", model_name, exc)
         return _adapter_base_from_hf_cache(model_name)
     except Exception as exc:
@@ -1007,7 +1006,7 @@ def _config_json_from_hf_cache(model_name: str) -> dict | None:
                 / ref_main.read_text(encoding = "utf-8").strip()
                 / "config.json"
             )
-        # Commit-pinned downloads have no refs/main, so try the newest snapshot by mtime.
+        # Commit-pinned downloads have no refs/main.
         candidates += sorted(
             repo_dir.glob("snapshots/*/config.json"), key = _safe_mtime, reverse = True
         )
@@ -1224,7 +1223,7 @@ def _check_config_needs_510(model_name: str, hf_token: str | None = None) -> boo
 
 
 def _config_saved_by_transformers_5(cfg: dict | None) -> bool:
-    """The saving version is only a hint to probe, not the minimum needed to load."""
+    """The saving version is a hint to probe, not the minimum to load."""
     if not isinstance(cfg, dict):
         return False
     ver = cfg.get("transformers_version")
@@ -1384,7 +1383,7 @@ def _latest_sidecar_intact() -> bool:
 
 
 def _latest_sidecar_undamaged() -> bool:
-    """Full RECORD scan: run only on a config-mapping cache miss, not on the hot path."""
+    """Full RECORD scan: keep off the hot path."""
     pin = _latest_pin_data()
     if pin is None:
         return False
@@ -1457,7 +1456,7 @@ def _mapping_first_keys(value: ast.AST) -> set[str]:
     if isinstance(value, ast.Call):
         for a in value.args:
             nodes += keys_of(a)
-        for kw in value.keywords:  # **{...} unpacking has kw.arg is None
+        for kw in value.keywords:
             if kw.arg is None:
                 nodes += keys_of(kw.value)
     return {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
@@ -1705,7 +1704,7 @@ def _hub_config_sha(model_name: str, cfg: dict | None) -> str | None:
 
 
 def _tier_transformers_version(target_dir: str) -> str | None:
-    """Installed transformers version of a sidecar, or ambient for "", without importing it."""
+    """Installed transformers version without importing it; "" means ambient."""
     try:
         if not target_dir:
             import importlib.metadata as md
@@ -1961,7 +1960,7 @@ def get_transformers_tier(
     hf_token: str | None = None,
     probe: bool = True,
 ) -> str:
-    """probe=False skips sidecar subprocesses; local config.json beats name heuristics."""
+    """probe=False skips sidecar probes; local config.json beats name heuristics."""
     tier = _native_transformers_tier(model_name, hf_token, probe)
     # Raise only; the name fast path fetched no config, so probe=True loads it here.
     if probe and tier != "default":
@@ -2457,7 +2456,7 @@ def _venv_dir_is_valid(venv_dir: str, packages: tuple[str, ...]) -> bool:
 
 
 def _venv_dir_is_valid_and_undamaged(venv_dir: str, packages: tuple[str, ...]) -> bool:
-    """Also scans RECORD against disk; use only where the caller wipes and reinstalls on a False result."""
+    """Scans RECORD; use only where a False result wipes and reinstalls."""
     return _venv_dir_health(venv_dir, packages)[0]
 
 
@@ -2530,7 +2529,6 @@ def _install_args_to_dir(
     hashed: bool = False,
 ) -> bool:
     global _hash_mismatch
-    # Do not install uv at runtime.
     if shutil.which("uv"):
         result = subprocess.run(
             [
@@ -2846,7 +2844,6 @@ _OPTIONAL_TOP_UP_LOCK = ".optional-top-up.lock"
 _OPTIONAL_TOP_UP_WAIT_SECONDS = 120.0
 
 
-# Errnos meaning a peer holds the lock.
 _LOCK_CONTENDED_ERRNOS = frozenset(
     {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.EDEADLK}
 )
@@ -3556,7 +3553,6 @@ def _stage_and_swap_latest_venv(
         shutil.rmtree(staging, ignore_errors = True)
         return False
     shutil.rmtree(retired, ignore_errors = True)
-    # CONFIG_MAPPING_NAMES may have changed.
     _config_mapping_cache.pop("latest", None)
     logger.info("Provisioned .venv_t5_latest with transformers %s", version)
     return True
@@ -3682,7 +3678,6 @@ def ensure_latest_transformers_venv(
     return _stage_and_swap_latest_venv(version, packages, before_swap = before_swap)
 
 
-# Exact pins, bump deliberately.
 _LLMC_MAIN_TRANSFORMERS = "5.10.2"
 _LLMC_MAIN_SHA = "973c9c539a84dd9efaf74e115ede5ca419704c18"
 _LLMC_MAIN_COMPRESSED_TENSORS = "0.17.2a20260702"
@@ -3810,7 +3805,6 @@ def _download_llmcompressor_source(parent: Path) -> Path:
 
 
 def _archive_content_digest(archive: Path) -> str:
-    """Ignores compression, order and root dir."""
     entries = []
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:

@@ -3,7 +3,6 @@
 
 export type ContainmentMode = "off" | "contain";
 
-/** An explicit runtime override wins over the probe; a build flag does not. */
 export const gateOnEngine = (
   mode: ContainmentMode,
   engineFindsSkippedContent: boolean,
@@ -68,7 +67,6 @@ export function defineContainmentFlag({
         engineFindsSkippedContent,
         isRuntimeForced(runtime),
       ),
-    // Redefines the global as an accessor so assigning it from devtools after load reapplies.
     installWatcher: (scope, apply) => {
       try {
         let held = scope[global];
@@ -90,7 +88,7 @@ export function defineContainmentFlag({
   };
 }
 
-/** `readBuildFlag` must name its VITE_ variable literally: Vite substitutes the text. */
+/** `readBuildFlag` must name its VITE_ variable literally for Vite. */
 export function bindContainmentFlag(
   flag: ContainmentFlag,
   readBuildFlag: () => string | undefined,
@@ -103,7 +101,6 @@ export function bindContainmentFlag(
       return "";
     }
   };
-  /** Removed rather than set falsy when off, so an unaware install and an off one share the same DOM. */
   const apply = (
     root: Element | null = typeof document === "undefined"
       ? null

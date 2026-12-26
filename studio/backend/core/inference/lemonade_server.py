@@ -114,7 +114,6 @@ class LemonadeServer:
         self.cache_dir = Path(cache_dir)
         self.config_dir = Path(config_dir)
         self.flm_model_dir = Path(flm_model_dir)
-        # None keeps FastFlowLM's own model_list.json.
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
         self.flm_binary = flm_binary
         self.port: Optional[int] = None
@@ -324,12 +323,10 @@ class LemonadeServer:
         env = child_env_without_native_path_secret()
         try:
             from utils.hf_cache_settings import get_hf_cache_paths
-
-            # HF_HUB_CACHE may have changed since startup.
             env = get_hf_cache_paths().child_env(env)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
-        # Lemonade CI mode forces debug even when config.json specifies info.
+        # Lemonade CI mode forces debug over config.json.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key
         env["FLM_MODEL_PATH"] = str(self.flm_model_dir)
@@ -572,7 +569,7 @@ class LemonadeServer:
         if proc is None:
             return
         try:
-            # Kill descendants too: flm.exe survives its parent on Windows.
+            # flm.exe survives its parent on Windows.
             terminate_pid(proc.pid, timeout = 10.0, owner_verified = True)
             proc.wait(timeout = 10)
         except Exception as exc:  # noqa: BLE001 -- best-effort teardown

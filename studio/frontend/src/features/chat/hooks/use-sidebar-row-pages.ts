@@ -29,7 +29,6 @@ const SIDEBAR_REFRESH_DEBOUNCE_MS = 300;
 const FALLBACK_CURSOR = "full:";
 
 function toSidebarItem(row: SidebarRowRecord): SidebarItem | null {
-  // Deletes tombstone threads before the server forgets them.
   const threadIds = (row.threadIds?.length ? row.threadIds : [row.id]).filter(
     (id) => !isChatThreadDeleted(id),
   );
@@ -78,7 +77,7 @@ function readFullList() {
   return fullList.promise;
 }
 
-/** Newest chat activity per project from the full listing, for servers that omit lastActivityAt. */
+/** Newest chat activity per project, for servers that omit lastActivityAt. */
 export async function readFullListProjectActivity(): Promise<Map<string, number>> {
   const activity = new Map<string, number>();
   for (const item of groupThreads(await readFullList())) {

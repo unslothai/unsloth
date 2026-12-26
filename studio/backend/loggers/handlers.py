@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-# Annotations only: a runtime import makes the ASGI stack a hard dependency of every CLI command.
+# A runtime import would make every CLI command need the ASGI stack.
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -50,7 +50,6 @@ _QUIET_POLL_PATHS = {
     "/api/models/gguf-download-progress",
     "/api/datasets/download-progress",
     "/api/train/diffusion/status",
-    # Templated; matched through normalize_poll_path.
     "/api/chat/threads/{id}",
     "/api/chat/threads/{id}/forks",
 }
@@ -66,7 +65,7 @@ _LIVENESS_POLL_PATHS = frozenset(
 )
 _LIVENESS_POLL_QUERIES = frozenset({b"", b"check_transformers=false"})
 _WATCHDOG_POLL_PATHS = {"/api/liveness"}
-# Liveness bucket key; not a real (method, path, query, status), so it can never collide with one.
+# Liveness bucket key; not a real (method, path, query, status), so it never collides.
 _LIVENESS_DEDUP_KEY = ("GET", "\x00liveness", b"", 200)
 _DEDUP_MAP_MAX = 4096
 _NATIVE_PATH_LEASE_RE = re.compile(
@@ -115,7 +114,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/providers/registry",
     "/api/providers/",
     "/api/models/loras",
-    # Suppression is GET-only, so the PUT that writes a profile change still logs.
+    # Dedup is GET-only, so a profile-changing PUT still logs.
     "/api/settings/personalization",
     "/api/chat/revision",
     "/api/chat/sidebar-sections",
@@ -130,7 +129,6 @@ _CHAT_LIST_PATHS = {
 _CHAT_THREAD_DETAIL = "/api/chat/threads/{id}"
 _CHAT_THREAD_FORKS = "/api/chat/threads/{id}/forks"
 _TEMPLATED_POLL_PATHS = frozenset({_CHAT_THREAD_DETAIL, _CHAT_THREAD_FORKS})
-# One id segment: /threads/{id}/messages/... must not join the detail bucket.
 _CHAT_THREAD_PATH_RE = re.compile(r"^/api/chat/threads/(?!$)[^/]+(/forks)?$")
 
 
@@ -167,7 +165,6 @@ def _is_quiet_success(method: str, path: str, status_code: int, pre_auth: bool) 
     return pre_auth and status_code == 401 and path in _CHAT_LIST_PATHS
 
 
-# uvicorn re-logs exceptions already logged here as request_failed.
 _UVICORN_ASGI_EXC_MSG = "Exception in ASGI application"
 # Marked on the exception itself so the match cannot go stale or hit a recycled id.
 _LOGGED_EXC_ATTR = "_unsloth_request_failed_logged"
@@ -206,9 +203,8 @@ class LoggingMiddleware:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        # (method, path, query, status_code) -> monotonic ts of the last EMITTED log.
+        # (method, path, query, status_code) -> last emitted monotonic ts.
         self._last_log: dict[tuple[str, str, bytes, int], float] = {}
-        # Before the first refresh succeeds, chat list 401s are a bootstrap race.
         self._auth_refreshed = False
 
     def _is_redundant_repeat(

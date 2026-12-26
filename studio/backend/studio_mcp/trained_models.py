@@ -154,8 +154,6 @@ async def resolve_export(caller: Caller, name: str, variant: Optional[str]) -> T
     gguf_variant = None
     if export_type == "gguf":
         from hub.utils.gguf import extract_quant_token
-
-        # A variant names the quant and makes the load and device="cpu" treat the model as GGUF.
         gguf_variant = variant or extract_quant_token(leaf_name(path))
         if gguf_variant:
             path = _parent(path)

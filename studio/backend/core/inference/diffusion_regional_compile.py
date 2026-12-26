@@ -168,7 +168,7 @@ def _moe_infer_grouped(
     w2 = torch.stack([e.w2.weight for e in experts]).transpose(1, 2)
     flat = flat_expert_indices.view(-1)
     order = flat.argsort(stable = True)
-    # counts without bincount, whose data-dependent size is a graph break
+    # bincount's data-dependent size is a graph break
     counts = (flat.unsqueeze(1) == torch.arange(n_exp, device = flat.device)).sum(0)
     offs = counts.cumsum(0).to(torch.int32)
     xs = x.index_select(0, order // k)
