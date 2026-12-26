@@ -1858,11 +1858,13 @@ html[data-contrast-adjust].dark .hub-page :is([class*="bg-background"], [class*=
 /* Code font size: only overrides when the user sets an explicit size, so the
    per-element Tailwind sizes stay authoritative by default. */
 /* Unlayered so a surface's own shadow (or shadow-none) cannot drop it; the ring keeps its edge. */
+/* Circular arc: corner-squircle's superellipse(2) hugs a 28px dialog corner too tightly and leaves seams. */
 :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]) {
 	box-shadow:
 		var(--tw-ring-offset-shadow, 0 0 #0000),
 		var(--tw-ring-shadow, 0 0 #0000),
 		var(--popup-shadow);
+	corner-shape: round;
 }
 
 /* WebKit snaps layout but not transforms, blurring dialog text; round the shift to device pixels. */
