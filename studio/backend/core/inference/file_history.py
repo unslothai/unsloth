@@ -799,7 +799,7 @@ class FileHistory:
         alone = self.rewind(chat_id, turn_ids, walk, dry_run = True, busy = busy)
         try:
             together = self.rewind(chat_id, both, walk, dry_run = True, busy = busy)
-            for (workdir, rel), (kind, blob) in found.items():
+            for (workdir, rel), (kind, blob, _mode) in found.items():
                 if (workdir, rel) in together.planned:
                     _require_writable(workdir, rel)
                     if kind == "blob":
@@ -819,12 +819,12 @@ class FileHistory:
         with self._lock:
             rows = self._db.execute(
                 "SELECT c.workdir, fv.rel_path, c.turn_id, c.ambiguous, fv.before_kind, fv.before_blob,"
-                " fv.after_kind, fv.after_blob FROM file_versions fv"
+                " fv.before_mode, fv.after_kind, fv.after_blob, fv.after_mode FROM file_versions fv"
                 " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? ORDER BY c.id",
                 (chat_id,),
             ).fetchall()
-        for workdir, rel, turn, ambiguous, *before, after_kind, after_blob in rows:
-            file, before, after = (workdir, rel), tuple(before), (after_kind, after_blob)
+        for workdir, rel, turn, ambiguous, *versions in rows:
+            file, before, after = (workdir, rel), tuple(versions[:3]), tuple(versions[3:])
             if ambiguous and (turn in shown or turn in hidden):
                 return {}, on_screen
             if file in on_screen:

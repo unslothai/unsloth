@@ -396,6 +396,24 @@ def test_a_large_file_replaced_by_hand_between_two_wordings_is_kept(chat, monkey
     assert data.read_text(encoding = "utf-8") == "hhhhh"
 
 
+@pytest.mark.skipif(os.name != "posix", reason = "needs file modes")
+def test_a_script_made_executable_between_two_wordings_stays_executable(chat, monkeypatch):
+    workdir, _history = chat
+    script = workdir / "run.sh"
+    script.write_text("echo a\n", encoding = "utf-8")
+    script.chmod(0o644)
+    file_history.set_turn("chat-1", "u1")
+    _edit("run.sh", "echo a", "echo b")
+    script.chmod(0o755)
+    file_history.set_turn("chat-1", "u1b")
+    execute_tool("python", {"code": "import os; os.remove('run.sh')"}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["recreated"] == ["run.sh"]
+    assert script.read_text(encoding = "utf-8") == "echo b\n"
+    assert script.stat().st_mode & 0o777 == 0o755
+
+
 def test_what_an_earlier_rewind_took_back_does_not_return(chat, monkeypatch):
     workdir, history = chat
     budget = workdir / "budget.csv"
