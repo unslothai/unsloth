@@ -311,6 +311,43 @@ def test_glibc_floor_matches_the_lock_platform(engine, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_linux_without_a_cpp_compiler_says_so_before_the_download(monkeypatch, engine):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: False)
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    rows = [["595.1", "8.9"]]
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    monkeypatch.delenv("NVCC_CCBIN", raising = False)
+    found = {"g++": None}
+    monkeypatch.setattr(install.shutil, "which", lambda name, *a, **k: found.get(name))
+    assert "sudo apt install g++" in install.support_reason(engine)
+    # The card comes first: without one a compiler would not help.
+    rows[0] = ["400.1", "8.9"]
+    assert "NVIDIA GPU" in install.support_reason(engine)
+    rows[0] = ["595.1", "8.9"]
+    found["g++"] = "/usr/bin/g++"
+    assert install.support_reason(engine) is None
+    found["g++"] = None
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
+    assert install.support_reason(engine) is None
+
+
+def test_windows_asks_for_no_compiler(monkeypatch):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(wsl_host, "support_reason", lambda: None)
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: [["595.1", "8.9"]])
+    monkeypatch.setattr(install.shutil, "which", lambda *a, **k: None)
+    assert install.support_reason("sglang") is None
+
+
 def fake_dist(site, name, version, *requires):
     info = site / f"{name.replace('-', '_')}-{version}.dist-info"
     info.mkdir(parents = True)
