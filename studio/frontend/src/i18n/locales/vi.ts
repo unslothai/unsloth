@@ -10154,6 +10154,13 @@ export const vi = {
     retry: "Thử lại",
     notInstalled: "Các gói của Data Recipes chưa được cài đặt.",
   },
+  recipeCommand: {
+    title: "Chạy lệnh của công thức này?",
+    body: "Công thức này được nhập vào và khởi động một máy chủ MCP cục bộ: lệnh bên dưới chạy trên máy tính đang chạy Unsloth, bên ngoài sandbox. Chỉ chạy lệnh nếu bạn tin tưởng nguồn của công thức.",
+    env: "Biến môi trường: {names}",
+    run: "Chạy",
+    refused: "Lệnh từ công thức đã nhập chưa được chấp thuận.",
+  },
   projectDialog: {
     removeItem: "Xóa {name}",
     create: {

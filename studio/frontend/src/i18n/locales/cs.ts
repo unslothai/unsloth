@@ -10175,6 +10175,13 @@ export const cs = {
     retry: "Zkusit znovu",
     notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
   },
+  recipeCommand: {
+    title: "Spustit příkaz z tohoto receptu?",
+    body: "Tento recept je importovaný a spouští místní MCP server: příkaz níže poběží na počítači, na kterém běží Unsloth, mimo sandbox. Spusťte ho jen tehdy, když důvěřujete zdroji receptu.",
+    env: "Proměnné prostředí: {names}",
+    run: "Spustit",
+    refused: "Příkaz z importovaného receptu nebyl schválen.",
+  },
   projectDialog: {
     removeItem: "Odebrat {name}",
     create: {

@@ -168,6 +168,8 @@ export type LlmMcpProviderConfig = {
   name: string;
   // biome-ignore lint/style/useNamingConvention: ui schema
   provider_type: McpProviderType;
+  /** Local command from a pasted recipe: the user approves it before it first runs. */
+  imported?: boolean;
   command?: string;
   args?: string[];
   env?: McpEnvVar[];

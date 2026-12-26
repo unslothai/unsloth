@@ -10001,6 +10001,13 @@ export const sv = {
     retry: "Försök igen",
     notInstalled: "Paketen för Data Recipes är inte installerade än.",
   },
+  recipeCommand: {
+    title: "Köra kommandot i det här receptet?",
+    body: "Det här receptet är importerat och startar en lokal MCP-server: kommandot nedan körs på datorn som kör Unsloth, utanför sandlådan. Kör det bara om du litar på var receptet kommer ifrån.",
+    env: "Miljövariabler: {names}",
+    run: "Kör",
+    refused: "Kommandot från det importerade receptet godkändes inte.",
+  },
   projectDialog: {
     removeItem: "Ta bort {name}",
     create: {

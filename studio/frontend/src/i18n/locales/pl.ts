@@ -10213,6 +10213,13 @@ export const pl = {
     retry: "Spróbuj ponownie",
     notInstalled: "Pakiety Data Recipes nie są jeszcze zainstalowane.",
   },
+  recipeCommand: {
+    title: "Uruchomić polecenie z tego przepisu?",
+    body: "Ten przepis został zaimportowany i uruchamia lokalny serwer MCP: poniższe polecenie działa na komputerze, na którym działa Unsloth, poza piaskownicą. Uruchom je tylko wtedy, gdy ufasz źródłu przepisu.",
+    env: "Zmienne środowiskowe: {names}",
+    run: "Uruchom",
+    refused: "Polecenie z zaimportowanego przepisu nie zostało zatwierdzone.",
+  },
   projectDialog: {
     removeItem: "Usuń {name}",
     create: {

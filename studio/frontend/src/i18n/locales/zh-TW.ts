@@ -9757,6 +9757,13 @@ export const zhTW = {
     retry: "重試",
     notInstalled: "Data Recipes 的套件尚未安裝。",
   },
+  recipeCommand: {
+    title: "要執行此配方中的命令嗎？",
+    body: "此配方是匯入的，會啟動本機 MCP 伺服器：下方的命令會在執行 Unsloth 的電腦上、沙盒之外執行。只有在你信任配方來源時才執行。",
+    env: "環境變數：{names}",
+    run: "執行",
+    refused: "匯入配方中的命令未獲核准。",
+  },
   projectDialog: {
     removeItem: "移除 {name}",
     create: {

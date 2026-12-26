@@ -10161,6 +10161,13 @@ export const id = {
     retry: "Coba lagi",
     notInstalled: "Paket Data Recipes belum terinstal.",
   },
+  recipeCommand: {
+    title: "Jalankan perintah resep ini?",
+    body: "Resep ini diimpor dan memulai server MCP lokal: perintah di bawah berjalan di komputer yang menjalankan Unsloth, di luar sandbox. Jalankan hanya jika Anda memercayai asal resep ini.",
+    env: "Variabel lingkungan: {names}",
+    run: "Jalankan",
+    refused: "Perintah dari resep yang diimpor tidak disetujui.",
+  },
   projectDialog: {
     removeItem: "Hapus {name}",
     create: {

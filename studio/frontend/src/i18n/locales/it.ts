@@ -9839,6 +9839,13 @@ export const it = {
     retry: "Riprova",
     notInstalled: "I pacchetti di Data Recipes non sono ancora installati.",
   },
+  recipeCommand: {
+    title: "Eseguire il comando di questa ricetta?",
+    body: "Questa ricetta è stata importata e avvia un server MCP locale: il comando qui sotto viene eseguito sul computer che esegue Unsloth, fuori dalla sandbox. Eseguilo solo se ti fidi della provenienza della ricetta.",
+    env: "Variabili d’ambiente: {names}",
+    run: "Esegui",
+    refused: "Il comando della ricetta importata non è stato approvato.",
+  },
   projectDialog: {
     removeItem: "Rimuovi {name}",
     create: {

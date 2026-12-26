@@ -10150,6 +10150,13 @@ export const tr = {
     retry: "Tekrar dene",
     notInstalled: "Data Recipes paketleri henüz kurulu değil.",
   },
+  recipeCommand: {
+    title: "Bu tarifin komutu çalıştırılsın mı?",
+    body: "Bu tarif içe aktarıldı ve yerel bir MCP sunucusu başlatıyor: Aşağıdaki komut, Unsloth’un çalıştığı bilgisayarda, korumalı alanın dışında çalışır. Yalnızca tarifin kaynağına güveniyorsanız çalıştırın.",
+    env: "Ortam değişkenleri: {names}",
+    run: "Çalıştır",
+    refused: "İçe aktarılan tarifteki komut onaylanmadı.",
+  },
   projectDialog: {
     removeItem: "{name} öğesini kaldır",
     create: {

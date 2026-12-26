@@ -9823,6 +9823,13 @@ export const he = {
     retry: "נסה שוב",
     notInstalled: "החבילות של Data Recipes עדיין לא מותקנות.",
   },
+  recipeCommand: {
+    title: "להריץ את הפקודה של המתכון הזה?",
+    body: "המתכון הזה יובא והוא מפעיל שרת MCP מקומי: הפקודה שלמטה רצה על המחשב שמריץ את Unsloth, מחוץ לארגז החול. הריצו אותה רק אם אתם סומכים על מקור המתכון.",
+    env: "משתני סביבה: {names}",
+    run: "הרצה",
+    refused: "הפקודה מהמתכון המיובא לא אושרה.",
+  },
   projectDialog: {
     removeItem: "הסרת {name}",
     create: {
