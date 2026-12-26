@@ -8210,6 +8210,12 @@ export const it = {
       retrieval: "Recupero",
       information: "Informazioni",
     },
+    modelRow: {
+      edit: "Modifica impostazioni del run",
+      editAndLoad: "Modifica e carica",
+      loadFailed: "L'ultimo caricamento non è riuscito. Modifica le impostazioni e carica di nuovo il modello.",
+      pickerHidden: "Il selettore dei modelli si apre dalla casella del messaggio. Termina la dettatura o torna alla chat, poi riprova.",
+    },
     llama: {
       update: "Aggiorna Unsloth optimized llama.cpp",
       updating: "Aggiornamento...",

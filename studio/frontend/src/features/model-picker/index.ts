@@ -34,10 +34,8 @@ export {
 export { ModelConfigPage } from "./components/model-config-page";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
 export { fetchTemplateReasoningSupport } from "./api/templates";
-export {
-  SidebarFailedLoadConfig,
-  SidebarModelConfig,
-} from "./components/sidebar-model-config";
+export type { RunSettingsEditor } from "./model-config/run-settings-editor";
+export { SidebarRunSettingsRow } from "./components/sidebar-model-config";
 export { ModelInfo } from "./components/model-info";
 export { hubRepoIdFor } from "./components/model-info-facts";
 export type { ModelPickTarget } from "./components/model-selector/types";
@@ -80,6 +78,8 @@ export {
   modelConfigTargetIsResident,
   modelConfigTargetMatchesSelection,
   requestModelConfigHandoff,
+  residentModelConfigTarget,
+  settingsKeyedPick,
   useModelConfigHandoffStore,
   type ModelConfigFocus,
   type ModelConfigHandoffRequest,
@@ -110,6 +110,7 @@ export {
   presetLoadSettingNames,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  failedLoadInitialConfig,
 } from "./model-config/per-model-config";
 export {
   SharedRunConfigLinkHandler,

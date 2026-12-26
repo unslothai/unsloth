@@ -8632,6 +8632,12 @@ export const es419 = {
       retrieval: "Recuperación",
       information: "Información",
     },
+    modelRow: {
+      edit: "Editar configuración de ejecución",
+      editAndLoad: "Editar y cargar",
+      loadFailed: "La última carga falló. Ajusta la configuración y vuelve a cargar el modelo.",
+      pickerHidden: "El selector de modelos se abre desde el cuadro de mensaje. Termina de dictar o vuelve al chat e inténtalo de nuevo.",
+    },
     llama: {
       update: "Actualizar Unsloth optimized llama.cpp",
       updating: "Actualizando...",

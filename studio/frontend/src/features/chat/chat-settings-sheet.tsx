@@ -788,6 +788,7 @@ export function ChatSettingsPanel({
   const showLoadedDiagnostics =
     showSpecFallback || mlxSpecFallback != null || showContextVramWarning;
   const hasModelContent = showLoadedDiagnostics;
+  const showModelSection = hasModelContent || modelConfig !== null;
   const setActivePresetSource = useChatRuntimeStore(
     (s) => s.setActivePresetSource,
   );
@@ -1342,7 +1343,7 @@ export function ChatSettingsPanel({
             </Suspense>
           </CollapsibleSection>
         ) : null}
-        {(hasModelContent || modelConfig) && (
+        {showModelSection && (
               <CollapsibleSection label={t("runSettings.sections.model")} stateKey="Model" defaultOpen={true} first={!characterChat}>
             <div className="flex flex-col gap-5">
               {modelConfig}
@@ -1388,6 +1389,38 @@ export function ChatSettingsPanel({
           </CollapsibleSection>
         )}
 
+
+            {showStudioToolLoopControls ? (
+          <CollapsibleSection label={t("runSettings.sections.tools")} stateKey="Tools" first={!characterChat && !showModelSection}>
+            <div className="flex flex-col gap-5">
+              {isExternalModel ? null : (
+                <>
+                  <AutoHealToolCallsToggle />
+                  <NudgeToolCallsToggle />
+                </>
+              )}
+              <DeduplicateToolCallsToggle />
+              {isExternalModel ? null : (
+                <>
+                  <ConfirmToolCallsToggle />
+                  <BypassPermissionsToggle />
+                </>
+              )}
+              <MaxToolCallsSlider />
+              <ToolCallTimeoutSlider />
+            </div>
+          </CollapsibleSection>
+            ) : null}
+
+            {isExternalModel ? null : (
+          <CollapsibleSection
+            label={t("runSettings.sections.retrieval")} stateKey="Retrieval"
+            first={!characterChat && !showModelSection && !showStudioToolLoopControls}
+          >
+            <RetrievalSettingsSection />
+          </CollapsibleSection>
+            )}
+
         <CollapsibleSection
           label={t("runSettings.sections.preset")} stateKey="Preset"
           headerAction={
@@ -1409,7 +1442,12 @@ export function ChatSettingsPanel({
             </InfoHint>
           }
           defaultOpen={true}
-          first={!hasModelContent && !modelConfig}
+          first={
+            !characterChat &&
+            !showModelSection &&
+            !showStudioToolLoopControls &&
+            isExternalModel
+          }
         >
           <div className="flex flex-col gap-2">
             <DropdownMenu>
@@ -1853,33 +1891,6 @@ export function ChatSettingsPanel({
           </div>
         </CollapsibleSection>
 
-            {showStudioToolLoopControls ? (
-          <CollapsibleSection label={t("runSettings.sections.tools")} stateKey="Tools">
-            <div className="flex flex-col gap-5">
-              {isExternalModel ? null : (
-                <>
-                  <AutoHealToolCallsToggle />
-                  <NudgeToolCallsToggle />
-                </>
-              )}
-              <DeduplicateToolCallsToggle />
-              {isExternalModel ? null : (
-                <>
-                  <ConfirmToolCallsToggle />
-                  <BypassPermissionsToggle />
-                </>
-              )}
-              <MaxToolCallsSlider />
-              <ToolCallTimeoutSlider />
-            </div>
-          </CollapsibleSection>
-            ) : null}
-
-            {isExternalModel ? null : (
-          <CollapsibleSection label={t("runSettings.sections.retrieval")} stateKey="Retrieval">
-            <RetrievalSettingsSection />
-          </CollapsibleSection>
-            )}
 
         {modelInfo && (
           <CollapsibleSection label={t("runSettings.sections.information")} stateKey="Information">{modelInfo}</CollapsibleSection>

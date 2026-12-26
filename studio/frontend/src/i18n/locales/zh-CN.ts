@@ -7986,6 +7986,12 @@ export const zhCN = {
       retrieval: "检索",
       information: "信息",
     },
+    modelRow: {
+      edit: "编辑运行设置",
+      editAndLoad: "编辑并加载",
+      loadFailed: "上次加载失败。请调整设置后重新加载。",
+      pickerHidden: "模型选择器从消息框打开。请先完成听写或返回聊天，然后重试。",
+    },
     llama: {
       update: "更新 Unsloth optimized llama.cpp",
       updating: "正在更新...",

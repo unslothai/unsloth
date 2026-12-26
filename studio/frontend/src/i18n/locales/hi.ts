@@ -8140,6 +8140,12 @@ export const hi = {
       retrieval: "रिट्रीवल",
       information: "जानकारी",
     },
+    modelRow: {
+      edit: "रन सेटिंग्स संपादित करें",
+      editAndLoad: "संपादित करके लोड करें",
+      loadFailed: "पिछला लोड विफल रहा। सेटिंग्स बदलें और फिर से लोड करें।",
+      pickerHidden: "मॉडल पिकर संदेश बॉक्स से खुलता है। बोलकर लिखना पूरा करें या चैट पर वापस जाएँ, फिर दोबारा कोशिश करें।",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp अपडेट करें",
       updating: "अपडेट हो रहा है...",

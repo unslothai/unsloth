@@ -8222,6 +8222,12 @@ export const de = {
       retrieval: "Abruf",
       information: "Informationen",
     },
+    modelRow: {
+      edit: "Ausführungseinstellungen bearbeiten",
+      editAndLoad: "Bearbeiten und laden",
+      loadFailed: "Das letzte Laden ist fehlgeschlagen. Passe die Einstellungen an und lade das Modell erneut.",
+      pickerHidden: "Die Modellauswahl öffnet sich über das Nachrichtenfeld. Beende das Diktieren oder kehre zum Chat zurück und versuche es dann erneut.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp aktualisieren",
       updating: "Wird aktualisiert...",

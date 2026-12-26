@@ -36,6 +36,7 @@ const SOURCES = [
   "features/model-picker/components/model-config-page.tsx",
   "features/model-picker/components/memory-estimate-row.tsx",
   "features/model-picker/components/saved-run-settings-row.tsx",
+  "features/model-picker/components/sidebar-model-config.tsx",
   "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   "components/assistant-ui/composer-model-picker/custom-folders.tsx",
   "components/assistant-ui/side-panel-announcement.tsx",

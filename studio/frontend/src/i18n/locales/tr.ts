@@ -8527,6 +8527,12 @@ export const tr = {
       retrieval: "Bilgi getirme",
       information: "Bilgi",
     },
+    modelRow: {
+      edit: "Çalıştırma ayarlarını düzenle",
+      editAndLoad: "Düzenle ve yükle",
+      loadFailed: "Son yükleme başarısız oldu. Ayarları değiştirip modeli yeniden yükleyin.",
+      pickerHidden: "Model seçici mesaj kutusundan açılır. Dikteyi bitirin veya sohbete dönün, ardından tekrar deneyin.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp'yi güncelle",
       updating: "Güncelleniyor...",

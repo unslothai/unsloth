@@ -8236,6 +8236,12 @@ export const th = {
       retrieval: "การค้นคืนข้อมูล",
       information: "ข้อมูล",
     },
+    modelRow: {
+      edit: "แก้ไขการตั้งค่าการรัน",
+      editAndLoad: "แก้ไขและโหลด",
+      loadFailed: "การโหลดครั้งล่าสุดล้มเหลว ปรับการตั้งค่าแล้วโหลดอีกครั้ง",
+      pickerHidden: "ตัวเลือกโมเดลเปิดจากกล่องข้อความ ป้อนตามคำบอกให้เสร็จหรือกลับไปที่แชท แล้วลองอีกครั้ง",
+    },
     llama: {
       update: "อัปเดต Unsloth optimized llama.cpp",
       updating: "กำลังอัปเดต...",

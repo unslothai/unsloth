@@ -8528,6 +8528,12 @@ export const vi = {
       retrieval: "Truy xuất",
       information: "Thông tin",
     },
+    modelRow: {
+      edit: "Chỉnh sửa cài đặt chạy",
+      editAndLoad: "Chỉnh sửa và tải",
+      loadFailed: "Lần tải gần nhất không thành công. Hãy điều chỉnh cài đặt rồi tải lại.",
+      pickerHidden: "Trình chọn mô hình mở từ khung tin nhắn. Hãy đọc chính tả xong hoặc quay lại cuộc trò chuyện rồi thử lại.",
+    },
     llama: {
       update: "Cập nhật Unsloth optimized llama.cpp",
       updating: "Đang cập nhật...",

@@ -8120,6 +8120,12 @@ export const ar = {
       retrieval: "الاسترجاع",
       information: "معلومات",
     },
+    modelRow: {
+      edit: "تعديل إعدادات التشغيل",
+      editAndLoad: "تعديل وتحميل",
+      loadFailed: "فشل آخر تحميل. عدّل الإعدادات ثم أعد التحميل.",
+      pickerHidden: "تُفتح قائمة النماذج من مربع الرسالة. أنهِ الإملاء أو ارجع إلى الدردشة، ثم أعد المحاولة.",
+    },
     llama: {
       update: "تحديث Unsloth optimized llama.cpp",
       updating: "جارٍ التحديث...",

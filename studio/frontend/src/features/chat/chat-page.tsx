@@ -22,8 +22,12 @@ import {
   resolveInitialConfig,
   resolvePickConfig,
   resolveResidentInitialConfig,
-  SidebarFailedLoadConfig,
-  SidebarModelConfig,
+  failedLoadInitialConfig,
+  SidebarRunSettingsRow,
+  type RunSettingsEditor,
+  modelConfigTarget,
+  residentModelConfigTarget,
+  settingsKeyedPick,
   ModelInfo,
   hubRepoIdFor,
   useActiveModelConfig,
@@ -3196,6 +3200,8 @@ export function ChatPage({
   }, [active, navigate, search.thread]);
 
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
+  // The picker shows the current model's Run settings instead of its list.
+  const [editingRunSettings, setEditingRunSettings] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [modelSelectorLocked, setModelSelectorLocked] = useState(false);
   const modelConfigRequest = useModelConfigHandoffStore((state) =>
@@ -3224,6 +3230,7 @@ export function ChatPage({
       setModelSelectorLocked(false);
       setModelSelectorOpen(true);
       clearModelConfigHandoff(requestId);
+      setEditingRunSettings(false);
     },
     [setSettingsOpen],
   );
@@ -5061,6 +5068,68 @@ export function ChatPage({
     [failedModelLoad, handleModelPickerChange],
   );
   const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
+  // Live, never copied when the picker opens: target, settings and load callback always describe one model.
+  const residentRunSettings = useMemo<RunSettingsEditor | null>(
+    () =>
+      activeModelConfig
+        ? {
+            target: residentModelConfigTarget({
+              modelId: inferenceCheckpoint,
+              ggufVariant: activeGgufVariant ?? null,
+              isGguf: activeModelIsGguf,
+              isLora: activeModelIsLora,
+              contextLength: nativeContextLength,
+            }),
+            onRun: handleReloadActiveModel,
+            loadedConfig: activeModelConfig,
+            loadedContextLength,
+            isDiffusion: activeModelIsDiffusion,
+          }
+        : null,
+    [
+      activeModelConfig,
+      inferenceCheckpoint,
+      activeGgufVariant,
+      activeModelIsGguf,
+      activeModelIsLora,
+      activeModelIsDiffusion,
+      nativeContextLength,
+      loadedContextLength,
+      handleReloadActiveModel,
+    ],
+  );
+  const failedRunSettings = useMemo<RunSettingsEditor | null>(() => {
+    if (!failedModelLoad) return null;
+    const { id, meta, displayName } = failedModelLoad;
+    const keyed = settingsKeyedPick(id, meta);
+    return {
+      target: modelConfigTarget(keyed.id, keyed.meta, displayName),
+      onRun: handleLoadFailedModel,
+      // Read again on each opening: the saved settings can be changed or cleared in between.
+      initialConfig: editingRunSettings
+        ? failedLoadInitialConfig(id, meta.ggufVariant)
+        : null,
+      isDiffusion: meta.isDiffusion,
+    };
+  }, [failedModelLoad, handleLoadFailedModel, editingRunSettings]);
+  const runSettings =
+    view.mode === "compare" || modelLoading
+      ? null
+      : (residentRunSettings ?? (isExternalModel ? null : failedRunSettings));
+  if (editingRunSettings && !(modelSelectorOpen && runSettings)) {
+    setEditingRunSettings(false);
+    setModelSelectorOpen(false);
+  }
+  const editRunSettings = useCallback(() => {
+    if (!composerModelChipShown()) {
+      toast.info(translate("runSettings.modelRow.pickerHidden"));
+      return;
+    }
+    setSettingsOpen(false);
+    setModelSelectorLocked(false);
+    setModelSelectorOpen(true);
+    setEditingRunSettings(true);
+  }, [setSettingsOpen]);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5383,6 +5452,7 @@ export function ChatPage({
         (modelSelectorOpen || modelConfigRequest !== null),
       onOpenChange: handleModelSelectorOpenChange,
       configRequest: modelConfigRequest ?? ownedConfigRequest,
+      runSettings: editingRunSettings ? runSettings : null,
       onConfigRequestAdopted: handleModelConfigRequestAdopted,
       onFoldersChange: refreshLocalModels,
       onModelsChange: refreshModelLists,
@@ -5408,6 +5478,8 @@ export function ChatPage({
       modelSelectorOpen,
       modelConfigRequest,
       ownedConfigRequest,
+      editingRunSettings,
+      runSettings,
       handleModelSelectorOpenChange,
       handleModelConfigRequestAdopted,
       refreshLocalModels,
@@ -5777,7 +5849,7 @@ export function ChatPage({
     <ChatActiveContext.Provider value={active}>
     {/* Before adoption sets handoffOwnsPicker, the pending request is what holds the picker open. */}
     <ChatComposerFocusableContext.Provider
-      value={modelConfigRequest === null && !handoffOwnsPicker}
+      value={modelConfigRequest === null && !handoffOwnsPicker && !editingRunSettings}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
     <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
@@ -6191,28 +6263,11 @@ export function ChatPage({
           setSettingsOpen(open);
         }}
         modelConfig={
-          view.mode !== "compare" && activeModelConfig && !modelLoading ? (
-            <SidebarModelConfig
-              modelId={inferenceCheckpoint}
-              ggufVariant={activeGgufVariant ?? null}
-              isGguf={activeModelIsGguf}
-              isLora={activeModelIsLora}
-              isDiffusion={activeModelIsDiffusion}
-              nativeContextLength={nativeContextLength}
-              loadedContextLength={loadedContextLength}
-              loadedConfig={activeModelConfig}
-              onReload={handleReloadActiveModel}
-            />
-          ) : view.mode !== "compare" &&
-            runSettingsOpen &&
-            failedModelLoad &&
-            !modelLoading &&
-            !isExternalModel ? (
-            <SidebarFailedLoadConfig
-              id={failedModelLoad.id}
-              displayName={failedModelLoad.displayName}
-              meta={failedModelLoad.meta}
-              onLoad={handleLoadFailedModel}
+          runSettings ? (
+            <SidebarRunSettingsRow
+              displayName={runSettings.target.displayName}
+              failed={runSettings === failedRunSettings}
+              onEdit={editRunSettings}
             />
           ) : null
         }

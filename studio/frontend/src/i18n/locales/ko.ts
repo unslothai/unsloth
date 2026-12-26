@@ -8079,6 +8079,12 @@ export const ko = {
       retrieval: "검색 증강",
       information: "정보",
     },
+    modelRow: {
+      edit: "실행 설정 편집",
+      editAndLoad: "편집 후 로드",
+      loadFailed: "마지막 로드에 실패했습니다. 설정을 조정한 후 다시 로드하세요.",
+      pickerHidden: "모델 선택기는 메시지 입력창에서 열립니다. 받아쓰기를 마치거나 채팅으로 돌아간 후 다시 시도하세요.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp 업데이트",
       updating: "업데이트 중...",
