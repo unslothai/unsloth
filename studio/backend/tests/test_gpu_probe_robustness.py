@@ -184,6 +184,35 @@ def test_the_link_speed_is_read_where_wsl_keeps_nvidia_smi(monkeypatch):
     assert set(asked) == {nvidia._WSL_NVIDIA_SMI}
 
 
+@pytest.mark.parametrize("present", [True, False])
+def test_audio_and_image_servers_find_the_wsl_nvidia_smi(monkeypatch, present):
+    import subprocess
+
+    from core.inference import audio_cpp_server, sd_cpp_backend
+
+    def which(name):
+        return name if present and name == nvidia._WSL_NVIDIA_SMI else None
+
+    def run(argv, **_kwargs):
+        assert argv[0] == nvidia._WSL_NVIDIA_SMI
+        return subprocess.CompletedProcess(argv, 0, "24576, 1024, [N/A]\n", "")
+
+    monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(nvidia.shutil, "which", which)
+    monkeypatch.setattr(nvidia.os.path, "isfile", lambda p: present and p == nvidia._WSL_NVIDIA_SMI)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    monkeypatch.setattr(audio_cpp_server, "read_install_record", lambda _b: {})
+    monkeypatch.setattr(
+        audio_cpp_server, "compiled_backends", lambda _b: frozenset({"cuda", "cpu"})
+    )
+    monkeypatch.setattr(audio_cpp_server, "_gpu_vendors", lambda: {"nvidia"})
+
+    assert audio_cpp_server.select_backend("audio", False) == ("cuda" if present else "cpu")
+    assert sd_cpp_backend._sole_nvidia_card_mib() == ((23552, 24576) if present else (None, None))
+
+
 def test_path_still_wins_over_the_wsl_location(monkeypatch):
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
     monkeypatch.setattr(nvidia.shutil, "which", lambda _name: "/usr/bin/nvidia-smi")
