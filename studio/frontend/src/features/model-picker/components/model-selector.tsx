@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 
@@ -539,6 +540,7 @@ function ModelSelectorContent({
             ),
       )}
     >
+      {mediaCards && <ClearCornerCards of="[data-slot=popover-content]" />}
       <TooltipProvider
         delayDuration={0}
         skipDelayDuration={0}

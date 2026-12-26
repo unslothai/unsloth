@@ -10,11 +10,11 @@ import {
   type ReactNode,
   type RefObject,
   createContext,
-  useEffect,
   useRef,
 } from "react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
@@ -31,10 +31,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { PromptKind } from "@/features/chat/api/prompts-api";
-import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
@@ -198,18 +196,6 @@ export function ComposerSlot({
   );
 }
 
-function ClearCornerCards() {
-  const ref = useRef<HTMLSpanElement>(null);
-  const uiSpaceScale = useUiSpaceScale();
-  useEffect(() => {
-    const popover = ref.current?.closest<HTMLElement>(".create-popover");
-    return popover
-      ? watchComposerClearance(popover, uiSpaceScale, true)
-      : undefined;
-  }, [uiSpaceScale]);
-  return <span ref={ref} hidden={true} />;
-}
-
 export function ComposerPopover({
   button,
   className,
@@ -251,7 +237,7 @@ export function ComposerPopover({
         {...props}
       >
         {children}
-        <ClearCornerCards />
+        <ClearCornerCards of=".create-popover" />
       </PopoverContent>
     </>
   );
