@@ -192,7 +192,7 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
               oauthCallbackHost: callbackHost,
               ...(clientSecret ? { oauthClientSecret: clientSecret } : {}),
             }
-          : { useOauth: false }),
+          : server.use_oauth ? { useOauth: false } : {}),
         imageInputMappings: changedImageMappings(server.image_input_mappings ?? [], images),
       }));
     } catch (cause) {

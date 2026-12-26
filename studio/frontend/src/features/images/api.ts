@@ -61,6 +61,8 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
+  // The size text-to-image starts at on this load when not the usual one (512x512 on the CPU).
+  default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   // Supplied text-encoder / VAE files: pipeline component -> basename.
   component_files?: Record<string, string> | null;
@@ -107,6 +109,8 @@ export interface DiffusionStatus {
   lora_after_reload?: boolean;
   // Whether the loaded model + quantisation can apply LoRA adapters (drives the LoRA picker enabled state).
   supports_lora?: boolean;
+  // Native sd.cpp only: false = this model's encoder brackets and (word:1.2) are plain text. Unset on older backends.
+  parses_prompt_attention?: boolean | null;
   // Why supports_lora is false, shown in the LoRA slot when no reload would turn LoRA on.
   lora_unavailable_reason?: string | null;
   supports_controlnet?: boolean;
@@ -343,6 +347,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {
@@ -496,22 +502,6 @@ export async function listChatImageModels(): Promise<ChatImageModel[]> {
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
-export interface DiffusionInferenceInfo {
-  family: string;
-  transformer_bf16_gb: number;
-  text_encoders_bf16_gb: number;
-  vae_bf16_gb: number;
-  estimated_resident_gb: Record<string, number>;
-}
-
-export interface DiffusionInferenceInfoResponse {
-  families: DiffusionInferenceInfo[];
-}
-
-export async function getDiffusionInferenceInfo(): Promise<DiffusionInferenceInfoResponse> {
-  return parseJson(await authFetch("/api/inference/images/info"));
-}
-
 export async function getDiffusionLoadProgress(
   signal?: AbortSignal,
 ): Promise<DiffusionLoadProgress> {
@@ -600,6 +590,7 @@ export interface DiffusionDownloadPlan {
   checkpoint_bytes?: number;
   /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
+  memory_notice?: string | null;
   /** Absent on an older backend. */
   incompatible_code?: string | null;
   /** Per transformer scheme, why the planned family or card refuses it (null = nothing known); absent on older backends. */
@@ -722,6 +713,8 @@ export interface ImageQueueJob {
   status: ImageQueueStatus;
   /** 0-based place among the queued jobs; null once started. */
   position: number | null;
+  /** 0-based place in the whole line, other accounts' jobs included; missing on an older Studio. */
+  place?: number | null;
   prompt: string;
   width: number;
   height: number;

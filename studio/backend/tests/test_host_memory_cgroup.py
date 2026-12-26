@@ -252,9 +252,11 @@ def test_llama_cpp_readers_delegate_to_the_shared_one(fake_cgroup, host):
     assert LlamaCppBackend._host_memory_capacity_mib() == host_memory.host_ram_capacity_mib()
 
 
-def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host):
+def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host, monkeypatch):
     from core.inference import diffusion_memory as dm
 
+    # A Windows host's own commit headroom must not reach the numbers below.
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
     fake_cgroup.membership("0::/s.scope\n")
     _v2(fake_cgroup.root, "s.scope", limit = 58 * GIB, current = 30 * GIB)
     reserve = max(dm._PIN_RESERVE_MIN_MIB, int(58 * 1024 * dm._PIN_RESERVE_FRACTION))
@@ -263,9 +265,10 @@ def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host):
     assert dm._pin_budget_mib() == 0
 
 
-def test_pin_budget_without_a_limit_is_unchanged(fake_cgroup, host):
+def test_pin_budget_without_a_limit_is_unchanged(fake_cgroup, host, monkeypatch):
     from core.inference import diffusion_memory as dm
 
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
     fake_cgroup.membership("0::/\n")
     total_mib, available_mib = host["total"] // MIB, host["available"] // MIB
     reserve = max(dm._PIN_RESERVE_MIN_MIB, int(total_mib * dm._PIN_RESERVE_FRACTION))
@@ -363,6 +366,21 @@ def test_api_system_memory_reports_the_cgroup_view(fake_cgroup, host, monkeypatc
         _v2(fake_cgroup.root, "s.scope", limit = int((floor_gib - 1) * GIB), current = 0)
         # A limit under the floor withdraws the row, while the host still reports 1.2 TiB free.
         assert _system_memory(monkeypatch)["available_gb"] < floor_gib
+
+
+def test_api_system_reports_what_a_media_load_frees_but_never_more_than_is_used(
+    fake_cgroup, host, monkeypatch
+):
+    from core.inference import gpu_residency
+
+    fake_cgroup.membership("0::/s.scope\n")
+    _v2(fake_cgroup.root, "s.scope", limit = 32 * GIB, current = 20 * GIB)
+    for held, told in ((0, 0.0), (8, 8.0), (50, 20.0)):
+        monkeypatch.setattr(
+            gpu_residency, "outgoing_host_mib", lambda *_a, _h = held, **_k: _h * 1024
+        )
+        memory = _system_memory(monkeypatch)
+        assert (memory["available_gb"], memory["media_load_frees_gb"]) == (12.0, told)
 
 
 def test_api_system_memory_without_a_limit_is_unchanged(fake_cgroup, host, monkeypatch):
@@ -506,3 +524,91 @@ def test_v1_memsw_headroom_credits_active_file_cache(fake_cgroup, host):
     assert host_memory.cgroup_v1_memsw_headroom_bytes() == (24 - (15 - 7)) * GIB
     # RAM room 16 - (14 - 7) = 9, combined room 16: 7 GiB of swap left.
     assert host_memory.cgroup_swap_allowance_bytes(100 * GIB) == 7 * GIB
+
+
+posix_mounts = pytest.mark.skipif(os.name != "posix", reason = "Linux mount paths")
+
+
+def _mounted(
+    fake_cgroup,
+    monkeypatch,
+    base,
+    point = "",
+):
+    info = fake_cgroup.root.parent / "mountinfo"
+    target = os.path.realpath(fake_cgroup.root) + point
+    _write(
+        info,
+        "30 1 259:1 / / rw - ext4 /dev/root rw\n"
+        f"36 30 0:30 {base} {target} rw,nosuid shared:8 - cgroup2 cgroup2 rw\n",
+    )
+    monkeypatch.setattr(host_memory, "PROC_SELF_MOUNTINFO", str(info), raising = False)
+    host_memory.cgroup_path_in_mount.cache_clear()
+
+
+@reader
+@posix_mounts
+@pytest.mark.parametrize(
+    "name, escaped", [("tenant", "tenant"), (r"a\x2db.scope", r"a\134x2db.scope")]
+)
+def test_limit_below_a_mount_that_starts_inside_the_tree(
+    fake_cgroup, host, monkeypatch, name, escaped
+):
+    from utils.cpu_threads import _cgroup_v2_cpu_quota
+
+    fake_cgroup.membership(f"0::/{name}/job\n")
+    _v2(fake_cgroup.root, "", limit = 64 * GIB, current = 8 * GIB)
+    job = _v2(fake_cgroup.root, "job", limit = 48 * GIB, current = 4 * GIB)
+    _write(job / "memory.swap.max", "0")
+    _write(job / "memory.swap.current", "0")
+    _write(job / "cpu.max", "200000 100000\n")
+    _mounted(fake_cgroup, monkeypatch, f"/{escaped}")
+    assert host_memory.cgroup_limit_mib() == 48 * 1024
+    assert host_memory.usable_host_ram_mib() == 44 * 1024
+    assert host_memory.cgroup_swap_allowance_bytes(GIB) == 0
+    assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 2.0
+    _mounted(fake_cgroup, monkeypatch, f"/{escaped[:-1]}")
+    assert host_memory.cgroup_limit_mib() == 64 * 1024
+
+
+@reader
+@posix_mounts
+@pytest.mark.parametrize("relative", ["/", "/job"])
+def test_limit_of_a_container_that_sees_the_hosts_tree(fake_cgroup, host, monkeypatch, relative):
+    from utils.cpu_threads import _cgroup_v2_cpu_quota
+
+    fake_cgroup.membership(f"0::{relative}\n")
+    _write(
+        _v2(fake_cgroup.root, "system.slice/other", limit = GIB, current = 0) / "cgroup.procs", "0\n"
+    )
+    ours = _v2(fake_cgroup.root, "system.slice/docker-1.scope", limit = 16 * GIB, current = 4 * GIB)
+    _write(ours / "cpu.max", "400000 100000\n")
+    _write(ours / relative.strip("/") / "cgroup.procs", f"0\n{os.getpid()}\n")
+    _mounted(fake_cgroup, monkeypatch, "/../..")
+    assert host_memory.cgroup_limit_mib() == 16 * 1024
+    assert host_memory.usable_host_ram_mib() == 12 * 1024
+    assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 4.0
+    _write(ours / relative.strip("/") / "cgroup.procs", "0\n")
+    assert host_memory.cgroup_limit_mib() == 16 * 1024
+    host_memory.cgroup_path_in_mount.cache_clear()
+    assert host_memory.cgroup_limit_mib() is None
+
+
+@reader
+@posix_mounts
+def test_v1_limits_below_a_mount_that_starts_inside_the_tree(fake_cgroup, host, monkeypatch):
+    from utils.cpu_threads import _cgroup_v1_cpu_quota
+
+    fake_cgroup.membership("4:cpu,memory:/docker/abc/job\n")
+    memory = fake_cgroup.root / "memory"
+    _write(memory / "job" / "memory.limit_in_bytes", str(16 * GIB))
+    _write(memory / "job" / "memory.usage_in_bytes", str(8 * GIB))
+    _write(memory / "job" / "memory.memsw.limit_in_bytes", str(20 * GIB))
+    _write(memory / "job" / "memory.memsw.usage_in_bytes", str(10 * GIB))
+    _write(memory / "job" / "cpu.cfs_quota_us", "300000\n")
+    _write(memory / "job" / "cpu.cfs_period_us", "100000\n")
+    _mounted(fake_cgroup, monkeypatch, "/docker/abc", point = "/memory")
+    assert host_memory.cgroup_headroom_mib() == 8 * 1024
+    assert host_memory.cgroup_v1_memsw_headroom_bytes() == 10 * GIB
+    assert host_memory.cgroup_swap_allowance_bytes(16 * GIB) == 2 * GIB
+    assert _cgroup_v1_cpu_quota((str(memory),), host_memory.PROC_SELF_CGROUP) == 3.0

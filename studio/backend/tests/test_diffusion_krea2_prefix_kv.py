@@ -658,8 +658,7 @@ def test_shared_rotq_falls_back_when_a_projection_has_a_forward_hook(monkeypatch
 
 
 def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch):
-    """NVIDIA keeps one rotation per Linear: no SwiGLU patch, no processor flag, and a swapped CUDA ConvRot
-    Linear is never a candidate even on a ROCm build."""
+    """NVIDIA takes its own route: a swapped CUDA ConvRot Linear is never a candidate, even on a ROCm build."""
     from core.inference import diffusion_int8_gemm as gemm
 
     monkeypatch.delenv(trim.TEXT_TRIM_ENV, raising = False)
@@ -682,7 +681,7 @@ def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch
         assert trim.install_for_pipe(_Pipe(model))
         with torch.no_grad():
             model(**_inputs((6,)))
-        assert counts == {"rotq": 16, "mm": 16}
+        assert counts == {"rotq": 10, "mm": 16}
     finally:
         trim.uninstall(model)
         pkv.uninstall_swiglu_shared(model)
@@ -693,3 +692,95 @@ def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch
     lin = _Swapped(8, 8)
     monkeypatch.setattr(gemm, "_swapped_rec", lambda m: ("v2", 256, True, m.weight, False))
     assert not pkv._shared_rotq_candidate(lin, gemm)
+
+
+def _swapped_for_cuda(monkeypatch):
+    import torch.nn.functional as F
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    monkeypatch.setattr(pkv, "_has_rotated_linear", lambda model: True)
+    monkeypatch.setattr(gemm, "_weight_card", lambda module: 0)
+    calls = []
+
+    def shared(
+        x,
+        linears,
+        merged = None,
+    ):
+        if any(gemm._REC not in m.__dict__ for m in linears):
+            return None
+        calls.append(len(linears))
+        return [F.linear(x, m.weight, m.bias) for m in linears]
+
+    def down(lin, gate, value):
+        calls.append("down")
+        return F.linear(F.silu(gate) * value, lin.weight)
+
+    monkeypatch.setattr(gemm, "shared_rotq_linears", shared)
+    monkeypatch.setattr(gemm, "_swiglu_down", down)
+
+    def swap(model):
+        for blk in model.transformer_blocks:
+            for lin in (m for m in blk.modules() if isinstance(m, torch.nn.Linear)):
+                lin.__dict__[gemm._REC] = ("v2", 256, True, lin.weight, False)
+        return gemm._install_swiglu_ff(model, 0)
+
+    return gemm, calls, swap
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_nvidia_shares_each_blocks_rotations(monkeypatch, off):
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    gemm, calls, swap = _swapped_for_cuda(monkeypatch)
+    model, want_model = _model(), _model()
+    want_model.load_state_dict(model.state_dict())
+    if off:
+        monkeypatch.setenv(pkv.SHARED_ROTQ_ENV, "0")
+    try:
+        assert pkv.install(want_model) == BLOCKS
+        with torch.no_grad():
+            want = want_model(**_inputs((6,)))[0]
+        calls.clear()
+        assert pkv.install(model) == BLOCKS
+        assert swap(model) == (0 if off else BLOCKS)
+        with torch.no_grad():
+            got = model(**_inputs((6,)))[0]
+        assert calls == ([] if off else [4, 2, "down"] * BLOCKS)
+        assert torch.equal(got, want)
+        text = [
+            m for n, m in model.named_modules() if n.startswith("text_fusion") and n.endswith(".ff")
+        ]
+        assert text and not any("forward" in m.__dict__ for m in text)
+        gemm.uninstall(model)
+        assert not any("forward" in b.ff.__dict__ for b in model.transformer_blocks)
+    finally:
+        gemm.uninstall(model)
+
+
+def test_only_a_rotated_model_takes_the_nvidia_route(monkeypatch):
+    from core.inference.diffusion_convrot import _install_rotation
+
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    plain, rotated = _model(), _model()
+    _install_rotation(rotated.transformer_blocks[0].attn.to_q, 256)
+    for model, want in ((plain, False), (rotated, True)):
+        assert pkv.install(model) == BLOCKS
+        flags = {b.attn.processor._unsloth_shared_cuda for b in model.transformer_blocks}
+        assert flags == {want}
+
+
+def test_a_changed_krea2_mlp_body_is_not_fused(monkeypatch):
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    assert pkv.cuda_shared_swiglu_ok(transformer_krea2.Krea2SwiGLU)
+
+    class Krea2SwiGLU(torch.nn.Module):
+        def forward(self, hidden_states):
+            return self.down(self.gate(hidden_states) * self.up(hidden_states))
+
+    assert not pkv.cuda_shared_swiglu_ok(Krea2SwiGLU)

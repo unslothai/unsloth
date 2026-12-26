@@ -1181,7 +1181,7 @@ class McpSignInRequired(RuntimeError):
     def __init__(self, message: str = ""):
         super().__init__(
             message
-            or "Sign in to this app first: open Settings > Apps & Skills and choose Sign in."
+            or "Sign in to this app first: open Settings > Apps, MCP & Skills and choose Sign in."
         )
 
 
@@ -3163,6 +3163,8 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
 def save_tools(server: dict, tools: Optional[list[dict]]) -> None:
     from storage import mcp_servers_db
 
+    if tools is not None and server.get("sign_in_unchecked"):
+        mcp_servers_db.update_server(server["id"], {"sign_in_unchecked": None})
     if not is_stdio(server["url"]) or server.get("builtin_id"):
         return
     if not getattr(tools, "complete", True):

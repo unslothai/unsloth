@@ -13,6 +13,7 @@ export function ggufCompactionRequestFields(options: {
   isMlx?: boolean;
   isManagedEngine?: boolean;
   isNpu?: boolean;
+  isTransformers?: boolean;
   autoCompactEnabled: boolean;
   // /compact: asked for by the user, so it applies with auto-compaction off too
   compactNow?: boolean;
@@ -29,7 +30,8 @@ export function ggufCompactionRequestFields(options: {
     !options.isGguf &&
     !options.isMlx &&
     !options.isManagedEngine &&
-    !options.isNpu
+    !options.isNpu &&
+    !options.isTransformers
   ) {
     return {};
   }

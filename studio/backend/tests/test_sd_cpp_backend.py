@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -857,11 +858,11 @@ def test_status_loaded_shape():
 
 
 def test_status_names_why_a_native_family_has_no_lora():
-    st = _loaded_backend(fam_name = "qwen-image").status()
+    st = _loaded_backend(fam_name = "qwen-image-layered").status()
     assert st["supports_lora"] is False
     assert (
         st["lora_unavailable_reason"]
-        == "The native sd.cpp engine cannot apply LoRAs to qwen-image."
+        == "The native sd.cpp engine cannot apply LoRAs to qwen-image-layered."
     )
 
 
@@ -1080,6 +1081,16 @@ def test_generate_progress_tracks_parsed_steps():
     assert p["active"] is True and p["step"] == 4 and p["total_steps"] == 8
     b._on_log("loaded 1/3 tensors")
     assert b.generate_progress()["step"] == 4
+
+
+def test_a_log_line_with_the_same_total_is_not_a_step():
+    b = _loaded_backend()
+    b._gen = bk._SdGen(total_steps = 4)
+    b._on_log("[V] conditioning cache stored (1/4) --- conditioning_cache.h:134")
+    b._on_log("[I] generating image: 2/4 - seed 7 --- image.cpp:1029")
+    assert b.generate_progress()["step"] == 0 and b._gen.first_step_at == 0.0
+    b._on_log("  |======>        | 1/4 -  64.64s/it - ETA 03:13")
+    assert b.generate_progress()["step"] == 1
 
 
 def test_generate_publishes_progress_before_lora_resolution(monkeypatch):
@@ -1792,6 +1803,20 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     assert b.status()["native_mode"] == "server"
 
 
+@pytest.mark.parametrize(
+    "help_text,weights",
+    [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
+)
+def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
+    b = SdCppDiffusionBackend()
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
+    _run_server_load(monkeypatch, b, [])
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: pytest.fail("probed"))
+    assert b.status()["parses_prompt_attention"] is weights
+    assert b.parses_prompt_attention is weights
+
+
 def test_server_status_preserves_explicit_family_provenance(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
@@ -1901,6 +1926,35 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
     assert servers[1].started["files"] is servers[0].started["files"]
     assert servers[1].started["native_speed"] == servers[0].started["native_speed"]
     assert b._state is not None and b._state.server is servers[1]
+
+
+def test_the_cpu_backend_restart_drops_the_card_sized_vae_tile(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda binary: True)
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "cuda")
+    b._state = dataclasses.replace(
+        b._state,
+        offload_flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024"),
+    )
+    sent: list = []
+    build = bk.build_img_gen_request
+
+    def _build(**kwargs):
+        sent.append(build(**kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(bk, "build_img_gen_request", _build)
+    ask = dict(prompt = "a fox", width = 1536, height = 640, steps = 4, seed = 3)
+    b.generate(**ask)
+    assert sent[0]["vae_tiling_params"]["tile_size_w"] == 1536
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(**ask)
+    b.generate(**ask)
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+    assert len(sent) == 3 and not any("vae_tiling_params" in req for req in sent[1:])
 
 
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
@@ -2102,9 +2156,14 @@ def test_server_unload_stops_server(monkeypatch):
 
 
 def test_server_reload_stops_old_server_before_new(monkeypatch):
+    from core.inference import sd_cpp_torch_vae
+
+    released: list = []
+    monkeypatch.setattr(sd_cpp_torch_vae, "release", lambda: released.append(servers[0].stopped))
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
+    assert not released
     b._load_token = 2
     fam = detect_family("z-image")
     b._run_load(
@@ -2117,6 +2176,7 @@ def test_server_reload_stops_old_server_before_new(monkeypatch):
     )
     assert len(servers) == 2
     assert servers[0].stopped is True
+    assert released == [True], "the old model's torch VAE decoder goes with it"
     assert b._state.server is servers[1] and servers[1].stopped is False
 
 
@@ -3446,6 +3506,72 @@ def test_a_vulkan_device_lost_again_after_the_respawn_renders_this_load_on_cpu(m
     assert len([e for e in events if e[0] == "start"]) == 2
 
 
+@pytest.mark.parametrize("te_flags", [(), ("--clip-on-cpu",)])
+def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monkeypatch, te_flags):
+    # A card whose driver resets on a long decode keeps the steps: the restart decodes on the processor, as before
+    # Studio could read the card, and only a second loss takes the whole load off it.
+    b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    offloads: list = []
+    real_start = bk.SdCppServer.start
+
+    def start(self, files, **kwargs):
+        offloads.append(list(kwargs.get("offload") or ()))
+        return real_start(self, files, **kwargs)
+
+    monkeypatch.setattr(bk.SdCppServer, "start", start)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", *te_flags, "--vae-tiling", "--vae-tile-size", "1024", "--mmap")
+    object.__setattr__(b._state, "offload_flags", flags)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1
+    want = ["--offload-to-cpu", "--clip-on-cpu", "--vae-on-cpu", "--vae-tiling", "--vae-tile-size"]
+    assert offloads == [[*want, "768", "--mmap"]]
+    assert b._state.device == "vulkan" and b._state.offload_flags == tuple(offloads[0])
+    assert b._cpu_backend_forced is False and not persisted
+
+
+@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+    b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    b._gen = bk._SdGen(total_steps = 4, step = step)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
+    assert ("--vae-on-cpu" in b._state.offload_flags) is moves
+    assert moves or b._state.offload_flags == flags
+
+
+def test_the_retry_after_a_lost_device_asks_for_the_tile_of_the_new_flags(monkeypatch):
+    b, _events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    monkeypatch.setattr(
+        bk,
+        "_vae_tile",
+        lambda state, *_a: (640, 640, 0.25)
+        if "--vae-on-cpu" in state.offload_flags
+        else (1536, 640, None),
+    )
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    sent: list = []
+    real = bk.SdCppServer.img_gen
+    monkeypatch.setattr(
+        bk.SdCppServer,
+        "img_gen",
+        lambda self, payload, **kw: (
+            sent.append(payload.get("vae_tiling_params")),
+            real(self, payload, **kw),
+        )[1],
+    )
+    b._generate_server(b._state, **_gen_kwargs())
+    assert sent == [
+        {"enabled": True, "tile_size_w": 1536, "tile_size_h": 640},
+        {"enabled": True, "tile_size_w": 640, "tile_size_h": 640, "target_overlap": 0.25},
+    ]
+
+
 def test_a_single_vulkan_device_loss_stays_on_vulkan(monkeypatch):
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
@@ -3810,6 +3936,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         stage,
         real_files = False,
         family = None,
+        kept = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")

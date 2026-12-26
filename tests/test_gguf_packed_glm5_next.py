@@ -683,10 +683,15 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
 
     from safetensors.torch import load_file, save_file
 
-    from unsloth.save import _live_base_config_dir, _lora_gguf_split_kv_b_adapter
+    from unsloth.save import (
+        _converter_base_config,
+        _live_base_config_dir,
+        _lora_gguf_split_kv_b_adapter,
+    )
 
     config = _config()
     base_dir = _live_base_config_dir(types.SimpleNamespace(config = config))
+    base_dir, _ = _converter_base_config(base_dir, base_dir)
     try:
         with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
             base = json.load(f)

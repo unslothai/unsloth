@@ -24,7 +24,6 @@ export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1"
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
 export type McpPermission = "allow" | "ask" | "changes";
-export const EVERY_MCP_TOOL = "*";
 
 export interface McpServerConfig {
   program?: string | null;
@@ -169,15 +168,6 @@ export function installUnrealTools(
   });
 }
 
-export interface McpServerImportResult {
-  created: McpServerConfig[];
-  skipped: string[];
-  errors: string[];
-  changed: string[];
-  updated: string[];
-  notes: string[];
-}
-
 export interface McpPasteServer {
   name: string;
   url: string;
@@ -194,6 +184,7 @@ export interface McpPasteServer {
   disabled_tools: string[];
   allowed_tools: string[] | null;
   turned_off: boolean;
+  from_env: boolean;
   exists: boolean;
 }
 
@@ -495,16 +486,6 @@ export function encodeMcpStdioCommand(payload: McpStdioCommand): Promise<{
     method: "POST",
     body: payload,
   });
-}
-
-// Backend skips duplicates and reports per-entry errors instead of failing the batch.
-export function importMcpServers(
-  config: unknown,
-  replace = false,
-): Promise<McpServerImportResult> {
-  return trackMcpServerMutation(
-    mcpRequest("/import", { method: "POST", body: { config, replace } }),
-  );
 }
 
 export type McpUiCspField =

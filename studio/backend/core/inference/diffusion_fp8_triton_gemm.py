@@ -61,6 +61,8 @@ _STATE: dict = {
 }
 
 try:
+    # First: triton-windows alone picks an amdhip64 DLL outside torch's own (another ROCm version), and torch then runs on it.
+    import torch  # noqa: F401
     import triton
     import triton.language as tl
 except Exception as _exc:  # noqa: BLE001 - no triton (or triton-windows): the tensorwise fallback stays

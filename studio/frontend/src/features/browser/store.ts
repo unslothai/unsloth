@@ -4,6 +4,7 @@
 import type { DocumentAnnotations } from "@/features/chat/utils/document-annotations";
 import { onChatThreadsDeleted } from "@/features/chat/utils/chat-thread-tombstones";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { sameBytes } from "@/lib/same-bytes";
 import { create } from "zustand";
 import { localOriginOf, unwrapRedirect } from "./address";
 import { followTabs, forgetMarks, markCount } from "./annotate-marks";
@@ -19,7 +20,8 @@ import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
-  | { kind: "newtab" }
+  /** `web`: the browser's start page, without the panel's tiles. */
+  | { kind: "newtab"; web?: true }
   | { kind: "internal"; page: InternalPage }
   | {
       kind: "web";
@@ -227,8 +229,12 @@ export const sentPosts = new WeakSet<BrowserEntry>();
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
-function isBlankTab(tab: BrowserTab): boolean {
+export function isBlankTab(tab: BrowserTab): boolean {
   return tab.history.length === 1 && tab.history[0].kind === "newtab" && !tab.customTitle && !tab.pinnedId;
+}
+
+export function isWebStart(entry: BrowserEntry | null | undefined): boolean {
+  return entry?.kind === "newtab" && entry.web === true;
 }
 
 function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserTab {
@@ -308,37 +314,6 @@ function webEntry(url: string, method?: "GET" | "POST", body?: string, from?: st
 const refreshes = new Map<string, Promise<void>>();
 const queuedFiles = new Set<string>();
 
-const COMPARE_CHUNK_BYTES = 1024 * 1024;
-
-// In slices, a word at a time: a 50 MB file never holds the UI thread or both copies whole.
-async function sameBytes(a: Blob | undefined, b: Blob): Promise<boolean> {
-  if (!a || a.size !== b.size) return false;
-  for (let start = 0; start < b.size; start += COMPARE_CHUNK_BYTES) {
-    const end = start + COMPARE_CHUNK_BYTES;
-    let x: ArrayBuffer;
-    let y: ArrayBuffer;
-    try {
-      [x, y] = await Promise.all([a.slice(start, end).arrayBuffer(), b.slice(start, end).arrayBuffer()]);
-    } catch {
-      // A File changed on disk can't be read: treat as different, so it is replaced.
-      return false;
-    }
-    if (!sameBuffer(x, y)) return false;
-  }
-  return true;
-}
-
-function sameBuffer(x: ArrayBuffer, y: ArrayBuffer): boolean {
-  const words = x.byteLength >> 2;
-  const wx = new Uint32Array(x, 0, words);
-  const wy = new Uint32Array(y, 0, words);
-  for (let i = 0; i < words; i++) if (wx[i] !== wy[i]) return false;
-  const bx = new Uint8Array(x);
-  const by = new Uint8Array(y);
-  for (let i = words << 2; i < bx.length; i++) if (bx[i] !== by[i]) return false;
-  return true;
-}
-
 type ClosedTab = { tab: BrowserTab; at: number };
 
 const MAX_CLOSED_TABS = 10;
@@ -400,6 +375,7 @@ type BrowserState = {
   closePanel: () => void;
   togglePanel: () => void;
   newTab: () => void;
+  openBrowser: () => void;
   newTabAfter: (tabId: string) => void;
   /** copies the tab and its history immediately after it. */
   duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
@@ -551,6 +527,16 @@ export function chatTabs(state: Pick<BrowserState, "tabs" | "chat">): BrowserTab
   return state.tabs.filter((tab) => tab.chat === state.chat);
 }
 
+async function releaseUnsavedChat(chat: string): Promise<void> {
+  if (!(await chatIsUnsaved(chat))) return;
+  const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
+  if (chat === shown) return;
+  for (const tab of tabs) if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
+}
+
+/** Files edited in a tab, which are not written to the workspace they were opened from. */
+export const tabOnlyEdits = new WeakSet<Blob>();
+
 export const useBrowserStore = create<BrowserState>((set, get) => {
   const session = loadTabSession();
   const { [NEW_CHAT]: shown, ...restoredChats } = session.chats;
@@ -616,8 +602,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (chat === state.chat) return;
       const chats = { ...state.chats };
       const left = state.tabs.filter((tab) => tab.chat === state.chat);
+      if (left.some((tab) => tab.typedAt !== undefined)) void releaseUnsavedChat(state.chat);
       // Remade on return (`fresh` below), which a closed panel doesn't do: it would lose its closed state.
-      const blank = state.open && left.length === 1 && isBlankTab(left[0]) ? left[0] : null;
+      const blank = state.open && left.length === 1 && isBlankTab(left[0]) && !isWebStart(left[0].history[0]) ? left[0] : null;
       const tabs = blank ? state.tabs.filter((tab) => tab !== blank) : state.tabs;
       if (left.length > 0) {
         chats[state.chat] = {
@@ -746,6 +733,23 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     togglePanel: () => (get().open ? get().closePanel() : get().openPanel()),
     newTab: () => {
       openTab(createTab({ kind: "newtab" }));
+      get().focusAddress();
+    },
+    openBrowser: () => {
+      const tabs = chatTabs(get());
+      const page = [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
+      if (page) {
+        get().activateTab(page.id);
+        get().openPanel();
+        if (isWebStart(currentEntry(page))) get().focusAddress();
+        return;
+      }
+      const start: BrowserEntry = { kind: "newtab", web: true };
+      const blank = tabs.find((tab) => tab.id === get().activeTabId && isBlankTab(tab));
+      if (blank) {
+        set((state) => ({ tabs: patchTab(state.tabs, blank.id, (tab) => ({ ...tab, history: [start] })) }));
+        get().openPanel();
+      } else openTab(createTab(start));
       get().focusAddress();
     },
     newTabAfter: (tabId) => {
@@ -886,6 +890,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const previous = files.get(shown.fileId);
       const origin = previous && sandboxHtmlOrigins.get(previous);
       if (origin) sandboxHtmlOrigins.set(blob, origin);
+      tabOnlyEdits.add(blob);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.

@@ -40,6 +40,7 @@ import {
   cachePage,
   cachedPage,
   currentEntry,
+  isWebStart,
   entryKey,
   saveScroll,
   savedScroll,
@@ -425,7 +426,7 @@ function WebPage({
   useEffect(
     () => () => {
       const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
-      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false, typedAt: undefined });
     },
     [tab.id, entry, reloadKey, updateTab],
   );
@@ -532,7 +533,7 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
   return (
     <div className={cn("absolute inset-0 flex min-h-0 flex-col", !active && "hidden")} aria-hidden={!active}>
       {entry.kind === "newtab" ? (
-        <NewTabPage tabId={tab.id} />
+        <NewTabPage tabId={tab.id} web={isWebStart(entry)} />
       ) : entry.kind === "web" ? (
         native ? (
           <NativePage tab={tab} entry={entry} />

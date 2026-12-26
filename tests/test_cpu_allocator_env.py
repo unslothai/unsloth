@@ -69,7 +69,15 @@ def test_runs_before_anything_imports_torch():
         and isinstance(node.value, ast.Call)
         and getattr(node.value.func, "id", None) == "_keep_freed_cpu_memory_committed"
     )
-    early = {"_import_gc", "_import_metadata_cache", "_cpu_allocator_env"}
+    early = {
+        "_import_gc",
+        "_import_metadata_cache",
+        "_import_transformers_index",
+        "_windows_refused_libraries",
+        "_windows_without_scipy",
+        "_windows_empty_cuda_mask",
+        "_cpu_allocator_env",
+    }
     for node in body[:call]:
         for sub in ast.walk(node):
             if isinstance(sub, ast.ImportFrom):

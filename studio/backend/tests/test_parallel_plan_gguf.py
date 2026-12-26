@@ -307,3 +307,57 @@ def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monke
     monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1 - 1)
     monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
     assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0
+
+
+def _write_moe_gguf(
+    path,
+    architecture = "qwen35moe",
+    experts = 8,
+):
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_block_count(2)
+    writer.add_embedding_length(256)
+    rng = np.random.default_rng(0)
+
+    def add(name, *shape):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+
+    add("token_embd.weight", 512, 256)
+    for i in range(2):
+        add(f"blk.{i}.attn_q.weight", 256, 256)
+        for name, shape in (("gate", (512, 256)), ("up", (512, 256)), ("down", (256, 512))):
+            add(f"blk.{i}.ffn_{name}_exps.weight", experts, *shape)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.mark.parametrize("architecture, family", [
+    ("qwen3moe", "qwen3_moe"), ("qwen35moe", "qwen3_5_moe"), ("qwen4exp", "qwen4_exp"), ("gemma4", "gemma4"), ("dbrx", ""),
+])  # fmt: skip
+def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, architecture, family):
+    path = _write_moe_gguf(tmp_path / "moe-Q8_0.gguf", architecture)
+    sizes = parallel_plan.gguf_packed_sizes(str(path))
+    # Two blocks x three stacks of 8 experts, Q8_0 at 34 bytes per 32 values.
+    assert sizes["experts"] == 8 and sizes["expert_bytes"] == 2 * 3 * 8 * 512 * 256 * 34 // 32
+    facts = parallel_plan.model_facts("me/moe", gguf_file = str(path))
+    assert facts["family"] == family and bool(facts.get("gguf")) == bool(family), facts
+    facts.update(required_gb = 26.5)
+    if family:
+        facts.update(expert_gb = 15.5)
+    cards = [{"index": i, "name": "RTX 3090", "total_gb": 23.6, "free_gb": 23.2} for i in range(2)]
+    host = {
+        "platform": "linux", "device": "cuda", "distributed_backend": "nccl", "multi_process_reason": None,
+        "gpus": cards, "core": dict.fromkeys(("ddp", "fsdp2", "tp", "pp", "cp", "ep"), True), "torch": (2, 14),
+        "sm": 8, "transformers": (5, 27), "host_available_gb": 64.0,
+    }  # fmt: skip
+    plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+    assert (plan["mode"] == "ep") == bool(family), plan
+    # 18.75 GB per card with half of the experts: a card with less free is not EP, on either card.
+    for short in ((18.0, 18.0), (23.2, 18.0), (18.0, 23.2)):
+        host["gpus"] = [dict(card, free_gb = free) for card, free in zip(cards, short)]
+        plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+        assert plan["mode"] != "ep", (short, plan)

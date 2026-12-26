@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
+import type { MediaCard } from "@/lib/media-load-cards";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
@@ -52,6 +53,9 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   /** Best first. Empty until system info arrives, and on older backends. */
   denseQuantSchemes: readonly string[];
+  /** As reported; read it through `useSlowMediaRows`. */
+  slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaCards?: readonly MediaCard[];
   nvfp4Diffusion: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") this host runs natively. Empty until system info arrives. */
   checkpointQuantFormats: readonly string[];
@@ -60,6 +64,7 @@ export interface GpuInfo {
   checkpointQuantDequantOnly?: readonly string[];
   /** Group offload can stream torchao weights. Absent or false until resolved and on older backends. */
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: Readonly<
     Record<string, readonly ReportedOffloadFitTier[]>
   >;
@@ -82,6 +87,10 @@ export interface GpuInfo {
   /** Host RAM free minus the host-backed shared GPU pool. */
   systemRamAvailableGb: number;
   systemRamAvailableHostGb: number;
+  /** RAM the loaded models give back before an image or video load; `withMediaLoadRam` adds it. */
+  mediaLoadFreesGb?: number;
+  /** Host RAM the shared GPU pool may take, already out of `systemRamAvailableGb`. */
+  sharedHostPoolGb?: number;
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
@@ -194,6 +203,28 @@ const DEFAULT_GPU: GpuInfo = {
   unifiedLoadCeilingGb: null,
 };
 
+function mediaCardsOf(
+  data: SystemInfoResponse | null,
+  devices: readonly GpuDevice[],
+): readonly MediaCard[] {
+  return devices.flatMap((device) => {
+    if (typeof device.index !== "number") return [];
+    const runs = data?.media_cards?.[String(device.index)];
+    const sharedMemory = device.shared_memory === true;
+    return {
+      index: device.index,
+      memoryGb: device.memory_total_gb ?? 0,
+      sharedMemory,
+      sharesHostMemory: sharesHostMemory({ sharedMemory, unifiedMemory: device.unified_memory === true }),
+      runs: runs && {
+        denseQuantSupported: runs.dense_quant_supported === true,
+        denseQuantSchemes: normalizeDenseQuantSchemes(runs.dense_quant_schemes),
+        slowMediaRows: runs.slow_media_rows,
+      },
+    };
+  });
+}
+
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
@@ -203,6 +234,7 @@ function toGpuInfo(
     backend: data?.device_backend ?? "",
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
+    slowMediaRows: data?.slow_media_rows,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -211,6 +243,7 @@ function toGpuInfo(
       data?.checkpoint_quant_dequant_only,
     ),
     quantisedStreaming: data?.quantised_streaming === true,
+    mediaCapabilitiesPending: data?.media_capabilities_pending === true,
     extraOffloadFitTiers: normalizeReportedOffloadFitTiers(
       data?.diffusers_offload_tiers,
     ),
@@ -218,6 +251,7 @@ function toGpuInfo(
     cpuThread: data?.cpu?.logical_count ?? 0,
     systemRamAvailableGb: data?.memory?.available_gb ?? 0,
     systemRamAvailableHostGb: data?.memory?.available_gb ?? 0,
+    mediaLoadFreesGb: finitePositive(data?.memory?.media_load_frees_gb) ?? 0,
     systemRamAvailableKnown:
       Number.isFinite(data?.memory?.available_gb) &&
       (data?.memory?.available_gb as number) >= 0,
@@ -249,13 +283,15 @@ function toGpuInfo(
       : sharedPool
         ? sharedPoolLoadBudgetGb(data, memoryTotals)
         : null;
+  // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
+  const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
-    // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
-      gpuSharedHostMemoryGb(runnable),
+      sharedHostPoolGb,
     ),
+    sharedHostPoolGb,
     sharedMemory: memoryTotals.shared > 0 && memoryTotals.dedicated === 0,
     // some(), unlike sharedMemory: one unified part already stops the total being a VRAM ceiling.
     unifiedMemory: runnable.some((device) => device.unified_memory === true),
@@ -277,6 +313,7 @@ function toGpuInfo(
       unifiedMemory: loadDevice?.unified_memory === true,
     }),
     deviceCount: runnable.length,
+    mediaCards: source === "gpu" ? mediaCardsOf(data, runnable) : undefined,
     unifiedLoadBudgetGb: loadBudgetGb(false),
     unifiedLoadCeilingGb: loadBudgetGb(true),
   };
@@ -386,7 +423,11 @@ function sameSchemes(
 }
 
 /** Keep array identity when unchanged: consumers memoise pickers and disk probes on these. */
-export function withStableSchemes(current: GpuInfo, next: GpuInfo): GpuInfo {
+export function withStableSchemes(current: GpuInfo, fresh: GpuInfo): GpuInfo {
+  const keepCards =
+    current.mediaCards !== fresh.mediaCards &&
+    JSON.stringify(current.mediaCards) === JSON.stringify(fresh.mediaCards);
+  const next = keepCards ? { ...fresh, mediaCards: current.mediaCards } : fresh;
   const keepDense =
     current.denseQuantSchemes !== next.denseQuantSchemes &&
     sameSchemes(current.denseQuantSchemes, next.denseQuantSchemes);
@@ -410,12 +451,14 @@ export function nextGpuInfo(current: GpuInfo, next: GpuInfo): GpuInfo {
   const ramDrift = Math.max(
     Math.abs(current.systemRamAvailableGb - next.systemRamAvailableGb),
     Math.abs(current.systemRamAvailableHostGb - next.systemRamAvailableHostGb),
+    Math.abs((current.mediaLoadFreesGb ?? 0) - (next.mediaLoadFreesGb ?? 0)),
   );
   const withoutLiveRam = (info: GpuInfo) =>
     JSON.stringify({
       ...info,
       systemRamAvailableGb: 0,
       systemRamAvailableHostGb: 0,
+      mediaLoadFreesGb: 0,
     });
   if (
     ramDrift < RAM_DRIFT_TOLERANCE_GB &&

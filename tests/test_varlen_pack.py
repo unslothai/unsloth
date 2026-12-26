@@ -362,6 +362,7 @@ def test_neftune_and_padded_kwargs_stay_padded(monkeypatch):
 
 
 def test_kill_switch_and_scope(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "0")
     lm = _CausalLM().eval()
     trainer = types.SimpleNamespace(model = lm, ref_model = None, args = None)
     monkeypatch.setattr(vp, "varlen_model_eligible", lambda *a, **k: True)

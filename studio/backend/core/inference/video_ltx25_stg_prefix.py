@@ -247,13 +247,15 @@ def _record_check(step: int, reused: tuple, computed: tuple) -> None:
 class _BlocksView:
     """What the DiT forward iterates for one call: same length and indices, some entries replaced."""
 
-    __slots__ = ("_items",)
+    __slots__ = ("_blocks", "_items")
 
-    def __init__(self, items: list):
+    def __init__(self, blocks: Any, items: list):
+        self._blocks = blocks
         self._items = items
 
     def __iter__(self):
-        return iter(self._items)
+        # In step with the DiT's own list, whose loop checks a Stop (stop_between_blocks).
+        return (item for _, item in zip(self._blocks, self._items))
 
     def __len__(self) -> int:
         return len(self._items)
@@ -263,8 +265,8 @@ class _BlocksView:
 
 
 @contextlib.contextmanager
-def _blocks_view(module: Any, items: list):
-    module.__dict__[_BLOCKS_ATTR] = _BlocksView(items)
+def _blocks_view(module: Any, blocks: Any, items: list):
+    module.__dict__[_BLOCKS_ATTR] = _BlocksView(blocks, items)
     try:
         yield
     finally:
@@ -362,10 +364,10 @@ class StgPrefixState:
         blocks = module._modules.get(_BLOCKS_ATTR)
         if blocks is None or len(blocks) != self.num_blocks:
             return base_call(module, **kwargs)
-        items = list(blocks)
+        items = [blocks[i] for i in range(len(blocks))]
         items[self.first] = _Capture(items[self.first], self, rows)
         self.step += 1
-        with _blocks_view(module, items):
+        with _blocks_view(module, blocks, items):
             out = base_call(module, **kwargs)
         if self.captured is not None:
             self.expected = _rows(kwargs, total, rows)
@@ -409,14 +411,14 @@ class StgPrefixState:
         if reason is not None:
             _decline(reason, call = True)
             return None
-        items = list(blocks)
+        items = [blocks[i] for i in range(len(blocks))]
         if self.check:
             items[self.first] = _Check(items[self.first], captured, self.step)
         else:
             skip = _Skip(captured)
             for index in range(self.first):
                 items[index] = skip
-        with _blocks_view(module, items):
+        with _blocks_view(module, blocks, items):
             out = base_call(module, **kwargs)
         STATS["reused"] += 1
         if not self.check:

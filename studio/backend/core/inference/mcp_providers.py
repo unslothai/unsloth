@@ -74,7 +74,7 @@ async def _read(method, url, **kwargs):
 
 def _check(status):
     if status == 401:
-        raise ValueError("Authentication failed. Reconnect in Settings > Apps & Skills.")
+        raise ValueError("Authentication failed. Reconnect in Settings > Apps, MCP & Skills.")
     if status == 403:
         raise ValueError("Access denied. Check the app permissions and access to this item.")
     if status in (404, 409):
@@ -122,7 +122,7 @@ class _Bot:
         from storage import mcp_servers_db
 
         error = BotTokenRefused(
-            401, f"Replace the {self.name} bot token in Settings > Apps & Skills."
+            401, f"Replace the {self.name} bot token in Settings > Apps, MCP & Skills."
         )
 
         # FastMCP flattens provider exceptions into tool results, so evict here too.
@@ -308,7 +308,7 @@ def provider_api(url, headers, use_oauth, oauth):
         return _Telegram(headers)
     if url == DROPBOX_URL and use_oauth and oauth.get("oauth_scopes"):
         return _Dropbox(oauth)
-    raise ValueError("Add this service from Settings > Apps & Skills.")
+    raise ValueError("Add this service from Settings > Apps, MCP & Skills.")
 
 
 def provider_server(url, headers, use_oauth, oauth):

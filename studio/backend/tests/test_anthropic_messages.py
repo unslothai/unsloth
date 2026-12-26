@@ -4,8 +4,10 @@
 """Tests for Anthropic Messages API schemas and translation layer (no server/GPU)."""
 
 import contextlib
+import contextvars
 import sys
 import os
+import itertools
 import json
 import threading
 import time
@@ -4759,6 +4761,59 @@ class TestAnthropicMessagesToolRouting:
         assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
         assert backend.calls == []
 
+    @pytest.mark.parametrize(
+        "kept,policy,tool,extra,runs",
+        [
+            (True, None, "web_search", {}, True),
+            (False, None, "web_search", {}, False),
+            (True, False, "web_search", {}, False),
+            (True, None, "python", {}, False),
+            (True, None, "web_search", {"enabled_tools": ["python"]}, False),
+            (True, None, "web_search", {"enable_tools": True}, False),
+            (True, None, "web_search", {"rag_scope": {"kb_id": "kb"}}, False),
+        ],
+    )
+    def test_claude_desktops_key_may_only_search_the_web(
+        self, monkeypatch, kept, policy, tool, extra, runs
+    ):
+        import routes.inference as inf_mod
+        from state.tool_policy import force_disable_tools_for_request
+
+        counted = []
+        backend = _mock_backend(
+            monkeypatch,
+            count_chat_tokens = lambda _messages, _system, tools, **_: counted.append(tools) or 2,
+        )
+        set_tool_policy(policy)
+        type_ = {"web_search": "web_search_20250305", "python": "python"}[tool]
+        payload = _basic_payload(tools = [{"type": type_, "name": tool}], **extra)
+
+        def call():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+
+        def count():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(
+                inf_mod.anthropic_count_tokens(
+                    payload, request = self._Request(), current_subject = "t"
+                )
+            )
+
+        context = contextvars.copy_context()
+        if runs:
+            context.run(call)
+            assert backend.calls[0][0] == "tools"
+            offered = {t["function"]["name"] for t in backend.calls[0][1]["tools"]}
+            assert offered == {"web_search"}
+            contextvars.copy_context().run(count)
+            assert [t["function"]["name"] for t in counted[-1]] == ["web_search"]
+        else:
+            with pytest.raises(HTTPException) as exc:
+                context.run(call)
+            assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+            assert backend.calls == []
+
     def test_disable_tools_policy_keeps_a_request_opt_out_plain(self, monkeypatch):
         backend = _mock_backend(monkeypatch)
         set_tool_policy(False)
@@ -5584,7 +5639,7 @@ def test_plain_stream_closes_generator_on_disconnect():
 
     class _FakeGen:
         def __init__(self):
-            self._items = iter(["tok0", "tok1", "tok2", "tok3"])
+            self._items = (f"tok{i}" for i in itertools.count())
 
         def __next__(self):
             return next(self._items)
@@ -6364,7 +6419,7 @@ class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
 
 
 class TestPreserveThinkingHonoursTheBackendDefault:
-    """An omitted preserve_thinking must keep the loaded template's default, not coerce to False."""
+    """An omitted preserve_thinking leaves the thought in, so the template and launch value decide."""
 
     TRACE = "The user prefers metric units."
 
@@ -6386,60 +6441,18 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         base.update(fields)
         return AnthropicMessagesRequest(**base)
 
-    @staticmethod
-    def _backend(default):
-        from types import SimpleNamespace
-        return SimpleNamespace(
-            supports_preserve_thinking = True,
-            preserve_thinking_default = default,
-        )
-
-    @pytest.mark.parametrize(
-        "default, override, expected",
-        [
-            # Omitted on a preserve-by-default model must keep the block.
-            (True, None, True),
-            (False, None, False),
-            (True, True, True),
-            (True, False, False),
-            (False, True, True),
-            (False, False, False),
-        ],
-    )
-    def test_resolver_is_three_valued(self, default, override, expected):
+    @pytest.mark.parametrize("override, kept", [(None, True), (True, True), (False, False)])
+    def test_only_an_explicit_off_takes_the_thought_out(self, override, kept):
         from routes.inference import _anthropic_preserve_thinking
-        resolved = _anthropic_preserve_thinking(
-            self._backend(default), self._payload(preserve_thinking = override)
-        )
-        assert resolved is expected
+        assert _anthropic_preserve_thinking(self._payload(preserve_thinking = override)) is kept
 
-    def test_none_and_explicit_false_are_distinguishable(self):
-        """bool() made None and False identical; on a default-true backend they must differ."""
-        from routes.inference import _anthropic_preserve_thinking
-
-        backend = self._backend(True)
-        assert _anthropic_preserve_thinking(backend, self._payload()) is True
-        assert (
-            _anthropic_preserve_thinking(backend, self._payload(preserve_thinking = False)) is False
-        )
-
-    def test_a_backend_without_the_attribute_stays_off(self):
-        """Test doubles and non-reasoning backends lack the property."""
-        from types import SimpleNamespace
-
-        from routes.inference import _anthropic_preserve_thinking
-
-        assert _anthropic_preserve_thinking(SimpleNamespace(), self._payload()) is False
-
-    @pytest.mark.parametrize("default", [True, False])
     @pytest.mark.parametrize("override", [None, True, False])
-    def test_conversion_and_counting_cannot_drift(self, default, override):
+    def test_conversion_and_counting_cannot_drift(self, override):
         """Both routes share one helper, so the counted prompt is the one generation renders."""
         from routes.inference import _anthropic_preserve_thinking
 
         payload = self._payload(preserve_thinking = override)
-        backend = self._backend(default)
-        resolved = _anthropic_preserve_thinking(backend, payload)
+        resolved = _anthropic_preserve_thinking(payload)
 
         converted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
@@ -6449,12 +6462,12 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         counted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
             payload.system,
-            preserve_thinking = _anthropic_preserve_thinking(backend, payload),
+            preserve_thinking = _anthropic_preserve_thinking(payload),
         )
         assert converted == counted
 
         assistant = next(m for m in converted if m["role"] == "assistant")
-        expected_kept = override if override is not None else default
+        expected_kept = override is not False
         assert ("reasoning_content" in assistant) is expected_kept
         if expected_kept:
             assert assistant["reasoning_content"] == self.TRACE
@@ -6462,7 +6475,7 @@ class TestPreserveThinkingHonoursTheBackendDefault:
 
     @pytest.mark.parametrize(
         "default, override, expect_block",
-        [(True, None, True), (False, None, False), (True, False, False), (False, True, True)],
+        [(True, None, True), (False, None, True), (True, False, False), (False, True, True)],
     )
     def test_the_route_hands_the_block_to_the_generator(
         self, monkeypatch, default, override, expect_block
@@ -6826,10 +6839,10 @@ def test_the_anthropic_count_refuses_a_promoted_image_rather_than_undercount():
     )
     assert "Cannot count tokens for messages containing images." in count
     assert (
-        "llama_backend.is_vision\n"
-        "        and _messages_mention_mcp_images(openai_messages)\n"
-        "        and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
-    ) in count, (
+        "llama_backend.is_vision "
+        "and _messages_mention_mcp_images(openai_messages) "
+        "and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
+    ) in " ".join(count.split()), (
         "a text-only model has the envelope stripped and sends no pixels, so it "
         "must still be counted rather than refused"
     )

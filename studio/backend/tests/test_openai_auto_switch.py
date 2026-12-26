@@ -6984,6 +6984,8 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     _count_tokens_backend(monkeypatch, supports_tools = True)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = 2048
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     counted = []
 
     def count(messages, *_args, **_kwargs):
@@ -7144,13 +7146,15 @@ def test_chat_count_tokens_does_not_replay_studio_compaction_on_passthrough(monk
 
 
 @pytest.mark.parametrize("checkpoint_boundary", [True, False])
-@pytest.mark.parametrize("context_length", [2048, 16384])
+@pytest.mark.parametrize(("context_length", "percent"), [(2048, None), (16384, None), (15360, 10)])
 def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
-    monkeypatch, checkpoint_boundary, context_length
+    monkeypatch, checkpoint_boundary, context_length, percent
 ):
     _count_tokens_backend(monkeypatch)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = context_length
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     messages = []
     for index in range(3):
         messages.extend(
@@ -7177,16 +7181,19 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
         thread_id = "compacted-thread",
         context_overflow = "truncate_oldest",
         context_policy = "checkpoint" if checkpoint_boundary else "rolling",
+        compaction_percent = percent,
         max_tokens = 512,
         enable_tools = False,
     )
 
     body = _counted_body(payload)
 
-    if context_length == 2048:
+    if context_length == 2048 or percent:
         assert 1536 < body["input_tokens"] < 2048
         final = counted[1]
         assert "Passage 0" not in json.dumps(final)
+        if percent:
+            assert "Passage 1" not in json.dumps(counted.pop())
         # A checkpoint replay also prices restating the compacted turn, which does not fit here.
         assert len(counted) == (3 if checkpoint_boundary else 2)
         assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary

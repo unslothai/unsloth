@@ -115,6 +115,7 @@ def _cells(group, vram, profiles):
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     """Child harness processes per group, the same way the golden matrix runs them."""
+    H.needs_fork()
     root = tmp_path_factory.mktemp("mmsib")
     models_dir = root / "models"
     H.materialize(str(models_dir))

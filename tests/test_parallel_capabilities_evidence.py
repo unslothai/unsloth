@@ -254,7 +254,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         (dict(family = "llama", fsdp2 = True), "cp x native FSDP2 (dp_shard x cp), eager"),
         (
             dict(family = "qwen3_moe", moe = True, expert_lora = True),
-            "MoE qwen3_moe x lora+experts x aux off x cp",
+            "cp on MoE models, sft/dpo/grpo, eager",
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),
@@ -431,20 +431,19 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra in ({}, {"memory": "gc"}, {"attention": "eager"}, {"dp": 2}, {"cp": 4}):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        assert status == "supported" and "test_gemma4_cp_matches_fp64_reference" in cell.parity, (
-            extra,
-            cell,
-        )
+        # LoRA on two ranks: the rows of FastModel's defaults come first.
+        own = mode == "full" or extra in ({"cp": 4}, {"dp": 2})
+        ran = "test_gemma4_cp_matches_fp64_reference" if own else "vision_language_and_moe_models"
+        assert status == "supported" and ran in cell.parity, (extra, cell)
         caps.check(query)
-    for extra, match in (
-        ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
-        ({"fsdp2": True}, "fsdp2_cp"),
-        ({"router_aux_loss": True}, "router auxiliary loss"),
-        ({"compile": "block"}, "no numeric parity"),
-        ({"mode": "qlora"}, "4-bit experts"),
-        ({"multimodal": True}, "bidirectional"),
-        ({"multimodal": True, "memory": "gc"}, "bidirectional"),
-    ):
+    refused = [({"fsdp2": True}, "fsdp2_cp"), ({"router_aux_loss": True}, "router auxiliary loss")]
+    if mode == "full":
+        refused += [
+            ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
+            ({"compile": "block"}, "no numeric parity|nearest"),
+            ({"multimodal": True}, "bidirectional"),
+        ]
+    for extra, match in refused:
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
 
@@ -624,16 +623,15 @@ def test_block_swap_flag_agrees_with_the_fsdp2_shard_refusal(variant):
 
 
 @pytest.mark.parametrize("variant", ["count", "auto"])
-def test_block_swap_under_fsdp2_is_refused_by_check_layout_before_weights_move(variant):
+def test_layers_swapped_before_the_layout_are_refused_before_weights_move(variant):
     model = _swap(_tiny(), variant)
     before = {n: (p.data_ptr(), p.detach().clone()) for n, p in model.named_parameters()}
     layout = ParallelLayout(tp = 2, dp = 2, world = 4, fsdp2 = True)
-    with pytest.raises(NotImplementedError, match = "block swap"):
+    with pytest.raises(NotImplementedError, match = "offload_layers installed before the layout"):
         caps.check_layout(layout, None, model, None)
     for name, param in model.named_parameters():
         assert param.data_ptr() == before[name][0] and torch.equal(param.detach(), before[name][1])
     assert "block_swap" in caps.markdown_table("features")
-    assert "block swap (offload_layers) under native FSDP2" in caps.markdown_table("rules")
 
 
 def test_block_swap_without_fsdp2_passes_the_rule():
@@ -642,51 +640,40 @@ def test_block_swap_without_fsdp2_passes_the_rule():
     caps.check(query)
 
 
-@pytest.mark.parametrize("size", [2, 3, 16])
-@pytest.mark.parametrize("axis", ["tp", "pp"])
-def test_block_swap_under_tp_or_pp_is_unverified(clean_env, axis, size):
-    query = caps.Query(trainer = "sft", block_swap = True, **{axis: size})
-    status, detail = caps.cell_status(query)
-    assert status == "unverified" and f"block swap x {axis}" in detail
-    caps.check(query)  # a single axis: runs outside strict mode
-    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
-    with pytest.raises(NotImplementedError, match = "block swap check"):
-        caps.check(query)
-
-
 @pytest.mark.parametrize(
     "layout",
     [
+        dict(tp = 2),
+        dict(pp = 2),
+        dict(dp = 2, ep = 2, moe = True),
+        dict(dp = 2, fsdp2 = True),
         dict(family = "llama", cp = 2, tp = 2, cp_backend = "ulysses"),
         dict(family = "qwen3_moe", moe = True, expert_lora = True, pp = 2, pp_schedule = "gpipe"),
+        dict(family = "llama", moe = True, cp = 2, pp = 2),
     ],
 )
-def test_block_swap_refusal_on_a_gated_layout_names_offload_layers(clean_env, layout):
+def test_block_swap_has_the_status_of_its_layout(clean_env, layout):
     query = caps.Query(trainer = "sft", torch = (2, 13), **layout)
-    assert caps.cell_status(query)[0] == "supported"
-    query = dataclasses.replace(query, block_swap = True)
-    with pytest.raises(NotImplementedError) as e:
-        caps.check(query)
-    assert "block swap x" in str(e.value) and "offload_layers = 0" in str(e.value)
+    swapped = dataclasses.replace(query, block_swap = True)
+    assert caps.cell_status(swapped) == caps.cell_status(query)
+    clean_env.setattr(caps, "SWAP_AXES", {})
+    status, why = caps.cell_status(swapped)
+    assert status == "unverified" and "offload_layers = 0" in why
 
 
-# MoE qwen3_moe x qlora x pp: measured with one micro-batch only, which the registry cannot see.
-
-
-def test_qwen3_moe_qlora_pp_keeps_its_refusal_with_the_micro_batch_evidence():
-    query = caps.Query(
+def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
+    kw = dict(
         trainer = "sft",
         family = "qwen3_moe",
         moe = True,
         router_aux_loss = True,
         mode = "qlora",
-        pp = 2,
         pp_schedule = "gpipe",
         torch = (2, 13),
     )
-    with pytest.raises(NotImplementedError, match = "UNSLOTH_PP_MICROBATCHES=1") as e:
-        caps.check(query)
-    assert "qwen3_moe x qlora x aux on x pp" in str(e.value)
+    caps.check(caps.Query(**kw, pp = 2))
+    with pytest.raises(NotImplementedError, match = "proven over two stages only"):
+        caps.check(caps.Query(**kw, pp = 4))
 
 
 def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
@@ -813,7 +800,6 @@ def test_legacy_layout_cell_cites_real_test_ids(layout):
         {"mode": "qlora"},
         {"kernels": True},
         {"vllm": True},
-        {"block_swap": True},
     ],
     ids = lambda kw: "-".join(f"{k}={v}" for k, v in kw.items()),
 )

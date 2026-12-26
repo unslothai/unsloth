@@ -12,6 +12,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_convrot_quant as cq
+from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_gemm as g8
 from core.inference import diffusion_qwenimage21_fused as qf
 
@@ -44,6 +45,8 @@ def _reset():
 def _clean(monkeypatch, tmp_path):
     for name in _ENVS:
         monkeypatch.delenv(name, raising = False)
+    # an installed INT8 library would serve the faked RTX 30
+    monkeypatch.setenv(cut.CUTLASS_ENV, "0")
     # these tests count re-probes across simulated processes; the per-card store would answer them on a real GPU
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     # pre-Triton-3.8 gate; 3.8+ is in test_diffusion_int8_gemm.py
@@ -432,7 +435,12 @@ def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
     assert g8.gemm_lost_latency(0) is False
 
 
-_MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel")
+_MEASURED = (
+    "Flux3Transformer2DModel",
+    "Flux2Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "Krea2Transformer2DModel",
+)
 
 
 @pytest.mark.parametrize("cls", _MEASURED)
@@ -465,7 +473,6 @@ def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
     [
         "FluxTransformer2DModel",
         "ZImageTransformer2DModel",
-        "Krea2Transformer2DModel",
         "QwenImageTransformer2DModel",
         "SomeOtherTransformer",
     ],

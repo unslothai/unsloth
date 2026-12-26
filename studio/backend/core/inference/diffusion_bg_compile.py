@@ -1840,6 +1840,7 @@ class BackgroundCompile:
             import torch
 
             from . import diffusion_compile_config
+            from .rocm_card_room import card_room
 
             # torch 2.12+ keeps compile config per context: a fresh thread would compile without the recorded knobs.
             diffusion_compile_config.apply()
@@ -1861,7 +1862,7 @@ class BackgroundCompile:
                         self._wait_out_stance()
                         before = _stance_mark()
                         mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
-                        with mode:
+                        with card_room(device, logger = self.logger), mode:
                             call(*args, **kwargs)
                         after = _stance_mark()
                         # a stance taken after the wait and dropped during the call still ran it eager

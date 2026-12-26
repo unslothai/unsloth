@@ -122,7 +122,7 @@ jobs:
             soundfile librosa
           # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without soundfile and librosa a decode test skips silently.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchaudio<2.12'
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # peft is required, or importorskips of core/inference silently skip. Install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
@@ -180,6 +180,8 @@ jobs:
             tests/test_training_optimizer_options.py
 
       - name: Decision model training and unsloth-backed early stopping tests
+        # Installs the unsloth_zoo later steps import, so it also runs after a failed step.
+        if: '!cancelled()'
         # Its worker imports unsloth; trl stays at Studio's pin, which keeps datasets at the studio.txt version.
         working-directory: studio/backend
         run: |
@@ -189,6 +191,7 @@ jobs:
             tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
 
       - name: Backend tests that need unsloth_zoo
+        if: '!cancelled()'
         working-directory: studio/backend
         env:
           # unsloth is not installed; the drafter capability probe imports it in a child process.
@@ -213,6 +216,7 @@ jobs:
             tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
+        if: '!cancelled()'
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
         working-directory: studio/backend
         run: |
@@ -221,6 +225,7 @@ jobs:
           python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: '!cancelled()'
         with:
           node-version: '22'
 
@@ -271,6 +276,7 @@ jobs:
             tests/studio/install/test_amd_fastpath_probe.py \
             tests/studio/install/test_desktop_capability_llama_runtime.py \
             tests/studio/install/test_install_metadata_single_read.py \
+            tests/studio/install/test_mcp_without_pywin32.py \
             tests/studio/install/test_rdna1_multiarch_windows_route_11614.py \
             tests/studio/install/test_rocm_arch_table_parity.py \
             tests/studio/install/test_rocm_native_linux_lib_dirs.py \
@@ -281,6 +287,7 @@ jobs:
             tests/studio/install/test_windows_torch_flavor_invariant.py \
             tests/studio/install/test_xpu_auto_route_update.py \
             tests/studio/test_about_tab_xpu_runtime_contract.py \
+            tests/studio/test_appimage_fixture_lists.py \
             tests/studio/test_audio_snapshot_download_targets.py \
             tests/studio/test_cached_model_path_selection.py \
             tests/studio/test_cancel_atomicity.py \
@@ -313,6 +320,7 @@ jobs:
             tests/studio/test_training_worker_contracts.py \
             tests/kaggle/test_studio_gpu_harness.py \
             tests/kaggle/test_studio_tabs.py \
+            tests/test_cgroup_path.py \
             tests/test_ci_backend_pytest_shards.py \
             tests/test_cli_chat_keeps_prompt_whitespace.py \
             tests/test_cli_export_unpacking.py \
@@ -327,6 +335,7 @@ jobs:
             tests/test_nf4_hybrid_experts_only.py \
             tests/test_ollama_hermes3_tulu3_template.py \
             tests/test_runtime_text_encoding.py \
+            tests/test_safetensors_dtype_names.py \
             tests/test_source_read_encoding.py \
             tests/test_stale_kernel_hint.py \
             tests/test_studio_install_workspace_guard.py \

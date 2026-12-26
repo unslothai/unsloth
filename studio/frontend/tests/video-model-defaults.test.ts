@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
 import { readText } from "./helpers/kit.ts";
 
 const VIDEO = readText("../src/features/video/video-page.tsx");
@@ -30,7 +31,7 @@ const defaultsFor = (() => {
     .replace(/: Array<\{[^}]*\}>/, "")
     .replace(/\(repoId: string, family\?: string\): \{[^}]*\}/, "(repoId, family)")
     .replace(/\((\w+): string\)/g, "($1)");
-  const pick = new Function(`${source}\nreturn defaultsFor;`)() as (
+  const pick = new Function("modelPathIdentity", `${source}\nreturn defaultsFor;`)(modelPathIdentity) as (
     repoId: string,
     family?: string,
   ) => { steps: number; guidance: number };
@@ -168,4 +169,9 @@ test("every Cosmos3 spelling seeds the recipe its backend family reports: Nano 3
   for (const [id, recipe] of spellings) {
     assert.deepEqual(defaultsFor(id), recipe, id);
   }
+});
+
+test("a folder above a local video model does not pick its recipe", () => {
+  assert.deepEqual(defaultsFor("/data/distilled/LTX-2"), { steps: 40, guidance: 4 });
+  assert.deepEqual(defaultsFor("D:\\ltx videos\\HunyuanVideo-1.5"), { steps: 20, guidance: 6 });
 });

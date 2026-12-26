@@ -27,9 +27,25 @@ def test_the_tiers_are_published_on_the_system_route():
     )
 
 
+class _Uninstalled:
+    """Import hook. A None in sys.modules will not do: diffusion_compiling takes the key for a loaded torch."""
+
+    names = ("torch", "diffusers", "torchao")
+
+    def find_spec(
+        self,
+        fullname,
+        path = None,
+        target = None,
+    ):
+        if fullname.partition(".")[0] in self.names:
+            raise ModuleNotFoundError(fullname)
+
+
 def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch):
-    for name in ("torch", "diffusers", "torchao"):
-        monkeypatch.setitem(sys.modules, name, None)
+    for name in _Uninstalled.names:
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.setattr(sys, "meta_path", [_Uninstalled(), *sys.meta_path])
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102 -- the real body

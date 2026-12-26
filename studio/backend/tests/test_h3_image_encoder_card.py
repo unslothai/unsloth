@@ -46,6 +46,13 @@ TE_GB = h3i.H3_IMAGE_TE_INT8_GB
 CUDA = types.SimpleNamespace(type = "cuda", index = 0)
 
 
+class _CardScope(contextlib.nullcontext):
+    """A class, as the real one: on a machine with a card torch asks ``isinstance(x, torch.cuda.device)``."""
+
+    def __init__(self, _device):
+        super().__init__()
+
+
 def _probe(
     ordinal,
     free,
@@ -161,7 +168,7 @@ def _load(
         "_encoder_card",
         lambda self: torch.device("cpu") if self._unsloth_h3_plan.te_card is not None else None,
     )
-    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "device", _CardScope)
     # the free RAM of the machine that runs the tests decides nothing here
     monkeypatch.setattr(h3i, "_host_available_gb", lambda: 64.0)
     pipe = h3i.load_minimax_h3_image_pipeline(str(rel), device = "cpu", text_encoder_quant = "int8")
@@ -368,7 +375,7 @@ def test_the_first_image_does_not_wait_for_the_host_copies(release, monkeypatch)
     pipe, built = _load(release, monkeypatch, card = True, layers = 1)
     began, go = _held_copies(monkeypatch)
     want = _latents(pipe, "a red bicycle")  # returns while the copies are held
-    assert began.is_set() and pipe._unsloth_h3_te_fill._thread.is_alive()
+    assert began.wait(60) and pipe._unsloth_h3_te_fill._thread.is_alive()
     # the next prompt waits for them, and its Stop does not end them
     cancel = threading.Event()
     cancel.set()
@@ -388,7 +395,7 @@ def test_unload_ends_the_host_copies(release, monkeypatch):
     began, _go = _held_copies(monkeypatch)
     _latents(pipe, "a red bicycle")
     thread = pipe._unsloth_h3_te_fill._thread
-    assert began.is_set() and thread.is_alive()
+    assert began.wait(60) and thread.is_alive()
     pipe.release()
     assert not thread.is_alive() and not pipe._unsloth_h3_streamers
     assert all(p.numel() == 0 for p in built[0].parameters())
@@ -406,7 +413,7 @@ def test_stop_of_the_first_image_leaves_nothing_behind(release, monkeypatch):
     with pytest.raises(RuntimeError, match = "stopped"):
         pipe(prompt = "a red bicycle", callback_on_step_end = stop, **args)
     fill = pipe._unsloth_h3_te_fill
-    assert began.is_set() and fill._thread.is_alive()
+    assert began.wait(60) and fill._thread.is_alive()
     go.set()
     # the copies belong to the next prompt: it uses them, and an unload frees them
     _latents(pipe, "two cats")

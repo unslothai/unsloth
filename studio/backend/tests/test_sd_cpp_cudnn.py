@@ -370,6 +370,7 @@ def _h3_load(
 ):
     import test_video_backend as tvb
 
+    tvb.roomy_host_ram(monkeypatch)
     monkeypatch.setattr(cd, "binary_cudnn_build", lambda _b: (carries, 12))
     root = tmp_path / "cudnn_root"
     lib = _preinstall(root)

@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -39,6 +38,12 @@ _COMMIT = "c" * 40
 def _range_of(header, size):
     first, last = header.split("=", 1)[1].split("-")
     return int(first), min(int(last) if last else size - 1, size - 1)
+
+
+class _HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # The default backlog of 5 drops connections when a download's Range requests arrive at once.
+    request_queue_size = 64
 
 
 class _Server:
@@ -129,8 +134,7 @@ class _Server:
             def do_GET(self):
                 self._reply(False)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.daemon_threads = True
+        self.httpd = _HTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/file.gguf"
         threading.Thread(target = self.httpd.serve_forever, daemon = True).start()
 
@@ -523,8 +527,7 @@ def _fake_hub(payload, stats, throttle):
         def do_HEAD(self):
             self._reply(True)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
+    server = _HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server
 
@@ -567,7 +570,7 @@ def test_real_worker_resumes_a_killed_parallel_download(tmp_path):
                 break
             time.sleep(0.05)
         assert proc.poll() is None, proc.stderr.read().decode()[-2000:]
-        proc.send_signal(signal.SIGKILL)
+        proc.kill()
         proc.wait()
         partial = sum(p.stat().st_size for p in blobs.glob("*.incomplete"))
         assert partial == 32 << 20

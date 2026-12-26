@@ -127,9 +127,12 @@ def probe_when_idle(
                     continue
                 try:
                     from .diffusion_compiling import install as install_thread_compiling
+                    from .rocm_card_room import card_room
+
                     install_thread_compiling()
                     if wanted():
-                        rocm_block_compile_probe(index)
+                        with card_room(f"cuda:{index}", logger = logger):
+                            rocm_block_compile_probe(index)
                 except Exception as exc:  # noqa: BLE001 - the third image asks again
                     logger.debug(f"diffusion.speed: idle ROCm compile probe skipped: {exc}")
                 finally:
@@ -212,7 +215,7 @@ def _namespace() -> Any:
     if not _STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _STORE.append(Namespace("rocm_block_compile", _SOURCES))
+            _STORE.append(Namespace("rocm_block_compile", _SOURCES, quant_sources = False))
         except Exception:  # noqa: BLE001
             _STORE.append(None)
     return _STORE[0]

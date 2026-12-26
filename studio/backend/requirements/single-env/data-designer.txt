@@ -2,4 +2,4 @@
 data-designer==0.5.4
 data-designer-config==0.5.4
 data-designer-engine==0.5.4
-prompt-toolkit>=3,<4
+# Not prompt-toolkit: only the data-designer command line asks for it.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import os
+import re
 
 import pytest
 
@@ -2133,6 +2134,22 @@ class TestAPruneReadsTheRecordOnce:
         assert os.path.exists(oldest)
 
 
+@pytest.mark.parametrize("size", [14820, 14917, 15014, 20000, 40000])
+def test_a_cut_page_fills_its_room(monkeypatch, size):
+    """One token over the room, a few characters less can cost as many tokens."""
+    page = "".join(
+        f"Room {i} holds {i * 37 % 101} chairs and an extraordinarily well-documented history.\n"
+        for i in range(900)
+    )[:size]
+
+    def count(text, budget = None):
+        return len(re.findall(r"\w{1,8}|[^\w\s]", text))
+
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: count)
+    kept = page[: tools._exact_prefix_chars(page, size, 2867, 8192)]
+    assert 0.95 * 2867 <= count(kept) <= 2867
+
+
 def test_exact_prefix_keeps_an_excerpt_when_token_count_plateaus(monkeypatch):
     # The tokenizer measured 50 tokens across several successively shorter
     # prefixes of the HTML file, with 49 tokens left for the excerpt.
@@ -2143,3 +2160,39 @@ def test_exact_prefix_keeps_an_excerpt_when_token_count_plateaus(monkeypatch):
     text = "x" * 128
     chars = tools._exact_prefix_chars(text, len(text), 49, 8192, floor = 0)
     assert chars > 0 and count(text[:chars], 49) <= 49
+
+
+@pytest.mark.parametrize("name", ["terminal", "web_search", "edit_file", "mcp__x__run"])
+def test_the_whole_room_is_only_worked_out_for_a_result_that_needs_it(monkeypatch, name):
+    _window(monkeypatch, 32768)
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: None)
+    hits = "\n\n".join(f"Title: Hit {i}\nURL: https://example.org/{i}" for i in range(9))
+    texts = [_dense(size) for size in (40, 3000, 9000, 30_000)] + ["\u6e2f" * 4000, hits]
+    page = tools._PAGE_READ_ON_NOTICE.format(90_000, 16_000)
+    for text in [*texts, *(text + page for text in texts)]:
+        for sure, all_of_it in ((1024, 1024), (1024, 6000), (3000, 9000)):
+            asked = []
+            _room(tools.LaterRoom(sure, lambda: asked.append(1) or all_of_it))
+            told = tools._fit_result_to_room(text, name), tools._model_text_fits(text)
+            _room(sure)
+            small = tools._fit_result_to_room(text, name), tools._model_text_fits(text)
+            _room(all_of_it)
+            assert told == (tools._fit_result_to_room(text, name), tools._model_text_fits(text))
+            assert len(asked) == (small != (text, True))
+
+
+@pytest.mark.parametrize("name", ["terminal", "web_search"])
+def test_a_text_that_is_cut_anyway_is_not_counted_more_often(monkeypatch, name):
+    _window(monkeypatch, 32768)
+    counted = []
+    monkeypatch.setattr(
+        tools,
+        "_loaded_token_counter",
+        lambda ctx: lambda text, budget = 0.0: counted.append(text) or len(text) // 3,
+    )
+    results = []
+    for room in (6000, tools.LaterRoom(1024, lambda: 6000)):
+        counted.clear()
+        _room(room)
+        results.append((tools._fit_result_to_room("word " * 12_000, name), set(counted)))
+    assert results[0] == results[1]

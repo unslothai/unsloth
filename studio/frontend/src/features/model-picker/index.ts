@@ -22,6 +22,7 @@ export {
 export {
   hfModelFitsDevice,
   loadScopedGpu,
+  withMediaLoadRam,
   searchRowFitsDevice,
 } from "./components/model-selector/recommended-fit";
 export {

@@ -286,7 +286,8 @@ def open_thread(
         + ("&window=1" if windowed else "")
         + (f"&stream={STREAM_CHUNKS if stream is True else stream}" if stream else "")
     )
-    page.goto(f"{BASE}/smoke-thread-weight.html?{query}", wait_until = "load")
+    # Cold Vite can take over 30 s to compile; the wait below is the readiness check.
+    page.goto(f"{BASE}/smoke-thread-weight.html?{query}", wait_until = "commit")
     page.wait_for_function("() => window.__threadWeight !== undefined", timeout = 120_000)
     seed_thread(page, messages, windowed = windowed, seed = seed)
     return page, errors

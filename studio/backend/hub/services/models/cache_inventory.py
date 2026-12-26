@@ -54,6 +54,7 @@ from hub.services.models.common import (
 # Imported at module scope so a broken import surfaces at startup instead of silently emptying the inventory: the scan loop swallows per-repo exceptions. Lives under utils, not utils.models, to avoid the eager model-config imports in utils/models/__init__.py.
 from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
 from utils.audio_tokens import detect_local_tts_audio_type
+from utils.checkpoint_config import holds_mistral_release
 from utils.hidden_models import (
     is_audio_cpp_repo_id,
     is_curated_stt_repo_id,
@@ -504,6 +505,7 @@ def _cache_inventory_fields(
         # cached encoders classify their config; adapters classify the selected snapshot's exact base.
         can_chat_override = can_chat_override,
         gguf_path = (gguf_snapshot or classify_snapshot) if model_format == "gguf" else None,
+        checkpoint_path = classify_snapshot,
     ).model_dump()
     if model_format == "gguf" and (
         hf_cache_scan.snapshot_has_gguf_projector(gguf_snapshot)
@@ -1105,6 +1107,8 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
                         flags[key] = True
                 except OSError:
                     continue
+            if not flags["has_config"] and holds_mistral_release(snapshot):
+                flags["has_config"] = True
             revision_flags.append((Path(snapshot), flags))
         for key, seen in flags.items():
             if seen:
@@ -1115,7 +1119,7 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
     )
 
     def _revisions_of(fmt: str) -> tuple[list, list]:
-        # Weights pool across revisions, so the pinned snapshot must classify alone; trusted=False because from_pretrained needs config.json in that one directory.
+        # Weights pool across revisions, so the pinned snapshot must classify alone; trusted=False because from_pretrained needs the config in that one directory.
         snapshots = [
             snapshot
             for snapshot, flags in revision_flags

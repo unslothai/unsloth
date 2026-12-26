@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -202,7 +203,14 @@ def test_places_and_etas_count_down_and_never_increase(client, backend, monkeypa
             if j["queue_position"] is not None
         }
 
-    first = _places()
+    # Compare all three positions at one instant. Each GET otherwise counts down
+    # the time spent serving the preceding GETs. Keep real time for the countdown below.
+    now = time.monotonic()
+    snapshot = SimpleNamespace(monotonic = lambda: now, time = time.time)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(video_queue, "time", snapshot)
+        frozen.setattr(video_routes, "_time", snapshot)
+        first = _places()
     etas = [eta for _, eta in first.values()]
     assert all(eta is not None for eta in etas)
     assert etas[1] - etas[0] == pytest.approx(clip, abs = 0.2)

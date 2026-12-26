@@ -16,7 +16,10 @@ import os
 import sqlite3
 import threading
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
+
+from utils.process_lifetime import forks_wait
 
 from . import hnsw_runtime, vec_ann
 
@@ -248,7 +251,8 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
     store = entry.store
     f = min(int(fetch), n)
     if n <= _BLOCK:
-        scores = store.mat[:n] @ q
+        with forks_wait():
+            scores = store.mat[:n] @ q
         idx = _top(np, scores, f)
         best = scores[idx]
     else:
@@ -258,7 +262,8 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
         # Running top-f: scratch is O(block + fetch), not O(scope).
         for s0 in range(0, n, _BLOCK):
             out = buf[: min(n, s0 + _BLOCK) - s0]
-            np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
+            with forks_wait():
+                np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
             part = _top(np, out, min(f, len(out)))
             idx = np.concatenate([idx, part + s0])
             best = np.concatenate([best, out[part]])
@@ -581,6 +586,10 @@ def _build_ann(np, conn, key: tuple, epoch: tuple) -> None:
         blk = np.frombuffer(b"".join(r[1] for r in rows), dtype = np.float32).reshape(len(rows), dim)
         vec_ann.add(np, index, [r[0] for r in rows], blk, _ann_threads())
     conn.rollback()
+    # Commits no longer sync: after a power cut the saved index must not be ahead of rag.db.
+    # Not a checkpoint: an older reader can make that skip the sync.
+    with suppress(FileNotFoundError), open(key[0] + "-wal", "r+b") as wal:
+        os.fsync(wal.fileno())
     os.makedirs(_ann_dir(key[0]), exist_ok = True)
     base = os.path.join(_ann_dir(key[0]), f"{_ann_prefix(key)}-{epoch[0]}-{epoch[1]}-{epoch[2]}")
     meta = {"dim": dim, "n": len(index), "epoch": list(epoch), "scope": scope}

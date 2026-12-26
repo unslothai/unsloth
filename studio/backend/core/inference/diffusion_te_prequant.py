@@ -1161,25 +1161,6 @@ def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) ->
     return f"{why}, so int8 would run as fp8, and {fp8_reason}"
 
 
-def hosted_int8_convrot_te_runs_on(fam: Any, target: Any) -> bool:
-    """Whether an explicit int8 encoder request on ``fam`` loads the hosted int8 ConvRot file on ``target`` without the
-    fp8 fallback: the family hosts the file (and the lm_head trim it needs is on) and the device runs it as plain
-    tensors. No IO for a published file; a pending one is asked of the Hub once (``te_int8_convrot_published``)."""
-    try:
-        if not int8_convrot_te_runs_on(target):
-            return False
-        hosted = family_te_int8_convrot(fam, "text_encoder")
-        source = resolve_te_prequant_source(fam, "text_encoder", "int8")
-        return (
-            hosted is not None
-            and source is not None
-            and source.kind == "repo"
-            and source.filename == hosted[1]
-        )
-    except Exception:  # noqa: BLE001 -- unresolvable means the runtime-cast rules apply
-        return False
-
-
 def _is_fp8_te_name(name: Optional[str]) -> bool:
     return bool(name) and "fp8" in str(name).lower()
 
@@ -1231,11 +1212,6 @@ def te_prequant_companion_names(repo_id: str, families: Iterable[Any]) -> set[st
         if len(entry) >= 2 and str(entry[0]).strip().lower() == key:
             names.add(str(entry[1]).lower())
     return names
-
-
-def te_prequant_repo_filename(repo_id: str, component: str, scheme: str) -> str:
-    """The preferred checkpoint filename for ``(component, scheme)`` in ``repo_id``."""
-    return te_prequant_repo_filenames(repo_id, component, scheme)[0]
 
 
 def te_candidate_filenames(source: Any) -> tuple:
@@ -2924,11 +2900,6 @@ def _has_meta_tensors(module: Any) -> bool:
         return False
 
 
-_DISK_FULL_TEXT = re.compile(
-    r"no space left on device|\[errno 28\]|os error 28|disk quota exceeded|\[errno 122\]|"
-    r"not enough space on the disk|\[winerror 112\]|os error 112",
-    re.I,
-)
 _TE_FALLBACK_NOTES: list = []
 
 
@@ -2951,7 +2922,9 @@ def disk_full_detail(
     local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
     """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
-    matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
+    from hub.utils.disk_full import is_disk_full_text
+
+    matched = is_disk_full_text(failure)
     if not matched and not downloading:
         return None
     if local_files_only is None:

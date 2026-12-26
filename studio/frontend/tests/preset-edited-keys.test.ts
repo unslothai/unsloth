@@ -185,7 +185,7 @@ test("the Qwen thinking switch skips only the keys the user moved", () => {
   saveSystemPrompt("Be terse.");
   load(QWEN);
   applyQwenThinkingParams(true);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20, presencePenalty: 1.5 });
+  assert.deepEqual(sampling(), { temperature: 1.0, topP: 0.95, topK: 20, presencePenalty: 1.5 });
   moveSlider("temperature", 0.2);
   applyQwenThinkingParams(false);
   assert.deepEqual(sampling(), { temperature: 0.2, topP: 0.8, topK: 20, presencePenalty: 1.5 });
@@ -436,10 +436,12 @@ test("an older `modified` read from browser storage keeps every key", async () =
   }
 });
 
-test("an unsaved system prompt edit is held by the panel, so the compact-layout switch keeps it", () => {
+test("an unsaved system prompt edit is held for its chat, so closing the editor or the compact-layout switch keeps it", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  assert.match(sheet, /draft=\{systemPromptEditorDraft\}\s*onDraftChange=\{setSystemPromptEditorDraft\}/);
-  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*setSystemPromptEditorDraft\(null\);/);
+  assert.match(sheet, /const systemPromptDraft = useSystemPromptDraft\(chatKey\);/);
+  assert.match(sheet, /draft=\{systemPromptDraft\.draft\}\s*onDraftChange=\{systemPromptDraft\.keep\}/);
+  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*systemPromptDraft\.open\(\);/);
+  assert.match(readSrc("features/chat/chat-page.tsx"), /<ChatSettingsPanel[^>]*chatKey=\{nativeAttachmentTargetKey\}/);
   assert.match(sheet, /saveDisabled=\{!settingsHydrated \|\| threadScopedSettingsPending\}/);
   const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);

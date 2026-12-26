@@ -120,6 +120,27 @@ def test_the_only_drafter_switch(monkeypatch, raw, default, arch, expected):
     assert lc._auto_dflash_only_drafter_enabled(arch) is expected
 
 
+@pytest.mark.parametrize("kind, asked", [("metal", False), ("cuda", True), ("unified", True)])
+def test_the_plan_is_asked_before_the_fetch_except_on_a_mac(monkeypatch, tmp_path, kind, asked):
+    calls = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_dflash_fits_beside_ctx",
+        lambda self, *_a, **_k: calls.append(1) or False,
+    )
+    seen = _glimmer_load(monkeypatch, tmp_path, free_mib = 40_000, backend_kind = kind)
+    assert bool(calls) is asked
+    assert seen["dflash_fetched"] is not asked
+
+
+def test_a_plan_check_that_fails_still_fetches(monkeypatch, tmp_path):
+    def broken(self, *_a, **_k):
+        raise RuntimeError("probe")
+
+    monkeypatch.setattr(LlamaCppBackend, "_dflash_fits_beside_ctx", broken)
+    assert _glimmer_load(monkeypatch, tmp_path, free_mib = 40_000)["dflash_fetched"]
+
+
 def test_the_default_ships_on_for_muse_glimmer_only():
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_DEFAULT is True
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_ARCHS == frozenset({"muse-glimmer"})
@@ -150,7 +171,10 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (32_000, "metal", None, True, True),
         (18_900, "metal", None, True, False),
         (32_000, "metal", "0", True, False),
+        (54_000, "unified", None, True, True),
+        (32_768, "unified", None, True, True),
         (32_000, "unified", None, True, False),
+        (54_000, "unified", "0", True, False),
     ],
     ids = [
         "shipped_default",
@@ -175,6 +199,9 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "metal_edge_out",
         "metal_env_off",
         "unified",
+        "unified_edge_in",
+        "unified_edge_out",
+        "unified_env_off",
     ],
 )
 def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(

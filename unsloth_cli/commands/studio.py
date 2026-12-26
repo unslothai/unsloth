@@ -34,6 +34,7 @@ from unsloth_cli import _studio_deps, _studio_runtime_gate, _studio_stage
 from unsloth_cli._argv import _expand_attached_np_short as _expand_attached_np_short
 from unsloth_cli._inference import SpeculativeType
 from unsloth_cli.commands import _password_prompt
+from studio.backend.utils.code_integrity import smart_app_control_is_on
 from studio.backend.utils.pid_records import (
     RecordedStart,
     pid_reuse_proven,
@@ -2281,6 +2282,7 @@ def studio_default(
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             # Event.wait() with no timeout blocks at C level on Linux and swallows SIGINT.
@@ -3135,6 +3137,8 @@ def run(
         getattr(run_mod, "_wait_for_server_shutdown", lambda: None)()
         raise
 
+    if result.get("memory_warning"):
+        typer.echo(f"Warning: {result['memory_warning']}", err = True)
     loaded_model = result.get("model", model)
     display_variant = f" ({gguf_variant})" if gguf_variant else ""
     context_length_line = _format_context_length_line(result)
@@ -3226,6 +3230,7 @@ def run(
         typer.secho(_tool_notice, fg = _tool_notice_fg, bold = True)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             while not run_mod._shutdown_event.is_set():
@@ -3460,6 +3465,10 @@ def stop():
     stopped = len(signalled) - len(pending)
     if stopped:
         typer.echo(f"Unsloth server{'s' if stopped > 1 else ''} stopped ({stopped}).")
+        if sys.platform == "win32":
+            # taskkill /F ended the model servers too.
+            from studio.backend.utils.gpu_stop import wake_card
+            wake_card()
     for pid, _paths in pending:
         typer.echo(f"Unsloth server (PID {pid}) is shutting down (may take a few seconds).")
     if unreadable:
@@ -4522,6 +4531,33 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
     raise typer.Exit(code = 1)
 
 
+_DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+_DOCKER_UPDATER = Path("/usr/local/bin/unsloth-studio-update")
+
+
+def _update_docker_image_install() -> None:
+    """Instead of setup.sh, which would run npm in the notebooks' environment and uv over shared CUDA folders."""
+    if not _DOCKER_UPDATER.is_file():
+        image = _DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip()
+        typer.echo(
+            "This Docker image is updated from the host, not inside the container:", err = True
+        )
+        typer.echo(f"  docker pull {image}", err = True)
+        typer.echo("Then start a new container from it.", err = True)
+        raise typer.Exit(code = 1)
+    if os.geteuid() != 0:
+        typer.echo(
+            "Updating Unsloth Studio in this container needs root. On the host, run:", err = True
+        )
+        typer.echo("  docker exec -u root <container> unsloth-studio-update", err = True)
+        raise typer.Exit(code = 1)
+    typer.echo("Docker image: updating with unsloth-studio-update.")
+    if os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY") or os.environ.get("UNSLOTH_TORCH_INDEX_URL"):
+        typer.echo("The image has its own CUDA version, so UNSLOTH_TORCH_INDEX_* is ignored here.")
+    # Not subprocess.run: it kills the updater right after Ctrl-C, while that puts the previous install back.
+    os.execv(_DOCKER_UPDATER, [str(_DOCKER_UPDATER)])
+
+
 @studio_app.command()
 def update(
     local: bool = typer.Option(False, "--local", help = "Install from local repo instead of PyPI"),
@@ -4554,6 +4590,8 @@ def update(
         _refuse_staged_update()
         return
     staging = _studio_stage.is_staging()
+    if not (local or staging or package != "unsloth") and _DOCKER_IMAGE_FILE.is_file():
+        _update_docker_image_install()
     # Do not inherit SKIP_STUDIO_BASE from a parent install.ps1 session.
     os.environ.pop("SKIP_STUDIO_BASE", None)
     os.environ["STUDIO_PACKAGE_NAME"] = package
@@ -4876,6 +4914,9 @@ class _WindowsLauncherUpdateTransaction:
             return self._LAUNCHER_ABSENT
         if not self._is_valid_pe(self.launcher):
             return "the updated launcher is not a non-empty PE file"
+        if smart_app_control_is_on():
+            # Not tried: each refused start shows a Windows notification.
+            return self._POLICY_BLOCKED
         try:
             result = subprocess.run(
                 [str(self.launcher), "--version"],
@@ -5023,7 +5064,11 @@ class _WindowsLauncherUpdateTransaction:
         # Only once the launcher is back: a quarantined stub can be judged healthy while every restore failed, and the copies are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        for orphan in (self.stale, self.backup, self.legacy_backup):
+        orphans = [self.stale, self.backup, self.legacy_backup]
+        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
+        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
+            orphans.append(self.shim)
+        for orphan in orphans:
             if orphan is None:
                 continue
             try:

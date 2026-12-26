@@ -10,6 +10,7 @@
 # limitations under the License.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
+from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
 import hashlib
@@ -49,7 +50,7 @@ _MAPPER_HELPERS = {
 
 from transformers import __version__ as transformers_version
 from unsloth.models._utils import TorchAOConfig
-from ..import_fixes import unsloth_logging_enabled
+from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
 import gc
@@ -600,8 +601,10 @@ def raise_if_bnb_cpu_spill(
     # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
     if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
         return
+    from .bnb_auto_offload import BnbDoesNotFit
+
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
-    raise ValueError(
+    raise BnbDoesNotFit(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
@@ -838,8 +841,8 @@ def exclude_no_placement_params(device_map, model_class, config):
             return device_map
         base = {"": index}
     try:
-        from accelerate import init_empty_weights
-        with init_empty_weights():
+        from ._meta_init import init_empty_weights_no_alloc
+        with init_empty_weights_no_alloc():
             meta = model_class._from_config(config)
     except Exception as error:
         print(
@@ -1389,6 +1392,23 @@ def auto_plan_expert_lora_rank():
     return _LAST_AUTO_PLAN["expert_lora_rank"]
 
 
+def planner_takes_config():
+    """Whether this unsloth_zoo's single GPU offload planner can size a model from a config instead of the repo."""
+    try:
+        from unsloth_zoo.device_map_planner import build_meta_model
+        return "config" in inspect.signature(build_meta_model).parameters
+    except Exception:
+        return False
+
+
+def planner_text_config(config, model_name):
+    """A copy of a text_only decoder's config for the planner, which may write to it. A nested config has no repo name, and the planner needs one to find a decoder class in the repo's code."""
+    config = copy.deepcopy(config)
+    if not getattr(config, "_name_or_path", None):
+        config._name_or_path = model_name
+    return config
+
+
 def auto_block_swap_last_plan():
     return _LAST_AUTO_PLAN.get("plan")
 
@@ -1550,7 +1570,18 @@ def resolve_auto_block_swap(
     note = expert_lora_shortfall_note(plan)
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
-        print(f"Unsloth: offload_layers = 'auto': {note}")
+        shown = note
+        from ._utils import expert_lora_room_enabled
+
+        if not distributed and not multi and expert_lora_room_enabled():
+            shown = re.sub(
+                r"Adapters on the expert stacks as well will not fit at this sequence length\.( To train the expert "
+                r"stacks too at rank .*? before loading\.)?",
+                "With the expert stacks in target_modules, get_peft_model plans again for your rank: it moves more "
+                "layers to host RAM, or names the rank that fits.",
+                note,
+            )
+        print(f"Unsloth: offload_layers = 'auto': {shown}")
     rank = expert_lora_rank_cap(plan)
     if rank is not None:
         _LAST_AUTO_PLAN["expert_lora_rank"] = rank
@@ -2416,16 +2447,32 @@ def _prefer_legacy_lowercase_cache(
 _LOAD_PROBE_MEMO = contextvars.ContextVar("_unsloth_load_probe_memo", default = None)
 
 
+class _LoadMemo(dict):
+    owner = None
+
+
+def _load_memo():
+    """The running load's memo. A task or thread that copied the load's context gets None: it can outlive the load."""
+    memo = _LOAD_PROBE_MEMO.get()
+    if isinstance(memo, _LoadMemo) and memo.owner != _threading.get_ident():
+        return None
+    return memo
+
+
 def _load_probe_memo_scope(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
-        if _LOAD_PROBE_MEMO.get() is not None:
+        if _load_memo() is not None:
             return fn(*args, **kwargs)
-        scope = _LOAD_PROBE_MEMO.set({})
+        memo = _LoadMemo()
+        memo.owner = _threading.get_ident()
+        scope = _LOAD_PROBE_MEMO.set(memo)
         try:
             return fn(*args, **kwargs)
         finally:
             _LOAD_PROBE_MEMO.reset(scope)
+            memo.owner = None
+            memo.clear()
 
     return _wrapper
 
@@ -2491,7 +2538,7 @@ def _resolved_revision(
     cache_dir = None,
 ):
     """Resolve once per load, only for transformers `revision =` args: a ResolvedRevision equals "main", not None."""
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if (
         memo is None
         or _hub_resolve_revision is None
@@ -2529,6 +2576,26 @@ def _resolved_revision(
     return memo[key]
 
 
+def _confirmed_revision(
+    model_name,
+    revision,
+    token = None,
+    local_files_only = False,
+    cache_dir = None,
+):
+    """_resolved_revision, but `revision` if this load's model_info does not confirm its commit (offline loads do not check)."""
+    resolved = _resolved_revision(model_name, revision, token, local_files_only, cache_dir)
+    commit = _pinned_commit(resolved)
+    if commit is None or commit == revision or local_files_only or _env_says_offline():
+        return resolved
+    try:
+        from huggingface_hub import HfApi
+        info = _load_memo().get(_model_info_key(HfApi(), model_name, revision, token))
+    except Exception:
+        return revision
+    return resolved if getattr(info, "sha", None) == commit else revision
+
+
 _COMMIT_HASH_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -2552,22 +2619,207 @@ def _cached_missing_adapter_error(
     try:
         # Memo hit from the config probe; transformers < 5.18 stamps _commit_hash instead.
         resolved = _resolved_revision(model_name, revision, token, local_files_only)
-        if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
-            commit = resolved.resolved
-        elif isinstance(revision, str) and _COMMIT_HASH_RE.fullmatch(revision):
-            commit = revision
-        else:
-            commit = getattr(model_config, "_commit_hash", None)
-        if not isinstance(commit, str) or not _COMMIT_HASH_RE.fullmatch(commit):
-            return None
-        from huggingface_hub import try_to_load_from_cache, _CACHED_NO_EXIST
+        commit = _pinned_commit(resolved) or getattr(model_config, "_commit_hash", None)
         from peft.utils import CONFIG_NAME
 
-        if try_to_load_from_cache(model_name, CONFIG_NAME, revision = commit) is not _CACHED_NO_EXIST:
+        if not _cached_as_missing(model_name, CONFIG_NAME, commit):
             return None
     except Exception:
         return None
     return ValueError(f"Can't find '{CONFIG_NAME}' at '{model_name}'")
+
+
+def _pinned_commit(revision):
+    if _ResolvedRevision is not None and isinstance(revision, _ResolvedRevision):
+        return revision.resolved
+    if isinstance(revision, str) and _COMMIT_HASH_RE.fullmatch(revision):
+        return revision
+    return None
+
+
+def _probed_adapter_commit(
+    adapter_name,
+    revision,
+    token = None,
+    local_files_only = False,
+    cache_dir = None,
+):
+    """The commit this load looked up for the adapter, so its files come from it; `revision` if the Hub did not answer (their errors then say why)."""
+    if (
+        local_files_only
+        or not isinstance(adapter_name, str)
+        or _env_says_offline()
+        or os.path.exists(adapter_name)
+    ):
+        return revision
+    if _hub_resolve_revision is not None:
+        # Also records the ref in the caller's cache_dir, which a later offline load follows.
+        return (
+            _pinned_commit(_confirmed_revision(adapter_name, revision, token, cache_dir = cache_dir))
+            or revision
+        )
+    if cache_dir is not None:
+        return revision
+    try:
+        # transformers < 5.18: the PeftConfig probe has just recorded what the ref points to, if the Hub answered it.
+        from huggingface_hub import try_to_load_from_cache
+
+        path = try_to_load_from_cache(adapter_name, "adapter_config.json", revision = revision)
+        commit = _pinned_commit(os.path.basename(os.path.dirname(path)))
+        return commit if commit == _load_model_info(adapter_name, revision, token).sha else revision
+    except Exception:
+        return revision
+
+
+def _cached_as_missing(
+    repo_id,
+    filename,
+    revision,
+    cache_dir = None,
+):
+    """True if the cache records a 404 for the file at this full commit hash, which cannot gain it. Any other ref can."""
+    commit = _pinned_commit(revision)
+    if commit is None:
+        return False
+    try:
+        from huggingface_hub import try_to_load_from_cache, _CACHED_NO_EXIST
+        found = try_to_load_from_cache(repo_id, filename, revision = commit, cache_dir = cache_dir)
+    except Exception:
+        return False
+    return found is _CACHED_NO_EXIST
+
+
+# model_info may cut a longer file list.
+_LISTING_TRUST_LIMIT = 1000
+
+
+def _model_info_key(api, repo_id, revision, token):
+    from huggingface_hub import constants, get_token
+
+    token = getattr(api, "token", None) if token is None else token
+    if token is True or (token is None and not constants.HF_HUB_DISABLE_IMPLICIT_TOKEN):
+        token = get_token()
+    return (
+        "model_info",
+        api.endpoint,
+        repo_id,
+        token,
+        _pinned_commit(revision) or revision or "main",
+    )
+
+
+def _load_model_info(
+    repo_id,
+    revision = None,
+    token = None,
+    api = None,
+    ask = None,
+):
+    """model_info, asked once per load for a repo, ref and token. An error is raised and not kept."""
+    if api is None:
+        from huggingface_hub import HfApi
+        api = HfApi()
+    ask = ask or api.model_info
+    memo = _load_memo()
+    if memo is None or _env_says_offline():
+        return ask(repo_id, revision = revision, token = token)
+    key = _model_info_key(api, repo_id, revision, token)
+    if key in memo:
+        return memo[key]
+    info = ask(repo_id, revision = revision, token = token)
+    sha, commit = getattr(info, "sha", None), _pinned_commit(revision)
+    # huggingface_hub asks for a ResolvedRevision by its branch, which may have moved on.
+    if commit is None or commit == sha:
+        memo[key] = info
+    if isinstance(sha, str):
+        memo.setdefault((*key[:-1], sha), info)
+    return info
+
+
+def _load_repo_files(
+    repo_id,
+    revision = None,
+    token = None,
+    api = None,
+):
+    memo = _load_memo()
+    if memo is None or _env_says_offline():
+        return None
+    if api is None:
+        from huggingface_hub import HfApi
+        api = HfApi()
+    info = memo.get(_model_info_key(api, repo_id, revision, token))
+    siblings = getattr(info, "siblings", None)
+    if not siblings or len(siblings) >= _LISTING_TRUST_LIMIT:
+        return None
+    return [sibling.rfilename for sibling in siblings]
+
+
+def _share_transformers_model_info():
+    try:
+        from transformers.utils import hub
+        api = hub.hf_api()
+    except Exception:
+        return
+    stock = type(api)
+    if getattr(stock, "_unsloth_one_listing", False):
+        return
+
+    def shareable(options, *known):
+        return _load_memo() is not None and not any(
+            value not in (None, False) for name, value in options.items() if name not in known
+        )
+
+    class LoadHfApi(stock):
+        _unsloth_one_listing = True
+
+        def model_info(self, repo_id, *args, **options):
+            ask = super().model_info
+            if args or not shareable(options, "revision", "token"):
+                return ask(repo_id, *args, **options)
+            where = options.get("revision"), options.get("token")
+            return _load_model_info(repo_id, *where, api = self, ask = ask)
+
+        def list_repo_files(self, repo_id, *args, **options):
+            if not args and shareable(options, "revision", "token", "repo_type"):
+                if options.get("repo_type") in (None, "model"):
+                    where = options.get("revision"), options.get("token")
+                    files = _load_repo_files(repo_id, *where, api = self)
+                    if files is not None:
+                        return files
+            return super().list_repo_files(repo_id, *args, **options)
+
+        def list_repo_tree(
+            self,
+            repo_id,
+            path_in_repo = None,
+            *args,
+            **options,
+        ):
+            # Only the chat template folder: any other missing path stays the Hub's own error.
+            if path_in_repo == "additional_chat_templates" and not args:
+                if options.get("repo_type") in (None, "model"):
+                    where = options.get("revision"), options.get("token")
+                    files = _load_repo_files(repo_id, *where, api = self)
+                    if files is not None and not any(f.startswith(path_in_repo) for f in files):
+                        return iter(())
+            return super().list_repo_tree(repo_id, path_in_repo, *args, **options)
+
+        def __reduce_ex__(self, protocol):
+            # A pickle or a copy is a plain one. Protocol 1: from 2 on pickle checks that the class is this one.
+            plain = object.__new__(stock)
+            plain.__dict__.update(self.__dict__)
+            return plain.__reduce_ex__(1)
+
+    for name in ("__module__", "__name__", "__qualname__"):
+        setattr(LoadHfApi, name, getattr(stock, name))
+    try:
+        api.__class__ = LoadHfApi
+    except TypeError:
+        pass  # a caller's own object that cannot take it
+
+
+_share_transformers_model_info()
 
 
 _TOKEN_FROM_KWARGS = object()
@@ -2577,9 +2829,10 @@ def _kwargs_with_resolved_revision(
     model_name,
     kwargs,
     token = _TOKEN_FROM_KWARGS,
+    resolve = _resolved_revision,
 ):
     revision = kwargs.get("revision")
-    resolved = _resolved_revision(
+    resolved = resolve(
         model_name,
         revision,
         token = kwargs.get("token") if token is _TOKEN_FROM_KWARGS else token,
@@ -2592,13 +2845,21 @@ def _kwargs_with_resolved_revision(
 
 
 def _memo_config_probe(loader, model_name, **kwargs):
-    memo = _LOAD_PROBE_MEMO.get()
-    # Keyed on the owning class: import_fixes wraps AutoConfig.from_pretrained; PeftConfig keeps the plain ref.
+    memo = _load_memo()
+    # Module from the owning class, not the loader: import_fixes wraps AutoConfig.from_pretrained.
     owner = getattr(loader, "__self__", loader)
-    pin = (getattr(owner, "__module__", None) or "").startswith("transformers.")
+    module = getattr(owner, "__module__", None) or ""
+    pin = module.startswith(("transformers.", "peft."))
+    # transformers falls back to the disk cache by itself; PEFT would only say that the file is missing.
+    resolve = _confirmed_revision if module.startswith("peft.") else _resolved_revision
     if memo is None or kwargs.get("trust_remote_code") or not isinstance(model_name, str):
         return loader(
-            model_name, **(_kwargs_with_resolved_revision(model_name, kwargs) if pin else kwargs)
+            model_name,
+            **(
+                _kwargs_with_resolved_revision(model_name, kwargs, resolve = resolve)
+                if pin
+                else kwargs
+            ),
         )
     if kwargs.get("cache_dir", 0) is None:
         kwargs.pop("cache_dir")
@@ -2615,7 +2876,12 @@ def _memo_config_probe(loader, model_name, **kwargs):
         return copy.deepcopy(result)
     try:
         result = loader(
-            model_name, **(_kwargs_with_resolved_revision(model_name, kwargs) if pin else kwargs)
+            model_name,
+            **(
+                _kwargs_with_resolved_revision(model_name, kwargs, resolve = resolve)
+                if pin
+                else kwargs
+            ),
         )
     except ImportError:
         raise
@@ -2662,6 +2928,22 @@ def get_model_name(
         # Some bad names (the -unsloth-bnb-4bit dynamic quants) are keys of the mappers, not values, so the resolver returns None and the remap above is skipped; remap the input name directly.
         new_model_name = BAD_MAPPINGS[model_name.lower()]
     _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
+
+    if (
+        load_in_fp8 != False
+        and type(new_model_name) is str
+        and new_model_name.lower() != str(model_name).lower()
+        and (
+            os.path.isdir(model_name)
+            or (
+                (local_files_only or _env_says_offline())
+                and _complete_in_cache(model_name, cache_dir, revision)
+                and not _complete_in_cache(new_model_name, cache_dir)
+            )
+        )
+    ):
+        # A local folder of that name, or an offline machine that holds only the 16bit repo: convert those weights.
+        new_model_name = str(model_name)
 
     if (
         load_in_4bit
@@ -2884,18 +3166,15 @@ class _CheckpointSlices:
     ):
         f, base, header = self._file(self.files_of[key])
         info = header[key]
-        dtype = {
-            "BF16": torch.bfloat16,
-            "F16": torch.float16,
-            "F32": torch.float32,
-            "U8": torch.uint8,
-        }[info["dtype"]]
+        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+
+        dtype = _SAFETENSORS_DTYPES[info["dtype"]]
         start, end = info["data_offsets"]
         if values is not None:
             end = min(end, start + values * dtype.itemsize)
         f.seek(base + start)
         tensor = torch.frombuffer(bytearray(f.read(end - start)), dtype = dtype)
-        return tensor if dtype == torch.uint8 else tensor.float()
+        return tensor.float() if dtype.is_floating_point else tensor
 
     def text_norm(self):
         return self.read(
@@ -3015,6 +3294,36 @@ def _private_fp8_cache_dir():
     return directory
 
 
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
+    from ._meta_init import init_empty_weights_no_alloc
+    from ._utils import resolve_remote_code_model_class
+
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    # from_config cannot take a token or revision for remote code.
+    is_remote, remote_class = resolve_remote_code_model_class(
+        auto_model, config, model_name, trust_remote_code, **hub_kwargs
+    )
+    if is_remote and remote_class is None:
+        return None  # from_pretrained reports why
+    with init_empty_weights_no_alloc():
+        model = (
+            remote_class._from_config(config)
+            if is_remote
+            else auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        )
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+    ]
+    return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3061,11 +3370,15 @@ def _offline_quantize_to_fp8(
             is_vlm = False
 
     temp_dir = _private_fp8_cache_dir()
+    if text_config is not None:
+        # Own folder: earlier copies kept the whole model's weight names and do not load. The copy's name is read elsewhere.
+        temp_dir = os.path.join(temp_dir, "text")
+        os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
     # Cache text-only and full-VLM artifacts separately so neither reuses the other (#5816).
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    cache_name += "-" + _fp8_source_digest(source, revision, token)
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3081,8 +3394,6 @@ def _offline_quantize_to_fp8(
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
-        qconfig = _get_torchao_fp8_config(fp8_mode)
-        qconfig = TorchAoConfig(qconfig)
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
         device_map = (
@@ -3091,9 +3402,9 @@ def _offline_quantize_to_fp8(
             else "auto"
         )
         load_kwargs = dict(
-            torch_dtype = "auto",
+            # torchao converts while loading: its row mode takes bfloat16 only, and "auto" keeps a float32 / float16 repo.
+            torch_dtype = torch.bfloat16,
             device_map = device_map,
-            quantization_config = qconfig,
             trust_remote_code = trust_remote_code,
         )
         if text_config is not None:
@@ -3101,6 +3412,16 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        skips = None
+        if fp8_mode == "block":
+            skips = _fp8_block_skips(
+                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+            )
+        qconfig = TorchAoConfig(
+            _get_torchao_fp8_config(fp8_mode),
+            **({"modules_to_not_convert": skips} if skips else {}),
+        )
+        load_kwargs["quantization_config"] = qconfig
         with sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
@@ -3118,7 +3439,13 @@ def _offline_quantize_to_fp8(
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
-            model.save_pretrained(partial, safe_serialization = False)
+            names = {}
+            if text_config is not None and (
+                "save_original_format" in inspect.signature(model.save_pretrained).parameters
+            ):
+                # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
+                names["save_original_format"] = False
+            model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
@@ -3135,7 +3462,38 @@ def _offline_quantize_to_fp8(
     return new_model_name
 
 
-FP8_SOURCE_FILE = "unsloth_fp8_source.json"
+def _fp8_source_version(
+    source,
+    revision = None,
+    token = None,
+):
+    """Changes with the weights behind `source`: a model saved to the same folder again, or a repo's new commit,
+    must not load the FP8 copy of the old weights."""
+    if not os.path.isdir(source):
+        from transformers.utils import cached_file
+
+        # Not config._commit_hash: Transformers 4.57 leaves it None for Qwen2.5-VL. The cache path names the commit.
+        try:
+            path = cached_file(source, "config.json", revision = revision, token = token)
+        except OSError:
+            return ""
+        commit = re.search(r"[\\/]snapshots[\\/]([^\\/]+)[\\/]", path or "")
+        return f"\n{commit.group(1)}" if commit else ""
+    files = []
+    for entry in os.scandir(source):
+        if entry.name.endswith((".safetensors", ".bin", ".json", ".py")) and entry.is_file():
+            info = entry.stat()
+            files.append((entry.name, info.st_size, info.st_mtime_ns))
+    return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
+
+
+def _fp8_source_digest(
+    source,
+    revision = None,
+    token = None,
+):
+    version = _fp8_source_version(source, revision, token)
+    return hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
 
 
 def _record_fp8_source(artifact, source, revision):
@@ -3154,6 +3512,23 @@ def _record_fp8_source(artifact, source, revision):
         print(f"Unsloth: could not record the fp8 source of {artifact} ({error}).")
 
 
+def fp8_source_checkpoint(artifact, token = None):
+    """The 16-bit source of an fp8 artifact; None if unrecorded, a pinned revision, or no longer the converted weights."""
+    try:
+        with open(os.path.join(artifact, FP8_SOURCE_FILE), encoding = "utf-8") as f:
+            record = json.load(f)
+        source = record.get("model_name")
+        if not source or record.get("revision") is not None:
+            return None
+        return (
+            source
+            if _fp8_source_digest(source, token = token) in os.path.basename(artifact)
+            else None
+        )
+    except (OSError, ValueError):
+        return None
+
+
 def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
     """True when no pre-quantized FP8 repo was mapped and vLLM won't quantize it on the fly."""
     if resolved_name is not None and str(resolved_name).lower() != str(requested_name).lower():
@@ -3163,6 +3538,41 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
     import vllm
 
     return Version(vllm.__version__) < Version("0.12.0")
+
+
+def _adapter_fp8_source(
+    adapter_name,
+    peft_config,
+    load_in_fp8,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    named = peft_config.base_model_name_or_path
+    source = resolve_adapter_fp8_base(adapter_name, named)
+    if source is not None:
+        peft_config.base_model_name_or_path = source["model_name"]
+        return source
+    if (
+        load_in_fp8 == False
+        and not os.path.isdir(adapter_name)
+        and getattr(peft_config, "revision", None) is None
+    ):
+        return None
+    from .._gguf_load import _adapter_config
+
+    record, _ = _adapter_config(
+        adapter_name, token, revision, cache_dir, local_files_only, filename = ADAPTER_BASE_RECORD
+    )
+    # An older record can lie in a folder that another adapter was saved to since.
+    if (
+        not record
+        or record.get("model_name") != named
+        or record.get("load_in_fp8") not in (True, False, "block")
+    ):
+        return None
+    return {"revision": None, **record}
 
 
 def _drop_fp8_dequantize_conversions(model):
@@ -3508,7 +3918,7 @@ def _fp8_checkpoint_is_prequantized(
 
 def _first_fp8_notice_of_this_load(model_name):
     """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if memo is None:
         return True
     key = ("fp8_not_applied_notice", str(model_name))
@@ -3564,6 +3974,14 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
+def _float8_tensor_linear(X, weight, bias):
+    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
+    from ..kernels.utils import Float8Tensor, float8_block_linear
+
+    out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
+    return torch.nn.functional.linear(X, weight, bias) if out is None else out
+
+
 class _Float8TensorLinear(torch.autograd.Function):
     """torchao's Float8Tensor linear has no backward, so a LoRA layer Unsloth's kernels do not take (a biased Qwen2 q_proj, FastModel's PEFT path) failed in backward."""
 
@@ -3571,7 +3989,7 @@ class _Float8TensorLinear(torch.autograd.Function):
     def forward(ctx, X, weight, bias):
         ctx.weight = weight
         ctx.bias_needs_grad = bias is not None and bias.requires_grad
-        return torch.nn.functional.linear(X, weight, bias)
+        return _float8_tensor_linear(X, weight, bias)
 
     @staticmethod
     def backward(ctx, dY):
@@ -3584,7 +4002,9 @@ def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's own (backward-less) path, so it errors instead of silently getting no gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
         return _Float8TensorLinear.apply(input, self.weight, self.bias)
-    return torch.nn.functional.linear(input, self.weight, self.bias)
+    if self.weight.requires_grad:
+        return torch.nn.functional.linear(input, self.weight, self.bias)
+    return _float8_tensor_linear(input, self.weight, self.bias)
 
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
@@ -3594,7 +4014,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         if type(module) is torch.nn.Linear and isinstance(
             getattr(weight, "data", weight), Float8Tensor
         ):
-            module.forward = types.MethodType(_float8_tensor_linear_forward, module)
+            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
+            slots = module.__dict__
+            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
+            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -3924,7 +4347,8 @@ def _route_compressed_tensors_fp8_to_unsloth(
         scheme = getattr(module, "quantization_scheme", None)
         if scheme is None or getattr(scheme, "weights", None) is None:
             continue
-        if module is lm_head:
+        # A packed embedding table (Gemma 4 E2B / E4B) must not cost the attention layers their FP8 kernels.
+        if module is lm_head or isinstance(module, torch.nn.Embedding):
             decompress.append(module)
             continue
         block = None
@@ -3947,7 +4371,8 @@ def _route_compressed_tensors_fp8_to_unsloth(
                 for module in decompress:
                     _decompress_like_a_full_load(module)
                     _remove_same_device_compressed_tensors_offload(module)
-        except Exception:
+        except Exception as e:
+            _raise_out_of_memory(e)
             return 0
     converted = 0
     compute_dtype = _fp8_dequant_target_dtype(model)
@@ -4194,6 +4619,10 @@ def _decompress_like_a_full_load(module, dense = None):
     except ImportError:
         decompress_module = None  # compressed-tensors < 0.13
     with torch.inference_mode(False), torch.no_grad():
+        if dense is None and _is_packed_int8_embedding(module):
+            # Its cache would keep the packed table alive on the card.
+            _remove_same_device_compressed_tensors_offload(module)
+            dense = _decode_packed_int8_embedding(module)
         if dense is not None:
             module._parameters.pop("weight_packed", None)
             module.weight = torch.nn.Parameter(dense, requires_grad = False)
@@ -4219,6 +4648,71 @@ def _decompress_like_a_full_load(module, dense = None):
         ct_config.ignore = []
     if name not in ct_config.ignore:
         ct_config.ignore.append(name)
+
+
+def _is_packed_int8_embedding(module):
+    """The `embed_tokens_per_layer` of the Gemma 4 E2B / E4B NVFP4 files: int8 codes in int32 words, a scale per row."""
+    weights = getattr(getattr(module, "quantization_scheme", None), "weights", None)
+    if weights is None or not isinstance(module, torch.nn.Embedding):
+        return False
+    packed, scale, shape = (
+        getattr(module, name, None) for name in ("weight_packed", "weight_scale", "weight_shape")
+    )
+    return (
+        all(isinstance(t, torch.Tensor) for t in (packed, scale, shape))
+        and str(getattr(weights.type, "value", weights.type)) == "int"
+        and weights.num_bits == 8
+        and weights.symmetric
+        and packed.device.type != "meta"
+        and packed.dtype == torch.int32
+        and packed.dim() == 2
+        and scale.is_floating_point()
+        and tuple(scale.shape) == (packed.shape[0], 1)
+        and int(shape[0]) == packed.shape[0]
+    )
+
+
+_EMBEDDING_DECODE_VALUES = 64 << 20
+
+
+def _decode_packed_int8_embedding(module):
+    """The table in its scale's dtype, a block of rows at a time. compressed-tensors decodes it in one float32 piece:
+    10.5 GiB for E4B, more than a 16 GB card has left. Where the packed and the decoded table do not fit the card
+    together, the packed one is read from host RAM."""
+    packed, scale = module.weight_packed.data, module.weight_scale.data
+    rows, columns = (int(n) for n in module.weight_shape)
+    device, dtype = packed.device, scale.dtype
+    if device.type == "cuda":
+        from ._utils import usable_cuda_bytes
+        room = rows * columns * dtype.itemsize + 8 * _EMBEDDING_DECODE_VALUES
+        if usable_cuda_bytes(device) < room:
+            packed = packed.cpu()
+            module._parameters.pop("weight_packed", None)
+            clean_gpu_cache()
+    try:
+        weight = torch.empty((rows, columns), dtype = dtype, device = device)
+    except torch.cuda.OutOfMemoryError as error:
+        name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
+        size = rows * columns * dtype.itemsize / 2**30
+        raise torch.cuda.OutOfMemoryError(
+            f"`{name}` needs {size:.2f} GiB in 16-bit. {error}"
+        ) from error
+    step = max(_EMBEDDING_DECODE_VALUES // max(columns, 1), 1)
+    for start in range(0, rows, step):
+        block = slice(start, min(start + step, rows))
+        codes = packed[block].to(device).contiguous().view(torch.uint8)[:, :columns]
+        # Stored with 128 added. A float32 product of 8-bit factors is exact, so this rounds once.
+        weight[block] = codes.to(torch.float32).sub_(128).mul_(scale[block].to(torch.float32))
+    return weight
+
+
+def _raise_out_of_memory(error):
+    """A layer decoded halfway leaves a model that fails later and elsewhere: stop at the cause."""
+    if isinstance(error, torch.cuda.OutOfMemoryError):
+        raise torch.cuda.OutOfMemoryError(
+            "Unsloth: not enough GPU memory to decode the quantized layers of this checkpoint after loading it. "
+            f"Free GPU memory or use a card with more. {error}"
+        ) from error
 
 
 def _dequantize_in_place_without_compressed_tensors(module):
@@ -4369,6 +4863,10 @@ def _dequantize_routed_linear_(module):
     if isinstance(module, _UnslothNVFP4Linear):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
+        if "_unsloth_fp8_lora" in module.__dict__:
+            # As in _UnslothNVFP4Linear.dequantize_: the int8 base's master comes back before the layer goes dense.
+            from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+            detach_fp8_lora_base(module)
         module.__dict__.pop("forward", None)
         module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
@@ -4409,6 +4907,33 @@ _NATIVE_FP8_SCALE_NAMES = (
 )
 
 
+def _become_dense_linear(module, weight):
+    if not hasattr(module, "_hf_hook"):
+        module.__dict__.pop("forward", None)
+    old = module.__dict__.get("_old_forward")
+    hooked = old is not None and getattr(old, "__func__", None) is type(module).forward
+    module.__class__ = torch.nn.Linear
+    if hooked:
+        module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
+    module.weight = torch.nn.Parameter(weight, requires_grad = False)
+
+
+def _dequantize_bnb_linear_(module):
+    from peft.utils.integrations import dequantize_module_weight
+    from .llama import _keep_input_dtype
+
+    weight, bias = module.weight, module.bias
+    dtype = bias.dtype if bias is not None else getattr(module, "compute_dtype", None)
+    # bnb_4bit_quant_storage can hold the packed codes in a float dtype.
+    unpacked = weight.is_floating_point() and getattr(weight, "quant_state", None) is None
+    dense = weight.data if unpacked else dequantize_module_weight(module).data
+    # The int8 `state` holds the packed weight, and PEFT would copy it along.
+    for name in ("state", "quant_state"):
+        module.__dict__.pop(name, None)
+    _become_dense_linear(module, dense.to(dtype or torch.float32))
+    _keep_input_dtype(module)
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -4442,16 +4967,15 @@ def _densify_packed_for_modules_to_save(module):
                 for name in _NATIVE_FP8_SCALE_NAMES:
                     sub._parameters.pop(name, None)
                     sub._buffers.pop(name, None)
-                if not hasattr(sub, "_hf_hook"):
-                    sub.__dict__.pop("forward", None)
-                old = sub.__dict__.get("_old_forward")
-                hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
-                sub.__class__ = torch.nn.Linear
-                if hooked:
-                    sub._old_forward = types.MethodType(torch.nn.Linear.forward, sub)
-                sub.weight = torch.nn.Parameter(dense, requires_grad = False)
+                _become_dense_linear(sub, dense)
                 count += 1
                 continue
+        if type(weight).__name__ in ("Params4bit", "Int8Params") and isinstance(
+            sub, torch.nn.Linear
+        ):
+            _dequantize_bnb_linear_(sub)
+            count += 1
+            continue
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype
@@ -4630,6 +5154,7 @@ def _route_compressed_tensors_nvfp4_to_unsloth(model):
                     _decompress_like_a_full_load(module)
                     _remove_same_device_compressed_tensors_offload(module)
         except Exception as e:
+            _raise_out_of_memory(e)
             print(f"Unsloth: could not decompress the non-NVFP4 compressed-tensors layers ({e}).")
             return 0
     for module in nvfp4:
@@ -5196,6 +5721,8 @@ def _decompress_compressed_tensors_model(model):
         return True
 
     def _decompress(module, *args):
+        for embedding in [m for m in module.modules() if _is_packed_int8_embedding(m)]:
+            _decompress_like_a_full_load(embedding)
         with torch.inference_mode(False), torch.no_grad():
             compressor.decompress_model(module)
         _remove_same_device_compressed_tensors_offload(module)
@@ -5216,6 +5743,7 @@ def _decompress_compressed_tensors_model(model):
     try:
         _decompress(model)
     except Exception as e:
+        _raise_out_of_memory(e)
         print(f"Unsloth: could not decompress the compressed-tensors checkpoint after load: {e}")
         return False
     return True
@@ -5723,25 +6251,54 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously)."""
+    tensors on the card faster than they are quantized."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
         with gguf_packed_load():
             yield
         return
-    if (
-        quantization_config is None
-        or getattr(model_config, "quantization_config", None) is not None
-        or _ASYNC_LOAD_ENV in os.environ
-    ):
+    with keep_compile_settings():
+        if (
+            quantization_config is None
+            or getattr(model_config, "quantization_config", None) is not None
+            or _ASYNC_LOAD_ENV in os.environ
+        ):
+            yield
+            return
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+        try:
+            yield
+        finally:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+
+
+@contextlib.contextmanager
+def keep_compile_settings():
+    """Restore torch.compile settings torchao changes process-wide; left on, the first training step takes minutes."""
+    try:
+        from torch._inductor import config
+    except ImportError:
         yield
         return
-    os.environ[_ASYNC_LOAD_ENV] = "1"
+    names = (
+        "coordinate_descent_tuning",
+        "coordinate_descent_check_all_directions",
+        "force_fuse_int_mm_with_mul",
+        "fx_graph_cache",
+    )
+    before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    precision = (
+        torch.get_float32_matmul_precision()
+    )  # older torchao (0.16) lowers it to "high" as well
     try:
         yield
     finally:
-        os.environ.pop(_ASYNC_LOAD_ENV, None)
+        if torch.get_float32_matmul_precision() != precision:
+            torch.set_float32_matmul_precision(precision)
+        for name, value in before.items():
+            if getattr(config, name) != value:
+                setattr(config, name, value)
 
 
 def gptq_trainable_quantization_config(model_config, user_quantization_config):
@@ -5909,6 +6466,10 @@ def check_and_disable_bitsandbytes_loading(
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 
+    if str(quant_method).lower() == "modelopt_mixed":
+        from .modelopt_nvfp4 import use_one_modelopt_name
+        quant_method = use_one_modelopt_name(model_config)
+
     if str(quant_method).lower() in ("compressed-tensors", "compressed_tensors", "sparseml"):
         from .mxfp4_compressed_linear import install_compressed_tensors_keep_packed
 
@@ -5946,6 +6507,14 @@ def check_and_disable_bitsandbytes_loading(
         from .modelopt_fp8 import arm_modelopt_fp8_loading
         if arm_modelopt_fp8_loading(model_config, verbose = verbose) is not None:
             quant_method = "fp8"
+
+    if str(quant_method).lower() == "fp8":
+        from ._fp8_turned_experts import install_fp8_turned_experts
+
+        install_fp8_turned_experts()
+        from .nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
+        install_nvfp4_experts_as_mxfp4()
 
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
     if allow_fp8_to_nf4 and str(quant_method).lower() == "fp8":
@@ -6041,6 +6610,17 @@ def _bin_dtypes(path):
     return {k: str(v.dtype) for k, v in state_dict.items() if isinstance(v, torch.Tensor)}
 
 
+def _read_safetensors_header_dtypes(f):
+    import json
+    import struct
+
+    (size,) = struct.unpack("<Q", f.read(8))
+    if size > 100_000_000:  # safetensors' own header limit
+        raise ValueError("invalid safetensors header size")
+    header = json.loads(f.read(size))
+    return {k: v.get("dtype") for k, v in header.items() if k != "__metadata__"}
+
+
 def _hub_safetensors_header_dtypes(
     repo_id,
     filename,
@@ -6048,15 +6628,11 @@ def _hub_safetensors_header_dtypes(
     token = None,
 ):
     """Range-reads one safetensors header from the Hub (never the tensor bytes)."""
-    import json
-    import struct
     from huggingface_hub import HfFileSystem
 
     fs = HfFileSystem(token = token)
     with fs.open(f"{repo_id}/{filename}", "rb", revision = revision, block_size = 0) as f:
-        (size,) = struct.unpack("<Q", f.read(8))
-        header = json.loads(f.read(size))
-    return {k: v.get("dtype") for k, v in header.items() if k != "__metadata__"}
+        return _read_safetensors_header_dtypes(f)
 
 
 def _hub_live_commit(
@@ -6074,6 +6650,68 @@ def _hub_live_commit(
         return HfApi(token = token).model_info(repo_id, revision = revision).sha or None
     except Exception:
         return None
+
+
+def _load_commit(
+    model_name,
+    revision = None,
+    token = None,
+    cache_dir = None,
+):
+    memo = _load_memo()
+    if memo is None or _env_says_offline():
+        return None
+    resolved = _resolved_revision(model_name, revision, token, cache_dir = cache_dir)
+    if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
+        return resolved.resolved
+    # transformers < 5.18 resolves no revision itself.
+    key = ("load_commit", model_name, revision, token)
+    if key not in memo:
+        commit = _hub_live_commit(model_name, revision, token)
+        if commit is None:
+            return None
+        memo[key] = commit
+    return memo[key]
+
+
+def _cached_safetensors_repo_dtypes(
+    model_name,
+    commit,
+    token = None,
+    cache_dir = None,
+):
+    from huggingface_hub import _CACHED_NO_EXIST, file_exists, try_to_load_from_cache
+
+    def cached(filename):
+        return try_to_load_from_cache(model_name, filename, cache_dir = cache_dir, revision = commit)
+
+    def header(path):
+        with open(path, "rb") as f:
+            return _read_safetensors_header_dtypes(f)
+
+    single = cached("model.safetensors")
+    if isinstance(single, str):
+        return header(single)
+    index = cached("model.safetensors.index.json")
+    if not isinstance(index, str):
+        return None
+    weight_map = _index_weight_map(index)
+    out = dict.fromkeys(weight_map)
+    shards = sorted(set(weight_map.values()))
+    # An index can name paths outside the snapshot.
+    if not shards or any(_explicit_weights_filename(shard) != shard for shard in shards):
+        return None
+    paths = [cached(shard) for shard in shards]
+    if not all(isinstance(path, str) for path in paths):
+        return None
+    # model.safetensors outranks its index: uncached is not absent.
+    if single is not _CACHED_NO_EXIST and file_exists(
+        model_name, "model.safetensors", revision = commit, token = token
+    ):
+        return None
+    for path in paths:
+        out.update(header(path))
+    return out
 
 
 _ESCAPING_WEIGHTS_FILENAME = object()
@@ -6179,6 +6817,7 @@ def _checkpoint_tensor_dtypes(
                     raise _UnreadableCheckpointNames(path)
             return None
 
+        commit = None if local_files_only else _load_commit(model_name, revision, token, cache_dir)
         if (
             not local_files_only
             and not subfolder
@@ -6186,24 +6825,40 @@ def _checkpoint_tensor_dtypes(
             and st_single
             and explicit is None
         ):
-            try:
-                from huggingface_hub import get_safetensors_metadata
+            memo = _load_memo()
+            memo_key = ("checkpoint_tensor_dtypes", model_name, commit)
+            out = None
+            if commit is not None:
+                if memo_key in memo:
+                    return dict(memo[memo_key])
+                try:
+                    out = _cached_safetensors_repo_dtypes(model_name, commit, token, cache_dir)
+                except Exception:
+                    out = None
+            if out is None:
+                try:
+                    from huggingface_hub import get_safetensors_metadata
 
-                metadata = get_safetensors_metadata(model_name, revision = revision, token = token)
-                out = dict.fromkeys(metadata.weight_map)
-                for file_metadata in metadata.files_metadata.values():
-                    for name, info in file_metadata.tensors.items():
-                        out[name] = info.dtype
+                    metadata = get_safetensors_metadata(
+                        model_name, revision = commit or revision, token = token
+                    )
+                    out = dict.fromkeys(metadata.weight_map)
+                    for file_metadata in metadata.files_metadata.values():
+                        for name, info in file_metadata.tensors.items():
+                            out[name] = info.dtype
+                except Exception:
+                    out = None
+            if out is not None:
+                if commit is not None:
+                    memo[memo_key] = dict(out)
                 return out
-            except Exception:
-                pass
         from huggingface_hub import hf_hub_download
 
         hub = dict(revision = revision, subfolder = subfolder, cache_dir = cache_dir, token = token)
         if not local_files_only and not _env_says_offline():
             # Cached files of a moved branch are stale: look them up under the commit it names now
             # (a miss falls through to the live header read), as transformers' online resolver does.
-            live_commit = _hub_live_commit(model_name, revision, token)
+            live_commit = commit or _hub_live_commit(model_name, revision, token)
             if live_commit is not None:
                 hub["revision"] = live_commit
 
@@ -6434,6 +7089,12 @@ def _allow_torchao_perblock_safetensors():
         allowed.setdefault("PerBlock", PerBlock)
 
 
+def _allow_perblock_checkpoint(config):
+    """The same for a block FP8 checkpoint that torchao already converted and that is loaded by name."""
+    if _loaded_quant_method(config) == "torchao":
+        _allow_torchao_perblock_safetensors()
+
+
 def _get_fp8_mode_and_check_settings(
     load_in_fp8: Union[bool, str],
     fast_inference: bool,
@@ -6442,7 +7103,7 @@ def _get_fp8_mode_and_check_settings(
     load_in_8bit: bool = False,
     load_in_16bit: bool = False,
 ) -> str:
-    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either H100+ with torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
+    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either an NVIDIA GPU with FP8 cores (compute capability 8.9, or 9.0 with fast_inference) and torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
     assert load_in_fp8 is not False
     if load_in_fp8 is True:
         fp8_mode = "row"  # default
@@ -6465,14 +7126,21 @@ def _get_fp8_mode_and_check_settings(
                 "Unsloth: On the fly `load_in_fp8` on Intel XPU needs `fast_inference = False`."
             )
         min_torchao = "0.18.0"
-    elif not (
-        torch.cuda.is_available()
-        and torch.version.cuda
-        and torch.cuda.get_device_capability() >= (9, 0)
-    ):
-        raise ValueError(
-            "Unsloth: On the fly `load_in_fp8` requires H100 GPUs or after. Try `unsloth/Qwen3-8B` instead."
-        )
+    else:
+        capability = (0, 0)
+        if torch.cuda.is_available() and torch.version.cuda:
+            capability = tuple(torch.cuda.get_device_capability())
+        if capability < (8, 9):
+            raise ValueError(
+                "Unsloth: this GPU cannot multiply in FP8, so `load_in_fp8` cannot convert a model here. "
+                "Use `load_in_4bit = True`, or 16 bit with `load_in_4bit = False`."
+            )
+        if capability < (9, 0) and fast_inference:
+            raise ValueError(
+                "Unsloth: `load_in_fp8` with `fast_inference = True` cannot convert a model on this GPU. "
+                "Set `fast_inference = False`, load a model that has an FP8 repository, or use "
+                "`load_in_4bit = True`."
+            )
 
     if Version(torch.__version__) < Version("2.9.0"):
         raise ValueError(
@@ -6482,7 +7150,8 @@ def _get_fp8_mode_and_check_settings(
     # CUDA needs pytorch/ao#3158 (0.15.0); XPU was validated on 0.18.0.
     if importlib.util.find_spec("torchao") is None:
         raise ValueError(
-            "Unsloth: Please install torchao for on the fly float8 to work! Try `unsloth/Qwen3-8B` instead."
+            "Unsloth: On the fly `load_in_fp8` needs torchao, which is not installed. Install it with "
+            f"{torchao_install_hint()} Or load a model that has an FP8 repository, such as `unsloth/Qwen3-8B`."
         )
     import torchao
 
@@ -6494,6 +7163,9 @@ def _get_fp8_mode_and_check_settings(
             "Use `pip install --upgrade --force-reinstall torchao`"
         )
     _allow_torchao_perblock_safetensors()
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()  # else save_pretrained of the loaded model stops on transformers 5
 
     if fp8_mode == "row" and load_in_fp8 is True and DEVICE_TYPE_TORCH != "xpu":
         # torchao's per-row GEMM is torch's row-wise _scaled_mm, which the Windows wheels do not ship; the

@@ -552,3 +552,43 @@ def test_cpu_backend_exports_add_new_tokens():
     assert probe["tokenizer_len"] == 7
     assert probe["embed_rows"] == probe["head_rows"] == 7
     assert probe["new_ids"] == [5, 6]
+
+
+_AUDIO_PROBE = r"""
+import io, sys, wave
+import torch
+
+real = torch.ops.load_library
+
+def load(path):
+    if "torchcodec" in str(path):
+        raise OSError(f"Could not load this library: {path}")
+    return real(path)
+
+torch.ops.load_library = load
+import unsloth
+assert "unsloth._cpu_init" in sys.modules
+from datasets import Audio, Dataset
+
+wav = io.BytesIO()
+with wave.open(wav, "wb") as out:
+    out.setparams((1, 2, 16000, 0, "NONE", ""))
+    out.writeframes(bytes(3200))
+rows = Dataset.from_dict({"audio": [{"path": "a.wav", "bytes": wav.getvalue()}]})
+print("SAMPLES", len(rows.cast_column("audio", Audio())[0]["audio"]["array"]))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_decodes_audio_when_torchcodec_cannot_load():
+    pytest.importorskip("soundfile")
+    pytest.importorskip("torchcodec")
+    env = {
+        **os.environ,
+        "UNSLOTH_FORCE_CPU": "1",
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), os.environ.get("PYTHONPATH")])),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", _AUDIO_PROBE], capture_output = True, text = True, env = env, timeout = 1200
+    )
+    assert "SAMPLES 1600" in out.stdout, out.stderr[-3000:]
