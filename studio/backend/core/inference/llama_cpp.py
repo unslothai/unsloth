@@ -16735,7 +16735,6 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """UD-Q4_K_XL with MTP drafts in a plan that has the whole model on the card and so no expert cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -17423,8 +17422,7 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # A step that checks a few drafts runs fewer small GPU kernels: Qwen4 UD-Q4_K_XL writes 1.107x on an R9700 that holds the
-    # whole model. Beside an expert cache a full context leaves too little free memory for it. Windows was not measured.
+    # Beside an expert cache a full context leaves too little free memory; Windows is unmeasured.
     _PinOptIn(
         "GGML_HIP_STEP_FUSE",
         "UNSLOTH_HIP_STEP_FUSE",
