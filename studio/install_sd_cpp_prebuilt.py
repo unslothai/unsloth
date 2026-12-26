@@ -808,6 +808,42 @@ def _discard_superseded_binaries(root: Path, supplied: set[Path]) -> None:
             print(f"removed a superseded binary -> {found}", flush = True)
 
 
+_LIBRARY_RE = re.compile(r"\.(?:dll|dylib|so(?:\.\d+)*)$", re.IGNORECASE)
+
+
+def _library_stamps(root: Path) -> dict[Path, tuple[int, int, int]]:
+    stamps = {}
+    for path in root.rglob("*"):
+        if not _LIBRARY_RE.search(path.name):
+            continue
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            stamps[path] = (info.st_mtime_ns, info.st_size, info.st_ino)
+    return stamps
+
+
+def _discard_superseded_libraries(
+    root: Path, before: dict[Path, tuple[int, int, int]], supplied: list[str]
+) -> None:
+    """Libraries only the previous bundle had. Best effort, nothing loads them."""
+    now = _library_stamps(root)
+    keys = {_binary_key(root / name) for name in supplied if _LIBRARY_RE.search(name)}
+    freed = 0
+    for path, stamp in before.items():
+        if now.get(path) != stamp or _binary_key(path) in keys:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        freed += stamp[1]
+    if freed:
+        print(f"removed the previous build's libraries ({freed >> 20} MiB)", flush = True)
+
+
 def _locate_sd_server(root: Path) -> Optional[Path]:
     name = "sd-server.exe" if sys.platform == "win32" else "sd-server"
     for p in root.rglob(name):
@@ -1530,6 +1566,7 @@ def install(
         print("extracting ...", flush = True)
         with zipfile.ZipFile(archive) as zf:
             supplied = _archive_binary_paths(zf, target)
+            old_libraries = _library_stamps(target) if _may_own else {}
             # zipfile rewrites in place, so overwriting already counts as replacing.
             replacing = bool(supplied) and _tree_has_binaries(target)
             _safe_extractall(zf, target)
@@ -1541,6 +1578,7 @@ def install(
         if _may_own:
             replacing = True
             _discard_superseded_binaries(target, supplied)
+            _discard_superseded_libraries(target, old_libraries, zf.namelist())
     except SupersededBinaryError:
         raise
     except Exception as exc:  # noqa: BLE001 -- past the boundary, every failure is a mixed tree
