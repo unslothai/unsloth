@@ -2925,7 +2925,10 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
 
 
 def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
-    """Whether a few parts, each with a stretch of the question too rare for chance, together hold enough of it."""
+    """Whether a few parts together answer a question about several facts.
+
+    Each adds a stretch of neighbouring words of the question that is rarer than one part by chance;
+    together they beat a chance match at any place of the question and hold a good share of it."""
     if len(words) < 2 * _LATER_WORDS:
         return False
     with _word_parts_lock:
