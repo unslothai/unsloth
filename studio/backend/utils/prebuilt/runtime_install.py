@@ -45,7 +45,7 @@ _MAX_BYTES = 4 * 1024**2
 _ACTIONS = frozenset({"add", "update", "repair", "rollback"})
 _FIELDS = frozenset("job_id candidate_id action artifact_key artifact_digest catalog_version "
                     "expected_revision target_id expected_generation label retained_id "
-                    "binding phase sequence cancel_requested created_at".split())
+                    "binding phase sequence cancel_requested created_at review result".split())
 
 
 def _binding(session):
@@ -74,6 +74,22 @@ def _check_record(key, job):
         or not _text(job["created_at"], 64)
     ):
         raise ValueError("Invalid runtime install operation")
+    review = job["review"]
+    if review is not None:
+        if (type(review) is not dict or set(review) != {"canonical_root", "relative_executable", "bundle_digest"}
+            or not _text(review["canonical_root"], 4096) or not Path(review["canonical_root"]).is_absolute()
+            or not _text(review["relative_executable"], 240) or not _digest(review["bundle_digest"])):
+            raise ValueError("Invalid runtime candidate review")
+    if job["phase"] in {"awaiting_approval", "validating", "committing", "installed"} and review is None:
+        raise ValueError("Missing runtime candidate review")
+    result = job["result"]
+    if job["phase"] == "installed":
+        if (type(result) is not dict or set(result) != {"profile_id", "instance_id", "generation"}
+            or not profiles._uuid_key(result["profile_id"]) or result["instance_id"] != job["candidate_id"]
+            or not profiles._valid_generation(result["generation"])):
+            raise ValueError("Invalid runtime install result")
+    elif result is not None:
+        raise ValueError("Invalid runtime install result")
     if job["action"] == "add":
         if job["target_id"] is not None or job["expected_generation"] is not None or job["retained_id"] is not None:
             raise ValueError("Invalid runtime install target")
@@ -175,7 +191,7 @@ def reserve_job(session, *, action, artifact_key, artifact_digest, catalog_versi
                   catalog_version = catalog_version, expected_revision = expected_revision,
                   target_id = target_id, expected_generation = expected_generation, label = label,
                   retained_id = retained_id, binding = binding, phase = "confirmed", sequence = 0,
-                  cancel_requested = False, created_at = datetime.now(timezone.utc).isoformat())
+                  cancel_requested = False, created_at = datetime.now(timezone.utc).isoformat(), review = None, result = None)
     _check_record(job_id, record)
     stored, registry, jobs = _snapshot()
     _target(registry, record)
@@ -219,7 +235,7 @@ def advance_job(job_id, expected_sequence, phase):
     if type(expected_sequence) is not int or record["sequence"] != expected_sequence:
         raise RuntimeError("Runtime install state changed; refresh and try again")
     old = record["phase"]
-    if old in _TERMINAL or phase == "installed" or (phase not in _NEXT[old] and phase not in {"cancelled", "failed"}):
+    if old in _TERMINAL or phase in {"awaiting_approval", "validating", "committing", "installed"} or (phase not in _NEXT[old] and phase not in {"cancelled", "failed"}):
         raise ValueError("Invalid runtime install transition")
     if record["cancel_requested"] and phase not in {"cancelled", "failed"}:
         raise RuntimeError("Runtime install cancellation requested")
@@ -357,3 +373,170 @@ def worker_lock(root: Path, job_id: str):
         yield
     finally:
         os.close(fd)
+
+
+def _candidate_record(candidate):
+    return dict(canonical_root = candidate.canonical_root, relative_executable = candidate.relative_executable,
+                bundle_digest = candidate.bundle_digest)
+
+
+def _matching_release(record, release, catalog_version):
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    if (record["artifact_key"] != release.key or record["catalog_version"] != catalog_version
+        or record["artifact_digest"] != release_fingerprint(release, catalog_version)):
+        raise ValueError("Runtime install approval no longer matches catalog")
+
+
+def _active_job(job_id, release, catalog_version, phase, sequence = None):
+    stored, registry, jobs = _snapshot()
+    record = _find(jobs, job_id)
+    if record["cancel_requested"]:
+        raise RuntimeError("Runtime install cancellation requested")
+    if record["phase"] != phase or (sequence is not None and record["sequence"] != sequence):
+        raise RuntimeError("Runtime install state changed; refresh and try again")
+    profiles._check_environment_pin()
+    _target(registry, record)
+    _matching_release(record, release, catalog_version)
+    return stored, registry, jobs, record
+
+
+def _checked_candidate(root, record, release):
+    from utils.prebuilt.runtime_archive import verify_reviewed_bundle
+    path = Path(root) / "instances" / record["candidate_id"]
+    verify_reviewed_bundle(release, path)
+    candidate = profiles.inspect_local_bundle(str(path))
+    if (not isinstance(candidate, profiles.BundleCandidate) or candidate.canonical_root != str(path)
+        or candidate.relative_executable != release.executable or not _digest(candidate.bundle_digest)):
+        raise ValueError("Runtime candidate does not match reviewed release")
+    return candidate
+
+
+def _verify_retained(registry, record, candidate):
+    if record["action"] != "rollback":
+        if record["candidate_id"] in registry["instances"]:
+            raise ValueError("Runtime candidate instance is already registered")
+        return
+    retained = registry["instances"][record["retained_id"]]
+    if (retained["canonical_root"] != candidate.canonical_root
+        or retained["approved_relative_exe"] != candidate.relative_executable
+        or retained["bundle_digest"] != candidate.bundle_digest
+        or retained["validation_record"].get("artifact_digest") != record["artifact_digest"]):
+        raise ValueError("Retained runtime no longer matches verified instance")
+
+
+def prepare_candidate_review(root, job_id, release, *, catalog_version):
+    """Internal worker sets a review for exact inactive files. No probe/activation."""
+    with worker_lock(root, job_id):
+        _, _, jobs = _snapshot()
+        initial = _find(jobs, job_id)
+        phase = "verifying" if initial["action"] == "rollback" else "staged"
+        _, registry, _, record = _active_job(job_id, release, catalog_version, phase)
+        candidate = _checked_candidate(root, record, release)
+        _verify_retained(registry, record, candidate)
+        stored, _, jobs, latest = _active_job(job_id, release, catalog_version, phase, record["sequence"])
+        latest["review"] = _candidate_record(candidate)
+        latest["phase"] = "awaiting_approval"
+        latest["sequence"] += 1
+        _write(stored, jobs)
+        return _public(latest)
+
+
+def _publication(registry, record, candidate, release, evidence):
+    target = record["target_id"] or str(uuid.uuid4())
+    previous = registry["entries"].get(target)
+    generation = 1 if previous is None else previous["approval_generation"] + 1
+    history = [] if previous is None else list(previous["history"])
+    if previous is not None:
+        history.append(previous["active_instance_id"])
+    instance_id = record["candidate_id"]
+    _verify_retained(registry, record, candidate)
+    if record["action"] == "rollback":
+        history.remove(instance_id)
+    else:
+        registry["instances"][instance_id] = dict(
+            kind = "managed", owning_profile_uuid = target, canonical_root = candidate.canonical_root,
+            approved_relative_exe = candidate.relative_executable, bundle_digest = candidate.bundle_digest,
+            artifact_key_if_managed = record["artifact_key"],
+            validation_record = dict(source = "owner_approved_managed", artifact_digest = record["artifact_digest"],
+                catalog_version = record["catalog_version"], source_revision = release.source_revision,
+                reviewed_sequence = release.reviewed_sequence, platform = release.platform,
+                architecture = release.architecture, accelerator = release.accelerator,
+                device_families = list(release.device_families)),
+            validated_at = datetime.now(timezone.utc).isoformat(), last_probe = evidence,
+        )
+    registry["entries"][target] = dict(kind = "managed", label = record["label"] if previous is None else previous["label"],
+        approval_generation = generation, active_instance_id = instance_id, history = history)
+    registry["revision"] += 1
+    record["phase"] = "installed"
+    record["sequence"] += 1
+    record["result"] = dict(profile_id = target, instance_id = instance_id, generation = generation)
+
+
+def activate_candidate(session, root, job_id, release, *, catalog_version, expected_sequence,
+                       approved_digest, probe, credential_guard):
+    """Second owner confirmation. The native adapter is not enabled by this API.
+
+    The caller must resolve the current curated catalog, consume a bound preview,
+    and supply the real credential guard and selected-runtime probe adapter. Unit
+    tests use fake probes only. Do not take a DB transaction across probe work.
+    """
+    binding = _binding(session)
+    with worker_lock(root, job_id):
+        _, _, jobs = _snapshot()
+        initial = _find(jobs, job_id)
+        if initial["binding"] != binding:
+            raise PermissionError("Runtime install belongs to another UI session")
+        _matching_release(initial, release, catalog_version)
+        if (not _digest(approved_digest) or initial["review"] is None
+            or initial["review"]["bundle_digest"] != approved_digest):
+            raise ValueError("Runtime bundle approval does not match candidate review")
+        if initial["phase"] == "installed":
+            return _public(initial)
+        _, _, _, record = _active_job(job_id, release, catalog_version, "awaiting_approval", expected_sequence)
+        candidate = _checked_candidate(root, record, release)
+        if _candidate_record(candidate) != record["review"]:
+            raise ValueError("Runtime bundle changed after review")
+        with credential_guard():
+            stored, registry, jobs, record = _active_job(job_id, release, catalog_version, "awaiting_approval", expected_sequence)
+            _verify_retained(registry, record, candidate)
+            record["phase"] = "validating"
+            record["sequence"] += 1
+            _write(stored, jobs)
+        sequence = record["sequence"]
+        try:
+            # A separate recheck after durable state transition and immediately
+            # before the bounded selected-runtime probe.
+            with credential_guard():
+                _active_job(job_id, release, catalog_version, "validating", sequence)
+            evidence = probe(candidate)
+            if not isinstance(evidence, profiles.ProbeEvidence):
+                raise RuntimeError("Runtime validation failed")
+            observation = evidence.record()
+            _active_job(job_id, release, catalog_version, "validating", sequence)
+            if _checked_candidate(root, record, release) != candidate:
+                raise ValueError("Runtime bundle changed during validation")
+            with credential_guard():
+                stored, registry, jobs, record = _active_job(job_id, release, catalog_version, "validating", sequence)
+                _publication(registry, record, candidate, release, observation)
+                profiles._validate_registry(registry)
+                _validate_jobs(jobs)
+                if not run_as(OWNER, studio_db.compare_and_set_app_setting_objects_strict,
+                              stored, {_REG: registry, JOBS_SETTING_KEY: jobs}):
+                    raise RuntimeError("Runtime install state changed during activation")
+            return _public(record)
+        except Exception:
+            # If publication succeeded but the response was lost, its durable
+            # outcome is authoritative. Otherwise leave the candidate inert.
+            # Error recovery is best-effort when the DB itself is unavailable.
+            try:
+                stored, _, jobs = _snapshot()
+                latest = _find(jobs, job_id)
+                if latest["phase"] == "installed":
+                    return _public(latest)
+                if latest["phase"] == "validating":
+                    latest["phase"] = "cancelled" if latest["cancel_requested"] else "failed"
+                    latest["sequence"] += 1
+                    _write(stored, jobs)
+            except Exception:
+                pass
+            raise

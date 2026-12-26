@@ -34,7 +34,10 @@ def _release_for(job, members, *, prefix = "release", expected = None):
     archive = job / "archives" / artifact["filename"]
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in members:
-            z.writestr(name, data)
+            info = zipfile.ZipInfo(name, date_time = (2026, 1, 1, 0, 0, 0)) if isinstance(name, str) else name
+            if isinstance(name, str) and name.endswith("/"):
+                info.external_attr = (stat.S_IFDIR | 0o755) << 16 | 0x10
+            z.writestr(info, data, compress_type = zipfile.ZIP_DEFLATED)
     actual = archive.read_bytes()
     expected = expected if expected is not None else {"bin/llama-server.exe": b"test", "bin/ggml.dll": b"dependency"}
     artifact.update(size_bytes = len(actual), sha256 = _sha(actual), archive_prefix = prefix,
@@ -222,3 +225,162 @@ def test_nonreplacing_rename_preserves_even_empty_existing_candidate(tmp_path):
         _rename_without_replacement(source, target)
     assert (source / "bytes").read_bytes() == b"example"
     assert not list(target.iterdir())
+
+
+def _ready_candidate(tmp_path, monkeypatch, *, action = "add", target_id = None,
+                     revision = 0, generation = None, retained_id = None, prior_release = None):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    from utils.prebuilt.runtime_archive import extract_reviewed_release, promote_reviewed_candidate
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    from test_llama_runtime_install import _reserve
+    # Each test chooses a unique staging directory under the same test Studio root.
+    studio = tmp_path / "studio"
+    studio.mkdir(exist_ok = True)
+    root = jobs.prepare_managed_root(studio, [])
+    job = root / "staging" / str(uuid.uuid4())
+    (job / "archives").mkdir(parents = True)
+    release, _ = _release_for(job, _valid())
+    if prior_release is not None:
+        release = prior_release
+    record = _reserve(action = action, artifact_key = release.key,
+        artifact_digest = release_fingerprint(release, 1), expected_revision = revision,
+        target_id = target_id, expected_generation = generation, retained_id = retained_id,
+        label = "Example" if action == "add" else None)
+    if action == "rollback":
+        record = jobs.advance_job(record["job_id"], record["sequence"], "verifying")
+    else:
+        destination = job.with_name(record["job_id"])
+        job.rename(destination)
+        job = destination
+        extract_reviewed_release(release, job)
+        for phase in ("downloading", "verifying", "extracting", "staged"):
+            record = jobs.advance_job(record["job_id"], record["sequence"], phase)
+        promote_reviewed_candidate(release, job, catalog_version = 1)
+    # Independent exact archive rehash still runs; only native-header/selection
+    # inspection is mocked because the fixtures are synthetic nonexecutables.
+    monkeypatch.setattr(jobs.profiles, "inspect_local_bundle", lambda path: jobs.profiles.BundleCandidate(
+        str(path), release.executable, "a" * 64))
+    review = jobs.prepare_candidate_review(root, record["job_id"], release, catalog_version = 1)
+    return root, record, release, review
+
+
+def test_second_approval_atomically_publishes_and_retries_idempotently(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    assert review["phase"] == "awaiting_approval"
+    assert jobs.profiles.read_registry()["entries"] == {}
+    seen = []
+    def probe(candidate):
+        seen.append(candidate)
+        return jobs.profiles.ProbeEvidence("ready", 123)
+    kwargs = dict(catalog_version = 1, expected_sequence = review["sequence"],
+                  approved_digest = review["review"]["bundle_digest"], probe = probe, credential_guard = nullcontext)
+    with pytest.raises(PermissionError):
+        jobs.activate_candidate("wrong-session", root, record["job_id"], release, **kwargs)
+    assert not seen
+    installed = jobs.activate_candidate("session", root, record["job_id"], release, **kwargs)
+    assert installed["phase"] == "installed"
+    result = installed["result"]
+    registry = jobs.profiles.read_registry()
+    entry = registry["entries"][result["profile_id"]]
+    assert registry["revision"] == 1 and entry["approval_generation"] == 1
+    assert entry["active_instance_id"] == record["candidate_id"] == result["instance_id"]
+    assert len(seen) == 1
+    assert jobs.activate_candidate("session", root, record["job_id"], release, **kwargs) == installed
+    assert len(seen) == 1
+
+
+def test_cancellation_during_validation_never_changes_active_registry(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    def probe(candidate):
+        jobs.request_cancel("session", record["job_id"])
+        return jobs.profiles.ProbeEvidence("ready", 123)
+    with pytest.raises(RuntimeError, match = "cancel"):
+        jobs.activate_candidate("session", root, record["job_id"], release,
+            catalog_version = 1, expected_sequence = review["sequence"],
+            approved_digest = review["review"]["bundle_digest"], probe = probe, credential_guard = nullcontext)
+    assert jobs.profiles.read_registry()["entries"] == {}
+    assert jobs.get_job(record["job_id"])["phase"] != "installed"
+
+
+def test_bundle_mutation_before_approval_never_probes(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    (root / "instances" / record["candidate_id"] / "bin/ggml.dll").write_bytes(b"bad-bytes!")
+    with pytest.raises(ValueError, match = "archive"):
+        jobs.activate_candidate("session", root, record["job_id"], release, catalog_version = 1,
+            expected_sequence = review["sequence"], approved_digest = review["review"]["bundle_digest"],
+            probe = lambda _: pytest.fail("mutated bundle probed"), credential_guard = nullcontext)
+    assert jobs.profiles.read_registry()["entries"] == {}
+
+
+def _activate(root, record, release, review, *, guard = None, probe = None):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    return jobs.activate_candidate("session", root, record["job_id"], release, catalog_version = 1,
+        expected_sequence = review["sequence"], approved_digest = review["review"]["bundle_digest"],
+        probe = probe or (lambda _: jobs.profiles.ProbeEvidence("ready", 123)), credential_guard = guard or nullcontext)
+
+
+def test_repair_retains_old_instance_then_rollback_uses_exact_old_bytes(tmp_path, monkeypatch, registry_db, signed_owner):
+    from utils.prebuilt import runtime_install as jobs
+    root, first, release, review = _ready_candidate(tmp_path, monkeypatch)
+    first_result = _activate(root, first, release, review)["result"]
+    target = first_result["profile_id"]
+    first_id = first_result["instance_id"]
+    original_record = jobs.profiles.read_registry()["instances"][first_id]
+    root, second, _, review = _ready_candidate(tmp_path, monkeypatch, action = "repair", target_id = target,
+        revision = 1, generation = 1, prior_release = release)
+    result = _activate(root, second, release, review)["result"]
+    second_id = result["instance_id"]
+    assert result["profile_id"] == target and second_id != first_id and result["generation"] == 2
+    registry = jobs.profiles.read_registry()
+    assert registry["entries"][target]["history"] == [first_id]
+    assert registry["instances"][first_id] == original_record
+    root, rollback, _, review = _ready_candidate(tmp_path, monkeypatch, action = "rollback", target_id = target,
+        revision = 2, generation = 2, retained_id = first_id, prior_release = release)
+    result = _activate(root, rollback, release, review)["result"]
+    assert result == dict(profile_id = target, instance_id = first_id, generation = 3)
+    registry = jobs.profiles.read_registry()
+    assert registry["revision"] == 3 and registry["entries"][target]["history"] == [second_id]
+    assert registry["instances"][first_id] == original_record
+    assert (root / "instances" / second_id / "bin/llama-server.exe").exists()
+
+
+def test_lost_authority_after_probe_prevents_activation(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import contextmanager
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    revoked = False
+    @contextmanager
+    def guard():
+        if revoked:
+            raise PermissionError("revoked")
+        yield
+    def probe(_):
+        nonlocal revoked
+        revoked = True
+        return jobs.profiles.ProbeEvidence("ready", 123)
+    with pytest.raises(PermissionError, match = "revoked"):
+        _activate(root, record, release, review, guard = guard, probe = probe)
+    assert jobs.profiles.read_registry()["entries"] == {}
+    assert jobs.get_job(record["job_id"])["phase"] == "failed"
+
+
+def test_atomic_activation_second_row_failure_leaves_registry_intact(tmp_path, monkeypatch, registry_db, signed_owner):
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    with registry_db() as conn:
+        conn.execute("CREATE TRIGGER fail_activation BEFORE UPDATE ON app_settings "
+            "WHEN NEW.key = 'llama_runtime_install_jobs_v1' AND NEW.value_json LIKE '%\"phase\": \"installed\"%' "
+            "BEGIN SELECT RAISE(ABORT, 'injected activation failure'); END")
+    with pytest.raises(Exception, match = "injected activation failure"):
+        _activate(root, record, release, review)
+    assert jobs.profiles.read_registry()["revision"] == 0
+    assert jobs.profiles.read_registry()["entries"] == {}
+    assert jobs.get_job(record["job_id"])["phase"] == "failed"
