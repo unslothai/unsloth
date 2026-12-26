@@ -63954,27 +63954,11 @@ async def get_gallery_image_signed_url(
     return {"url": f"/api/inference/images/gallery/{image_id}/file-signed?token={token}"}
 
 
-@router.post(
-    "/images/generations",
-    response_model = ImageGenerationResponse,
-    response_model_exclude_none = True,
-)
-@account_access.gpu_busy_route
-async def openai_image_generations(
+def _validate_openai_image_request(
     body: ImageGenerationRequest,
     request: Request,
-    current_subject: str = Depends(get_current_subject),
-    hf_token: Optional[str] = Depends(get_hf_token),
-):
-    """OpenAI-compatible text-to-image (POST /v1/images/generations).
-
-    Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
-    and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
-    seed, negative_prompt), else they default per loaded model.
-
-    With media auto-switch on, ``model`` names the image model to serve on and is loaded
-    when it is not the resident one; with it off ``model`` stays informational."""
+) -> tuple[int, int]:
+    """Validate OpenAI image request fields and return resolved ``(width, height)``."""
     if body.stream:
         raise HTTPException(
             status_code = 400,
@@ -64022,11 +64006,58 @@ async def openai_image_generations(
             ),
         )
     try:
-        width, height = _openai_image_dims(body)
+        return _openai_image_dims(body)
     except ValueError as exc:
         raise HTTPException(
             status_code = 400, detail = openai_error_body(str(exc), status = 400, param = "size")
         )
+
+
+async def _encode_openai_edit_upload(
+    upload: UploadFile,
+    *,
+    param: str,
+) -> str:
+    raw = await upload.read(_MAX_AUDIO_RAW_BYTES + 1)
+    if not raw:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body("Uploaded image is empty.", status = 400, param = param),
+        )
+    if len(raw) > _MAX_AUDIO_RAW_BYTES:
+        raise HTTPException(
+            status_code = 413,
+            detail = openai_error_body("Uploaded image is too large.", status = 413, param = param),
+        )
+    mime = (upload.content_type or "image/png").split(";", 1)[0].strip() or "image/png"
+    if not mime.startswith("image/"):
+        mime = "image/png"
+    encoded = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+@router.post(
+    "/images/generations",
+    response_model = ImageGenerationResponse,
+    response_model_exclude_none = True,
+)
+@account_access.gpu_busy_route
+async def openai_image_generations(
+    body: ImageGenerationRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    hf_token: Optional[str] = Depends(get_hf_token),
+):
+    """OpenAI-compatible text-to-image (POST /v1/images/generations).
+
+    Generates ``n`` images from ``prompt`` on the loaded diffusion model and
+    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
+    and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
+    seed, negative_prompt), else they default per loaded model.
+
+    With media auto-switch on, ``model`` names the image model to serve on and is loaded
+    when it is not the resident one; with it off ``model`` stays informational."""
+    width, height = _validate_openai_image_request(body, request)
     # Wrap the whole handler: a failure would otherwise leave a raw (possibly path) label on the row.
     async with _monitored_media_request(
         request,
@@ -64036,6 +64067,89 @@ async def openai_image_generations(
     ) as monitor_id:
         return await _generate_openai_images(
             body, request, current_subject, hf_token, monitor_id, width, height
+        )
+
+
+@router.post(
+    "/images/edits",
+    response_model = ImageGenerationResponse,
+    response_model_exclude_none = True,
+)
+@account_access.gpu_busy_route
+async def openai_image_edits(
+    request: Request,
+    prompt: str = Form(...),
+    model: Optional[str] = Form(None),
+    image: Optional[list[UploadFile]] = File(None),
+    image_array: Optional[list[UploadFile]] = File(None, alias = "image[]"),
+    mask: Optional[UploadFile] = File(None),
+    n: int = Form(1),
+    size: Optional[str] = Form(None),
+    response_format: str = Form("url"),
+    output_format: str = Form("png"),
+    seed: Optional[int] = Form(None),
+    steps: Optional[int] = Form(None),
+    guidance: Optional[float] = Form(None),
+    negative_prompt: Optional[str] = Form(None),
+    strength: Optional[float] = Form(None),
+    current_subject: str = Depends(get_current_subject),
+    hf_token: Optional[str] = Depends(get_hf_token),
+):
+    """OpenAI-compatible instruction-based image editing (POST /v1/images/edits)."""
+    uploads = [u for u in (*(image or ()), *(image_array or ())) if u is not None]
+    if not uploads:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body("An input image is required.", status = 400, param = "image"),
+        )
+    encoded_images = [
+        await _encode_openai_edit_upload(u, param = "image") for u in uploads
+    ]
+    encoded_mask = (
+        await _encode_openai_edit_upload(mask, param = "mask")
+        if mask is not None
+        else None
+    )
+    try:
+        body = ImageGenerationRequest(
+            prompt = prompt,
+            model = model or "dall-e-2",
+            n = n,
+            size = size,
+            response_format = response_format,
+            output_format = output_format,
+            seed = seed,
+            steps = steps,
+            guidance = guidance,
+            negative_prompt = negative_prompt,
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(str(exc), status = 400),
+        ) from None
+    width, height = _validate_openai_image_request(body, request)
+    edit_inputs: dict[str, Any] = {
+        "init_image": encoded_images[0],
+        "reference_images": encoded_images,
+        "mask_image": encoded_mask,
+        "strength": strength,
+    }
+    async with _monitored_media_request(
+        request,
+        model = public_model_id(body.model) or body.model,
+        prompt = body.prompt,
+        subject = current_subject,
+    ) as monitor_id:
+        return await _generate_openai_images(
+            body,
+            request,
+            current_subject,
+            hf_token,
+            monitor_id,
+            width,
+            height,
+            edit_inputs = edit_inputs,
         )
 
 
@@ -64590,6 +64704,8 @@ async def _generate_openai_images(
     monitor_id: Optional[str],
     width: int,
     height: int,
+    *,
+    edit_inputs: Optional[dict[str, Any]] = None,
 ):
     from core.inference import image_gallery
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
@@ -64638,9 +64754,19 @@ async def _generate_openai_images(
             if body.loras:
                 await asyncio.to_thread(account_access.require_media_adapters, body)
 
-        # An edit-only model needs an input image this API cannot supply; refuse with a 400 rather than a backend 500.
         workflows = status.get("workflows") or []
-        if workflows and "txt2img" not in workflows:
+        if edit_inputs is not None:
+            if workflows and "edit" not in workflows:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = openai_error_body(
+                        "The loaded image model does not support image editing; "
+                        "load an edit-capable model to use this endpoint.",
+                        status = 400,
+                        param = "model",
+                    ),
+                )
+        elif workflows and "txt2img" not in workflows:
             raise HTTPException(
                 status_code = 400,
                 detail = openai_error_body(
@@ -64668,19 +64794,29 @@ async def _generate_openai_images(
         reset_media_generation_progress("image")
         try:
             with account_access.media_generation("diffusion"):
-                result = await _batched_openai_images(
-                    backend,
-                    status,
-                    body,
-                    width,
-                    height,
-                    steps,
-                    guidance,
-                    expected_load,
-                    loras,
-                    expected_load_loras,
-                )
+                if edit_inputs is None:
+                    result = await _batched_openai_images(
+                        backend,
+                        status,
+                        body,
+                        width,
+                        height,
+                        steps,
+                        guidance,
+                        expected_load,
+                        loras,
+                        expected_load_loras,
+                    )
                 if result is None:
+                    edit_kwargs: dict[str, Any] = {}
+                    if edit_inputs is not None:
+                        edit_kwargs["workflow"] = "edit"
+                        edit_kwargs["init_image"] = edit_inputs["init_image"]
+                        edit_kwargs["reference_images"] = edit_inputs["reference_images"]
+                        if edit_inputs.get("mask_image") is not None:
+                            edit_kwargs["mask_image"] = edit_inputs["mask_image"]
+                        if edit_inputs.get("strength") is not None:
+                            edit_kwargs["strength"] = edit_inputs["strength"]
                     result = await _image_generate_in_thread(
                         backend.generate,
                         prompt = body.prompt,
@@ -64696,6 +64832,7 @@ async def _generate_openai_images(
                         # Only when set, so engines without the parameter keep their call shape.
                         **({"loras": loras} if loras else {}),
                         **_live_preview_kwarg(backend.generate, False),
+                        **edit_kwargs,
                     )
             break
         except DiffusionModelReplacedError:
