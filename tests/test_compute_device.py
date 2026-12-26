@@ -125,3 +125,28 @@ def test_the_sft_packing_check_runs_on_the_decoders_gpu(monkeypatch):
     model = _Host()
     model.get_input_embeddings = None
     assert _asked_device(monkeypatch, lambda: inspect.unwrap(_packing_honored)(model)) == {"cuda"}
+
+
+def test_a_distillation_teacher_is_scored_on_its_own_gpu(monkeypatch):
+    from unsloth.models._on_policy_distillation import score_completion_logps
+
+    ids = torch.ones((1, 4), dtype = torch.long)
+
+    def run():
+        score_completion_logps(_Host(), ids, ids, ids, ids, autocast_dtype = torch.bfloat16)
+
+    assert _asked_device(monkeypatch, run) == {"cuda"}
+
+
+def test_diffusion_inputs_go_to_the_decoders_gpu():
+    from unsloth.models.diffusion_samplers import _device
+
+    assert _device(_Placed("cpu", "cuda:0")) == torch.device("cuda:0")
+    assert _device(_Placed("cpu")) == torch.device("cpu")
+    assert _device(_Placed()) == torch.device("cpu")
+
+
+def test_a_decision_model_sends_its_inputs_to_the_decoders_gpu():
+    from unsloth.models._decision_fast import _on_gpu
+    assert _on_gpu(_Placed("cpu", "cuda:0"))
+    assert not _on_gpu(_Placed("cpu", "cpu"))
