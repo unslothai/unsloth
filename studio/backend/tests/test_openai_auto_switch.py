@@ -6816,12 +6816,12 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    # A checkpoint also prices restating a turn the window has no room for.
-    assert len(counted) == (3 if policy == "checkpoint" else 2)
+    # A checkpoint also prices restating a turn the window has no room for, with and without the quoted parts.
+    assert len(counted) == (4 if policy == "checkpoint" else 2)
     final = counted[1]
     assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
     rendered = json.dumps(final)
-    assert "Old passage 0" not in rendered
+    assert "Old passage 0" not in json.dumps([m for m in final if m["role"] != "system"])
     assert "Old passage 3" in rendered
     assert "Here is the current answer." in rendered
     assert "search_conversation" in rendered
@@ -6963,12 +6963,16 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     if context_length == 2048 or percent:
         assert 1536 < body["input_tokens"] < 2048
         final = counted[1]
-        assert "Passage 0" not in json.dumps(final)
+        sent = lambda fitted: json.dumps([m for m in fitted if m["role"] != "system"])
+        assert "Passage 0" not in sent(final)
+        # The block quotes the start of the long turn that is gone.
+        assert ("Passage 0" in json.dumps(final)) == checkpoint_boundary
         if percent:
-            assert "Passage 1" not in json.dumps(counted.pop())
-        # A checkpoint replay also prices restating the compacted turn, which does not fit here.
-        assert len(counted) == (3 if checkpoint_boundary else 2)
-        assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
+            assert "Passage 1" not in sent(counted.pop())
+        # A checkpoint replay also prices restating the compacted turn, which does not fit here,
+        # and prices it once more without the quoted parts.
+        assert 2 + checkpoint_boundary <= len(counted) <= 2 + 2 * checkpoint_boundary
+        assert "Passage 0" in sent(counted[-1]) or not checkpoint_boundary
     else:
         final = counted[0]
         assert counted == [messages]

@@ -150,6 +150,20 @@ def test_a_chat_that_is_not_saved_keeps_the_names_too():
     assert info["prompt_tokens_after"] == count(out)
 
 
+def test_a_smaller_window_drops_the_names_before_it_refuses():
+    count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
+    messages = [*_history(_files(0, 8))[:3], {"role": "user", "content": "go on " + "q" * 3600}]
+    messages[2]["content"] = "a " * 8000
+    fit = lambda rows, window: fit_keeping_requests(
+        fit_rolling_context, rows, context_length = window, max_tokens = 100, count_tokens = count
+    )
+    out, _ = fit(messages, 4000)
+    assert "file_7.txt" in out[0]["content"]
+    shorter, info = fit(out, count(out) + 50)
+    assert info["fits"] and "file_7.txt" not in shorter[0]["content"]
+    assert shorter[1:] == out[1:] and info["prompt_tokens_after"] == count(shorter)
+
+
 @pytest.mark.parametrize("room", range(-150, 700, 50))
 def test_later_messages_keep_the_block_until_it_would_cost_a_turn(room, monkeypatch):
     from core.inference import checkpoint

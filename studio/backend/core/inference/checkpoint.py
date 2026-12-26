@@ -943,9 +943,33 @@ def _plain(block: str) -> str:
     return f"{block[:at]}\n{_CLOSE}" if f"\n- {_SAID}" in block[:at] else ""
 
 
+def _without_notes(messages: list[dict]) -> list[dict]:
+    return [
+        {**message, "content": _BLOCK.sub(lambda block: _plain(block.group(0)), message["content"])}
+        if message.get("role") in ("system", "developer")
+        and any(line in str(message.get("content")) for line in (_FILES, _PARTS))
+        and isinstance(message["content"], str)
+        else message
+        for message in messages
+    ]
+
+
 def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     fitted = fit(messages, **kwargs)
     kept, truncation = fitted or (messages, None)
+    if truncation and not truncation["fits"] and (bare := _without_notes(messages)) != messages:
+        # An earlier fit of this reply wrote them, maybe for a larger window.
+        refused, messages = truncation, bare
+        fitted = fit(messages, **kwargs)
+        kept, truncation = fitted or (messages, None)
+        if truncation is None:
+            return kept, {
+                "dropped_messages": 0,
+                "prompt_tokens_before": refused["prompt_tokens_before"],
+                "prompt_tokens_after": kwargs["count_tokens"](kept),
+                "context_length": kwargs["context_length"],
+                "fits": True,
+            }
     if not truncation or not truncation["fits"] or not truncation["dropped_messages"]:
         return fitted
     count_tokens = kwargs["count_tokens"]
