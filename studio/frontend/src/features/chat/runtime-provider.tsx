@@ -3489,8 +3489,6 @@ function ThreadAutoSwitch({
       if (claims.length > MAX_PENDING_SAVED_THREAD_SWITCHES) {
         claims.splice(0, claims.length - MAX_PENDING_SAVED_THREAD_SWITCHES);
       }
-      // A temporary chat is unreachable after this switch, so stop its queue.
-      requestTemporaryPromptQueueStop();
       const switchResult = aui.threads().switchToThread(threadId) as unknown;
       if (
         switchResult &&
@@ -3671,7 +3669,8 @@ function ThreadNewChatSwitch({
     if (shouldClearAttachments && !clearAfterSwitch) {
       clearAttachments();
     }
-    requestTemporaryPromptQueueStop();
+    // Back leads to a temporary chat from a saved one, but not from another new chat.
+    if (!returningToOwnChat) requestTemporaryPromptQueueStop();
     // A project landing remounts with the old nonce, so the reopen must be cancellable.
     let reopenClaim: PendingSavedThreadSwitch | null = null;
     if (returningToOwnChat && recorded) {

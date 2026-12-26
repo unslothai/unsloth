@@ -20,7 +20,7 @@ const shown = stripTypeScriptTypes(
   [
     between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
     `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
-    `useEffect(() => {\n    ${between("if (search.new) addressPendingRef", "// The tour hold is never persisted")}`,
+    `useEffect(() => {\n    ${between("if (!active || !search.live", "// The tour hold is never persisted")}`,
   ].join("\n"),
 );
 const root = readSrc("app/routes/__root.tsx");
@@ -224,6 +224,7 @@ function chatThreads() {
   const aui = { threads: () => threads, composer: () => ({ clearAttachments: async () => {} }) };
   let deps: unknown[][] = [];
   let effect = 0;
+  let stops = 0;
   const scope = {
     useAui: () => aui,
     useAuiState: (select: (state: object) => unknown) => select({ threads: threads.getState() }),
@@ -237,7 +238,7 @@ function chatThreads() {
       deps[at] = next;
       run();
     },
-    requestTemporaryPromptQueueStop() {},
+    requestTemporaryPromptQueueStop: () => void (stops += 1),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
     openTemporaryCharacterChat: async () => {},
@@ -271,6 +272,7 @@ function chatThreads() {
   };
   return {
     go,
+    stops: () => stops,
     async send() {
       await adapter.initialize(main);
       sent.add(main);
@@ -285,11 +287,14 @@ test("Back finds a temporary chat again when its address came after its thread",
     for (const nonce of addresses) await chats.go({ new: nonce });
     const chat = await chats.send();
     const address = { new: addresses.at(-1) };
+    const before = chats.stops();
     for (let visit = 0; visit < 2; visit++) {
       assert.equal(await chats.go({ thread: "older" }), "older");
       assert.equal(await chats.go(address), chat);
     }
+    assert.equal(chats.stops(), before, "what waits in the queue is still sent");
     assert.notEqual(await chats.go({ new: "n9" }), chat, "a new chat is another one");
+    assert.equal(chats.stops(), before + 1);
   }
 });
 
@@ -300,13 +305,11 @@ test("a page that loads after Chat was left does not go back to it", () => {
   assert.ok(chat.address().new);
 });
 
-test("an address that opens the editor preview opens it once, in the chat that stays", () => {
-  const temporary = openChat({ live: true }, [], true);
-  assert.ok(temporary.address().new);
-  assert.deepEqual(temporary.previews, [temporary.address().new]);
-  temporary.show("saved", { thread: "saved", live: true });
-  assert.equal(temporary.previews.length, 2, "a saved chat opens its preview too");
-  assert.deepEqual(openChat({ live: true }, []).previews, [undefined]);
+test("an address that opens the editor preview opens it once, in the chat it finds", () => {
+  for (const temporary of [true, false]) {
+    const chat = openChat({ live: true }, [], temporary);
+    assert.deepEqual([chat.address(), chat.previews], [{ live: true }, [undefined]]);
+  }
 });
 
 test("a shared link being opened keeps its address, and a dismissed one leaves the chat its own", () => {

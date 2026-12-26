@@ -4036,16 +4036,15 @@ export function ChatPage({
   }, [activeThreadId, setIncognito, view]);
   // Studio can open on a temporary chat, and only an address of its own leads back to it.
   const openedRef = useRef(false);
-  const addressPendingRef = useRef(false);
   // A shared link opens a chat with an address, and gives up when another one comes in between.
   const linkOpening = useSyncExternalStore(runConfigInbox.subscribe, runConfigInbox.getSnapshot) !== null;
   useEffect(() => {
     if (!active || linkOpening || openedRef.current) return;
     openedRef.current = true;
     const { new: draft, thread, compare, project, live } = search;
-    if (incognito && !draft && !thread && !compare && !project) {
-      addressPendingRef.current = true;
-      void navigate({ to: "/chat", search: { new: createThreadNonce(), live }, replace: true });
+    // An address that opens the editor preview opens it in the chat it finds.
+    if (incognito && !draft && !thread && !compare && !project && !live) {
+      void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
     }
   }, [active, incognito, linkOpening, navigate, search]);
 
@@ -5198,11 +5197,10 @@ export function ChatPage({
     : researchTabShown;
   // After the chat key effect, so the tab lands in the chat on screen.
   useEffect(() => {
-    if (search.new) addressPendingRef.current = false;
-    if (!active || !search.live || addressPendingRef.current) return;
+    if (!active || !search.live) return;
     if (isMobile) setEditorPreviewOpen(true);
     else useBrowserStore.getState().openInternal("editor");
-  }, [active, search.live, search.new, isMobile]);
+  }, [active, search.live, isMobile]);
   // The tour hold is never persisted, so a tour cannot rewrite the user's pin.
   const showSidebarForTour = holdSidebarPinned;
   const restoreSidebarAfterTour = releaseSidebarPinned;
