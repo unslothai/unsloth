@@ -2806,6 +2806,10 @@ def _recall_transcript(branch_messages, thread_id: str):
     return entry[0], entry[1], entry[2]
 
 
+# Beside a found turn, in place of its weakest match: they may correct it.
+_LATER_TURNS = 2
+
+
 def _asks_by_words(conn, scope: str, query: str) -> bool:
     """A question that names an identifier or several facts needs every place for turns with its words."""
     return bool(
@@ -2857,19 +2861,17 @@ def _candidates(
     return list(hits.values())[:fetch]
 
 
-def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> Optional[tuple]:
-    """The later turn most like the best match by meaning: a correction seldom repeats the question's words."""
+def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> dict:
+    """The two later turns most like the best match by meaning: a correction seldom repeats the question's words."""
     best = max(
         (hit for hit in hits if hit.dense_score is not None),
         key = lambda hit: hit.dense_score,
         default = None,
     )
     row = best and store.chunks_by_id(conn, [best.chunk_id]).get(best.chunk_id)
-    if not row:
-        return None
-    vector = store.chunk_vector(conn, scope, best.chunk_id)
-    if vector is None:
-        return None
+    vector = row and store.chunk_vector(conn, scope, best.chunk_id)
+    if not vector:
+        return {}
     near = store.search_dense(
         conn,
         scope,
@@ -2878,6 +2880,7 @@ def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> Optional
         embedding_model = embeddings.embedding_identity(model),
     )
     rows = store.chunks_by_id(conn, [chunk_id for chunk_id, _ in near])
+    found: dict = {}
     for chunk_id, score in near:
         later = rows.get(chunk_id)
         if (
@@ -2886,8 +2889,10 @@ def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> Optional
             and _conversation_order(later) > _conversation_order(row)
             and on_branch(later["document_id"])
         ):
-            return retrieval.Hit(chunk_id, score, dense_score = score), later
-    return None
+            found[chunk_id] = retrieval.Hit(chunk_id, score, dense_score = score), later
+            if len(found) == _LATER_TURNS:
+                break
+    return found
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3405,9 +3410,10 @@ def _recall(
                 lambda document_id: not transcript
                 or _document_on_live_branch(conn, document_id, transcript, live_documents, index),
             )
-            if after and after[0].chunk_id not in {hit.chunk_id for hit in hits}:
-                hits.append(after[0])
-                rows[after[0].chunk_id] = after[1]
+            for hit in hits:
+                after.pop(hit.chunk_id, None)
+            hits = hits[: limit + 1 - len(after)] + [hit for hit, _ in after.values()]
+            rows.update((chunk_id, row) for chunk_id, (_, row) in after.items())
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Keep rank: rounded scores tie, so the merge refill would take the oldest.
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
