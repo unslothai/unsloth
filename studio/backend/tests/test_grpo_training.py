@@ -510,6 +510,9 @@ def test_numeric_match_reads_latex_digit_group_commas():
     assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 1, 1, 0, 0]
     spec = {"type": "numeric_match", "extract": "last_number"}
     assert _score(spec, [r"So there are $14,\!400$ ways."], ["14400"]) == [1]
+    for tiny in (r"1{,}000 \times 10^{-10}", r"1,\!000 \times 10^{-10}"):
+        assert _score(spec, ["1e-7", "0"], [tiny, tiny]) == [1, 0]
+        assert _score(spec, [tiny], ["0.0000002"]) == [0]
     # A {,} that does not follow a digit is not a digit-group comma.
     assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
 

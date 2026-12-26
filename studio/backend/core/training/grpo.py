@@ -254,7 +254,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -365,8 +365,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
-    text = _LATEX_GROUP_COMMA.sub(",", text)
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     last = None
     for last in _NUMBER.finditer(text):
         pass
