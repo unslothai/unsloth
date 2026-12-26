@@ -16228,6 +16228,17 @@ def _remote_required_ubatch(
     )
 
 
+def _pricing_runtime_capabilities(selected_runtime = None):
+    if selected_runtime is None:
+        return LlamaCppBackend.probe_server_capabilities()
+    caps = LlamaCppBackend.probe_server_capabilities(runtime = selected_runtime)
+    if not selected_runtime.allows_stock_recovery and (
+        not caps.get("found") or caps.get("help_probe_ok") is False
+    ):
+        raise RuntimeError("Selected llama.cpp runtime capabilities are unavailable")
+    return caps
+
+
 def _gguf_runtime_bytes(
     gguf_path: str,
     max_seq_length: int,
@@ -16245,8 +16256,10 @@ def _gguf_runtime_bytes(
     launch_required_ubatch: int = 0,
     # True also reserves for a flash-attention-off respawn the fitter cannot re-place (guard use).
     reserve_no_flash_respawn: bool = False,
+    selected_runtime = None,
 ) -> _GgufRuntimeBytes:
     """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute. ctx_last_wins uses the -c the launch runs, not the over-reserving guard rule"""
+    named = selected_runtime is not None and not selected_runtime.allows_stock_recovery
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
@@ -16266,7 +16279,7 @@ def _gguf_runtime_bytes(
         # Older llama.cpp reserves an output row per micro-batch token. getattr: stand-ins lack the probe.
         try:
             probe._reserves_micro_batch_outputs = bool(
-                getattr(LlamaCppBackend, "reserves_micro_batch_outputs", lambda: False)()
+                named or getattr(LlamaCppBackend, "reserves_micro_batch_outputs", lambda: False)()
             )
         except Exception as _rows_exc:
             logger.debug("llama-server build probe failed: %s", _rows_exc)
@@ -16349,7 +16362,7 @@ def _gguf_runtime_bytes(
                 n_ubatch = n_ubatch,
             )
         # Probe only when slots > 1: it shells out and a raise loses the whole runtime estimate.
-        _kv_caps = LlamaCppBackend.probe_server_capabilities() if slots > 1 else {}
+        _kv_caps = _pricing_runtime_capabilities(selected_runtime) if slots > 1 else {}
         _supports_kv_unified = bool(_kv_caps.get("supports_kv_unified", False))
         if slots > 1 and _kv_caps.get("found") and not _supports_kv_unified:
             # Without --kv-unified load_model drops to one slot before sizing, since an explicit --parallel N would split -c into N windows.
@@ -16363,11 +16376,13 @@ def _gguf_runtime_bytes(
         # load_model adds --flash-attn when supported, so default ON; off pads V to the model-wide max and can overflow. Grok forced off first.
         _fa_supported = True
         try:
-            _fa_caps = LlamaCppBackend.probe_server_capabilities()
+            _fa_caps = _pricing_runtime_capabilities(selected_runtime)
             # Check 'found': the defaults dict reports nothing supported.
             if _fa_caps.get("found") and not _fa_caps.get("supports_flash_attn", True):
                 _fa_supported = False
         except Exception as _fa_exc:
+            if named:
+                raise
             logger.debug("flash-attention capability probe failed: %s", _fa_exc)
         # Shared with load_model so the estimate and the launch cannot disagree.
         flash_attn = _planned_flash_attn_state(
@@ -16388,8 +16403,10 @@ def _gguf_runtime_bytes(
             )
         _cc_caps: dict = {}
         try:
-            _cc_caps = LlamaCppBackend.probe_server_capabilities() or {}
+            _cc_caps = _pricing_runtime_capabilities(selected_runtime) or {}
         except Exception as _cc_exc:
+            if named:
+                raise
             logger.debug("ctx-checkpoints capability probe failed: %s", _cc_exc)
         _per_checkpoint = getattr(probe, "_ctx_checkpoint_bytes", lambda *_a, **_k: 0)(
             cache_type_for_budget, swa_full = swa_full, flash_attn = flash_attn
@@ -16492,6 +16509,8 @@ def _gguf_runtime_bytes(
             compute = int(getattr(probe, "_TENSOR_PARALLEL_BUFFER_RESERVE_MIB", 0)) * 1024**2
         return _GgufRuntimeBytes(kv_bytes = int(kv), compute_bytes = int(compute), **_resolved)
     except Exception as e:
+        if named:
+            raise RuntimeError("Selected llama.cpp runtime memory estimate unavailable") from None
         logger.warning(f"Could not size GGUF KV cache for training guard: {e}")
         return _GGUF_RUNTIME_UNKNOWN
 
@@ -16511,6 +16530,7 @@ def _estimate_gguf_kv_gb(
     model_identifier: Optional[str] = None,
     launch_required_ubatch: int = 0,
     shared_memory_pool: bool = True,
+    selected_runtime = None,
 ) -> float:
     """Checkpoints drop out only if shared_memory_pool is False (iGPU VRAM is host RAM); an unreadable header is 0 GB, never a refusal alone."""
     runtime = _gguf_runtime_bytes(
@@ -16528,6 +16548,7 @@ def _estimate_gguf_kv_gb(
         model_identifier = model_identifier,
         launch_required_ubatch = launch_required_ubatch,
         reserve_no_flash_respawn = True,
+        **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
     )
     gpu_kv_bytes = (
         runtime.kv_bytes
@@ -16673,11 +16694,17 @@ def _estimate_gguf_required_gb(
     local_only: bool = False,
     # Only a caller that confirmed a discrete pool may drop the host-resident checkpoint share.
     shared_memory_pool: bool = True,
+    selected_runtime = None,
 ) -> Optional[float]:
     """Approximate GGUF VRAM (GB): quantized weights + companions, plus the KV
     cache for local files (unreadable pre-download for remote). None when nothing
     resolves so the caller default-denies."""
+    named = selected_runtime is not None and not selected_runtime.allows_stock_recovery
     try:
+        selected_caps = _pricing_runtime_capabilities(selected_runtime) if named else None
+        def _caps():
+            return selected_caps if selected_caps is not None else _pricing_runtime_capabilities(selected_runtime)
+
         from core.inference.llama_cpp import (
             _canonicalize_spec_mode,
             _dflash_drafter_breaks_on_images,
@@ -16714,13 +16741,16 @@ def _estimate_gguf_required_gb(
             # Gate on the loader's draft-dspark probe; an unreadable probe keeps the sidecar counted.
             try:
                 _dspark_capable = bool(
-                    LlamaCppBackend.probe_server_capabilities().get("supports_dspark")
+                    _caps().get("supports_dspark")
                 )
             except Exception:
                 pass
         # Auto alone also needs the loader's build gate, or the guard charges a sidecar it skips.
         if _auto_dspark and not _forced_dspark and _dspark_capable:
-            _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
+            # Foreign version numbers are not upstream patch evidence. Keep the
+            # possible sidecar charged until the selected launch planner decides.
+            if not named:
+                _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
         dspark_requested = bool(
             _dspark_capable
             and (_forced_dspark or (_auto_dspark and getattr(config, "gguf_dspark_file", None)))
@@ -16770,7 +16800,7 @@ def _estimate_gguf_required_gb(
                 and _mtp_drafter_loads_standalone(str(_tp_mtp))
             ):
                 try:
-                    if LlamaCppBackend.probe_server_capabilities().get("mtp_token"):
+                    if _caps().get("mtp_token"):
                         _auto_dflash = False
                 except Exception:
                     pass
@@ -16786,7 +16816,7 @@ def _estimate_gguf_required_gb(
                     str(_vd_mmproj),
                 )
         # Mirrors load_model's tap-fix rule (unslothai/llama.cpp#544).
-        if _auto_dflash and getattr(config, "gguf_dflash_file", None):
+        if not named and _auto_dflash and getattr(config, "gguf_dflash_file", None):
             try:
                 if _qwen4_dflash2_lacks_tap_fix(
                     LlamaCppBackend._find_llama_server_binary(),
@@ -16800,7 +16830,7 @@ def _estimate_gguf_required_gb(
         if _forced_dflash or _auto_dflash:
             try:
                 _dflash_capable = bool(
-                    LlamaCppBackend.probe_server_capabilities().get("supports_dflash")
+                    _caps().get("supports_dflash")
                 )
             except Exception:
                 pass
@@ -16857,7 +16887,9 @@ def _estimate_gguf_required_gb(
                 _sized_attrs = []
                 _mmproj_override_bytes = LlamaCppBackend._get_gguf_size_bytes(_mmproj_override)
                 _sized_keys.add(_same_file_key(_mmproj_override))
-        if not _charge_no_drafter:
+        if named and _spec_mode == "auto" and not _extra_args_own_spec and not _charge_no_drafter and main and Path(main).is_file():
+            _sized_attrs.extend(("gguf_dspark_file", "gguf_dflash_file", "gguf_mtp_file"))
+        elif not _charge_no_drafter:
             if dspark_requested:
                 _sized_attrs.append("gguf_dspark_file")
             elif dflash_requested:
@@ -16913,7 +16945,7 @@ def _estimate_gguf_required_gb(
             # Like DSpark / DFlash: a binary without draft-eagle3 never opens it.
             if _eagle3:
                 try:
-                    if not LlamaCppBackend.probe_server_capabilities().get("supports_eagle3"):
+                    if not _caps().get("supports_eagle3"):
                         _eagle3 = None
                 except Exception:
                     _eagle3 = None
@@ -16970,6 +17002,7 @@ def _estimate_gguf_required_gb(
                     config, llama_extra_args, disable_vision
                 ),
                 shared_memory_pool = shared_memory_pool,
+                **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
             )
 
         repo = getattr(config, "gguf_hf_repo", None)
@@ -17030,6 +17063,8 @@ def _estimate_gguf_required_gb(
             return total_gb
         return None
     except Exception as e:
+        if named:
+            return None  # admission must refuse an unpriced named runtime
         logger.warning(f"Could not size GGUF model for training guard: {e}")
         return None
 
@@ -17339,6 +17374,7 @@ def _gguf_resident_file_gb(
     disable_vision: bool = False,
     local_only: bool = False,
     tensor_parallel: bool = False,
+    selected_runtime = None,
 ) -> Optional[float]:
     """Files-only part of _estimate_gguf_required_gb, minus its context term, so the two cannot drift."""
     main = getattr(config, "gguf_file", None)
@@ -17357,7 +17393,9 @@ def _gguf_resident_file_gb(
     # remote drafter it must charge for.
     key = (*key, local_only, bool(tensor_parallel))
     now = time.monotonic()
-    hit = _estimate_files_cache.get(key)
+    # Selected estimates depend on verified approval, current visibility and
+    # capability evidence. Do not reuse the legacy model-only cache for them.
+    hit = _estimate_files_cache.get(key) if selected_runtime is None else None
     if hit is not None and now - hit[0] < _ESTIMATE_FILES_TTL_SECONDS:
         return hit[1]
 
@@ -17369,6 +17407,8 @@ def _gguf_resident_file_gb(
         local_only = local_only,
         tensor_parallel = tensor_parallel,
     )
+    if selected_runtime is not None:
+        priced["selected_runtime"] = selected_runtime
     required_gb = _estimate_gguf_required_gb(config, max_seq_length = 0, **priced)
     if required_gb is None:
         return None  # deliberately not cached: usually a download still in flight
@@ -17380,6 +17420,7 @@ def _gguf_resident_file_gb(
             llama_extra_args,
             tensor_parallel = tensor_parallel,
             model_identifier = getattr(config, "identifier", None),
+            **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
             # Subtract the same runtime term added above.
             launch_required_ubatch = _launch_required_ubatch_for_config(
                 config, llama_extra_args, disable_vision
@@ -17393,6 +17434,8 @@ def _gguf_resident_file_gb(
             required_ubatch = _remote_required_ubatch(config, llama_extra_args, disable_vision),
         )
     files_gb = max(0.0, required_gb - context_term_gb)
+    if selected_runtime is not None:
+        return files_gb
     # Lock: route runs in to_thread workers; concurrent min()/pop would 500 a slider drag.
     with _ESTIMATE_CACHE_LOCK:
         if len(_estimate_files_cache) >= _ESTIMATE_FILES_CACHE_MAX:
@@ -17753,7 +17796,7 @@ def _inherited_remote_files_unsized(extras: Optional[list[str]], disable_vision:
     return False
 
 
-def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
+def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None, *, selected_runtime = None) -> int:
     """Default draft depth: inherited LLAMA_ARG_SPEC_* depth wins first, then the build default; never probed, so unprobed assumes the deepest llama.cpp shipped."""
     from core.inference.llama_cpp import _child_spec_env, _is_positive_int
 
@@ -17772,6 +17815,13 @@ def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
     if inherited is not None:
         return int(str(inherited).strip())
     try:
+        if selected_runtime is not None:
+            LlamaCppBackend._assert_selected_runtime_current(selected_runtime)
+            key = LlamaCppBackend._selected_probe_cache_key(selected_runtime.executable, selected_runtime)
+            with LlamaCppBackend._capability_cache_lock:
+                caps = LlamaCppBackend._capability_cache.get(key) if key else None
+            default = (caps or {}).get("spec_draft_n_max_default")
+            return int(default) if default else LlamaCppBackend._UNKNOWN_SPEC_DRAFT_N_MAX
         binary = LlamaCppBackend._exec_path_for_launch(LlamaCppBackend._find_llama_server_binary())
         stat = os.stat(str(binary))
         caps = LlamaCppBackend._capability_cache.get((str(binary), stat.st_mtime_ns, stat.st_size))
@@ -17832,6 +17882,7 @@ def _estimate_draft_n_max(
     header_names: tuple = (),
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
+    selected_runtime = None,
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
     from core.inference.llama_cpp import (
@@ -17843,7 +17894,7 @@ def _estimate_draft_n_max(
     depth = _extra_args_spec_draft_n_max(extras)
     if depth is None and _extra_args_set_spec_type(extras):
         # No depth emitted here, so the child uses the build default.
-        depth = _build_default_spec_draft_n_max(extras)
+        depth = _build_default_spec_draft_n_max(extras, **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}))
     if depth is None:
         depth = requested
     if depth is not None:

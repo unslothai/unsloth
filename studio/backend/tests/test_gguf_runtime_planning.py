@@ -224,3 +224,99 @@ def test_named_resident_binary_drift_check_never_uses_stock_finder(tmp_path, reg
     binary.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     assert backend._binary_changed_since_launch()
     assert not backend.spec_binary_fallback_can_retry()
+
+
+def test_selected_kv_pricing_uses_selected_capabilities_and_conservative_rows(tmp_path, registry_db, signed_owner, monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from routes import inference as ri
+    from test_memory_estimate import _write_gguf, _GQA_FIELDS
+    pid, _ = _register(tmp_path)
+    selected = _resolve(pid)
+    gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
+    seen = []
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder used in selected pricing")))
+    monkeypatch.setattr(LlamaCppBackend, "reserves_micro_batch_outputs", classmethod(lambda cls, *a, **kw: pytest.fail("trusted upstream version for a foreign build")))
+    def caps(cls, *args, **kwargs):
+        assert kwargs.get("runtime") is selected
+        seen.append(selected)
+        return {"found": True, "supports_kv_unified": False, "supports_flash_attn": False}
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", classmethod(caps))
+    result = ri._gguf_runtime_bytes(gguf, 4096, n_parallel=2, selected_runtime=selected)
+    assert result.kv_estimable and result.n_parallel == 1
+    assert len(seen) == 3
+    gb = ri._estimate_gguf_kv_gb(gguf, 4096, n_parallel=2, selected_runtime=selected)
+    assert gb > 0 and len(seen) == 6
+
+
+def test_selected_file_pricing_cache_separates_runtime_identity_and_subtraction(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from routes import inference as ri
+    first, _ = _register(tmp_path, "A")
+    second, _ = _register(tmp_path, "B")
+    a, b = _resolve(first), _resolve(second)
+    weight = tmp_path / "model.gguf"
+    weight.write_bytes(b"synthetic")
+    cfg = SimpleNamespace(identifier="local/model", gguf_file=str(weight))
+    seen = []
+    def required(config, **kw):
+        chosen = kw["selected_runtime"]
+        seen.append(("required", chosen))
+        return 5 if chosen is a else 9
+    def kv(*args, **kw):
+        chosen = kw["selected_runtime"]
+        seen.append(("kv", chosen))
+        return 1 if chosen is a else 2
+    monkeypatch.setattr(ri, "_estimate_gguf_required_gb", required)
+    monkeypatch.setattr(ri, "_estimate_gguf_kv_gb", kv)
+    monkeypatch.setattr(ri, "_estimate_files_cache", {})
+    assert ri._gguf_resident_file_gb(cfg, selected_runtime=a) == 4
+    assert ri._gguf_resident_file_gb(cfg, selected_runtime=b) == 7
+    assert ri._gguf_resident_file_gb(cfg, selected_runtime=a) == 4
+    assert seen == [("required", a), ("kv", a), ("required", b), ("kv", b), ("required", a), ("kv", a)]
+
+
+def test_selected_draft_depth_uses_exact_cache_key_without_discovery(tmp_path, registry_db, signed_owner, monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from routes import inference as ri
+    first, _ = _register(tmp_path, "A")
+    second, _ = _register(tmp_path, "B")
+    a, b = LlamaCppBackend.resolve_selected_runtime(first), LlamaCppBackend.resolve_selected_runtime(second)
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_N_MAX", raising=False)
+    monkeypatch.delenv("LLAMA_ARG_DRAFT_MAX", raising=False)
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock discovery")))
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", classmethod(lambda cls, *a, **kw: pytest.fail("unexpected native probe")))
+    key = LlamaCppBackend._selected_probe_cache_key(a.executable, a)
+    monkeypatch.setattr(LlamaCppBackend, "_capability_cache", {key: {"spec_draft_n_max_default": 7}})
+    assert ri._build_default_spec_draft_n_max(selected_runtime=a) == 7
+    assert ri._build_default_spec_draft_n_max(selected_runtime=b) == LlamaCppBackend._UNKNOWN_SPEC_DRAFT_N_MAX
+
+    # Library-only mutation must invalidate the cached depth even if the executable is untouched.
+    Path(a.library_dir, "unexpected.dll").write_bytes(b"changed")
+    assert ri._build_default_spec_draft_n_max(selected_runtime=a) == LlamaCppBackend._UNKNOWN_SPEC_DRAFT_N_MAX
+
+
+def test_named_required_price_uses_selected_capabilities_and_refuses_unavailable(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import LlamaCppBackend
+    from routes import inference as ri
+    from test_memory_estimate import _write_gguf, _GQA_FIELDS
+    pid, _ = _register(tmp_path)
+    selected = _resolve(pid)
+    gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
+    caps = {"found": True, "help_probe_ok": True, "supports_kv_unified": True, "supports_flash_attn": False, "supports_dspark": True}
+    seen = []
+    def probe(cls, *args, **kw):
+        assert kw.get("runtime") is selected
+        seen.append(selected)
+        return caps
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", classmethod(probe))
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder used by selected estimate")))
+    monkeypatch.setattr(LlamaCppBackend, "_dspark_auto_build_allowed", classmethod(lambda cls, *a, **kw: pytest.fail("trusted stock build numbering")))
+    cfg = SimpleNamespace(identifier="local/model", gguf_file=gguf, is_gguf=True)
+    required = ri._estimate_gguf_required_gb(cfg, max_seq_length=4096, selected_runtime=selected)
+    assert required is not None and required > 0
+    assert seen
+    caps["help_probe_ok"] = False
+    assert ri._estimate_gguf_required_gb(cfg, max_seq_length=4096, selected_runtime=selected) is None
+    with pytest.raises(RuntimeError, match="memory estimate unavailable"):
+        ri._gguf_runtime_bytes(gguf, 4096, selected_runtime=selected)
