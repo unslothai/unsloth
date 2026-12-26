@@ -2567,6 +2567,10 @@ def local_pipeline_components_are_complete(
                 )
                 if parts is None:
                     return False
+                from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+                if is_network_share(repo) and not private_sources_allowed():
+                    return False
                 rooted = Path(repo).expanduser()
                 rooted = rooted if rooted.is_absolute() else base / rooted
                 if not rooted.exists():

@@ -128,10 +128,13 @@ def _loader_repo(path: str, load_in_4bit: bool) -> str:
 
 def _complete_local_safetensors_bytes(folder: Path) -> Optional[int]:
     """None while a shard the index names is missing (interrupted download)."""
+    from utils.paths.path_utils import is_network_or_device_path
     try:
         index = folder / "model.safetensors.index.json"
         if index.is_file():
             shards = set(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
+            if any(is_network_or_device_path(shard) for shard in shards):
+                return None
             files = [folder / shard for shard in shards]
             if not all(f.is_file() for f in files):
                 return None
