@@ -768,10 +768,13 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
-        # The two shortest rows with something to score: a leak shows there too, and the compiled check that follows
-        # scores the whole batch.
+        # The two shortest rows with something to score, and more while the noise rules below lack their 64 tokens: a
+        # leak shows there too, and the compiled check that follows scores the whole batch.
         scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
-        keep = sorted(scored_first[:2])
+        taken = 2
+        while taken < len(keep) and sum(targets[i] for i in scored_first[:taken]) < 64:
+            taken += 1
+        keep = sorted(scored_first[:taken])
         if sum(len(rows[i]) for i in keep) > _UNCOMPILED_ROW_MAX_TOKENS:
             return None
     rows, targets = [rows[i] for i in keep], [min(targets[i], len(rows[i]) - 1) for i in keep]

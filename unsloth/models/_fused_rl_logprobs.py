@@ -614,21 +614,25 @@ def _rloo_verify(unwrapped, layout, packed, reference, cmask, input_ids):
             f"[Unsloth] RLOO seq-packing verify: T={total} maxseg={longest} packed-vs-padded max|d|={diff:.4f}",
             flush = True,
         )
-    if (
-        diff < 7e-1
-        or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
-        or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
-        or _unsloth_seq_packing_rounding(
-            unwrapped,
-            input_ids,
-            layout[0],
-            layout[0].sum(dim = 1).tolist(),
-            None,
-            packed,
-            reference,
-            cmask,
+    with (
+        hidden_states_forward()
+    ):  # the last rule runs a forward, and logits of the whole vocabulary are large
+        accepted = (
+            diff < 7e-1
+            or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_rounding(
+                unwrapped,
+                input_ids,
+                layout[0],
+                layout[0].sum(dim = 1).tolist(),
+                None,
+                packed,
+                reference,
+                cmask,
+            )
         )
-    ):
+    if accepted:
         unwrapped._unsloth_seq_packing_rloo_ok = True
         unwrapped._unsloth_seq_packing_rloo_strikes = 0
         # One scored row cannot show a cross-document leak, so it does not widen the trusted shape.

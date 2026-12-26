@@ -405,9 +405,16 @@ def test_gpt_oss_packs_long_rows_only_on_cards_where_it_was_measured(
     assert model._unsloth_packed_rows_keep_window == ("eager" if packs else False)
 
 
-@pytest.mark.parametrize("impl, longest", [("flex_attention", 37), ("sdpa", 180)])
-def test_the_uncompiled_check_packs_two_short_rows_when_its_scores_are_dense(
-    impl, longest, packing_module, monkeypatch
+@pytest.mark.parametrize(
+    "impl, targets, longest",
+    [
+        ("flex_attention", [40, 33, 30, 34], 79),
+        ("flex_attention", [40, 9, 30, 8], 222),  # two rows have too few tokens to tell noise
+        ("sdpa", [40, 33, 30, 34], 222),
+    ],
+)
+def test_the_uncompiled_check_packs_few_rows_when_its_scores_are_dense(
+    impl, targets, longest, packing_module, monkeypatch
 ):
     """Uncompiled flex attention holds tokens x tokens scores: four long rows in one took more memory than training."""
     monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
@@ -419,13 +426,20 @@ def test_the_uncompiled_check_packs_two_short_rows_when_its_scores_are_dense(
     monkeypatch.setattr(packing, "uncompiled", torch.no_grad)
     asked = []
 
-    def forward(input_ids, **kwargs):
+    def forward(
+        input_ids,
+        packed_seq_lengths = None,
+        **kwargs,
+    ):
         asked.append(input_ids.shape[1])
-        return types.SimpleNamespace(logits = torch.zeros(1, input_ids.shape[1], 4))
+        logits = torch.zeros(1, input_ids.shape[1], 4)
+        if packed_seq_lengths is not None:
+            logits[0, -3] = 2.0  # one rounded token must not refuse the batch
+        return types.SimpleNamespace(logits = logits)
 
-    rows = [torch.arange(n) for n in (90, 20, 53, 17)]
+    rows = [torch.arange(n) for n in (90, 41, 53, 38)]
     forward.config = model.config
     diff = packing.first_packed_batch_diff(
-        forward, rows, [40, 9, 30, 8], lambda states, ids: states[..., 0]
+        forward, rows, targets, lambda states, ids: states[..., 0]
     )
     assert diff == 0.0 and max(asked) == longest

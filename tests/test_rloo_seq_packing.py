@@ -302,3 +302,22 @@ def test_rloo_packing_kill_holds_for_later_chunks(monkeypatch):
     assert verdicts == [1]
     assert model.calls == ["packed", "padded", "padded"]
     assert model._unsloth_seq_packing_rloo_ok is False
+
+
+def test_rloo_check_for_rounding_asks_for_hidden_states(monkeypatch):
+    """Logits of the whole vocabulary could run out of memory, which reads as a leak."""
+    seen = []
+
+    def rounding(*args):
+        seen.append(os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES"))
+        return True
+
+    monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
+    monkeypatch.setattr(rl, "_unsloth_seq_packing_rounding", rounding)
+    keep = torch.ones(2, 6, dtype = torch.bool)
+    reference = torch.zeros(2, 4)
+    args = (keep, [6, 6], 12, 6, 2), reference + 2.0, reference, keep[:, -4:].float()
+    model = _Model()
+    assert rl_fused._rloo_verify(model, *args, torch.ones(2, 6, dtype = torch.long)) is True
+    assert seen == ["1"] and "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
+    assert model._unsloth_seq_packing_rloo_ok is True
