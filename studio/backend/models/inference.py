@@ -6014,7 +6014,6 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        # What the largest connected model takes; local models stop at MAX_REQUEST_IMAGES.
         max_length = 15,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
@@ -6942,8 +6941,6 @@ class ConnectedImageSizeLimits(BaseModel):
 
 
 class ConnectedImageModel(BaseModel):
-    """An image model of a saved OpenAI or Gemini connection, with the settings it takes."""
-
     provider_id: str
     provider_name: str
     provider_type: str

@@ -102,7 +102,6 @@ function drawStroke(
   ctx.lineCap = ctx.lineJoin = "round";
   ctx.beginPath();
   ctx.moveTo(points[0].x, points[0].y);
-  // A click is a line to itself: the round cap draws the dot.
   for (const point of points) ctx.lineTo(point.x, point.y);
   ctx.stroke();
   ctx.restore();
@@ -303,7 +302,6 @@ export function PaintStage({
     const area = areaRef.current;
     if (!area || !size) return;
     const fit = () => {
-      // The outer size: a zoomed picture's scrollbars must not shrink the fit.
       const { offsetWidth, offsetHeight } = area;
       if (!offsetWidth || !offsetHeight) return;
       const scale = Math.min(offsetWidth / size.width, offsetHeight / size.height);
@@ -315,13 +313,11 @@ export function PaintStage({
     return () => observer.disconnect();
   }, [size]);
 
-  /** Where a point on screen lies on the picture, 0 to 1 each way. */
   const placeOf = useCallback((client: PaintPoint): PaintPoint | null => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect?.width || !rect.height) return null;
     return { x: (client.x - rect.left) / rect.width, y: (client.y - rect.top) / rect.height };
   }, []);
-  /** Zooms so that `place` on the picture sits under `client`. */
   const zoomTo = useCallback((next: number, place: PaintPoint | null, client: PaintPoint) => {
     flushSync(() => setZoom(Math.min(MAX_ZOOM, Math.max(1, next))));
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -385,7 +381,6 @@ export function PaintStage({
   };
   const startPinch = () => {
     if (live.current) {
-      // The first finger was not painting after all.
       live.current = null;
       setDrag(null);
       if (memoryRef.current) setHistory(memoryRef.current.history, true);
@@ -454,7 +449,6 @@ export function PaintStage({
   const onUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     touches.current.delete(event.pointerId);
     if (pinch.current) {
-      // Painting starts again once every finger is up.
       if (touches.current.size === 0) pinch.current = null;
       return;
     }
@@ -468,7 +462,6 @@ export function PaintStage({
       setHistory(pushOp(kept.history, drawing.op), false);
       return;
     }
-    // A cancelled pointer reports no position.
     const rect = event.type === "pointercancel" ? null : draggedRect(drawing.from, at(event), size.width, size.height);
     if (rect) setHistory(pushOp(kept.history, { kind: "rect", color: ink, rect, line: annotate ? radius * 2 : 0 }), true);
   };

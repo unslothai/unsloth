@@ -410,7 +410,6 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
         if len(pictures[at]) > _MAX_EDIT_SOURCE_BYTES * 4 // 3:
             raise ValueError(f"'{name.strip()}' is too large to edit.")
         return {"workflow": "edit", "init_image": pictures[at]}
-    # A bare file name only: the tool reads this chat's own folder.
     leaf = os.path.basename(name.strip().replace("\\", "/"))
     source = os.path.join(workdir, leaf)
     if not leaf or leaf.startswith(".") or os.path.islink(source) or not os.path.isfile(source):
@@ -668,7 +667,6 @@ def _run_connected(
 
     def side(name: str) -> int:
         value = arguments.get(name)
-        # Some models write 0 for what they leave out.
         value = int(value or 1024)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 

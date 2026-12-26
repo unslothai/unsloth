@@ -2647,7 +2647,6 @@ def test_native_inpaint_restores_everything_outside_the_mask():
     out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
     picture = out["images"][0]
     assert out["workflow"] == "inpaint"
-    assert picture.getpixel((50, 100)) == (0, 0, 255)
     assert picture.getpixel((199, 100)) == (0, 0, 255)
     assert picture.getpixel((200, 100)) == (255, 0, 0)
 

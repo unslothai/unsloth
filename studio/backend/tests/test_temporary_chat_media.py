@@ -123,7 +123,6 @@ def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkey
         picture = Image.new("RGB", (4, 4))
         return image_gallery.save(picture, {**meta, "created_at": 1, "sources": sources})["id"]
 
-    # The viewer's own request, not the chat's: only the source says where the picture is from.
     public = keep("public")
     private = in_chat(monkeypatch, lambda: keep("private", public))
     edit = keep("edited", private)

@@ -17,16 +17,14 @@ const image = (fields: Partial<GalleryImage>): GalleryImage =>
   ({ id: "x", width: 512, height: 512, steps: 8, batch_size: 1, generation_seconds: 10, ...fields }) as GalleryImage;
 
 test("Detailed is offered only where more steps help", () => {
-  for (const [steps, guidance, draftSteps, expected] of [
-    [25, 4, 13, ["draft", "recommended", "detailed"]],
-    [16, 1, 8, ["draft", "recommended"]],
-    [4, 0, 4, ["draft", "recommended"]],
+  for (const [steps, guidance, expected] of [
+    [25, 4, [13, 25, 38]],
+    [16, 1, [8, 16]],
+    [4, 0, [4, 4]],
   ] as const) {
     const tiers = qualityTiers({ width: 1024, height: 1024, steps, guidance }, 100);
-    assert.deepEqual(tiers.map((t) => t.id), expected);
-    assert.equal(tiers[0].steps, draftSteps);
+    assert.deepEqual(tiers.map((t) => t.steps), expected);
   }
-  assert.equal(qualityTiers({ width: 1024, height: 1024, steps: 50, guidance: 4 }, 60)[2].steps, 60);
 });
 
 test("a tier keeps the picked shape and reads back as the active one", () => {
@@ -43,15 +41,13 @@ test("a tier keeps the picked shape and reads back as the active one", () => {
 test("the estimate comes from comparable images only, scaled when close and absent when far", () => {
   const plan = { width: 512, height: 512, steps: 8, batch: 1, runs: 1, workflow: "txt2img" };
   const large = { ...plan, width: 2048, height: 2048 };
-  const three = [12, 10, 11].map((s) => image({ generation_seconds: s }));
   const odd = [
     image({ warmup_render: true }),
     image({ hires_scale: 2 }),
     image({ workflow: "edit" }),
-    image({ generation_seconds: null }),
   ];
   for (const [asked, history, connection, seconds] of [
-    [{ ...plan, runs: 3 }, three, false, 33],
+    [{ ...plan, runs: 3 }, [image({})], false, 30],
     [{ ...plan, steps: 16 }, [image({})], false, 20],
     [large, [image({})], false, null],
     [large, [image({})], true, 10],

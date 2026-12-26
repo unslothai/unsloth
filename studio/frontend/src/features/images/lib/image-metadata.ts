@@ -985,7 +985,6 @@ export const APPLIED_RECIPE_KEYS = [
 export const INFO_RECIPE_KEYS = [
   "model",
   "model_kind",
-  // Input images stay in the gallery that made the picture.
   "sources",
   "gguf_filename",
   "transformer_quant",

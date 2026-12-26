@@ -10,7 +10,6 @@ export interface SizeLimits {
   multiple: number;
   maxSide: number;
   maxPixels: number;
-  /** A provider's least: it refuses or enlarges anything smaller. */
   minPixels?: number;
 }
 

@@ -5173,7 +5173,6 @@ def _effective_enable_tools(payload) -> Optional[bool]:
 
 
 def _attached_pictures(payload) -> tuple[str, ...]:
-    """What the user attached, in order: generate_image names them attached-1, attached-2, ..."""
     return tuple(
         part.image_url.url
         for message in payload.messages
@@ -59218,7 +59217,6 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
-    """The picture to keep, and what its recipe says: False when it was asked for but nothing could be restored."""
     if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
         return image, {}
     from core.inference import image_snapback

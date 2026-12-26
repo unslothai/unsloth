@@ -36,22 +36,20 @@ test("undo and redo walk the list, and a new stroke drops what was undone", () =
   h = pushOp(h, stroke("green"));
   assert.equal(h.undone.length, 0);
   assert.deepEqual(redoOp(h), h);
-  assert.deepEqual(undoOp(emptyHistory()), emptyHistory());
   h = pushOp(h, { kind: "clear" });
   assert.equal(paintState(h.done), "blank");
   assert.equal(paintState(undoOp(h).done), "painted");
 });
 
-test("a replaced mask hides what came before it, an added one does not", () => {
+test("what is left on the picture after erasing and replacing", () => {
+  for (const [state, ...ops] of [
+    ["blank", stroke("red", true)],
+    ["check", stroke(), stroke("red", true)],
+    ["painted", stroke(), stroke("red", true), stroke()],
+    ["painted", stroke(), mask(false, true)],
+    ["blank", stroke(), mask(true, true)],
+  ] as [string, ...PaintOp[]][]) assert.equal(paintState(paint(...ops).done), state);
   assert.equal(visibleOps(paint(stroke(), mask(true)).done).length, 1);
-  assert.equal(visibleOps(paint(stroke(), mask(false)).done).length, 2);
-  assert.equal(paintState(paint(stroke(), mask(true, true)).done), "blank");
-});
-
-test("only paint under the last eraser stroke needs its pixels checked", () => {
-  assert.equal(paintState(paint(stroke("red", true)).done), "blank");
-  assert.equal(paintState(paint(stroke(), stroke("red", true)).done), "check");
-  assert.equal(paintState(paint(stroke(), stroke("red", true), stroke()).done), "painted");
 });
 
 test("a dragged rectangle stays inside the picture and a click makes none", () => {

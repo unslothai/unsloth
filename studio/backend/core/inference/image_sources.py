@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 SOURCES_DIR = ".sources"
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _lock = threading.Lock()
-# Uploads of edits still being saved: no gallery record names them yet.
 _held: list[list[tuple[str, str]]] = []
 _saving = threading.local()
 
@@ -79,7 +78,6 @@ def record(
     reference_images: Iterable[str] = (),
     init_is_built: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Never raises: a full disk must not lose the finished image."""
     if init_image is None:
         return None
     try:
@@ -134,7 +132,6 @@ def keys_of(sources: Any) -> set[str]:
 
 @contextmanager
 def saving() -> Iterator[None]:
-    """Around ``record`` and the gallery save, on one thread: deleting another edit meanwhile keeps the uploads."""
     held: list[tuple[str, str]] = []
     outer, _saving.held = getattr(_saving, "held", None), held
     with _lock:
