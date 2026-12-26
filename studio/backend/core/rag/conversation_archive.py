@@ -18,7 +18,7 @@ import math
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
@@ -2881,15 +2881,24 @@ def _singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") else word
 
 
-def _words_held(words: list[str], texts: list[str]) -> list[set]:
-    """Per text, which of ``words`` it holds as a whole word, with or without an s at the end."""
-    find = {
-        word: store.whole_word(rf"{re.escape(word)}s?" if len(word) > 2 else word) for word in words
-    }
-    return [
-        {word for word in words if word in text and find[word].search(text)}
-        for text in map(str.lower, texts)
-    ]
+def _words_held(words: list[str], texts: list[str]) -> dict[int, set]:
+    """Which of ``words`` each text holds as a whole word, with or without an s at the end, by its place
+    in ``texts``. One search through all of them together: a long chat has thousands."""
+    texts = list(map(str.lower, texts))
+    starts = [0, *itertools.accumulate(len(text) + 1 for text in texts)]
+    whole = "\n".join(texts)
+    held: dict[int, set] = {}
+    for word in words:
+        find = store.whole_word(rf"{re.escape(word)}s?" if len(word) > 2 else word)
+        at = whole.find(word)
+        while at >= 0:
+            if find.match(whole, at):
+                index = bisect.bisect_right(starts, at) - 1
+                held.setdefault(index, set()).add(word)
+                at = whole.find(word, starts[index + 1])
+            else:
+                at = whole.find(word, at + 1)
+    return held
 
 
 def holds_an_answer(
@@ -2909,15 +2918,13 @@ def holds_an_answer(
         rows = conn.execute(
             "SELECT id, document_id, text FROM chunks WHERE scope=?", (scope,)
         ).fetchall()
-        held = dict(zip((r["id"] for r in rows), _words_held(words, [r["text"] for r in rows])))
-        weight = {
-            word: math.log((len(rows) + 1) / (sum(word in h for h in held.values()) + 0.5))
-            for word in words
-        }
+        held = _words_held(words, [r["text"] for r in rows])
+        count = Counter(itertools.chain.from_iterable(held.values()))
+        weight = {word: math.log((len(rows) + 1) / (count[word] + 0.5)) for word in words}
         enough = _LATER_SHARE * sum(weight.values())
         good = {
-            i
-            for i, h in held.items()
+            rows[index]["id"]
+            for index, h in held.items()
             if len(h) >= _LATER_WORDS and sum(weight[word] for word in h) >= enough
         }
         if not good or enough <= 0:
