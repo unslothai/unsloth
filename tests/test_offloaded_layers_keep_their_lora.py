@@ -115,7 +115,7 @@ def test_a_loaded_adapter_trains_and_saves_every_layer(folder, tmp_path):
     first = peft.get_peft_model(_base(folder), _config())
     first.save_pretrained(str(tmp_path / "first"))
     model = peft.PeftModel.from_pretrained(
-        _base(folder), str(tmp_path / "first"), is_trainable = True
+        _base(folder), str(tmp_path / "first"), is_trainable = True, torch_device = "cpu"
     )
     _check_offloaded(model)
     lora = _lora(model)
@@ -185,7 +185,7 @@ def test_a_model_without_offloaded_layers_is_loaded_by_peft_alone(folder, tmp_pa
     peft.get_peft_model(base, _config()).save_pretrained(str(tmp_path / "first"))
     base = _base(folder)
     base.hf_device_map = {"": 0}
-    model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
+    model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"), torch_device = "cpu")
     assert not any(hasattr(m, "_hf_hook") for m in model.modules())
 
 
@@ -194,7 +194,7 @@ def test_a_second_adapter_has_its_weights(folder, tmp_path):
     model = _new_lora(folder)
     peft.get_peft_model(_base(folder), _config()).save_pretrained(str(tmp_path / "first"))
     model.add_adapter("ref", _config())
-    model.load_adapter(str(tmp_path / "first"), "loaded")
+    model.load_adapter(str(tmp_path / "first"), "loaded", torch_device = "cpu")
     saved = load_file(str(tmp_path / "first" / "adapter_model.safetensors"))
     for name, param in model.base_model.model.model.layers[1].named_parameters():
         assert param.device.type == ("cpu" if "lora_" in name else "meta"), name
@@ -213,7 +213,7 @@ def test_layers_on_disk_name_the_reason(folder, tmp_path, monkeypatch):
 
     monkeypatch.setattr(peft.peft_model, "dispatch_model", missing)
     with pytest.raises(RuntimeError, match = "layers on disk"):
-        peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
+        peft.PeftModel.from_pretrained(base, str(tmp_path / "first"), torch_device = "cpu")
 
 
 def _devices_while_running(model, owner, *modules):
@@ -246,7 +246,7 @@ def test_layers_that_a_load_puts_on_the_cpu_are_onloaded(folder, tmp_path):
     base = _base(folder)
     accelerate.cpu_offload(base.model.layers[0].mlp.up_proj, execution_device = CPU)
     assert install_accelerate_onload(base)
-    model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
+    model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"), torch_device = "cpu")
     layer = model.base_model.model.model.layers[1]
     seen = _devices_while_running(model, layer, layer.input_layernorm, layer.mlp.up_proj)
     assert seen == ["cpu", "cpu"]
