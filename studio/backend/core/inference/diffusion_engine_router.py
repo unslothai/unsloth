@@ -1367,9 +1367,9 @@ def predict_engine(
                 else "native sd.cpp binary unavailable"
             )
         )
-    if (
-        requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind)
-    ) and choice != ENGINE_SD_CPP:
+    if choice != ENGINE_SD_CPP and (
+        requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind)
+    ):
         # Planning diffusers here would stage GB for a load that cannot run.
         why = (
             "native sd.cpp binary unavailable"

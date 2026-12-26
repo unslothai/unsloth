@@ -131,6 +131,17 @@ def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
     )
 
 
+def test_the_plan_refuses_what_the_load_refuses_without_an_engine(ryzen, monkeypatch):
+    ryzen(16)
+    monkeypatch.setattr(r, "native_binary_installed", lambda **_: False)
+    monkeypatch.setattr(r, "_install_allowed", lambda: False)
+    fam = detect_family(KLEIN[0])
+    pick = dict(model_kind = "gguf", gguf_filename = KLEIN[1])
+    assert r.predict_engine(fam, **pick) == "diffusers"
+    with pytest.raises(ValueError, match = "native sd.cpp engine cannot load this model here"):
+        r.predict_engine(fam, **pick, outgrows_torch = True)
+
+
 def test_the_page_learns_which_files_load(ryzen):
     from core.inference.mac_native_route import largest_gguf_gib
 
