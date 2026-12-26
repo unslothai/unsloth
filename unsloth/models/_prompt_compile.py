@@ -13,8 +13,8 @@
 
 """When generate() runs a prompt through torch.compile.
 
-Compiling the prompt takes a minute or more before the first answer, again for some new batch sizes, and makes the prompt
-pass 30 to 50% faster. So the first prompts run without it, and batches switch once they have run enough prompts for the
+Compiling the prompt takes half a minute to minutes before the first answer, again for some new batch sizes, and makes the
+prompt pass about 10% (Qwen4) to 50% (DeepSeek-V4.1) faster. So the first prompts run without it, and batches switch once they have run enough prompts for the
 compile to pay back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop for a minute to
 save less than a second per answer. Training and evaluation passes outside generate() compile as before.
 
@@ -30,8 +30,9 @@ except ImportError:
 
 __all__ = ["PromptPass"]
 
-# Prompt tokens x layers x hidden size after which compiling has paid back.
-_COMPILE_AFTER = 12_000_000 * 5120
+# Prompt tokens x layers x hidden size after which compiling has paid back: 1.5 times the break-even of a small Qwen4 on an
+# RTX 3090 (compiling cost 33 s and made batches of 4 x 512 to 16 x 512 tokens 8 to 11% faster).
+_COMPILE_AFTER = 28_000_000 * 5120
 _WORK = "_unsloth_prompt_work"
 # Rows x columns of the smallest prompt that ran out of memory uncompiled.
 _TOO_LARGE = "_unsloth_prompt_too_large"
