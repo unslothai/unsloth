@@ -12,10 +12,12 @@ import {
 
 export const useBackgroundStore = create<{
 	value: ChatBackgroundValue | null;
+	/** Hover preview of adjustments; never written to the database. */
+	preview: Partial<BackgroundAdjustments> | null;
 	error: BackgroundError | null;
 	ready: boolean;
 	busy: boolean;
-}>(() => ({ value: null, error: null, ready: false, busy: false }));
+}>(() => ({ value: null, preview: null, error: null, ready: false, busy: false }));
 let database: Dexie | undefined;
 let account = "";
 let revision = 0;
@@ -129,7 +131,11 @@ export function useChatBackground() {
 	useEffect(() => {
 		void hydrateBackground();
 	}, []);
-	return useBackgroundStore();
+	const state = useBackgroundStore();
+	// A hover preview shows through every reader (controls, wallpaper, canvas) without being saved.
+	return state.preview && state.value
+		? { ...state, value: { ...state.value, ...state.preview } }
+		: state;
 }
 export function setBackgroundError(error: BackgroundError) {
 	useBackgroundStore.setState({ error });
@@ -198,6 +204,26 @@ export function patchBackground(patch: Partial<BackgroundAdjustments>) {
 			{ ...value, ...sanitizeAdjustments({ ...value, ...patch }) },
 			true,
 		);
+}
+/** Show a value's effect while the pointer rests on it; nothing is written. */
+export function previewBackgroundAdjustments(
+	patch: Partial<BackgroundAdjustments>,
+): void {
+	useBackgroundStore.setState((s) => ({
+		preview: { ...s.preview, ...patch },
+	}));
+}
+export function endBackgroundPreview(): void {
+	if (useBackgroundStore.getState().preview !== null) {
+		useBackgroundStore.setState({ preview: null });
+	}
+}
+/** The click path: save the value and drop the preview in the same event, so one render lands. */
+export function commitBackgroundAdjustments(
+	patch: Partial<BackgroundAdjustments>,
+): void {
+	patchBackground(patch);
+	endBackgroundPreview();
 }
 let uploadTicket = 0;
 export function beginBackgroundUpload() {

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { cn } from "@/lib/utils";
+import { useHoverPreview } from "@/lib/hover-preview";
 import { useT, type TranslationKey } from "@/i18n";
 import {
   LaptopIcon,
@@ -10,7 +11,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
-import { useTheme, type Theme } from "../stores/theme-store";
+import {
+  endThemePreview,
+  previewTheme,
+  useTheme,
+  type Theme,
+} from "../stores/theme-store";
 
 const OPTIONS: {
   value: Theme;
@@ -26,6 +32,10 @@ export function ThemeSegmented() {
   const t = useT();
   const { theme, setTheme } = useTheme();
   const reduced = useReducedMotion();
+  const hover = useHoverPreview<Theme>({
+    apply: previewTheme,
+    revert: endThemePreview,
+  });
   return (
     <div className="hub-tab-toggle inline-flex h-8 items-center rounded-full">
       {OPTIONS.map((opt) => {
@@ -34,8 +44,12 @@ export function ThemeSegmented() {
           <button
             key={opt.value}
             type="button"
-            onClick={() => setTheme(opt.value)}
+            onClick={() => {
+              hover.commit();
+              setTheme(opt.value);
+            }}
             aria-pressed={active}
+            {...hover.handlers(opt.value)}
             className={cn(
               "relative flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
               active

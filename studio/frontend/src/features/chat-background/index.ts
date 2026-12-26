@@ -2,7 +2,13 @@
 export { ChatBackground } from "./mount";
 export {
   WindowMaterialMount,
+  endGlassMenusPreview,
+  endMaterialPreview,
+  endMaterialStylePreview,
   nativeMaterialAvailable,
+  previewGlassMenus,
+  previewGlassStrength,
+  previewMaterial,
   useMaterialStore,
   useThreadGlassCover,
 } from "./material";
@@ -15,8 +21,11 @@ export {
 } from "./welcome";
 export {
   beginBackgroundUpload,
+  commitBackgroundAdjustments,
+  endBackgroundPreview,
   finishBackgroundUpload,
   hydrateBackground,
+  previewBackgroundAdjustments,
   resetChatBackground,
   useBackgroundStore,
 } from "./storage";

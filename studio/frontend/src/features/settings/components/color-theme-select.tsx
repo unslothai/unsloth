@@ -14,11 +14,15 @@ import {
 import {
   MATERIALS,
   MATERIAL_LABELS,
+  endMaterialStylePreview,
   nativeMaterialAvailable,
+  previewMaterial,
   useMaterialStore,
+  type WindowMaterial,
 } from "@/features/chat-background";
 import { pickHolidayTheme, useCalendarHolidayPhase } from "@/features/holiday";
 import { useT } from "@/i18n";
+import { useHoverPreview } from "@/lib/hover-preview";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -32,7 +36,12 @@ import {
   UNSLOTH_THEME_IDS,
   isHolidayThemeId,
 } from "../lib/color-themes";
-import { usePalette, useTheme } from "../stores/theme-store";
+import {
+  endPalettePreview,
+  previewPalette,
+  usePalette,
+  useTheme,
+} from "../stores/theme-store";
 
 function ThemeChip({
   colors,
@@ -84,12 +93,16 @@ function GlassThemeSub() {
   const t = useT();
   const material = useMaterialStore((s) => s.material);
   const setMaterial = useMaterialStore((s) => s.setMaterial);
+  const hover = useHoverPreview<WindowMaterial>({
+    apply: previewMaterial,
+    revert: endMaterialStylePreview,
+  });
   const options = MATERIALS.filter(
     (m) => m !== "macos" || nativeMaterialAvailable(),
   );
   const shown = options.includes(material) ? material : "solid";
   return (
-    <DropdownMenuSub>
+    <DropdownMenuSub onOpenChange={(open) => !open && hover.revert(true)}>
       <DropdownMenuSubTrigger className="gap-2.5">
         <GlassChip />
         <span className="flex-1 whitespace-nowrap">
@@ -105,7 +118,11 @@ function GlassThemeSub() {
         {options.map((m) => (
           <DropdownMenuItem
             key={m}
-            onSelect={() => setMaterial(m)}
+            {...hover.handlers(m)}
+            onSelect={() => {
+              hover.commit();
+              setMaterial(m);
+            }}
             data-material-value={m}
             aria-checked={shown === m}
             role="menuitemradio"
@@ -145,14 +162,21 @@ export function ColorThemeSelect() {
   const { resolved } = useTheme();
   const { palette, setPalette } = usePalette();
   const nameOf = usePaletteNameOf();
+  const hover = useHoverPreview<ColorThemeId>({
+    apply: previewPalette,
+    revert: endPalettePreview,
+  });
 
   const holidayPhase = useCalendarHolidayPhase();
   const renderItem = (id: ColorThemeId) => (
     <DropdownMenuItem
       key={id}
-      onSelect={() =>
-        isHolidayThemeId(id) ? pickHolidayTheme(id) : setPalette(id)
-      }
+      {...hover.handlers(id)}
+      onSelect={() => {
+        hover.commit();
+        if (isHolidayThemeId(id)) pickHolidayTheme(id);
+        else setPalette(id);
+      }}
       data-palette-value={id}
       aria-checked={palette === id}
       role="menuitemradio"
@@ -174,7 +198,7 @@ export function ColorThemeSelect() {
   );
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => !open && hover.revert(true)}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
