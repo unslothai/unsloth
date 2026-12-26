@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fingerprint that keeps decode graphs between two generates sees every change that makes a kept graph wrong, and
-nothing else. It asks fewer modules than before (_module_walk.modules_with), so each case is checked against the plain
-hasattr search over model.modules()."""
+"""The fingerprint of the kept decode graphs sees every change that makes them wrong, and nothing else."""
 
 import inspect
 

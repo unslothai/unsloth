@@ -116,8 +116,7 @@ def _gc_kwargs_note(key, message):
 
 
 def _patch_checkpointing_flag_walk(PreTrainedModel):
-    """transformers asks every module for the flag, and asking one without it raises inside torch. GRPO turns
-    checkpointing off and on around each generate, so only the modules that have the flag are handed over."""
+    """Hand over only the modules that have the flag: asking one without it raises inside torch, twice per GRPO step."""
     original = getattr(PreTrainedModel, "_set_gradient_checkpointing", None)
     if original is None or getattr(original, "_unsloth_flag_walk", False):
         return

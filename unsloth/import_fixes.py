@@ -11443,8 +11443,7 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
 
 
 def _fix_accelerate_unwrap_of_plain_models(torch):
-    """A GRPO step unwraps the model ten times, each a walk for compiled parts. A model without a wrapper comes back
-    as it is, whatever that walk finds."""
+    """A GRPO step unwraps ten times, each a walk for compiled parts; a model without a wrapper needs none."""
     try:
         from accelerate import Accelerator
     except Exception:

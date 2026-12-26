@@ -51,9 +51,8 @@ def modules_with(
     names,
     ask = True,
 ):
-    """The modules for which hasattr(module, name) holds for one of names. A failing hasattr on a torch module builds
-    and raises an error, so modules whose class and own dicts hold none of the names are skipped without asking.
-    ask = False keeps the rest without asking: `weight` of a packed layer is a property that decodes the whole weight."""
+    """The modules with one of names, found in the class and own dicts first: a failing hasattr on a torch module is slow.
+    ask = False keeps the unclear ones unasked: `weight` of a packed layer is a property that decodes the whole weight."""
     plain, found = {}, []
     for module in modules:
         cls = type(module)

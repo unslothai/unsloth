@@ -146,8 +146,6 @@ def test_keeping_the_decode_graphs_takes_one_walk(lora_model, monkeypatch):
 
 
 def test_a_property_is_not_read_when_nobody_asks():
-    """The weight of a packed layer decodes the whole weight when it is read."""
-
     class Packed(nn.Module):
         reads = 0
 
