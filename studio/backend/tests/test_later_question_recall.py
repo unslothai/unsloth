@@ -671,6 +671,34 @@ def test_a_look_up_for_a_later_question_moves_no_older_turn(compacted, monkeypat
 
 
 @LOCAL
+def test_passages_that_stay_in_the_place_of_what_left_move_nothing(
+    compacted, monkeypatch, records, path
+):
+    """They came after the fit, so the fits of all later questions do not count them."""
+    compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
+    gone = _asked("conv_recall_first", "a long passage " * 150)
+    records.update(conv_recall_first = _count(gone[1:-1]))
+    stayed = 0
+    for words in range(20, 150, 30):
+        turns = [
+            *compacted,
+            *gone,
+            *_asked("conv_recall_later_1", "a kept passage " * words),
+            THANKS,
+        ]
+        then, _ = path(turns, monkeypatch)
+        turns += [
+            {"role": "assistant", "content": "Any time."},
+            {"role": "user", "content": "Bye!"},
+        ]
+        after, _ = path(turns, monkeypatch)
+        assert "a kept passage" in str(then)
+        assert _plain(after)[: len(then)] == _plain(then)
+        stayed += "Have a good trip." in str(after)
+    assert stayed > 2
+
+
+@LOCAL
 def test_older_turns_do_not_fill_the_place_of_what_left(compacted, monkeypatch, records, path):
     """The text before the newest question stays as it was sent with the look-up."""
     # The last exchange before the boundary comes back whenever there is room for it.
@@ -693,7 +721,7 @@ def test_older_turns_do_not_fill_the_place_of_what_left(compacted, monkeypatch, 
 
     assert changed() and not any(changed())
     monkeypatch.setattr(
-        earlier_recalls.EarlierRecalls, "left_out", lambda self, count: contextlib.nullcontext()
+        earlier_recalls.EarlierRecalls, "left_out", lambda self, *_a: contextlib.nullcontext()
     )
     assert any(changed())
 

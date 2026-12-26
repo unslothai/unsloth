@@ -83,18 +83,25 @@ class EarlierRecalls:
             before = message
 
     @contextmanager
-    def left_out(self, count: Callable[[list[dict]], int]):
-        """The fit in here leaves the place of a compaction's own look-up empty when that is out or held
-        back. One for a later question came after the fit, so its place was never offered."""
-        cards = [m for _, m in self.held if not _later(_card_ids(m))]
-        if cards and not self.tokens:
+    def left_out(self, messages: Sequence[dict], count: Callable[[list[dict]], int]):
+        """The fit of ``messages`` in here leaves the place of a compaction's own look-up empty when that
+        is out or held back. One for a later question came after the fit: it stands in that place."""
+
+        def size(cards: list[dict]) -> int:
             ask = [{"role": "user", "content": "."}]
             try:
-                size = count([*ask, *cards]) - count(ask)
+                return max(0, count([*ask, *cards]) - count(ask))
             except Exception:
-                size = sum(map(estimate_message_tokens, cards))
-            self.tokens[_card_ids(cards[-1])[0]] = max(0, size)
-        token = left_out_tokens.set(sum(self.left.values()) + sum(self.tokens.values()))
+                return sum(map(estimate_message_tokens, cards))
+
+        cards = [m for _, m in self.held if not _later(_card_ids(m))]
+        if cards and not self.tokens:
+            self.tokens[_card_ids(cards[-1])[0]] = size(cards)
+        empty = sum(self.left.values()) + sum(self.tokens.values())
+        later = [m for m in messages if _later(_card_ids(m))] if empty else []
+        if later:
+            empty = max(0, empty - size(later))
+        token = left_out_tokens.set(empty)
         try:
             yield
         finally:

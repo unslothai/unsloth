@@ -4172,7 +4172,9 @@ class InferenceOrchestrator:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
                     break
-            with _earlier.left_out(lambda rows: _count_prompt(rows, active_tools) or 0):
+            with _earlier.left_out(
+                conversation, lambda rows: _count_prompt(rows, active_tools) or 0
+            ):
                 result = self.compact_chat_context(
                     conversation,
                     tools = active_tools,

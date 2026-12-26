@@ -71453,7 +71453,8 @@ class LlamaCppBackend:
                         )
                         conversation = _short
                     with _earlier.left_out(
-                        lambda rows: _fit_count_tokens(rows, safe_tools, _reasoning_kw)
+                        conversation,
+                        lambda rows: _fit_count_tokens(rows, safe_tools, _reasoning_kw),
                     ):
                         conversation, truncation = _fit_with_document(
                             conversation,
