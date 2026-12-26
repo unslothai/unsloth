@@ -564,6 +564,22 @@ def test_two_long_attachments_both_reach_the_report_whole(research_home, monkeyp
     assert _attachment_block(prompts) == f"{CONTRACT}\n\n{lease}"
 
 
+def test_a_long_earlier_answer_takes_nothing_from_a_file(tmp_path, monkeypatch):
+    answer = "The tenant pays the rent. " * 400 + "End."
+    blocks = []
+    for name, text in (("long", answer), ("short", answer[:4_000])):
+        _studio_home(tmp_path / name, monkeypatch)
+        messages = [
+            _message("a1", "assistant", text, None),
+            _message("user-1", "user", USER_TEXT, "a1", [_document(CONTRACT * 3, "contract.pdf")]),
+        ]
+        prompts, _ = _run(monkeypatch, messages, context_length = 32_768)
+        assert (answer in _text(prompts, "synthesis")) is (name == "long")
+        blocks.append(_attachment_block(prompts))
+
+    assert blocks[0] == blocks[1] and "[Evidence truncated]" in blocks[0]
+
+
 @pytest.mark.parametrize("context_length", [None, 8_192, 32_768])
 def test_the_report_names_a_file_it_read_only_in_part(research_home, monkeypatch, context_length):
     files = [_document(CONTRACT * 3, "contract.pdf"), _document(PDF)]

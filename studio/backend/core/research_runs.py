@@ -137,6 +137,8 @@ _QUESTION_URL = re.compile(
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
+# Twice what the longest chat costs, so a model with an unknown window gets the answer whole.
+_MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
@@ -401,19 +403,25 @@ def _research_question_context(
     ancestors.reverse()
 
     remaining = _MAX_CONTEXT_CHARS
+    whole = False
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
         text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
-        text = text[:_MAX_CONTEXT_MESSAGE_CHARS]
-        if len(text) > remaining:
-            text = text[:remaining]
-        if not text:
+        kept = text[: min(_MAX_CONTEXT_MESSAGE_CHARS, remaining)]
+        if not kept:
             break
-        turns.append({"role": role, "content": text})
-        remaining -= len(text)
+        remaining -= len(kept)
+        if (
+            role == "assistant"
+            and not whole
+            and _MAX_CONTEXT_MESSAGE_CHARS == len(kept) < len(text)
+        ):
+            whole = True
+            kept = text[:_MAX_CONTEXT_CHARS]
+        turns.append({"role": role, "content": kept})
         if remaining <= 0:
             break
     turns.reverse()
@@ -431,7 +439,28 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
+def _cut_messages(context: str) -> str:
+    turns = json.loads(context)
+    for turn in turns:
+        turn["content"] = turn["content"][:_MAX_CONTEXT_MESSAGE_CHARS]
+    return json.dumps(turns, ensure_ascii = False)
+
+
 def _fit_conversation_context(context: str, limit: int) -> str:
+    cut = _cut_messages(context)
+    fitted = _trim_conversation(cut, min(limit, _MAX_CONTEXT_CHARS))
+    if cut == context or limit <= _MAX_CONTEXT_CHARS:
+        return fitted
+    turns = json.loads(fitted)
+    for turn, long in zip(reversed(turns), reversed(json.loads(context))):
+        if len(long["content"]) > _MAX_CONTEXT_MESSAGE_CHARS:
+            turn["content"] = long["content"]
+    whole = json.dumps(turns, ensure_ascii = False)
+    # The rest of the prompt is counted in characters; dense scripts need more tokens for it.
+    return whole if _prompt_cost(whole) <= limit // 2 else fitted
+
+
+def _trim_conversation(context: str, limit: int) -> str:
     if len(context) <= limit or limit < len("[]"):
         return context[:limit]
     remaining = limit - len("[]")
@@ -2686,7 +2715,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 planning_total,
                 len(planner_system) + len(language_prompt) + len(planning_question),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         messages = [
@@ -3020,7 +3049,9 @@ class ResearchSupervisor:
                 decision_context = _fit_conversation_context(
                     conversation_context,
                     _trimmable_budget(
-                        decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
+                        decision_total,
+                        decision_scaffold + evidence_chars,
+                        _MAX_CONTEXT_PROMPT_COST,
                     ),
                 )
                 (
@@ -3463,7 +3494,7 @@ class ResearchSupervisor:
             plan_json,
             source_catalog,
             document_source_catalog,
-            conversation_context,
+            _cut_messages(conversation_context),
             json.dumps(research_state, ensure_ascii = False),
             _bounded_synthesis_evidence(notes),
         ]
@@ -3547,7 +3578,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         audit_messages = [
@@ -3644,7 +3675,7 @@ class ResearchSupervisor:
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         synthesis_messages = [
