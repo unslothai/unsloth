@@ -112,12 +112,11 @@ function useSourceAudio(source: TranscriptSource | null) {
   }, [kind, id]);
 
   const { url } = state;
-  /** True when the audio failed because its link ran out, and a new one is on its way. */
-  const renew = useCallback((): boolean => {
-    if (!(kind && id && url)) return false;
+  const renew = useCallback(() => {
+    if (!(kind && id && url)) return;
     const signal = current.current;
     const renewed = renewSourceLink({ kind, id }, links.current, url);
-    if (!renewed) return false;
+    if (!renewed) return;
     const show = (next: Partial<SourceAudio>) => {
       if (!signal?.aborted) setState((prev) => ({ ...prev, ...next }));
     };
@@ -132,7 +131,6 @@ function useSourceAudio(source: TranscriptSource | null) {
             : { url },
         ),
     );
-    return true;
   }, [kind, id, url]);
   return { ...state, renew };
 }
@@ -308,13 +306,11 @@ export function TranscriptView({
   const audio = useSourceAudio(source);
   const control = useRef<WaveformControl | null>(null);
   const player = audio.status === "ready" ? control : null;
-  const position = useRef(0);
   const [active, setActive] = useState(-1);
   const [playing, setPlaying] = useState(false);
   // State only for the row: the position itself changes about four times a second.
   const handlePosition = useCallback(
     (seconds: number, isPlaying: boolean) => {
-      position.current = seconds;
       setPlaying(isPlaying);
       setActive(
         isPlaying || seconds > 0 ? activeSegmentIndex(seconds, segments) : -1,
@@ -322,24 +318,6 @@ export function TranscriptView({
     },
     [segments],
   );
-  // A link lasts an hour, so it can run out inside a long recording: play on from there.
-  const resume = useRef<{ at: number; play: boolean } | null>(null);
-  const handleError = () => {
-    const at = position.current;
-    if (audio.renew()) resume.current = { at, play: playing };
-  };
-  useEffect(
-    () => () => {
-      resume.current = null;
-    },
-    [source?.id],
-  );
-  useEffect(() => {
-    if (!(audio.url && resume.current)) return;
-    const { at, play } = resume.current;
-    resume.current = null;
-    control.current?.seek(at, play);
-  }, [audio.url]);
   const hasSegments = segments.length > 0;
   const speakersOn = hasSpeakers(details);
   const shown = hasSegments ? view : "text";
@@ -422,7 +400,7 @@ export function TranscriptView({
           peaks={audio.peaks}
           durationS={audio.durationS ?? durationS}
           src={audio.url}
-          onError={handleError}
+          onError={audio.renew}
           label={source.name || "Transcript audio"}
           size="lg"
           hidePlay={true}
