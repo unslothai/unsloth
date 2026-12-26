@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stock MPS SDPA builds the full 16384-token score matrix, so the processors cap queries at 512."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +30,7 @@ def _sync(device):
 
 
 def _reset_peak(device):
-    """Bytes the allocator holds now; MPS has no peak counter, so its cache (kept between calls) stands in."""
+    """MPS has no peak counter, so its allocator cache stands in."""
     _sync(device)
     if device == "mps":
         torch.mps.empty_cache()
@@ -58,7 +56,7 @@ def tiny_pipe():
     pipeline_cls = getattr(diffusers, "QwenImage21Pipeline", None)
     if pipeline_cls is None:
         pytest.skip("this diffusers has no QwenImage21Pipeline")
-    # Its processor loads Qwen3VLVideoProcessor, which needs torchvision.
+    # The processor's Qwen3VLVideoProcessor needs torchvision.
     pytest.importorskip("torchvision")
     from huggingface_hub import snapshot_download
 
@@ -87,10 +85,9 @@ def _render(pipe, size):
 @pytest.mark.allow_network
 def test_large_render_is_bounded_finite_and_matches_stock(tiny_pipe, monkeypatch):
     pipe, device = tiny_pipe
-    # Below any real budget, so the large render splits at the 512-row floor on every device.
+    # Budget 0 forces splitting at the 512-row floor.
     monkeypatch.setenv(bounded.SCORE_BUDGET_ENV, "0")
     reference = _render(pipe, 256).cpu()
-    # The target Studio resolves on Apple Silicon; install never touches the device itself.
     assert bounded.install(pipe, SimpleNamespace(device = "mps", backend = "mps"))
     assert bounded.bounded_math_attention(pipe)
     torch.testing.assert_close(_render(pipe, 256).cpu(), reference, atol = 2e-5, rtol = 1e-4)
@@ -106,7 +103,6 @@ def test_large_render_is_bounded_finite_and_matches_stock(tiny_pipe, monkeypatch
         return original(query, key, value, checked, **kwargs)
 
     monkeypatch.setattr(bounded, "_bounded_attention", record)
-    # The denoise peak, read when the decode starts: the VAE at 2048x2048 is not what this measures.
     peaks = []
     decode = pipe.vae.decode
 
@@ -122,7 +118,6 @@ def test_large_render_is_bounded_finite_and_matches_stock(tiny_pipe, monkeypatch
     assert float(image.std()) > 0
     assert max(q for q, _ in rows) == bounded.QUERY_CHUNK_SIZE
     assert max(k for _, k in rows) >= TOKENS
-    # One full fp32 score matrix for 2 heads is 2 * 16384^2 * 4 bytes = 2 GiB; every bounded call stays near 64 MiB.
     full_scores = 2 * TOKENS * TOKENS * 4
     if base is not None:
         grown = peaks[0] - base
@@ -134,7 +129,6 @@ def test_large_render_is_bounded_finite_and_matches_stock(tiny_pipe, monkeypatch
 
 @pytest.mark.skipif(_device() != "mps", reason = "measures torch's MPS SDPA")
 def test_mps_sdpa_ignores_kernel_selection_and_materialises_scores():
-    """Why Studio cannot read MPS's attention memory off the SDPA probe (a record of the torch it runs on)."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     q = torch.randn(1, 2, 4096, 16, device = "mps")

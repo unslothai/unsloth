@@ -114,3 +114,31 @@ def test_grpo_tools_reach_the_content_blocks_of_a_vision_prompt(images):
     out = grpo_chat_template(trainer, prompts)(conversation = prompts, tools = None)
     assert shown == [_tools("a"), _tools("b"), None]
     assert out == {"input_ids": [[0]] * 3}
+
+
+def test_prompts_rendered_one_by_one_are_left_padded():
+    from types import SimpleNamespace
+
+    import torch
+
+    from unsloth._row_tools import grpo_batch_tools, grpo_chat_template
+
+    def render(
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        ids = torch.arange(1, 5 if tools else 3)[None]
+        return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+    prompts = [[{"role": "user", "content": text}] for text in ("a", "b")]
+    rows = [{"prompt": prompts[0], "tools": _tools("f")}, {"prompt": prompts[1], "tools": None}]
+    trainer = SimpleNamespace(
+        processing_class = SimpleNamespace(apply_chat_template = render, pad_token_id = 9),
+        _unsloth_batch_tools = grpo_batch_tools(rows),
+    )
+    out = grpo_chat_template(trainer, prompts)(
+        conversation = prompts, padding = True, return_tensors = "pt"
+    )
+    assert out["input_ids"].tolist() == [[1, 2, 3, 4], [9, 9, 1, 2]]
+    assert out["attention_mask"].tolist() == [[1, 1, 1, 1], [0, 0, 1, 1]]

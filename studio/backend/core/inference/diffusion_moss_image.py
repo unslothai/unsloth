@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-#
-# The transformer, scheduler and pipeline below are a port of OpenMOSS-Team's ``pipeline_moss_image.py``
-# (Apache-2.0, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), keeping its state-dict names and numerics.
-
-"""In-tree MOSS-Image pipeline; no remote code, bit-identical numerics, default sigmas differ."""
+# Ported from OpenMOSS-Team's pipeline_moss_image.py (Apache-2.0, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), keeping state-dict names and numerics.
 
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from loggers import get_logger
 
 from . import diffusion_moss_sm75
 
-# MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
+# Re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .family_name_match import model_identity
@@ -32,7 +28,7 @@ MOSS_IMAGE_FAMILY_NAME = "moss-image"
 MOSS_IMAGE_PIPELINE_CLASS = "MOSSImagePipeline"
 MOSS_IMAGE_TRANSFORMER_CLASS = "MOSSImageTransformer"
 MOSS_IMAGE_SCHEDULER_CLASS = "MOSSImageScheduler"
-# The Qwen3.5 text encoder class (``transformers.Qwen3_5Model``) first shipped in transformers 5.3.
+# transformers.Qwen3_5Model first shipped in transformers 5.3.
 MIN_TRANSFORMERS = "5.3.0"
 SIGMAS_ENV = "UNSLOTH_MOSS_SIGMAS"
 SIGMA_SCHEDULES = ("sgm_uniform", "training_grid")
@@ -40,15 +36,13 @@ SIGMA_SCHEDULES = ("sgm_uniform", "training_grid")
 FUSED_QKV_ATTR = "_unsloth_moss_fused_qkv"
 LINEAR_RUNNER_ATTR = "_unsloth_moss_linear"
 QK_ROPE_ATTR = "_unsloth_moss_qk_rope"
-# q / k / v on one ConvRot rotation + act quant (``diffusion_int8_gemm.shared_rotq_linears``)
 SHARED_QKV_ATTR = "_unsloth_moss_shared_qkv"
-# SiTU-GLU product + ConvRot rotation + act quant of the down projection in one kernel (``int8_gemm.situ_linear``)
 SITU_DOWN_ATTR = "_unsloth_moss_situ_down"
-# Kill switch for the per-render text-refiner cache (``refine_text``): 0 refines on every step like the reference.
+# 0 refines the text on every step like the reference.
 TEXT_CACHE_ENV = "UNSLOTH_MOSS_TEXT_CACHE"
-# Kill switch for the layer-major batched forward of an offloaded DiT: 0 runs each row through every block in turn.
+# 0 runs each row through every block in turn.
 LAYER_MAJOR_ENV = "UNSLOTH_MOSS_LAYER_MAJOR"
-# Hooks that only move a block's weights and arguments; any other hook on a block keeps the per-sample forward.
+# Hooks that only move a block's weights and arguments.
 _ROW_SAFE_HOOKS = frozenset(
     {"group_offloading", "layer_execution_tracker", "lazy_prefetch_group_offloading"}
 )
@@ -65,8 +59,7 @@ def _env_off(name: str) -> bool:
 
 
 def _compute_dtype(linear: nn.Module) -> torch.dtype:
-    """The dtype a Linear's input is cast to: the reference casts to ``weight.dtype``, which is the storage dtype under
-    diffusers' ``GGUFLinear`` (uint8), so a ``compute_dtype`` the layer declares wins. Same dtype for a plain Linear."""
+    """A declared compute_dtype wins: under GGUFLinear, weight.dtype is the uint8 storage dtype."""
     # A PEFT wrapper's ``weight`` is its base storage (uint8 under nf4).
     get_base = getattr(linear, "get_base_layer", None)
     if callable(get_base):
@@ -74,8 +67,7 @@ def _compute_dtype(linear: nn.Module) -> torch.dtype:
     declared = getattr(linear, "compute_dtype", None)
     if isinstance(declared, torch.dtype):
         return declared
-    # A layer kept at its stored dtype under diffusers' layerwise casting (the small-host route's dense denoiser)
-    # widens its weight in a pre-forward hook: the input has to arrive in that compute dtype, not the stored one.
+    # Layerwise casting widens the weight in a pre-forward hook, so the input needs that compute dtype.
     get_hook = getattr(getattr(linear, "_diffusers_hook", None), "get_hook", None)
     if callable(get_hook):
         try:
@@ -86,7 +78,7 @@ def _compute_dtype(linear: nn.Module) -> torch.dtype:
             return hooked
     weight = getattr(linear, "weight", None)
     if weight is None:
-        # The small-host route's ``Int8WeightLinear``: int8 ``qweight``, ``scale`` stored in the compute dtype.
+        # Int8WeightLinear has no weight; its scale is stored in the compute dtype.
         scale = getattr(linear, "scale", None)
         if torch.is_tensor(scale) and scale.is_floating_point():
             return scale.dtype
@@ -119,8 +111,7 @@ def _validate_skip_layers(
 
 
 def _length_dynamic(*tensors) -> None:
-    """Marks dim 1 (text length) of refiner inputs dynamic: refine_text runs outside forward, where
-    prompt-length arming misses, so the uncond length would recompile; no-op eagerly."""
+    """Marks text length dynamic: refine_text runs outside forward, so the uncond length would recompile."""
     try:
         if _thread_compiling():
             return
@@ -133,7 +124,6 @@ def _length_dynamic(*tensors) -> None:
 
 
 def _rope_tables(rope):
-    """Cos/sin duplicated to full head dim, unsqueezed to broadcast over heads; built once."""
     sin, cos = rope.chunk(2, -1)
     sin = torch.cat((sin, sin), -1).unsqueeze(-2)
     cos = torch.cat((cos, cos), -1).unsqueeze(-2)
@@ -147,9 +137,7 @@ def _rotate(x, tables):
 
 
 class _AttnProcessor:
-    """Holds the attention backend diffusers' ``set_attention_backend`` assigns (None = the dispatcher's active one).
-    The blocks call this module's ``dispatch_attention_fn`` with it, so the INT8 attention route
-    (``diffusion_int8_attention_dispatch``) can take the calls."""
+    """Holds the backend set_attention_backend assigns; None means the dispatcher's active one."""
 
     _attention_backend = None
     _parallel_config = None
@@ -164,7 +152,7 @@ def _dispatch_attention():
     return dispatch_attention_fn
 
 
-# Read from the module globals on every call: the INT8 attention route swaps this name for its wrapper.
+# Read from module globals on every call: the INT8 attention route swaps this name for its wrapper.
 dispatch_attention_fn = _dispatch_attention()
 
 
@@ -195,7 +183,7 @@ def _attention_heads_first(
     v,
     backend = None,
 ):
-    """Attention over already normalised and rotated [B, H, S, D] q / k / v (the dispatcher takes [B, S, H, D] views)."""
+    """Takes normalised, rotated [B, H, S, D] q / k / v; the dispatcher takes [B, S, H, D]."""
     q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
     if dispatch_attention_fn is None:
         out = F.scaled_dot_product_attention(
@@ -206,7 +194,7 @@ def _attention_heads_first(
     return out.flatten(2)
 
 
-try:  # the mixin is what ``ModelMixin.set_attention_backend`` looks for
+try:  # ModelMixin.set_attention_backend looks for this mixin.
     from diffusers.models.attention import AttentionModuleMixin as _AttentionMixin
 except Exception:  # noqa: BLE001 - older diffusers: attention stays on SDPA
 
@@ -276,12 +264,12 @@ class _Block(nn.Module, _AttentionMixin):
         fused = self.__dict__.get(FUSED_QKV_ATTR) if _thread_compiling() else None
         if fused is not None:
             linear, q, k, v, run = fused
-            # only while q / k / v are still the modules it was built from (a LoRA wrapper replaces them)
+            # A LoRA wrapper replaces q / k / v, which makes the fused linear stale.
             if self.proj["q"] is q and self.proj["k"] is k and self.proj["v"] is v:
                 return (linear(y) if run is None else run(linear, y)).chunk(3, -1)
         shared = self.__dict__.get(SHARED_QKV_ATTR) if _thread_compiling() else None
         if shared is not None:
-            # None unless all three are swapped ConvRot int8 Linears (checked per call)
+            # None unless all three are swapped ConvRot int8 Linears.
             out = shared(y, (self.proj["q"], self.proj["k"], self.proj["v"]))
             if out is not None:
                 return out[0], out[1], out[2]
@@ -289,7 +277,7 @@ class _Block(nn.Module, _AttentionMixin):
 
     def forward(self, x, rope, modulation):
         if isinstance(x, (list, tuple)):
-            # Layer-major rows: one call so an offload hook uploads weights once; each row runs solo.
+            # Layer-major rows: one call so an offload hook uploads weights once.
             forward = type(self).forward
             return tuple(forward(self, *row) for row in zip(x, rope, modulation))
         if x.dtype == torch.float32 and not _thread_compiling():
@@ -354,7 +342,7 @@ class _RoPE(nn.Module):
         self._tables = {}
 
     def forward(self, height, width, text_length, device):
-        """The reference's phase table ``[sin | cos]`` in fp32, [1, H*W + L, head_dim]."""
+        """Phase table [sin | cos] in fp32, [1, H*W + L, head_dim]."""
         if self.bands.dtype != torch.float32 or self.bands.device.type == "meta":
             self.bands = self._default_bands(device)
         bands = self.bands.to(device)
@@ -374,9 +362,7 @@ class _RoPE(nn.Module):
         return torch.cat((phase.sin(), phase.cos()), -2).flatten(-2).unsqueeze(0)
 
     def tables(self, height, width, text_length, device, dtype):
-        """``((cos, sin) for image + text, (cos, sin) for the text alone)`` in ``dtype``, cached per key.
-
-        Uncached during CUDA graph capture: a replay reads them at fixed addresses, and an evicted entry's memory is reused."""
+        """Uncached during CUDA graph capture: a replay reads fixed addresses, and evicted memory is reused."""
         device = torch.device(device)
         if _capturing(device):
             return self._build(height, width, text_length, device, dtype)
@@ -415,7 +401,6 @@ def _bound_to(fn, module) -> bool:
 
 
 def _passes_rows(layer) -> bool:
-    """Whether ``layer`` reaches ``_Block.forward`` through weight-moving offload hooks only."""
     if getattr(layer, "_compiled_call_impl", None) is not None:
         return False
     if layer._forward_hooks or layer._forward_pre_hooks:
@@ -445,7 +430,7 @@ def _passes_rows(layer) -> bool:
 
 
 def layer_major_refusal(transformer) -> Optional[str]:
-    """Why a batch cannot run layer-major (one upload per block per call, rows bit-identical to solo), else None."""
+    """Why a batch cannot run layer-major, else None."""
     if _env_off(LAYER_MAJOR_ENV):
         return f"{LAYER_MAJOR_ENV}=0"
     if transformer.gradient_checkpointing and torch.is_grad_enabled():
@@ -459,15 +444,13 @@ def layer_major_refusal(transformer) -> Optional[str]:
     return None
 
 
-# Measured layer-major verdicts per card; ``serves`` only if the G2c, row-0 and speed gates passed. Others render alone.
+# Per-card layer-major verdicts; serves only if the G2c, row-0 and speed gates passed. Others render alone.
 MEASURED_BATCH_WINS: dict = {
-    # bf16 group offload, 1024 px, 10 steps; torch 2.14.1, diffusers 0.42.1: N=2 1.98x, N=4 2.42x vs serial.
     "NVIDIA A100-SXM4-80GB": {"serves": True, "speed_lo": 1.98, "g2c_upper": 0.0, "g2c_n": 24},
 }
 
 
 def coalesce_key(pipe) -> Optional[tuple]:
-    """Batch key for a layer-major load on a card with a serving verdict, else None (render alone)."""
     transformer = getattr(pipe, "transformer", None)
     if transformer is None or layer_major_refusal(transformer) is not None:
         return None
@@ -478,7 +461,6 @@ def coalesce_key(pipe) -> Optional[tuple]:
 
 
 def layer_major_stats(reset: bool = False) -> dict:
-    """``forwards`` / ``rows`` served layer-major, and ``serial`` batches by refusal reason."""
     out = {**_LAYER_MAJOR_STATS, "serial": dict(_LAYER_MAJOR_STATS["serial"])}
     if reset:
         _LAYER_MAJOR_STATS.update(forwards = 0, rows = 0, serial = {})
@@ -497,7 +479,7 @@ from diffusers.configuration_utils import register_to_config  # noqa: E402
 
 
 def _float64_device(device):
-    """Where the float64 timestep sinusoid is built: MPS and Arc XPUs have no float64, so there it is the CPU."""
+    """MPS and some Arc XPUs have no float64, so the sinusoid is built on the CPU there."""
     if device.type in ("cuda", "cpu"):
         return device
     if device.type == "xpu" and getattr(torch.xpu.get_device_properties(device), "has_fp64", False):
@@ -506,15 +488,12 @@ def _float64_device(device):
 
 
 class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
-    """MOSS-Image DiT: a text refiner, then 42 single-stream joint blocks over [image ; text] sharing one AdaLN.
-
-    Each sample runs at its true text length, text refinement included, so padded tokens never reach attention."""
+    """Each sample runs at its true text length, so padded tokens never reach attention."""
 
     _repeated_blocks = ["_Block", "_TextBlock"]
     _once_per_prompt_blocks = ("_TextBlock",)
     _no_split_modules = ["_Block", "_TextBlock"]
     _skip_layerwise_casting_patterns = ["rope", "norm"]
-    # Only LoRA training checkpoints; inference runs under no_grad.
     _supports_gradient_checkpointing = True
 
     @register_to_config
@@ -553,7 +532,6 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
         *,
         prefix = "",
     ):
-        """Load a consolidated raw/EMA model mapping, strictly; no silent key drops."""
         if prefix:
             if any(not key.startswith(prefix) for key in state_dict):
                 raise ValueError("All keys must start with the explicit prefix.")
@@ -577,7 +555,7 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
         half = self.config.freq_dim // 2
         where = _float64_device(times.device)
         freq = 10000 ** (-torch.arange(half, device = where, dtype = torch.float64) / half)
-        # Moved first, then cast: an MPS copy straight into a float64 CPU tensor fails or writes nothing.
+        # Moved before the cast: an MPS copy straight into a float64 CPU tensor fails or writes nothing.
         phase = times.to(where).double()[:, None] * freq
         embedding = torch.cat((phase.cos(), phase.sin()), -1).float().to(times.device)
         time = self.time_embedding(embedding.to(_compute_dtype(self.time_embedding[0]))).float()
@@ -599,8 +577,7 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
         skip_layers = None,
         refined_text = None,
     ):
-        """``refined_text`` ([B, L, dim], from ``refine_text``) replaces ``encoder_hidden_states`` and skips the text
-        refiner; give exactly one. A mask applies to ``encoder_hidden_states`` only (refined text is unpadded)."""
+        """Give exactly one of refined_text (skips the refiner) or encoder_hidden_states; a mask only with the latter."""
         skip_layers = _validate_skip_layers(skip_layers, len(self.layers))
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.config.latent_channels:
             raise ValueError("hidden_states must be [B, latent_channels, H, W].")
@@ -616,7 +593,7 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
                 raise ValueError(
                     "refined_text is unpadded; pass no encoder_attention_mask with it."
                 )
-            # The reference checks a mask on every call; it costs a host sync, so only a mask that is given is checked.
+            # The check costs a host sync, so only a given mask is checked.
             if mask.shape != text_in.shape[:2] or not torch.all((mask == 0) | (mask == 1)):
                 raise ValueError("encoder_attention_mask must be a binary [B, S] mask.")
         device = hidden_states.device
@@ -671,11 +648,11 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
         return Transformer2DModelOutput(sample = sample)
 
     def _layer_major(self, hidden_states, timestep, text_in, mask, refined_text, skip_layers):
-        """Per-sample forward, layer loop outer: AdaLN runs at batch 1 too so each row is bit-identical to solo."""
+        """AdaLN runs at batch 1 too, so each row is bit-identical to a solo render."""
         batch, _, height, width = hidden_states.shape
         device = hidden_states.device
         times = torch.as_tensor(timestep, device = device, dtype = torch.float32).reshape(-1)
-        times.expand(batch)  # the per-sample path's shape check
+        times.expand(batch)  # Raises on a bad timestep shape.
         if times.numel() == 1:
             per_row = [self._time_modulation(timestep, 1, device)] * batch
         else:
@@ -727,9 +704,7 @@ def sgm_uniform_sigmas(
     shift: float,
     num_train_timesteps: int = 1000,
 ) -> list:
-    """ComfyUI ``sgm_uniform`` over ``ModelSamplingDiscreteFlow`` (multiplier 1), in its fp32 ops, without the
-    terminal zero: ``linspace(sigma_max, sigma_min, steps + 1)[:-1]`` re-shifted, as ``comfy.samplers.normal_scheduler``
-    with ``sgm=True``."""
+    """As comfy.samplers.normal_scheduler with sgm=True, in its fp32 ops, without the terminal zero."""
     grid = _time_snr_shift(shift, torch.arange(1, num_train_timesteps + 1, 1) / num_train_timesteps)
     sigma_min, sigma_max = grid[0], grid[-1]
     timesteps = torch.linspace(sigma_max, sigma_min, steps + 1)[:-1]
@@ -742,7 +717,7 @@ def training_grid_sigmas(
     training_shift: float,
     total: int = 1000,
 ) -> list:
-    """The reference pipeline's schedule: shifted linspace snapped to the nearest of the training grid's sigmas."""
+    """The reference schedule: shifted linspace snapped to the nearest training-grid sigma."""
 
     def grid(count, s):
         lower = s / (total + s - 1)
@@ -765,8 +740,7 @@ def default_sigma_schedule() -> str:
 
 
 class MOSSImageScheduler(FlowMatchEulerDiscreteScheduler):
-    """Flow-matching Euler at shift 5. ``sigma_schedule``: ``sgm_uniform`` (ComfyUI, the Studio default) or
-    ``training_grid`` (the reference pipeline's nearest-training-sigma snapping); None reads ``UNSLOTH_MOSS_SIGMAS``."""
+    """sigma_schedule: sgm_uniform (ComfyUI) or training_grid (reference); None reads UNSLOTH_MOSS_SIGMAS."""
 
     @register_to_config
     def __init__(
@@ -822,7 +796,6 @@ def is_base_checkpoint(identity: Optional[str]) -> bool:
 
 
 def reference_uncond_skip(identity: Optional[str]) -> tuple[tuple[int, ...], float]:
-    """``(uncond_skip_layers, uncond_skip_end)`` for a checkpoint."""
     if _env_off(REFERENCE_SKIP_ENV):
         return DEFAULT_UNCOND_SKIP_LAYERS, 1.0
     if is_base_checkpoint(identity):
@@ -831,7 +804,7 @@ def reference_uncond_skip(identity: Optional[str]) -> tuple[tuple[int, ...], flo
 
 
 def percent_to_sigma(percent: float, shift: float) -> float:
-    """As ComfyUI ``ModelSamplingDiscreteFlow.percent_to_sigma`` (multiplier 1)."""
+    """As ComfyUI ModelSamplingDiscreteFlow.percent_to_sigma (multiplier 1)."""
     if percent <= 0.0:
         return 1.0
     if percent >= 1.0:
@@ -855,11 +828,7 @@ def _offloaded(module: Any) -> bool:
 
 
 def comfy_noise(shape, generator, device):
-    """Initial fp32 noise as ComfyUI draws it: ``torch.randn`` on the CPU from the seed (``comfy.sample.prepare_noise``).
-
-    A CPU generator is used as given (the reference pipeline's ``randn_tensor`` draws a CPU generator's noise on the
-    CPU too, so the two agree bit for bit); an accelerator generator contributes only its seed, so a Studio seed renders
-    what ComfyUI renders for it. A list holds one generator per image; None draws from the global CPU stream."""
+    """Drawn on the CPU like ComfyUI; an accelerator generator contributes only its seed."""
     gens = list(generator) if isinstance(generator, (list, tuple)) else [generator]
 
     def _cpu(g):
@@ -957,8 +926,7 @@ class MOSSImagePipeline(DiffusionPipeline):
         max_sequence_length = 4096,
         device = None,
     ):
-        """``(embeds [B, L, C], mask [B, L] bool)``: each prompt through the chat template, encoded unpadded on its own
-        (Qwen3.5's gated-delta layers see no padding), then right-padded into one batch."""
+        """Each prompt is encoded unpadded, so Qwen3.5's gated-delta layers see no padding, then right-padded."""
         if self.text_encoder is None or self.tokenizer is None:
             raise ValueError("Text encoder/tokenizer required for string prompts.")
         prompts = [prompt] if isinstance(prompt, str) else list(prompt)
@@ -992,7 +960,7 @@ class MOSSImagePipeline(DiffusionPipeline):
         return embeds, mask
 
     def _branch(self, embeds, mask, refine: bool) -> dict:
-        """Branch kwargs: refine once per render; no mask for equal-length rows (no host sync)."""
+        """Equal-length rows pass no mask, which avoids a host sync per step."""
         full = mask is None or bool(mask.all())
         kwargs: dict = {}
         if full and refine:
@@ -1035,11 +1003,7 @@ class MOSSImagePipeline(DiffusionPipeline):
         callback_on_step_end: Optional[Callable] = None,
         callback_on_step_end_tensor_inputs = ("latents",),
     ):
-        """Generate images. ``uncond_skip_layers`` skips those zero-based blocks in the negative branch only (two
-        forwards per step); None / () disables it. Unset: block 22, or ``reference_uncond_skip`` of the loader's
-        checkpoint. ``uncond_skip_start`` / ``uncond_skip_end`` bound it in sigma-percent. ``slg_layers`` with ``slg_scale > 0`` adds a third, skipped positive forward and the
-        fp32 correction ``slg_scale * (cond - cond_skip)``. Both are also gated by
-        ``slg_start <= step_index / num_steps < slg_stop``."""
+        """uncond_skip_layers skips blocks in the negative branch; slg_layers with slg_scale > 0 adds a skipped forward."""
         self._interrupt = False
         depth = len(self.transformer.layers)
         if uncond_skip_layers is _UNSET:
@@ -1168,7 +1132,7 @@ class MOSSImagePipeline(DiffusionPipeline):
                 prediction = prediction + slg_scale * (conditional - skipped)
             latents = self.scheduler.step(prediction, timestep, latents, return_dict = False)[0]
             if callback_on_step_end is not None:
-                # A loop, not a comprehension: before Python 3.12 a comprehension's locals() is its own scope.
+                # Before Python 3.12 a comprehension's locals() is its own scope.
                 callback_kwargs = {}
                 for name in callback_on_step_end_tensor_inputs:
                     callback_kwargs[name] = locals()[name]
@@ -1188,8 +1152,7 @@ class MOSSImagePipeline(DiffusionPipeline):
         return ImagePipelineOutput(images = images) if return_dict else (images,)
 
     def vae_decode(self, latents):
-        """[B, 128, h, w] transformer latents -> [B, 3, 16h, 16w] in [-1, 1]: undo the VAE BatchNorm statistics, unpack
-        the 2x2 patches to 32 channels, decode in the VAE's dtype (fp32 by default)."""
+        """[B, 128, h, w] latents -> [B, 3, 16h, 16w] in [-1, 1], undoing VAE BatchNorm and 2x2 patches."""
         z = latents.to(dtype = self.vae.dtype)
         bn = self.vae.bn
         eps = self.vae.config.batch_norm_eps
@@ -1206,7 +1169,6 @@ class MOSSImagePipeline(DiffusionPipeline):
 
 
 def transformers_version_ok() -> tuple[bool, Optional[str]]:
-    """``(new enough, installed version)`` for the Qwen3.5 text encoder."""
     try:
         from importlib.metadata import version
         installed = version("transformers")
@@ -1246,9 +1208,7 @@ def _live_cache_dir() -> Optional[str]:
 
 
 def _tokenizer_class(repo_id: str, common: dict[str, Any]) -> Any:
-    """The tokenizer class ``tokenizer/tokenizer_config.json`` names (Qwen2Tokenizer), else ``AutoTokenizer``.
-    transformers 5.x's ``AutoTokenizer`` on a repo id first reads a ROOT ``config.json``, which these repos do not
-    ship, so an offline load from the cache failed before reaching the tokenizer files."""
+    """On a repo id, transformers 5.x AutoTokenizer first reads a root config.json, which these repos do not ship."""
     import json
 
     import transformers
@@ -1297,10 +1257,7 @@ def _gdn_conv_offload(module: Any, args: Any, output: Any) -> None:
 
 
 def install_gdn_offload_guard(text_encoder: Any) -> int:
-    """Qwen3.5's gated-delta layers read ``self.conv1d.weight`` straight into the causal-conv kernel and never call
-    ``conv1d``, so a leaf-level group offload (Studio's text-encoder streaming) never onloads that weight. Hooks on each
-    gated-delta layer onload its conv for the layer's forward and offload it after; without a group-offload hook on the
-    conv they do nothing. Returns the number of layers guarded."""
+    """Gated-delta layers read conv1d.weight without calling conv1d, so leaf group offload never onloads it."""
     count = 0
     for module in text_encoder.modules():
         if not type(module).__name__.endswith("GatedDeltaNet") or not isinstance(
@@ -1341,16 +1298,7 @@ def load_moss_image_pipeline(
     storage_dtypes: Optional[dict] = None,
     with_transformer: bool = True,
 ) -> MOSSImagePipeline:
-    """A ready ``MOSSImagePipeline`` for ``repo_id`` (a repo id or a local diffusers folder), on CPU.
-
-    Loads safetensors and JSON only, per subfolder; the repo's ``pipeline_moss_image.py`` is never imported.
-    ``transformer`` / ``text_encoder`` let a quantised or pre-cast build hand in a component. The VAE decodes in fp32
-    unless ``vae_dtype`` says otherwise (the reference and ComfyUI's MOSS launcher both decode in fp32). ``checkpoint``
-    (else ``repo_id``) picks SFT or Base skip defaults. ``storage_dtypes`` (component -> dtype name, the small-host
-    route's ``SmallHostDecision.storage_dtypes``) loads those components at their stored dtype instead of ``dtype``, so
-    they stay memory-mapped until the route converts them; a float32 load on an fp16-only card otherwise widens the
-    9B encoder and the DiT in host RAM first (54 GB, more than a 51 GB Colab T4 High-RAM). ``with_transformer=False``
-    leaves ``pipe.transformer`` None (LoRA training loads it after encoding)."""
+    """Components in storage_dtypes load at their stored dtype so they stay memory-mapped until converted."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     assert_transformers_supported()
@@ -1376,7 +1324,7 @@ def load_moss_image_pipeline(
         )
         check_cancelled()
     else:
-        # A pre-cast build (the hosted int8 ConvRot encoder) carries the vision tower and needs the same guard.
+        # A pre-cast build carries the vision tower and needs the same guard.
         drop_vision_tower(text_encoder)
         install_gdn_offload_guard(text_encoder)
     if transformer is None and with_transformer:
@@ -1407,7 +1355,6 @@ def load_moss_image_pipeline(
 
 
 def in_tree_class(name: str) -> Optional[type]:
-    """The in-tree class for a diffusers-style class name this module defines, else None."""
     return {
         MOSS_IMAGE_PIPELINE_CLASS: MOSSImagePipeline,
         MOSS_IMAGE_TRANSFORMER_CLASS: MOSSImageTransformer,

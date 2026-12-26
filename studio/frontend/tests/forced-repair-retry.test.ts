@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A forced repair runs the transactional installer; a generic retry would find the restored
-// install ready and just restart the backend.
+// A generic retry would just restart backend.
 
 import assert from "node:assert/strict";
 import test from "node:test";

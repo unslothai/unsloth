@@ -18,14 +18,13 @@ import {
   validatePinnedIds,
 } from "../utils/pinned-chats-sync";
 
-/** Scoped to one auth session; every refresh probes for a backend upgrade. */
 export function createChatPinsApi(sessionSignal: AbortSignal) {
   let supportsOperationId = false;
 
   async function bounded<T>(
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    // The supported WebKit floor lacks AbortSignal.any; release listener and timer per request.
+    // The supported WebKit floor lacks AbortSignal.any.
     const controller = new AbortController();
     const abort = () => controller.abort();
     sessionSignal.addEventListener("abort", abort);
@@ -59,7 +58,7 @@ export function createChatPinsApi(sessionSignal: AbortSignal) {
             }),
       });
       const data: unknown = await response.json().catch((error: unknown) => {
-        // A 200 whose body was cut off is a transport failure to retry, not an invalid answer.
+        // A cut-off 200 body is a retryable transport failure, not an invalid answer.
         if (signal.aborted || response.ok) throw asBodyTransportFailure(error);
         return null;
       });
@@ -146,7 +145,7 @@ export function createChatPinsApi(sessionSignal: AbortSignal) {
           (await bounded((signal) => getChatSettings({ signal })))
             .pinnedChatIds,
         );
-        // A backend with the setting but no tombstones cannot merge stale browser lists.
+        // A backend without tombstones cannot merge stale browser lists.
         if (current !== undefined) return current;
         return (await compareAndSet(undefined, ids)).pinnedIds;
       }

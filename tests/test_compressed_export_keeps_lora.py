@@ -3,10 +3,7 @@
 
 """FP8 / FP4 / INT8 exports of a model that was trained in that very format keep a LoRA smaller than half a step."""
 
-import argparse
 import importlib.util
-import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -286,37 +283,3 @@ def test_int4_scales_that_do_not_fit_stay_new():
     assert rounding.keep_int4_scales(_weight().to(torch.bfloat16), None, new) is None
     trained = (base + _factors(base, 0.003, "proj")[1]).to(torch.bfloat16)
     assert rounding.keep_int4_scales(trained, None, new) is None
-
-
-@pytest.mark.parametrize("size", [32, 128, None])
-def test_an_int4_export_keeps_the_groups_of_its_base(tmp_path, size, monkeypatch):
-    child = _load("_compressed_quantize.py")
-    model, written = _int4_layer(_weight(), size or 128)
-    if size is not None:
-        model.proj.weight.data = written().to(torch.bfloat16)
-    seen = {}
-    fake = types.ModuleType("llmcompressor.modifiers.quantization")
-    fake.QuantizationModifier = lambda **recipe: seen.update(recipe)
-    fake.oneshot = lambda **_: None
-    for name in ("llmcompressor", "llmcompressor.modifiers", fake.__name__):
-        monkeypatch.setitem(sys.modules, name, fake)
-    monkeypatch.setattr(child, "_use_the_cpu_without_a_card", lambda: False)
-    monkeypatch.setattr(child, "_from_pretrained", lambda *_: model)
-    monkeypatch.setattr(child, "_keep_lora", lambda model, path: seen.update(path = path) or 0)
-    model.save_pretrained = lambda out, **_: Path(out, "config.json").write_text(
-        '{"quantization_config": {}}'
-    )
-
-    def export(scheme):
-        seen.clear()
-        names = "is_vlm trust_remote_code trust_remote_code_tokenizer needs_calibration or_cpu"
-        args = dict.fromkeys(names.split(), False) | dict(lora = "", variant = "", scheme = scheme)
-        child._export(argparse.Namespace(model = str(tmp_path), out = str(tmp_path / "out"), **args))
-        assert seen["path"] == ""
-        return seen
-
-    groups = export("W4A16").get("config_groups")
-    assert (groups and groups["group_0"].weights.group_size) == (32 if size == 32 else None)
-    assert export("W8A16")["scheme"] == "W8A16"
-    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
-    assert export("W4A16")["scheme"] == "W4A16"

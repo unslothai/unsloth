@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unreached surface records a reason, never a bare zero or a digest of the page beneath it."""
-
 from __future__ import annotations
 
 import time
@@ -10,7 +8,6 @@ from typing import Any, Callable, Optional
 
 from . import surfaces as registry
 
-#: Generous: settings panels are lazy chunks and the hub waits on a network round trip.
 SETTLE_TIMEOUT_MS = 8000
 SETTLE_POLL_MS = 150
 
@@ -23,15 +20,12 @@ def _log_noop(_msg: str) -> None:
 
 
 class _Driver:
-    """Step interpreter, the only browser-touching code, so the registry stays declarative."""
-
     def __init__(self, page: Any, base_url: str, log: Callable[[str], None]) -> None:
         self.page = page
         self.base_url = base_url.rstrip("/")
         self.log = log
 
     def run(self, steps: tuple) -> Optional[str]:
-        """Execute steps. Returns None on success, or the reason the first one failed."""
         for step in steps:
             verb, args = step[0], step[1:]
             try:
@@ -66,7 +60,6 @@ class _Driver:
             raise ValueError(f"unknown step verb {verb!r}")
 
     def settle(self, spec: Optional[dict], deadline: float) -> dict:
-        """Poll the settle condition. Returns what was observed, never a bare boolean."""
         if spec is None:
             return {"settled": True, "detail": "no settle condition declared"}
         last = {"ok": False, "detail": "never evaluated"}
@@ -103,7 +96,6 @@ class _Driver:
 
 
 def _row(surface: registry.Surface, cell_id: Optional[str]) -> dict:
-    """Built before the success path runs, so an exception leaves a row that says it did not run."""
     return {
         "row_type": "surface",
         "cell_id": cell_id,
@@ -114,7 +106,6 @@ def _row(surface: registry.Surface, cell_id: Optional[str]) -> dict:
         "reason": "the sweep did not get to this surface",
         "conditional": surface.conditional,
         "also_in_film": surface.also_in_film,
-        # On the row so a payload reader can tell volatile digests apart without the registry.
         "volatile": surface.volatile,
         "parity": {"parity_attempted": False, "reason": "not captured"},
         "settle": None,
@@ -135,7 +126,6 @@ def sweep(
     settle_timeout_ms: Optional[int] = None,
     surface_budget_ms: Optional[int] = None,
 ) -> tuple[list[dict], dict]:
-    """Rows go to recorder as produced, so a sweep that dies halfway keeps the surfaces it reached."""
     settle_ms = SETTLE_TIMEOUT_MS if settle_timeout_ms is None else settle_timeout_ms
     budget_ms = SURFACE_BUDGET_MS if surface_budget_ms is None else surface_budget_ms
     registry.validate_registry()
@@ -174,7 +164,7 @@ def sweep(
         started = time.monotonic()
         deadline = started + budget_ms / 1000
 
-        # Always reach from the known state so surfaces do not depend on the previous one's leftovers.
+        # Start from the known state so surfaces do not depend on the previous one's leftovers.
         reset = driver.run(registry.HOME)
         if reset is not None:
             row["reason"] = f"the known state could not be restored before this surface: {reset}"
@@ -254,12 +244,10 @@ def _emit(recorder: Any, row: dict) -> None:
     try:
         recorder.emit(dict(row))
     except Exception:  # noqa: BLE001
-        # A recorder rejecting a row must not abort the remaining surfaces.
         pass
 
 
 def _recover(driver: _Driver, log: Callable[[str], None]) -> None:
-    """Hard reset after a failure or a dirty restore."""
     driver.run(registry.ESCAPE_OUT + registry.HOME)
     clean = driver.is_clean()
     if (clean.get("open_dialogs") or 0) or (clean.get("open_menus") or 0):
@@ -267,7 +255,6 @@ def _recover(driver: _Driver, log: Callable[[str], None]) -> None:
 
 
 def build_manifest(rows: list, entries: list, scoping: dict) -> dict:
-    """The coverage manifest: what was swept, what was not, and what is out of reach by design."""
     reached = [r for r in rows if r.get("reached")]
     failed = [r for r in rows if not r.get("reached")]
     # Conditional misses are a property of this host, kept apart from the coverage figure.
@@ -328,7 +315,6 @@ def _by_group(rows: list) -> dict:
 
 
 def render_manifest(manifest: dict) -> str:
-    """The manifest as text. Reads top-down: the number, then everything that qualifies it."""
     lines = []
     lines.append("UI SURFACE COVERAGE")
     lines.append("=" * 78)

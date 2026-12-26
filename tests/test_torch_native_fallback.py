@@ -166,6 +166,82 @@ def test_the_message_names_the_actual_cause(monkeypatch, tmp_path, cc, error, sa
     assert says in module._what_is_missing(error)
 
 
+@pytest.mark.parametrize(
+    "tool, user, compiler, header, command",
+    [
+        ("apt-get", 1000, False, True, "sudo apt update && sudo apt install gcc"),
+        ("apt-get", 0, False, True, "apt update && apt install gcc"),
+        (
+            "apt-get",
+            1000,
+            False,
+            False,
+            "sudo apt update && sudo apt install gcc python{0}.{1}-dev",
+        ),
+        ("apt-get", 1000, True, False, "sudo apt update && sudo apt install python{0}.{1}-dev"),
+        ("dnf", 1000, False, False, "sudo dnf install gcc python{0}.{1}-devel"),
+        ("zypper", 1000, False, False, "sudo zypper install gcc python{0}{1}-devel"),
+        ("pacman", 1000, False, True, "sudo pacman -S gcc"),
+        ("pacman without lists", 1000, False, True, "sudo pacman -Syu gcc"),
+        (None, 1000, False, True, "install gcc"),
+    ],
+)
+def test_one_line_has_the_command_of_this_linux(
+    setup, monkeypatch, caplog, tmp_path, tool, user, compiler, header, command
+):
+    lists = [] if tool == "pacman without lists" else ["core.db"]
+    there = {tool and tool.split()[0], "gcc" if compiler else None}
+    if header:
+        (tmp_path / "Python.h").touch()
+    module, _, driver, _ = setup(RuntimeError("Failed to find C compiler."))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("CC", raising = False)
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.os, "geteuid", lambda: user, raising = False)
+    monkeypatch.setattr(module.shutil, "which", lambda name: name if name in there else None)
+    monkeypatch.setattr("glob.glob", lambda path: lists)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    with caplog.at_level(logging.WARNING):
+        assert [module._driver_ready() for _ in range(3)] == [False] * 3
+    (record,) = caplog.records
+    command = command.format(*sys.version_info)
+    message = record.getMessage()
+    assert message.startswith("Unsloth: Training is up to 5 times slower: ")
+    if user and header and not compiler:
+        command += " (without administrator rights: pip install ziglang)"
+    assert message.endswith(
+        f". Install {'it' if compiler else 'one'}: {command}, then start again."
+    )
+
+
+def test_a_zig_that_could_not_be_downloaded_is_a_missing_compiler(
+    setup, monkeypatch, caplog, tmp_path
+):
+    (tmp_path / "Python.h").touch()
+    module, *_ = setup(subprocess.CalledProcessError(1, ["unsloth-zig-cc"]))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CC", "/env/bin/unsloth-zig-cc")
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.shutil, "which", lambda name: name if "zig" in name else None)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
+    with caplog.at_level(logging.WARNING):
+        assert module._driver_ready() is False
+    assert "no C compiler was found. Install one: " in caplog.text
+
+
+def test_a_wrong_cc_is_named_before_the_missing_headers(setup, monkeypatch, caplog, tmp_path):
+    module, *_ = setup(FileNotFoundError(2, "cc"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CC", "/no/such/cc")
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    with caplog.at_level(logging.WARNING):
+        assert module._driver_ready() is False
+    (record,) = caplog.records
+    assert "CC='/no/such/cc' is not a program" in record.getMessage()
+
+
 def test_a_registry_of_another_shape_is_left_alone_and_never_raises(setup):
     """A nightly may change these private names."""
     for graphs in (None, {}, {"bmm": []}, {("bmm", "CUDA"): [object()]}):

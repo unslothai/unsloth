@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether a folder is lost with its container, False when unsure. Stdlib only: docker/studio_password.sh runs this file."""
+"""Whether a folder is lost with its container, False if unsure. Stdlib only: studio_password.sh runs this.
+``python -m utils.docker_data`` prints the volumes to add for downloaded models instead."""
 
 from __future__ import annotations
 
@@ -32,5 +33,16 @@ def lost_with_container(folder: str) -> bool:
     return point == "/" or fs_type == "tmpfs" or _THROWAWAY_ROOT.search(root) is not None
 
 
+def volume_is_mounted(name: str) -> bool:
+    try:
+        with open(MOUNTINFO, encoding = "utf-8", errors = "surrogateescape") as mounts:
+            return f"/{name}/_data " in mounts.read()
+    except OSError:
+        return False
+
+
 if __name__ == "__main__":
-    sys.exit(0 if lost_with_container(sys.argv[1]) else 1)
+    if len(sys.argv) > 1:
+        sys.exit(0 if lost_with_container(sys.argv[1]) else 1)
+    from utils.update_status import docker_model_volumes
+    print(*docker_model_volumes(), sep = "\n")

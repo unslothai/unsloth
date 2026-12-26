@@ -6,7 +6,6 @@ import { subscribeHfTokenRejected } from "@/lib/hf-token-rejection";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 
-/** The store notifies once per token, so a page of refused requests is one toast. */
 export function useHfTokenRejectedToast(): void {
   const t = useT();
   useEffect(

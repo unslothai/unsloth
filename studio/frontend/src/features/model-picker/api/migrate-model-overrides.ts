@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One-time backfill of browser-only per-model settings into the server override map.
-
 import {
   cachedRepoConfigId,
   isNativeFileLabel,
@@ -31,7 +29,6 @@ function alreadyRan(): boolean {
   try {
     return window.localStorage.getItem(DONE_FLAG) === "1";
   } catch {
-    // Storage denied: treat as done rather than re-running on every mount.
     return true;
   }
 }
@@ -44,7 +41,6 @@ function markRan(): void {
   }
 }
 
-/** Folds keys like the backend: repo ids fold, POSIX paths keep their case. */
 function normalizedOverrideKey(key: string): string {
   const split = splitQuantSuffix(key);
   if (!split) {
@@ -56,7 +52,6 @@ function normalizedOverrideKey(key: string): string {
   );
 }
 
-/** A malformed entry from an older install counts as holding nothing. */
 function absentFields(
   stored: ApiModelOverride,
   config: Parameters<typeof toApiOverride>[0],
@@ -68,7 +63,6 @@ function absentFields(
   return fields.filter((field) => !(field in stored));
 }
 
-/** Never deletes or overwrites: server values are the newer authority. Field by field. */
 export async function backfillModelOverrides(): Promise<void> {
   if (alreadyRan()) {
     return;
@@ -93,7 +87,6 @@ export async function backfillModelOverrides(): Promise<void> {
   try {
     existing = await fetchModelOverrides();
   } catch {
-    // Leave the flag unset so the next start retries.
     return;
   }
 
@@ -104,11 +97,9 @@ export async function backfillModelOverrides(): Promise<void> {
 
   let failed = false;
   for (const entry of local) {
-    // Older `id::variant` keys keep the typed casing.
     const key = normalizedOverrideKey(
       modelOverrideKey(entry.modelId, entry.ggufVariant),
     );
-    // Re-read rather than trusting the pre-fetch snapshot: this write commits last.
     const current = listPerModelConfigs().find(
       (candidate) =>
         normalizedOverrideKey(
@@ -123,7 +114,6 @@ export async function backfillModelOverrides(): Promise<void> {
       continue;
     }
     try {
-      // `known` predates this loop, so another tab's save is invisible here.
       await putModelOverride(
         current.modelId,
         current.ggufVariant,

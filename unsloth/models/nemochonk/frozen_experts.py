@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""One autograd step for the routed experts while they are frozen and packed.
-
-Backward needs only the rows, their routing and the gate_up output, so the activation's intermediates are never saved,
-and a checkpoint replay can take the output of the first pass from host RAM (unsloth_zoo.kept_outputs).
-UNSLOTH_NEMOCHONK_FROZEN_EXPERTS=0 turns it off."""
+"""One autograd step for frozen, packed routed experts: the activation's intermediates are never saved."""
 
 import functools
 import os

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp link to a user's checkout is unmanaged; a link into UNSLOTH_STUDIO_APP is not."""
-
 import os
 import subprocess
 import sys
@@ -23,7 +21,6 @@ def _no_whisper_piggyback(monkeypatch):
 
 
 def _make_link(link: Path, target: Path) -> None:
-    """Create a directory junction (Windows) or symlink (POSIX); neither needs elevation."""
     target.mkdir(parents = True, exist_ok = True)
     if os.name == "nt":
         subprocess.run(
@@ -73,7 +70,7 @@ def test_active_install_is_local_link(tmp_path: Path) -> None:
 
 
 def test_a_link_into_the_studio_app_tree_is_not_a_local_link(tmp_path: Path, monkeypatch) -> None:
-    """Image links into UNSLOTH_STUDIO_APP are Unsloth's own install, so the in-app update must stay on."""
+    """Links into UNSLOTH_STUDIO_APP are Unsloth's own install: in-app update stays on."""
     app = tmp_path / "app"
     home = tmp_path / "home"
     home.mkdir()
@@ -108,7 +105,6 @@ def test_without_the_studio_app_tree_every_link_stays_external(tmp_path: Path, m
 
 
 def test_a_sibling_of_the_studio_app_tree_is_not_inside_it(tmp_path: Path, monkeypatch) -> None:
-    """$UNSLOTH_STUDIO_APP=/opt/unsloth-studio-app must not claim /opt/unsloth-studio-appx."""
     monkeypatch.setenv("UNSLOTH_STUDIO_APP", str(tmp_path / "app"))
     link = tmp_path / "home" / "llama.cpp"
     link.parent.mkdir()
@@ -136,7 +132,6 @@ def test_start_update_refuses_local_link(tmp_path: Path, monkeypatch) -> None:
 
 
 def _fake_procfs(tmp_path: Path, fake: _FakeProc) -> Path:
-    """Build a /proc-shaped tree holding a single llama-server process."""
     root = tmp_path / "fake-proc"
     entry = root / str(fake.info["pid"])
     entry.mkdir(parents = True)

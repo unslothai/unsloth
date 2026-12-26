@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks the attachment selectors image_upload counts with against the frontend that renders them."""
-
 import ast
 import re
 from pathlib import Path
@@ -15,7 +13,7 @@ _FRONTEND = _SCENE.parents[3] / "studio" / "frontend" / "src"
 _ATTACHMENT_TSX = _FRONTEND / "components" / "assistant-ui" / "attachment.tsx"
 _SHARED_COMPOSER_TSX = _FRONTEND / "features" / "chat" / "shared-composer.tsx"
 
-# Pairs are positional in actions.py, so they are checked as pairs.
+# Pairs are positional in actions.py.
 _RENDERED_BY = (_ATTACHMENT_TSX, _SHARED_COMPOSER_TSX)
 
 _BARE_CLASS = re.compile(r"^\.([A-Za-z][\w-]*)$")
@@ -23,7 +21,7 @@ _BARE_ATTRIBUTE = re.compile(r"^\[([A-Za-z][\w-]*)\]$")
 
 
 def _shipped_constant(name: str) -> tuple[str, ...]:
-    """Reads the constant from actions.py source, not by import, which would pull in Playwright."""
+    """Read from source, since importing actions.py would pull in Playwright."""
     tree = ast.parse(_ACTIONS.read_text(encoding = "utf-8"))
     for node in tree.body:
         if not isinstance(node, ast.Assign):
@@ -38,7 +36,6 @@ def _shipped_constant(name: str) -> tuple[str, ...]:
 
 
 def _tokens(text: str) -> set[str]:
-    """Every identifier-shaped token in the file: how both a className and an attribute are written."""
     return set(re.findall(r"[A-Za-z][\w-]*", text))
 
 
@@ -74,7 +71,6 @@ def test_each_counted_handle_is_one_its_composer_renders(constant, index):
 
 
 def _component_body(text: str, name: str) -> str:
-    """The source of a top-level `function name(...)`, up to the closing brace in column 0."""
     start = text.index(f"function {name}(")
     rest = text[start:]
     end = rest.index("\n}\n")
@@ -82,7 +78,6 @@ def _component_body(text: str, name: str) -> str:
 
 
 def test_the_compare_composer_tags_its_image_thumb_and_not_only_its_audio_chip():
-    """Checks the image thumb's own component, since a file-wide search misses one of two identical tags."""
     attribute = _shipped_constant("_COMPOSER_ATTACHMENT_TILES")[1]
     match = _BARE_ATTRIBUTE.match(attribute)
     assert (
@@ -97,7 +92,6 @@ def test_the_compare_composer_tags_its_image_thumb_and_not_only_its_audio_chip()
 
 
 def test_the_counting_query_scopes_every_tile_to_its_own_container():
-    """Each tile must be scoped to its own composer container, or sent-message attachments get counted."""
     containers = _shipped_constant("_COMPOSER_ATTACHMENT_CONTAINERS")
     tiles = _shipped_constant("_COMPOSER_ATTACHMENT_TILES")
     query = _shipped_constant_expression("_COUNT_COMPOSER_ATTACHMENTS_JS")
@@ -108,7 +102,6 @@ def test_the_counting_query_scopes_every_tile_to_its_own_container():
 
 
 def test_every_composer_container_is_probed_on_failure():
-    """The diagnostic that separates a stale selector from a failed upload must cover both."""
     containers = _shipped_constant("_COMPOSER_ATTACHMENT_CONTAINERS")
     probe = _shipped_constant_expression("_COUNT_COMPOSER_ATTACHMENT_CONTAINERS_JS")
     for container in containers:
@@ -119,7 +112,6 @@ def test_every_composer_container_is_probed_on_failure():
 
 
 def test_the_dead_selector_is_not_reintroduced():
-    """The exact string that could never match, pinned so it cannot come back by copy-paste."""
     source = _ACTIONS.read_text(encoding = "utf-8")
     for dead in (".aui-composer-attachment,", 'data-slot="composer-attachment"'):
         assert dead not in source, (
@@ -129,7 +121,7 @@ def test_the_dead_selector_is_not_reintroduced():
 
 
 def _shipped_constant_expression(name: str) -> str:
-    """Evaluates it with the module's other constants bound, since literal_eval cannot fold f-strings."""
+    """literal_eval cannot fold f-strings."""
     tree = ast.parse(_ACTIONS.read_text(encoding = "utf-8"))
     bound: dict[str, object] = {}
     for node in tree.body:

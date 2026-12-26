@@ -23,6 +23,7 @@ on:
       - 'tests/test_*gloo*.py'
       - 'tests/test_tp_*.py'
       - 'tests/test_pp*.py'
+      - 'tests/pp_*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
       - 'tests/test_cp_*.py'
@@ -30,6 +31,7 @@ on:
       - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
+      - 'tests/test_grpo_packing_leak_probe.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
@@ -54,6 +56,7 @@ on:
       - 'tests/test_*gloo*.py'
       - 'tests/test_tp_*.py'
       - 'tests/test_pp*.py'
+      - 'tests/pp_*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
       - 'tests/test_cp_*.py'
@@ -61,6 +64,7 @@ on:
       - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
+      - 'tests/test_grpo_packing_leak_probe.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
@@ -239,12 +243,21 @@ jobs:
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
+          # test_cp_tp_rl_gloo.py (DPO / GRPO on every family) is over 100 test minutes: four parts.
           - shard: gloo-cp-files-1
-            split: 1/2
+            split: 1/4
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/2
+            split: 2/4
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-3
+            split: 3/4
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-4
+            split: 4/4
             selection: >-
               tests/test_cp_*gloo*.py
           # Gloo hit its 2100 s cap after 17886, 17930, DeepSeek-V4.1 tests; non-native TP files
@@ -305,13 +318,26 @@ jobs:
           - shard: gloo-pp-1
             split: 1/2
             selection: >-
-              tests/test_pp_[!e]*gloo*.py
+              tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-2
             split: 2/2
             selection: >-
-              tests/test_pp_[!e]*gloo*.py
+              tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
+          # test_pp_driver_gloo.py trains every trainer once in one process and once over the stages.
+          - shard: gloo-pp-driver-1
+            split: 1/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
+          - shard: gloo-pp-driver-2
+            split: 2/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
+          - shard: gloo-pp-driver-3
+            split: 3/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
           - shard: gloo-pp-env-1
             split: 1/2
             selection: >-

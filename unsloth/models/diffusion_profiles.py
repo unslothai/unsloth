@@ -27,7 +27,7 @@ class DiffusionProfile:
     name: str
     model_types: tuple = ()
     architectures: tuple = ()
-    # "mask" = absorbing [MASK] noise (LLaDA, Dream, Nemotron); "uniform" = random-token noise (DiffusionGemma).
+    # "mask" = absorbing [MASK] noise; "uniform" = random-token noise.
     noise: str = "mask"
     requires_remote_code: bool = False
     lora_target_modules: object = field(
@@ -44,9 +44,8 @@ class DiffusionProfile:
     lora_exclude_modules: Optional[str] = None
     # bitsandbytes keeps these in full precision; None = the shared default list.
     quant_skip_modules: Optional[list] = None
-    # Profile-specific defaults a DiffusionConfig field left at None falls back to.
     defaults: dict = field(default_factory = dict)
-    # diffusion_compile = "full" allowed; off for data-dependent MoE dispatch (per-expert token gathers).
+    # Allows diffusion_compile = "full"; off for data-dependent MoE dispatch.
     compile_backbone: bool = False
 
     def matches(self, config) -> bool:
@@ -57,7 +56,6 @@ class DiffusionProfile:
         return any(arch in self.architectures for arch in archs)
 
     def model_class(self, config, trust_remote_code, **hub_kwargs):
-        """The class ``from_pretrained`` is called on. Remote-code families use the auto class."""
         from transformers import AutoModel, AutoModelForCausalLM
 
         auto_map = getattr(config, "auto_map", None) or {}
@@ -66,7 +64,7 @@ class DiffusionProfile:
         return AutoModel
 
     def prepare_model(self, model, tokenizer):
-        """Post-load fixes (remote-code compat, mask-token bookkeeping). Must be idempotent."""
+        """Post-load fixes; must be idempotent."""
         return model
 
     def option(
@@ -145,7 +143,7 @@ def unwrap_diffusion_model(model):
 
 
 def response_mask(inputs):
-    """Bool [B, L]: supervised positions. No labels -> every attended token (pretraining-style)."""
+    """Without labels, every attended token is supervised."""
     labels = inputs.get("labels")
     attention_mask = inputs.get("attention_mask")
     if labels is not None:
@@ -159,10 +157,7 @@ def response_mask(inputs):
 
 
 def noise_generator(args, device):
-    """This data parallel rank's own noise stream; None (the global one) when there is only one such rank.
-
-    Trainer seeds every rank alike, so the global stream gives all GPUs the same noise levels and masks. The seed
-    still comes from it: samplers need the ranks in step, and a resumed run continues the noise."""
+    """This data parallel rank's own noise stream: Trainer seeds every rank alike."""
     rank = getattr(args, "_unsloth_noise_rank", None)
     if rank is None:
         return None
@@ -176,15 +171,13 @@ def sample_noise_level(
     low = None,
     high = None,
 ):
-    """Per-example t ~ U(low, high), default U(eps, 1 - eps) as in the published recipes."""
     low = eps if low is None else low
     high = 1.0 - eps if high is None else high
     return low + (high - low) * torch.rand(batch_size, device = device)
 
 
 def restore_rotary_buffers(model):
-    """4.x remote code fills RoPE inv_freq in __init__; transformers 5 meta-device init refills it
-    only via overridden _init_weights, so positions are silently ignored; recompute it."""
+    """Recompute RoPE inv_freq: transformers 5 meta-device init refills it only via an overridden _init_weights."""
     repaired = 0
     for module in model.modules():
         init_fn = getattr(module, "rope_init_fn", None)
