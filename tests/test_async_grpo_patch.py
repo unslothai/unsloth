@@ -1535,3 +1535,32 @@ def test_ga_token_mean_is_installed_and_can_be_turned_off(fake_trl):
     batches, _ = off.get_batch_samples(window(), 2)
     assert [b["global_n_tokens"].item() for b in batches] == [1.0, 7.0]
     assert seen == [2, 2]
+
+
+def test_failed_server_start_keeps_the_checkpoint_eos(fake_trl, conversational):
+    mod, ns = _fast_inference_fixture(fake_trl)
+
+    def failing_server(model):
+        raise RuntimeError("port in use")
+
+    ns["_start_async_grpo_vllm_server"] = failing_server
+    peft = _qwen_base_fast_inference_peft()
+    with pytest.raises(RuntimeError, match = "port in use"):
+        mod.AsyncGRPOTrainer(
+            peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+        )
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+
+
+def test_undecodable_end_of_turn_token_still_stops_rollouts(fake_trl, conversational):
+    # The log line decodes the id; a decode error must not leave the EOS set changed without a restore.
+    class _Undecodable(_Tokenizer):
+        def decode(self, ids):
+            raise ValueError("no vocab")
+
+    mod, ns = _fast_inference_fixture(fake_trl)
+    peft = _qwen_base_fast_inference_peft()
+    mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Undecodable()
+    )
+    assert peft.generation_config.eos_token_id == [QWEN_EOS, QWEN_IM_END]

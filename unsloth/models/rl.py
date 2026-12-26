@@ -7605,11 +7605,16 @@ def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_
         eos_token_ids = [eos_token_ids]
     if end_of_turn_id in eos_token_ids:
         return None
-    generation_config.eos_token_id = [*eos_token_ids, end_of_turn_id]
+    # Build the message before changing the EOS set: the caller only restores it once this returns.
     tokenizer = getattr(processing_class, "tokenizer", processing_class)
+    try:
+        token = f"{tokenizer.decode([end_of_turn_id])!r} "
+    except Exception:
+        token = ""
+    generation_config.eos_token_id = [*eos_token_ids, end_of_turn_id]
     print(
         f"Unsloth: AsyncGRPOTrainer also stops rollouts on the chat template's end-of-turn token "
-        f"{tokenizer.decode([end_of_turn_id])!r} (id {end_of_turn_id})."
+        f"{token}(id {end_of_turn_id})."
     )
     return end_of_turn_id
 
@@ -8317,10 +8322,6 @@ def patch_trl_async_grpo():
             _check_async_grpo_fast_inference(async_module, model, train_dataset, config)
             _check_async_grpo_adapter_servable(model)
             processing_class = args[3] if len(args) >= 4 else kwargs.get("processing_class")
-            saved_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
-            added_eos = _async_grpo_end_of_turn_stop(
-                async_module, model, train_dataset, processing_class
-            )
             server = _start_async_grpo_vllm_server(model)
             _ASYNC_GRPO_SERVER_URLS.add(server.url)
             # TRL 1.14-1.17 `max_inflight_tasks`; 1.18 `max_concurrent_rollouts` (sized by TRL).
@@ -8346,6 +8347,12 @@ def patch_trl_async_grpo():
             _allow_moe_parameter_lora(async_module, model) if server is not None else (lambda: None)
         )
         try:
+            if server is not None:
+                # Inside the try, so a failed setup leaves the checkpoint's EOS set as it was.
+                saved_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+                added_eos = _async_grpo_end_of_turn_stop(
+                    async_module, model, train_dataset, processing_class
+                )
             try:
                 original_init(self, model, *args, **kwargs)
             finally:
