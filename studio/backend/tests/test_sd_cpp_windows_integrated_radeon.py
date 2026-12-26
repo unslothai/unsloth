@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows with the HIP SDK: a Radeon inside the processor runs the engine's Vulkan build, a graphics card ROCm's."""
-
 import types
 
 import pytest
@@ -69,7 +67,6 @@ def test_only_a_windows_pc_without_a_radeon_card_takes_vulkan(radeons, integrate
         ("UNSLOTH_SD_CPP_WINDOWS_ROCM", "1"),
         ("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0"),
         ("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0"),
-        # Not our Vulkan build then, and that is the one that was timed.
         ("UNSLOTH_SD_CPP_REPO", "leejet/stable-diffusion.cpp"),
         ("UNSLOTH_SD_CPP_TAG", "master-982-0518b34"),
     ],
@@ -134,7 +131,6 @@ def test_an_installed_rocm_build_is_replaced_once_and_leaves_no_files(
     _stub_release(
         monkeypatch,
         {
-            # Upstream's Windows archive has no folder of its own.
             "rocm": _bundle(_starting_binary()),
             "vulkan": _bundle(_starting_binary(), "vk/"),
         },

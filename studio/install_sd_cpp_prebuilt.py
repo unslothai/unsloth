@@ -828,7 +828,7 @@ def _library_stamps(root: Path) -> dict[Path, tuple[int, int, int]]:
 def _discard_superseded_libraries(
     root: Path, before: dict[Path, tuple[int, int, int]], supplied: list[str]
 ) -> None:
-    """Libraries only the previous bundle had: 1.2 GB after a Windows ROCm build. Best effort, nothing loads them."""
+    """Libraries only the previous bundle had. Best effort, nothing loads them."""
     now = _library_stamps(root)
     keys = {_binary_key(root / name) for name in supplied if _LIBRARY_RE.search(name)}
     freed = 0

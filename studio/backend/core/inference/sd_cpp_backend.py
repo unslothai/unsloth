@@ -2484,7 +2484,7 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         # Any graphics card keeps ROCm: all share one installed engine, which must not change per pick.
         count = torch.cuda.device_count()
         return count > 0 and all(device_integrated_status(i) is True for i in range(count))
-    except Exception:  # noqa: BLE001 -- unreadable: as for a graphics card
+    except Exception:  # noqa: BLE001
         return False
 
 
