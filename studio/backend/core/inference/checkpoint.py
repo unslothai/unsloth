@@ -991,10 +991,19 @@ def fit_old_thoughts_first(
         line = target + (window - target) // 4
         if truncation and not held:
             tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
-            # Thoughts of a running turn before a notice, or inside the text, are not in the count either.
-            asked = max((i for i, m in enumerate(fitted) if m.get("role") == "user"), default = 0)
+            # Nor are thoughts inside the text, or a running turn's before a notice or a continued answer:
+            # templates hide thoughts up to the last user message or the last answer without a call.
+            border = max(
+                (
+                    i
+                    for i, m in enumerate(fitted, 1)
+                    if m.get("role") == "user"
+                    or (m.get("role") == "assistant" and not m.get("tool_calls"))
+                ),
+                default = 0,
+            )
             hidden = any(
-                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:asked]
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:border]
             )
             if not hidden and (
                 window - target >= window // 4
