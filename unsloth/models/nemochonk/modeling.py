@@ -662,6 +662,16 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
             parts += [self.mlp.shortcut_read, self.mlp.shortcut_norm]
         return [p for part in parts for p in part.parameters()]
 
+    def _attention(self, x, attention_mask, *cache):
+        if not isinstance(attention_mask, tuple):
+            return self.self_attn(x, attention_mask, *cache)
+        # Only attention mixes tokens. Give the convolution, recurrent state and sparse
+        # attention the same independent, right-padded rows as in the ordinary path.
+        valid, slots = attention_mask
+        padded = x.new_zeros(valid.numel(), x.size(-1)).index_copy_(0, slots, x[0])
+        y = self.self_attn(padded.view(*valid.shape, -1), valid)
+        return y.flatten(0, 1).index_select(0, slots).unsqueeze(0)
+
     def _fused_forward(self, streams, attention_mask):
         """The steps of forward, each read with its norm and each write as one kernel."""
         _count("fused_steps")
@@ -669,7 +679,7 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         if self.is_moe:
             reads.append((self.mlp.shortcut_read.read_logit, self.mlp.shortcut_norm.weight))
         x, *shortcut, streams = read_streams(streams, reads, self.input_layernorm.eps)
-        streams = self.attn_streams.write(streams, self.self_attn(x, attention_mask))
+        streams = self.attn_streams.write(streams, self._attention(x, attention_mask))
         if self.has_mlp:
             reads = [(self.mlp_streams.read_logit, self.post_attention_layernorm.weight)]
             x, streams = read_streams(streams, reads, self.post_attention_layernorm.eps)
@@ -695,7 +705,7 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         if cache is None and fused(streams, *self._stream_weights()):
             return self._fused_forward(streams, attention_mask)
         shortcut = self.mlp.shortcut(streams) if self.is_moe else None
-        update = self.self_attn(
+        update = self._attention(
             self.input_layernorm(self.attn_streams(streams)), attention_mask, cache
         )
         streams = self.attn_streams.write(streams, update)
@@ -892,6 +902,16 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             attention_mask = None
         if step is not None and step.fresh:
             cache._unsloth_prompt_padded = attention_mask is not None
+        return self._run_layers(inputs_embeds, attention_mask, output_hidden_states, cache, step)
+
+    def _run_layers(
+        self,
+        inputs_embeds,
+        attention_mask,
+        output_hidden_states,
+        cache = None,
+        step = None,
+    ):
         streams = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.num_residual_streams, -1)
         states = [] if output_hidden_states else None
         for layer in self.layers:
@@ -902,7 +922,7 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         if states is not None:
             states.append(hidden)
         if cache is not None and step is None:
-            cache.seen += t
+            cache.seen += inputs_embeds.size(1)
         return BaseModelOutputWithPast(
             last_hidden_state = hidden,
             hidden_states = None if states is None else tuple(states),
@@ -915,19 +935,41 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         inputs_embeds,
         output_hidden_states = None,
     ):
-        from unsloth.utils.packing import relayout_groups, report_relayout
+        from unsloth.utils.packing import _ranks_run_collectives, relayout_groups, report_relayout
 
         b, t, d = inputs_embeds.shape
         flat = inputs_embeds.reshape(b * t, d)
         lengths = [length for _, _, length in segments]
         where, parts = [], []
         groups = relayout_groups(lengths, b * t)
+        # Budget for the widest intermediates (attention is still padded).
         report_relayout(self, lengths, groups)
+        compact = (
+            self.training
+            and os.environ.get("UNSLOTH_NEMOCHONK_COMPACT", "1") != "0"
+            and not _ranks_run_collectives()
+        )
         for group in groups:
-            index = torch.full((len(group), max(lengths[g] for g in group)), -1, dtype = torch.long)
+            index = torch.full(
+                (len(group), max(lengths[g] for g in group)), -1, device = "cpu", dtype = torch.long
+            )
             for j, g in enumerate(group):
                 row, start, length = segments[g]
-                index[j, :length] = torch.arange(row * t + start, row * t + start + length)
+                index[j, :length] = torch.arange(
+                    row * t + start, row * t + start + length, device = "cpu"
+                )
+            # Amortize the round trip through padded attention over at least 1/8 fewer
+            # stream and expert rows. Build the two index vectors once, on the host.
+            if compact and 8 * sum(lengths[g] for g in group) <= 7 * index.numel():
+                slots = (index.view(-1) >= 0).nonzero().flatten()
+                source = index.view(-1).index_select(0, slots).to(flat.device)
+                layout = (index.to(flat.device) >= 0, slots.to(flat.device))
+                out = self._run_layers(
+                    flat.index_select(0, source)[None], layout, output_hidden_states
+                )
+                where.append(source)
+                parts.append([x[0] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
+                continue
             index = index.to(flat.device)
             valid = index >= 0
             out = self.forward(
