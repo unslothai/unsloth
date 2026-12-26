@@ -269,7 +269,7 @@ def counting_dropped_text(model = None):
         os.environ.pop(_COUNT_FILE, None)
         rows = _counted.pop(here)
         with contextlib.suppress(OSError, ValueError):
-            with open(path) as lines:
+            with open(path, encoding = "ascii") as lines:
                 for line in lines:
                     key, kinds = line.split()
                     rows[int(key)] = sys.intern(kinds)
