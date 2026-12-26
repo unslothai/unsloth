@@ -6963,6 +6963,8 @@ _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost decode speed at a 0.204 resident share and won at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# With memory of other programs counted: a T4 held to 13.8 and 13.5 GiB free at 65K wrote faster with MTP.
+_QWEN4_COUNTED_OTHERS_MTP_MIN_RESIDENT_SHARE = 0.2
 # On an 8 GB card Auto drafts under that floor; "0" turns it off.
 _QWEN4_MTP_SMALL_CACHE_ENV = "UNSLOTH_QWEN4_MTP_SMALL_CACHE"
 _QWEN4_SMALL_CACHE_FREE_MIB = (7168, 8192)
@@ -15539,8 +15541,12 @@ _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 
 
 def _rocm_lend_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    hidden_mib: int = 0,
 ) -> Optional[list[str]]:
+    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15549,7 +15555,7 @@ def _rocm_lend_fit_target_argv(
         return None
     if (
         arch not in _QWEN4_ARCHS
-        or not 0 < have < _QWEN4_ROCM_LEND_FIT_TARGET
+        or not 0 < have < target
         or not lends
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
@@ -15557,7 +15563,7 @@ def _rocm_lend_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_QWEN4_ROCM_LEND_FIT_TARGET)
+    out[at] = str(target)
     return out
 
 
@@ -15565,8 +15571,12 @@ _GEMMA_ROCM_FIT_TARGET_MIB = 768
 
 
 def _gemma_rocm_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    hidden_mib: int = 0,
 ) -> Optional[list[str]]:
+    target = _GEMMA_ROCM_FIT_TARGET_MIB + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15574,7 +15584,7 @@ def _gemma_rocm_fit_target_argv(
         return None
     if (
         arch not in _GEMMA4_ARCHS
-        or not 0 < have < _GEMMA_ROCM_FIT_TARGET_MIB
+        or not 0 < have < target
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
@@ -15582,7 +15592,7 @@ def _gemma_rocm_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_GEMMA_ROCM_FIT_TARGET_MIB)
+    out[at] = str(target)
     return out
 
 
@@ -18391,16 +18401,25 @@ def _moe_cache_cpu_share_tokens(
     return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
-def _spill_mtp_floor(*, cached: bool = False) -> float:
+def _spill_mtp_floor(*, cached: bool = False, counted_others: bool = False) -> float:
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
         return _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    if cached and counted_others:
+        return _QWEN4_COUNTED_OTHERS_MTP_MIN_RESIDENT_SHARE
     if cached:
         return _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
     return _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
 
 
-def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
-    return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
+def _spill_mtp_below_floor(
+    resident_share: Optional[float],
+    *,
+    cached: bool = False,
+    counted_others: bool = False,
+) -> bool:
+    return resident_share is not None and resident_share < _spill_mtp_floor(
+        cached = cached, counted_others = counted_others
+    )
 
 
 def _qwen4_small_cache_drafts(
@@ -19661,7 +19680,6 @@ def _info_once_per_load(msg: str, *args) -> None:
 
 # AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
-# Less, with no other model of ours loaded, is the desktop.
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
@@ -31125,12 +31143,21 @@ class LlamaCppBackend:
             return None
         return int(sum(used)) if used else None
 
+    def _moe_gpu_weight_bytes(
+        self, model_path: Optional[str], gguf_size: int, extra_args: Optional[Iterable[str]]
+    ) -> int:
+        if sys.platform != "win32" or not self.n_moe_layers:
+            return 0
+        host = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), extra_args, os.environ)
+        return max(0, gguf_size - host)
+
     def _net_of_windows_amd_others(
         self,
         gpu_mem: list[tuple[int, int, int]],
         binary: Optional[str],
         is_vulkan_backend: bool,
         model: Optional[tuple[str, int]] = None,
+        moe_gpu_bytes: int = 0,
     ) -> tuple[list[tuple[int, int, int]], int]:
         """Free memory less other programs' share, which llama.cpp's fitter cannot see; an assumed RAM share counts only after an abort."""
         self._windows_amd_assumed = None
@@ -31163,6 +31190,13 @@ class LlamaCppBackend:
         beside = held is not None and (
             held_mib >= _WINDOWS_AMD_OTHERS_MIN_MIB or self._other_servers_running()
         )
+        desktop = (
+            not beside
+            and not reserve_mib
+            and held_mib > 0
+            and moe_gpu_bytes // (1024 * 1024) + _LLAMA_FIT_TARGET_DEFAULT_MIB
+            > total_mib - held_mib
+        )
         own_mib, pool_mib = 0, total_mib
         own, ram_binds = None, False
         if reserve_mib:
@@ -31191,7 +31225,7 @@ class LlamaCppBackend:
                 else shared_mib * _WINDOWS_AMD_SHARED_SHARE
             )
         left_mib = max(0, pool_mib - reserve_mib - held_mib)
-        if not beside:
+        if not beside and not desktop:
             if not own or not ram_binds or left_mib >= free_mib:
                 return gpu_mem, 0
             logger.info(
@@ -31209,7 +31243,9 @@ class LlamaCppBackend:
             own_left_mib = max(0, own_mib - held_mib)
             left_mib = min(left_mib, _unified_row_for_mib(own_left_mib, _active_vram_fraction()))
         # Windows charges GPU memory to commit (57 GiB for a 57 GiB model).
-        commit_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
+        commit_mib = (
+            self._windows_commit_room_mib() if not desktop and _windows_pagefile_state() else None
+        )
         if commit_mib is not None:
             left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
         if left_mib >= free_mib:
@@ -42525,9 +42561,10 @@ class LlamaCppBackend:
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
-                cmd, env, arch
-            )
+            hidden = getattr(self, "_amd_others_fit_mib", 0)
+            raised = _rocm_lend_fit_target_argv(
+                cmd, env, arch, hidden
+            ) or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden)
         if raised is None:
             return cmd
         logger.info(
@@ -44324,7 +44361,7 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
-                _amd_others_mib = 0
+                _amd_others_mib = self._amd_others_fit_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -44502,6 +44539,7 @@ class LlamaCppBackend:
                         binary,
                         is_vulkan_backend,
                         (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
+                        self._moe_gpu_weight_bytes(model_path, gguf_size, extra_args),
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
@@ -45018,6 +45056,7 @@ class LlamaCppBackend:
                             )
 
                     if _amd_others_mib and gpus:
+                        self._amd_others_fit_mib = _amd_others_mib
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
                             _VRAM_FLOOR_RESERVE_MIB
                             if gpu_memory_mode == "manual" and gpu_layers < 0
@@ -48579,9 +48618,11 @@ class LlamaCppBackend:
                                                 * 1024
                                                 * 1024,
                                                 model_size,
-                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                # ROCm keeps the whole-GGUF gate (the mapped-load trade is measured on CUDA only),
+                                                # unless hidden memory shrank the budget: the long context would cost MTP there.
                                                 (lambda: 0)
-                                                if self._llama_server_runs_on_rocm(binary)
+                                                if not _amd_others_mib
+                                                and self._llama_server_runs_on_rocm(binary)
                                                 else lambda: self._lazy_read_host_bytes(
                                                     model_path,
                                                     caps = server_caps,
@@ -55244,7 +55285,9 @@ class LlamaCppBackend:
                     _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                 )
                 _spill_mtp_under_floor = _spill_mtp_below_floor(
-                    _spill_mtp_share, cached = _spill_mtp_cached
+                    _spill_mtp_share,
+                    cached = _spill_mtp_cached,
+                    counted_others = _amd_others_mib > 0,
                 )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
@@ -55265,7 +55308,9 @@ class LlamaCppBackend:
                         "spilled MTP floor (%s the expert cache); standing the MTP head down. "
                         "Choose MTP explicitly, or set a draft depth, to force it.",
                         _spill_mtp_share or 0.0,
-                        _spill_mtp_floor(cached = _spill_mtp_cached),
+                        _spill_mtp_floor(
+                            cached = _spill_mtp_cached, counted_others = _amd_others_mib > 0
+                        ),
                         "with" if _spill_mtp_cached else "without",
                     )
                 if _spill_mtp_paging_now and _spill_mtp_stands_down:
