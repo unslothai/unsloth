@@ -63,6 +63,7 @@ import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
 import { ConnectedModelsPanel } from "./components/connected-models-panel";
 import { MultiModelPanel } from "./components/multi-model-panel";
+import { OwnerResidentsPanel } from "./components/owner-residents-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -1876,6 +1877,12 @@ export function ApiMonitorPage(): ReactElement {
             </div>
           ) : null}
         </section>
+
+        {isOwner ? (
+          <section className={cn("px-5 py-3", SURFACE)}>
+            <OwnerResidentsPanel />
+          </section>
+        ) : null}
 
         {isOwner ? (
           <section

@@ -12,8 +12,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator, Optional
 from urllib.parse import quote
@@ -288,6 +289,7 @@ class _Loaded:
     requested_context_length: Optional[int]
     flm_args: Optional[str] = None
     fitted_context_length: Optional[int] = None
+    load_id: str = field(default_factory = lambda: uuid.uuid4().hex)
 
 
 @dataclass(frozen = True)
@@ -301,6 +303,8 @@ class NpuResident:
     api_key: str
     flm_args: Optional[str] = None
     fitted_context_length: Optional[int] = None
+
+    load_id: str = ""
 
     @property
     def max_context_length(self) -> Optional[int]:
@@ -555,6 +559,7 @@ class LemonadeNpuBackend:
             base_url = f"http://127.0.0.1:{port}",
             api_key = api_key or "",
             flm_args = loaded.flm_args,
+            load_id = loaded.load_id,
             fitted_context_length = loaded.fitted_context_length,
         )
 
