@@ -59,7 +59,6 @@ SAME = (
     (IQ3, "ctx"),
     (IQ3_12, "kv_f16"),
     (GEMMA_24, "one_slot"),
-    (QWEN38_24, "two_slots"),
     (R9700, "ub"),
 )
 WANT = {
@@ -69,7 +68,7 @@ WANT = {
     QWEN38 + "both": (0, 32768, 4, "q8_0"),
     # Auto's drafter needs an 8 bit K/V cache there: F16 set by hand stays, without a drafter.
     QWEN38 + "f16": (0, 32768, 4, "f16"),
-    QWEN38 + "half": (1, 16384, 4, "q8_0"),
+    QWEN38 + "half": (0, 16384, 4, "f16"),
     QWEN38 + "half_f16": (0, 16384, 4, "f16"),
     QWEN38_AMD + "ctx": (0, 32768, 4, "f16"),
     IQ3 + "ctx": (2, 32768, 1, "q8_0"),
@@ -94,12 +93,13 @@ def plans(tmp_path_factory):
                 QWEN38 + "double",
                 QWEN38 + "ctx_4slots",
                 R9700 + "ub_1024",
+                QWEN38_24 + "two_slots",
             )
         ),
         MUSE + "kv",
         MUSE + "kv_4slots",
     ]
-    runs = [QWEN38 + "runs_auto", QWEN38 + "runs_both", QWEN38 + "runs_half"]
+    runs = [IQ3 + "runs_auto", IQ3 + "runs_both", IQ3 + "runs_half"]
     work = tmp_path_factory.mktemp("own_values")
     profiles = {k: {**AUTO, **v} for k, v in PROFILES.items()}
     first = H.plan_variants(work, [(auto, {}, RELEASE)], profiles)[0]
@@ -174,24 +174,26 @@ def test_own_slots_and_a_longer_context_are_not_touched(plans):
     assert H.flag(on[R9700 + "ub_1024"][2], "--ubatch-size") == "1024"
 
 
-def test_prompt_groups_stay_with_autos_context(plans):
+def test_more_than_one_slot_starts_as_without_the_rule(plans):
     on, off = plans
-    group = "LLAMA_MOE_LAYER_MAJOR_BATCH"
-    auto = on[GEMMA_AMD + "gemma"][0]["env_added"]
-    assert auto.get(group)
-    assert on[GEMMA_AMD + "gemma_ctx"][0]["env_added"].get(group) == auto[group]
-    assert group not in off[GEMMA_AMD + "gemma_ctx"][0]["env_added"]
+    cells = [c for c in off if _facts(off[c])[2] > 1]
+    for cell in cells:
+        assert on[cell][1:] == off[cell][1:], cell
+        assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+    by_hand = {QWEN38 + "half", QWEN38_24 + "two_slots", GEMMA_AMD + "gemma_ctx"}
+    assert by_hand <= set(cells)
+    assert {_facts(off[c])[2] for c in by_hand} == {2, 4}
 
 
 def test_a_started_server_records_what_the_user_set(plans):
     on, _off = plans
-    auto, both, half = (on[QWEN38 + f"runs_{k}"][0]["started"] for k in ("auto", "both", "half"))
+    auto, both, half = (on[IQ3 + f"runs_{k}"][0]["started"] for k in ("auto", "both", "half"))
     assert auto["reused"] and both["reused"] and half["reused"]
     assert (auto["requested_n_ctx"], auto["cache_type_kv"]) == (0, None)
     assert (both["requested_n_ctx"], both["cache_type_kv"]) == (32768, "q8_0")
     assert (half["requested_n_ctx"], half["cache_type_kv"]) == (16384, None)
     assert half["context_length"] == 16384
-    assert half["max_context_length"] == auto["max_context_length"], "a longer one is still offered"
+    assert half["max_context_length"] > 16384, "a longer one is still offered"
 
 
 OWN = L._LaunchFacts(False, False, True, 32768, 1, 0, 2.0, False, 0, 512, launch = (("own",),))
@@ -240,6 +242,13 @@ def test_a_plan_made_again_for_its_start_still_has_the_users_values():
     assert tried.starts(AUTO_FACTS, 32768, None)
     for moved in ({"slots": 2}, {"ubatch": 2048}):
         assert not tried.starts(AUTO_FACTS._replace(**moved), 32768, None), moved
+
+
+@pytest.mark.parametrize("slots", [2, 3, 4])
+def test_only_one_slot_takes_autos_plan(slots):
+    own, auto = OWN._replace(slots = slots), AUTO_FACTS._replace(slots = slots)
+    assert _verdict(L._AsAutoPlan(own), auto) == "own"
+    assert _verdict(L._AsAutoPlan(OWN), auto) == "own"
 
 
 def test_slots_context_and_a_drafter_are_never_the_price():

@@ -6215,6 +6215,8 @@ _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
 # Same as run.py's _PARALLEL_DEFAULT_PLAIN.
 _AS_AUTO_DEFAULT_SLOTS = 4
 _AS_AUTO_MORE_EXPERTS = 1.05
+# Tesla T4, Qwen3.8-27B: the drafter with q8_0 writes 1.2x as fast for one chat, 0.69x for four at once.
+_AS_AUTO_MAX_SLOTS = 1
 
 
 def _argv_without_run_values(argv: Iterable[str]) -> tuple[str, ...]:
@@ -6294,7 +6296,8 @@ class _LaunchFacts(NamedTuple):
 
     def costs_nothing(self, own: "_LaunchFacts") -> bool:
         return (
-            self.ctx >= own.ctx
+            max(self.slots, own.slots) <= _AS_AUTO_MAX_SLOTS
+            and self.ctx >= own.ctx
             and self.slots >= own.slots
             and self.drafter >= own.drafter
             and self.expert_cache >= own.expert_cache
@@ -60447,7 +60450,7 @@ class LlamaCppBackend:
                             if _as_auto_silent:
                                 raise _AsAutoFacts(_facts)
                             _winner = None
-                            if _as_auto_open:
+                            if _as_auto_open and _facts.slots <= _AS_AUTO_MAX_SLOTS:
                                 _tries = tuple(
                                     _AsAutoTry(auto_slots = n, auto_batch = b)
                                     for n in (True, False)[not _slots_set_by_user(intent) :]
@@ -60469,7 +60472,7 @@ class LlamaCppBackend:
                                         fetched = _fetched,
                                     )
                                 )
-                            elif not _as_auto.starts(
+                            elif _as_auto_trial and not _as_auto.starts(
                                 _facts,
                                 int(intent.n_ctx or 0),
                                 _requested_kv_type(intent.cache_type_kv),
