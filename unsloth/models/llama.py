@@ -1844,9 +1844,24 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
+        # The static masks are [max_seq_length, max_seq_length]: a longer row (RL scoring, see allow_overlength) builds its own.
+        static_mask_length = getattr(self, "max_seq_length", None)
+        fits_static_mask = (
+            static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length
+        )
+        if (
+            attention_mask is None
+            and not fits_static_mask
+            and past_key_values_length == 0
+            and not (HAS_FLASH_ATTENTION_SOFTCAPPING and not inputs_embeds.is_cpu)
+        ):
+            attention_mask = torch.ones(
+                inputs_embeds.shape[:2], dtype = torch.long, device = inputs_embeds.device
+            )
         # An unpadded prefill shares the static [n, n] masks instead of two [bsz, 1, q, q] copies.
         unpadded_prefill = (
-            attention_mask is not None
+            fits_static_mask
+            and attention_mask is not None
             and past_key_values_length == 0
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
