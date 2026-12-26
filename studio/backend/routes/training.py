@@ -4744,6 +4744,7 @@ async def start_diffusion_training(
     config["allow_ambient"] = via_api_key is not True
     try:
         from utils.paths import account_path, outputs_root, resolve_output_dir
+        from utils.paths.storage_roots import share_outside_account
 
         config["data_dir"] = str(_resolve_diffusion_data_dir(config["data_dir"]))
         # A name cleaning to nothing resolves to the outputs root, where listings miss the adapter.
@@ -4765,6 +4766,8 @@ async def start_diffusion_training(
 
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
         cond_cache_off = cond_cache_is_off(cond_cache)
+        if share_outside_account(cond_cache):
+            raise ValueError("cond_cache_dir is outside this account's workspace")
         # A resumed run sends back the default cache path; treat that as unset.
         if cond_cache_off or (
             Path(cond_cache).is_absolute()

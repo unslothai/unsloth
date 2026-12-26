@@ -27,6 +27,7 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
+from .fp8 import _fp8_add_pays, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # UNSLOTH_NVFP4_TRACED_OPAQUE=0 restores the dense-dequantize order in matmul_lora.
@@ -358,6 +359,22 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+def _fp8_add_operands(W, W_quant):
+    if isinstance(W, Float8Tensor):
+        if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
+            return None
+        if tuple(W.block_size) != (1, W.shape[1]):
+            return None
+        codes, scale = W.qdata, W.scale
+    else:
+        codes, scale = W, W_quant
+        if not isinstance(scale, torch_Tensor) or getattr(W, "input_scale_ub", None) is not None:
+            return None
+    if not _is_per_row_scale(codes, scale) or _nvfp4_is_transposed_view(codes):
+        return None
+    return codes, scale
 
 
 def QUANT_STATE(W):
@@ -3036,6 +3053,7 @@ def _lora_fused_ok(
     W_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     # In fp16 a rank-r term rounded on its own can overflow; allow_fp16 is for DoRA, where PEFT rounds it anyway.
     # addmm_ is not autocast, so the weight must dequantize to `dtype`.
@@ -3046,7 +3064,7 @@ def _lora_fused_ok(
     ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
-        return False
+        return fp8 and dtype == torch.bfloat16 and _fp8_add_operands(W, W_quant) is not None
     # A DTensor's placements would be lost in the plain accumulator.
     if isinstance(W, _LORA_DTENSOR):
         return False
@@ -3057,7 +3075,10 @@ def _lora_fused_ok(
         return False
     if getattr(type(W_quant), "_unsloth_fp8_dgrad", False):
         return W_quant.dtype == dtype
-    if type(W_quant) is Int4QuantState or _is_packed_state(W_quant):
+    if type(W_quant) is Int4QuantState:
+        # Training decodes the weight for a 16-bit GEMM anyway; outside it a few rows run on the packed weight.
+        return getattr(W_quant, "training", False) and getattr(W_quant, "dtype", None) == dtype
+    if _is_packed_state(W_quant):
         return False
     if W_quant is None:
         # A wrapper subclass (TorchAO NF4Tensor) can report a float dtype over packed storage.
@@ -3082,6 +3103,14 @@ def _shares_storage(out, *tensors):
 
 
 from . import dequant_cache as _dequant_cache
+
+
+def _lora_factors(X, A, B, XA, dtype):
+    if XA is None:
+        XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+    if XA.dtype is not dtype:
+        XA = XA.to(dtype)
+    return XA, B.t() if B.dtype is dtype else B.t().to(dtype)
 
 
 def matmul_lora(
@@ -3150,9 +3179,11 @@ def matmul_lora(
     if XA is not None and out is not None and _shares_storage(out, XA):
         XA = None
 
+    fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
     lora_first = (
         A is not None
         and fused
+        and (not fp8 or _is_compiling() or _fp8_add_pays(X, *W.shape))
         # The op has no forward-mode or batching rule, and a traced beta=0 addmm under jvp crashes.
         and not (_is_compiling() and (_functorch_active() or _forward_ad_active()))
         # A DTensor operand's placements would be lost in the plain accumulator (W is checked below).
@@ -3162,7 +3193,7 @@ def matmul_lora(
             or isinstance(B, _LORA_DTENSOR)
             or isinstance(XA, _LORA_DTENSOR)
         )
-        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype))
+        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype, fp8 = True))
         # A caller's buffer must already be the output and must not share storage with an operand.
         and (
             out is None
@@ -3173,7 +3204,14 @@ def matmul_lora(
             )
         )
     )
-    if isinstance(W, Float8Tensor):
+    if lora_first and fp8 and _is_compiling() and not _fp8_add_pays(X, *W.shape):
+        lora_first = False
+    if lora_first and fp8:
+        XA, Bt = _lora_factors(X, A, B, XA, dtype)
+        done = fp8_linear_add(X, *_fp8_add_operands(W, W_quant), XA, Bt, float(s))
+        out = done if out is None else out.copy_(done)
+        A = None
+    elif isinstance(W, Float8Tensor):
         assert W.ndim == 2
         block = float8_block_linear(X, W)
         if block is not None:
@@ -3187,7 +3225,7 @@ def matmul_lora(
             out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
-    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:
+    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1 and not lora_first:
         # Forward orientation: few rows use the fused kernel, the rest decode once + cuBLAS.
         out = _int4_matmul(X, W, W_quant, out = out)
     elif (

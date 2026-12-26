@@ -399,13 +399,16 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
   isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
+import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { settleCarriedDraft } from "./utils/draft-project-pick";
+import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -3145,21 +3148,50 @@ export function ChatPage({
   const toggleIncognito = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const wasIncognito = store.incognito;
-    store.setIncognito(!store.incognito);
-    // Flip in place only on an empty scratch chat; else start clean so no persisted thread leaks in.
-    const onEmptyScratchChat =
+    const unsent =
       !search.thread &&
       !search.compare &&
-      !search.project &&
-      store.activeThreadId == null;
+      !hasPreStreamRunReservation([store.activeThreadId]) &&
+      (store.activeThreadId == null || isPendingNewThread(store.activeThreadId));
+    const nonce = (unsent && search.new) || crypto.randomUUID();
+    const sharing = useChatPreferencesStore.getState().shareComposerDraft && !isQueryDraftId(nonce);
     if (wasIncognito) {
       requestTemporaryPromptQueueStop();
     }
-    if (onEmptyScratchChat) return;
-    store.setActiveThreadId(null);
+    const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
+    store.setIncognito(!wasIncognito);
+    const inPlace = sameChat && Boolean(search.new) && !search.project;
+    if (!inPlace) store.setActiveThreadId(null);
+    // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
+    if (unsent && !wasIncognito && !sharing) takeDraftIntoMemory(nonce);
+    if (inPlace) return;
+    if (sameChat) carryDraftToNewChat(nonce);
     store.setActiveProjectId(null);
-    navigate({ to: "/chat", search: { new: crypto.randomUUID() } });
+    navigate({
+      to: "/chat",
+      search: { new: sameChat ? nonce : crypto.randomUUID() },
+      replace: sameChat,
+    });
   }, [navigate, search]);
+  const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
+  useLayoutEffect(() => {
+    const { now: left, temporary } = newChatsShown.current;
+    newChatsShown.current.now = active ? search.new : undefined;
+    if (!active) return;
+    if (!search.new) {
+      const { activeThreadId: shown } = useChatRuntimeStore.getState();
+      const unsent = shown === null || isPendingNewThread(shown);
+      if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());
+      return;
+    }
+    const before = search.new === left ? undefined : temporary.get(search.new);
+    if (before === undefined) {
+      temporary.set(search.new, incognito);
+      return;
+    }
+    const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
+    setIncognito(before && (sent === null || isThreadIncognito(sent)));
+  }, [active, incognito, search.new, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );
@@ -3402,6 +3434,8 @@ export function ChatPage({
   const newChatIdentityBlankedRef = useRef<string | null>(null);
   if (search.new && activeThreadId === null) {
     newChatIdentityBlankedRef.current = search.new;
+  } else if (newChatIdentityBlankedRef.current !== search.new) {
+    newChatIdentityBlankedRef.current = null;
   }
   // Re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);

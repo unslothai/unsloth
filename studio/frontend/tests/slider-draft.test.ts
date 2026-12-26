@@ -6,24 +6,20 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { page, stubFrames } from "./helpers/paced-frames.ts";
 
 type Draft = {
   draft: number | null;
   sliderProps: {
     value: number[];
     onPointerDown: (event: { pointerId: number }) => void;
+    onGotPointerCapture: (event: { pointerId: number }) => void;
     onValueChange: (value: number[]) => void;
     onValueCommit: (value: number[]) => void;
     onLostPointerCapture: (event: { pointerId: number }) => void;
   };
 };
 
-const documentEvents = new EventTarget();
-Object.defineProperty(globalThis, "document", {
-  value: documentEvents,
-  configurable: true,
-  writable: true,
-});
 const teardown: (() => void)[] = [];
 test.afterEach(() => {
   for (const cleanup of teardown.splice(0)) cleanup();
@@ -31,7 +27,9 @@ test.afterEach(() => {
 
 const FINGER = { pointerId: 1 };
 
-function mountDraft(value: number, onDraft?: (value: number | null) => void) {
+type Options = { preview?: boolean; stored?: number | null };
+
+function mountDraft(value: number, onDraft?: (value: number | null) => void, options?: Options) {
   const slots: unknown[] = [];
   const synced: unknown[] = [];
   const cleanups: (() => void)[] = [];
@@ -41,7 +39,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void) {
   const react = {
     useState: (initial: unknown) => {
       const at = cursor++;
-      if (!(at in slots)) slots[at] = initial;
+      if (!(at in slots)) slots[at] = typeof initial === "function" ? initial() : initial;
       return [
         slots[at],
         (next: unknown) => {
@@ -79,6 +77,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void) {
       value: number,
       onCommit: (value: number) => void,
       onDraft?: (value: number | null) => void,
+      options?: Options,
     ) => Draft;
   }>(new URL("../src/hooks/use-slider-draft.ts", import.meta.url), {
     react,
@@ -94,12 +93,12 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void) {
         flushing = false;
       },
     },
-  });
+  }, { relativePassthrough: true });
   const commits: number[] = [];
   let owned = value;
   const SliderRow = () => {
     cursor = 0;
-    return useSliderDraft(owned, (next) => commits.push(next), onDraft);
+    return useSliderDraft(owned, (next) => commits.push(next), onDraft, options);
   };
   const unmount = () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
@@ -218,6 +217,19 @@ test("a second finger on the slider keeps the drag going after the first one lif
   assert.equal(render().draft, null);
 });
 
+test("a press whose old capture ends behind it still drags", () => {
+  const { render, commits, setOwned } = mountDraft(0.5);
+  render().sliderProps.onPointerDown(FINGER);
+  render().sliderProps.onValueChange([0.2]);
+  render().sliderProps.onLostPointerCapture(FINGER);
+  setOwned(0.2);
+  render().sliderProps.onGotPointerCapture(FINGER);
+  render().sliderProps.onValueChange([0.7]);
+  assert.equal(render().draft, 0.7, "the thumb stood still after a release outside the window");
+  render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(commits, [0.2, 0.7]);
+});
+
 test("an owner can follow the drag and hears when it ends", () => {
   const previews: (number | null)[] = [];
   const { render } = mountDraft(10, (next) => previews.push(next));
@@ -303,13 +315,13 @@ test("a removed capture target releases its pointer through the document", () =>
   const held = mountDraft(0.5);
   held.render().sliderProps.onPointerDown(FINGER);
   held.render().sliderProps.onValueChange([0.7]);
-  documentEvents.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
+  page.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
   assert.deepEqual(held.commits, [0.7]);
   held.setOwned(0.7);
   held.render().sliderProps.onValueCommit([0.8]);
   assert.deepEqual(held.commits, [0.7, 0.8]);
   held.unmount();
-  documentEvents.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
+  page.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
   assert.deepEqual(held.commits, [0.7, 0.8]);
 });
 
@@ -323,4 +335,112 @@ test("a draft callback that unmounts the row still commits the latest move", () 
   held.render().sliderProps.onValueChange([0.8]);
   assert.deepEqual(held.commits, [0.8]);
   assert.equal(held.render().draft, null);
+});
+
+test("a previewed drag is live on a cheap page and waits for a pause on a slow one", (t) => {
+  const { paint, wait } = stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
+  const move = (next: number) => {
+    held.render().sliderProps.onValueChange([next]);
+    const stored = held.commits.at(-1);
+    if (stored !== undefined) held.setOwned(stored);
+  };
+  held.render().sliderProps.onPointerDown(FINGER);
+  for (const next of [30, 40]) {
+    move(next);
+    paint(16);
+  }
+  assert.deepEqual(held.commits, [30, 40]);
+  move(45);
+  paint(500);
+  move(46);
+  paint(500);
+  for (const next of [47, 48, 50]) {
+    move(next);
+    wait(99);
+  }
+  assert.deepEqual(held.commits, [30, 40, 45, 46], "every move restyled the whole page");
+  assert.equal(held.render().draft, 50, "the thumb follows the pointer all the same");
+  wait(1);
+  assert.deepEqual(held.commits, [30, 40, 45, 46, 50]);
+  held.setOwned(50);
+  assert.equal(held.render().draft, 50, "the drag goes on after its preview");
+  move(20);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, [30, 40, 45, 46, 50, 20], "back at the start is a change once a preview is stored");
+  wait(1000);
+  assert.equal(held.commits.length, 6, "a pause that began before the release commits nothing");
+});
+
+test("a value replaced from outside is not overwritten by a preview that waits", (t) => {
+  const { wait } = stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onValueChange([50]);
+  held.setOwned(50);
+  held.render().sliderProps.onValueChange([60]);
+  held.setOwned(77);
+  held.render();
+  wait(100);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, [50]);
+});
+
+test("a previewed drag keeps its last value with two pointers and when its row goes away", (t) => {
+  stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onPointerDown({ pointerId: 2 });
+  held.render().sliderProps.onValueChange([50]);
+  held.setOwned(50);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  held.render().sliderProps.onValueChange([60]);
+  assert.deepEqual(held.commits, [50]);
+  held.unmount();
+  assert.deepEqual(held.commits, [50, 60]);
+});
+
+for (const leave of ["pagehide", "visibilitychange"]) {
+  test(`a previewed drag stores its last value on ${leave} and goes on after it`, (t) => {
+    stubFrames(t);
+    const held = mountDraft(20, undefined, { preview: true });
+    const move = (next: number) => {
+      held.render().sliderProps.onValueChange([next]);
+      const stored = held.commits.at(-1);
+      if (stored !== undefined) held.setOwned(stored);
+    };
+    held.render().sliderProps.onPointerDown(FINGER);
+    move(50);
+    move(60);
+    assert.deepEqual(held.commits, [50]);
+    page.dispatchEvent(new Event(leave));
+    assert.deepEqual(held.commits, [50, 60], "main stored each move, so closing the tab kept the last one");
+    held.setOwned(60);
+    move(70);
+    move(80);
+    held.render().sliderProps.onLostPointerCapture(FINGER);
+    assert.deepEqual(held.commits, [50, 60, 70, 80]);
+  });
+}
+
+test("an unset value shown at its stand-in is stored once the user picks it", () => {
+  const held = mountDraft(12, undefined, { stored: null });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onValueChange([30]);
+  held.setOwned(14);
+  held.render().sliderProps.onValueChange([14]);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(held.commits, [14]);
+});
+
+test("the outline sliders drag on a draft and preview it", () => {
+  const source = readSrc("features/settings/components/appearance-custom-controls.tsx");
+  for (const row of ["ElementOutlineSliderRow", "ComposerOutlineSliderRow"]) {
+    const at = source.indexOf(`export function ${row}`);
+    const body = source.slice(at, source.indexOf("\n}\n", at));
+    assert.match(body, /= useSliderDraft\(value, set, undefined, \{\s*preview: true,\s*stored: outline,\s*\}\);/, row);
+    assert.match(body, /\{\.\.\.sliderProps\}/, row);
+    assert.match(body, /value=\{draft \?\? value\}/, `${row}: the number beside the slider follows the drag`);
+    assert.doesNotMatch(body, /onValueChange=/, `${row}: each move restyled the whole page`);
+  }
 });

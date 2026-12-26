@@ -633,13 +633,21 @@ import {
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
 import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
-import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import {
+  composerDraftClosed,
+  endTemporaryDraft,
+  isQueryDraftId,
+  isSentTemporaryChat,
+  isTemporaryDraft,
+  temporaryDraftId,
+} from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { addDraftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
 import {
   ArrowUpIcon,
   Loader2Icon,
@@ -4152,10 +4160,12 @@ const Composer: FC<{
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
     !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
+  const temporaryId =
+    incognito && !detached && !threadListItemRemoteId ? temporaryDraftId(newChatNonce) : null;
   const shareDraft =
-    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId;
+    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId && !temporaryId;
   // Route and active IDs can lead the runtime switch; drafts belong to the composer on screen.
-  const draftThreadId = threadListItemRemoteId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
+  const draftThreadId = threadListItemRemoteId ?? temporaryId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
   const restoredDraftScopeRef = useRef<string | undefined>(undefined);
   const previousDraftIdentityRef = useRef({
     draftThreadId,
@@ -4165,14 +4175,15 @@ const Composer: FC<{
   const draftKey = composerDraftKey(draftThreadId, shareDraft);
   const formRef = useRef<HTMLFormElement | null>(null);
   const submittedChoice = useRef<{ threadId: string; draft: string } | null>(null);
-  const draftScope = incognito
+  const draftScope = incognito && !temporaryId
     ? INCOGNITO_DRAFT_SCOPE
     : `${draftKey}:${threadListItemId}`;
   // Text that came from Compare, so saving it back can't overwrite a newer write.
   const remoteDraftRef = useRef<string | null>(null);
   const [draftSource] = useState(() => Symbol("chat composer"));
   // A temporary chat's pastes never cross into the saved draft, nor back.
-  const pasteKeyShownRef = useRef<string | null>(incognito ? null : draftKey);
+  const shownDraftKey = draftScope === INCOGNITO_DRAFT_SCOPE ? null : draftKey;
+  const pasteKeyShownRef = useRef(shownDraftKey);
   const pasteDraftKey = composerPasteDraftKey(draftThreadId, shareDraft);
   const lastDraftScopeRef = useRef(draftScope);
   // save only after this chat's paste restore finishes to avoid premature clearing
@@ -4226,6 +4237,10 @@ const Composer: FC<{
       void keepDraftFiles(previousKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
+      if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
+        pasteKeyShownRef.current = null;
+        return;
+      }
       if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
@@ -4252,6 +4267,8 @@ const Composer: FC<{
     draftSource,
     draftThreadId,
     threadListItemId,
+    threadListItemRemoteId,
+    newChatNonce,
     incognito,
     detached,
     aui,
@@ -4279,13 +4296,16 @@ const Composer: FC<{
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
-    if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
-      const leftTemporary = pasteKeyShownRef.current === null;
+    restoredPasteScopeRef.current = undefined;
+    if (pasteKeyShownRef.current !== shownDraftKey) {
+      const { current: left } = pasteKeyShownRef;
+      if (shownDraftKey === null || left === null || isTemporaryDraft(left)) {
+        void flushResourcesSync(() => composer.clearAttachments()).catch(() => undefined);
+      }
       const pasted = composer
         .getState()
         .attachments.filter(
           (attachment) =>
-            leftTemporary ||
             draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
@@ -4295,7 +4315,7 @@ const Composer: FC<{
         return;
       }
     }
-    pasteKeyShownRef.current = incognito ? null : draftKey;
+    pasteKeyShownRef.current = shownDraftKey;
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       restoredPasteScopeRef.current = draftScope;
       return;
@@ -4338,7 +4358,7 @@ const Composer: FC<{
         }
       }
     });
-  }, [draftScope, draftKey, incognito, pasteDraftKey, composerAttachmentSignature, aui]);
+  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, aui]);
   // Keyed on paste ids, not bodies, so typing does not rewrite large pastes to localStorage.
   useEffect(() => {
     if (
@@ -4356,7 +4376,16 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  const restoreDraftFiles = useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend);
+  useEffect(() => {
+    if (!incognito) return;
+    const composer = aui.composer();
+    for (const { id, name, file } of composer.getState().attachments) {
+      if (!file || !isToolOnlyFile(file)) continue;
+      toast.error(temporaryChatRefusal(name));
+      void composer.attachment({ id }).remove();
+    }
+  }, [incognito, aui]);
+  const restoreDraftFiles = useDraftFiles(composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -4433,6 +4462,10 @@ const Composer: FC<{
     }
     if (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE) {
       clearTemporaryQueryDraft(draftKeyRef.current);
+      return;
+    }
+    if (isTemporaryDraft(draftThreadIdRef.current)) {
+      endTemporaryDraft(draftThreadIdRef.current);
       return;
     }
     if (shareDraftRef.current) publishDraft("", draftSource);
@@ -5068,7 +5101,10 @@ const Composer: FC<{
     { text: unsentText, attachments: unsentFiles }: { text: string; attachments: readonly { file?: File }[] } =
       aui.composer().getState(),
   ) => {
+    const inTemporaryChat = () =>
+      draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || isTemporaryDraft(draftThreadIdRef.current);
     const unsentFrom = {
+      temporaryChat: inTemporaryChat(),
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
       pasteDraftKey: pasteDraftKeyRef.current,
@@ -5078,7 +5114,7 @@ const Composer: FC<{
       const aboveTyped = (text: string) =>
         [message, text === message ? "" : text].filter((part) => part.trim()).join("\n\n");
       justSentRef.current = null;
-      if (!stillOnScreen(unsentFrom.composer)) {
+      if (!stillOnScreen(unsentFrom.composer) || (unsentFrom.temporaryChat && !inTemporaryChat())) {
         const { draftKey, pasteDraftKey } = unsentFrom;
         if (!draftKey || unsentFrom.temporary) return;
         writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
@@ -5834,6 +5870,7 @@ const Composer: FC<{
       if (!session || phase === "ended") return;
       const temporary =
         draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
+        isTemporaryDraft(draftThreadIdRef.current) ||
         isThreadIncognito(composerIdentity);
       if (
         !draftKeyLeft ||

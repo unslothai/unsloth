@@ -265,7 +265,7 @@ def _trailing_power_of_ten(text: str):
     return None
 
 
-def _trailing_fraction(text: str, number_end: int):
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
@@ -274,10 +274,10 @@ def _trailing_fraction(text: str, number_end: int):
             top, bottom = latex_top, latex_bottom
         try:
             value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
-            return -value if sign == "-" else value
+            return match.start(), -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
-            return None
-    return False
+            return match.start(), None
+    return None
 
 
 # Matched against a whole factor, so a subexpression never replaces a sum.
@@ -382,8 +382,10 @@ def parse_number(value: Any) -> Optional[float]:
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
-        if fraction is not False:
-            return fraction
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
     if number is None:
         try:
             number = float(last.group().replace(",", ""))

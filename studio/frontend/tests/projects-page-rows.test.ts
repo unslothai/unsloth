@@ -302,6 +302,13 @@ test("the page renders no untranslated text", async () => {
 test("project folders stay reachable in an empty project, and a menu-made folder files its chat", () => {
   assert.doesNotMatch(PAGE, /chats\.length === 0 \? \(/);
   assert.match(PAGE, /newProjectFolderAt\(project\.id, null, chat\.id\)/);
-  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog()"));
+  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog("));
   assert.match(commit.slice(0, commit.indexOf("\n  }\n")), /setChatProjectFolder\(dialog\.chatId, id\)/);
+});
+
+test("typing a chat or folder name redraws the dialog, not every open chat row", () => {
+  const page = PAGE.slice(PAGE.indexOf("export function ProjectsPage("));
+  assert.equal(page.match(/<DialogDraft /g)?.length, 2);
+  assert.equal(page.match(/onChange=\{\(e\) => setDraft\(e\.target\.value\)\}/g)?.length, 2);
+  assert.doesNotMatch(page, /set(?:Chat|Folder)NameDraft\(e\.target\.value\)/);
 });
