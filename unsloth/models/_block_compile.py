@@ -5351,7 +5351,6 @@ _BAND_MODULE = "unsloth_zoo.temporary_patches.gemma4_banded_attention"
 _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
 _MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
 _MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
-# 0: Muse's sliding layers keep the general attention inside a compiled block.
 _MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
@@ -5390,7 +5389,7 @@ def _gemma4_router_hook():
         or (_MUSE_BLOCK_SLIDING and getattr(router, "_unsloth_muse_glimmer_banded", False))
     ) or getattr(router, "_unsloth_block_band", False):
         return
-    # head_dim 512 kernel lacks _ORIG_SDPA: fall to zoo's module, and unwrap stacked zoo sliding routers.
+    # head_dim 512 kernel lacks _ORIG_SDPA: fall back to the other zoo modules; unwrap stacked zoo sliding routers.
     plain = None
     for name in (router.__module__, _FLASH_MODULE, _MUSE_BAND_MODULE):
         plain = getattr(sys.modules.get(name), "_ORIG_SDPA", [None])[0]

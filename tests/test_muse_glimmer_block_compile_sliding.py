@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muse Glimmer / Muse Spark sliding layers route through block compile's prechecked sliding fast paths."""
-
 import importlib.util
 import os
 import sys
@@ -154,14 +152,12 @@ def test_stacked_zoo_routers_unwrap_to_plain_sdpa_and_route_muse_glimmer(monkeyp
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     M._IN_BLOCK[0] = M._FULL
     try:
-        # 1. S <= window: causal GQA SDPA without 16x KV repeat or 4D mask.
         out, _ = wrapped(attn, q, kv, kv, short_mask, scaling = 0.25)
         want = torch.nn.functional.scaled_dot_product_attention(
             q, kv, kv, is_causal = True, scale = 0.25, enable_gqa = True
         ).transpose(1, 2)
         torch.testing.assert_close(out, want)
 
-        # 2. S > window with verified long band: O(S * w) interval kernel.
         ql = torch.randn(1, 4, 96, 16, dtype = torch.bfloat16)
         kvl = torch.randn(1, 2, 96, 16, dtype = torch.bfloat16)
         long_mask = torch.ones(1, 1, 96, 96, dtype = torch.bool)
@@ -169,7 +165,6 @@ def test_stacked_zoo_routers_unwrap_to_plain_sdpa_and_route_muse_glimmer(monkeyp
         assert wrapped(attn, ql, kvl, kvl, long_mask, scaling = 0.25)[0] == "interval_kernel"
         assert kernel_calls == [(ql.shape, kvl.shape, 32, 0.25)]
 
-        # 3. Declined band falls straight to plain_sdpa without tracing zoo's eager routers.
         long_mask._unsloth_block_long_band = False
         assert wrapped(attn, ql, kvl, kvl, long_mask, scaling = 0.25)[0] == "plain"
         assert calls == {"plain": 1, "gemma_router": 0, "muse_router": 0}
@@ -181,7 +176,6 @@ def test_muse_glimmer_padded_batches_attach_segments(monkeypatch):
     layer, _ = _muse_layer("MuseGlimmerTextAttention", window = 8, head_dim = 16, local = True)
     monkeypatch.setattr(M, "_segments_supported", lambda *args: True)
     hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
-    # Row 0 is left-padded by 6 tokens, row 1 is right-padded to 14 tokens.
     mask = _window_mask(20, 8, (6, 20), (0, 14))
     mask._unsloth_block_band = False
     mask._unsloth_block_long_band = False
@@ -282,7 +276,6 @@ def test_tiny_muse_glimmer_block_compile_engages_gqa_flash_and_keeps_graphs(monk
         )
         B.patch_block_compile(model)
 
-    # At seq_len == sliding_window (16), create_sliding_window_causal_mask builds a 4D (B, 1, 16, 16) mask.
     ids = torch.randint(3, 64, (2, 16))
     am = torch.ones_like(ids)
     ref_loss = ref_model(input_ids = ids, attention_mask = am, labels = ids, use_cache = False).loss
@@ -298,11 +291,9 @@ def test_tiny_muse_glimmer_block_compile_engages_gqa_flash_and_keeps_graphs(monk
         if p1.grad is not None:
             torch.testing.assert_close(p2.grad, p1.grad, rtol = 1e-4, atol = 1e-4, msg = n1)
 
-    # Every layer (3 sliding + 1 full) ran native 2-KV-head GQA causal SDPA with mask=None, not 4-head repeat_kv + 4D mask.
     assert len(sdpa_records) == 4
     assert all(rec == (2, True, True, True) for rec in sdpa_records), sdpa_records
 
-    # Padded batches followed by unpadded batches settle flags without recompiling new graphs.
     torch._dynamo.reset()
     model2 = MuseGlimmerForCausalLM(config).float().train()
     with monkeypatch.context() as patch:
