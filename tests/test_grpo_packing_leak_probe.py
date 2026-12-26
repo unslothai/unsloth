@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""GRPO turns packed forwards off when packed documents see each other (OPT's whole-row causal mask)."""
+
 import ast
 import os
 from pathlib import Path
@@ -24,21 +26,22 @@ FLAGS = (
 
 @pytest.fixture(autouse = True)
 def packing_module(monkeypatch):
-    # Load packing.py alone: importing unsloth needs a GPU.
+    # The helpers import these two files; load them alone (importing unsloth needs unsloth_zoo).
     import importlib.util
     import sys
     import types
 
-    path = SOURCE_PATH.parents[1] / "utils" / "packing.py"
-    spec = importlib.util.spec_from_file_location("unsloth.utils.packing", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    for name in ("unsloth", "unsloth.utils"):
+    for name in ("unsloth", "unsloth.utils", "unsloth.models"):
         if name not in sys.modules:
             stub = types.ModuleType(name)
             stub.__path__ = []
             monkeypatch.setitem(sys.modules, name, stub)
-    monkeypatch.setitem(sys.modules, "unsloth.utils.packing", module)
+    for name in ("unsloth.utils.packing", "unsloth.models._compute_device"):
+        path = SOURCE_PATH.parents[2].joinpath(*name.split(".")).with_suffix(".py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.delenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", raising = False)
     monkeypatch.delenv("UNSLOTH_GRPO_SEQ_PACKING", raising = False)
 
@@ -54,7 +57,7 @@ def _namespace():
 
 
 def _probe_only(monkeypatch):
-    # transformers 4.x OPT is also refused statically.
+    # transformers 4.x OPT is also refused statically (position_ids-blind _update_causal_mask).
     import sys
     packing = sys.modules["unsloth.utils.packing"]
     monkeypatch.setattr(packing, "legacy_causal_mask_blocker", lambda model: None)
@@ -119,11 +122,12 @@ def _position_ids_blind(model):
 
 
 def _blind_opt_mask(monkeypatch):
-    # OPT in transformers <= 5.18 ignores position_ids in its mask; drop them on later releases too.
+    # Transformers <= 5.18 OPT builds its causal mask without position_ids, so packed documents
+    # see each other; later releases (5.27) pass them. Drop them to keep a leaking model.
     from transformers.models.opt import modeling_opt
 
     original = getattr(modeling_opt, "create_causal_mask", None)
-    if original is None:
+    if original is None:  # 4.x: _update_causal_mask, which never reads position_ids
         return
 
     def create_causal_mask(
@@ -147,6 +151,7 @@ def test_opt_packed_documents_see_each_other(monkeypatch):
 
 
 def _no_mask_hook(monkeypatch):
+    # A leaking model the position_ids mask hook cannot fix.
     import sys
     packing = sys.modules["unsloth.utils.packing"]
     monkeypatch.setattr(packing, "_install_packed_mask_position_ids", lambda model: None)
@@ -211,7 +216,7 @@ def _tiny_hookable(model_type):
 
 @pytest.mark.parametrize("model_type", ["opt", "afmoe", "xglm", "biogpt"])
 def test_hooked_mask_keeps_packing_on(model_type):
-    # The probe must run with the position_ids mask hook that packed forwards use.
+    # The probe must see the position_ids mask hook packed forwards run with, not the unhooked whole-row mask.
     import sys
 
     packing = sys.modules["unsloth.utils.packing"]
@@ -222,6 +227,7 @@ def test_hooked_mask_keeps_packing_on(model_type):
         )
     namespace = _namespace()
     if not _position_ids_blind(model):
+        # Later transformers (5.27) pass position_ids to this model's mask builders: nothing to hook.
         assert packing.install_packed_mask_position_ids(model) == 0
         assert namespace[PROBE](_trainer(), model) is False
         namespace[HELPER](_trainer(), model)
@@ -289,6 +295,7 @@ class _BlindLM(torch.nn.Module):
 
 
 def test_blind_but_hookable_model_keeps_packing_on(monkeypatch):
+    # Real decoders on 5.27 pass position_ids themselves: keep the hook-then-probe path covered.
     import inspect
     import sys
 
@@ -329,6 +336,7 @@ def test_packing_off_installs_no_mask_hook(monkeypatch, kind):
     import inspect
 
     if kind == "blind":
+        # OPT passes position_ids itself on 5.27; this model always needs the hook.
         if (
             create_causal_mask is None
             or "cache_position" in inspect.signature(create_causal_mask).parameters
@@ -367,12 +375,14 @@ def test_probe_runs_once_per_model(monkeypatch):
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is True
 
 
-def test_a_model_the_probe_cannot_run_keeps_packing():
+def test_a_model_the_probe_cannot_run_is_not_packed(capsys):
     model = torch.nn.Linear(2, 2)
     model.config = SimpleNamespace(model_type = "llama")
-    assert _namespace()[PROBE](_trainer(), model) is None
     _namespace()[HELPER](_trainer(), model)
-    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.__dict__["_unsloth_seq_packing_nograd_ok"] is False
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    said = capsys.readouterr().out
+    assert "GRPO does not pack rows for Linear" in said and "AttributeError" in said
 
 
 def test_the_generated_trainer_carries_the_probe():
@@ -383,7 +393,8 @@ def test_the_generated_trainer_carries_the_probe():
 
 @pytest.mark.parametrize("kind", ["opt", "llama"])
 def test_probe_restores_every_submodule_mode(kind):
-    # The probe's eval() / restore must not flip a deliberately eval block back to training.
+    # A training model with one block deliberately kept in eval mode (its dropout must stay off): the probe's
+    # eval() / restore must not flip that block back to training.
     model = _tiny(kind).train()
     frozen = model.model.decoder.layers[0] if kind == "opt" else model.model.layers[0]
     frozen.eval()
@@ -393,7 +404,8 @@ def test_probe_restores_every_submodule_mode(kind):
 
 
 def test_probe_restores_int4_quant_state_training():
-    # Int4PackedLinear.train() also syncs quant_state.training, so the restore must go through it.
+    # Int4PackedLinear.train() also syncs quant_state.training: the restore must go through it, or the probe's
+    # eval() leaves the packed layer's quantization state in inference mode for the rest of training.
     import importlib.util
 
     path = SOURCE_PATH.parent / "compressed_tensors_int4.py"
@@ -401,13 +413,13 @@ def test_probe_restores_int4_quant_state_training():
     int4 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(int4)
     model = _tiny("llama").train()
-    layer = int4.Int4PackedLinear.__new__(int4.Int4PackedLinear)
+    layer = int4.Int4PackedLinear.__new__(int4.Int4PackedLinear)  # as the loader builds its shells
     torch.nn.Module.__init__(layer)
     qs = SimpleNamespace(training = True, _fast = None)
     layer.__dict__["_int4_quant_state"] = qs
     model.model.layers[
         1
-    ].int4_layer = layer  # not on the forward path: only mode bookkeeping is tested
+    ].int4_layer = layer  # not on the forward path: only the mode bookkeeping is under test
     frozen = model.model.layers[0]
     frozen.eval()
     before = {name: m.training for name, m in model.named_modules()}
@@ -417,7 +429,8 @@ def test_probe_restores_int4_quant_state_training():
 
 
 def test_probe_restores_a_child_shared_by_two_parents():
-    # modules() yields a shared child once; restoring a later parent must not flip it to training.
+    # One Dropout instance under two blocks: modules() yields it once, so restoring the later (training) block
+    # recursively must not leave the shared child, saved in eval mode, in training mode.
     model = _tiny("llama").train()
     shared = torch.nn.Dropout(0.5)
     model.model.layers[0].shared_dropout = shared

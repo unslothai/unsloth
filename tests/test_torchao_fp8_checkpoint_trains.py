@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A checkpoint torchao already converted to FP8, loaded by its own name (no `load_in_fp8`). Per-block weights failed at
-load ("Failed to find class PerBlock") and per-row weights at the first backward (_scaled_mm has no derivative): only a
-`load_in_fp8` load prepared both. Block FP8 layers on the CPU also reached a Triton kernel."""
+"""torchao FP8 checkpoints loaded by name, without load_in_fp8, must load and train."""
 
 from __future__ import annotations
 
@@ -64,13 +62,12 @@ def _checkpoint(folder, mode):
         dtype = torch.bfloat16,
         quantization_config = TorchAoConfig(loader_utils._get_torchao_fp8_config(mode)),
     )
-    # Transformers 4.57 cannot read the safetensors form newer torchao versions write.
+    # Transformers 4.57 cannot read newer torchao versions' safetensors form.
     model.save_pretrained(folder / mode, safe_serialization = False)
     return str(folder / mode)
 
 
 def _adapter(folder, checkpoint):
-    """A LoRA whose base is that checkpoint, as every adapter trained with `load_in_fp8` was saved so far."""
     from peft import LoraConfig, get_peft_model
     from transformers import Qwen3ForCausalLM
 
@@ -93,7 +90,6 @@ def test_both_loaders_prepare_the_checkpoint(
     name = _adapter(tmp_path, checkpoint) if adapter else checkpoint
     fresh_allow_list.ALLOWED_CLASSES.pop("PerBlock", None)
 
-    # What the real FastLanguageModel load leaves behind and attaching an adapter checks.
     def _fast_inner_training_loop(*_args, **_kwargs):
         raise AssertionError("no training here")
 
@@ -101,14 +97,13 @@ def test_both_loaders_prepare_the_checkpoint(
     if entry == "FastLanguageModel":
         monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
 
-    # The part that needs an accelerator, reduced to what it does to the weights.
     def load(model_name, **_kwargs):
         model = Qwen3ForCausalLM.from_pretrained(model_name, dtype = torch.bfloat16)
-        model.max_seq_length = 32  # set by the real one
+        model.max_seq_length = 32
         return model, types.SimpleNamespace()
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    # PEFT moves the adapter to a card it sees, also one another test left spoofed.
+    # PEFT moves the adapter to any card it sees, even one another test spoofed.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(loader.FastQwen3Model, "from_pretrained", staticmethod(load))
     monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", staticmethod(load))

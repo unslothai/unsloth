@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Host lengths ride the packed batch device move (meta stand-in raises on any read); loss-only eval skips empty_cache."""
+
+import inspect
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -40,7 +44,7 @@ def test_packed_lengths_reach_device_without_a_device_read():
 
     packing._PACKED_INFO_CACHE.clear()
     packing._PACKED_HOST_LENGTHS_CACHE.clear()
-    # A blocking device read would raise on a meta tensor.
+    # A blocking device read would raise on meta ("Cannot copy out of meta tensor").
     _, cu_seqlens, max_seqlen = packing.get_packed_info_from_kwargs(
         {"packed_seq_lengths": lengths}, torch.device("meta")
     )
@@ -52,7 +56,7 @@ def test_packed_lengths_reach_device_without_a_device_read():
 
 
 def test_carry_leaves_other_moves_alone():
-    # Installed here because xdist can run this test first or alone.
+    # Installed here, not inherited from the test above: xdist can run this one first or alone.
     packing._install_host_lengths_carry()
     src = {"packed_seq_lengths": torch.tensor([2, 3], dtype = torch.int32)}
     same = dict(src)
@@ -115,9 +119,8 @@ def _eval_flushes(
 
 
 def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
-    original = getattr(
-        transformers.Trainer.evaluation_loop, "__wrapped__", transformers.Trainer.evaluation_loop
-    )
+    # More than one wrapper of ours can be on it: the batch thread is another.
+    original = inspect.unwrap(transformers.Trainer.evaluation_loop)
     base = type("BaseTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     head = type("HeadTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     rl_module._patch_loss_only_eval_flush(head)
@@ -129,6 +132,7 @@ def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
     assert head_flushes == 0
     assert head_loss == pytest.approx(base_loss, rel = 0, abs = 0)
 
+    # Kept logits (compute_metrics) still offload and flush as before.
     metric = lambda prediction: {"n": float(len(prediction.predictions))}
     kept_flushes, _ = _eval_flushes(head, monkeypatch, tmp_path, compute_metrics = metric)
     assert kept_flushes == 6

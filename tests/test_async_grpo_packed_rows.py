@@ -36,6 +36,9 @@ def _load():
         "Version": Version,
         "importlib_version": importlib_version,
     }
+    # _packing_honored's helper, a file without imports.
+    helper = os.path.join(os.path.dirname(RL_SOURCE_PATH), "_compute_device.py")
+    exec(open(helper, encoding = "utf-8").read(), ns)
     for node in ast.parse(src).body:
         if isinstance(node, ast.FunctionDef) and node.name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)

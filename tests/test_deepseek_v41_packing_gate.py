@@ -222,7 +222,7 @@ def test_sft_keeps_padding_free_and_packing_on_for_the_native_port(monkeypatch, 
 
 @needs_native
 def test_multi_gpu_sft_keeps_padding_free_but_not_dataset_packing(monkeypatch):
-    # Ranks relayout a whole batch in one forward, so packed rows of short documents would pad past memory.
+    # Ranks relayout a whole batch in one forward, so packed short rows would pad past memory.
     monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: True)
     model = _tiny_native()
     args = _sft(monkeypatch, model, packing = True)
@@ -714,7 +714,6 @@ def test_the_switch_restores_the_old_groups(monkeypatch):
 
 
 def _count_layer_compiles(model, batches):
-    """Graphs torch.compile builds for the attention of every layer over these training batches."""
     graphs = []
 
     def backend(gm, example_inputs):
@@ -782,8 +781,7 @@ def test_widened_rows_change_no_number():
         start += n
     for name, p in model.named_parameters():
         if p.grad is not None:
-            # Per weight, not per element: some gradients nearly cancel, and their rounding depends on the row layout
-            # (also between two unpadded layouts). A padded token that reaches a real one changes far more.
+            # Per weight: some gradients nearly cancel, and their rounding depends on the row layout.
             off = ((got[name] - p.grad).norm() / p.grad.norm().clamp_min(1e-12)).item()
             assert off < 1e-3, (name, off)
 

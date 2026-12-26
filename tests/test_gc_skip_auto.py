@@ -2384,8 +2384,7 @@ def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(mon
 
 @pytest.mark.parametrize("hooked", [True, False])
 def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
-    """A pp_driver pass (DPO, KTO, ORPO) holds all its micro-batches until the backward. It announces itself on every
-    stage: only the last stage's trainer calls the model (`hooked`), where its hooks must not plan as well."""
+    """`hooked`: the last stage, whose trainer calls the model."""
 
     def one_pass(planner, model, microbatches, rows):
         if hooked:

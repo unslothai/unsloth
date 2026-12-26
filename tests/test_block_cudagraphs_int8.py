@@ -135,7 +135,6 @@ def _lora_layer(base, dora):
 
 
 def _pack(linear, base):
-    """The marks each loader leaves on a packed linear."""
     if base == "bnb-4bit":
         linear.weight.quant_state = object()
     elif base in ("gguf", "nvfp4"):  # the weight itself is a property that unpacks these blocks

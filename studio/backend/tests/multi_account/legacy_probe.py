@@ -72,7 +72,6 @@ def main() -> None:
         if name not in ("auth/auth.db", "studio.db"):
             assert (home / name).read_bytes() == payload, f"Owner read changed {name}"
     assert old_auth_row(home / "auth" / "auth.db") == auth_row
-    # Derived cache: its bookkeeping row moves by design.
     derived = "chat_attachment_inventory_state"
     after = legacy_studio_rows(home / "studio.db")
     # The first open moves old Qwen defaults, none here, and notes in one new row that it did.

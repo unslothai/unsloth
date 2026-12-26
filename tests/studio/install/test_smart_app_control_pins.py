@@ -116,3 +116,14 @@ def test_pip_limits_are_the_versions_of_studio(env):
         (top,) = [part.version for part in limit if part.operator == "<="]
         studio = [part.version for part in fixed[name] if part.operator in ("==", "<=")]
         assert studio == [top], f"{name}: pip up to {top}, Studio {studio}"
+
+
+@pytest.mark.parametrize(
+    "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
+)
+@pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
+def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
+    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; on D: with temp on C:, uv and pip cannot move it away."""
+    allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
+    assert allowed.contains("6.0.3")
+    assert allowed.contains("6.0.5")
