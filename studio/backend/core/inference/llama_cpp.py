@@ -2766,7 +2766,12 @@ def _note_before_compaction(
             return
         from core.rag import conversation_archive
 
-        if not conversation_archive.can_archive(thread_id):
+        from storage import studio_db
+
+        # A job of the agent saves its run as an archived chat, which nobody goes on with.
+        if not conversation_archive.can_archive(thread_id) or (
+            studio_db.get_chat_thread(thread_id) or {}
+        ).get("archived"):
             return
         if turn_record is not None:
             messages = turn_record.originals(messages)

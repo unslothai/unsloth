@@ -1382,6 +1382,12 @@ def _merge_truncation(current: Optional[dict], incoming: dict) -> dict:
     for key in ("archived_messages", "recalled_chunks"):
         if key in current or key in incoming:
             merged[key] = (current.get(key) or 0) + (incoming.get(key) or 0)
+    # As the page does: only a fit that dropped messages says which policy cut them.
+    if bool(current.get("dropped_messages")) != bool(incoming.get("dropped_messages")):
+        cut = current if current.get("dropped_messages") else incoming
+        merged.pop("checkpoint", None)
+        if "checkpoint" in cut:
+            merged["checkpoint"] = cut["checkpoint"]
     if incoming.get("fits"):
         for key in (
             "irreducible_tokens",

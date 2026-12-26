@@ -5707,3 +5707,14 @@ def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
 
     reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
     assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."
+
+
+def test_a_fit_that_only_left_out_thoughts_does_not_rename_the_policy_of_the_cut():
+    merge = scheduler_module._merge_truncation
+    rolling = {"dropped_messages": 2, "boundary_messages": 2, "fits": True}
+    reset = {**rolling, "checkpoint": True}
+    thoughts = {**reset, "dropped_messages": 0}
+    assert "checkpoint" not in merge(rolling, thoughts)
+    assert "checkpoint" not in merge(thoughts, rolling)
+    assert merge(reset, thoughts)["checkpoint"] is True
+    assert merge(thoughts, thoughts)["checkpoint"] is True
