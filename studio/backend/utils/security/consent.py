@@ -160,9 +160,10 @@ def _load_remote_code_configs(
             return configs
 
         configs = []
+        commits: list = []
         for name in names:
             try:
-                p = hub_config_path(model_name, name, hf_token)
+                p = hub_config_path(model_name, name, hf_token, commits)
             except Exception:
                 # A transient or auth failure is not "absent": return None so the caller scans.
                 return None

@@ -1962,6 +1962,7 @@ try:
         detect_dflash_file,
         detect_dspark_file,
         detect_mtp_file,
+        keep_commit_listings,
         load_model_defaults,
         shared_hub_model_info,
     )
@@ -2027,6 +2028,7 @@ except ImportError:
         detect_dflash_file,
         detect_dspark_file,
         detect_mtp_file,
+        keep_commit_listings,
         load_model_defaults,
         shared_hub_model_info,
     )
@@ -23090,6 +23092,7 @@ async def _load_model_impl(
                 )
 
         _caller_is_owner = _owner_session(fastapi_request) and _load_warnings_reach_user.get()
+        keep_commit_listings()
 
         # Offline guard skips soft-failed network checks before the worker starts; off-loop, as its DNS/HEAD can take seconds.
 
@@ -24306,6 +24309,7 @@ async def validate_model(
 
         # The frontend validates before loading, so this needs /load's offline guard; off-loop.
         _caller_is_owner = _owner_session(fastapi_request)
+        keep_commit_listings()
 
         def _resolve_config():
             with _hf_offline_if_unreachable_for(model_identifier), shared_hub_model_info():

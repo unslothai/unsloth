@@ -132,6 +132,19 @@ def is_behind(installed: Optional[str], latest: Optional[str]) -> bool:
     return latest_key > installed_key
 
 
+def is_withdrawn(record: dict, installed: Optional[str], latest: Optional[str]) -> bool:
+    """Whether the installed release was taken back; the caller checks UNSLOTH_AUDIO_CPP_TAG first."""
+    return _flow.is_withdrawn(record, installed, latest)
+
+
+def latest_is_confirmed(repo: str) -> bool:
+    return repo not in _release_failed_at
+
+
+def sizes_known(repo: str) -> bool:
+    return repo in _assets_memo
+
+
 def reset_caches(*, drop_disk: bool = False) -> None:
     """Use drop_disk after installs, or offline refresh replays the stale cache."""
     _flow.reset_caches(

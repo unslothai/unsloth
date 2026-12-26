@@ -37,13 +37,13 @@ def _desktop_probe_timeout_s() -> float:
     """Reads the probe's whole-client timeout from the Rust source as a seconds Duration."""
     assert _PROBE_RS.is_file(), f"{_PROBE_RS} moved; update this guard"
     rust = _PROBE_RS.read_text(encoding = "utf-8")
-    probe = rust[rust.index("fn probe_ownerless_spawned_backend") :]
+    probe = rust[rust.index("fn probe_backend_ports") :]
     end = probe.find("\n}\n")
     if end != -1:
         probe = probe[: end + 3]
     match = re.search(r"Duration::from_secs\((\d+)\)", probe)
     assert match, (
-        "probe_ownerless_spawned_backend no longer sets a whole-seconds client "
+        "probe_backend_ports no longer sets a whole-seconds client "
         "timeout; re-derive the health budget from whatever replaced it"
     )
     return float(match.group(1))
@@ -127,7 +127,7 @@ client = _stack.enter_context(TestClient(app))
 # Two measurements of the same request, because two different things need bounding.
 #
 # COLD is the first call this process ever serves, with detection unset and slow. That
-# is what probe_ownerless_spawned_backend gets: it calls /api/health right after startup
+# is what probe_backend_ports gets: it calls /api/health right after startup
 # with no warm-up, so the lazy imports inside health_check and the anyio threadpool the
 # auth dependency hops onto are on its critical path. Its bound is the launcher's own
 # 2s client timeout, because setup legitimately counts against that deadline.
