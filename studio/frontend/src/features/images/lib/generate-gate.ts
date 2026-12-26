@@ -16,7 +16,6 @@ export interface GenerateGateInput {
   loraReload: string | null;
   queueWaiting: boolean;
   canQueue: boolean;
-  /** Why the picked other computer cannot draw now, or null: Generate never falls back to this one by itself. */
   computerProblem?: string | null;
 }
 

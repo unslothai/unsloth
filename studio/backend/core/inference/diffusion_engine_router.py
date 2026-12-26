@@ -1230,7 +1230,6 @@ def refuse_diffusers_without_torch(
     model_kind: Optional[str],
     engine_name: Optional[str] = None,
 ) -> None:
-    """Refuse, before it downloads, a pick only Diffusers can run on an install without PyTorch."""
     from .torch_free import torch_absent, torch_required
     if (fam is None or model_kind != "gguf" or engine_name == ENGINE_DIFFUSERS) and torch_absent():
         raise torch_required(fam is not None and family_sd_cpp_supported(fam))

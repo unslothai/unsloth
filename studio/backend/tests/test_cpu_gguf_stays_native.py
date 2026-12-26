@@ -357,7 +357,6 @@ _CATALOG = (
 
 
 def _catalog_groups(scope):
-    """(canonical id, artifact (kind, repo) pairs, nativeGgufRoute) per catalog group of ``scope`` a PyTorch host lists."""
     import re
 
     src = _CATALOG.read_text(encoding = "utf-8")

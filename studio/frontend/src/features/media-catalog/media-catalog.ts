@@ -205,7 +205,6 @@ export function mergeMediaCatalog(remote: MediaCatalog): MergedMediaCatalog {
   };
 }
 
-/** `modelId` is a repo id, or `repo/id/file`. An entry for the repo itself outranks one for its whole group. */
 export function lookupRecommendedSettings(
   modelId: string,
   scope: MediaScope,

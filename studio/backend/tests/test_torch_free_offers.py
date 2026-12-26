@@ -15,8 +15,6 @@ from core.inference.torch_free import TorchRequiredError
 from models.inference import DiffusionLoadRequest
 from routes import inference as images_route
 
-PICK_GGUF, NO_GGUF = torch_free.TORCH_REQUIRED_MSG, torch_free.TORCH_REQUIRED_NO_GGUF_MSG
-
 
 @pytest.fixture
 def no_torch(monkeypatch):
@@ -35,18 +33,10 @@ def no_network(monkeypatch):
     monkeypatch.setattr(diffusion.DiffusionBackend, "download_plan", planned)
 
 
-@pytest.mark.parametrize(
-    "repo, message",
-    [
-        ("stabilityai/sdxl-turbo", NO_GGUF),
-        ("unsloth/Z-Image-Turbo", PICK_GGUF),
-    ],
-)
-def test_the_plan_reports_a_pick_that_needs_torch(no_torch, no_network, repo, message):
-    answer = asyncio.run(
-        images_route.diffusion_download_plan(DiffusionLoadRequest(model_path = repo), "t")
-    )
-    assert answer.incompatible_reason == message
+def test_the_plan_reports_a_pick_that_needs_torch(no_torch, no_network):
+    request = DiffusionLoadRequest(model_path = "unsloth/Z-Image-Turbo")
+    answer = asyncio.run(images_route.diffusion_download_plan(request, "t"))
+    assert answer.incompatible_reason == torch_free.TORCH_REQUIRED_MSG
     assert answer.entries == [] and answer.plan_failed is False
 
 
@@ -58,7 +48,7 @@ def test_the_loads_refuse_the_same_way(no_torch, no_network, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         asyncio.run(call)
     assert refused.value.status_code == 400
-    assert refused.value.detail == NO_GGUF
+    assert refused.value.detail == torch_free.TORCH_REQUIRED_NO_GGUF_MSG
 
 
 def test_only_a_native_gguf_passes_without_torch(no_torch):

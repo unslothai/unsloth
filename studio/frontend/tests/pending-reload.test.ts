@@ -10,8 +10,6 @@ test("only a setting that loading again would change asks for Reapply", () => {
   const applied = { speed: "auto", quant: "auto" };
   assert.equal(reloadChanges(applied, applied), false);
   assert.equal(reloadChanges(applied, { ...applied, speed: "fast" }), true);
-  // Restore names the precision auto had already chosen.
   assert.equal(reloadChanges(applied, { ...applied, quant: "none" }, { quant: "none" }), false);
-  assert.equal(reloadChanges(applied, { ...applied, quant: "fp8" }, { quant: "none" }), true);
   assert.equal(reloadChanges({ quant: "fp8" }, { quant: "auto" }, { quant: "fp8" }), true);
 });

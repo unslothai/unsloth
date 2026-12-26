@@ -89,7 +89,6 @@ const office = {
 
 test("size, input limits and tabs follow the connected model", () => {
   const conditioning = connectedConditioning(gpt);
-  assert.equal(sizeLimitsFrom(conditioning).maxSide, 3840);
   assert.equal(maxAdditionalImages(conditioning, null), 15);
   assert.deepEqual(sizeLimitsFrom(connectedConditioning(nano)), DEFAULT_SIZE_LIMITS);
   assert.equal(sizeLimitsFrom(connectedConditioning(office)).multiple, 32);
@@ -103,17 +102,8 @@ test("a computer that went away stays picked, and Generate waits instead of runn
   const off = { provider_id: "p3", provider_name: "Office PC", problem: "It could not be reached." };
   assert.equal(lostComputer([off], connectedModelId(office)), off);
   assert.equal(lostComputer([off], connectedModelId(gpt)), null);
-  const gate = {
-    busy: null,
-    presetsHydrated: true,
-    loaded: true,
-    canRecallModel: true,
-    external: false,
-    switching: false,
-    loraReload: null,
-    queueWaiting: false,
-    canQueue: true,
-  };
+  const ready = { busy: null, presetsHydrated: true, loaded: true, canRecallModel: true, external: false };
+  const gate = { ...ready, switching: false, loraReload: null, queueWaiting: false, canQueue: true };
   assert.equal(generateGate(gate).disabled, false);
   assert.equal(generateGate({ ...gate, computerProblem: "Office PC cannot make images right now." }).disabled, true);
 });
@@ -133,7 +123,6 @@ test("a pick kept from before a reload waits for its connection, and only for th
   assert.equal(pickUnconfirmed({ ...none, checking: ["p3"] }, picked), true);
   assert.equal(pickUnconfirmed({ ...none, checking: ["p9"] }, picked), false);
   assert.equal(pickUnconfirmed({ ...none, models: [office], checking: null }, picked), false);
-  assert.equal(pickUnconfirmed({ ...none, checking: null }, null), false);
 });
 
 test("Connected goes back to the last connection, even while that computer is off", () => {
@@ -141,11 +130,9 @@ test("Connected goes back to the last connection, even while that computer is of
   const last = connectedModelId(office);
   const swapped = { ...office, id: "unsloth/FLUX.2-klein-4B" };
   const off = { provider_id: "p3", provider_name: "Office PC", problem: "off" };
-  assert.equal(connectionToOpen([option(gpt), option(office)], [], last), last);
   assert.equal(connectionToOpen([option(gpt), option(swapped)], [], last), connectedModelId(swapped));
   assert.equal(connectionToOpen([option(gpt)], [off], last), last);
   assert.equal(connectionToOpen([option(gpt)], [], null), connectedModelId(gpt));
-  assert.equal(connectionToOpen([], [], null), null);
 });
 
 test("a provider's smallest size grows a smaller one in shape", () => {

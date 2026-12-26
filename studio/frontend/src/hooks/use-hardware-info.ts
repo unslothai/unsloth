@@ -26,7 +26,6 @@ export interface HardwareInfo {
     vramFreeGb: number | null;
     gpus: GpuDevice[];
     torch: string | null;
-    /** The backend looked and found no PyTorch; an answer without versions says nothing. */
     torchMissing: boolean;
     cuda: string | null;
     rocm: string | null;

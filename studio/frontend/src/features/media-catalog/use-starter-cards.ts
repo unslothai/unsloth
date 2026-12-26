@@ -25,9 +25,7 @@ import {
 } from "./starter-choice";
 import { useMediaCatalog, useStarters } from "./use-media-catalog";
 
-// Cards wait this long for the on-device list, so they do not swap places under the pointer.
 const DOWNLOADS_WAIT_MS = 2000;
-// Free RAM drifts with every reading; a smaller move than this must not add or drop a card.
 const RAM_DRIFT_GB = 2;
 
 async function readDownloads(entries: readonly StarterEntry[]): Promise<StarterDownloads> {
