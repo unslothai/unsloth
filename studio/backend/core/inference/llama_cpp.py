@@ -51369,24 +51369,9 @@ class LlamaCppBackend:
                         )
                         _moe_ub_switch = "off"
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
-                        # A lent K/V pays for the larger batch: judged as on an empty card where RAM holds every expert.
-                        _lent_batch_mib = 0
-                        if _ctx_others_mib:
-                            _routed_bytes = (self._gguf_tensor_scan(model_path) or (0, 0, 0))[2]
-                            _spare_ram_mib = (self._host_ram_budget_mib() or 0) - _routed_bytes // (
-                                1024 * 1024
-                            )
-                            if _spare_ram_mib >= (
-                                _MOE_CACHE_COPY_SERVER_MIB
-                                + _ROCM_REGISTERED_FREE_MIB
-                                + _MOE_CACHE_LOWRAM_HEADROOM_MIB
-                            ):
-                                _lent_batch_mib = _ctx_others_mib
-
-                        def _share_beside_others() -> Optional[float]:
-                            return _moe_resident_share_now(others_mib = _lent_batch_mib)
-
-                        _share_before = _share_beside_others() if _moe_ub_switch == "auto" else None
+                        _share_before = (
+                            _moe_resident_share_now() if _moe_ub_switch == "auto" else None
+                        )
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
@@ -51407,7 +51392,7 @@ class LlamaCppBackend:
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                         _share_after = (
-                            _share_beside_others()
+                            _moe_resident_share_now()
                             if _moe_ub_switch == "auto" and _share_before is not None
                             else None
                         )
@@ -51720,7 +51705,7 @@ class LlamaCppBackend:
                                     n_parallel = n_parallel,
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                                _partial_after = _share_beside_others()
+                                _partial_after = _moe_resident_share_now()
                                 if (
                                     cached
                                     and _cache_room_rule
@@ -51731,7 +51716,7 @@ class LlamaCppBackend:
                                 ):
                                     _draft_at_default_ub["on"] = True
                                     try:
-                                        _partial_after = _share_beside_others()
+                                        _partial_after = _moe_resident_share_now()
                                     finally:
                                         _draft_at_default_ub["on"] = False
                                 if cached and _partial_after is not None:
