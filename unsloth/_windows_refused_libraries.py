@@ -128,7 +128,7 @@ def _try_again(load, error, package, file):
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
         if new and tries > 1:
             try:
-                open(marker, "w").close()
+                open(marker, "wb").close()
             except OSError:
                 pass
     _still_refused.append(refused)
