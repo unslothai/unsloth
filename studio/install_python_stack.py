@@ -1461,13 +1461,13 @@ _GFX_TO_AMD_INDEX_ARCH: dict[str, str] = {
 # These arches install ROCm wheels but compute wrong answers, so stay on CPU torch (as install.sh).
 _ROCM_MISCOMPUTING_GFX: "frozenset[str]" = frozenset({"gfx1033"})
 
-# bnb <= 0.49.2 NaNs at decode shape on every AMD GPU; PyPI 0.50.0 is the first release with the
-# fix, so ROCm installs take PyPI. Empty on purpose: bnb's continuous-release_main is rebuilt on
-# every bnb commit under the same file names, so a wheel listed here must be an immutable copy
-# pinned with #sha256=.
+# Empty on purpose: ROCm installs take PyPI. bnb rebuilds continuous-release_main on every commit under
+# the same file names, so a wheel listed here must be an immutable copy pinned with #sha256=.
 _BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {}
-# Keep in step with the amd extra in pyproject.toml and the install.sh fallback.
-_BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.0"
+_BNB_MOVING_RELEASE = "/releases/download/continuous-release"
+# bnb <= 0.49.2 NaNs on AMD 4-bit; 0.50.2 is the first with the rocm715 library. Keep in step with the
+# amd extra in pyproject.toml, install.sh and docker/Dockerfile.rocm.
+_BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.2"
 
 
 def _bnb_rocm_prerelease_url() -> str | None:
@@ -1558,6 +1558,14 @@ def _bnb_rocm_install_is_current(url: "str | None") -> bool:
     provenance = _installed_bnb_provenance()
     if provenance is None:
         return _refuse_bnb("no usable bitsandbytes on disk")
+    if url is None and not _full_deps_requested():
+        # From PyPI any build at the floor will do, the user's own too; only the moving release goes.
+        if _BNB_MOVING_RELEASE in provenance:
+            return _refuse_bnb("it came from bnb's moving release")
+        installed = _installed_distribution_version("bitsandbytes") or ""
+        if _spec_is_satisfied(_BNB_ROCM_PYPI_FALLBACK, installed):
+            return True
+        return _refuse_bnb(f"{installed} does not satisfy {_BNB_ROCM_PYPI_FALLBACK}")
     if _BNB_ROCM_PASS_PROVENANCE is not None:
         return provenance == _BNB_ROCM_PASS_PROVENANCE
     if not _may_skip_on_evidence():

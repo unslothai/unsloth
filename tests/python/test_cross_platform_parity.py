@@ -833,7 +833,7 @@ class TestNoTorchPersistenceParity:
 class TestAmdBnbFloorParity:
     """bitsandbytes 0.49.2 and older NaN at 4-bit decode on AMD GPUs."""
 
-    FLOOR = "0.50.0"
+    FLOOR = "0.50.2"
     PYPROJECT = REPO_ROOT / "pyproject.toml"
 
     def test_amd_extra_floor(self):

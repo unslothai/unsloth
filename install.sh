@@ -462,8 +462,9 @@ _gfx906_bnb_prune() {
         || "$_VENV_PY" -m pip uninstall -y bitsandbytes >/dev/null 2>&1 || true
 }
 
-# bnb <= 0.49.2 NaNs on AMD 4-bit (bnb #1887); sync with pyproject.toml, studio/install_python_stack.py.
-_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=0.50.0"
+# bnb <= 0.49.2 NaNs on AMD 4-bit (bnb #1887); 0.50.2 is the first with the rocm715 library.
+# Sync with pyproject.toml, studio/install_python_stack.py, docker/Dockerfile.rocm.
+_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=0.50.2"
 # Intel XPU: 0.50.0 is the first with xpu libs; studio/setup.ps1 uses the same floor.
 _BNB_XPU_SPEC="bitsandbytes>=0.50.0"
 # bnb aarch64 wheels carry no ROCm binary at any version, so messages must not claim 4-bit.
@@ -480,17 +481,25 @@ _warn_bnb_no_rocm_binary() {
 _install_bnb_rocm() {
     _label="$1"
     _venv_py="$2"
-    # PyPI, not bnb's continuous-release_main: that one is rebuilt on every bnb commit under the
-    # same file names, and >=0.50.0 already carries the ROCm 4-bit fix.
     if ! "$_venv_py" -m pip --version >/dev/null 2>&1; then
         if ! run_maybe_quiet "$_venv_py" -m ensurepip --upgrade; then
             run_maybe_quiet uv pip install --python "$_venv_py" pip || \
                 substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
         fi
     fi
+    # A migrated venv keeps a bnb that meets the floor, except one from bnb's continuous-release_main,
+    # which is rebuilt on every bnb commit under the same file names.
+    _bnb_force=""
+    if "$_venv_py" -I -c "
+import sys
+from importlib.metadata import distribution
+sys.exit('/releases/download/continuous-release' not in (distribution('bitsandbytes').read_text('direct_url.json') or ''))
+" >/dev/null 2>&1; then
+        _bnb_force="--force-reinstall"
+    fi
     substep "installing bitsandbytes for AMD ROCm ($_BNB_ROCM_PYPI_FALLBACK)..."
     run_install_cmd "$_label" "$_venv_py" -m pip install \
-        --force-reinstall --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
+        $_bnb_force --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
     _bnb_pypi_rc=$?
     _warn_bnb_no_rocm_binary
     return $_bnb_pypi_rc
