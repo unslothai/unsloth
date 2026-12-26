@@ -1250,7 +1250,8 @@ class DeepseekV41EngramEmbedding(nn.Embedding):
         self.weight.requires_grad_(False)
         self.block_size = block_size
         self.weight_scale_inv = nn.Parameter(
-            torch.ones(num_embeddings, max(1, head_dim // block_size)), requires_grad = False
+            torch.empty(num_embeddings, max(1, head_dim // block_size)).fill_(1.0),
+            requires_grad = False,
         )
 
     def forward(self, ids):

@@ -57,3 +57,34 @@ def test_planning_does_not_materialize_expert_stacks(family):
     for p in build().parameters():
         assert p.requires_grad == (not packed)
         assert torch.count_nonzero(p).item() == 0
+
+
+def test_planning_does_not_materialize_parameter_backed_engram_scales():
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+    from unsloth.models.deepseek_v41.modeling import DeepseekV41EngramEmbedding
+    from unsloth_zoo.meta_init import init_empty_weights_no_alloc
+
+    class CheckStorage(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            kwargs = kwargs or {}
+            if func in (torch.ops.aten.ones.default, torch.ops.aten.empty.memory_format):
+                if torch.Size(args[0]).numel() >= 1 << 28:
+                    assert torch.device(kwargs.get("device") or "cpu").type == "meta", args[0]
+            return func(*args, **kwargs)
+
+    cfg = DeepseekV41TextConfig()
+    rows, dim, block = cfg.engram_num_embeddings[0], cfg.engram_head_dim, cfg.engram_block_size
+    with CheckStorage(), init_empty_weights_no_alloc():
+        table = DeepseekV41EngramEmbedding(rows, dim, block)
+    assert table.weight.is_meta and table.weight_scale_inv.is_meta
+    assert table.weight_scale_inv.shape == (rows, dim // block)
+
+    scales = DeepseekV41EngramEmbedding(8, dim, block).weight_scale_inv
+    assert not scales.requires_grad and torch.equal(scales, torch.ones(8, dim // block))
