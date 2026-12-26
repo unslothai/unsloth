@@ -6,6 +6,7 @@ NCCL carries no CPU tensors, so its broadcast, its gradient average and the clip
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from tests._rendezvous_port import free_port
 from unsloth.models import tp_native
@@ -26,8 +27,37 @@ def test_slices_reach_every_element_once(monkeypatch, dense):
     assert torch.equal(weight, want) and max(sizes) == 7 and sum(sizes) == weight.numel()
 
 
+def test_every_exchange_stages_host_weights(monkeypatch):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from unsloth.models.tp_env import _broadcast_trainable
+
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", str(free_port()))
+    dist.init_process_group("gloo", rank = 0, world_size = 1)
+    try:
+        mesh = init_device_mesh("cpu", (1,))
+        model, staged = torch.nn.Embedding(8, 4), []
+        model.weight.grad = torch.ones(8, 4)
+        monkeypatch.setattr(tp_native, "_flag_device", lambda group = None: torch.device("cuda", 0))
+        monkeypatch.setattr(
+            tp_native,
+            "_collective_in_slices",
+            lambda tensor, device, op: staged.append(tensor.data_ptr()),
+            raising = False,
+        )
+        tp_native._sync_trainable(model, mesh.get_group(), 0)
+        _broadcast_trainable(model, mesh)
+        tp_native._dp_average([model.weight], mesh)
+        weight = model.weight.data_ptr()
+        assert staged == [weight, weight, model.weight.grad.data_ptr()]
+    finally:
+        dist.destroy_process_group()
+
+
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 def test_host_weights_train_over_nccl(monkeypatch):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
