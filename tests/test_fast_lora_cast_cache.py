@@ -5,6 +5,8 @@ import pytest
 import torch
 
 from unsloth.kernels import utils as U
+from unsloth.models.llama import FastLlamaModel
+from unsloth.models.vision import FastBaseModel
 
 
 def _adapters():
@@ -121,25 +123,29 @@ def test_peft_projection_casts_are_refreshed_in_place():
 
 
 @pytest.mark.parametrize("mode", [torch.inference_mode, torch.no_grad])
-def test_cast_cache_follows_data_writes_on_the_next_generate_call(mode):
-    A, B = _adapters()
-    with mode():
-        A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
-    versions = A._version, B._version
-    A.data.copy_(torch.randn_like(A))
-    B.data.copy_(torch.randn_like(B))
-    assert (A._version, B._version) == versions
-    U._count_generate_call()
+@pytest.mark.parametrize("inference_weights", [False, True])
+def test_cast_cache_follows_data_writes(mode, inference_weights):
+    with torch.inference_mode(inference_weights):
+        A, B = _adapters()
+        model = torch.nn.ParameterList([A, B])
+        with torch.no_grad():
+            A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
+        A.data.copy_(torch.randn_like(A))
+        B.data.copy_(torch.randn_like(B))
+    FastLlamaModel.for_inference(model)
     with mode():
         A2, B2 = U._fast_lora_weights(A, B, torch.bfloat16)
+        versions = A2._version, B2._version
         again = U._fast_lora_weights(A, B, torch.bfloat16)
     assert A2 is A16 and B2 is B16
     assert again[0] is A16 and again[1] is B16
+    assert (A2._version, B2._version) == versions
     assert torch.equal(A2, A.detach().to(torch.bfloat16))
     assert torch.equal(B2, B.detach().to(torch.bfloat16))
 
 
-def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path):
+@pytest.mark.parametrize("loader", [FastLlamaModel, FastBaseModel])
+def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path, loader):
     peft = pytest.importorskip("peft")
     from peft.utils.hotswap import hotswap_adapter
 
@@ -162,7 +168,7 @@ def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path):
         casts = U._fast_lora_weights(A, B, torch.bfloat16)
     hotswap_adapter(model, str(tmp_path), adapter_name = "default")
     assert torch.equal(A, saved[0]) and torch.equal(B, saved[1])
-    U._count_generate_call()
+    loader.for_inference(model)
     with torch.inference_mode():
         again = U._fast_lora_weights(A, B, torch.bfloat16)
     assert again[0] is casts[0] and again[1] is casts[1]
