@@ -44,7 +44,7 @@ export function isPlacedIn(place: ProjectPlace | undefined, session: string | un
 
 export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
   if (held?.name !== file?.name || held?.size !== file?.size) return false;
-  // A file opened from its own card carries no place.
+  // A file opened from the card of an upload carries no place.
   const place = projectPlaceOf(file);
   const own = projectPlaceOf(held);
   return !place || (own?.sessionId === place.sessionId && own.file === place.file);

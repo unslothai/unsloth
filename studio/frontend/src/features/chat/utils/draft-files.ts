@@ -38,7 +38,7 @@ export async function savedDraftFiles(key: string): Promise<File[]> {
     const saved = await drafts().get(key);
     return (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations, projectPlace }) => {
       if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
-      if (annotations) return createAnnotationsFile(annotations);
+      if (annotations) return withProjectPlace(createAnnotationsFile(annotations), projectPlace);
       return withProjectPlace(file ?? new File([bytes ?? ""], name, { type, lastModified }), projectPlace);
     });
   } catch {

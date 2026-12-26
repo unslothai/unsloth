@@ -8,6 +8,7 @@ import { create } from "zustand";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import {
+  completeTextAttachment,
   prepareQueuedPromptFiles,
   snapshotQueuedTextPrompt,
 } from "../src/features/chat/utils/queued-text-attachments.ts";
@@ -15,6 +16,7 @@ import * as textAccept from "../src/features/chat/text-attachment-accept.ts";
 
 const accept = await import("../src/features/chat/open-document-accept.ts");
 const projectFiles = await import("../src/features/chat/utils/project-files.ts");
+const annotations = await import("../src/features/chat/utils/document-annotations.ts");
 const { TOOL_ONLY_ATTACHMENT_EXTENSIONS } = accept;
 const uploads: string[] = [];
 const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
@@ -39,6 +41,7 @@ const { sandboxAttachmentPath, sandboxReader, withSandboxAttachmentPaths } =
       "./attachment-originals": originals,
       "./open-document-accept": accept,
       "./text-attachment-accept": textAccept,
+      "./utils/document-annotations": annotations,
       "./utils/project-files": projectFiles,
     },
   );
@@ -201,8 +204,8 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   assert.equal(sandboxReader("report.odt"), null);
 });
 
-const answers = (question: string, order: string, change: string) =>
-  `; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file]`;
+const answers = (question: string, order: string, change: string, after = "") =>
+  `; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file${after}]`;
 
 async function sentFromProject(path: string, extra = {}) {
   const { attachProjectFile } = loadWithStubs<typeof import("../src/features/chat/api/project-file.ts")>(
@@ -271,6 +274,42 @@ test("a chat that left the project is not sent to the project's file", async () 
   for (const session of ["project-other@1", "thread-1", undefined]) {
     assert.match(noteOf(sent, session), /at path = "\.unsloth_attachments\/[0-9a-f]{12}\/offer\.md"\]$/);
   }
+});
+
+test("marks name the file they are on, in the folder the chat works in", async () => {
+  const items = [{ quote: "9 euros", request: "make this 12 euros" }];
+  const marked = async (file: string, temporary = false, sessionId = "project-shop@1") => {
+    const pending = projectFiles.withProjectPlace(
+      annotations.createAnnotationsFile({ file: file.split("/").at(-1)!, items }),
+      { sessionId, file },
+    );
+    const complete = completeTextAttachment({ id: "1", type: "document", name: pending.name, file: pending } as never, "");
+    return (await withAttachmentOriginal({ file: pending }, complete, temporary, 0, true)) as unknown as { content: Part[] };
+  };
+  const sent = (attachment: { content: Part[] }, sessionId: string) =>
+    withSandboxAttachmentPaths([{ attachments: [attachment] }], sessionId).messages[0]!.attachments[0]!.content.map(({ text }) => text);
+  const named = (file: string, verb: string, reader = "", where = " in the project") =>
+    `[${file.split("/").at(-1)!.replaceAll('"', " ")} is saved at ${file} in the python tool's working directory${reader}` +
+    answers("a question or a wish for ideas above", "a request above tells you to change something", `${verb} ${JSON.stringify(file)}${where}`, '; now handle each "request" above');
+
+  for (const [file, verb, reader] of [
+    ["letters/offer-miller.md", "edit"],
+    ["offer.docx", "save your change to", '; open it with docx.Document(path), where path = "offer.docx"'],
+    ['übung $&/a "b" 日本.md', "edit"],
+  ] as const) {
+    const mark = await marked(file);
+    const text = mark.content[0]!.text;
+    const [copy, ...rest] = sent(mark, "project-shop@1");
+    assert.match(copy!, /^\[annotations\.txt: .* at path = "\.unsloth_attachments\/[0-9a-f]{12}\/annotations\.txt"\]$/);
+    assert.deepEqual(rest, [text, named(file, verb, reader)]);
+    for (const elsewhere of ["project-shop@2", "project-other@1", "thread-1"]) {
+      assert.deepEqual(sent(mark, elsewhere), [copy, text]);
+    }
+  }
+  const temporary = await marked("letters/offer-miller.md", true);
+  assert.deepEqual(sent(temporary, "project-shop@1"), [temporary.content[0]!.text, named("letters/offer-miller.md", "edit")]);
+  const made = await marked("offer.md", true, "thread-1");
+  assert.deepEqual(sent(made, "thread-1"), [made.content[0]!.text, named("offer.md", "edit", "", "")]);
 });
 
 test("a malformed stored hash is left out instead of failing the turn", () => {

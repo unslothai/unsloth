@@ -424,7 +424,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
-import { isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
+import { type ProjectPlace, isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -517,7 +517,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
         if (overlay) useBrowserStore.getState().closePanel();
       },
       // No mark sending in the overlay, which would hide the reply; a prompt is staged instead, as in compare.
-      sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
+      sendAnnotations: overlay ? null : (annotations, files, place) => sendDocumentAnnotations(aui, annotations, files, place),
       attachToChat: (file) =>
         aui
           .composer()
@@ -684,6 +684,7 @@ function sendDocumentAnnotations(
   aui: ReturnType<typeof useAui>,
   annotations: DocumentAnnotations,
   files: File[] = [],
+  place?: ProjectPlace,
 ): Promise<boolean> {
   const composer = aui.composer();
   const drafted = () => {
@@ -706,7 +707,7 @@ function sendDocumentAnnotations(
         ),
       Promise.resolve(),
     )
-    .then(() => composer.addAttachment(createAnnotationsFile(annotations)))
+    .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
     .then(() => {
       const form = [
         ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
