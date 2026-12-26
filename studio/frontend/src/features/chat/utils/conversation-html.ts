@@ -77,6 +77,7 @@ function safeHref(raw: string): string | null {
 
 const MARKED_OPTIONS: MarkedExtension = {
   async: false,
+  breaks: true,
   gfm: true,
   ...cjkEmphasisForMarked,
   renderer: {
@@ -161,9 +162,12 @@ function formulaRule(drawn: readonly string[]): TokenizerAndRendererExtension {
     level: "inline",
     start: (src) => src.indexOf("<\uE000"),
     tokenizer(src) {
-      const match = /^<\uE000(\d+)\uE000>/.exec(src);
+      const match = /^(<\uE000(\d+)\uE000>)(?:[ \t]*\n)?/.exec(src);
       if (!match) return undefined;
-      return { type: "formula", raw: match[0], html: drawn[Number(match[1])] };
+      const html = drawn[Number(match[2])];
+      // A display formula fills its line, so a break after it would leave an empty one.
+      const raw = /^<span class="[^"]*display/.test(html) ? match[0] : match[1];
+      return { type: "formula", raw, html };
     },
     renderer: ({ html }) => html ?? "",
   };

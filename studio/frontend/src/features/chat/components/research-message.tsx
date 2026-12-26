@@ -9,6 +9,7 @@ import {
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { REPLY_REMARK_PLUGINS } from "@/lib/remark-line-breaks";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { Telescope02Icon, Alert02Icon } from "@hugeicons/core-free-icons";
@@ -67,6 +68,7 @@ export function ResearchMessage(): ReactElement | null {
         <MarkdownPreview
           markdown={fallbackText}
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
+          remarkPlugins={REPLY_REMARK_PLUGINS}
         />
       );
     }
@@ -127,6 +129,7 @@ export function ResearchMessage(): ReactElement | null {
           markdown={run.report}
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
           defer={true}
+          remarkPlugins={REPLY_REMARK_PLUGINS}
         />
         <SourcesGroup sources={sources} allowRemoteIcons={false} />
         <DocumentSourcesGroup sources={documentSources} />
