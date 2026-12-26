@@ -515,6 +515,9 @@ def MistralForCausalLM_fast_forward(
     )
 
 
+MistralForCausalLM_fast_forward._unsloth_decode_step = LlamaModel_fast_forward_inference
+
+
 # Honours UNSLOTH_RETURN_HIDDEN_STATES itself, so GRPO's hidden-state fallback wrapper must not wrap it. The marker
 # is the function itself, so a replacement that copied it with functools.wraps does not inherit the capability.
 MistralForCausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = (

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integration tests against a running Studio server; provider tests skip when their API key is unset."""
+"""Integration tests against a running Studio server."""
 
 import base64
 import json
@@ -16,7 +16,6 @@ BASE_URL = os.getenv("STUDIO_TEST_URL", "http://localhost:8000")
 USERNAME = os.getenv("STUDIO_TEST_USER", "unsloth")
 PASSWORD = os.getenv("STUDIO_TEST_PASSWORD", "")
 
-# Skip when no live server / bootstrap password is available (e.g. CI).
 pytestmark = pytest.mark.skipif(
     not PASSWORD,
     reason = "Integration test requires a running Unsloth server; set STUDIO_TEST_PASSWORD to enable.",
@@ -74,7 +73,7 @@ def _parse_sse_stream(response: requests.Response) -> tuple[str, bool]:
 
 @pytest.fixture(scope = "session")
 def auth_headers() -> dict[str, str]:
-    """Fresh installs force a password change; the fixture completes it, so reruns need the new password."""
+    """Fresh installs force a password change, so reruns need the new password."""
     assert PASSWORD, (
         "STUDIO_TEST_PASSWORD is not set.\n"
         "Run: export STUDIO_TEST_PASSWORD=$(cat studio/backend/.bootstrap_password)"
@@ -91,7 +90,7 @@ def auth_headers() -> dict[str, str]:
     assert token, "access_token is empty"
 
     if body.get("must_change_password"):
-        # The bootstrap token only works with change-password; complete the forced change.
+        # The bootstrap token only works with change-password.
         new_password = os.getenv("STUDIO_TEST_NEW_PASSWORD") or f"{PASSWORD}-test"
         change_resp = requests.post(
             _url("/api/auth/change-password"),
@@ -109,7 +108,6 @@ def auth_headers() -> dict[str, str]:
 
 @pytest.fixture(scope = "session")
 def public_key_pem(auth_headers: dict[str, str]) -> str:
-    """Fetch RSA public key PEM once per session."""
     resp = requests.get(
         _url("/api/providers/public-key"),
         headers = auth_headers,
@@ -123,7 +121,7 @@ def public_key_pem(auth_headers: dict[str, str]) -> str:
 
 @pytest.fixture(scope = "session")
 def vision_image_data_url(allow_outbound_network) -> str:
-    """Sent inline as a data URI: Gemini's OpenAI-compatible layer does not fetch image URLs."""
+    """Gemini's OpenAI-compatible layer does not fetch image URLs, so send a data URI."""
     with allow_outbound_network():
         resp = requests.get(_VISION_IMAGE_URL, timeout = 30)
     resp.raise_for_status()
@@ -154,7 +152,6 @@ def encrypt_key(public_key_pem: str):
 
 class TestAuth:
     def test_login_returns_token(self):
-        """POST /api/auth/login returns a non-empty access_token."""
         assert PASSWORD, "STUDIO_TEST_PASSWORD not set"
         resp = requests.post(
             _url("/api/auth/login"),
@@ -169,7 +166,6 @@ class TestAuth:
 
 class TestPublicKey:
     def test_public_key_is_valid_pem(self, auth_headers: dict[str, str], public_key_pem: str):
-        """GET /api/providers/public-key returns an importable RSA PEM key."""
         pem_bytes = public_key_pem.encode("utf-8")
         key = serialization.load_pem_public_key(pem_bytes)
         key_size = key.key_size  # type: ignore[attr-defined]
@@ -179,7 +175,6 @@ class TestPublicKey:
 
 class TestRegistry:
     def test_registry_returns_all_providers(self, auth_headers: dict[str, str]):
-        """GET /api/providers/registry returns all supported providers."""
         resp = requests.get(
             _url("/api/providers/registry"),
             headers = auth_headers,
@@ -194,7 +189,6 @@ class TestRegistry:
             print(f"  {p['provider_type']:<12} {p['base_url']}")
 
     def test_registry_has_expected_types(self, auth_headers: dict[str, str]):
-        """All expected provider_type values are present in the registry."""
         resp = requests.get(
             _url("/api/providers/registry"),
             headers = auth_headers,
@@ -206,7 +200,6 @@ class TestRegistry:
         assert not missing, f"Missing provider types: {missing}"
 
     def test_registry_entries_have_required_fields(self, auth_headers: dict[str, str]):
-        """Each registry entry has provider_type, display_name, base_url, default_models."""
         resp = requests.get(_url("/api/providers/registry"), headers = auth_headers, timeout = 10)
         assert resp.status_code == 200
         for entry in resp.json():
@@ -228,7 +221,6 @@ class TestProviderCRUD:
     _created_id: str = ""
 
     def test_create_provider(self, auth_headers: dict[str, str]):
-        """POST /api/providers/ creates a provider config and returns 201."""
         resp = requests.post(
             _url("/api/providers/"),
             headers = auth_headers,
@@ -245,7 +237,6 @@ class TestProviderCRUD:
         print(f"\n  created id={body['id']}")
 
     def test_list_includes_created(self, auth_headers: dict[str, str]):
-        """GET /api/providers/ includes the newly created config."""
         assert TestProviderCRUD._created_id, "No created_id (run test_create_provider first)"
         resp = requests.get(_url("/api/providers/"), headers = auth_headers, timeout = 10)
         assert resp.status_code == 200
@@ -256,7 +247,6 @@ class TestProviderCRUD:
         print(f"\n  found id={TestProviderCRUD._created_id} in list of {len(ids)}")
 
     def test_update_display_name(self, auth_headers: dict[str, str]):
-        """PUT /api/providers/{id} updates the display_name."""
         assert TestProviderCRUD._created_id, "No created_id"
         new_name = "Test OpenAI (pytest updated)"
         resp = requests.put(
@@ -270,7 +260,6 @@ class TestProviderCRUD:
         print(f"\n  updated display_name to '{new_name}'")
 
     def test_delete_provider(self, auth_headers: dict[str, str]):
-        """DELETE /api/providers/{id} removes the config (204) and it's gone from list."""
         assert TestProviderCRUD._created_id, "No created_id"
         resp = requests.delete(
             _url(f"/api/providers/{TestProviderCRUD._created_id}"),
@@ -301,8 +290,6 @@ _INFERENCE_PARAMS = [
 
 
 class TestProviderInference:
-    """Live inference per provider; each set is skipped when its API key env var is unset."""
-
     @pytest.mark.parametrize("provider_type,model,api_key", _INFERENCE_PARAMS)
     def test_connection(
         self,
@@ -312,7 +299,6 @@ class TestProviderInference:
         model: str,
         api_key: str,
     ):
-        """POST /api/providers/test → success: true."""
         encrypted = encrypt_key(api_key)
         resp = requests.post(
             _url("/api/providers/test"),
@@ -336,7 +322,6 @@ class TestProviderInference:
         model: str,
         api_key: str,
     ):
-        """POST /api/providers/models → non-empty list, print first 3."""
         encrypted = encrypt_key(api_key)
         resp = requests.post(
             _url("/api/providers/models"),
@@ -360,7 +345,6 @@ class TestProviderInference:
         model: str,
         api_key: str,
     ):
-        """POST /v1/chat/completions with provider fields → streamed reply."""
         encrypted = encrypt_key(api_key)
         payload = {
             "messages": [{"role": "user", "content": "Say hello in one sentence."}],
@@ -407,8 +391,6 @@ _VISION_PARAMS = [
 
 
 class TestVisionInference:
-    """Sends a 1x1 PNG plus a question to vision providers, checking image parts survive the proxy."""
-
     @pytest.mark.parametrize("provider_type,model,api_key", _VISION_PARAMS)
     def test_vision_chat_inference(
         self,
@@ -419,7 +401,6 @@ class TestVisionInference:
         model: str,
         api_key: str,
     ):
-        """Image URL + text message → non-empty streamed reply."""
         encrypted = encrypt_key(api_key)
         payload = {
             "messages": [
@@ -462,7 +443,7 @@ class TestVisionInference:
 
 class TestLocalInferenceUnaffected:
     def test_chat_without_provider(self, auth_headers: dict[str, str]):
-        """No provider fields: 200, or 503 with no model; other 4xx or 5xx is a regression."""
+        """503 is accepted because no model may be loaded."""
         resp = requests.post(
             _url("/v1/chat/completions"),
             headers = {**auth_headers, "Content-Type": "application/json"},

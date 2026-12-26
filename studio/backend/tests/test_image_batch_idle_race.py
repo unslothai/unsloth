@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio runs the batch race by itself: after a load's first image and an idle spell, once per load and shape, never
-on a user's request (a request mid-race is served after one denoise step, and the race resumes later), and only where
-batching could matter. Stub races and a fake clock; one test drives the real generation slot and run_race."""
-
 from __future__ import annotations
 
 import contextlib
@@ -52,8 +48,6 @@ def _isolated(monkeypatch):
 
 
 class _Stub:
-    """A backend with a fixed plan; its race returns ``report`` (or runs ``body(plan, abort)``)."""
-
     def __init__(
         self,
         plan = None,
@@ -103,7 +97,6 @@ def _user_render(clock, at = None) -> None:
 
 
 def _step(clock, at = None):
-    """One scheduler pass at ``at``: runs the race when it is due. Returns the poll decision."""
     if at is not None:
         clock.t = at
     with idle_race._COND:
@@ -122,7 +115,6 @@ def test_the_race_never_starts_before_the_first_render_and_the_idle_delay(_isola
     backend = _Stub()
     idle_race.arm(backend, backend._state)
     assert idle_race.status()["label"] == "batch race: pending idle"
-    # A whole day without a render: nothing races (the first image is never delayed by the race).
     assert _step(clock, at = 100.0 + 86400)[0] == "wait" and backend.runs == []
     idle_race.render_begin()
     assert _step(clock)[0] == "wait" and backend.runs == []
@@ -240,7 +232,7 @@ def test_free_vram_that_cannot_hold_batch_two_skips_and_stores_nothing(_isolated
     assert idle_race.status()["label"] == (
         "batch race: skipped (free VRAM cannot hold batch 2 without moving the resident model)"
     )
-    # The same load again in this process: the refusal is remembered, so no second race.
+    # The refusal is remembered for the same load in this process.
     again = _Stub(report = {"sizes": refused})
     idle_race.arm(again, again._state)
     _user_render(clock, at = 1000.0)
@@ -301,7 +293,6 @@ def test_a_request_mid_race_aborts_it_and_it_resumes_in_a_later_idle_spell(_isol
         idle_race.track(cancel)
         cancels.append(cancel)
         if len(cancels) == 1:
-            # A non-GET request lands (on the server's thread) while the race's render is in flight.
             request = threading.Thread(
                 target = lambda: (gc_settle._work_begin(), gc_settle._work_end())
             )
@@ -318,7 +309,6 @@ def test_a_request_mid_race_aborts_it_and_it_resumes_in_a_later_idle_spell(_isol
     _step(clock, at = 100.0 + IDLE)
     found = idle_race.status()
     assert found["state"] == "pending" and found["aborts"] == 1
-    # The request ended at clock.t: the race waits for another full idle spell.
     stopped = clock.t
     assert _step(clock, at = stopped + IDLE - 1)[0] == "wait"
     assert _step(clock, at = stopped + IDLE)[0] == "run"
@@ -349,7 +339,7 @@ def test_the_race_renders_never_preempt_themselves(_isolated):
 
 
 def test_a_request_between_poll_and_start_still_aborts(_isolated):
-    """A request that arrived after the poll but before ``running`` set no preempt; the abort check still sees it."""
+    """A request after the poll but before `running` sets no preempt; the abort check must see it."""
     clock = _isolated
 
     def body(plan, abort):
@@ -431,7 +421,7 @@ def test_a_render_cancelled_by_a_request_is_an_abort_not_an_error(monkeypatch):
     ):
         state["n"] += 1
         if state["n"] == 3:
-            state["idle"] = False  # a request arrived and cancelled this render
+            state["idle"] = False
             raise RuntimeError("Diffusion generation was cancelled.")
         rows = list(prompts) if prompts else [prompt]
         return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
@@ -511,8 +501,6 @@ def test_the_plan_skips_loads_where_batching_cannot_matter(monkeypatch, state, e
 
 @pytest.mark.parametrize("identity", [True, False], ids = ["identified Mac", "unreadable Mac"])
 def test_an_mps_load_races_only_when_the_mac_can_key_its_verdict(monkeypatch, tmp_path, identity):
-    """MPS keys verdicts by the Mac's own identity (chip, GPU cores, memory, macOS build): the plan runs the race
-    exactly when that identity reads, through the real verdict store, and skips like an unidentified card otherwise."""
     import torch
     from core.inference import diffusion_probe_cache as pc
 
@@ -560,9 +548,6 @@ def test_the_plan_waits_out_a_deferred_speed_profile_and_active_adapters(monkeyp
 
 
 def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolated, monkeypatch):
-    """The real generation slot, batch_race and run_race: a user request sent while the race renders waits for at most
-    one denoise step of the race's render in flight, the race aborts storing nothing for that size, and it finishes in a
-    later idle spell."""
     clock = _isolated
     stored = {}
     monkeypatch.setattr(
@@ -610,7 +595,6 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
     served = generate(prompt = "a user's request", seed = 7)
     waited = time.monotonic() - sent
     assert served["images"]
-    # One race render is 1 s; the request waited for about one 20 ms step of it.
     assert waited < 0.5, f"the request waited {waited:.2f}s behind the race"
     worker.join(10)
     assert not worker.is_alive()
@@ -624,8 +608,6 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
 
 
 class _Handle:
-    """A step-graph handle (GraphedForward-like) holding batched graphs at ``sizes`` for ``canvas``."""
-
     def __init__(
         self,
         sizes = (),
@@ -644,7 +626,6 @@ class _Handle:
 
 
 def _recording_generate():
-    """Each call's rows, whether it may record a graph, runs with graphs forced eager, and runs with dynamo off."""
     from core.inference import diffusion_cuda_graph as cg
 
     calls = []
@@ -702,8 +683,7 @@ def _race(
 def test_the_idle_race_never_captures_or_compiles_a_new_size_on_a_graphed_compiled_load(
     monkeypatch,
 ):
-    """The B200 klein default load: compiled + step graphs. The first batched call at a new size compiled (28 s) or
-    recorded its graph (16 s) inside one uninterruptible step. The idle race runs that size eager with dynamo off."""
+    """A new batched size must not compile or record a graph inside one uninterruptible step."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     state = types.SimpleNamespace(cuda_graphs = (_Handle(),), speed_optims = ("compiled", "cuda_graph"))
     generate, calls = _recording_generate()
@@ -759,7 +739,7 @@ def test_the_idle_race_runs_the_graph_arm_at_a_size_already_captured_and_compile
     assert set(report["sizes"]["2"]["arms"]) == {"batched", "batched_eager"}
     assert not any(c["dynamo_off"] for c in calls)
     assert "unraced" not in report["sizes"]["2"]
-    # Captured but never compiled at that size here: still eager, dynamo off.
+    # Captured but never compiled at this size: still eager with dynamo off.
     fresh = types.SimpleNamespace(
         cuda_graphs = (_Handle(sizes = (2,), canvas = canvas),), speed_optims = ("compiled", "cuda_graph")
     )
@@ -871,8 +851,7 @@ def test_the_slot_holder_alone_runs_under_the_stance(monkeypatch):
 
 
 def test_a_compiled_size_is_remembered_on_the_frozen_load_state():
-    """Plain setattr raised on the frozen load state, so no size was recorded and the idle race never ran a compiled
-    or graphed batched arm."""
+    """Plain setattr raises on the frozen load state, so the compiled size must be recorded another way."""
     import dataclasses
 
     from core.inference.diffusion import _LoadState
@@ -891,28 +870,26 @@ def test_a_compiled_size_is_remembered_on_the_frozen_load_state():
 
 
 def _request_arrives() -> None:
-    """A request on the server's thread (the race's own thread never preempts itself)."""
+    """On another thread, because the race's own thread never preempts itself."""
     request = threading.Thread(target = idle_race.activity)
     request.start()
     request.join()
 
 
-_SMALL = 512 * 512  # a user's 512x512 render; the race renders 1024x1024 (4x the pixels)
+_SMALL = 512 * 512  # A user's render size; the race renders 1024x1024, 4x the pixels.
 
 
 def test_the_budget_scales_a_measured_step_to_the_race_shape(monkeypatch):
     plan = _Stub().plan
     assert idle_race.max_step_seconds() == 0.5
-    # 0.1 s per 512 step -> 0.4 s per 1024 step: by default no batched size fits (batch 2 steps 0.8 s).
+    # 0.1 s per 512 step is 0.4 s per 1024 step, so batch 2 steps 0.8 s, over the 0.5 s cap.
     assert idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))[0] == ()
     monkeypatch.setenv(idle_race.MAX_STEP_ENV, "2")
-    # 0.1 s per 512 step -> 0.4 s per 1024 step: batch 4 steps 1.6 s, every size fits, about 4 min in total.
     fits, total, reason = idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))
     assert fits == (2, 3, 4) and reason is None
     assert total == pytest.approx(4 * 0.4 * sum(1 + 2 * k + 5 * 3 * k for k in (2, 3, 4)))
     # 0.8 s per 1024 step: only batch 2 stays under the 2 s step cap.
     assert idle_race.budget(plan, (2, 3, 4), step = (0.2, _SMALL))[0] == (2,)
-    # A T4-like 1.4 s per 1024 step: no size fits.
     fits, _, reason = idle_race.budget(plan, (2, 3, 4), step = (0.35, _SMALL))
     assert fits == () and reason.startswith("not measured: a batch-2 step")
     assert idle_race.budget(plan, (2, 3, 4)) == ((2, 3, 4), None, None), "nothing measured yet"
@@ -928,14 +905,12 @@ def test_a_slow_card_is_not_measured_without_a_render_and_cools_down(_isolated):
     found = idle_race.status()
     assert found["state"] == "skipped" and found["reason"].startswith("not measured")
     assert backend.runs == [], "decided from the user's render: the race never rendered"
-    # A reload on the same card skips at once, even once the step is unknown again.
     idle_race._STATE["step"] = None
     other = _Stub()
     idle_race.arm(other, other._state)
     _user_render(clock)
     _step(clock, at = clock.t + IDLE)
     assert other.runs == [] and idle_race.status()["reason"].startswith("not measured")
-    # After the cooldown it tries again.
     idle_race.arm(other, other._state)
     _user_render(clock, at = clock.t + idle_race._COOLDOWN_S)
     _step(clock, at = clock.t + IDLE)
@@ -948,7 +923,6 @@ def test_the_races_own_first_step_stops_a_race_too_slow_for_its_budget(_isolated
 
     def body(plan, abort):
         assert not abort()
-        # Its first render (the solo warm-up) measured the step.
         idle_race.note_step(1.4, 1024, 1024)
         seen["abort"] = abort()
         return {"aborted": True, "sizes": {"4": {"aborted": "a request started waiting"}}}
@@ -991,9 +965,7 @@ def test_a_race_past_its_time_cap_stops_across_idle_spells(_isolated, monkeypatc
     monkeypatch.setenv(idle_race.MAX_S_ENV, "100")
 
     def body(plan, abort):
-        clock.t += (
-            60.0  # each spell renders a minute, then a request (first) or the cap (second) stops it
-        )
+        clock.t += 60.0
         if len(backend.runs) == 1:
             _request_arrives()
         return {"aborted": True, "sizes": {}} if abort() else {"sizes": {}}
@@ -1017,7 +989,7 @@ def test_the_race_releases_its_cached_memory_between_idle_spells(_isolated):
 
     def body(plan, abort):
         if len(backend.runs) == 1:
-            _request_arrives()  # a request preempts the first spell
+            _request_arrives()
             return {"aborted": True, "sizes": {}}
         return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
 
@@ -1027,7 +999,7 @@ def test_the_race_releases_its_cached_memory_between_idle_spells(_isolated):
     _user_render(clock, at = 100.0)
     _step(clock, at = 100.0 + IDLE)
     assert released == [], "never while the request that stopped it waits"
-    idle_race.render_begin()  # that request renders on the race's cache
+    idle_race.render_begin()
     with idle_race._COND:
         assert idle_race.poll()[0] == "wait"
     idle_race.render_end()
@@ -1084,7 +1056,7 @@ def _stepping_call(decoded: list, preempt_after: int):
         num_inference_steps = 4,
         **kwargs,
     ):
-        # diffusers: an interrupt skips the remaining steps, then the VAE still decodes the latents.
+        # diffusers: an interrupt skips the remaining steps, but the VAE still decodes the latents.
         self._interrupt = False
         for i in range(int(num_inference_steps or 4)):
             if self._interrupt:
@@ -1106,8 +1078,6 @@ def _stepping_call(decoded: list, preempt_after: int):
 def test_a_preempted_race_render_stops_before_its_decode(
     fake_runtime, tmp_path, monkeypatch, racing
 ):
-    """A race render stopped by a request ends at the step boundary without decoding its batch (the request waits for
-    no decode); a user's own cancelled render keeps today's interrupt."""
     decoded: list = []
     monkeypatch.setattr(_FakePipe, "__call__", _stepping_call(decoded, preempt_after = 1))
     backend = _loaded_backend(tmp_path)
@@ -1144,8 +1114,6 @@ def test_a_finished_single_image_render_notes_its_step_time(fake_runtime, tmp_pa
 
 
 def test_the_idle_race_never_evicts_users_prompt_embeddings():
-    """A byte-budgeted prompt cache full of users' entries: the race's renders read it but store nothing, so the next
-    user request still hits (the owner's race and user renders store as before)."""
     pytest.importorskip("torch")
     import torch
 
@@ -1173,7 +1141,7 @@ def test_a_new_load_forgets_the_previous_loads_step_and_canvases(_isolated):
     clock = _isolated
     backend = _Stub()
     idle_race.arm(backend, backend._state)
-    idle_race.note_step(0.35, 1024, 1024)  # a slow previous model
+    idle_race.note_step(0.35, 1024, 1024)
     assert idle_race.served(1024, 1024)
     fast = _Stub()
     idle_race.arm(fast, fast._state)
@@ -1214,8 +1182,7 @@ def test_a_race_render_marks_no_canvas_as_served(_isolated):
     ids = ["compiled", "graphed"],
 )
 def test_a_compiled_or_graphed_load_waits_until_a_user_served_the_race_canvas(monkeypatch, state):
-    """Its serial warm-up at 1024x1024 would compile (or capture) that canvas and prompt layout inside the slot: the
-    race waits until a user's render ran both (a long prompt warms another T5 bucket than the race prompts)."""
+    """The race's warm-up would compile or capture an unserved canvas or prompt layout inside the slot."""
     from core.inference import diffusion as dmod
 
     monkeypatch.setattr(
@@ -1252,7 +1219,6 @@ def test_an_eager_load_races_without_waiting_for_the_canvas(monkeypatch):
 
 
 def test_an_aborted_attempt_drops_only_the_graphs_it_recorded():
-    """A batch-2 graph users already replay (another canvas) survives an attempt aborted after it recorded its own."""
     from core.inference import diffusion_cuda_graph as cg
 
     handle = types.SimpleNamespace(
@@ -1262,7 +1228,7 @@ def test_an_aborted_attempt_drops_only_the_graphs_it_recorded():
     )
     handle.drop_batched = types.MethodType(cg.GraphedForward.drop_batched, handle)
     kept = race._batched_keys((handle,))
-    handle._batched["race"] = 2  # the aborted attempt's warm-up recorded one
+    handle._batched["race"] = 2
     handle.cache["race"] = object()
     assert race._drop_batched((handle,), 2, kept) == 1
     assert set(handle._batched) == {"user", "other"} and set(handle.cache) == {"user", "other"}
@@ -1283,7 +1249,7 @@ def test_a_race_aborted_mid_size_keeps_a_graph_it_never_recorded(monkeypatch):
 
     def idle():
         calls["n"] += 1
-        return calls["n"] < 3  # a request arrives during the size's warm-ups
+        return calls["n"] < 3
 
     race.run_race(
         lambda prompt = None, prompts = None, seeds = None, seed = None, **kw: {
@@ -1340,7 +1306,7 @@ def test_sizes_left_out_by_the_budget_are_reported_and_batch_two_still_measured(
 
 
 def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch):
-    """Qwen-Image-2.1: an eager (dynamo-off) race warm-up must not authorize a later compiled mixed-length call."""
+    """Qwen-Image-2.1: an eager race warm-up must not authorize a later compiled mixed-length call."""
     pytest.importorskip("torch")
     from core.inference import diffusion_qwenimage21 as q21
 
@@ -1362,7 +1328,6 @@ def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch
 
 
 def test_only_a_plain_txt2img_render_counts_toward_the_race_readiness():
-    """img2img / edit / controlnet denoise the source's size or extra inputs: they never prove the race's signature."""
     import inspect
 
     from core.inference.diffusion import DiffusionBackend
@@ -1427,7 +1392,6 @@ def test_the_idle_race_never_warms_or_records_a_cuda_graph():
 def test_the_pass_after_a_load_runs_its_steps_and_leaves_no_trace_on_the_cuda_graphs(
     monkeypatch, streamed
 ):
-    """It neither records, nor ends in ``WouldRecord``, nor counts as a warm-up or as a timed step of an image."""
     import torch
 
     from core.inference import diffusion_cuda_graph as cg
@@ -1470,8 +1434,7 @@ def test_the_pass_after_a_load_runs_its_steps_and_leaves_no_trace_on_the_cuda_gr
 
 
 def test_a_first_step_that_stop_ended_is_no_timing_reference(monkeypatch):
-    """Left as the warm-up, it made the next image's compiling step the eager reference, and a recording that is no
-    faster was kept."""
+    """A stopped first step must not serve as the eager timing reference for judging a recording."""
     import torch
 
     from core.inference import diffusion_cuda_graph as cg
@@ -1509,7 +1472,7 @@ def test_a_first_step_that_stop_ended_is_no_timing_reference(monkeypatch):
 
 
 def test_a_stop_in_a_warm_up_step_keeps_the_cuda_graphs(monkeypatch):
-    """With the whole model on the card, it counted as a failed warm-up and the load rendered without graphs."""
+    """A stop during warm-up must not count as a failed warm-up, which drops the CUDA graphs."""
     import torch
 
     from core.inference import diffusion_cuda_graph as cg
@@ -1601,8 +1564,7 @@ def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_
 
 
 def test_an_idle_race_size_timed_under_another_renders_force_eager_is_not_stored(monkeypatch):
-    """A video batch's force_eager outranks the race's fail_on_recompile: that size ran eager and raised nothing, so
-    its verdict was persisted as if timed on the load's own compiled graphs."""
+    """A video batch's force_eager outranks fail_on_recompile; that eager timing must not be stored."""
     import torch
 
     if not race.stance_supported():
@@ -1704,7 +1666,7 @@ def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
 
 
 def test_every_race_render_blocks_the_engines_oom_retry(monkeypatch):
-    """A one-image OOM in the serial arm must reach the capacity rule, not retry inside that arm's clock."""
+    """A serial-arm OOM must reach the capacity rule, not retry inside that arm's clock."""
     from core.inference.diffusion_batched import oom_split_blocked
 
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
@@ -1748,7 +1710,6 @@ def _spells(
     between = lambda state, finished: None,
     spells = 40,
 ):
-    """Race batch 2 in idle spells of ``stop_at`` calls each: (calls spent, report of the last spell, finished)."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ())
     now, spell, total, finished = {"t": 0.0}, {"n": 0}, 0, {}
@@ -1791,8 +1752,7 @@ def _spells(
 
 
 def test_an_aborted_size_goes_on_from_its_finished_repeats(monkeypatch):
-    """Warm-ups (2 calls), five repeats (3 calls each) and the checks never fit a spell of 12 calls: each spell
-    started the size from zero, so a user who came back often paid for the race and never got a verdict."""
+    """An aborted size must resume from finished repeats, or short idle spells never reach a verdict."""
     _, whole, _ = _spells(monkeypatch, stop_at = 1000)
     calls, report, finished = _spells(monkeypatch, stop_at = 12)
     assert not report.get("aborted") and calls <= 36
@@ -1803,7 +1763,6 @@ def test_an_aborted_size_goes_on_from_its_finished_repeats(monkeypatch):
 
 
 def _kernel_race_wins():
-    """The deferred INT8 race's worker runs one winning unit; the next user render switches to the winner."""
     int8_defer.schedule(0, [lambda: 1], None, before = lambda: True, after = lambda: None)
     int8_defer.render_begin()
     int8_defer.render_end()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The 16-bit merge is reclaimed only when disk is tight, since llama-quantize never reads it."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ import pytest
 
 GB = 1024**3
 
-# A merge weight shard, not an adapter `.safetensors` or `training_args.bin`.
 _MERGE_SHARD = re.compile(r"^(model|pytorch_model|consolidated)\.|-\d+-of-\d+\.")
 
 
@@ -35,7 +32,7 @@ def _layout(tmp_path, merge_gb, base_gb):
     gguf = tmp_path / "model_gguf"
     merge.mkdir()
     gguf.mkdir()
-    # Sparse files: only sizes are read. Names follow the `-NNNNN-of-NNNNN` set save_pretrained writes.
+    # Sparse files: only sizes are read. Names follow save_pretrained's shard set.
     merge_shards = list(_split(merge_gb))
     for i, gb in enumerate(merge_shards):
         name = f"model-{i + 1:05d}-of-{len(merge_shards):05d}.safetensors"
@@ -75,7 +72,6 @@ def _reclaim(
     quant_methods = ("q4_k_m",),
     **kwargs,
 ):
-    """Defaults match the real merge call: merge_is_disposable True, preexisting_weights empty."""
     kwargs.setdefault("merge_is_disposable", True)
     kwargs.setdefault("preexisting_weights", frozenset())
     return save_mod._free_merge_if_disk_is_tight(
@@ -84,7 +80,6 @@ def _reclaim(
 
 
 def test_a_tight_disk_frees_the_intermediate_merge(tmp_path, monkeypatch, save_mod):
-    """The Nemotron case: 60GB of base GGUF, one quant to write, 20GB free."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
     freed = _reclaim(save_mod, merge, gguf, bases)
@@ -93,7 +88,6 @@ def test_a_tight_disk_frees_the_intermediate_merge(tmp_path, monkeypatch, save_m
 
 
 def test_a_roomy_disk_keeps_everything(tmp_path, monkeypatch, save_mod):
-    """A user who asked for a 16-bit merge and a GGUF gets both when there is room for both."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 500)
     assert _reclaim(save_mod, merge, gguf, bases) == 0
@@ -101,7 +95,6 @@ def test_a_roomy_disk_keeps_everything(tmp_path, monkeypatch, save_mod):
 
 
 def test_config_and_tokenizer_survive(tmp_path, monkeypatch, save_mod):
-    """Later steps still read config and tokenizer, so deleting the whole directory is wrong."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
     _reclaim(save_mod, merge, gguf, bases)
@@ -110,9 +103,7 @@ def test_config_and_tokenizer_survive(tmp_path, monkeypatch, save_mod):
 
 
 def test_more_quants_need_more_room(tmp_path, monkeypatch, save_mod):
-    """Every output stays on disk, so a disk that fits one quant and not three is
-    still tight. Off a 60GB BF16 base one Q4_K_M is about 21GB and
-    Q4_K_M + Q5_K_M + Q8_0 about 81GB, so 50GB free fits the first, not the three."""
+    """Off a 60GB BF16 base, Q4_K_M is about 21GB and Q4_K_M + Q5_K_M + Q8_0 about 81GB."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 50)
     assert _reclaim(save_mod, merge, gguf, bases) == 0
@@ -120,21 +111,18 @@ def test_more_quants_need_more_room(tmp_path, monkeypatch, save_mod):
 
 
 def test_nothing_to_quantize_frees_nothing(tmp_path, monkeypatch, save_mod):
-    """`first_conversion` alone means no llama-quantize pass runs at all, so
-    there is nothing the merge could be in the way of."""
+    """`first_conversion` alone runs no llama-quantize pass."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 1)
     assert _reclaim(save_mod, merge, gguf, bases, []) == 0
 
 
 def test_a_missing_directory_is_not_an_error(tmp_path, monkeypatch, save_mod):
-    """It runs to make an export succeed and must never be what fails it."""
     _with_free(monkeypatch, save_mod, 1)
     assert _reclaim(save_mod, str(tmp_path / "gone"), str(tmp_path), []) == 0
 
 
 def test_an_unreadable_disk_declines_rather_than_deleting(tmp_path, monkeypatch, save_mod):
-    """If free space cannot be read, the safe answer is to leave the user's files alone."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
 
     def boom(*_a, **_k):
@@ -151,8 +139,7 @@ def _save_to_gguf_source(save_mod):
 
 
 def test_the_disk_message_is_not_gated_on_kaggle(save_mod):
-    """The disk message must not be gated on Kaggle: a Colab run was told to rebuild llama.cpp,
-    which fixes nothing; reproducing needs a 30B export, so the check reads source."""
+    """The check reads source because reproducing needs a 30B export."""
     source = _save_to_gguf_source(save_mod)
     disk_branch = source.index("elif _gguf_failure_looks_like_disk")
     build_advice = source.index("make clean && make all -j")
@@ -163,13 +150,11 @@ def test_the_disk_message_is_not_gated_on_kaggle(save_mod):
 
 
 def test_the_helper_is_called_before_quantizing(save_mod):
-    """Uncalled it is no fix; it must run after the base GGUF exists, before llama-quantize."""
     source = _save_to_gguf_source(save_mod)
     assert source.index("_free_merge_if_disk_is_tight(") < source.index("def _quantize_one")
 
 
 def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save_mod):
-    """Ownership, not file shape, decides: an earlier complete save's shard set must not be reclaimed."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     stale = ["archive-00001-of-00002.safetensors", "archive-00002-of-00002.safetensors"]
     for name in stale:
@@ -188,7 +173,6 @@ def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save
 
 
 def test_a_consolidated_file_the_merge_did_not_write_is_kept(tmp_path, monkeypatch, save_mod):
-    """Keeps a consolidated.safetensors the merge did not write; ownership is recorded, not guessed."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     with open(os.path.join(merge, "consolidated.safetensors"), "wb") as fh:
         fh.truncate(GB)
@@ -206,7 +190,6 @@ def test_a_consolidated_file_the_merge_did_not_write_is_kept(tmp_path, monkeypat
 
 
 def test_unknown_provenance_reclaims_nothing(tmp_path, monkeypatch, save_mod):
-    """Unreadable provenance (None) reclaims nothing; an empty answer is not the same as no answer."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
     freed = _reclaim(save_mod, merge, gguf, bases, preexisting_weights = None)
@@ -215,7 +198,6 @@ def test_unknown_provenance_reclaims_nothing(tmp_path, monkeypatch, save_mod):
 
 
 def test_a_small_output_with_modest_free_space_is_not_called_a_full_disk(save_mod):
-    """Only call it a full disk when free space is short of the output, not against a fixed 2GB floor."""
     import types as _types
 
     free = _types.SimpleNamespace(total = 0, used = 0, free = int(1.5 * GB))
@@ -231,13 +213,11 @@ def test_a_small_output_with_modest_free_space_is_not_called_a_full_disk(save_mo
 
 
 def test_an_explicit_enospc_is_a_full_disk_whatever_the_size(save_mod):
-    """ENOSPC or a disk-full message means a full disk, even when the output would fit."""
     failure = OSError(28, "No space left on device")
     assert save_mod._gguf_failure_looks_like_disk(failure, ".", needed_bytes = 1)
 
 
 def test_the_bytes_already_written_are_not_charged_twice(tmp_path, save_mod):
-    """Credit a partial output file back to free space before comparing it with the bytes still needed."""
     import types as _types
 
     output = tmp_path / "model.Q4_K_M.gguf"
@@ -280,7 +260,6 @@ def test_the_bytes_already_written_are_not_charged_twice(tmp_path, save_mod):
 
 
 def test_a_reused_checkpoint_is_never_reclaimed(tmp_path, monkeypatch, save_mod):
-    """A user's own checkpoint is never reclaimed; only a merge this export wrote is disposable."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
     freed = save_mod._free_merge_if_disk_is_tight(
@@ -301,9 +280,6 @@ class _FakeTokenizer:
 
 
 class _FakeModel:
-    """Stand-in for a loaded model: `unsloth_save_pretrained_gguf` reads only
-    the config before it decides what `model_directory` is."""
-
     def __init__(self, name_or_path):
         self.config = types.SimpleNamespace(
             _name_or_path = name_or_path,
@@ -317,8 +293,6 @@ class _FakeModel:
 
 
 def _run_export(monkeypatch, save_mod, tmp_path, model, **kwargs):
-    """Drive `unsloth_save_pretrained_gguf` with the converter stubbed out, and
-    report what `save_to_gguf` was handed."""
     seen = {}
     monkeypatch.setattr(save_mod, "_is_vlm", lambda _m: False)
     monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _m: False)
@@ -348,9 +322,6 @@ def _run_export(monkeypatch, save_mod, tmp_path, model, **kwargs):
 def test_the_non_peft_branch_marks_the_checkpoint_as_not_disposable(
     tmp_path, monkeypatch, save_mod
 ):
-    """The flag is only as good as the branch that clears it: a non-PEFT model
-    loaded from a local directory has `save_directory` pointed at that
-    directory, so the export must declare it off limits."""
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     model = _FakeModel(str(checkpoint))
@@ -360,7 +331,6 @@ def test_the_non_peft_branch_marks_the_checkpoint_as_not_disposable(
 
 
 def test_a_merge_this_export_wrote_is_disposable(tmp_path, monkeypatch, save_mod):
-    """Nothing local to reuse, so the export writes the weights itself and owns them."""
     model = _FakeModel("some-org/some-model")
     seen = _run_export(monkeypatch, save_mod, tmp_path, model)
     assert seen["model_directory"] == str(tmp_path / "export" / "model")
@@ -369,16 +339,14 @@ def test_a_merge_this_export_wrote_is_disposable(tmp_path, monkeypatch, save_mod
 
 
 def test_a_caller_can_keep_a_directory_it_owns(tmp_path, monkeypatch, save_mod):
-    """`save_directory` is not always scratch. The SentenceTransformer export
-    hands over its own module directory, so it opts out, and the opt-out must
-    not leak into the merge call that does not accept it."""
+    """The opt-out must not leak into the merge call, which does not accept it."""
     generic = {}
 
     def _generic_save(**kw):
         generic.update(kw)
 
     monkeypatch.setattr(save_mod, "unsloth_generic_save", _generic_save)
-    # isinstance() against the stand-in puts the export on its PEFT branch, which calls unsloth_generic_save.
+    # isinstance() against the stand-in takes the PEFT branch, which calls unsloth_generic_save.
     monkeypatch.setattr(save_mod, "PeftModelForCausalLM", _FakeModel)
     model = _FakeModel("some-org/some-model")
     seen = _run_export(
@@ -396,7 +364,7 @@ def test_a_caller_can_keep_a_directory_it_owns(tmp_path, monkeypatch, save_mod):
 
 
 def test_the_sentence_transformer_export_keeps_its_module_directory(monkeypatch, tmp_path):
-    """0_Transformer is written in step 1 and uploaded in step 7, so it must not be reclaimed."""
+    """0_Transformer is written in step 1 and uploaded in step 7."""
     st = pytest.importorskip("unsloth.models.sentence_transformer")
     seen = {}
 
@@ -419,16 +387,13 @@ def test_the_sentence_transformer_export_keeps_its_module_directory(monkeypatch,
 
 
 def test_a_separate_output_filesystem_is_left_alone(tmp_path, monkeypatch, save_mod):
-    """`gguf_directory` can put the outputs on another filesystem. Deleting the
-    merge then frees bytes the quantize pass cannot use: the export runs out of
-    space anyway and the merge is gone too."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
     real_stat = os.stat
     merge_real = os.path.realpath(merge)
 
     def stat_on_another_device(path, *args, **kwargs):
-        """Only one stat field changes; os.path.isdir still passes so the device check runs."""
+        """Only st_dev changes, so os.path.isdir still passes and the device check runs."""
         st = real_stat(path, *args, **kwargs)
         if os.path.realpath(path) != merge_real:
             return st
@@ -444,7 +409,6 @@ def test_a_separate_output_filesystem_is_left_alone(tmp_path, monkeypatch, save_
 def test_an_unreadable_merge_directory_declines_rather_than_raising(
     tmp_path, monkeypatch, save_mod
 ):
-    """The helper never raises: a failed directory listing ends reclamation, not the export."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 20)
 
@@ -456,8 +420,7 @@ def test_an_unreadable_merge_directory_declines_rather_than_raising(
 
 
 def test_f32_output_is_counted_as_twice_the_base(tmp_path, monkeypatch, save_mod):
-    """An f32 output off a bf16 base is four bytes a weight against two, so it is twice the file it
-    reads; bounding every pass by the base size would call a filling disk roomy."""
+    """An f32 output is four bytes a weight, twice the size of a bf16 base."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 100)
     assert _reclaim(save_mod, merge, gguf, bases, ["q8_0"], first_conversion = "bf16") == 0
@@ -465,15 +428,11 @@ def test_f32_output_is_counted_as_twice_the_base(tmp_path, monkeypatch, save_mod
 
 
 def test_f32_from_an_f32_base_is_not_doubled(save_mod):
-    """The ratio is target over base, not a special case for the word f32."""
     assert save_mod._gguf_output_size_ratio("f32", "bf16") == 2.0
     assert save_mod._gguf_output_size_ratio("f32", "f32") == 1.0
 
 
 def test_a_roomy_output_disk_is_not_called_full_by_a_tight_cwd(monkeypatch, save_mod):
-    """`_gguf_failure_looks_like_disk` now gates the non-Kaggle message too, so
-    a wrong answer here hides the llama.cpp advice on every platform. The
-    directory that has to hold the file is the one that decides."""
     tight = types.SimpleNamespace(total = 0, used = 0, free = 1 * GB)
     roomy = types.SimpleNamespace(total = 0, used = 0, free = 400 * GB)
     monkeypatch.setattr(
@@ -487,9 +446,7 @@ def test_a_roomy_output_disk_is_not_called_full_by_a_tight_cwd(monkeypatch, save
 
 
 def test_unrelated_training_artifacts_are_never_deleted(tmp_path, monkeypatch, save_mod):
-    """A merge routinely lands in a training `output_dir`, so deleting by
-    extension takes `training_args.bin` and the optimizer state with it. Those
-    are not the merge and this export cannot put them back."""
+    """A merge can land in a training output_dir, so deleting by extension destroys training state."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     keep = {
         "training_args.bin": b"args",
@@ -509,7 +466,6 @@ def test_unrelated_training_artifacts_are_never_deleted(tmp_path, monkeypatch, s
 
 
 def test_the_shards_the_index_names_are_the_ones_reclaimed(tmp_path, monkeypatch, save_mod):
-    """An index written by save_pretrained names the shards to reclaim, not the naming convention."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 30, base_gb = 60)
     odd = [Path(merge) / f"weights-part-0000{i}-of-00002.safetensors" for i in (1, 2)]
     for shard in odd:
@@ -526,7 +482,6 @@ def test_the_shards_the_index_names_are_the_ones_reclaimed(tmp_path, monkeypatch
 
 
 def test_a_stale_safetensors_index_does_not_widen_the_deletion(tmp_path, monkeypatch, save_mod):
-    """A stale index left by an earlier save must not widen the deletion to whatever it names."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     theirs = Path(merge) / "users_own-00001-of-00002.safetensors"
     theirs.write_bytes(b"an earlier save under a stem the convention protects")
@@ -548,7 +503,6 @@ def test_a_stale_safetensors_index_does_not_widen_the_deletion(tmp_path, monkeyp
 
 
 def test_an_index_missing_shards_it_names_is_not_trusted(tmp_path, monkeypatch, save_mod):
-    """A set named of-00003 with two of three shards is not trusted, so the odd stem stays."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     theirs = Path(merge) / "leftover-00001-of-00003.safetensors"
     theirs.write_bytes(b"one shard of a set that is no longer whole")
@@ -568,7 +522,6 @@ def test_an_index_missing_shards_it_names_is_not_trusted(tmp_path, monkeypatch, 
 
 
 def test_a_shard_set_under_another_stem_is_not_the_merge(tmp_path, monkeypatch, save_mod):
-    """A shard set under an unrelated stem is the user's, not the merge's, so it is never deleted."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     theirs = Path(merge) / "backup-00001-of-00002.safetensors"
     theirs.write_bytes(b"not ours")
@@ -579,7 +532,6 @@ def test_a_shard_set_under_another_stem_is_not_the_merge(tmp_path, monkeypatch, 
 
 
 def test_a_checkpoint_in_the_other_serialization_is_not_the_merge(tmp_path, monkeypatch, save_mod):
-    """A merge is always safetensors, so a pytorch_model.bin beside it is an earlier save and kept."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     theirs = Path(merge) / "pytorch_model.bin"
     theirs.write_bytes(b"an earlier save the export cannot put back")
@@ -590,7 +542,6 @@ def test_a_checkpoint_in_the_other_serialization_is_not_the_merge(tmp_path, monk
 
 
 def test_a_stale_sharded_bin_checkpoint_is_left_alone(tmp_path, monkeypatch, save_mod):
-    """Its index is not this merge's, so reading it would hand its named shards to deletion."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     theirs = [Path(merge) / f"pytorch_model-0000{i}-of-00002.bin" for i in (1, 2)]
     for shard in theirs:
@@ -606,7 +557,6 @@ def test_a_stale_sharded_bin_checkpoint_is_left_alone(tmp_path, monkeypatch, sav
 
 
 def test_a_malformed_index_falls_back_to_the_naming_convention(tmp_path, monkeypatch, save_mod):
-    """A half-written index must not stop the reclamation, nor make it raise."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     (Path(merge) / "model.safetensors.index.json").write_text("{not json")
     _with_free(monkeypatch, save_mod, 1)
@@ -614,8 +564,7 @@ def test_a_malformed_index_falls_back_to_the_naming_convention(tmp_path, monkeyp
 
 
 def test_a_quantized_output_is_priced_below_the_base_it_reads(tmp_path, monkeypatch, save_mod):
-    """The merge is kept whenever the export fits: a Q4_K_M off a 60GB BF16 base needs about 21GB,
-    so 30GB free has room, and charging a full 60GB copy would delete for nothing."""
+    """A Q4_K_M off a 60GB BF16 base needs about 21GB, so 30GB free has room."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     _with_free(monkeypatch, save_mod, 30)
     assert _reclaim(save_mod, merge, gguf, bases) == 0
@@ -623,10 +572,9 @@ def test_a_quantized_output_is_priced_below_the_base_it_reads(tmp_path, monkeypa
 
 
 def test_each_quant_is_priced_by_its_own_width(save_mod):
-    """Wider types cost more room, and none of them is charged the base."""
     ratio = lambda m: save_mod._gguf_output_size_ratio(m, "bf16")
     assert ratio("q2_k") < ratio("q4_k_m") < ratio("q6_k") < ratio("q8_0") < 1.0
-    # The published llama.cpp 7B sizes: Q4_K_M near 4.5 bits a weight, Q8_0 8.5.
+    # Published llama.cpp 7B sizes: Q4_K_M is near 4.5 bits a weight, Q8_0 8.5.
     assert 4.5 / 16 < ratio("q4_k_m") < 8.0 / 16
     assert 8.5 / 16 < ratio("q8_0") < 1.0
     assert ratio("iq2_xxs") < ratio("iq4_xs") < ratio("q8_0")
@@ -634,7 +582,6 @@ def test_each_quant_is_priced_by_its_own_width(save_mod):
 
 
 def test_a_q8_0_base_is_not_priced_as_sixteen_bit(save_mod):
-    """A q8_0 base must be priced as 8-bit; pricing it as 16-bit halves the estimate and undercounts."""
     off_16 = save_mod._gguf_output_size_ratio("q4_k_m", "bf16")
     off_8 = save_mod._gguf_output_size_ratio("q4_k_m", "q8_0")
     assert off_8 > off_16, "a quant off an 8-bit base is a bigger share of it"
@@ -654,10 +601,9 @@ def test_the_vlm_projector_is_not_charged_to_every_quant(tmp_path, monkeypatch, 
 
 
 def test_the_diagnosis_is_not_priced_off_the_reclamation_bound(save_mod):
-    """Diagnosis uses nominal widths, not the upper bound, which overstates a quant's real size."""
     upper = save_mod._gguf_output_size_ratio("q4_k_m", "bf16")
     lower = save_mod._gguf_output_size_ratio("q4_k_m", "bf16", upper_bound = False)
-    # llama.cpp's own 7B table puts Q4_K_M near 4.8 bits a weight; the bounds must straddle it.
+    # llama.cpp's 7B table puts Q4_K_M near 4.8 bits a weight; the bounds must straddle it.
     assert lower < 4.5 / 16 < upper
 
     base_bytes = 60 * GB
@@ -677,7 +623,6 @@ def test_the_diagnosis_is_not_priced_off_the_reclamation_bound(save_mod):
     finally:
         save_mod.shutil.disk_usage = original
 
-    # Full-precision outtypes carry no block overhead, so both bounds agree.
     for dtype in ("f16", "bf16", "f32"):
         assert save_mod._gguf_output_size_ratio(dtype, "bf16") == (
             save_mod._gguf_output_size_ratio(dtype, "bf16", upper_bound = False)
@@ -689,7 +634,6 @@ def test_the_diagnosis_is_not_priced_off_the_reclamation_bound(save_mod):
 
 
 def test_the_index_is_reclaimed_with_the_shards_it_named(tmp_path, monkeypatch, save_mod):
-    """An index the export wrote goes with its shards, or the next run's provenance check hides them."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     for name in os.listdir(merge):
         if _is_merge_shard(name):

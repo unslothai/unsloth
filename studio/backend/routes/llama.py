@@ -68,6 +68,10 @@ class WhisperSubStatus(BaseModel):
             "(up_to_date | local_link | source_build | not_installed | ...)."
         ),
     )
+    withdrawn: bool = Field(
+        False,
+        description = "True when the installed release was taken back and latest_tag replaces it.",
+    )
 
 
 class AudioCppSubStatus(WhisperSubStatus):
@@ -92,6 +96,13 @@ class LlamaUpdateStatusResponse(BaseModel):
     update_component: Optional[Literal["llama", "whisper", "audio"]] = Field(
         None,
         description = "Component whose versions the combined update banner should display.",
+    )
+    withdrawn: bool = Field(
+        False,
+        description = (
+            "True when the installed llama.cpp release was taken back, so the update returns to "
+            "the older latest_tag."
+        ),
     )
     stale: bool = Field(
         False, description = "Update available AND install older than the staleness threshold."

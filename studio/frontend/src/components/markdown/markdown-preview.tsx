@@ -61,7 +61,7 @@ type MarkdownPreviewProps = {
   className?: string;
   plain?: boolean;
   inert?: boolean;
-  /** Parse on the next idle callback so the UI stays interactive for large documents. */
+  /** Parse on an idle callback so large documents don't block the UI. */
   defer?: boolean;
   /** "tex" draws \(…\) and \[…\] too; in a notebook those are escaped brackets. */
   inlineMath?: boolean | "tex";
@@ -82,7 +82,6 @@ function MarkdownPreviewImpl({
       ? /\$|\\[([]/.test(written)
       : inlineMath && written.includes("$");
   const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
-  // Skip plugins with nothing to do or too costly on very long documents.
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
     const next: MarkdownPlugins = { cjk };
@@ -102,7 +101,7 @@ function MarkdownPreviewImpl({
       ),
     };
   }, [inert, plain, pictures]);
-  // Derived during render: resetting from an effect is one commit late and parses twice.
+  // Derived during render: an effect reset is one commit late and parses twice.
   const [readyMarkdown, setReadyMarkdown] = useState<string | null>(null);
   const ready = !defer || readyMarkdown === markdown;
   useEffect(() => {

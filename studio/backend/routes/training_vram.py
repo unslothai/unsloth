@@ -268,6 +268,7 @@ def can_load_chat_during_training(
     required_override_gb: Optional[float] = None,
     single_device_gpu: Optional[str] = None,
     post_handoff_free_gpu_vram_gb: Optional[Dict[int, float]] = None,
+    lora_base_precision: Optional[str] = None,
 ) -> Tuple[bool, Dict[str, Any]]:
     """Default-deny unsizable CUDA/XPU cases so chat loads never OOM training; use effective load_in_4bit."""
     try:
@@ -287,6 +288,7 @@ def can_load_chat_during_training(
             hf_token = hf_token or None,
             training_type = None,
             load_in_4bit = load_in_4bit,
+            lora_base_precision = lora_base_precision,
             max_seq_length = max_seq_length or 2048,
         )
 

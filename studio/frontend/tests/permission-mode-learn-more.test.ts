@@ -55,10 +55,8 @@ test("Settings picks the sandbox level with the Queue/Steer style Low | High tog
   assert.match(SANDBOX_TAB, /settings\.sandbox\.levelFullAccessNote/);
   assert.match(section, /hub-tab-toggle inline-flex/);
   assert.match(section, /\(\["low", "high"\] as const\)/);
-  // Full access adds a Disabled option and locks the others.
   assert.match(section, /\(\["off", "low", "high"\] as const\)/);
   assert.match(section, /disabled=\{disabled && !selected\}/);
-  // Each description names the option it explains.
   assert.match(section, /<SelectedOptionDescription/);
   assert.match(section, /aria-pressed=\{selected\}/);
   assert.doesNotMatch(section, /<Switch\b/);
@@ -72,26 +70,22 @@ test("the menu heading carries a Sandbox chip that opens the level picker, Learn
   );
   assert.doesNotMatch(label, /Tool call permissions/);
   assert.match(label, /settings\.general\.permissions\.sectionTitle/);
-  // "Sandbox High ›": a submenu trigger, not a switch.
   assert.match(label, /<DropdownMenuPrimitive\.SubTrigger/);
   assert.match(label, /className="menu-heading-chip\b/);
   // Click to open: hover must not open the picker.
   assert.match(label, /onPointerMove=\{\(event\) => event\.preventDefault\(\)\}/);
-  // Controlled: stays open until a click outside the picker, the chip, or ArrowLeft.
+  // Controlled: stays open until an outside click, the chip, or ArrowLeft.
   assert.match(label, /<DropdownMenuPrimitive\.Sub\s+open=\{open\}/);
   assert.match(label, /addEventListener\("pointerdown", onPointerDown, true\)/);
   assert.match(label, /if \(next\) setOpen\(true\);/);
-  // Offset for the side it lands on: left when only the left fits.
   assert.match(label, /!fitsRight && fitsLeft\s*\?\s*chipBox\.left - menuBox\.left \+ SANDBOX_PICKER_GAP/);
   assert.match(label, /icon=\{ChevronRightStandardIcon\}/);
   assert.doesNotMatch(label, /<Switch\b|CheckboxItem/);
   assert.match(label, /<DropdownMenuSubContent[\s\S]*?className="unsloth-plus-menu\b/);
   assert.match(label, /settings\.sandbox\.levelLowShort/);
   assert.match(label, /settings\.sandbox\.levelHighShort/);
-  // Learn more sits in the picker's heading row, not under the levels.
   assert.match(label, /settings\.sandbox\.levelPickerTitle"\)\}<\/span>\s*<DropdownMenuPrimitive\.Item[\s\S]*?settings\.sandbox\.learnMore/);
   assert.doesNotMatch(label, /DropdownMenuSeparator/);
-  // Measured offsets keep the picker clear of the menu.
   assert.match(label, /sideOffset=\{offsets\.side\}/);
 });
 

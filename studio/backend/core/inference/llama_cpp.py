@@ -87,6 +87,8 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    WithoutThought,
+    counted_without_thoughts,
     source_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
@@ -106,6 +108,7 @@ from core.inference.context_window import (
     tool_result_budget,
     turn_is_servable,
     turn_overflow_tokens,
+    ends_of_own_text,
     without_own_text,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
@@ -356,6 +359,13 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 
 def _fit_context(messages, **kwargs):
     """Requests that may not reset silently keep rolling; UNSLOTH_CONTEXT_POLICY=rolling is the escape."""
+    thoughts_first = kwargs.pop("thoughts_first", False)
+    sticky_thoughts = int(kwargs.pop("sticky_thoughts", None) or 0)
+    if thoughts_first and not kwargs.get("recovering_thought"):
+        from core.inference.checkpoint import fit_old_thoughts_first
+        return fit_old_thoughts_first(
+            _fit_context, messages, sticky_thoughts = sticky_thoughts, **kwargs
+        )
     can_reset = bool(kwargs.pop("can_reset", False))
     archive_health = kwargs.pop("archive_health", None)
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
@@ -2277,6 +2287,21 @@ def _boundary_metadata(
         "boundary_messages": _branch_boundary(fitted, before),
         "boundary_anchor": _branch_boundary_anchor(fitted, before),
         "boundary_headroom_ratio": _effective_headroom_ratio(compaction_headroom_ratio),
+        **_thoughts_boundary(fitted, before),
+    }
+
+
+def _thoughts_boundary(fitted: list[dict], branch: Optional[list[dict]]) -> dict:
+    gone = {id(source_of(message)) for message in fitted if isinstance(message, WithoutThought)}
+    messages = _branch_non_system(branch)
+    count = max((at for at, message in enumerate(messages, 1) if id(message) in gone), default = 0)
+    while 0 < count < len(messages) and messages[count].get("role") != "user":
+        count += 1
+    if not 0 < count < len(messages):
+        return {"boundary_thoughts": 0}
+    return {
+        "boundary_thoughts": count,
+        "boundary_thoughts_anchor": _anchor_text(messages[count]),
     }
 
 
@@ -2676,6 +2701,7 @@ def _sticky_compaction_details(
         origins = []
         manual = []
         exchanges = []
+        thoughts = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
@@ -2735,16 +2761,25 @@ def _sticky_compaction_details(
                         return 0, False, False
                 except (TypeError, ValueError):
                     return 0, False, False
+
             # A count only holds for the transcript it was counted on, so re-derive it from the
             # anchor's position on this branch, only ever downward; deleting an evicted turn
             # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
             # text, edited turn) must not deepen the cut.
-            anchor = truncation.get("boundary_anchor")
-            if isinstance(anchor, str) and anchor:
-                for index, branch_message in enumerate(_branch_non_system(branch_wire)):
-                    if _anchor_text(branch_message) == anchor[:_ANCHOR_TEXT_CHARS]:
-                        recorded = min(recorded, index)
-                        break
+            def rebased(count: int, anchor) -> int:
+                if isinstance(anchor, str) and anchor:
+                    for index, branch_message in enumerate(_branch_non_system(branch_wire)):
+                        if _anchor_text(branch_message) == anchor[:_ANCHOR_TEXT_CHARS]:
+                            return min(count, index)
+                return count
+
+            recorded = rebased(recorded, truncation.get("boundary_anchor"))
+            count = truncation.get("boundary_thoughts")
+            thoughts.append(
+                rebased(count, truncation.get("boundary_thoughts_anchor"))
+                if type(count) is int and count > 0
+                else 0
+            )
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
@@ -2754,6 +2789,8 @@ def _sticky_compaction_details(
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
+            if min(thoughts):
+                recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
     except Exception:
         return 0, False, False
@@ -2874,6 +2911,8 @@ def _archive_and_recall(
             for message in evicted_messages(before, fitted)
             if not goes_on_from_notes(message)
         ]
+        if not gone and not force_recall:
+            return result
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -3612,9 +3651,9 @@ def _template_replays_past_thought(
     template: str,
     preserve_thinking: Optional[bool],
     tool_turn: bool = False,
-) -> bool:
-    """Whether a past turn's reasoning reaches the render (None: the argument is left out); Gemma 4
-    keeps only tool-call turns'."""
+) -> Optional[bool]:
+    """Whether a past turn's reasoning reaches the render, or None if it cannot be rendered.
+    A None ``preserve_thinking`` leaves the argument out. Gemma 4 keeps only tool-call turns'."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
@@ -3641,17 +3680,38 @@ def _template_replays_past_thought(
             **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
         )
     except Exception:
-        return False
+        return None
     return marker in rendered
 
 
-def _template_preserve_thinking_default(template: str) -> bool:
-    """Whether ``template`` keeps earlier thoughts unless preserve_thinking is off."""
-    return any(
-        _template_replays_past_thought(template, None, tool_turn)
-        and not _template_replays_past_thought(template, False, tool_turn)
+def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bool:
+    template = _rendered_chat_template(backend)
+    if not getattr(backend, "_supports_preserve_thinking", False):
+        preserve_thinking = None
+    elif preserve_thinking is None:
+        preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
+    if not template:
+        return True
+    shown = {
+        _template_replays_past_thought(template, preserve_thinking, tool_turn)
         for tool_turn in (False, True)
-    )
+    }
+    if True in shown or shown == {None}:
+        return True
+    # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
+    return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
+
+
+def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
+    """Whether ``template`` keeps earlier thoughts by default; without ``own``, also once the switch is on."""
+
+    def keeps(asked: Optional[bool], tool_turn: bool) -> bool:
+        return bool(
+            _template_replays_past_thought(template, asked, tool_turn)
+            and not _template_replays_past_thought(template, False, tool_turn)
+        )
+
+    return keeps(None, False) or keeps(None, True) or (not own and keeps(True, False))
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -4055,7 +4115,7 @@ _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
 _VULKAN_LARGE_APU_NAME_RE = re.compile(
-    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+    r"8065S|8060S|8050S|8040S|Strix[ _]Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
 )
 
 
@@ -4869,12 +4929,13 @@ def detect_reasoning_flags(
             flags["reasoning_always_on"] = True
             _log(f"{prefix}model always reasons (<think> tags in template)")
 
-    # An independent kwarg that keeps prior thoughts; its default is the template's own.
+    # On wherever it works: a model that cannot see its earlier thoughts works them out again.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = isinstance(
-            tpl, str
-        ) and _template_preserve_thinking_default(tpl)
+        on = isinstance(tpl, str) and _template_preserve_thinking_default(tpl)
+        flags["preserve_thinking_default"] = on
+        if on and not _template_preserve_thinking_default(tpl, own = True):
+            flags["adds_earlier_thoughts"] = True
         _log(f"{prefix}model supports preserve_thinking")
 
     from core.inference.template_capabilities import template_supports_tools
@@ -5297,7 +5358,8 @@ def _cached_candidate_matches_revision_size(
     paths = [main, *shards]
     try:
         from huggingface_hub import get_paths_info
-        infos = list(
+        from utils.models.model_config import scoped_paths_info
+        infos = scoped_paths_info(repo_id, hf_token, snap.name, paths) or list(
             call_hub_with_anonymous_retry(
                 get_paths_info,
                 hf_token,
@@ -15028,22 +15090,34 @@ def _hip_hc_prompt_fuse_env(
 # faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.0
+# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%. Never on WSL2: an RTX 5090 was throttled
+# as often as with polling and read prompts 5% slower.
+_CUDA_HOST_SYNC_MAX_CPUS = 0.5
 
 
-def _hip_host_sync_env(
+def _host_sync_env(
     env: Mapping[str, str],
     *,
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is at most
-    ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
-    if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
-        lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
-    ):
+    if _CUDA_HOST_SYNC_ENV in env:
+        return None
+    limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS}
+    if not _is_wsl():
+        limits["cuda"] = _CUDA_HOST_SYNC_MAX_CPUS
+    limit = next(
+        (
+            cpus
+            for backend, cpus in limits.items()
+            if _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS[backend], _CUDA_HOST_SYNC_ENV)
+        ),
+        None,
+    )
+    if limit is None:
         return None
     quota = cpu_quota() if callable(cpu_quota) else cpu_quota
-    if quota is None or not 0 < quota <= _HIP_HOST_SYNC_MAX_CPUS:
+    if quota is None or not 0 < quota <= limit:
         return None
     return {**env, _CUDA_HOST_SYNC_ENV: "block"}
 
@@ -15334,7 +15408,7 @@ _QWEN4_PROMPT_ROOM = {
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    """Only for the launches it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
@@ -15342,7 +15416,7 @@ def _qwen4_prompt_room_env(
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
@@ -16537,6 +16611,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
+# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16549,12 +16625,28 @@ def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> 
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
 
 
+def _hip_prompt_kernels_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Resident, or placed by --fit: an install without ROCm torch plans Strix Halo that way."""
+    return _hip_prompt_kernels_resident([*cmd, "--fit", "off"], env)
+
+
 def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
 def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
+
+
+def _hip_prompt_gfx11_f16_kv(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if sys.platform != "win32":
+        return _hip_prompt_kernels_f16_kv(cmd, env)
+    return (
+        arch in _HIP_PROMPT_GFX11_WINDOWS
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
 
 
 # Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
@@ -16574,7 +16666,7 @@ _HIP_PROMPT_GFX11_MOE = {
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     width, experts = _HIP_PROMPT_GFX11_MOE[arch][0]
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _argv_gguf_ints_match(
+    return _hip_prompt_gfx11_f16_kv(arch, cmd, env) and _argv_gguf_ints_match(
         cmd, env, {f"{arch}.embedding_length": width, f"{arch}.expert_count": experts}
     )
 
@@ -17436,7 +17528,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_prompt_kernels_f16_kv,
+        when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
         gpu_only = True,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
@@ -17497,7 +17589,7 @@ _PIN_OPT_INS = (
                 _HIP_PROMPT_GFX11_ENV,
                 *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
             ),
-            when = _hip_prompt_kernels_f16_kv,
+            when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
             gpu_only = True,
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
@@ -17531,6 +17623,18 @@ _PIN_OPT_INS = (
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
+    ),
+    # Spilled Inkling-2-Mini, 16 GB cards: a new short chat's first word takes 0.76x to 0.91x the time. Not with the whole model
+    # on the card, where the next turn takes 1.07x (RTX 5090), and not on Windows (not measured).
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = lambda: sys.platform.startswith("linux"),
+        value = "64",
+        gpu_only = True,
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
@@ -17567,6 +17671,29 @@ _PIN_OPT_INS = (
         # not gpu_only: a chat-only install plans this APU without a GPU count
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
+    # The expert types keep the dense Gemma 4 sizes out; Qwen4-35B-A3B and Qwen3.8-27B gained nothing.
+    _PinOptIn(
+        "GGML_HIP_MMQ_F16_WMMA",
+        "UNSLOTH_HIP_MMQ_F16_WMMA",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = _hip_prompt_kernels_fitted,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
+    # llama.cpp uses it only for batches of 64+ tokens.
+    _PinOptIn(
+        "GGML_VK_SITU",
+        "UNSLOTH_VK_SITU",
+        ("libggml-vulkan.so*", "ggml-vulkan.dll"),
+        _INKLING2_ARCHS,
+        backends = frozenset({"vulkan"}),
+        when = _argv_fully_gpu_resident,
+        host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
@@ -17742,7 +17869,20 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
+        host = _x86_64_linux_or_windows,
+        value = "25",
+    ),
+    # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"rocm", "unified", "vulkan"}),
+        single_gpu = False,
+        when = _several_slots,
         host = _x86_64_linux,
+        hip_archs = frozenset({"gfx1151"}),
         value = "25",
     ),
     _PinOptIn(
@@ -20310,6 +20450,8 @@ class LlamaCppBackend:
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
+        # On by Studio alone: neither the user, the template nor llama.cpp would keep them.
+        self._adds_earlier_thoughts: bool = False
         self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
         self._cache_type_kv: Optional[str] = None
@@ -21460,6 +21602,8 @@ class LlamaCppBackend:
         )
         if not (getattr(self, "_supports_preserve_thinking", False) and replays):
             return messages
+        if preserve_thinking is None and getattr(self, "_adds_earlier_thoughts", False):
+            return messages
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
@@ -21507,6 +21651,29 @@ class LlamaCppBackend:
         if not answered:
             return preserve_thinking
         return True if self._empty_think_replays_with_preserve() else preserve_thinking
+
+    def _with_thoughts_that_fit(self, payload: dict) -> dict:
+        kwargs = payload.get("chat_template_kwargs") or {}
+        if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
+            return payload
+        from core.inference.checkpoint import _has_image
+
+        window, messages = self._effective_context_length, payload["messages"]
+        if not window or not any(message.get("reasoning_content") for message in messages):
+            return payload
+        kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
+        # No token of a text is shorter than a character of this, so a short request is not counted.
+        fits = (
+            not any(map(_has_image, messages)) and len(json.dumps([messages, tools])) <= window // 2
+        )
+        try:
+            fits = fits or self._count_prompt(messages, tools, kept) <= window // 2
+        except Exception:
+            logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
+        if fits:
+            messages = self._without_promoted_thought_echo(messages, True)
+            return {**payload, "messages": messages, "chat_template_kwargs": kept}
+        return {**payload, "chat_template_kwargs": {**kwargs, "preserve_thinking": False}}
 
     def _empty_think_probe_key(self) -> tuple:
         return (
@@ -37692,6 +37859,7 @@ class LlamaCppBackend:
         self._reasoning_default = True
         self._supports_preserve_thinking = False
         self._preserve_thinking_default = False
+        self._adds_earlier_thoughts = False
         self._reasoning_effort_default = None
         self._supports_tools = False
         self._n_layers = None
@@ -43040,6 +43208,7 @@ class LlamaCppBackend:
                 child_gpu_physical_ids is not None and not child_gpu_physical_ids
             )
 
+        @functools.cache  # _pin_hip_arch asks once per row
         def _pin_backend() -> str:
             if cpu_only:
                 return "cpu"
@@ -43056,6 +43225,10 @@ class LlamaCppBackend:
             return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
 
         def _pin_hip_arch() -> Optional[str]:
+            if _pin_backend() == "vulkan":
+                names = [str(r.get("name") or "") for r in self._run_vulkan_probe(cmd[0])]
+                lone = len(names) == 1 and _VULKAN_LARGE_APU_NAME_RE.search(names[0])
+                return "gfx1151" if lone else None
             ids = child_gpu_physical_ids
             if ids is not None and len(ids) == 1:
                 gfx = self._rocm_arch_by_physical_id().get(ids[0])
@@ -57447,22 +57620,38 @@ class LlamaCppBackend:
                         "enable_thinking",
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
-                # An explicit --[no-]reasoning-preserve beats the template's default: llama.cpp
-                # applies this kwarg after that flag, so it would otherwise undo it (#15115).
+                self._adds_earlier_thoughts = False
+                # An explicit --[no-]reasoning-preserve beats the template: llama.cpp applies this kwarg after
+                # that flag, so it would otherwise undo it (#15115).
                 if self._supports_preserve_thinking:
                     # Studio's own --chat-template-file beats the env, the extras beat both.
                     _user_template = _user_chat_template(
                         extra_args, {} if _effective_template else env
                     )
+                    if _user_template is None:
+                        _user_template = chat_template_override
                     if _user_template is not None:
                         self._preserve_thinking_default = _template_preserve_thinking_default(
-                            _user_template
+                            _user_template, own = True
                         )
                     _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
                     if _preserve is not None:
                         self._preserve_thinking_default = _preserve
-                    # An always-on model is never told "off": left alone, llama.cpp keeps its thoughts.
-                    if reasoning_kw is not None or self._preserve_thinking_default:
+                    self._adds_earlier_thoughts = (
+                        self._preserve_thinking_default
+                        and reasoning_kw is not None
+                        and _user_template is None
+                        and _preserve is None
+                        and not _template_preserve_thinking_default(
+                            _rendered_chat_template(self) or "", own = True
+                        )
+                    )
+                    # An always-on model is told "off" only by the user: left alone, llama.cpp keeps its thoughts.
+                    if (
+                        reasoning_kw is not None
+                        or self._preserve_thinking_default
+                        or _user_template is not None
+                    ):
                         reasoning_kw = {
                             **(reasoning_kw or {}),
                             "preserve_thinking": self._preserve_thinking_default,
@@ -60640,7 +60829,7 @@ class LlamaCppBackend:
                         _hs_env = (
                             None
                             if _spawn_cpu_only
-                            else _hip_host_sync_env(
+                            else _host_sync_env(
                                 _attempt_env,
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cpu_quota = _cpu_quota,
@@ -60649,8 +60838,8 @@ class LlamaCppBackend:
                         if _hs_env is not None:
                             _attempt_env = _hs_env
                             logger.info(
-                                "ROCm: blocking host waits, the CPU quota is at most %g CPUs (%s=block; set it to default to keep polling).",
-                                _HIP_HOST_SYNC_MAX_CPUS,
+                                "Blocking host waits: the CPU quota is only %.2g CPUs (%s=block; set it to default to keep polling).",
+                                _cpu_quota() or 0.0,
                                 _CUDA_HOST_SYNC_ENV,
                             )
                         _ka_env = (
@@ -64762,6 +64951,7 @@ class LlamaCppBackend:
             self._reasoning_default = True
             self._supports_preserve_thinking = False
             self._preserve_thinking_default = False
+            self._adds_earlier_thoughts = False
             self._reasoning_effort_default = None
             self._supports_tools = False
             self._cache_type_kv = None
@@ -67492,6 +67682,7 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
+            payload = self._with_thoughts_that_fit(payload)
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
@@ -68831,6 +69022,12 @@ class LlamaCppBackend:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
+        if (
+            preserve_thinking is None
+            and context_overflow == "truncate_oldest"
+            and getattr(self, "_adds_earlier_thoughts", False)
+        ):
+            preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -68932,6 +69129,7 @@ class LlamaCppBackend:
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
+                    thoughts_first = _may_show_earlier_thoughts(self, preserve_thinking),
                     continue_final_message = continue_final_message,
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
@@ -68954,6 +69152,10 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                if truncation and truncation.pop("thoughts_off", False):
+                    preserve_thinking = False
+                    _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                    payload["chat_template_kwargs"] = _reasoning_kw
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -69797,6 +69999,12 @@ class LlamaCppBackend:
         if _incoming_digests is not None:
             messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
+        if (
+            preserve_thinking is None
+            and context_overflow == "truncate_oldest"
+            and getattr(self, "_adds_earlier_thoughts", False)
+        ):
+            preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -70106,8 +70314,22 @@ class LlamaCppBackend:
             )
 
         _document_shortened = False
+        _live_payload: dict = {}
 
         def _fit_with_document(messages, **fit):
+            nonlocal preserve_thinking, _reasoning_kw
+            fitted, truncation = _fit_around_document(messages, **fit)
+            if truncation and truncation.pop("thoughts_off", False):
+                preserve_thinking = False
+                _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                # A respawn or a continuation sends a payload built before this fit once more.
+                _live_payload["chat_template_kwargs"] = {
+                    **(_live_payload.get("chat_template_kwargs") or {}),
+                    "preserve_thinking": False,
+                }
+            return fitted, truncation
+
+        def _fit_around_document(messages, **fit):
             nonlocal _document_shortened
             call_id = _document_call_id
             if _auto and _auto.get("long"):
@@ -70115,6 +70337,7 @@ class LlamaCppBackend:
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
             trims_reply = copy is not None and fit.pop("trims_reply", False)
+            fit["thoughts_first"] = _may_show_earlier_thoughts(self, preserve_thinking)
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
             kept = any(m.get("tool_call_id") == call_id for m in fitted)
             if copy is None or (kept and (not truncation or truncation.get("fits"))):
@@ -70511,6 +70734,7 @@ class LlamaCppBackend:
             """Evicts older turns from a continuation one eviction short, using the plain fit only, not the full preflight (which would archive and recall again)."""
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
+            _kept_thoughts = preserve_thinking
             try:
                 _fitted, _truncation = _fit_with_document(
                     list(candidate),
@@ -70538,7 +70762,7 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return None
+                return _fitted if preserve_thinking is not _kept_thoughts else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -70668,23 +70892,28 @@ class LlamaCppBackend:
                 # The rest of a long thought would fill the room the next reply needs.
                 if thought.strip():
                     message["reasoning_content"] = thought_tail(thought, window // 4)
-                return [message, *turn.results]
+                grown = list(conversation)
+                append_assistant_turn(grown, message, continue_final_message = continue_final_message)
+                if in_short:
+                    grown[-1] = ends_of_own_text(grown[-1])
+                return grown[:-1], [grown[-1], *turn.results]
 
             opening = [m for m in conversation if m.get("role") in ("system", "developer")]
             opening += [m for m in conversation if m.get("role") == "user"][-1:]
-            try:
-                least = _fit_count_tokens(
-                    [*opening, *_turn(_reply_room.tokens)], safe_tools, _round_reasoning_kw()
-                )
-            except Exception:
-                logger.debug("cut call: prompt count failed", exc_info = True)
-                return None
-            if least + _reply_floor(window) > window:
-                return None
-            message, *results = _turn(min(_reply_room.tokens, window - least))
-            grown = list(conversation)
-            append_assistant_turn(grown, message, continue_final_message = continue_final_message)
-            return [*grown, *results]
+            for in_short in (False, True):
+                try:
+                    least = _fit_count_tokens(
+                        [*opening, *_turn(_reply_room.tokens)[1]],
+                        safe_tools,
+                        _round_reasoning_kw(),
+                    )
+                except Exception:
+                    logger.debug("cut call: prompt count failed", exc_info = True)
+                    return None
+                if least + _reply_floor(window) <= window:
+                    before, turn = _turn(min(_reply_room.tokens, window - least))
+                    return [*before, *turn]
+            return None
 
         def _end_cut_cards(cards, results = ()):
             said = {result.get("tool_call_id"): result["content"] for result in results}
@@ -71201,6 +71430,7 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
                 payload["chat_template_kwargs"] = _reasoning_kw
@@ -74626,6 +74856,7 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
         _budget = self._window_thinking_budget(
@@ -75432,6 +75663,9 @@ class LlamaCppBackend:
         cancel_event = None,
     ) -> int:
         """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
+        reasoning_kw = self._with_thoughts_that_fit(
+            {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
+        )["chat_template_kwargs"]
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,
@@ -75457,6 +75691,8 @@ class LlamaCppBackend:
     ) -> int:
         """Strict callers raise: the text-only fallback is an approximation, not a count; others get 0.
         ``on_prompt`` receives the rendered prompt the count priced."""
+        if counted_without_thoughts.get() and getattr(self, "_supports_preserve_thinking", False):
+            chat_template_kwargs = {**(chat_template_kwargs or {}), "preserve_thinking": False}
         if not self.is_loaded:
             if strict:
                 raise RuntimeError("llama-server is not loaded")
@@ -76105,6 +76341,7 @@ _binary_scan.register(
             _CUDA_MMQ_PREC_ENV,
             _CUDA_MOE_REDUCE_INPLACE_ENV,
             _CUDA_MOE_SCALE_REDUCE_ENV,
+            _CUDA_HOST_SYNC_ENV,
             _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
             "GGML_CUDA_KV_RESIDENT",
         )

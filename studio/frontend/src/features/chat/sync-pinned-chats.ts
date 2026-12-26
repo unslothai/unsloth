@@ -23,13 +23,13 @@ import { isRetryablePinError } from "./utils/settings-retry";
 import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
 function scope(): string {
-  // Desktop's backend port changes between launches of the same installation.
+  // Desktop's backend port varies per launch.
   const server = isTauri
     ? window.location.origin
     : getApiBase() || window.location.origin;
   let mark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
   if (!mark) {
-    // Pre-mark sessions get one on token refresh, stranding the journal: set it now.
+    // Set now: a mark added later strands the journal.
     mark = createNavigationNonce();
     localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
   }
@@ -40,7 +40,7 @@ function createRuntime(sessionScope: string) {
   const controller = new AbortController();
   const journal = createPinnedChatsJournal(localStorage, sessionScope);
   const legacy = readLegacyPinnedChatIds(localStorage);
-  // Re-sent every refresh: legacy import may create rows later; tombstones keep unpins.
+  // Re-sent each refresh: legacy import may create rows later.
   const readLegacy = () => legacy;
   const api = createChatPinsApi(controller.signal);
   const transport = createPinnedChatsTransport({
@@ -110,7 +110,6 @@ export async function refreshPinnedChats(): Promise<void> {
   await runtime.refresh();
 }
 
-/** Unmount retains durable work; sign-out/account changes explicitly discard it. */
 export function resetPinnedChats({
   clearPending = false,
 }: { clearPending?: boolean } = {}): void {

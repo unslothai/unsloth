@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors the backend's order (pinned, then newest or manual key) so a click lands instantly. */
-
 export const GALLERY_CHANGED_EVENT = "unsloth:gallery-changed";
 
 export type GalleryKind = "images" | "videos" | "audio";
 
-/** Both pages stay mounted and load only on mount, so a restore from Settings needs this. */
 export function notifyGalleryChanged(kind: GalleryKind): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(GALLERY_CHANGED_EVENT, { detail: { kind } }));
 }
 
-/** Calls back when kind changed elsewhere. Returns an unsubscriber. */
 export function subscribeGalleryChanged(kind: GalleryKind, onChanged: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: Event) => {
@@ -26,13 +22,12 @@ export function subscribeGalleryChanged(kind: GalleryKind, onChanged: () => void
 
 export const ARCHIVE_CHANGED_EVENT = "unsloth:archive-changed";
 
-/** Archived shelf changed; kept apart from the gallery event so a delete skips the refetch. */
+/** Kept apart from the gallery event so a delete skips the refetch. */
 export function notifyArchiveChanged(kind: GalleryKind): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(ARCHIVE_CHANGED_EVENT, { detail: { kind } }));
 }
 
-/** Calls back when the archive of `kind` changed elsewhere. Returns an unsubscriber. */
 export function subscribeArchiveChanged(kind: GalleryKind, onChanged: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: Event) => {
@@ -43,17 +38,15 @@ export function subscribeArchiveChanged(kind: GalleryKind, onChanged: () => void
   return () => window.removeEventListener(ARCHIVE_CHANGED_EVENT, handler);
 }
 
-/** The two fields these helpers care about; both gallery record types structurally satisfy it. */
 export interface FlaggableItem {
   id: string;
   pinned?: boolean;
   archived?: boolean;
-  /** Epoch seconds (drag key, else file mtime). */
+  /** Epoch seconds. */
   order_at?: number | null;
   created_at: number | string;
 }
 
-/** Images store seconds, videos an ISO string. */
 function orderKey(item: FlaggableItem): number {
   return item.order_at ?? creationTime(item);
 }
@@ -68,7 +61,7 @@ function newestFirst<T extends FlaggableItem>(a: T, b: T): number {
   return orderKey(b) - orderKey(a);
 }
 
-/** Pins keep arrival order, since the client never sees pin time; justPinnedId leads. */
+/** Pins keep arrival order: the client never sees pin time. */
 export function sortGalleryItems<T extends FlaggableItem>(items: T[], justPinnedId?: string): T[] {
   const pinned = items.filter((i) => i.pinned);
   const rest = items.filter((i) => !i.pinned);
@@ -80,13 +73,11 @@ export function sortGalleryItems<T extends FlaggableItem>(items: T[], justPinned
   return [...pinned, ...rest];
 }
 
-/** Archiving is `removeGalleryItem`, not this. */
 export function applyPin<T extends FlaggableItem>(items: T[], id: string, pinned: boolean): T[] {
   const next = items.map((i) => (i.id === id ? { ...i, pinned } : i));
   return sortGalleryItems(next, pinned ? id : undefined);
 }
 
-/** Between pins it pins, between unpinned it unpins, boundary keeps it; no-op returns items. */
 export function moveGalleryItem<T extends FlaggableItem>(
   items: T[],
   id: string,
@@ -110,7 +101,7 @@ export function moveGalleryItem<T extends FlaggableItem>(
   return [...rest.slice(0, at), { ...moved, pinned }, ...rest.slice(at)];
 }
 
-/** In a filtered view hidden neighbours would decide the pin, so keep the shown state. */
+/** In a filtered view hidden neighbours must not decide the pin. */
 export function scopedMoveAfterId<T extends FlaggableItem>(
   items: T[],
   inView: (item: T) => boolean,
@@ -139,7 +130,6 @@ export function pinnedOrder<T extends FlaggableItem>(items: T[]): string[] {
   return items.filter((i) => i.pinned).map((i) => i.id);
 }
 
-/** applyPin(..., true) would promote it; ids not in order score -1, so the newest pin leads. */
 export function restorePinOrder<T extends FlaggableItem>(
   items: T[],
   id: string,
@@ -153,19 +143,15 @@ export function restorePinOrder<T extends FlaggableItem>(
   return [...pinned, ...rest];
 }
 
-/** Drops any a concurrent load already brought in. */
 export function mergeGenerated<T extends FlaggableItem>(items: T[], fresh: T[]): T[] {
   const known = new Set(items.map((i) => i.id));
   return sortGalleryItems([...fresh.filter((i) => !known.has(i.id)), ...items]);
 }
 
-/** Bounds a recovery probe so a huge pin count cannot scan the gallery. */
 export const NEW_RECORD_PROBE_MAX_PAGES = 5;
 
-/** Lost-response POST reached the server; the record is the first UNPINNED row, not row 0. */
 export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
-  /** An all-pinned window with pages behind cannot judge: every unpinned row is unfamiliar. */
   canJudgeUnpinned: boolean;
   newestCreatedAt?: number;
 }
@@ -189,8 +175,7 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
   };
 }
 
-// Paging during a pending POST can reveal older records with the same seed as
-// the current compare cell. Dragging changes order_at, but never created_at.
+// Paging can reveal older same-seed records; dragging changes order_at, not created_at.
 export function recoveredGalleryItems<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
   items: T[],
@@ -210,12 +195,10 @@ export async function hasUnknownRecord<T extends FlaggableItem>(
   pageSize: number,
   maxPages: number = NEW_RECORD_PROBE_MAX_PAGES,
 ): Promise<boolean> {
-  // Refuse to claim proof; the caller reports the submission error loudly.
   if (!baseline.canJudgeUnpinned) return false;
   for (let page = 0; page < maxPages; page += 1) {
     const { items, hasMore } = await fetchPage(page * pageSize);
     for (const record of items) {
-      // A saved record is never pinned, so an unfamiliar pin is not evidence.
       if (record.pinned) continue;
       return !baseline.knownIds.has(record.id);
     }
@@ -224,10 +207,8 @@ export async function hasUnknownRecord<T extends FlaggableItem>(
   return false;
 }
 
-/** Dropped once a key goes idle so the map stays small. */
 const queues = new Map<string, Promise<unknown>>();
 
-/** Click order per key; keys stay parallel. A rejection does not break the chain. */
 export function serializeById<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = queues.get(key);
   const run = previous ? previous.then(task, task) : task();
@@ -246,11 +227,9 @@ export function removeGalleryItem<T extends FlaggableItem>(items: T[], id: strin
   return items.filter((i) => i.id !== id);
 }
 
-/** Attempts a page fetch may make before giving up, so a burst of actions cannot spin it. */
 export const PAGE_MAX_ATTEMPTS = 4;
 
-/** For a GET that REPLACES the strip: a response snapshotted before a pin or archive would revert
- * it. Retries rather than fails; null after `maxAttempts` keeps the optimistic state. */
+/** Retries if a pin or archive races the GET; null means keep optimistic state. */
 export async function fetchWhileStable<T>(
   token: () => number,
   fetch: () => Promise<T>,
@@ -264,10 +243,7 @@ export async function fetchWhileStable<T>(
   return null;
 }
 
-/**
- * Archiving shortens the shelf mid-request, so a page at the old offset skips a record; count()
- * catches a drop, token() a mutation during it, and pending() the gap between those two.
- */
+/** Archiving mid-request shifts offsets and can skip records. */
 export async function fetchNextPage<T>(
   count: () => number,
   token: () => number,
@@ -286,7 +262,6 @@ export async function fetchNextPage<T>(
   return null;
 }
 
-/** Falls to a neighbour so the preview never blanks while items show; remaining excludes it. */
 export function nextSelectedId<T extends FlaggableItem>(
   remaining: T[],
   removedId: string,

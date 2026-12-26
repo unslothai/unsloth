@@ -5,7 +5,8 @@
 UNSLOTH_PARALLEL. Writes the losses, the first step's gradients and the trained adapter. argv: out dir, repo
 root, "sft" | "dpo" | "grpo", per-device batch size, architecture ("mm:<name>": the vision language model of that
 name in _tiny_mm.py, through FastModel), and as JSON what differs from eager float LoRA:
-four (4-bit base), full (no adapters), compile (Unsloth's block compile), gc ("unsloth"), args (trainer arguments)."""
+four (4-bit base), full (no adapters), compile (Unsloth's block compile), gc ("unsloth"), args (trainer arguments),
+save (the adapter through model.save_pretrained)."""
 
 import inspect
 import json
@@ -138,6 +139,8 @@ if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
 if not full:
     targets = "q_proj k_proj v_proj o_proj gate_proj up_proj down_proj".split()
+    if arch == "Phi3":
+        targets = "qkv_proj o_proj gate_up_proj down_proj".split()
     where = {} if own_layers else dict(target_modules = targets)
     if vlm:
         where = dict(finetune_vision_layers = False)
@@ -386,6 +389,13 @@ if compiled:
 else:
     trainer.train()
 compile_used = compile_counters.since(before)
+if run.get("save"):  # the files a user writes after training, from every rank
+    from unsloth.save import patch_saving_functions
+
+    patch_saving_functions(trainer.model)  # as every GPU load does
+    trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
+    if dist.is_initialized():
+        dist.barrier()
 is_tp = tp_native.is_tensor_parallel(trainer.model)
 if is_tp:
     state = tp_native.tp_full_state_dict(trainer.model, adapters_only = not full)

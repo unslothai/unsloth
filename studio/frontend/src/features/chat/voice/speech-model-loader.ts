@@ -49,7 +49,6 @@ export const useSpeechModelLoadsStore = create<SpeechModelLoadsState>()(
   ),
 );
 
-/** Thrown for auto read, which never loads a model: only a play click may. */
 export class SpeechModelNotLoadedError extends Error {
   constructor(label: string) {
     super(`${label} is not loaded. Press play on a message to load it.`);
@@ -85,7 +84,7 @@ function recipeFor(modelPath: string, variant: string | undefined): LoadRecipe {
     trust_remote_code: false,
     alongside: true,
     audio_device: cpu ? "cpu" : "auto",
-    // GGUF ignores audio_device: CPU placement is zero GPU layers, as the Audio page sends it.
+    // GGUF ignores audio_device: CPU placement is zero GPU layers.
     ...(cpu && (variant || GGUF_PATH.test(modelPath))
       ? { gpu_memory_mode: "manual" as const, gpu_layers: 0, speculative_type: "off" as const }
       : {}),
@@ -124,7 +123,7 @@ async function loadSpeechModel(
   }
 }
 
-/** The loaded id of a character's speech model; loads it first on a play click, never on auto read. */
+/** Loads on a play click, never on auto read. */
 export async function ensureSpeechModel(
   modelPath: string,
   variant: string | undefined,
@@ -140,7 +139,7 @@ export async function ensureSpeechModel(
     if (loaded) return loaded;
     throw new SpeechModelNotLoadedError(audioModelLabel(modelPath));
   }
-  // Registered before the first await so concurrent chunks share one load; not tied to the read's signal.
+  // Registered before the first await so chunks share one load; ignores the read's signal.
   const load = (async () =>
     (await findLoaded()) ??
     loadSpeechModel(modelPath, variant, audioModelLabel(modelPath)))().finally(
