@@ -224,3 +224,94 @@ def test_malformed_job_store_fails_closed(registry_db, signed_owner):
     with pytest.raises(ValueError, match = "Invalid runtime install jobs"):
         _reserve()
     assert studio_db.get_app_setting_object_strict(KEY) is None
+
+
+def test_managed_destination_rejects_overlap_before_creating_files(tmp_path):
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    with pytest.raises(ValueError, match = "overlap"):
+        jobs.prepare_managed_root(root, [root / "llama-runtime-profiles" / "models"])
+    assert not (root / "llama-runtime-profiles").exists()
+    dest = jobs.prepare_managed_root(root, [root / "llama.cpp", root / "cache"])
+    assert dest == root.resolve() / "llama-runtime-profiles"
+    assert dest.is_dir()
+
+
+def test_managed_destination_rejects_redirect(tmp_path):
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (root / "llama-runtime-profiles").symlink_to(outside, target_is_directory = True)
+    except OSError:
+        pytest.skip("Directory symlinks unavailable")
+    with pytest.raises(ValueError, match = "redirect"):
+        jobs.prepare_managed_root(root, [])
+    assert list(outside.iterdir()) == []
+
+
+def test_worker_lock_blocks_independent_owner_and_releases_on_exit(tmp_path):
+    import uuid
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    dest = jobs.prepare_managed_root(root, [])
+    identifier = str(uuid.uuid4())
+    with jobs.worker_lock(dest, identifier):
+        with ThreadPoolExecutor(max_workers = 1) as pool:
+            def competing():
+                with pytest.raises(RuntimeError, match = "worker"):
+                    with jobs.worker_lock(dest, identifier):
+                        pytest.fail("duplicate worker")
+            pool.submit(competing).result(timeout = 5)
+    with jobs.worker_lock(dest, identifier):
+        pass
+    with pytest.raises(ValueError, match = "job"):
+        with jobs.worker_lock(dest, "../escape"):
+            pass
+    assert not (root / "escape.lock").exists()
+
+
+def test_os_worker_lock_is_exclusive_between_processes_and_released_after_crash(tmp_path):
+    import subprocess
+    import sys
+    import uuid
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    dest = jobs.prepare_managed_root(root, [])
+    identifier = str(uuid.uuid4())
+    # Only an isolated Python test helper launches; never a runtime or model.
+    child = """
+import os, sys
+from pathlib import Path
+from utils.prebuilt.runtime_install import worker_lock
+try:
+    with worker_lock(Path(sys.argv[1]), sys.argv[2]):
+        os._exit(0)
+except RuntimeError:
+    os._exit(17)
+"""
+    args = [sys.executable, "-X", "utf8", "-B", "-c", child, str(dest), identifier]
+    kwargs = dict(capture_output = True, timeout = 30, creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with jobs.worker_lock(dest, identifier):
+        result = subprocess.run(args, **kwargs)
+        assert result.returncode == 17, result.stderr.decode(errors = "replace")
+    result = subprocess.run(args, **kwargs)
+    assert result.returncode == 0, result.stderr.decode(errors = "replace")
+    # The child deliberately exited without unwinding its context manager.
+    with jobs.worker_lock(dest, identifier):
+        pass
+
+
+def test_network_managed_root_is_rejected_before_any_creation(tmp_path, monkeypatch):
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    monkeypatch.setattr(jobs.profiles, "_network_mount", lambda _: True)
+    with pytest.raises(ValueError, match = "local"):
+        jobs.prepare_managed_root(root, [])
+    assert list(root.iterdir()) == []

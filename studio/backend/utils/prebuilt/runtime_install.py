@@ -11,9 +11,14 @@ and atomic activation are deliberately not exposed by this foundation.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
+import stat
+import sys
 import uuid
 from datetime import datetime, timezone
 
@@ -234,3 +239,121 @@ def advance_job(job_id, expected_sequence, phase):
     record["sequence"] += 1
     _write(stored, jobs)
     return _public(record)
+
+
+def _unredirected_directory(path: Path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        or path.resolve(strict = True) != path):
+        raise ValueError("Managed runtime directory is redirected or unsafe")
+    return info
+
+
+def _local_volume(root: Path):
+    if str(root).startswith(("\\\\", "//")) or profiles._network_mount(root):
+        raise ValueError("Managed runtime destination must be local")
+    if os.name == "nt":
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(str(root.anchor)) != 3:
+            raise ValueError("Managed runtime volume is not verified local fixed storage")
+    elif sys.platform.startswith("linux"):
+        # Only admit a recognized local filesystem. Unknown or remote mounts
+        # must not be treated as providing reliable cross-process locks.
+        try:
+            lines = Path("/proc/self/mountinfo").read_text(encoding = "utf-8").splitlines()
+            best = (-1, "")
+            for line in lines:
+                left, separator, right = line.partition(" - ")
+                fields = left.split()
+                if not separator or len(fields) < 5 or not right:
+                    continue
+                mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+                if root.is_relative_to(Path(mount)) and len(mount) > best[0]:
+                    best = (len(mount), right.split()[0].lower())
+            if best[1] not in {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "overlay", "tmpfs"}:
+                raise ValueError("Managed runtime volume cannot be verified local")
+        except OSError:
+            raise ValueError("Managed runtime volume cannot be verified") from None
+    else:
+        # Add another platform only with a verified local-volume classifier.
+        raise ValueError("Managed runtime volume is unsupported")
+
+
+def prepare_managed_root(studio_directory, protected_roots):
+    """Create only the app-owned child; caller supplies reviewed stock/model/manual roots.
+
+    Stock discovery roots and existing cache/manual settings must be collected
+    by the production caller before any write. No caller-provided install name.
+    """
+    studio = Path(studio_directory)
+    if not studio.is_absolute():
+        raise ValueError("Managed runtime destination must be absolute")
+    studio = studio.resolve(strict = True)
+    _unredirected_directory(studio)
+    _local_volume(studio)
+    root = studio / "llama-runtime-profiles"
+    for raw in protected_roots:
+        protected = Path(raw)
+        if not protected.is_absolute():
+            raise ValueError("Protected runtime destination cannot be verified")
+        protected = protected.resolve(strict = False)
+        if root.is_relative_to(protected) or protected.is_relative_to(root):
+            raise ValueError("Managed runtime destination would overlap protected storage")
+    if root.is_symlink() or root.resolve(strict = False) != root:
+        raise ValueError("Managed runtime directory is redirected or unsafe")
+    root.mkdir(mode = 0o700, exist_ok = True)
+    _unredirected_directory(root)
+    return root
+
+
+@contextmanager
+def worker_lock(root: Path, job_id: str):
+    """Nonblocking OS lock; no lock-file delete and no stale PID takeover.
+
+    The caller must already have validated the private root, then re-read the
+    durable job state under this lock before work or recovery. Close releases
+    ownership even after a process dies. Unsupported locks fail closed.
+    """
+    if not profiles._uuid_key(job_id):
+        raise ValueError("Invalid runtime job ID")
+    root = Path(root)
+    if not root.is_absolute() or root.name != "llama-runtime-profiles":
+        raise ValueError("Invalid managed runtime root")
+    _unredirected_directory(root)
+    _local_volume(root)
+    lock_dir = root / "locks"
+    lock_dir.mkdir(mode = 0o700, exist_ok = True)
+    _unredirected_directory(lock_dir)
+    path = lock_dir / (job_id + ".lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    # Check existing aliases before opening; do not truncate existing files.
+    try:
+        prior = path.lstat()
+    except FileNotFoundError:
+        prior = None
+    if prior is not None and (not stat.S_ISREG(prior.st_mode) or prior.st_nlink != 1 or
+        getattr(prior, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+        raise ValueError("Unsafe runtime worker lock path")
+    fd = os.open(path, flags, 0o600)
+    try:
+        actual, current = os.fstat(fd), path.lstat()
+        if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1 or
+            (actual.st_dev, actual.st_ino) != (current.st_dev, current.st_ino) or
+            getattr(current, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            raise ValueError("Unsafe runtime worker lock path")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            elif os.name == "posix":
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                raise OSError("Unsupported lock platform")
+        except (OSError, ImportError):
+            raise RuntimeError("Runtime worker lock is already held or unavailable") from None
+        yield
+    finally:
+        os.close(fd)
