@@ -125,6 +125,26 @@ def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
     )
 
 
+def test_a_failed_engine_download_is_named_instead_of_pytorchs_refusal(ryzen, monkeypatch):
+    ryzen(16)
+
+    def failed(**_):
+        sd_cpp_backend.note_native_start_failure("install", "the download was refused")
+
+    monkeypatch.setattr(r, "ensure_sd_server_binary", failed)
+    monkeypatch.setattr(r, "ensure_sd_cpp_binary", failed)
+    activated = []
+    monkeypatch.setattr(r, "_activate", lambda *a: activated.append(a))
+    with pytest.raises(ValueError, match = "the download was refused.*more memory than this PC"):
+        r.select_and_activate_engine(
+            detect_family(KLEIN[0]),
+            model_kind = "gguf",
+            gguf_filename = KLEIN[1],
+            outgrows_torch = _outgrows(KLEIN),
+        )
+    assert not activated
+
+
 def test_what_keeps_pytorch(ryzen, monkeypatch):
     ryzen(16, integrated = False)  # an 8 GB card
     assert _outgrows(KLEIN) is False

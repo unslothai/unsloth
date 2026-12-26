@@ -1067,11 +1067,14 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
-    if requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind):
+    if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
         failure = None if binary or server_binary else last_native_start_failure()
         detail = f" ({failure[1]})" if failure and not incapable_build else ""
-        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}{detail}.")
+        why = " and PyTorch needs more memory than this PC has" if outgrows_torch else ""
+        raise ValueError(
+            f"The native sd.cpp engine cannot load this model here: {reason}{detail}{why}."
+        )
     if before_fallback is not None:
         before_fallback()
     return _activate(ENGINE_DIFFUSERS, reason)
