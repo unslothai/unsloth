@@ -3950,7 +3950,6 @@ def _compile_toolchain_missing() -> Optional[str]:
 
 
 def _compile_switched_off() -> Optional[str]:
-    """Reason no compile can run here, or None: with fullgraph=True torch fails the first step instead of running eager."""
     try:
         from core._triton_guard import triton_off_reason
 
@@ -3972,7 +3971,7 @@ _COMPILE_FELL_BACK: list[bool] = []
 
 
 class _TrainingCompileGuard:
-    """Once one compile fails, blocks that have not run compiled go eager: suppress_errors does nothing with fullgraph=True."""
+    """Falls back to eager per block: suppress_errors does nothing with fullgraph=True."""
 
     def __init__(self, on_event) -> None:
         self.on_event = on_event
