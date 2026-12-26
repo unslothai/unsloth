@@ -631,6 +631,15 @@ def _both_names(names, live):
     return out
 
 
+def model_files(out):
+    """The weights of the export; a LoRA may lie beside them."""
+    return [
+        os.path.join(out, x)
+        for x in sorted(os.listdir(out))
+        if x.startswith("model") and x.endswith(".safetensors")
+    ]
+
+
 def names_of_the_source(model, folder, out):
     """`oneshot` always writes gate_proj, up_proj and down_proj: gives experts in `out` the source's names (w1, w3, w2)."""
     from safetensors.torch import load_file, save_file
@@ -649,7 +658,7 @@ def names_of_the_source(model, folder, out):
         return
     source = _loaded_names(model, _Files(folder).where)
     new = {}
-    paths = [os.path.join(out, x) for x in os.listdir(out) if x.endswith(".safetensors")]
+    paths = model_files(out)
     for path in paths:
         for name, key in _loaded_names(model, [entry[0] for entry in _entries(path)]).items():
             found = re.fullmatch(r"(.+\.\d+)\.(\w+)\.(\w+)", name)
@@ -688,12 +697,7 @@ def complete_ignore(model, folder, out):
 
 def lost_experts(model, out):
     """The expert stacks of `model` that nothing in `out` fills: a loader would leave random numbers in them."""
-    keys = [
-        entry[0]
-        for x in os.listdir(out)
-        if x.endswith(".safetensors")
-        for entry in _entries(os.path.join(out, x))
-    ]
+    keys = [entry[0] for path in model_files(out) for entry in _entries(path)]
     filled = set(_loaded_names(model, keys) or keys)
     joins = [x for x in transforms(model) if hasattr(x, "operations")]
     for name in [x for x in filled if re.search(r"\.0\.\w+\.weight(_packed)?$", x)]:
@@ -702,11 +706,11 @@ def lost_experts(model, out):
             if hit is not None:
                 filled.add(new)
                 break
+    # Transformers splits the stacks of Llama 4 itself for these files.
     lost = [
-        (type(module).__name__, f"{name}.{param}")
+        (kind, f"{name}.{param}")
         for name, module in expert_stacks(model)
-        if type(module).__name__
-        != "Llama4TextExperts"  # Transformers splits its stacks for these files
+        if (kind := type(module).__name__) != "Llama4TextExperts"
         for param, _ in module.named_parameters(recurse = False)
         if f"{name}.{param}" not in filled
     ]

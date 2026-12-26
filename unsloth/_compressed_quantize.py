@@ -790,7 +790,7 @@ def _empty_model(args, auto_model):
 def _refuse_lost_experts(model, out):
     lost = _shards().lost_experts(model, out)
     if lost:
-        for path in glob.glob(os.path.join(out, "*.safetensors")):
+        for path in _shards().model_files(out):
             os.remove(path)
         raise RuntimeError(
             f"Unsloth: Transformers would not find {len(lost)} expert weights in this export, for example {lost[0]}, and "
