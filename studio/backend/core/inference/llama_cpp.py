@@ -16560,13 +16560,14 @@ def _prompt_room_beside_others_env(
 ) -> dict[str, str]:
     """llama.cpp's prompt batches fill the card up to these limits, which cannot see other programs on a Windows AMD GPU either.
 
-    Without it an RX 9060 XT beside 1.6 GB was full to the last 27 MiB in a prompt, and the prompt did not end."""
-    keep = {_LM_POOL_ENV: int(_QWEN4_PROMPT_ROOM[_LM_POOL_ENV])}
+    Without it an RX 9060 XT beside 1.6 GB was full to the last 27 MiB, and a prompt had not ended after 18 minutes."""
+    keep = {name: int(mib) for name, mib in _QWEN4_PROMPT_ROOM.items()}
     if total_mib >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
         keep[_LM_GROW_FLOOR_ENV] = _LM_GROW_FLOOR_MIB
     out = {}
     for name, mib in keep.items():
-        if name in os.environ or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name):
+        libs = _GGML_GPU_LIB_GLOBS["hip"] if name == _CUDA_GRAPH_RESERVE_ENV else _LLAMA_LIB_GLOBS
+        if name in os.environ or not _lib_reads_env(lib_dir, libs, name):
             continue
         try:
             have = int(env.get(name) or 0)
