@@ -19164,7 +19164,10 @@ def _spill_mtp_floor(*, cached: bool = False, amd_vulkan: bool = False) -> float
 
 
 def _spill_mtp_below_floor(
-    resident_share: Optional[float], *, cached: bool = False, amd_vulkan: bool = False
+    resident_share: Optional[float],
+    *,
+    cached: bool = False,
+    amd_vulkan: bool = False,
 ) -> bool:
     return resident_share is not None and resident_share < _spill_mtp_floor(
         cached = cached, amd_vulkan = amd_vulkan
