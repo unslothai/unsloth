@@ -401,12 +401,20 @@ RULES = (
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
     Rule(
-        "ep x tp / pp",
-        "expert parallel with tensor / pipeline parallel",
-        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1),
-        "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of the "
-        "model (models/ep_native.py refuses the composition)",
-        "ep alone, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (tp / pp)",
+        "ep x pp",
+        "expert parallel with pipeline parallel",
+        lambda q: q.ep > 1 and q.pp > 1,
+        "expert parallel shards the experts over ranks that each run every layer (models/ep_native.py refuses the "
+        "composition)",
+        "ep alone, with tp, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (pp)",
+    ),
+    Rule(
+        "ep x tp x cp / fsdp2",
+        "expert parallel and tensor parallel with a third axis",
+        lambda q: q.ep > 1 and q.tp > 1 and (q.cp > 1 or q.fsdp2),
+        "the data parallel rows of tensor parallel ranks that share the experts are otherwise DDP-style replicas; no "
+        "run splits the rest of the model over them too",
+        "ep with tp, ep with cp, or ep with fsdp=1",
     ),
     Rule(
         "ep x fsdp2 x memory",
@@ -1198,6 +1206,24 @@ _MOE_PP2_COMPILED = (
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+# Multimodal families are trained on text.
+_EP_TP = "tests/test_ep_x_tp_gloo.py::test_matches_one_process"
+_EP_TP_CASES = {
+    "lora": "ep2_tp2-attention",
+    "lora+experts": "ep2_tp2|ep2_tp2-checkpointing|ep2_dp4_tp2",
+    "qlora": "ep2_tp2-4bit",
+}
+_EP_TP_WRAPPER = "tests/test_ep_x_tp_gloo.py::test_multimodal_families_match_one_process"
+_EP_TP_WRAPPER_CASES = {"lora": "attention", "lora+experts": "experts", "qlora": "4bit"}
+_EP_TP_FAMILIES = ("qwen3_moe", "gemma4", "qwen4_exp", "qwen4_moe")
+
+
+def _ep_tp_proof(family, precision):
+    if family == "qwen3_moe":
+        return f"{_EP_TP}[{_EP_TP_CASES[precision]}]"
+    return f"{_EP_TP_WRAPPER}[{family}-{_EP_TP_WRAPPER_CASES[precision]}]"
+
+
 _PP_DRIVER_MOE = (
     "tests/test_pp_driver_gloo.py::"
     "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
@@ -1676,6 +1702,27 @@ def _moe_cells():
                                     min_torch = BLOCK_COMPILE_TORCH if how == "block" else None,
                                 )
                             )
+                    if mode == "tp" and precision in _EP_TP_CASES and family in _EP_TP_FAMILIES:
+                        proof = _ep_tp_proof(family, precision)
+                        cells.append(
+                            Cell(
+                                name + ", two ranks, ep",
+                                {
+                                    **match,
+                                    "tp": (2,),
+                                    "dp": (2, 4),
+                                    "ep": (2, 4),
+                                    "pp": _ONE,
+                                    "cp": _ONE,
+                                    "fsdp2": (False,),
+                                    "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                                    "block_swap": (False,),
+                                },
+                                proof,
+                                proof,
+                                "eager: no compiled region",
+                            )
+                        )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}

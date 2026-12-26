@@ -142,7 +142,7 @@ def test_decode_plan_reruns_match_the_kernel(nested):
             got = utils.fast_gemv(X, q, s)
             want = gemv_nf4(X, *_args(q, s))
             assert torch.equal(got, want), (step, i)
-    if triton_launch._ENABLED:
+    if triton_launch._ENABLED and not triton_launch._HIP:
         assert all(getattr(s, "_unsloth_gemv_plan", None) for _, s in weights)
 
 
@@ -289,7 +289,7 @@ def test_planned_rows_are_reused_without_an_out(monkeypatch):
     utils = _utils_with_kernels()
     from unsloth.kernels import triton_launch
 
-    if not triton_launch._ENABLED:
+    if not triton_launch._ENABLED or triton_launch._HIP:
         pytest.skip("plans are kept only with the direct launcher (off on HIP)")
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 4)
     proj = _linear4bit(1024, 4096)
