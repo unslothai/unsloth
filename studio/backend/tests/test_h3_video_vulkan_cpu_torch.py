@@ -176,6 +176,103 @@ def test_a_refusal_the_free_ram_does_not_explain_is_not_tried_again_on_every_loa
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is True
 
 
+_MODULE_HELP = (
+    _HELP + "  --flash-attn   on|off|auto or module assignments, e.g. auto,te=off,vae=on\n"
+)
+
+
+def _flash_attn(pc, listing, tmp_path):
+    from core.inference.sd_cpp_args import (
+        SdCppVideoGenParams,
+        build_sd_cpp_server_command,
+        build_sd_cpp_video_command,
+    )
+
+    pipe = pc.load(listing)._state.pipe
+    binary = pipe.engine.binary
+    commands = [
+        build_sd_cpp_server_command(
+            binary, pipe.files, host = "127.0.0.1", port = 1, offload = list(pipe.offload_flags)
+        ),
+        build_sd_cpp_video_command(
+            binary,
+            pipe.files,
+            SdCppVideoGenParams(prompt = "a fox", width = 864, height = 480, num_frames = 124),
+            output_path = str(tmp_path / "clip.webm"),
+            offload = list(pipe.offload_flags),
+        ),
+    ]
+    values = [[c[i + 1] for i, f in enumerate(c) if f == "--flash-attn"] for c in commands]
+    assert values[0] == values[1] and not any("--diffusion-fa" in c for c in commands)
+    return pipe, values[0]
+
+
+@pytest.mark.parametrize(
+    "name,uma,cores,denoiser",
+    [
+        ("AMD Radeon RX 6950 XT", 0, "none", "auto"),
+        ("AMD Radeon RX 5700 XT (RADV NAVI10)", 0, "none", "auto"),
+        ("AMD Radeon RX 7900 XTX (RADV NAVI31)", 0, "KHR_coopmat", "on"),
+        ("AMD Radeon RX 9070 XT", 0, "KHR_coopmat", "on"),
+        ("AMD Radeon 8060S Graphics (RADV GFX1151)", 1, "KHR_coopmat", "on"),
+        ("AMD Radeon RX 6950 XT", 0, None, "on"),
+    ],
+)
+def test_the_engine_times_flash_attention_only_without_matrix_cores(
+    pc, monkeypatch, tmp_path, name, uma, cores, denoiser
+):
+    monkeypatch.setitem(globals(), "_HELP", _MODULE_HELP)
+    listing = _listing(name, uma)
+    if cores:
+        listing = listing.replace("bf16: 0 |", f"bf16: 0 | int dot: 1 | matrix cores: {cores}")
+    pipe, flash = _flash_attn(pc, listing, tmp_path)
+    assert flash == [f"off,diffusion={denoiser},te=auto"]
+    assert pipe.fit_inputs.plain_attn_bytes == ((2 << 30) if denoiser == "auto" else 0)
+
+
+def test_the_card_that_renders_decides_not_the_processors_own_graphics(pc, monkeypatch, tmp_path):
+    monkeypatch.setitem(globals(), "_HELP", _MODULE_HELP)
+    first, second, rest = BOTH.split("\n", 2)
+    listing = f"{first} matrix cores: none\n{second} matrix cores: KHR_coopmat\n{rest}"
+    assert _flash_attn(pc, listing, tmp_path)[1] == ["off,diffusion=on,te=auto"]
+    listing = f"{first} matrix cores: KHR_coopmat\n{second} matrix cores: none\n{rest}"
+    assert _flash_attn(pc, listing, tmp_path)[1] == ["off,diffusion=auto,te=auto"]
+
+
+def test_an_engine_without_module_flash_attention_keeps_the_old_flag(pc):
+    listing = RX5700.replace("bf16: 0 |", "bf16: 0 | matrix cores: none")
+    pipe = pc.load(listing)._state.pipe
+    assert "--diffusion-fa" in pipe.offload_flags and "--flash-attn" not in pipe.offload_flags
+    assert pipe.fit_inputs.plain_attn_bytes == 0
+
+
+def test_plain_attention_is_part_of_the_memory_estimate(monkeypatch):
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (64 << 30, 0))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *_a: (30 << 30, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *_a: 6 << 30)
+    spills = []
+    monkeypatch.setattr(
+        video_minimax_h3,
+        "h3_native_memory_fit",
+        lambda *_a, device_spill_bytes, **_k: spills.append(device_spill_bytes),
+    )
+    for extra in (0, 2 << 30):
+        inputs = video_minimax_h3.H3NativeFitInputs(
+            base_flags = (),
+            accelerator = "vulkan",
+            check_gtt = True,
+            gtt_pci_slot = None,
+            dit_bytes = 1,
+            te_bytes = 1,
+            vae_bytes = 1,
+            device_name = "Vulkan0",
+            pageable_offload = True,
+            plain_attn_bytes = extra,
+        )
+        video_minimax_h3.h3_native_live_fit(inputs, "auto", 5 << 30)
+    assert spills == [0, 1 << 30]
+
+
 def test_a_kept_vulkan_build_is_told_to_render_on_the_processor(pc, tmp_path):
     kept = tmp_path / "sd-vulkan" / "sd-cli"
     kept.parent.mkdir()

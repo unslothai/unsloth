@@ -10431,6 +10431,7 @@ class VideoBackend:
             sage_cuda_card_ok,
             sd_cpp_supports_sage_attn,
             sd_cpp_vulkan_device_is_uma,
+            sd_cpp_vulkan_lacks_matrix_cores,
         )
         from .sd_cpp_engine import SdCppEngine
         from .video_minimax_h3 import (
@@ -10779,6 +10780,15 @@ class VideoBackend:
         native_offload = with_h3_vae_tile_overlap(
             offload_flags(policy, vae_tiling = False, diffusion_fa = True, vae_on_cpu = False)
         )
+        # Without cooperative matrix flash attention can be several times slower than the plain path (RX 6950 XT, Windows).
+        timed_attn = (
+            native_device != "cpu"
+            and native_class == "vulkan"
+            and sd_cpp_vulkan_lacks_matrix_cores(binary, native_device_name)
+        )
+        if timed_attn:
+            native_offload = sd_cpp_args_mod.with_timed_flash_attn(native_offload, binary)
+            timed_attn = "--flash-attn" in native_offload
         # H3's DiT and encoder run out of memory in auto and fast unless --max-vram segments them.
         if "--max-vram" in graph_cut_options:
             native_offload += GRAPH_CUT_VRAM_FLAGS
@@ -10862,6 +10872,7 @@ class VideoBackend:
         if native_device != "cpu":
             from .video_minimax_h3 import (
                 H3_NATIVE_HOST_OVERHEAD_BYTES,
+                H3_NATIVE_PLAIN_ATTN_BYTES,
                 H3_NATIVE_RENDER_RUNNING_HINT,
                 H3NativeFitInputs,
                 h3_native_compute_bytes,
@@ -10902,6 +10913,7 @@ class VideoBackend:
                 if fit_accelerator == "metal"
                 else fit_accelerator == "cuda"
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
+                plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
@@ -10944,8 +10956,11 @@ class VideoBackend:
                     fit.refusal,
                 )
             if requested_mode == "auto" and (fit.refusal or fit.note):
-                resident_need = h3_native_resident_bytes(
-                    sum(_size(p) for p in resolved[:4]), small_w, small_h, small_frames
+                resident_need = (
+                    h3_native_resident_bytes(
+                        sum(_size(p) for p in resolved[:4]), small_w, small_h, small_frames
+                    )
+                    + native_fit_inputs.plain_attn_bytes
                 )
                 _flags, could_be_resident = h3_native_render_flags(
                     native_offload,
@@ -11075,7 +11090,7 @@ class VideoBackend:
                         offload_policy = policy,
                         vae_tiling = False,
                         memory_mode = requested_mode,
-                        attention_backend = "sage" if h3_sage else "flash",
+                        attention_backend = "sage" if h3_sage else "auto" if timed_attn else "flash",
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         resolved = build_resolved_record(
                             {
@@ -11101,9 +11116,11 @@ class VideoBackend:
                                 ),
                                 "attention_backend": (
                                     None,
-                                    "sage" if h3_sage else "flash",
+                                    "sage" if h3_sage else "auto" if timed_attn else "flash",
                                     "sd.cpp SageAttention (speed_mode=max)"
                                     if h3_sage
+                                    else "sd.cpp times flash attention on this card when it starts"
+                                    if timed_attn
                                     else "sd.cpp diffusion flash attention"
                                     + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
                                 ),
@@ -22146,7 +22163,9 @@ class VideoBackend:
                     for p in (files.diffusion_model, files.llm, files.vae, files.audio_vae)
                     if p
                 )
-                need = h3_native_resident_bytes(file_bytes, width, height, frames)
+                need = h3_native_resident_bytes(file_bytes, width, height, frames) + getattr(
+                    getattr(runtime, "fit_inputs", None), "plain_attn_bytes", 0
+                )
             except Exception:  # noqa: BLE001 -- unknown size keeps the committed offload
                 need = None
             free = None
