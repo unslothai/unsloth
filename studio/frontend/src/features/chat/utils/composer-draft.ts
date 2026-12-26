@@ -158,8 +158,8 @@ function storeMemoryOff(key: string): void {
 }
 
 /** Until the files are saved, a tab with the older ones can clear the choice, so Off is stored again after. */
-export async function saveDraftFiles(key: string, files: readonly File[]): Promise<void> {
-  await keepDraftFiles(key, files);
+export async function saveDraftFiles(key: string, files: readonly File[], save = keepDraftFiles): Promise<void> {
+  await save(key, files);
   if (draftMemoryIsOff(key)) keepDraftMemoryOff(key, true);
 }
 

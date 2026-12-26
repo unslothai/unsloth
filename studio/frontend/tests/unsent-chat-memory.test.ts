@@ -21,7 +21,7 @@ const calls = callsIn(composer);
 const compareCalls = callsIn(readSrc("features/chat/shared-composer.tsx"));
 const between = (from: string, to: string) => composer.slice(composer.indexOf(from), composer.indexOf(to, composer.indexOf(from)));
 const failedSend = ts.transpileModule(
-  `${between("    const { text: unsentText", "    reservationToken = reserve")} return ${between("() => {\n        justSentRef.current = null;", ",\n      usesLocalModel")}`,
+  `return ${between("(\n    { text: unsentText", ", [aui, composerIdentity")}`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 const later = setTimeout;
@@ -121,13 +121,14 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
         composerIdentity: "sent",
         threadListItemRemoteId: box.threadListItemRemoteId,
         draftKeyRef: { current: key() },
+        pasteDraftKeyRef: { current: pasteKey() },
         draftThreadIdRef: { current: box.draftThreadId },
         draftScopeRef: { current: box.incognito ? "temporary" : key() },
         INCOGNITO_DRAFT_SCOPE: "temporary",
         justSentRef: {},
         stillOnScreen: () => false,
       };
-      return new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
+      return new Function(...Object.keys(scope), failedSend)(...Object.values(scope))() as () => void;
     },
     fillSlot: async (link: string, text: string) => drafts.writeComposerDraft(drafts.composerDraftKey(link), text),
     shareWords: async (text: string) => {
@@ -686,7 +687,7 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   });
   const aui = { composer: () => ({ getState: () => ({ isEditing: true, attachments }) }) };
   Object.assign(window, { setTimeout, clearTimeout });
-  const view = open(() => (useDraftFiles(key, "scope", attachments.map(({ id }) => id).join(), () => {}), null));
+  const view = open(() => (useDraftFiles(key, "scope", attachments.map(({ id }) => id).join(), () => {}, () => {}), null));
   await view.settle();
   await old.keepDraftFiles(key, await first.draftFiles(key));
   let saved = () => {};
@@ -705,14 +706,15 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
     aui: { composer: () => ({ getState: () => ({ text: "", attachments: [{ file: new File(["x"], "sent.pdf", { lastModified: 1 }) }] }) }) },
     composerIdentity: "sent",
     draftKeyRef: { current: key },
+    pasteDraftKeyRef: { current: "pastes" },
     draftScopeRef: { current: key },
     INCOGNITO_DRAFT_SCOPE: "temporary",
     justSentRef: {},
     stillOnScreen: () => false,
-    pastedTextOf: () => undefined,
+    draftPasteOf: () => undefined,
     returnDraftMemoryOff: (slot: string) => first.keepDraftMemoryOff(slot, true),
   };
-  const fail = new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
+  const fail = new Function(...Object.keys(scope), failedSend)(...Object.values(scope))() as () => void;
   for (const tab of [first, old]) await tab.keepDraftFiles(key, []);
   saving = new Promise((done) => (saved = done));
   fail();

@@ -226,6 +226,10 @@ try:
 except ImportError:  # unsloth_zoo predates loading any architecture straight to host
     load_layers_to_host = None
 try:
+    from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
+except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
+    _block_swap_wrapper_bytes = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -12682,6 +12686,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Fake quantizes the frozen base weights during training to simulate post-training quantization."""
+    # https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700
     require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_
@@ -13336,6 +13341,16 @@ def refuse_block_swap_load(offload_layers, reason):
         )
         return 0
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
+
+
+TORCHAO_SWAP_NEEDS_ZOO = (
+    "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+    "(`pip install --upgrade unsloth_zoo`)."
+)
+
+
+def block_swap_takes_torchao():
+    return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
 
 
 def block_swap_load_device(device_map):
