@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After an update, versions that no environment has leave Studio's own uv cache. Real uv, tiny local wheels."""
-
 import base64
 import hashlib
 import importlib.util
@@ -103,7 +101,6 @@ class Studio:
 
 @pytest.fixture(params = ["hardlink", "copy"])
 def studio(tmp_path, request):
-    """copy: no second link to a file, as with the clones of macOS, XFS and Btrfs."""
     made = Studio(tmp_path, request.param)
     made.install("alpha==1.0", "beta==1.0")
     made.install("beta==1.0", into = made.side)
@@ -119,12 +116,10 @@ def test_only_the_version_that_nothing_has_goes(studio):
     assert "removed 1 old packages" in studio.clean()
     kept = ["alpha-2.0", "beta-1.0", "beta-2.0", "beta-3.0"]
     assert studio.cached() == kept
-    # uv 0.14 has one more link to each file in files-v0. It has to go too, or no space is free.
     assert not [
         p for p in studio.cache.glob("files-v*/**/*") if p.is_file() and p.stat().st_nlink == 1
     ]
     assert studio.clean() == ""
-    # uv agrees that the cache is whole, and can give back the version that went.
     studio.uv("cache", "prune")
     assert studio.cached() == kept
     studio.install("alpha==1.0")
@@ -141,7 +136,6 @@ def test_installed_packages_are_not_fetched_again(studio):
 
 @needs_uv
 def test_a_file_linked_from_anywhere_is_kept(studio, tmp_path):
-    """Windows replaces a loaded .pyd only while the cache holds a second link to it."""
     (old,) = [p for p in studio.cache.glob("archive-v*/*") if (p / "alpha-1.0.dist-info").exists()]
     os.link(old / "alpha" / "native.pyd", tmp_path / "loaded.pyd")
     assert studio.clean() == ""
@@ -175,7 +169,6 @@ def test_nothing_happens_while_uv_works(studio):
 )
 def test_a_cache_that_is_not_ours_to_clean(studio, env):
     if env.get("UV_CACHE_DIR"):
-        # The user's own cache, with the same old package in it.
         shutil.copytree(studio.cache, studio.home.parent / "elsewhere", symlinks = True)
         env = {"UV_CACHE_DIR": str(studio.home.parent / "elsewhere")}
     assert studio.clean(**env) == ""
@@ -238,7 +231,6 @@ def test_a_slow_search_does_not_use_up_the_time_to_remove(cleaner, tmp_path, mon
 
 
 def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
-    """files-v0 links every file once more, and equal files of two versions are one file."""
     cache, site = tmp_path / "cache" / "uv", tmp_path / "unsloth_studio" / "lib"
     store = cache / "files-v0" / "ab"
     store.mkdir(parents = True)
@@ -265,7 +257,6 @@ def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
     assert cleaner.clean(cache, [tmp_path]) == (1, 2000)
     assert sorted(os.listdir(store)) == ["own-2.0", "shared"]
     assert not versions["1.0"].exists()
-    # In use, in the store and in the version that stayed.
     assert {p.name: p.stat().st_nlink for p in site.glob("*.pyd")} == {
         "own.pyd": 3,
         "shared.pyd": 3,
@@ -312,7 +303,6 @@ def test_a_stop_at_any_moment_leaves_nothing_in_the_file_store(cleaner, tmp_path
             except Killed:
                 finished = False
         cleaner.clean(cache, [home])
-        # An empty folder may stay, but no file.
         assert not [path for path in cache.glob("*-v0/**/*") if path.is_file()], stop
         if finished:
             break

@@ -5489,7 +5489,7 @@ if { [ "${_SETUP_VENV_CHANGED:-false}" = true ] || [ "${UNSLOTH_SETUP_RERUN:-}" 
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/precompile_bytecode.py" </dev/null || true
 fi
 
-# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+# Versions that this update replaced stay in uv's cache for ever otherwise.
 if [ "$_LLAMA_ONLY" != "1" ] && [ "${_COLAB_NO_VENV:-false}" != true ] \
     && [ -x "$VENV_DIR/bin/python" ] && [ -f "$SCRIPT_DIR/clean_uv_cache.py" ]; then
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME" </dev/null || true
