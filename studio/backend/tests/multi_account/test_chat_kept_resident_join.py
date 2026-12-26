@@ -31,12 +31,16 @@ def test_public_gguf_is_joinable_without_taking_lifecycle_control(monkeypatch, a
     monkeypatch.setattr(model_slots, "slots", [slot])
     monkeypatch.setattr(model_slots, "loading", None)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
-    monkeypatch.setattr(account_access, "repo_is_public", lambda name, *args, **kwargs: name == repo)
+    monkeypatch.setattr(
+        account_access, "repo_is_public", lambda name, *args, **kwargs: name == repo
+    )
     monkeypatch.setattr(account_access, "cached_model_repo", lambda path: repo)
     monkeypatch.setattr(account_access, "model_allowed", lambda name: name == repo)
-    monkeypatch.setattr(inference, "_loaded_satisfies", lambda name: (
-        name == f"{repo}:Q4_K_M" and model_slots.routed_slot.get() is slot
-    ))
+    monkeypatch.setattr(
+        inference,
+        "_loaded_satisfies",
+        lambda name: (name == f"{repo}:Q4_K_M" and model_slots.routed_slot.get() is slot),
+    )
     monkeypatch.setattr(inference, "_serves_gguf_speech", lambda backend: False)
     monkeypatch.setattr(inference, "_active_gguf_intent", lambda *args, **kwargs: "intent")
     monkeypatch.setattr(inference, "_gguf_load_response", lambda *args, **kwargs: "already_loaded")
@@ -54,9 +58,10 @@ def test_public_gguf_is_joinable_without_taking_lifecycle_control(monkeypatch, a
 
         async def check_routing():
             assert await model_slots.route(f"{repo}:Q4_K_M", inference._loaded_satisfies) is slot
-            assert await model_slots.route(
-                f"{repo}:Q4_K_M", inference._loaded_satisfies, control = True
-            ) is None
+            assert (
+                await model_slots.route(f"{repo}:Q4_K_M", inference._loaded_satisfies, control = True)
+                is None
+            )
             response = await inference._unload_model_impl(
                 UnloadRequest(model_path = f"{repo}:Q4_K_M"), alice.username
             )

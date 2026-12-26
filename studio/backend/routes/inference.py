@@ -10766,7 +10766,10 @@ async def _reap_exited_workers() -> None:
 
 
 async def _route_to_extra_slot(
-    requested: Optional[str], touch: bool = True, *, control: bool = False
+    requested: Optional[str],
+    touch: bool = True,
+    *,
+    control: bool = False,
 ) -> Optional[_ExtraSlot]:
     """Routes to the kept model serving the requested name, if any; the primary wins a tie."""
     await _reap_exited_workers()
@@ -25616,7 +25619,8 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
                     scope = current_account_id()
                     if active_generations.snapshot(scope, only = extra.generations):
                         raise HTTPException(
-                            status_code = 409, detail = "Finish your requests before leaving this model."
+                            status_code = 409,
+                            detail = "Finish your requests before leaving this model.",
                         )
                     model_slots.leave(extra)
             return UnloadResponse(status = "unloaded", model = request.model_path)
@@ -26631,7 +26635,9 @@ async def get_status(current_subject: str, model: Optional[str] = None):
     response = await _slot_status(current_subject)
     if model is None and not isinstance(response, InferenceStatusResponse):
         # A hidden primary must not hide an instance the caller already joined.
-        joined = [candidate for candidate in model_slots.servable() if model_slots.is_joined(candidate)]
+        joined = [
+            candidate for candidate in model_slots.servable() if model_slots.is_joined(candidate)
+        ]
         for candidate in sorted(joined, key = lambda value: value.last_used, reverse = True):
             if model_slots.reserve(candidate):
                 slot = candidate

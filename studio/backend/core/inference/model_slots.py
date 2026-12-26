@@ -115,7 +115,11 @@ def servable() -> list[ExtraSlot]:
         return visible()
     account = current_account_id()
     filling = loading[0] if loading else None
-    return [slot for slot in slots if slot.account == account or (slot is not filling and is_joined(slot))]
+    return [
+        slot
+        for slot in slots
+        if slot.account == account or (slot is not filling and is_joined(slot))
+    ]
 
 
 def join(slot: ExtraSlot, epoch: int) -> bool:
