@@ -77,7 +77,7 @@ def _gemv_nf4_body(
     W = W.to(tl.pointer_type(tl.uint8))
     # A tile is dequantized once for M_ROWS rows; its M_GROUPS row groups run adjacently.
     pid = tl.program_id(0)
-    # Rows of this program's group that exist: the last group of a non-multiple M is partial.
+    # The last group of a non-multiple M is partial.
     rows_left = N_ROWS - (pid % M_GROUPS) * M_ROWS
     X += (pid % M_GROUPS) * M_ROWS * K
     OUT += (pid % M_GROUPS) * M_ROWS * OUT_STRIDE
@@ -655,14 +655,13 @@ def _gemv_config(N: int, K: int, blocksize: int, capability, words_ok: bool, for
 
 
 # Keyed by (capability, SMs): a 5090 shares (12, 0) but has 170 SMs, where larger programs may lose.
-# RTX 4060 Ti left out: whole models gained nothing.
 _ONE_ROW_CARDS = {((7, 5), 40), ((12, 0), 36)}
 _ONE_ROW_TILE = os.environ.get("UNSLOTH_NF4_ONE_ROW_TILE", "1") != "0"
 
 
 @functools.lru_cache(maxsize = None)
 def _one_row_tile(N, K, blocksize, card):
-    """(grid, BLOCK_N, BLOCK_K, num_warps) for one row on the cards it was timed on, or None for _gemv_config's."""
+    """(grid, BLOCK_N, BLOCK_K, num_warps), or None for _gemv_config's."""
     if card not in _ONE_ROW_CARDS or not _TRITON_37 or N <= 512 or K < 1024 or blocksize > 512:
         return None
     block_n, block_k = (8, 512) if K % 1024 and K < 4096 else (4, 1024)
@@ -690,7 +689,6 @@ _ROCM = is_rocm_torch(torch)
 def _rows_per_program(M, max_rows = None):
     """ROCm takes one row per program for M > 4: gfx1151 (Triton 3.6) gets two 3-row groups wrong."""
     if max_rows is not None and not _ROCM:
-        # The kernels unroll at most 8 rows per program.
         return max(min(M, max_rows, 8), 1)
     if M <= 4:
         return max(M, 1)
@@ -787,7 +785,6 @@ def _launch(
         ADD_OUT = add_out,
     )
     if not use_words:
-        # Even K skips the K masks; register gather replaces LUT loads.
         constexprs["EVEN_K"] = K % block_k == 0
         constexprs["LUT_MODE"] = _lut_mode(block_k)
     if kernel in _KERNELS:
@@ -904,7 +901,6 @@ def _out_writable(out, X, M, out_features):
 
 
 def _copy_rows(out, result):
-    # A taller out keeps its spare rows.
     dst = out if out.numel() == result.numel() else out[: result.shape[0]]
     if dst.numel() != result.numel():
         raise ValueError("Unsloth: gemv_nf4 out has the wrong shape")
@@ -974,7 +970,7 @@ def gemv_nf4(
         int(blocksize),
         blocksize2,
     )
-    # Triton launches on the current device's current stream, so only switch when X lives elsewhere.
+    # Triton launches on the current device's current stream.
     if X.device.index == _current_device():
         return _launch(*args)
     with torch.cuda.device(X.device):

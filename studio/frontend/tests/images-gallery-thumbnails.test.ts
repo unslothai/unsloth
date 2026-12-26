@@ -111,9 +111,14 @@ test("an image picked during a run takes the stage from the live preview until t
   assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
 });
 
-test("the spinner of a tile scrolled out of the strip does not run", () => {
-  const video = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
-  for (const source of [page, video]) {
-    assert.match(source, /\[content-visibility:auto\]">\s*<Spinner className="size-4 text-muted-foreground" \/>/);
+test("the strips' spinners rest while they are scrolled out of view", () => {
+  for (const text of [page, source("../src/features/video/video-page.tsx")]) {
+    const strip = text.slice(text.indexOf("StripTile = memo("));
+    assert.match(strip, /<SpinnerInView className="(size-full|absolute inset-0)" \/>/);
+    assert.match(strip, /\{hasMore && \(\s*<SpinnerInView className="size-16 shrink-0" \/>\s*\)\}/);
   }
+  const spinner = source("../src/components/ui/spinner-in-view.tsx");
+  assert.match(spinner, /toggleAttribute\("data-out-of-view", !isIntersecting\)/);
+  assert.match(spinner, /data-out-of-view:\[&_\*\]:animate-none!/);
+  assert.match(spinner, /return \(\) => shared\.unobserve\(el\)/);
 });

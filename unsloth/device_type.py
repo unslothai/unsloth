@@ -431,7 +431,7 @@ if DEVICE_TYPE == "hip":
         import bitsandbytes
     except:
         print(
-            "Unsloth: `bitsandbytes` is not installed - 4bit QLoRA unallowed, but 16bit and full finetuning works."
+            "Unsloth: `bitsandbytes` is not installed (`pip install bitsandbytes`) - 4bit QLoRA unallowed, but 16bit and full finetuning works."
         )
         ALLOW_PREQUANTIZED_MODELS = False
         ALLOW_BITSANDBYTES = False

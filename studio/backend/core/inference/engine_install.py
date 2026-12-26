@@ -899,10 +899,21 @@ def support_reason(
             for row in rows or ()
             if len(row) == 2
         ):
-            return None
+            # Studio's own WSL distro gets build-essential with the engine.
+            return None if wsl_host.active() else _host_compiler_reason(engine)
     except ValueError:
         pass
     return f"Requires an NVIDIA GPU with compute capability 8.0 or newer and driver {profile(engine)['driver']} or newer."
+
+
+def _host_compiler_reason(engine: str) -> str | None:
+    """The engine compiles CUDA kernels at start with its own nvcc, which calls the system's g++."""
+    if shutil.which("g++") or os.environ.get("NVCC_CCBIN"):
+        return None
+    return (
+        f"Requires a C++ compiler, which {ENGINE_NAMES[engine]} uses when it starts "
+        "(on Ubuntu: sudo apt install g++)."
+    )
 
 
 ROCM_HOME = Path("/opt/rocm")
@@ -1071,7 +1082,9 @@ def _rocm_reason(
     # The ROCm 10 build preloads its own ROCm wheels; only the 7.2 build reads /opt/rocm.
     if wanted["rocm"] and (reason := _host_rocm_reason()):
         return reason
-    if not (os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")):
+    from core._linux_cc import compiler_can_be_had
+
+    if not compiler_can_be_had():
         # Triton builds its HIP driver module the first time the engine compiles a kernel.
         return "Requires a C compiler, which vLLM's AMD build uses at run time (on Ubuntu: sudo apt install gcc)."
     from utils.hardware.amd import amd_closed_nodes_block_the_runtime, amd_node_permission_hint

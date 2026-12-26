@@ -49,6 +49,7 @@ def test_every_control_type_is_dropped(frame_type):
         "_admissionStatus",
         "_mcp_provenance",
         "quote_cut",
+        "repeating",
     ],
 )
 def test_every_studio_private_key_is_stripped(key):

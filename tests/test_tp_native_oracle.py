@@ -105,6 +105,9 @@ def build(
                 p.add_(torch.randn_like(p) * 0.1)
     if not lora:
         return model.eval()
+    from unsloth.import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+    fix_peft_torchao_missing_tensor_subclass()  # The stub package runs no import fixes; PEFT 0.18 asks torchao for a class it lost.
     from peft import LoraConfig, get_peft_model
 
     kwargs = dict(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)

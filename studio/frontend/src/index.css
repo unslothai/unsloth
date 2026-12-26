@@ -200,26 +200,6 @@
 		mask-image: linear-gradient(to bottom, transparent 0, #000 14px),
 			linear-gradient(to right, #000 var(--sidebar-rail, 0px), transparent 0);
 	}
-	.sidebar-bottom-fade {
-		position: sticky;
-		bottom: 0;
-		height: 0;
-		z-index: 1;
-		pointer-events: none;
-	}
-	.sidebar-bottom-fade::after {
-		content: "";
-		position: absolute;
-		inset-inline: 0;
-		bottom: 0;
-		height: 40px;
-		/* `transparent` shows grey in Safari 27 Liquid Glass. */
-		background: linear-gradient(
-			to top,
-			var(--sidebar-surface),
-			rgb(from var(--sidebar-surface) r g b / 0)
-		);
-	}
 	.model-list-scroll.is-scrolled,
 	.settings-rail-fade.is-scrolled {
 		-webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
@@ -266,14 +246,6 @@
 	}
 	.model-list-gutter {
 		padding-right: max(0px, var(--overlay-scrollbar-gutter, 0px) - var(--list-room));
-	}
-	.rag-docs-bottom-fade {
-		-webkit-mask-image: linear-gradient(
-			to bottom,
-			#000 calc(100% - 16px),
-			transparent
-		);
-		mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 	}
 }
 
@@ -644,7 +616,7 @@ html.client-mac {
 }
 
 :root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette].dark
-	:is(.chat-composer-surface, .unsloth-composer-surface, .unsloth-files-panel) {
+	:is(.unsloth-composer-surface, .unsloth-files-panel) {
 	background-color: color-mix(in srgb, var(--card), var(--th-fg) 4%);
 }
 
@@ -660,7 +632,7 @@ html.client-mac {
 		0 2px 8px -2px rgb(0 0 0 / 0.1);
 }
 :root[data-palette="neon-cyberpunk"]:not(.dark)
-	:is(.chat-composer-surface, .unsloth-composer-surface):focus-within {
+	.unsloth-composer-surface:focus-within {
 	box-shadow:
 		0 0 0 1px rgb(230 210 0 / 0.9),
 		0 0 32px -4px rgb(252 238 10 / 0.9),
@@ -673,7 +645,7 @@ html.client-mac {
 		0 4px 20px 4px var(--background);
 }
 :root[data-palette="neon-cyberpunk"].dark
-	:is(.chat-composer-surface, .unsloth-composer-surface):focus-within {
+	.unsloth-composer-surface:focus-within {
 	box-shadow:
 		0 0 0 1px rgb(0 240 255 / 0.6),
 		0 0 32px -6px rgb(0 240 255 / 0.55),
@@ -1838,7 +1810,7 @@ html[data-contrast-adjust] :is(.bg-card, .bg-popover, .bg-sidebar, .hub-download
 	--input: color-mix(in oklab, var(--input-base), var(--contrast-target) var(--contrast-control-mix));
 }
 /* These are cards only in dark; a dark:bg-* repaint is not the page there. */
-html[data-contrast-adjust].dark :is(.dialog-soft-surface, .settings-surface, .chat-composer-surface, .unsloth-composer-surface, .unsloth-plus-menu, [data-sonner-toast]) .bg-background:not([class*="dark:bg-"]:not([class*="dark:bg-background"])) {
+html[data-contrast-adjust].dark :is(.dialog-soft-surface, .settings-surface, .unsloth-composer-surface, .unsloth-plus-menu, [data-sonner-toast]) .bg-background:not([class*="dark:bg-"]:not([class*="dark:bg-background"])) {
 	--foreground: color-mix(in oklab, var(--foreground-base), var(--contrast-ink-target, transparent) var(--contrast-ink-mix, 0%));
 	--muted-foreground: color-mix(
 		in oklab,
@@ -1850,7 +1822,7 @@ html[data-contrast-adjust].dark :is(.dialog-soft-surface, .settings-surface, .ch
 }
 /* These card rules must stay after the resets. */
 html[data-contrast-adjust] :is(.bg-card\/50, .bg-card\/55, .bg-card\/60, .bg-card\/65, .bg-card\/70, .bg-card\/85, .bg-card\/90, .bg-card\/95, .bg-card\/96),
-html[data-contrast-adjust].dark :is(.dark\:bg-card, .dark\:bg-card\/85, .dark\:bg-card\/90, .dialog-soft-surface, .settings-surface, .chat-composer-surface, .unsloth-composer-surface, .unsloth-plus-menu, [data-sonner-toast]) {
+html[data-contrast-adjust].dark :is(.dark\:bg-card, .dark\:bg-card\/85, .dark\:bg-card\/90, .dialog-soft-surface, .settings-surface, .unsloth-composer-surface, .unsloth-plus-menu, [data-sonner-toast]) {
 	--foreground: color-mix(in oklab, var(--foreground-base), var(--contrast-panel-ink-target, var(--contrast-ink-target, transparent)) var(--contrast-ink-mix, 0%));
 	--muted-foreground: color-mix(
 		in oklab,
@@ -2106,11 +2078,11 @@ html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear])
 	--composer-shadow: var(--cpu-paint-edge);
 }
 html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear], [data-composer-outline="on"])
-	:is(.chat-composer-surface, .unsloth-composer-surface, .unsloth-files-panel):not([data-wallpaper-ready] *) {
+	:is(.unsloth-composer-surface, .unsloth-files-panel):not([data-wallpaper-ready] *) {
 	--composer-shadow: var(--cpu-paint-composer-edge);
 }
 html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear], [data-composer-outline="on"])[data-palette="neon-cyberpunk"]
-	:is(.chat-composer-surface, .unsloth-composer-surface):not([data-wallpaper-ready] *):focus-within {
+	.unsloth-composer-surface:not([data-wallpaper-ready] *):focus-within {
 	box-shadow: var(--cpu-paint-focus-edge);
 }
 /* A rounded dialog clip slows WebKitGTK scrolling; !important beats `rounded-*!`. */
@@ -2517,7 +2489,6 @@ html[data-chat-font] .aui-root {
 	.sidebar-nav-btn[data-active="true"],
 	.sidebar-nav-btn[data-state="open"],
 	.sidebar-nav-btn[data-menu-open="true"],
-	.group\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
@@ -2531,7 +2502,6 @@ html[data-chat-font] .aui-root {
 	.dark .sidebar-nav-btn[data-active="true"],
 	.dark .sidebar-nav-btn[data-state="open"],
 	.dark .sidebar-nav-btn[data-menu-open="true"],
-	.dark .group\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
@@ -3255,20 +3225,6 @@ html[data-chat-font] .aui-root {
 		box-shadow: 0 8px 28px -6px var(--background);
 	}
 
-	.chat-composer-surface {
-		@apply relative flex w-full flex-col rounded-3xl bg-background dark:bg-card px-1 pt-2 outline-none transition-shadow;
-		container-type: inline-size;
-		font-family: var(--font-sans);
-		background-clip: padding-box;
-		background-color: #ffffff;
-		box-shadow: var(--composer-shadow);
-		transition: box-shadow 0.1s;
-	}
-
-	.dark .chat-composer-surface {
-		background-color: var(--card);
-	}
-
 	.composer-pill-btn {
 		@apply flex cursor-pointer select-none items-center gap-1.5 rounded-full py-1.5 pl-2 pr-2.5 text-ui-14 font-medium text-muted-foreground/70 dark:text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40;
 	}
@@ -3382,11 +3338,6 @@ html[data-chat-font] .aui-root {
 
 	.composer-action-wrapper {
 		@apply relative mx-2 mb-3 flex items-center justify-between;
-	}
-
-	.composer-footer-note {
-		@apply mt-1.5 text-center text-ui-11 tracking-[0em] text-muted-foreground;
-		font-family: var(--font-sans);
 	}
 
 	.unsloth-composer-surface {
@@ -3902,8 +3853,7 @@ html[data-chat-font] .aui-root {
 			min-height: calc(2rem * var(--ui-space-scale, 1));
 		}
 
-		.unsloth-thinking-label,
-		.unsloth-thinking-caret {
+		.unsloth-thinking-label {
 			display: none;
 		}
 
@@ -4539,14 +4489,6 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).menu-item-full-access,
 	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).menu-item-full-access * {
 		color: var(--full-access) !important;
-	}
-
-	.unsloth-thinking-menu :is(
-			[data-slot="dropdown-menu-item"],
-			[data-slot="dropdown-menu-sub-trigger"]
-		) {
-		@apply gap-1.5 pl-2.5 pr-2.5;
-		white-space: nowrap;
 	}
 
 	.chat-artifact-split[data-artifact-layout-animating="true"]:not([data-artifact-layout-instant]) > [data-panel] {
@@ -5356,6 +5298,29 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
 }
 
+/* Clamp only plain-text descriptions; others hold progress bars or a disclosure. */
+@media (max-width: 600px) {
+	[data-sonner-toast][data-styled='true'][data-type] {
+		height: auto !important;
+		padding-top: calc(10px * var(--ui-space-scale, 1)) !important;
+		padding-bottom: calc(12px * var(--ui-space-scale, 1)) !important;
+	}
+	[data-sonner-toast][data-type]:not([data-full-text='true']) [data-description]:not(:has(*)) {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
+		overflow: hidden;
+	}
+	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text='true']) [data-description]:not(:has(*)) {
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
+	[data-sonner-toast] {
+		margin-top: var(--toast-shift, 0);
+	}
+}
+
 .dark [data-sonner-toast][data-styled='true'] {
 	background-color: var(--card) !important;
 }
@@ -6040,6 +6005,7 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	height: var(--slider-thumb-size);
 	background: transparent;
 	cursor: pointer;
+	touch-action: pan-y;
 }
 
 .native-range:disabled {
@@ -6651,6 +6617,15 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	font-size: calc(0.75rem * var(--ui-font-scale, 1));
 }
 
+/* What Radix Select put in a <style> per open menu (vite-plugin-select-style.ts). */
+[data-radix-select-viewport] {
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+	-webkit-overflow-scrolling: touch;
+}
+[data-radix-select-viewport]::-webkit-scrollbar {
+	display: none;
+}
 [data-slot="select-content"] [data-radix-select-viewport]::-webkit-scrollbar {
 	display: block !important;
 	width: 8px;
@@ -7090,7 +7065,7 @@ html[data-code-block-containment="on"] [data-diff-view]:not([data-wrap]) > [data
 	box-shadow: none;
 }
 
-.chat-full-view-dock :is(.thread-bottom-fade, .composer-footer-note) {
+.chat-full-view-dock .thread-bottom-fade {
 	display: none;
 }
 
@@ -9216,7 +9191,7 @@ html.tauri.client-windows[data-glass-clear] #root .browser-chrome {
   --accent: var(--clear-highlight);
 }
 
-html.tauri.client-windows[data-glass-clear] .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
+html.tauri.client-windows[data-glass-clear]:not([data-browser-overlay-open]) .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
   border-image: linear-gradient(to bottom, transparent var(--studio-custom-titlebar-height), var(--border) var(--studio-custom-titlebar-height)) 1;
 }
 html.tauri.client-windows[data-glass-clear] .chat-browser-floating,

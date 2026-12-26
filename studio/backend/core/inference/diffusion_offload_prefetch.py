@@ -13,6 +13,8 @@ from collections import deque
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional, Sequence
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 ASYNC_PREFETCH_ENV = "UNSLOTH_DIFFUSION_ASYNC_PREFETCH"
 PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
@@ -2117,6 +2119,7 @@ def stream_module_list(
         )
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
+                raise_if_load_stopped()
                 if keep_going is not None and not keep_going(block):
                     streamed = streamed[: len(streamer.groups)]
                     if not streamed:
@@ -2146,6 +2149,7 @@ def stream_module_list(
                     # per member, so the mapped source never piles up beside the pins
                     release(block, sources)
                     sources = ()
+        raise_if_load_stopped()  # cancelled in the last copy: the resident members stay off the card
         streamer.arena = arena
         released = release.finish() if release is not None else 0
         release = None
@@ -2224,6 +2228,7 @@ def stream_module_list(
                 block.to(origin.get(id(block)) or "cpu")
             except Exception:  # noqa: BLE001
                 pass
+        raise_if_load_stopped()  # after the cleanup, instead of the caller's pageable streamer
         if logger is not None:
             logger.warning(
                 "diffusion.memory: pinned prefetch streaming unavailable for %s (%s)",

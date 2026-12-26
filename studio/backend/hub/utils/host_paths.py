@@ -28,6 +28,8 @@ HOST_PATH_SCALAR_FIELDS = frozenset(
         "dataset_local_path",
         "dataset_path",
         "tensorboard_dir",
+        "docker_ephemeral_home",
+        "docker_ephemeral_skills",
     }
 )
 
@@ -64,6 +66,8 @@ HOST_PATH_LIST_FIELDS = frozenset(
         "scanned_dirs",
         "output_dirs",
         "dataset_paths",
+        "docker_ephemeral_projects",
+        "docker_model_volumes",
     }
 )
 

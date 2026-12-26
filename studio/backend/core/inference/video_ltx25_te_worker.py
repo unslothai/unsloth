@@ -133,6 +133,9 @@ def _load(config: dict) -> tuple[Any, Any]:
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    if str(config.get("device") or "").startswith("cuda"):
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
     minimum = config.get("min_transformers") or "5.10.1"
     if _version_tuple(transformers.__version__) < _version_tuple(minimum):
         raise RuntimeError(

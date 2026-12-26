@@ -1565,6 +1565,7 @@ DENIED_ENV_VARS: tuple[str, ...] = (
     "LLAMA_ARG_POOLING",
     "LLAMA_ARG_EMBEDDINGS",
     "LLAMA_ARG_RERANKING",
+    # Upstream: the web UI and its MCP proxy are not for untrusted use.
     "LLAMA_ARG_UI",
     "LLAMA_ARG_UI_CONFIG",
     "LLAMA_ARG_UI_CONFIG_FILE",

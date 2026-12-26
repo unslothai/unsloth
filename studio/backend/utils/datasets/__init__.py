@@ -35,7 +35,6 @@ from .vlm_processing import (
 from .data_collators import (
     DataCollatorSpeechSeq2SeqWithPadding,
     DeepSeekOCRDataCollator,
-    VLMDataCollator,
 )
 
 from .model_mappings import (
@@ -71,7 +70,6 @@ __all__ = [
     "generate_smart_vlm_instruction",
     "DataCollatorSpeechSeq2SeqWithPadding",
     "DeepSeekOCRDataCollator",
-    "VLMDataCollator",
     "TEMPLATE_TO_MODEL_MAPPER",
     "MODEL_TO_TEMPLATE_MAPPER",
     "TEMPLATE_TO_RESPONSES_MAPPER",

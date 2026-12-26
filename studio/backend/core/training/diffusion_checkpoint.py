@@ -1526,11 +1526,8 @@ def _assert_optimizer_buildable(path: Path, manifest: dict[str, Any]) -> None:
     if os.environ.get("UNSLOTH_DIFFUSION_FP32_OPTIM", "") in ("1", "true"):
         reason = "UNSLOTH_DIFFUSION_FP32_OPTIM forces plain torch AdamW on this host"
     else:
-        try:
-            import importlib.util
-            if importlib.util.find_spec("bitsandbytes") is None:
-                reason = "bitsandbytes is not installed on this host"
-        except (ImportError, ValueError):
+        from utils.bnb_stand_in import low_bit_support
+        if not low_bit_support().eight_bit_optimizer:
             reason = "bitsandbytes is not installed on this host"
     if reason is None:
         return

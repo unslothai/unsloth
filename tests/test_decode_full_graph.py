@@ -13,7 +13,7 @@ import unsloth  # noqa: F401  (must precede transformers)
 import torch
 
 import unsloth.models._decode_graphs as G
-from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load
+from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load, same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 
@@ -21,7 +21,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 def _forced(model, enc, tokens, enabled, full, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", enabled)
     monkeypatch.setattr(G, "FULL", full)
-    ids, mask = enc.input_ids, enc.attention_mask
+    ids, mask = enc["input_ids"], enc["attention_mask"]
     with torch.inference_mode():
         out = model(input_ids = ids, attention_mask = mask, use_cache = True, return_dict = True)
         past, logits = out.past_key_values, [out.logits[:, -1].float().cpu()]
@@ -76,7 +76,7 @@ def test_full_graph_matches_eager(name, load_in_4bit, bsz, monkeypatch):
 @cuda
 def test_full_and_segmented_graphs_coexist(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda"))
     g = torch.Generator().manual_seed(1)
     tokens = torch.randint(10, 1000, (2, 40), generator = g).cuda()
     monkeypatch.setattr(G, "FULL_MAX_BSZ", 8)
@@ -136,7 +136,7 @@ def test_full_span_policy(monkeypatch):
 @cuda
 def test_batched_default_stays_bitwise(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda"))
     tokens = torch.randint(10, 1000, (2, 30), generator = torch.Generator().manual_seed(2)).cuda()
     eager = _forced(model, enc, tokens, False, False, monkeypatch)
     full = _forced(model, enc, tokens, True, True, monkeypatch)

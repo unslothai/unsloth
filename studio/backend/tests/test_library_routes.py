@@ -8,8 +8,10 @@ import io
 import json
 import os
 import sqlite3
+import struct
 import sys
 import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
@@ -807,6 +809,126 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert _media_ids(client) == sorted([f"image:{image}", sandbox])
     assert _delete(client, f"image:{image}") == 200
     assert Path(copy).read_bytes() == b"edited by the model"
+
+
+def _count_calls(monkeypatch, module, name):
+    real, calls = getattr(module, name), []
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, counted)
+    return calls
+
+
+def test_many_chats_do_not_make_each_listing_read_the_pictures_and_models_again(
+    client, monkeypatch
+):
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0, raising = False)
+    monkeypatch.setattr(library._LISTING, "size", 8)
+    monkeypatch.setattr(library, "_model_items", lambda: [])
+    models = _count_calls(monkeypatch, library, "_model_items")
+    compared = _count_calls(monkeypatch, library, "_matching_copy")
+    listed_again = library._remembered("_sandbox_items", 0.0)
+    kept = library._remembered("_model_items", 60.0)
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, kept, listed_again))
+    image, _copy = _chat_image("A red cat")
+    for index in range(20):
+        _sandbox_chat("notes.txt", b"mine", thread = f"t-many-{index}")
+    first = _items(client)[0]
+    assert len(first) == 21 and first[f"image:{image}"]["threadId"] == "t-lib"
+    assert _items(client)[0] == first
+    assert (len(models), len(compared)) == (1, 1)
+    library.invalidate_listing()
+    assert _items(client)[0] == first
+    assert (len(models), len(compared)) == (2, 1)
+
+
+def test_a_listing_checks_the_chats_of_all_pictures_with_one_read(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    _chat_image("One")
+    opened = _count_calls(monkeypatch, studio_db, "get_connection")
+    assert len(_items(client)[0]) == 1
+    for_one = len(opened)
+    for index in range(4):
+        _chat_image(f"More {index}", thread = f"t-more-{index}")
+    library.invalidate_listing()
+    opened.clear()
+    assert len(_items(client)[0]) == 5
+    assert len(opened) == for_one
+
+
+def test_each_listing_checks_again_that_a_pictures_chat_is_still_there(
+    client, signed_in, monkeypatch
+):
+    from storage import studio_db
+
+    monkeypatch.setattr(
+        library, "_SOURCES", (library._image_items, library._remembered("_sandbox_items", 60.0))
+    )
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    assert _items(client)[0][f"image:{image}"]["threadId"] == "t-lib"
+    conn = studio_db.get_connection()
+    conn.execute("DELETE FROM chat_threads WHERE id = 't-lib'")
+    conn.commit()
+    conn.close()
+    listed = _items(client)[0]
+    assert list(listed) == [f"image:{image}"]
+    assert listed[f"image:{image}"]["threadId"] is None
+    assert _download(client, sandbox).status_code == 404
+
+
+@pytest.mark.parametrize("gone", ["chat", "project", "history", "temporary", "unreadable"])
+def test_a_remembered_listing_never_shows_files_of_a_chat_that_is_gone(client, monkeypatch, gone):
+    from core.inference import temporary_media
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60.0),))
+    if gone == "project":
+        studio_db.upsert_chat_project({"id": "p-gone", "name": "P", "createdAt": 1, "updatedAt": 1})
+        thread = "project-p-gone"
+        directory = resolve_sandbox_workdir(thread)
+        Path(directory, "plan.txt").write_bytes(b"mine")
+    else:
+        thread = "t-gone"
+        _sandbox_chat("plan.txt", b"mine", thread = thread)
+    assert list(_items(client)[0]) == [f"sandbox:{thread}:plan.txt"]
+    if gone == "chat":
+        studio_db.delete_chat_threads([thread])
+    elif gone == "project":
+        studio_db.delete_chat_project("p-gone")
+    elif gone == "history":
+        studio_db.clear_chat_history()
+    elif gone == "temporary":
+        monkeypatch.setattr(temporary_media, "unsaved_chats", lambda: {thread})
+    else:
+        monkeypatch.setattr(library, "_sandbox_sessions", _fail)
+    assert _items(client)[0] == {}
+
+
+def test_a_copy_rewritten_in_the_clock_tick_it_was_compared_in_is_noticed(client, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    now = time.time()
+    tick = int(now * 1e9)
+    version = library._file_version
+    monkeypatch.setattr(library, "_file_version", lambda info: (*version(info)[:3], tick, tick))
+    assert _media_ids(client) == [f"image:{image}"]
+    body = Path(copy).read_bytes()
+    with open(copy, "r+b") as handle:
+        handle.write(bytes(len(body)))
+    clock = SimpleNamespace(time = lambda: now + 10, monotonic = time.monotonic)
+    monkeypatch.setattr(library, "time", clock)
+    assert _media_ids(client) == sorted(
+        [f"image:{image}", f"sandbox:t-lib:{os.path.basename(copy)}"]
+    )
 
 
 @pytest.mark.parametrize("list_after_edit", [True, False])
@@ -1746,6 +1868,9 @@ def test_the_slow_sources_are_remembered_briefly_and_forgotten_on_a_write(client
         raise RuntimeError("gallery unreadable")
 
     monkeypatch.setattr(library, "_sandbox_items", walked)
+    monkeypatch.setattr(
+        library, "_sandbox_sessions", lambda: [library._SandboxSession("t", "t", "T")]
+    )
     monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60), broken))
     monkeypatch.setattr(library, "fingerprint", lambda _item_id: "1:1")
     _patch(client, id = "sandbox:t:a.txt", favorite = True)
@@ -2945,6 +3070,23 @@ def test_a_move_across_drives_merges_skips_and_waits(client, tmp_path, monkeypat
     assert _files(old) == [] and _videos() == new.resolve()
 
 
+def test_a_save_that_finishes_right_after_a_pass_is_moved_too(client, tmp_path, monkeypatch):
+    old = _videos()
+    (old / ".late.mp4.tmp").write_text("late")
+    real, passes = library._move_entries, []
+
+    def move_then_finish(source, *args, **kwargs):
+        real(source, *args, **kwargs)
+        passes.append(source)
+        if len(passes) == 2:  # the first pass of the settle window
+            os.replace(old / ".late.mp4.tmp", old / "late.mp4")
+
+    monkeypatch.setattr(library, "_move_entries", move_then_finish)
+    new = tmp_path / "videos"
+    assert _move(client, "videos", str(new)).status_code == 200
+    assert _files(new) == ["late.mp4"] and _files(old) == []
+
+
 def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_path):
     [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
     new = tmp_path / "uploads"
@@ -3748,6 +3890,37 @@ def _stream_url(client, item_id):
 
 def _stream(item_id, token):
     return _app(None).get("/api/library/items/stream", params = {"id": item_id, "token": token})
+
+
+def test_a_long_audio_item_gets_its_bars_from_the_server(client):
+    rate = 8000
+    samples = bytearray()
+    for bar in range(240):
+        level = 32000 if bar == 120 else 8000
+        samples += struct.pack("<h", level) * 100
+    data = io.BytesIO()
+    with wave.open(data, "wb") as writer:
+        writer.setparams((1, 2, rate, 0, "NONE", ""))
+        writer.writeframes(bytes(samples))
+    [song, note, fake] = _upload(
+        client,
+        ("song.wav", data.getvalue(), "audio/wav"),
+        ("note.txt", b"words", "text/plain"),
+        ("fake.mp3", b"not audio at all" * 40, "audio/mpeg"),
+    )
+
+    def peaks(item_id):
+        return client.get("/api/library/items/peaks", params = {"id": item_id})
+
+    bars = peaks(song).json()["peaks"]
+    assert len(bars) == 240
+    assert bars[120] == 1.0 and set(bars[:120] + bars[121:]) == {0.25}
+    assert peaks(note).status_code == 404
+    assert peaks("upload:missing").status_code == 404
+    assert peaks("attachment:m:a").status_code == 404
+    assert peaks(fake).status_code == 400
+    bare = _app(None).get("/api/library/items/peaks", params = {"id": song})
+    assert bare.status_code in (401, 403)
 
 
 def test_audio_and_video_stream_from_a_signed_link_with_ranges(client):

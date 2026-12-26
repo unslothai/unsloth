@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video where RAM cannot hold the streamed text encoder: its mapped layers are read ahead of the card. CPU only."""
-
 from __future__ import annotations
 
 import ast

@@ -480,6 +480,12 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         }
         if rocm:  # NVIDIA fingerprints stay byte-identical
             fp["rocm_packages"] = _rocm_distributions()
+            from utils.rocm_blas_env import protect_torch_matmuls
+
+            matmuls = protect_torch_matmuls(torch)
+            if matmuls in ("tables", "rocblas"):
+                # A check compares with a 16-bit matmul. What the kernels before these found is checked again, once.
+                fp["matmuls"] = matmuls
         return fp
     except Exception:  # noqa: BLE001 - unidentifiable card: never persisted
         return None

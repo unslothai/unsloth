@@ -86,17 +86,13 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
-/// Serializes the exit paths that reap the backend (request_quit, the Unix signal listener,
-/// RunEvent::Exit). Exactly one runs cleanup; the others block, so the process never exits mid-reap.
+/// Exit paths that reap the backend hold this, so the process never exits mid-reap.
 static TERMINATION_CLEANUP: Mutex<bool> = Mutex::new(false);
 
-/// Supervisor control and native signals share the first-request state. A repeated native
-/// signal must still force exit when cleanup began through the supervisor's control channel.
+/// A repeated native signal must force exit even if the supervisor channel began cleanup.
 #[cfg(unix)]
 static UNIX_TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// Whether a native signal already arrived. `pkill unsloth-studio` or a session stop signals the
-/// supervisor and the app together, so the app's first native signal can land after the
-/// supervisor's request: that is the same shutdown, not a repeat.
+/// pkill or session stop signals supervisor and app, so a first native signal after its request is no repeat.
 #[cfg(unix)]
 static UNIX_NATIVE_TERMINATION_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -108,7 +104,6 @@ enum NativeTermination {
     ForceExit,
 }
 
-/// Only a second native signal forces exit; a first one after a supervisor request joins it.
 #[cfg(unix)]
 fn native_termination(native_seen: &AtomicBool, requested: &AtomicBool) -> NativeTermination {
     if native_seen.swap(true, Ordering::SeqCst) {
@@ -137,12 +132,7 @@ const TRAY_ID: &str = "main";
 #[cfg(target_os = "macos")]
 static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
-/// The user's answer to "Run Unsloth at login", kept beside the OS entry rather than derived
-/// from it. The Windows entry is one HKCU Run value that outside things delete without asking:
-/// the NSIS uninstaller drops it on any non-update run (installer.nsi), and an antivirus
-/// quarantine or a registry cleaner takes it the same way. Reading the setting back off the
-/// registry alone, as this file used to, turns every one of those into a silent, permanent
-/// "off" that the user only discovers the next morning.
+/// Stored apart from the OS entry, since uninstallers and cleaners can silently delete the Windows Run value.
 const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
     OnOffPreference::new("launch-at-login-v1", "launch-at-login");
 
@@ -152,7 +142,7 @@ fn new_close_to_tray_state() -> CloseToTrayState {
     CloseToTrayState(AtomicBool::new(false))
 }
 
-/// Resolved once, at setup, where the marker is consumed, so no later caller can flip the answer.
+/// Resolved once at setup, where the marker is consumed, so later callers cannot flip it.
 static LAUNCHED_HIDDEN: OnceLock<bool> = OnceLock::new();
 
 /// Marks the next start as an in-app relaunch, whose inherited `--hidden` is not a login start.
@@ -171,7 +161,7 @@ fn mark_in_app_relaunch(app: tauri::AppHandle) -> Result<(), String> {
     write_in_app_relaunch_marker(&dir)
 }
 
-/// Undo the marker when its relaunch never happens, so an unrelated later start cannot consume it.
+/// Call when the relaunch never happens, so a later start cannot consume the marker.
 #[tauri::command]
 fn clear_in_app_relaunch(app: tauri::AppHandle) -> Result<(), String> {
     let dir = in_app_relaunch_config_dir(&app)?;
@@ -234,8 +224,7 @@ fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
         relaunched || std::env::args_os().any(|arg| arg == OsStr::new("--show-after-update"));
     let hidden = argv_has_hidden_flag();
     let start_hidden = should_start_hidden(hidden, relaunched, appimage_webkit::tray_available());
-    // The marker is gone now, so a GPU crash before the window reports in must not relaunch
-    // hidden.
+    // The marker is consumed, so a GPU crash before the window reports in must not relaunch hidden.
     #[cfg(target_os = "linux")]
     if hidden && !start_hidden {
         linux_gpu_supervisor::note_window_will_show();
@@ -447,7 +436,6 @@ fn apply_tray_icon_visible(tray: &tauri::tray::TrayIcon, visible: bool) -> tauri
     #[cfg(target_os = "macos")]
     if visible {
         if let Err(error) = macos_tray::install_appearance_observer(tray) {
-            // The template icon remains visible and adaptive if native observation is unavailable.
             warn!("Could not install the macOS tray appearance observer: {error}");
         }
     } else {
@@ -502,13 +490,9 @@ fn main_window_close_action(close_to_tray: bool) -> MainWindowCloseAction {
     }
 }
 
-/// Passed to the app by every login entry; `--hidden` keeps it in the tray.
 const AUTOSTART_ARGS: &[&str] = &["--hidden"];
 
-/// The autostart state as the OS records it.
-///
-/// On Windows this reads the two keys itself rather than calling `is_enabled`, which folds them
-/// together through the trailing-bytes rule above and so reports a re-enabled entry as off.
+/// On Windows, avoids `is_enabled`, which reports a re-enabled entry as off.
 fn autostart_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
     // is_enabled only checks the entry file exists, so a DE-disabled entry would read as on.
     if cfg!(target_os = "linux") && linux_autostart_disabled(app) {
@@ -534,8 +518,7 @@ fn get_launch_at_login(app: tauri::AppHandle) -> Result<bool, String> {
     autostart_enabled(&app)
 }
 
-/// auto-launch 0.6 defaults to `Dynamic`, which writes HKLM when elevated (every account starts
-/// it, and the HKCU-only readers here miss it); `CurrentUser` keeps 0.5's HKCU behaviour.
+/// auto-launch 0.6 defaults to `Dynamic`, writing HKLM when elevated; our readers only check HKCU.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_autostart_builder(name: &str, exe: &str) -> auto_launch::AutoLaunchBuilder {
     let mut builder = auto_launch::AutoLaunchBuilder::new();
@@ -547,7 +530,7 @@ fn windows_autostart_builder(name: &str, exe: &str) -> auto_launch::AutoLaunchBu
     builder
 }
 
-/// disable() first clears a value an older elevated build left in HKLM (a second copy at login).
+/// disable() first clears a value an older elevated build left in HKLM.
 #[cfg(windows)]
 fn enable_windows_autostart(name: &str, exe: &str) -> Result<(), String> {
     windows_autostart_builder(name, exe)
@@ -559,8 +542,7 @@ fn enable_windows_autostart(name: &str, exe: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The plugin sets no Windows mode, so Windows enables via `windows_autostart_builder`; disable
-/// stays on the plugin, which clears both hives.
+/// Windows enables via our builder as the plugin sets no mode; disable stays on the plugin (clears both hives).
 fn enable_autostart_entry(app: &tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -589,7 +571,7 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<bool, Str
     if enabled {
         harden_autostart_entry(&app);
     }
-    // After the OS write, on both arms: a stored `false` stops the restore from fighting the user.
+    // Store after the OS write on both arms: a stored `false` stops restore fighting the user.
     store_launch_at_login_preference(&app, enabled);
     autostart_enabled(&app)
 }
@@ -604,8 +586,7 @@ fn harden_autostart_entry(app: &tauri::AppHandle) {
     rewrite_macos_launch_agent(app);
 }
 
-/// auto-launch writes the Run value unquoted, so a spaced path resolves to the wrong executable.
-/// None when already quoted.
+/// auto-launch writes the Run value unquoted, breaking spaced paths. None if already quoted.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn quoted_windows_run_command(value: &str) -> Option<String> {
     if value.starts_with('"') {
@@ -639,8 +620,7 @@ fn quote_windows_run_value(app: &tauri::AppHandle) {
     }
 }
 
-/// StartupApproved state is the FIRST byte: 02 enabled, 03 disabled, 06 re-enabled. Reading the
-/// trailing timestamp bytes (as auto-launch does) misreads re-enabled entries. Absent means enabled.
+/// StartupApproved first byte: 02 enabled, 03 disabled, 06 re-enabled; ignore timestamp. Absent means enabled.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn startup_approved_disabled(bytes: &[u8]) -> bool {
     match bytes.first() {
@@ -649,8 +629,7 @@ fn startup_approved_disabled(bytes: &[u8]) -> bool {
     }
 }
 
-/// Restore a *deleted* entry, never a disabled one: disabling is a user decision, while no
-/// Windows UI deletes the Run value.
+/// Restore only a deleted entry: disabling is a user decision, and no Windows UI deletes the Run value.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn should_restore_autostart_entry(
     stored: Option<bool>,
@@ -710,8 +689,6 @@ fn restore_missing_autostart_entry(app: &tauri::AppHandle) -> bool {
     }
 }
 
-/// Exec is whitespace-delimited: quote paths with reserved characters, escape `"`, `` ` ``, `$`, `\`,
-/// and always double a literal `%`.
 fn exec_quoted(binary: &str) -> String {
     let binary = binary.replace('%', "%%");
     const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
@@ -735,7 +712,7 @@ fn exec_quoted(binary: &str) -> String {
     quoted
 }
 
-/// TryExec lets launchers skip the entry once the install is removed. TryExec stays unquoted.
+/// TryExec lets launchers skip the entry once the install is removed. The TryExec value stays unquoted.
 fn hardened_autostart_entry(entry: &str) -> Option<String> {
     if entry.lines().any(|line| line.starts_with("TryExec=")) {
         return None;
@@ -853,7 +830,7 @@ fn rewrite_macos_launch_agent(app: &tauri::AppHandle) {
     let _ = fs::write(&path, plist);
 }
 
-/// A moved AppImage leaves a stale path `is_enabled` still accepts, so repoint on every startup.
+/// A moved AppImage leaves a stale path `is_enabled` still accepts, so repoint every startup.
 fn reconcile_autostart_entry(app: &tauri::AppHandle) {
     // A dev run would repoint the entry at target/debug.
     if cfg!(debug_assertions) {
@@ -864,7 +841,7 @@ fn reconcile_autostart_entry(app: &tauri::AppHandle) {
         return;
     }
     if autostart_enabled(app).unwrap_or(false) {
-        // Adopt an entry made before this install kept a record, so its deletion can be undone.
+        // Adopt an entry made before a record was kept, so its deletion can be undone.
         if stored_launch_at_login_preference(app).is_none() {
             store_launch_at_login_preference(app, true);
         }
@@ -884,8 +861,7 @@ fn has_saved_window_state(app: tauri::AppHandle) -> bool {
     dir.join(app.filename()).is_file()
 }
 
-/// Rotates `tauri.log` at 5 MiB while the app runs, not only at launch. Rotation closes the
-/// handle before renaming, which Windows requires.
+/// Rotation closes the handle before renaming, which Windows requires.
 struct RotatingLogFile {
     path: PathBuf,
     rotated_path: PathBuf,
@@ -916,7 +892,6 @@ impl RotatingLogFile {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        // An already-oversized file rotates on its first write.
         self.written = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         self.file = Some(file);
         Ok(())
@@ -972,7 +947,7 @@ fn tauri_log_path() -> Option<PathBuf> {
     tauri_log_dir().map(|dir| dir.join("tauri.log"))
 }
 
-/// The supervisor parent has no logger (it never runs setup_logging), so it appends directly.
+/// The supervisor parent has no logger, so it appends directly.
 #[cfg(target_os = "linux")]
 fn append_supervisor_log(path: Option<&Path>, line: &str) {
     eprintln!("[gpu-supervisor] {line}");
@@ -993,7 +968,6 @@ fn setup_logging() {
         simplelog::ColorChoice::Auto,
     ));
 
-    // Try to set up file logging to ~/.unsloth/studio/tauri.log (a chosen root once it exists).
     if let Some(log_dir) = tauri_log_dir() {
         if fs::create_dir_all(&log_dir).is_ok() {
             let log_path = log_dir.join("tauri.log");
@@ -1051,7 +1025,7 @@ fn setup_custom_titlebar(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-// tao reapplies `resizable: false` on the first configure, wiping setResizable calls made while hidden.
+// tao reapplies `resizable: false` on first configure, wiping setResizable calls made while hidden.
 #[cfg(target_os = "linux")]
 fn keep_resizable_across_first_configure(
     app: &tauri::App,
@@ -1089,10 +1063,7 @@ fn keep_resizable_across_first_configure(
     Ok(())
 }
 
-// WebKitGTK disables media streams and denies unhandled permission requests by default, which
-// breaks dictation. Allow only user-media requests; every other kind keeps the default deny.
-// It also ships with spell checking off and no dictionary loaded (wry turns neither on), so the
-// DOM spellcheck attribute behind Settings > Spell check did nothing on Linux.
+// WebKitGTK denies media by default, breaking dictation; allow only user-media. Spell check is off too.
 #[cfg(target_os = "linux")]
 fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use webkit2gtk::{
@@ -1113,7 +1084,7 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
+            // Not compositing paints on the CPU, also when WebKit turned it off itself.
             let launch = handle.state::<gpu_rendering::LaunchState>();
             // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
             if !linux_webkit::smooth_scrolling_enabled(policy_never) {
@@ -1124,9 +1095,7 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 info!("GPU rendering: WebKitGTK is not compositing; cpu_painting=true");
             }
         }
-        // Process-wide in WebKit. An empty list = the locale's dictionary, else the first one
-        // installed; deferred because loading it blocks ~40 ms. Not on a bundled AppImage: its
-        // libenchant would load the host's ABI-incompatible provider plugins.
+        // Dictionary loading blocks, so defer it. Skip bundled AppImage: host enchant plugins are ABI-incompatible.
         let bundled = crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name));
         if let Some(context) = webview.context().filter(|_| !bundled) {
             context.set_spell_checking_enabled(true);
@@ -1173,7 +1142,6 @@ fn setup_windows_browser_guards(app: &tauri::App) -> Result<(), Box<dyn std::err
         std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
     })?;
     window.with_webview(|webview| unsafe {
-        // Keep the menus and non-refresh accelerators the WebView2 settings would disable together.
         // The explicit type makes dependency version mismatches fail here.
         let controller: ICoreWebView2Controller = webview.controller();
         let accelerator_handler =
@@ -1278,7 +1246,6 @@ fn install_is_active(app: &tauri::AppHandle) -> bool {
     install::is_install_running(&state)
 }
 
-/// Called only from the shared confirmation sequence below.
 fn confirm_quit_during_training(app: &tauri::AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -1353,7 +1320,6 @@ fn apply_renderer_activity(state: &RendererActivityState, kind: &str, active: bo
             "downloads" => activity.downloads = active,
             "shell_update" => activity.shell_update = active,
             "unsaved_transcript" => activity.unsaved_transcript = active,
-            // An unknown kind is a renderer/Rust mismatch, never a reason to flip a flag.
             _ => {}
         }
     }
@@ -1435,8 +1401,7 @@ fn confirm_quit_during_downloads(app: &tauri::AppHandle) -> bool {
         .blocking_show()
 }
 
-/// Cleanup SIGTERMs the installer, leaving a venv that cannot start. Never called from
-/// RunEvent::Exit, which must not block on a dialog.
+/// Cleanup SIGTERMs the installer, breaking the venv. Never call from RunEvent::Exit: no dialogs there.
 fn confirm_quit_during_install(app: &tauri::AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -1458,7 +1423,6 @@ fn confirm_quit_during_install(app: &tauri::AppHandle) -> bool {
         .blocking_show()
 }
 
-/// A killed update leaves the venv unusable until repaired.
 fn confirm_quit_during_update(app: &tauri::AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -1523,8 +1487,7 @@ fn stop_speech_on_main_page_load(
 }
 
 fn cleanup_child_processes(app: &tauri::AppHandle) {
-    // Resettable, not `Once`. The flag is set after the body, so a panicking cleanup poisons the
-    // lock and the next caller retries instead of exiting with an unreaped backend.
+    // Not `Once`: the flag is set after the body, so a panicking cleanup is retried by the next caller.
     let mut done = match TERMINATION_CLEANUP.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
@@ -1565,8 +1528,7 @@ fn cleanup_child_processes(app: &tauri::AppHandle) {
     *done = true;
 }
 
-/// The backend is its own process-group leader and Tauri installs no signal handler, so reap it
-/// here. Windows uses the kill-on-close job in `windows_job`.
+/// Tauri installs no signal handler and the backend leads its own process group, so reap it here.
 #[cfg(unix)]
 fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
@@ -1577,8 +1539,7 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
     std::thread::Builder::new()
         .name("desktop-termination-signal".to_string())
         .spawn(move || {
-            // Exit regardless of cleanup success, or SIGTERM leaves the app running and the backend
-            // orphaned.
+            // Exit even if cleanup fails, or SIGTERM leaves the app running and the backend orphaned.
             let cleanup_and_exit = |app: &tauri::AppHandle, exit_code: i32| {
                 // No visibility read: it waits on the UI thread, and a hung UI must not block the reap.
                 if let Some(window) = app.get_window("main") {
@@ -1599,7 +1560,6 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
                 match native_termination(&UNIX_NATIVE_TERMINATION_SEEN, &UNIX_TERMINATION_REQUESTED)
                 {
                     NativeTermination::ForceExit => {
-                        // A repeat signal means stop waiting: exit straight away.
                         warn!("Received {name} ({signal}) while cleaning up, exiting immediately");
                         // SAFETY: this is an explicit forced exit. libc exit handlers may wait on
                         // GTK/driver locks held by the cleanup we are being asked to abandon.
@@ -1641,8 +1601,7 @@ fn show_main_window(app: &tauri::AppHandle) {
     browser_webview::window_changed(app, None);
 }
 
-/// The frontend calls this once the main window is on screen. Under the GPU supervisor it is
-/// the point after which a crash is no longer a launch failure.
+/// Under the GPU supervisor, a crash after this call is no longer a launch failure.
 #[tauri::command]
 fn renderer_ready(app: tauri::AppHandle) {
     // Frontend shows the window itself, bypassing show_main_window; a prior close set the policy.
@@ -1659,8 +1618,7 @@ fn renderer_ready(app: tauri::AppHandle) {
     linux_gpu_supervisor::note_window_shown();
 }
 
-/// Restart to apply a new GPU rendering setting, through the same confirmations as Quit.
-/// False when a quit is already waiting for an answer.
+/// Returns false when a quit is already waiting for an answer.
 #[tauri::command]
 fn relaunch_to_apply_gpu_rendering(app: tauri::AppHandle) -> bool {
     spawn_quit_confirmation(&app, None, |app, proceed| {
@@ -1823,7 +1781,7 @@ fn main_window_on_screen(app: &tauri::AppHandle) -> bool {
     })
 }
 
-/// Confirm, hide, reap, in that order; returns whether to exit.
+/// Returns whether to exit.
 fn quit_sequence(
     confirm: impl Fn() -> bool,
     hide: impl FnOnce() -> bool,
@@ -1865,7 +1823,6 @@ where
     let spawned = std::thread::Builder::new()
         .name("request-quit".to_string())
         .spawn(move || {
-            // Driven from here so the tray Quit is covered on the same terms as the close button.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 quit_sequence(
                     || {
@@ -1992,8 +1949,7 @@ fn reply_to_termination_request(app: &tauri::AppHandle, proceed: bool) {
     }
 }
 
-/// tao leaves `applicationShouldTerminate:` unimplemented, so Dock/logout/AppleScript quits skip
-/// the menu handler. Add it: defer with NSTerminateLater while a run is active.
+/// tao lacks `applicationShouldTerminate:`, so Dock/logout/AppleScript quits skip the menu handler.
 #[cfg(target_os = "macos")]
 fn setup_terminate_interception(app: &tauri::App) {
     use objc2::ffi::{class_addMethod, object_getClass};
@@ -2099,18 +2055,16 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// Same call Tauri's PathResolver uses for LocalData/<bid>, with passwd/known-folder fallbacks.
+// Same call as Tauri's PathResolver for LocalData/<bid>, with passwd/known-folder fallbacks.
 fn webview_profile_root(bundle_id: &str) -> Option<std::path::PathBuf> {
     dirs::data_local_dir().map(|d| d.join(bundle_id))
 }
 
-// Clear WebView caches after an update, which ran setup while the old WebView held them.
-// Version-stamped, cache-only, mirroring setup.sh _clear_webview_caches / setup.ps1.
+// Cache-only, version-stamped clear; mirrors setup.sh _clear_webview_caches and setup.ps1.
 #[must_use]
 fn clear_webview_caches(bundle_id: &str, version: &str) -> Option<fs::File> {
     let root = webview_profile_root(bundle_id)?;
-    // Claim the profile lock BEFORE reading the stamp and keep it, so a newer executable started
-    // alongside cannot delete this instance's live profile.
+    // Lock BEFORE reading the stamp and keep it, so a newer executable cannot delete our live profile.
     let _ = fs::create_dir_all(&root);
     let lock = fs::File::create(root.join(".webview-cache-lock")).ok()?;
     lock.try_lock().ok()?;
@@ -2139,7 +2093,6 @@ fn clear_webview_caches(bundle_id: &str, version: &str) -> Option<fs::File> {
 
     let mut cleared = true;
     for p in &paths {
-        // Absent is normal; anything else shows up as a stale frontend, so log it.
         if let Err(e) = fs::remove_dir_all(p) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 warn!("could not clear WebView cache {}: {e}", p.display());
@@ -2154,11 +2107,10 @@ fn clear_webview_caches(bundle_id: &str, version: &str) -> Option<fs::File> {
     Some(lock)
 }
 
-// Never dropped: the lock has to outlive the clear (see the function).
+// Never dropped: the lock has to outlive the clear.
 static WEBVIEW_PROFILE_LOCK: std::sync::OnceLock<Option<fs::File>> = std::sync::OnceLock::new();
 
-// Register directly after tauri_plugin_single_instance: setup hooks run in registration order
-// inside Builder::build(), before the window's WebView locks these files.
+// Register right after single_instance: setup hooks run in order, before the WebView locks these files.
 fn webview_cache_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("unsloth-webview-cache")
         .setup(|app, _api| {
@@ -2170,7 +2122,6 @@ fn webview_cache_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// Mirror endpoints for the webview CSP: this process, plus any backend it adopts.
 fn configured_hf_endpoints() -> Vec<String> {
     let mut raw: Vec<String> = ["HF_ENDPOINT", "HF_DATASETS_SERVER"]
         .into_iter()
@@ -2206,7 +2157,6 @@ fn csp_sources_from(raw: Vec<String>) -> Vec<String> {
     sources
 }
 
-/// Split "scheme://rest", scheme lowercased (RFC 3986 3.1).
 fn split_scheme(endpoint: &str) -> Option<(String, &str)> {
     endpoint
         .split_once("://")
@@ -2297,7 +2247,7 @@ fn append_connect_sources(policy: &mut String, sources: &[String]) -> bool {
     append_sources_to(policy, "connect-src", sources)
 }
 
-/// img-src and media-src carry a bare `https:`, which does not cover a plain-HTTP loopback mirror.
+/// img-src and media-src have a bare `https:`, which does not cover a plain-HTTP loopback mirror.
 fn append_sources_to(policy: &mut String, directive_name: &str, sources: &[String]) -> bool {
     let mut appended = false;
     let rebuilt: Vec<String> = policy
@@ -2382,7 +2332,6 @@ fn main() {
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
     desktop_port::init_launch_saved_port(config_dir.as_deref());
 
-    // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
     let gpu_child = linux_gpu_supervisor::take_child_channel();
     #[cfg(target_os = "linux")]
@@ -2413,8 +2362,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     let memory_pressure_monitor = linux_webkit::configure_memory_pressure_monitor();
 
-    // Error 71 kills a GPU launch before anything can catch it in-process, so a parent watches
-    // and relaunches on the CPU path. It never starts GTK, Tauri or the single-instance lock.
+    // Error 71 can't be caught in-process, so a parent that never starts GTK or Tauri watches and relaunches on CPU.
     #[cfg(target_os = "linux")]
     if !gpu_child.supervised
         && (webkit_rendering.wants_supervision() || linux_gpu_supervisor::test_hook_requested())
@@ -2486,9 +2434,7 @@ fn main() {
     #[cfg(not(target_os = "linux"))]
     let gpu_launch =
         gpu_rendering::LaunchState::new(gpu_setting, false, None, None, None, false, false);
-    // Fix PATH for GUI apps (macOS .app bundles, Linux AppImage, Windows)
-    // GUI apps don't inherit shell dotfile PATH — this spawns the user's
-    // login shell to source .zshrc/.bashrc/.profile and sets PATH properly.
+    // GUI apps don't inherit the shell PATH, so load it from the user's login shell.
     shell_path::fix_path();
 
     setup_logging();
@@ -2875,8 +2821,7 @@ fn main() {
             Ok(())
         })
         .on_webview_event(|webview, event| {
-            // The multi-webview runtime delivers OS drops to the webview, not the window.
-            // Browser page drops must not authorize paths for Studio's native intake.
+            // OS drops arrive on the webview; browser page drops must not authorize paths for native intake.
             if webview.label() == "main" {
                 if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
                     event
@@ -2932,8 +2877,7 @@ fn main() {
                 browser_webview::close_all(app);
             }
             tauri::RunEvent::Exit => {
-                // Safety net for framework-driven exits; blocks the event loop until another cleanup path
-                // finishes (about 15s worst case on Unix, 18s on Windows).
+                // Exit safety net: blocks the event loop until other cleanup finishes (worst case ~15s Unix, 18s Windows).
                 #[cfg(target_os = "macos")]
                 macos_tray::remove_appearance_observer();
 
@@ -2950,7 +2894,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_first_native_signal_joins_a_supervisor_shutdown_and_only_a_repeat_forces_exit() {
-        // Native signal alone: the first cleans up, the second forces exit.
         let (native, requested) = (AtomicBool::new(false), AtomicBool::new(false));
         assert_eq!(
             native_termination(&native, &requested),
@@ -2961,7 +2904,6 @@ mod tests {
             NativeTermination::ForceExit
         );
 
-        // The supervisor asked first (pkill or a session stop reaching both processes).
         let (native, requested) = (AtomicBool::new(false), AtomicBool::new(true));
         assert_eq!(
             native_termination(&native, &requested),
@@ -3330,7 +3272,6 @@ media-src 'self' https:"
         );
     }
 
-    /// Real registry: `Dynamic` writes HKLM when elevated; ours writes HKCU only and clears HKLM.
     #[cfg(windows)]
     #[test]
     fn windows_enable_writes_hkcu_and_clears_a_legacy_hklm_value() {
@@ -3373,7 +3314,6 @@ media-src 'self' https:"
         eprintln!("elevated={elevated}");
     }
 
-    /// A re-enabled entry is present and on, so it is adopted and never restored over.
     #[test]
     fn a_re_enabled_entry_is_not_treated_as_deleted() {
         let re_enabled = [
@@ -3409,7 +3349,6 @@ media-src 'self' https:"
     #[cfg(target_os = "linux")]
     const BID: &str = "ai.unsloth.studio";
 
-    // Only XDG_DATA_HOME is swapped, under the crate-wide env lock; HOME is left alone.
     #[cfg(target_os = "linux")]
     fn with_xdg_data_home<T>(value: &str, f: impl FnOnce() -> T) -> T {
         // The crate-wide lock: the path policy reads XDG_DATA_HOME when choosing test dirs.
@@ -3533,7 +3472,7 @@ media-src 'self' https:"
         drop(next);
     }
 
-    // One test, not three: the quit coordinator is process-global and cargo tests run in parallel.
+    // One test, since the quit coordinator is process-global and cargo tests run in parallel.
     #[test]
     fn quit_guard_admits_one_quit_and_always_re_arms() {
         assert!(!lock_quit_confirmation_state().in_progress);
@@ -3820,7 +3759,6 @@ media-src 'self' https:"
         assert!(hardened.ends_with("\nTryExec=/plain/app"));
     }
 
-    // One element per field of RendererActivity, so no kind ships untested.
     fn renderer_activity(state: &RendererActivityState) -> (bool, bool, bool) {
         let activity = state
             .lock()
@@ -3909,7 +3847,7 @@ media-src 'self' https:"
         }
     }
 
-    /// Match the whole string: a prefix or case fold would let "run" offer to stop a stopped server.
+    /// A prefix or case-insensitive match would let "run" offer to stop a stopped server.
     #[test]
     fn an_unrecognised_status_greys_the_toggle_rather_than_guessing() {
         for status in ["", " ", "Running", "RUNNING", "running ", "run", "{}"] {

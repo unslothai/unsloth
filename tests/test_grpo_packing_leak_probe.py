@@ -379,10 +379,60 @@ def test_a_model_the_probe_cannot_run_is_not_packed(capsys):
     model = torch.nn.Linear(2, 2)
     model.config = SimpleNamespace(model_type = "llama")
     _namespace()[HELPER](_trainer(), model)
-    assert model.__dict__["_unsloth_seq_packing_nograd_ok"] is False
-    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    assert all(model.__dict__[flag] is (flag == FLAGS[2]) for flag in FLAGS)
     said = capsys.readouterr().out
     assert "GRPO does not pack rows for Linear" in said and "AttributeError" in said
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_the_shared_rule_decides_when_the_check_cannot_run(measured, monkeypatch):
+    from unsloth import _packed_rows
+
+    monkeypatch.setattr(_packed_rows, "_measured_to_keep_rows_apart", lambda model: measured)
+    model = _tiny("llama")
+    monkeypatch.setattr(model, "forward", lambda **kwargs: 1 / 0)
+    _namespace()[HELPER](_trainer(), model)
+    assert (model.__dict__.get("_unsloth_seq_packing_grad_ok") is not False) is measured
+
+
+@pytest.mark.parametrize("failed, mixes", [(True, False), (False, True)])
+def test_another_rank_can_turn_packing_off(failed, mixes, monkeypatch, capsys):
+    from unsloth import _packed_rows
+
+    votes = []
+
+    def vote(*mine):
+        votes.append(mine)
+        return failed, mixes
+
+    monkeypatch.setattr(_packed_rows, "_on_any_rank", vote)
+    monkeypatch.setattr(_packed_rows, "_measured_to_keep_rows_apart", lambda model: False)
+    model = _tiny("llama")
+    _namespace()[HELPER](_trainer(), model)
+    assert votes == [(False, False)]
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    assert ("failed on another rank" in capsys.readouterr().out) is failed
+
+
+def test_a_failed_check_still_stops_the_prefix_grouper_with_packing_off(monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_GRPO_SEQ_PACKING", "0")
+    model = _tiny("llama")
+    monkeypatch.setattr(model, "forward", lambda **kwargs: 1 / 0)
+    _namespace()[HELPER](_trainer(), model)
+    assert [model.__dict__.get(flag) for flag in FLAGS] == [False, False, True]
+    assert "GRPO" not in capsys.readouterr().out
+
+
+def test_a_blocked_model_votes_too(monkeypatch):
+    # The other ranks wait in the same all-reduce, whichever way this rank came to its answer.
+    from unsloth import _packed_rows
+
+    votes = []
+    monkeypatch.setattr(_packed_rows, "_on_any_rank", lambda *mine: votes.append(mine) or mine)
+    model = torch.nn.Linear(2, 2)
+    model.config = SimpleNamespace(model_type = "deepseek_v4")
+    _namespace()[HELPER](_trainer(), model)
+    assert votes == [(False, True)]
 
 
 def test_the_generated_trainer_carries_the_probe():

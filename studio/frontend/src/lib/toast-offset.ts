@@ -126,14 +126,15 @@ export function cornerInsetScope(
   for (const [name, value] of insetValues) {
     element.style.setProperty(name, value);
   }
+  notifyInsetChange();
   return () => {
     insetScopes.delete(element);
   };
 }
 
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
-// 16px inset + 44px button + 16px gap
-const CORNER_RAIL_COLUMN = 76;
+const CORNER_RAIL_INSET = 16;
+const CORNER_RAIL_GAP = 16;
 const composerClearances = new Map<object, number>();
 
 function applyComposerClearance(): void {
@@ -141,28 +142,70 @@ function applyComposerClearance(): void {
   cornerInsets.style.setProperty(COMPOSER_CLEARANCE_VAR, lift > 0 ? `${lift}px` : "");
 }
 
+/** Where the cards of a rail would sit without a lift; offsets, as rects move with entry animations. */
+function cardStack(rail: HTMLElement): { left: number; right: number; height: number } | null {
+  const cards = ([...rail.children] as HTMLElement[]).filter(
+    (card) =>
+      card.offsetWidth > 0 &&
+      card.offsetHeight > 0 &&
+      // A card the user dragged away has left the stack.
+      getComputedStyle(card).position !== "fixed",
+  );
+  if (cards.length === 0) return null;
+  const origin = rail.getBoundingClientRect().left;
+  const top = Math.min(...cards.map((card) => card.offsetTop));
+  const bottom = Math.max(...cards.map((card) => card.offsetTop + card.offsetHeight));
+  return {
+    left: origin + Math.min(...cards.map((card) => card.offsetLeft)),
+    right: origin + Math.max(...cards.map((card) => card.offsetLeft + card.offsetWidth)),
+    height: bottom - top,
+  };
+}
+
+/** Lifts the corner cards above the composer whenever they would lie over it. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
 ): () => void {
   const key = {};
+  const observer = new ResizeObserver(() => apply());
+  const observed = new Set<Element>();
+  const observe = (element: Element) => {
+    if (observed.has(element)) return;
+    observed.add(element);
+    observer.observe(element);
+  };
   const apply = () => {
+    const rails = [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
+    // Cards come and go, and the desktop app mounts its rail again after an update.
+    rails.forEach(observe);
     const rect = composer.getBoundingClientRect();
+    const gap = CORNER_RAIL_GAP * uiSpaceScale;
     const intrudes =
       rect.height > 0 &&
-      window.innerWidth - rect.right < CORNER_RAIL_COLUMN * uiSpaceScale;
+      rails.some((rail) => {
+        const stack = cardStack(rail);
+        return (
+          stack !== null &&
+          stack.left - gap < rect.right &&
+          stack.right + gap > rect.left &&
+          window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom
+        );
+      });
     // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
     applyComposerClearance();
   };
+  // Its column moves it without resizing it when the sidebar or a side panel opens.
+  for (let box: Element | null = composer; box; box = box.parentElement) observe(box);
   apply();
-  const observer = new ResizeObserver(apply);
-  observer.observe(composer);
+  const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
   return () => {
     observer.disconnect();
+    unsubscribe();
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
     applyComposerClearance();

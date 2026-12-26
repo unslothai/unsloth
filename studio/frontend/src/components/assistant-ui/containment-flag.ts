@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  gateOnEngine,
-  isRuntimeForced,
-  type MathBlockMode,
-} from "./math-block-mode.ts";
+export type ContainmentMode = "off" | "contain";
 
-export type ContainmentMode = MathBlockMode;
+export const gateOnEngine = (
+  mode: ContainmentMode,
+  engineFindsSkippedContent: boolean,
+  forcedByRuntime: boolean,
+): ContainmentMode =>
+  mode !== "contain" || engineFindsSkippedContent || forcedByRuntime ? mode : "off";
+
+export const isRuntimeForced = (runtime: unknown): boolean =>
+  runtime === true || runtime === "1" || runtime === "contain";
 
 export type ContainmentFlag = {
   attribute: string;
@@ -26,6 +30,7 @@ export type ContainmentFlag = {
   ) => boolean;
 };
 
+/** Unset is the ship default; an unrecognised value deliberately is "off". */
 export function defineContainmentFlag({
   attribute,
   global,
@@ -76,8 +81,43 @@ export function defineContainmentFlag({
         });
         return true;
       } catch {
+        // A hostile global must not fail startup: this runs before the first render.
         return false;
       }
     },
   };
+}
+
+/** `readBuildFlag` must name its VITE_ variable literally for Vite. */
+export function bindContainmentFlag(
+  flag: ContainmentFlag,
+  readBuildFlag: () => string | undefined,
+  engineFindsSkippedContent: () => boolean,
+) {
+  const buildFlag = (): string => {
+    try {
+      return readBuildFlag() ?? "";
+    } catch {
+      return "";
+    }
+  };
+  const apply = (
+    root: Element | null = typeof document === "undefined"
+      ? null
+      : document.documentElement,
+  ): ContainmentMode => {
+    const mode = flag.mode(
+      (globalThis as Record<string, unknown>)[flag.global],
+      buildFlag(),
+      engineFindsSkippedContent(),
+    );
+    if (mode === "contain") root?.setAttribute(flag.attribute, flag.on);
+    else root?.removeAttribute(flag.attribute);
+    return mode;
+  };
+  const watch = (
+    scope: Record<string, unknown> = globalThis as Record<string, unknown>,
+    reapply: () => ContainmentMode = apply,
+  ): boolean => flag.installWatcher(scope, reapply);
+  return { apply, watch };
 }

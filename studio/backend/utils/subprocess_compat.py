@@ -138,6 +138,32 @@ def turn_windows_loader_error_boxes_off() -> None:
         kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
 
 
+def run_without_science_packages() -> None:
+    """Linux and macOS: SciPy, scikit-learn, Numba and librosa are installed at first use. Call before torch loads."""
+    if sys.platform == "win32":
+        return
+    try:
+        import importlib.util
+        import os
+
+        spec = importlib.util.find_spec("unsloth")
+        for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
+            path = os.path.join(folder, "_windows_without_scipy.py")
+            if os.path.isfile(path):
+                file_spec = importlib.util.spec_from_file_location("_unsloth_without_scipy", path)
+                module = importlib.util.module_from_spec(file_spec)
+                file_spec.loader.exec_module(module)
+                module.install(_fetch_science_package)
+                return
+    except Exception:  # noqa: BLE001 -- best effort; the process still starts
+        return
+
+
+def _fetch_science_package(name: str):
+    from core.inference.science_packages import fetch
+    return fetch(name)
+
+
 def survive_refused_windows_libraries(
     names = (
         "_windows_refused_libraries",

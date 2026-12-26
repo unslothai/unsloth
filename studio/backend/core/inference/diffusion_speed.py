@@ -485,6 +485,13 @@ def family_compiles_regionally(family: Any) -> bool:
     name = getattr(family, "transformer_class", None)
     if not isinstance(name, str) or not name:
         return True
+    # Asked before the download: the diffusers import would hold up the first byte.
+    from .diffusion_families import diffusers_model_source
+
+    source = diffusers_model_source(name)
+    body = re.split(r"\n(?=[^\s)])", (source or "").partition(f"class {name}(")[2])[0]
+    if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
+        return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
     try:
         from loggers import get_logger

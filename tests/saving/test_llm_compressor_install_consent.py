@@ -30,6 +30,9 @@ def pip_calls(tmp_path, monkeypatch):
     monkeypatch.setattr(save, "_llm_compressor_imports_in_subprocess", lambda: False)
     calls = []
     monkeypatch.setattr(save.subprocess, "check_call", lambda cmd, *a, **k: calls.append(cmd))
+    # Another test in this process can have imported the real one.
+    for name in [x for x in sys.modules if x.split(".")[0] == "llmcompressor"]:
+        monkeypatch.delitem(sys.modules, name)
     blocker = _NoLlmCompressor()
     sys.meta_path.insert(0, blocker)
     yield calls

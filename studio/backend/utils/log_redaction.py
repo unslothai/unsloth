@@ -145,6 +145,7 @@ _COOKIE_RE = re.compile(
     re.MULTILINE,
 )
 
+# Elsewhere a bare number is a count or an id, but a numeric password is still a password.
 _NUMERIC_IS_STILL_SECRET = re.compile(r"(?i)pass(word|wd)?$|secret$")
 
 

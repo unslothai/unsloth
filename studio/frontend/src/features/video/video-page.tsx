@@ -136,6 +136,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { SpinnerInView } from "@/components/ui/spinner-in-view";
 import { readAfterUnload } from "@/lib/read-after-unload";
 import { DeferredTextarea } from "@/components/deferred-textarea";
 import { Textarea } from "@/components/ui/textarea";
@@ -495,7 +496,7 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
     }
     return { steps: 8, guidance: 1 };
   }
-  // An HF-cache snapshot path ends in a commit hash, so use the models-- folder name.
+  // HF snapshot paths end in a commit hash; use the models-- folder name.
   const snapshot = repoId.replace(/\\/g, "/").match(/models--[^/]+?--([^/]+)\/snapshots\/[^/]+\/?$/);
   const modelName = snapshot ? fold(snapshot[1]) : name;
   return (
@@ -535,7 +536,7 @@ const galleryCache: {
   hasMore: boolean;
   selectedId: string | null;
   quant: string | null;
-  // Signed links expire and their secret is per-process, but this cache survives, so re-mint them.
+  // This cache outlives signed links, which expire with a per-process secret; re-mint them.
   srcById: Map<string, { url: string; mintedAt: number }>;
   thumbnailById: BlobUrlCache;
   thumbnailInflight: Map<string, Promise<boolean>>;
@@ -544,7 +545,7 @@ const galleryCache: {
   refreshed: Set<string>;
   inflight: Set<string>;
   deleted: Set<string>;
-  /** A terminal progress snapshot taken before archiving must not bring the clip back. */
+  /** A pre-archive terminal progress snapshot must not bring the clip back. */
   archived: Set<string>;
   epoch: number;
 } = {
@@ -1116,9 +1117,7 @@ const VideoStripTile = memo(function VideoStripTile({
             />
           </span>
         ) : (
-          <span className="absolute inset-0 flex items-center justify-center [content-visibility:auto]">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
+          <SpinnerInView className="absolute inset-0" />
         )}
         <span className="relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
           {clipMeta(video)}
@@ -1174,7 +1173,7 @@ function RecipePopover({
   onRestore: (video: GalleryVideo) => void;
   active: boolean;
 }) {
-  // PopoverContent portals to body, so the inert page wrapper cannot contain it.
+  // PopoverContent portals to body, escaping the inert page wrapper.
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!active) setOpen(false);
@@ -1475,7 +1474,7 @@ function VideoGenerator({
   const [guidance, setGuidance] = useState(DEFAULT_GEN.guidance);
   const modelSeeded = useRef(false);
   const familySeeded = useRef(false);
-  // A preset chosen during the download must not be overwritten by the pick's defaults or rollback.
+  // A preset chosen mid-download outlives the pick's defaults and rollback.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<GalleryVideo> | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
@@ -1503,7 +1502,7 @@ function VideoGenerator({
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
-  // A family's first-render size must never replace a user-chosen or restored size.
+  // A family's first-render size must not replace a chosen or restored one.
   const resolutionChosen = useRef(false);
   const resolutionIntentRef = useRef(resolutionIntent);
   useEffect(() => {
@@ -1563,7 +1562,7 @@ function VideoGenerator({
   const [transformerQuant, setTransformerQuant] = useState<
     "auto" | "none" | "fp8" | "int8" | "nvfp4" | "mxfp8"
   >("auto");
-  // "auto" takes the family default encoder; "none" pins the dense bf16 one.
+  // "auto" is the family default encoder; "none" pins dense bf16.
   const [textEncoderQuant, setTextEncoderQuant] = useState<
     "auto" | NonNullable<VideoLoadAdvanced["text_encoder_quant"]>
   >("auto");
@@ -1640,7 +1639,7 @@ function VideoGenerator({
   useEffect(() => {
     playCountRef.current = 0;
   }, [selectedId]);
-  // The keep-alive layout only hides the page, and display:none does not pause media.
+  // The keep-alive layout uses display:none, which does not pause media.
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const activeRef = useRef(active);
   useEffect(() => {
@@ -1673,7 +1672,6 @@ function VideoGenerator({
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   const retryLoadRef = useRef<((repoId: string, opts: VideoLoadOptions, pinned?: VideoLoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
-  // State, not a ref, because render can't write refs.
   const [pickGuard] = useState(createPickGuard);
 
   const [loadToast] = useState(() =>
@@ -1686,7 +1684,7 @@ function VideoGenerator({
   const pickToast = useDiffusionPickToast();
 
   const cancelSeq = useRef(0);
-  // The compensating unload has no identity, so must not fire once a newer load owns the page.
+  // The compensating unload has no identity: never fire it once a newer load owns the page.
   const loadSeq = useRef(0);
   // begin_load refuses a second live load, so a new pick must wait for this.
   const pendingStart = useRef<Promise<unknown> | null>(null);
@@ -1811,7 +1809,7 @@ function VideoGenerator({
   const { first: supportsFirstFrame, last: supportsLastFrame } = keyframeSupport(status);
   const supportsKeyframes = supportsFirstFrame || supportsLastFrame;
   const canvasKeyframe = firstFrame ?? lastFrame;
-  // Only MiniMax-H3 derives its canvas from the aspect and refuses ratios past 1:4 / 4:1.
+  // Only MiniMax-H3 derives canvas from aspect and refuses ratios past 1:4 / 4:1.
   const canvasRefusesAspect = !status?.defaults?.canvas_from_presets;
 
   const supportsReferences = status?.supports_references === true;
@@ -2164,7 +2162,7 @@ function VideoGenerator({
 
   // Keyed on load-time settings only: transformer_cache is rewritten at generation time.
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
-  // A failed load leaves the resident record unchanged, so this forces the selects to reseed.
+  // A failed load leaves the resident record unchanged, so this reseeds the selects.
   const [failedLoadReseed, setFailedLoadReseed] = useState(0);
   const handledFailedLoadReseed = useRef(0);
   const [plannedPrecisionOptions, setPlannedPrecisionOptions] = useState<PlannedPrecision>(null);
@@ -2336,7 +2334,7 @@ function VideoGenerator({
     [ensureSrc],
   );
 
-  // WebKit creates decoders per video element even with preload="metadata", so use posters.
+  // WebKit makes a decoder per video element even with preload="metadata"; use posters.
   const stripRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const root = stripRef.current;
@@ -3784,7 +3782,7 @@ function VideoGenerator({
     videoPresets.hydrated,
   ]);
 
-  // A counter retires ?item= lookups, since a lookup clearing the query must not cancel itself.
+  // A counter retires ?item= lookups: clearing the query must not cancel one.
   const routedItem = active ? routeSearch?.item : undefined;
   const routedLookup = useRef(0);
   useEffect(() => {
@@ -4166,7 +4164,7 @@ function VideoGenerator({
       });
       return;
     }
-    // Already restored in handleUnload; a second restore duplicates the toast and poll.
+    // handleUnload already restored; again would duplicate the toast and poll.
     if (!wasLoading || loadTrackingRestored.current) return;
     restoreLoadTracking();
   }, [busy, handleUnload, restoreLoadTracking]);
@@ -4281,7 +4279,6 @@ function VideoGenerator({
       toast.error(lengthError);
       return;
     }
-    // Pinned now, even if random, so the recipe records it.
     let resolvedSeed: number | undefined;
     if (seed.trim()) {
       const n = Number(seed);
@@ -4293,8 +4290,6 @@ function VideoGenerator({
     } else {
       resolvedSeed = Math.floor(Math.random() * 2 ** 32);
     }
-
-    // Omitting both dimensions delegates "match source" to the backend.
 
     saveLastPrompt("video", prompt);
     setBusy("generating");
@@ -5633,9 +5628,9 @@ function VideoGenerator({
                     Audio
                   </div>
                 )}
-                {/* No button borders: focus returning from a menu would draw one. */}
+                {/* No button borders: focus returning from a menu draws one. */}
                 <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  {/* Clicking the video does not open the viewer: native controls and double-click fullscreen use those clicks. */}
+                  {/* No click-to-open viewer: native controls and double-click fullscreen use those clicks. */}
                   <Button
                     size="icon-sm"
                     variant="ghost"
@@ -5750,7 +5745,7 @@ function VideoGenerator({
                   )}
                 </div>
               )}
-              {/* Each card is a wrapper, not a button: its actions menu cannot nest inside the select button. */}
+              {/* A wrapper, not a button: the actions menu cannot nest inside the select button. */}
               {videos.map((video) => (
                 <VideoStripTile
                   key={video.id}
@@ -5767,9 +5762,7 @@ function VideoGenerator({
               ))}
               {/* Tail spinner while older pages stream in on scroll. */}
               {hasMore && (
-                <div className="flex size-16 shrink-0 items-center justify-center">
-                  <Spinner className="size-4 text-muted-foreground" />
-                </div>
+                <SpinnerInView className="size-16 shrink-0" />
               )}
               {/* Clear-all, tucked at the end so it never sits under a hover. */}
               {videos.length > 0 && (

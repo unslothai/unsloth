@@ -156,6 +156,10 @@ def _mxfp4_packed_matmul(x, packed, scale, transpose, out, bias):
     if _zoo_mxfp4_matmul is not None and rows <= _FUSED_MAX_ROWS and x.is_cuda:
         fused = mxfp4_gemm_available(x.device, x.dtype)
         if fused and not transpose:
+            if bias is not None and bias.dim() == 2:
+                return _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = transpose, out = out, bias = None
+                ).add_(bias)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = transpose, out = out, bias = bias)
         if (
             not fused
@@ -181,6 +185,8 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
     def forward(ctx, x, packed, scale, transpose, bias):
         ctx.save_for_backward(packed, scale)
         ctx.transpose, ctx.x_dtype = transpose, x.dtype
+        ctx.bias_rows = bias is not None and not transpose and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return _mxfp4_packed_matmul(x, packed, scale, transpose, None, None if transpose else bias)
 
     @staticmethod
@@ -192,7 +198,13 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
                 grad_output, packed, scale, not ctx.transpose, None, None
             ).to(ctx.x_dtype)
         if ctx.needs_input_grad[4] and not ctx.transpose:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, None, grad_bias
 
 
@@ -279,6 +291,11 @@ def _bounded_dense_matmul_eager(
         if step < _DENSE_MIN_CHUNK_ROWS:
             # Not even a small chunk fits: the tile kernel only needs the output.
             _require_tile_kernel(x)
+            if bias is not None and bias.dim() == 2:
+                out_tile = _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = False, out = y.view(*lead, N), bias = None
+                )
+                return out_tile.view(M, N).add_(bias).view(*lead, N)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = False, out = y, bias = bias)
         try:
             buffer = torch.empty((step, K), dtype = dtype, device = device)
@@ -287,9 +304,10 @@ def _bounded_dense_matmul_eager(
                 weight = dequantize_mxfp4_packed(
                     packed[r0:r1], scale[r0:r1], dtype, out = buffer[: r1 - r0]
                 )
-                y[:, r0:r1] = torch.nn.functional.linear(
-                    x2, weight, None if bias is None else bias[r0:r1]
+                bias_chunk = (
+                    None if bias is None else (bias[:, r0:r1] if bias.dim() == 2 else bias[r0:r1])
                 )
+                y[:, r0:r1] = torch.nn.functional.linear(x2, weight, bias_chunk)
             return y.view(*lead, N)
         except torch.cuda.OutOfMemoryError:
             # Chunks are rewritten whole, so a retry with half the rows restarts cleanly.
@@ -424,6 +442,8 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         out = _packed_linear(x, packed, scale, bias, _compute_dtype(x))
         ctx.save_for_backward(packed, scale)
         ctx.x_dtype = x.dtype
+        ctx.bias_rows = bias is not None and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return out
 
     @staticmethod
@@ -433,7 +453,13 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         if ctx.needs_input_grad[0]:
             grad_x = mxfp4_packed_matmul(grad_output, packed, scale, transpose = True).to(ctx.x_dtype)
         if ctx.needs_input_grad[3]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, grad_bias
 
 
@@ -448,6 +474,32 @@ class Mxfp4PackedLinear(nn.Linear):
         ):
             return _Mxfp4PackedLinearFunction.apply(x, self.weight_packed, self.weight_scale, bias)
         return _packed_linear(x, self.weight_packed, self.weight_scale, bias, _compute_dtype(x))
+
+    def _unsloth_lora_add(self, x):
+        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS
+
+        packed = self.weight_packed
+        if (
+            self.compute_dtype is not torch.bfloat16
+            or x.dtype is not torch.bfloat16
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.shape[-1] != self.in_features
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
+            or (
+                x.is_cuda
+                and x.shape[0] <= _FUSED_MAX_ROWS
+                and mxfp4_gemm_available(x.device, x.dtype)
+            )
+        ):
+            return None
+        scale = self.weight_scale
+        if torch.is_grad_enabled():
+            return lambda delta: _Mxfp4PackedLinearFunction.apply(x, packed, scale, delta)
+        return lambda delta: _packed_linear(x, packed, scale, delta, torch.bfloat16)
 
     def mxfp4_quant_state(self):
         """Quant state kernels.utils passes next to ``weight_packed``, so fused LoRA never holds a 16-bit weight."""

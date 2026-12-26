@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 with several processes: every rank converts, the first one to finish publishes its copy. Transformers 5
-writes on rank 0 alone once the ranks are connected, so any other rank published a folder without weights and config."""
+"""Transformers 5 saves on rank 0 only once ranks are connected, but any rank may publish the copy."""
 
 import os
 import shutil
+import types
 
 import pytest
 
@@ -144,3 +144,25 @@ def test_a_save_that_wrote_no_model_says_so(monkeypatch, source, tmp_path):
     with pytest.raises(RuntimeError, match = "free disk space"):
         loader_utils._offline_quantize_to_fp8(source, "row")
     assert os.listdir(tmp_path / "cache") == []
+
+
+@pytest.mark.parametrize("cards, want", [(1, {"": 0}), (2, "auto")])
+def test_one_card_converts_on_that_card(monkeypatch, source, cards, want):
+    """With "auto" the last layers may go to the CPU, and torchao refuses to save such a model."""
+    monkeypatch.setattr(loader_utils, "DEVICE_TYPE_TORCH", "cuda")
+    monkeypatch.setattr(loader_utils, "_fp8_convert_in_host_ram", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: cards)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (1 << 34, 1 << 34))
+    card = types.SimpleNamespace(is_cuda = True)
+    monkeypatch.setattr(torch, "zeros", lambda *a, **k: card)
+    seen = []
+
+    def load(*args, **kwargs):
+        seen.append(kwargs["device_map"])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", load)
+    with pytest.raises(KeyboardInterrupt):
+        loader_utils._offline_quantize_to_fp8(source, "row")
+    assert seen == [want]

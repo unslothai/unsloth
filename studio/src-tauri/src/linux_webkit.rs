@@ -80,9 +80,10 @@ const GPU_ON_OLD_NVIDIA_REASON: &str =
     "GPU rendering on (setting), held off: NVIDIA drivers before 590 leak with compositing on X11";
 const GPU_UNSAFE_REASON: &str = "GPU rendering crashed at launch on this host before";
 const NVIDIA_WAYLAND_GPU_REASON: &str = "NVIDIA driver loaded (Wayland session, WebKitGTK 2.54.2+)";
+const AMD_WAYLAND_GPU_REASON: &str = "AMD GPU (Wayland session, WebKitGTK 2.54.2+)";
 const FORCE_DMABUF_REASON: &str = "DMA-BUF renderer requested by the environment (Wayland session)";
 // 2.54.0/1 hit Error 71 under explicit sync (bug 280210); 2.54.2 has the fix (324551). Others may still crash.
-const NVIDIA_WAYLAND_GPU_MIN_VERSION: (u32, u32, u32) = (2, 54, 2);
+const WAYLAND_GPU_MIN_VERSION: (u32, u32, u32) = (2, 54, 2);
 // Compositing off leaves NVIDIA X11 windows blank or flickering on 2.54+ (#16318).
 const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 
@@ -90,6 +91,7 @@ const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 pub struct GpuInputs {
     pub setting: GpuRendering,
     pub unsafe_flag: bool,
+    pub single_amd: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +290,27 @@ fn mesa_render_node_accessible(dev_dir: &Path, drm_class_dir: &Path) -> bool {
     })
 }
 
+/// One GPU only: mixed hosts hit Error 71 (#13875), and KWin 6.8.0/1 wakes an idle second GPU on each GPU-drawn frame (KDE bug 527244).
+fn single_amd_gpu_host(
+    env: impl Fn(&str) -> Option<OsString>,
+    dev_dir: &Path,
+    drm_class_dir: &Path,
+    egl_vendor_dirs: &[&Path],
+) -> bool {
+    let Ok(entries) = std::fs::read_dir(drm_class_dir) else {
+        return false;
+    };
+    let mut nodes = entries
+        .flatten()
+        .filter(|entry| entry.file_name().as_bytes().starts_with(b"renderD"));
+    let (Some(node), None) = (nodes.next(), nodes.next()) else {
+        return false;
+    };
+    std::fs::read_link(node.path().join("device/driver"))
+        .is_ok_and(|driver| driver.file_name() == Some(OsStr::new("amdgpu")))
+        && hardware_gl_available(env, dev_dir, drm_class_dir, egl_vendor_dirs)
+}
+
 fn egl_vendor_libraries(dirs: &[&Path]) -> Vec<String> {
     dirs.iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
@@ -473,10 +496,10 @@ fn rendering_plan(
                 };
             }
             GpuRendering::Auto
-                if nvidia_driver_loaded
+                if (nvidia_driver_loaded || gpu.single_amd)
                     && wayland_session
                     && !missing_appimage_gles
-                    && webkit_version >= NVIDIA_WAYLAND_GPU_MIN_VERSION =>
+                    && webkit_version >= WAYLAND_GPU_MIN_VERSION =>
             {
                 if gpu.unsafe_flag {
                     return RenderingPlan::Apply(
@@ -487,7 +510,11 @@ fn rendering_plan(
                 // Auto leaves a distribution's NVIDIA DMA-BUF patch in charge.
                 return RenderingPlan::Gpu {
                     force_dmabuf: false,
-                    reason: NVIDIA_WAYLAND_GPU_REASON,
+                    reason: if nvidia_driver_loaded {
+                        NVIDIA_WAYLAND_GPU_REASON
+                    } else {
+                        AMD_WAYLAND_GPU_REASON
+                    },
                 };
             }
             GpuRendering::Auto => {}
@@ -762,6 +789,13 @@ pub fn configure_renderer(
     let gpu = GpuInputs {
         setting,
         unsafe_flag: unsafe_flag(webkit_version, decision.wayland_session),
+        single_amd: nvidia.is_none()
+            && single_amd_gpu_host(
+                env,
+                Path::new(DEV_DIR),
+                Path::new(DRM_CLASS_DIR),
+                &EGL_VENDOR_DIRS.map(Path::new),
+            ),
     };
     match rendering_plan(
         env,
@@ -2098,7 +2132,121 @@ mod tests {
         GpuInputs {
             setting,
             unsafe_flag,
+            single_amd: false,
         }
+    }
+
+    fn amd(setting: GpuRendering, unsafe_flag: bool) -> GpuInputs {
+        GpuInputs {
+            single_amd: true,
+            ..gpu(setting, unsafe_flag)
+        }
+    }
+
+    #[test]
+    fn auto_keeps_the_gpu_path_on_amd_wayland_from_webkit_2_54_2() {
+        let auto = amd(GpuRendering::Auto, false);
+        for vars in [WAYLAND_HOST, APPIMAGE_WAYLAND_HOST] {
+            for version in [WEBKIT_2_54, (2, 54, 3), (2, 56, 0)] {
+                assert_eq!(
+                    plan_with_setting(vars, version, true, false, auto),
+                    RenderingPlan::Gpu {
+                        force_dmabuf: false,
+                        reason: AMD_WAYLAND_GPU_REASON
+                    },
+                    "{version:?} {vars:?}"
+                );
+            }
+            assert_eq!(
+                plan_with_setting(
+                    vars,
+                    WEBKIT_2_54,
+                    true,
+                    false,
+                    amd(GpuRendering::Auto, true)
+                ),
+                RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON)
+            );
+        }
+    }
+
+    #[test]
+    fn auto_on_amd_keeps_todays_plan_elsewhere() {
+        let x11 = &[
+            (WAYLAND_DISPLAY, "wayland-0"),
+            (GDK_BACKEND, "x11"),
+            (X11_DISPLAY, ":0"),
+        ];
+        let operator = &[(WAYLAND_DISPLAY, "wayland-0"), (FORCE_SHARED_MEMORY, "1")];
+        let mut cases: Vec<(&[(&str, &str)], (u32, u32, u32), bool)> = vec![
+            (X11_HOST, WEBKIT_2_54, true),
+            (x11, WEBKIT_2_54, true),
+            (operator, WEBKIT_2_54, true),
+            (APPIMAGE_WAYLAND_HOST, WEBKIT_2_54, false),
+        ];
+        for version in [(2, 54, 1), (2, 54, 0), WEBKIT_BUNDLED, (2, 42, 0)] {
+            cases.push((WAYLAND_HOST, version, true));
+            cases.push((APPIMAGE_WAYLAND_HOST, version, true));
+        }
+        for (vars, version, gles) in cases {
+            assert_eq!(
+                plan_with_setting(vars, version, gles, false, amd(GpuRendering::Auto, false)),
+                plan_on_host(vars, version, gles, false),
+                "{vars:?} {version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_one_usable_amdgpu_node_counts_as_amd() {
+        let root = tempfile::tempdir().unwrap();
+        let (dev, class, vendors) = (
+            root.path().join("dev"),
+            root.path().join("class"),
+            root.path().join("vendors"),
+        );
+        for dir in [&dev.join("dri"), &class, &vendors] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            vendors.join("50_mesa.json"),
+            r#"{"ICD": {"library_path": "libEGL_mesa.so.0"}}"#,
+        )
+        .unwrap();
+        let node = |name: &str, driver: &str| {
+            let device = class.join(name).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(
+                format!("/sys/bus/pci/drivers/{driver}"),
+                device.join("driver"),
+            )
+            .unwrap();
+        };
+        let single_amd = || single_amd_gpu_host(|_| None, &dev, &class, &[&vendors]);
+        assert!(!single_amd(), "no GPU");
+        node("card1", "simple-framebuffer");
+        node("renderD128", "amdgpu");
+        assert!(!single_amd(), "no accessible device");
+        std::fs::write(dev.join("dri/renderD128"), "").unwrap();
+        assert!(single_amd());
+        assert!(
+            !single_amd_gpu_host(
+                |name| (name == "LIBGL_ALWAYS_SOFTWARE").then(|| "1".into()),
+                &dev,
+                &class,
+                &[&vendors]
+            ),
+            "software GL was requested"
+        );
+        for second in ["amdgpu", "i915"] {
+            node("renderD129", second);
+            assert!(!single_amd(), "second GPU: {second}");
+            std::fs::remove_dir_all(class.join("renderD129")).unwrap();
+        }
+        assert!(single_amd());
+        std::fs::remove_dir_all(class.join("renderD128")).unwrap();
+        node("renderD128", "i915");
+        assert!(!single_amd(), "not AMD");
     }
 
     #[test]
@@ -2579,7 +2727,7 @@ mod tests {
                                     (GpuRendering::Auto, true, "x11") => true,
                                     (GpuRendering::Auto, false, "appimage-wayland") => true,
                                     (GpuRendering::Auto, true, _) => {
-                                        version < NVIDIA_WAYLAND_GPU_MIN_VERSION
+                                        version < WAYLAND_GPU_MIN_VERSION
                                     }
                                     _ => false,
                                 }

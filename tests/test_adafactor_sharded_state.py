@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Adafactor on cut bf16 weights: every resume path keeps the float32 means, and host tensors reach NCCL on the GPU."""
-
 import copy
 
 import pytest
@@ -78,7 +76,7 @@ def test_the_sums_go_through_the_wire_device(monkeypatch):
 
 
 def test_new_state_stays_where_the_weight_is(monkeypatch):
-    # FSDP2's CPU offload: DTensor.from_local moves a host tensor to the mesh's GPU, away from its weight and gradient.
+    # FSDP2 CPU offload: DTensor.from_local moves a host tensor to the mesh's GPU, away from its weight.
     from types import SimpleNamespace
 
     import torch.distributed.tensor as dt
@@ -99,7 +97,7 @@ def test_new_state_stays_where_the_weight_is(monkeypatch):
 
 
 def test_a_later_step_keeps_the_state_it_has():
-    # With FSDP2's CPU offload the state's DTensor reports the mesh's GPU while its local tensor is in RAM.
+    # With FSDP2 CPU offload, the state's DTensor reports the GPU while its local tensor is in RAM.
     from types import SimpleNamespace
 
     p = torch.nn.Parameter(torch.zeros(6, 4, dtype = torch.bfloat16))

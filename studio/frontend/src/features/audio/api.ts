@@ -8,6 +8,7 @@ import {
   formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import type { AudioCatalogResponse } from "./audio-catalog-rows";
 import type { ConnectionSpeechModel } from "./speak-connection-models";
@@ -276,15 +277,33 @@ export async function clearAudioGallery(
   return body.removed;
 }
 
+export async function fetchAudioPeaks(
+  fileUrl: string,
+  signal?: AbortSignal,
+): Promise<number[]> {
+  const response = await authFetch(`${fileUrl}?peaks=true`, { signal });
+  return (await parseJson<{ peaks: number[] }>(response)).peaks;
+}
+
 export async function fetchClipBlob(url: string): Promise<Blob> {
   const response = await authFetch(url);
   if (!response.ok) throw new Error(await readFastApiError(response));
   return response.blob();
 }
 
-export async function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
+export function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
+  return fetchAudioSignedUrl(
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}/file`,
+  );
+}
+
+export async function fetchAudioSignedUrl(
+  fileUrl: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}/signed-url`,
+    fileUrl.replace(/\/file$/, "/signed-url"),
+    { signal },
   );
   const body = await parseJson<{ url?: string }>(response);
   if (!body.url) throw new Error("The server returned no audio link.");
@@ -466,15 +485,34 @@ export async function audioInputAlive(inputId: string): Promise<boolean> {
   }
 }
 
-export async function fetchAudioBlob(
+async function audioFileResponse(
   url: string,
   signal?: AbortSignal,
-): Promise<Blob> {
+): Promise<Response> {
   const response = await authFetch(url, { signal });
   if (!response.ok) {
     throw new AudioApiError(await readFastApiError(response), response.status);
   }
-  return response.blob();
+  return response;
+}
+
+export async function fetchAudioBlob(
+  url: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return (await audioFileResponse(url, signal)).blob();
+}
+
+export async function fetchAudioBlobWithin(
+  url: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  const response = await audioFileResponse(url, signal);
+  const length = Number(response.headers.get("content-length"));
+  return length > 0 && length <= maxBytes
+    ? response.blob()
+    : readLimitedBlob(response, maxBytes);
 }
 
 interface TranscribeInputResponse {

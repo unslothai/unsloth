@@ -33,6 +33,7 @@ from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
+from .diffusion_load_stop import raise_if_load_stopped
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -1508,7 +1509,10 @@ def install_h3_image_forward(transformer: Any) -> bool:
 def _close_diffusers_import_window() -> None:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
+        from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
+        install_lean_media_imports()
         close_dynamo_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
         pass
@@ -3760,7 +3764,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -4216,7 +4220,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)
@@ -5514,8 +5518,9 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
                 return out.reshape(*shape[:-1], out.shape[-1])
     y = scaled_matmul(codes, weight.qdata.contiguous().t(), x_scale)
     zero_point = getattr(q, "zero_point", None)
-    if zero_point is not None:
-        # asymmetric activation correction; all zeros for symmetric int8
+    mapping = getattr(getattr(weight, "act_quant_kwargs", None), "mapping_type", None)
+    if zero_point is not None and getattr(mapping, "name", "") != "SYMMETRIC":
+        # Symmetric zero points are all zero: skipping the correction saves its 1.2 GB weight sum (feed-forward).
         y = y - (zero_point.reshape(-1, 1).float() * x_scale) * weight.qdata.sum(dim = -1).float()
     y = y * weight.scale.flatten().float()
     if self.bias is not None:
@@ -5776,6 +5781,7 @@ def load_hosted_prequant_transformer(
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        raise_if_load_stopped()
         if _is_download_cancelled(exc, cancel_event):
             raise
         if isinstance(exc, HostMemoryLoadError):
@@ -6155,9 +6161,13 @@ def load_h3_image_transformer(
             heads_path = root / PDD_HEADS_FILE
             index = root / "model_index.json"
             if index.is_file():
+                from utils.paths.path_utils import is_network_or_device_path
+
                 name = (
                     (_read_json(index).get("_minimax_h3") or {}).get("pdd_fused_heads")
                 ) or PDD_HEADS_FILE
+                if is_network_or_device_path(name):
+                    raise ValueError("This model's index names a file on a network share.")
                 heads_path = root / name
             with safe_open(str(heads_path), framework = "pt", device = "cpu") as f:
                 pdd = {k: f.get_tensor(k) for k in f.keys()}

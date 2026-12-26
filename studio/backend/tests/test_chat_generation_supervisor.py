@@ -338,11 +338,12 @@ async def test_background_producer_persists_chunks_and_completes(durable_run, mo
 @pytest.mark.parametrize(
     "finish, cut, expected",
     [
-        ("stop", True, {"reason": "quote_cut"}),
-        ("stop", False, None),
-        ("length", True, {"reason": "length"}),
+        ("stop", "quote_cut", {"reason": "quote_cut"}),
+        ("stop", None, None),
+        ("length", "quote_cut", {"reason": "length"}),
+        ("length", "repeating", {"reason": "repeating"}),
     ],
-    ids = ["cut", "clean-stop", "length-wins"],
+    ids = ["cut", "clean-stop", "length-wins", "repeating-says-more-than-length"],
 )
 async def test_producer_stamps_a_reported_quote_cut(
     durable_run, monkeypatch, finish, cut, expected
@@ -350,7 +351,7 @@ async def test_producer_stamps_a_reported_quote_cut(
     """The producer must persist the reason before the client can settle with it."""
     chunks = [
         {"choices": [{"delta": {"reasoning_content": "The tokens are `"}, "finish_reason": None}]},
-        *([{"choices": [], "quote_cut": True}] if cut else []),
+        *([{"choices": [], cut: True}] if cut else []),
         {"choices": [{"delta": {}, "finish_reason": finish}]},
     ]
 

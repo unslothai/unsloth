@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Docker shim selfcheck against the pinned and the newest uv; `latest` is advisory on PRs.
+# The check against the newest uv (`latest`) is advisory on PRs.
 
 name: Docker uv pin check
 

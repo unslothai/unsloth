@@ -73,8 +73,7 @@ class _Cuda:
 
     @staticmethod
     def available():
-        # HIP replay is not verified against the eager step.
-        return torch.version.hip is None and torch.cuda.is_available()
+        return torch.cuda.is_available()
 
     @staticmethod
     def current_device():
@@ -114,7 +113,7 @@ class _Cuda:
 
     @staticmethod
     def multidevice_supported():
-        return True
+        return torch.version.hip is None  # two Radeon cards: not measured
 
     @staticmethod
     def mempool():
@@ -542,10 +541,35 @@ def wanted(model):
     if (
         G.ENABLED is None
         and os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") != "1"
-        and G._fma_gguf_experts(model)
+        and (
+            G._fma_gguf_experts(model) or (torch.version.hip is not None and _slower_on_rocm(model))
+        )
     ):
         return False
     return _plain_forward(model)
+
+
+def _slower_on_rocm(model):
+    """Where a replay is not measured or saves nothing. R9700: only gpt-oss 4-bit (short calls 5% slower). Ryzen AI Max:
+    experts (Gemma 4 26B 0 to 5%) and Qwen3.5 (up to 18% slower on Windows, where a replayed sort takes 10 times as long).
+    An RX 9000 on Windows is not measured, so it follows the Ryzen."""
+    index = (
+        model.device.index or 0
+    )  # this model's card: another card in the machine may be a measured one
+    if not (G._rocm_16bit_ok(index) or G._rocm_nf4_ok(index)):
+        return True
+    from ..kernels.hip_runtime import arch
+
+    experts = any(
+        "Experts" in type(m).__name__ or "Moe" in type(m).__name__ for m in walk_modules(model)
+    )
+    if sys.platform != "win32" and arch(index).startswith("gfx12"):
+        return experts and G._projection_kind(model) == "nf4"
+    config = getattr(model, "config", None)
+    if hasattr(config, "get_text_config"):
+        config = config.get_text_config(decoder = True)
+    kinds = set(getattr(config, "layer_types", None) or ())
+    return experts or not kinds <= {"full_attention", "sliding_attention"}
 
 
 class _Shape:
@@ -2017,22 +2041,28 @@ def _hooks_align_only(model):
     return True
 
 
-def _int8_host_masters(model):
+def _int8_host_masters(model, modules = None):
     """id(weight) -> (wq, ws) data_ptrs of int8-decoded bases whose 16-bit master stays on the host."""
     from ..kernels import utils as K
 
     if not getattr(K, "_INT8_DECODE", False):
         return {}
-    ids = G._int8_decode_masters(model, K)
+    modules = modules or G.walk_modules(model)
+    ids = G._int8_decode_masters(modules, K)
     if not ids:
         return {}
     out = {}
-    for module in model.modules():
+    for module in modules:
         weight = module.__dict__.get("_parameters", {}).get("weight")
         if weight is not None and id(weight) in ids and weight.device.type == "cpu":
             state = module.__dict__["_unsloth_fp8_lora"]
             out[id(weight)] = (state.wq.data_ptr(), state.ws.data_ptr())
     return out
+
+
+def _host_media_weights(model):
+    from .media_towers import towers_in_ram
+    return {id(p) for tower in towers_in_ram(model) for p in tower.parameters()}
 
 
 def _param_devices(model):
@@ -2043,6 +2073,7 @@ def _param_devices(model):
     # Host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) table rows are looked up before the replay.
     exempt.update(_host_ngram_weights(model))
     exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
+    exempt.update(_host_media_weights(model))
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -2055,7 +2086,7 @@ def _multidevice_reason(model, devices):
     if not _multidevice_enabled():
         return "multi-device (UNSLOTH_DECODE_MULTIDEVICE_GRAPHS=0)"
     if not _BACKEND.multidevice_supported():
-        return "multi-device capture needs a newer torch"
+        return "multi-device capture is not supported here"
     if not _hooks_align_only(model):
         return "multi-device with offload or non-align hooks"
     return None
@@ -2081,17 +2112,19 @@ def _refreshed_lora_casts(module):
 def _fingerprint(model, state = None):
     """None when the model cannot be graphed; state then gets the reason."""
     items = []
+    modules = walk_modules(model)
     host = _offloaded_input_embedding(model)
     # Host weights stay fingerprinted, by identity too: only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt = exempt | _host_ngram_weights(model)
     exempt = exempt | {id(p) for table in _host_tables(model) for p in table.parameters()}
+    exempt = exempt | _host_media_weights(model)
     # A frozen table has no parameters, on the card too: a rebound one re-captures.
     for module in _ngram_modules(model):
         if _is_frozen_table(module.ngram_embedding):
             items.append(id(module.ngram_embedding.frozen_table_store))
-    masters = _int8_host_masters(model)
-    for p in model.parameters():
+    masters = _int8_host_masters(model, modules)
+    for p in G.walk_parameters(modules):
         if id(p) in exempt:
             items.append(id(p))
         # Address, not version: a graph reads the live tensor, so an in-place optimizer step replays.
@@ -2119,7 +2152,8 @@ def _fingerprint(model, state = None):
     items.append(("devices", tuple(sorted(str(d) for d in devices))))
     for b in model.buffers():
         items.append((b.data_ptr(), b.dtype, tuple(b.shape)))
-    for module in walk_modules(model):
+    weighted = set(G.modules_with(modules, ("weight",), ask = False))
+    for module in modules:
         # Captured kernels bake in LoRA's float scale; PEFT's set_scale changes it without touching a parameter.
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
@@ -2129,6 +2163,8 @@ def _fingerprint(model, state = None):
             codes = module.__dict__.get(name)
             if codes is not None:
                 items.append(G._quant_ident(codes))
+        if module not in weighted:
+            continue
         # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
         base = module
         while "base_layer" in base._modules:
@@ -2139,7 +2175,7 @@ def _fingerprint(model, state = None):
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
             items.append((id(quant_state), G._quant_ident(quant_state)))
-    adapters = G._adapter_state(model)
+    adapters = G._adapter_state(modules)
     if adapters is None:
         if state is not None:
             state.fp_reason = "not one CUDA device / adapters"

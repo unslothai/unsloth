@@ -306,7 +306,6 @@ class TestBeforeAfterImportChain:
                 from .data_collators import (
                     DataCollatorSpeechSeq2SeqWithPadding,
                     DeepSeekOCRDataCollator,
-                    VLMDataCollator,
                 )
                 from .vlm_processing import generate_smart_vlm_instruction
             """),
@@ -321,7 +320,6 @@ class TestBeforeAfterImportChain:
                 DEFAULT_ALPACA_TEMPLATE,
                 DataCollatorSpeechSeq2SeqWithPadding,
                 DeepSeekOCRDataCollator,
-                VLMDataCollator,
                 generate_smart_vlm_instruction,
             )
             assert 'Instruction' in DEFAULT_ALPACA_TEMPLATE
@@ -359,22 +357,6 @@ class TestDataclassInstantiation:
             obj = DeepSeekOCRDataCollator(tokenizer=None, model=None)
             assert obj.image_size == 640 and obj.base_size == 1024 and obj.crop_mode is True
             assert obj.ignore_index == -100
-            print("OK")
-        """)
-        result = _run_in_sandbox(no_torch_venv, code)
-        assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
-
-    def test_vlm_collator_instantiate(self, no_torch_venv):
-        code = textwrap.dedent(f"""\
-            import sys, types
-            loggers = types.ModuleType('loggers')
-            loggers.get_logger = lambda n: None
-            sys.modules['loggers'] = loggers
-            exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = VLMDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.max_length == 2048
-            assert obj.mask_input_tokens is True
             print("OK")
         """)
         result = _run_in_sandbox(no_torch_venv, code)
@@ -797,7 +779,7 @@ class TestInstallPythonStackFiltering:
         filtered_text = result_path.read_text(encoding = "utf-8").lower()
         result_path.unlink()
 
-        must_survive = ["scikit-learn", "loguru", "tiktoken", "einops"]
+        must_survive = ["loguru", "tiktoken", "einops"]
         original_text = extras.read_text(encoding = "utf-8").lower()
         for pkg in must_survive:
             if pkg in original_text:

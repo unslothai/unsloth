@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked
 
 # Bump on an on-disk layout change so old or foreign artifacts are rejected.
@@ -2585,6 +2586,7 @@ def load_prequantized_transformer(
                 logger = logger,
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
+            raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
         quantize_streamed_weight_only(
             transformer,
@@ -2627,6 +2629,7 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
@@ -3502,6 +3505,7 @@ def stream_prequantized_module(
         module.register_forward_pre_hook(_evict_rotation_hook(manager, onload))
     except Exception as exc:
         _remove_group_offload_hooks(module)
+        raise_if_load_stopped()
         raise RuntimeError(f"group offloading could not be set up for the {label}: {exc}") from exc
     mode = (
         ("stream_lazy" if kwargs.get("low_cpu_mem_usage") else "stream") if use_stream else "sync"

@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useTouchRange } from "@/hooks/use-touch-slide";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -119,6 +120,17 @@ export function VideoFile({
     );
   };
 
+  const seekRange = useTouchRange((value) => {
+    const el = video();
+    if (el) el.currentTime = value;
+  });
+  const volumeRange = useTouchRange((value) => {
+    const el = video();
+    if (!el) return;
+    el.volume = value;
+    el.muted = el.volume === 0;
+  });
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     // Portaled menu keys bubble here; inputs and a focused button's Space are theirs.
@@ -213,10 +225,7 @@ export function VideoFile({
           step="any"
           value={Math.min(time, duration || 0)}
           disabled={duration === 0}
-          onChange={(event) => {
-            const el = video();
-            if (el) el.currentTime = Number(event.currentTarget.value);
-          }}
+          {...seekRange}
           className="native-range mx-1 min-w-0 flex-1"
           style={{ ["--range-ratio" as string]: progress }}
         />
@@ -231,12 +240,7 @@ export function VideoFile({
             max={1}
             step={0.05}
             value={level}
-            onChange={(event) => {
-              const el = video();
-              if (!el) return;
-              el.volume = Number(event.currentTarget.value);
-              el.muted = el.volume === 0;
-            }}
+            {...volumeRange}
             className="native-range w-0 opacity-0 transition-[width,opacity] duration-150 group-focus-within/volume:mr-1 group-focus-within/volume:w-20 group-focus-within/volume:opacity-100 group-hover/volume:mr-1 group-hover/volume:w-20 group-hover/volume:opacity-100"
             style={{ ["--range-ratio" as string]: level }}
           />

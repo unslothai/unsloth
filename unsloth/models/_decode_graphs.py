@@ -13,11 +13,21 @@ import weakref
 import torch
 
 try:
-    from .._module_walk import walk_modules
+    from .._module_walk import modules_with, walk_modules, walk_parameters
 except ImportError:  # loaded by its path, without the package
 
     def walk_modules(model):
         return list(model.modules())
+
+    def walk_parameters(modules):
+        return list(modules[0].parameters())
+
+    def modules_with(
+        modules,
+        names,
+        ask = True,
+    ):
+        return [m for m in modules if not ask or any(hasattr(m, name) for name in names)]
 
 
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
@@ -1521,11 +1531,12 @@ def _fingerprint(
 
     items = []
     devices = set()
+    modules = walk_modules(model)
     # The captured step never reads an int8-decoded host master.
-    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
+    host_masters = _int8_decode_masters(modules, K) if K._INT8_DECODE else ()
     host = _host_embedding(model)
     host_rows = {id(p) for p in host.parameters()} if host is not None else ()
-    for p in model.parameters():
+    for p in walk_parameters(modules):
         if id(p) in host_rows:
             items.append("host embedding")
             continue
@@ -1578,7 +1589,7 @@ def _fingerprint(
             cos, sin = rope.get_cached(rope_len, index)
             items.append((cos.data_ptr(), sin.data_ptr(), cos.shape[0]))
     # Adapter state outside the projections also picks the branch a captured step baked in.
-    adapters = _adapter_state(model)
+    adapters = _adapter_state(modules)
     if adapters is None:
         return None
     items.extend(adapters)
@@ -1587,9 +1598,9 @@ def _fingerprint(
     return tuple(items)
 
 
-def _int8_decode_masters(model, K):
+def _int8_decode_masters(modules, K):
     out = set()
-    for module in model.modules():
+    for module in modules:
         state = module.__dict__.get("_unsloth_fp8_lora")
         if (
             type(state) is K._Int8LoRABaseState
@@ -1602,26 +1613,25 @@ def _int8_decode_masters(model, K):
     return out
 
 
-def _adapter_state(model):
+def _adapter_state(modules):
     items = []
-    for module in walk_modules(model):
-        if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):
-            try:
-                active = (
-                    module.active_adapters
-                    if hasattr(module, "active_adapters")
-                    else module.active_adapter
+    for module in modules_with(modules, ("disable_adapters", "active_adapter")):
+        try:
+            active = (
+                module.active_adapters
+                if hasattr(module, "active_adapters")
+                else module.active_adapter
+            )
+            items.append(
+                (
+                    id(module),
+                    getattr(module, "disable_adapters", None),
+                    tuple(active) if isinstance(active, (list, tuple)) else active,
+                    getattr(module, "merged", None),
                 )
-                items.append(
-                    (
-                        id(module),
-                        getattr(module, "disable_adapters", None),
-                        tuple(active) if isinstance(active, (list, tuple)) else active,
-                        getattr(module, "merged", None),
-                    )
-                )
-            except Exception:
-                return None
+            )
+        except Exception:
+            return None
     return items
 
 

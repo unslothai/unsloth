@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+if importlib.util.find_spec("torch") is None or importlib.util.find_spec("trl") is None:
+    pytest.skip("needs torch and trl", allow_module_level = True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_trl_fake_train_cpu import (  # noqa: E402, F401
+    _cpu_only_torch,
+    _load_plain,
+    _require_stack,
+)
+
+MARKER = "unsloth_base_reference"
+
+
+@pytest.fixture(autouse = True)
+def _default_reference(monkeypatch):
+    import torch
+
+    monkeypatch.delenv("UNSLOTH_DPO_REF_ADAPTER_COPY", raising = False)
+    # Checkpoints store the CUDA random state, which a CPU build does not have.
+    state = torch.random.get_rng_state
+    for module in (torch.cuda, torch.cuda.random):
+        monkeypatch.setattr(module, "get_rng_state", lambda *a, **k: state())
+        monkeypatch.setattr(module, "get_rng_state_all", lambda *a, **k: [state()])
+        monkeypatch.setattr(module, "set_rng_state", lambda *a, **k: None)
+        monkeypatch.setattr(module, "set_rng_state_all", lambda *a, **k: None)
+
+
+def _run(
+    trainer_name,
+    output_dir,
+    *,
+    adapter = None,
+    resume = None,
+    precompute = False,
+    save_final = False,
+):
+    import peft
+    import torch
+    import trl
+    from datasets import Dataset
+
+    torch.manual_seed(3407)
+    model, tok = _load_plain()
+    if adapter is None:
+        lora = peft.LoraConfig(r = 8, lora_alpha = 8, target_modules = ["q_proj", "v_proj", "up_proj"])
+        model = peft.get_peft_model(model, lora)
+    else:
+        model = peft.PeftModel.from_pretrained(
+            model, adapter, is_trainable = True, torch_device = "cpu"
+        )
+    words = ["red", "blue", "sun", "tree", "road", "fish", "lamp"]
+    pairs = [
+        dict(
+            prompt = f"Hi {words[i % 7]}",
+            chosen = f" hello {words[i % 5]}",
+            rejected = f" go {words[i % 3]}",
+        )
+        for i in range(16)
+    ]
+    if trainer_name == "KTOTrainer":
+        pairs = [
+            dict(prompt = p["prompt"], completion = p[side], label = side == "chosen")
+            for p in pairs
+            for side in ("chosen", "rejected")
+        ]
+    config = getattr(trl, trainer_name.replace("Trainer", "Config"))(
+        output_dir = str(output_dir),
+        per_device_train_batch_size = 2,
+        max_steps = 4,
+        save_steps = 2,
+        logging_steps = 1,
+        learning_rate = 1e-2,
+        report_to = "none",
+        use_cpu = True,
+        beta = 0.1,
+        fp16 = False,
+        bf16 = False,
+        optim = "adamw_torch",
+        precompute_ref_log_probs = precompute,
+    )
+    data = Dataset.from_list(pairs)
+    trainer = getattr(trl, trainer_name)(
+        model = model, processing_class = tok, args = config, train_dataset = data
+    )
+    trainer.train(resume_from_checkpoint = resume)
+    trainer.logged = [
+        {k: v for k, v in row.items() if k == "loss" or k.startswith("rewards/")}
+        for row in trainer.state.log_history
+        if "loss" in row
+    ]
+    state = peft.get_peft_model_state_dict(trainer.accelerator.unwrap_model(trainer.model))
+    if save_final:
+        trainer.save_model(str(Path(output_dir) / "final"))
+    return trainer, {k: v.detach().clone() for k, v in state.items()}
+
+
+def _largest_change(a, b):
+    assert a.keys() == b.keys() and a
+    return max(float((a[k] - b[k]).abs().max()) for k in a)
+
+
+def _uses_ref_copy(trainer_name):
+    import inspect
+
+    import trl
+
+    base = getattr(trl, trainer_name).__mro__
+    return any('add_adapter("ref"' in inspect.getsource(c) for c in base if c is not object)
+
+
+@pytest.mark.parametrize("precompute", [False, True])
+@pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
+def test_resume_from_a_loaded_checkpoint_keeps_the_base_reference(
+    trainer_name, precompute, tmp_path
+):
+    if not _uses_ref_copy(trainer_name):
+        pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
+    first, whole = _run(trainer_name, tmp_path / "run", precompute = precompute, save_final = True)
+    checkpoint = str(tmp_path / "run" / "checkpoint-2")
+    assert not (Path(checkpoint) / "ref").exists()
+    trainer, resumed = _run(
+        trainer_name,
+        tmp_path / "again",
+        adapter = checkpoint,
+        resume = checkpoint,
+        precompute = precompute,
+    )
+    assert len(first.logged) == len(trainer.logged) == 4
+    # Pre-1.15 TRL: precomputed and in-training scores differ by float32 rounding; a moved reference is over 1000x.
+    exact = not precompute or hasattr(first, "_precompute_model_hash")
+    for a, b in zip(first.logged, trainer.logged):
+        assert a == b if exact else a == pytest.approx(b, abs = 2e-6)
+    assert _largest_change(whole, resumed) <= (0.0 if exact else 1e-5)
+    assert "ref" not in trainer.model.peft_config
+    assert (Path(checkpoint) / MARKER).is_file()
+    assert (tmp_path / "again" / "checkpoint-4" / MARKER).is_file()
+    assert not (tmp_path / "run" / "final" / MARKER).exists()
+
+
+def test_a_new_run_from_a_trained_adapter_still_gets_its_own_reference(tmp_path):
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "run")
+    checkpoint = str(tmp_path / "run" / "checkpoint-2")
+    trainer, whole = _run("DPOTrainer", tmp_path / "second", adapter = checkpoint)
+    assert "ref" in trainer.model.peft_config
+    second = tmp_path / "second" / "checkpoint-2"
+    assert (second / "ref").is_dir() and not (second / MARKER).exists()
+    trainer, resumed = _run(
+        "DPOTrainer", tmp_path / "third", adapter = str(second), resume = str(second)
+    )
+    assert "ref" in trainer.model.peft_config
+    assert _largest_change(whole, resumed) == 0.0
+
+
+def _stand_in():
+    from types import SimpleNamespace
+
+    from unsloth.models import rl
+
+    class Base:
+        def _save(self, output_dir = None):
+            self.calls.append("save")
+
+        def _load_from_checkpoint(
+            self,
+            resume_from_checkpoint,
+            model = None,
+        ):
+            self.calls.append("load")
+
+    class Trainer(Base):
+        def __init__(self):
+            self.calls = []
+            self._unsloth_base_reference = False
+            self.args = SimpleNamespace(output_dir = "")
+            self.model = SimpleNamespace(peft_config = {"default": 1, "ref": 1})
+            self.model.delete_adapter = self.model.peft_config.pop
+
+    rl._patch_base_reference_resume(Trainer)
+    return Base, Trainer()
+
+
+def test_trainer_hooks_installed_later_still_run(tmp_path, monkeypatch):
+    base, trainer = _stand_in()
+    monkeypatch.setattr(base, "_save", lambda self, output_dir = None: self.calls.append("late save"))
+    monkeypatch.setattr(
+        base,
+        "_load_from_checkpoint",
+        lambda self, resume_from_checkpoint, model = None: self.calls.append("late load"),
+    )
+    trainer._save(str(tmp_path))
+    trainer._load_from_checkpoint(str(tmp_path))
+    assert trainer.calls == ["late save", "late load"]
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_sharded_model_keeps_its_adapters(sharded, tmp_path):
+    from unsloth.models.fsdp2_native import _NATIVE_FLAG
+
+    _, trainer = _stand_in()
+    (tmp_path / MARKER).write_text("1\n", encoding = "utf-8")
+    setattr(trainer.model, _NATIVE_FLAG, sharded)
+    trainer._load_from_checkpoint(str(tmp_path))
+    assert ("ref" in trainer.model.peft_config) is sharded
+    assert trainer._unsloth_base_reference is not sharded

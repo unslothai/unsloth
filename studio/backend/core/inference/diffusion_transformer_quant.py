@@ -13,6 +13,7 @@ import threading as _threading
 from typing import Any, Callable, Optional
 
 from core._torchao_stub import is_stubbed, torch_is_rocm
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_native_quant import (
     int8_act_disabled,
     int8_act_requested,
@@ -258,6 +259,7 @@ def quantize_streamed_weight_only(
         else:
             wrap_small_m_linears(transformer, names)
     except Exception as exc:  # noqa: BLE001 - optimisation only: the rest of the build stands
+        raise_if_load_stopped()
         _warn(logger, f"{scheme}:streamed weight-only", exc)
         return ()
     try:
@@ -316,6 +318,7 @@ def apply_fp8_weight_only(
             or not any(token in fqn for token in tokens)
         ):
             continue
+        raise_if_load_stopped()
         with torch.no_grad():
             dense = weight.dequantize().contiguous()
         module.weight = torch.nn.Parameter(dense, requires_grad = False)
@@ -2512,6 +2515,13 @@ def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     except Exception:  # noqa: BLE001
         pass
     _select_probe_card(device)
+    try:
+        import torch
+
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
+    except Exception:  # noqa: BLE001 - the probes answer for a torch that does not load
+        pass
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:
         try:
@@ -2741,6 +2751,7 @@ def make_filter_fn(
             weight = getattr(module, "weight", None)
             if weight is None or linear_compute_dtype(module) != require_dtype:
                 return False
+        raise_if_load_stopped()
         return True
 
     return filter_fn
@@ -2867,6 +2878,7 @@ def quantize_transformer(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - leave the transformer dense -> GGUF fallback
+        raise_if_load_stopped()
         _warn(logger, scheme, exc)
         return None
 
@@ -2936,6 +2948,7 @@ def _quantize_native(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - a partial swap is reported by transformer_is_quantised
+        raise_if_load_stopped()
         _warn(logger, f"{scheme} (weight-only)", exc)
         return None
 
@@ -2960,6 +2973,7 @@ def _hop_device(device: Any) -> Any:
 def _hop_each(modules: list, work: Any, fn: Callable[[Any], None]) -> None:
     if work is None:
         for module in modules:
+            raise_if_load_stopped()
             fn(module)
         return
 
@@ -3024,12 +3038,11 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
             pending = (modules[0], pool.submit(_up, modules[0])) if modules else None
             for i, module in enumerate(modules):
                 home = pending[1].result()
-                pending = (
-                    (modules[i + 1], pool.submit(_up, modules[i + 1]))
-                    if i + 1 < len(modules)
-                    else None
-                )
+                pending = None
                 try:
+                    raise_if_load_stopped()
+                    if i + 1 < len(modules):
+                        pending = (modules[i + 1], pool.submit(_up, modules[i + 1]))
                     fn(module)
                 finally:
                     if home is not None:

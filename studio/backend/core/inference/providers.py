@@ -198,6 +198,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "Kimi",
         "api_key_url": "https://platform.kimi.ai/console/api-keys",
         "base_url": "https://api.moonshot.ai/v1",
+        # https://platform.kimi.ai/docs/models, https://platform.kimi.ai/docs/api/list-models and https://platform.kimi.ai/docs/api/overview
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,

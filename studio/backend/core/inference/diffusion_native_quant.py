@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 NATIVE_INT8 = "int8"
 NATIVE_FP8 = "fp8"
@@ -1329,15 +1330,20 @@ def apply_native_weight_quant(
 
     device = _HOST_QUANT_DEVICE.get()
     mover = _HostLinearMover(device) if device is not None else None
-    for at, name in enumerate(names):
-        parent_name, _, leaf = name.rpartition(".")
-        parent = transformer.get_submodule(parent_name) if parent_name else transformer
-        linear = getattr(parent, leaf)
+    try:
+        for at, name in enumerate(names):
+            raise_if_load_stopped()
+            parent_name, _, leaf = name.rpartition(".")
+            parent = transformer.get_submodule(parent_name) if parent_name else transformer
+            linear = getattr(parent, leaf)
+            if mover is not None:
+                mover.read_ahead(transformer, names, at)
+            setattr(
+                parent, leaf, mover.build(linear, build) if mover is not None else build(linear)
+            )
+    finally:
         if mover is not None:
-            mover.read_ahead(transformer, names, at)
-        setattr(parent, leaf, mover.build(linear, build) if mover is not None else build(linear))
-    if mover is not None:
-        mover.close(logger)
+            mover.close(logger)
     if logger is not None:
         logger.info(
             "diffusion.transformer_quant: %s %s (torchao-free) on %d linears",
@@ -1609,15 +1615,3 @@ def native_quant_reason(module: Any, scheme: str) -> str:
         f"weight-only: {scheme} weights, bf16 compute "
         "(torchao-free, a memory saving rather than a speed-up)"
     )
-
-
-def native_weight_error(linear: Any, scheme: str) -> Optional[float]:
-    try:
-        import torch
-
-        layer = native_linear_class()(linear, scheme)
-        ref = linear.weight.detach().float()
-        rec = layer.dequantized_weight(torch.float32)
-        return float((rec - ref).norm() / ref.norm().clamp(min = 1e-12))
-    except Exception:  # noqa: BLE001
-        return None

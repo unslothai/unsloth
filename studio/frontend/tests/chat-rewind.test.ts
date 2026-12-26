@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 import {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isRewindCommand,
@@ -51,6 +52,33 @@ test("turn ids run from the chosen prompt to the end of the branch, in order", (
 test("an assistant id or a message off the branch yields no turns", () => {
   assert.deepEqual(collectRewindTurnIds(branch, "a1"), []);
   assert.deepEqual(collectRewindTurnIds(branch, "missing"), []);
+});
+
+test("turns on versions that are not on screen are named beside the branch", () => {
+  const versions = [
+    ["u1", null],
+    ["a1", "u1"],
+    ["u2", "a1"],
+    ["a2", "u2"],
+    ["u3", "a2"],
+    ["u2-edited", "a1"],
+    ["a2-edited", "u2-edited"],
+    ["a1-refreshed", "u1"],
+    ["u4", "a1-refreshed"],
+    ["u1-edited", null],
+    ["a1-edited", "u1-edited"],
+    ["u5", "a1-edited"],
+  ].map(([id, parentId]) => ({
+    message: { id: id!, role: id!.startsWith("u") ? "user" : "assistant" },
+    parentId,
+  }));
+  const shown = (...ids: string[]) =>
+    ids.map((id) => versions.find(({ message }) => message.id === id)!.message);
+  const edited = shown("u1", "a1", "u2-edited", "a2-edited");
+  const refreshed = shown("u1", "a1-refreshed", "u4");
+  assert.deepEqual(collectHiddenTurnIds(edited, "u1", versions), ["u2", "u3", "u4"]);
+  assert.deepEqual(collectHiddenTurnIds(refreshed, "u1", versions), ["u2", "u3", "u2-edited"]);
+  assert.deepEqual(collectHiddenTurnIds(edited, "u2-edited", versions), []);
 });
 
 test("the picker lists prompts newest first on one line", () => {
@@ -134,6 +162,14 @@ test("the dialog lists only options that can run and skips itself for a conversa
   assert.match(dialog, /void rewind\("conversation"\);/);
   assert.match(dialog, /t\("rewind\.confirmTitle"\)/);
   assert.match(dialog, /<SelectTrigger id="rewind-restore"/);
+});
+
+test("the preview and the rewind both name the turns that are not on screen", () => {
+  const dialog = readSrc("components/assistant-ui/rewind-dialog.tsx");
+  assert.match(dialog, /const versions = useMemo\(\(\) => aui\.thread\(\)\.export\(\)\.messages, \[aui\]\);/);
+  assert.match(dialog, /collectHiddenTurnIds\(branch, messageId, versions\)/);
+  assert.match(dialog, /hidden_turn_ids: hiddenKey \? hiddenKey\.split\("\\n"\) : \[\],\s*dry_run: true,/);
+  assert.match(dialog, /hidden_turn_ids: hiddenTurnIds,\s*dry_run: false,/);
 });
 
 test("an all-skipped rewind still says which files stay, though it skips the dialog", () => {

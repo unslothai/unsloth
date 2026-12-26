@@ -25,6 +25,7 @@ SCANNED_SCRIPTS = ENTRY_POINTS + (
     "scripts/install_rocm_wsl_strixhalo.sh",
     "scripts/uninstall.sh",
     "scripts/uninstall.ps1",
+    "studio/clean_uv_cache.py",
     "studio/install_audio_cpp_prebuilt.py",
     "studio/install_hnsw_prebuilt.py",
     "studio/install_lemonade_prebuilt.py",

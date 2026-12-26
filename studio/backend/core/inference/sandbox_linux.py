@@ -328,6 +328,7 @@ def _too_broad_for_a_cache(path: str) -> bool:
         return True
     if real in ("/home", "/Users", "/root", "/etc", "/var", "/usr", "/opt", "/tmp"):
         return True
+    # A directory that already holds credentials is not a cache.
     return any(os.path.exists(os.path.join(real, child)) for child in _CACHE_FORBIDDEN_CHILDREN)
 
 

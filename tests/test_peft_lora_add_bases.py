@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""4-bit and int8 bases under PEFT's LoRA forward (FastModel): base + LoRA is rounded once, as FastLanguageModel does."""
-
 import types
 
 import pytest
@@ -42,7 +40,6 @@ def _check(add, w, x, delta, exact, dy):
     assert lost < 0.6  # the order it replaces
     assert torch.equal(dd, dy)
     assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
-    # A frozen input: no gradient for it, the LoRA term still gets its own.
     y = add(x.detach(), start * 1)
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
@@ -61,10 +58,20 @@ def test_4bit(tensors, monkeypatch):
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     with torch.no_grad():
         assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
-    # bitsandbytes' own small-batch product keeps its order.
+    # bitsandbytes' own product for a few rows: only decode steps keep it.
     monkeypatch.setattr(BNB, "_BNB_FUSED", True)
     monkeypatch.setattr(BNB, "_bnb_fused_takes", lambda *args: True)
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
     assert BNB._nf4_lora_add(layer, x) is None
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0])
+    _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
+    # A training step compiles its blocks: there is no limit while they are traced, so no guard on the rows.
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    for name, value in dict(_TRACE = True, _CACHEABLE = True, _TRACE_BF16 = True).items():
+        monkeypatch.setattr(BNB, name, value)
+    monkeypatch.setattr(BNB, "_traced_weight", lambda *args: w)
+    assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
 
 
 def _int8_layer(
@@ -102,3 +109,35 @@ def test_detaching_the_int8_base_removes_it(tensors):
     layer.forward = layer._unsloth_lora_add = lambda x: x
     fp8_lora.detach_fp8_lora_base(layer)
     assert "_unsloth_lora_add" not in layer.__dict__ and "forward" not in layer.__dict__
+
+
+@pytest.mark.parametrize(
+    "card, linear, forward, lora_add",
+    [
+        ((12, 0), "auto", True, True),
+        ((8, 6), "auto", False, True),  # bitsandbytes >= 0.50 keeps its forward here
+        ((8, 6), "0", False, False),
+        ((7, 0), "auto", False, False),
+    ],
+)
+def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward, lora_add):
+    from unsloth.kernels import bnb_override as O
+
+    Linear4bit = pytest.importorskip("bitsandbytes").nn.Linear4bit
+    O.uninstall_bnb_nf4_override()
+    before = Linear4bit.forward
+    monkeypatch.setattr(O, "_LINEAR", linear)
+    monkeypatch.setattr(O, "_ROCM", False)
+    monkeypatch.setattr(O, "is_rocm_torch", lambda _: False)
+    monkeypatch.setattr(O, "_bnb_has_fused_gemm", lambda: True)
+    monkeypatch.setattr(O._U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(O._U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+    try:
+        assert O.install_bnb_nf4_override() is forward
+        assert (Linear4bit.forward is not before) is forward
+        assert hasattr(Linear4bit, "_unsloth_lora_add") is lora_add
+    finally:
+        O.uninstall_bnb_nf4_override()
+    assert Linear4bit.forward is before and not hasattr(Linear4bit, "_unsloth_lora_add")

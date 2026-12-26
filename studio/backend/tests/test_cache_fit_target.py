@@ -305,6 +305,46 @@ def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+# Qwen4 UD-Q4_K_XL without a drafter on an RTX 2080 Ti, or on a 12 GB card with as little free memory.
+Q11 = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+KV8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+
+def _q11(kv = KV8, **kw):
+    return [*_g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw}), *kv]
+
+
+@pytest.mark.parametrize("card", [11019, 11264, 12288])
+def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
+    row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
+    assert (row.fit_target, row.grow_floor) == (768, 344)
+    env = {**LEND, FLOOR: "344"}
+    want = _q11(ft = "768")
+    assert L._measured_reserve_argv(_q11(), env, "qwen4exp", (card,)) == want
+    assert L._measured_reserve_argv(_q11(), LEND, "qwen4exp", (card,)) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch, card",
+    [
+        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (16311,)),
+        (_q11(), LEND, "nemochonk", (11264,)),
+        (_q11(), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
+        (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
+        (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
+        (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
+        (_q11(kv = ()), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+    ],
+)
+def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
+    assert L._measured_reserve(cmd, env, arch, card) is None
+
+
 @pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
 def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
     b = object.__new__(L.LlamaCppBackend)
@@ -432,3 +472,80 @@ def test_a_users_fit_target_gets_no_floor(tmp_path):
         p: (H.flag(r["argv"], "--fit-target"), r["env_added"].get(FLOOR)) for p, r in rows.items()
     }
     assert got == want
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_path):
+    pool, graphs = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
+    switch = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    profiles = {
+        **H.PROFILES,
+        "off": {"env": {switch: "0"}},
+        "user512": {"env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|"
+    ids = [cell + p for p in ("auto", "off", "user512")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    on, off, user = (plans[c][0] for c in ids)
+    assert H.flag(off["argv"], "--fit-target") == "512"
+    flags = ["", *off["argv"]]
+    want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
+    assert H.normalize(on["argv"], None) == H.normalize(want, None)
+    today = {k: v for k, v in off["env_added"].items() if k != switch}
+    assert on["env_added"] == {**today, pool: "288", graphs: "224"}
+    assert H.flag(user["argv"], "--fit-target") != "608"
+    assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_moves_the_fit_target_and_both_limits_together(tmp_path):
+    limit, switch = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    lib = {"pin_oi_lib": True}
+    cards = {
+        "10": ("v10|g4|r64", {}, "704", "320"),
+        "11": ("v12|g4|r64", {"total_mib": 11264, "free_mib": 10900}, "704", "320"),
+        "12": ("v12|g4|r64", {}, "640", "256"),
+        "16": ("v16|g4|r32", {}, "704", "320"),
+        "16desktop": ("v16|g4|r64", {"free_mib": 15053}, "640", "256"),
+        "16busy": ("v16|g4|r64", {"free_mib": 13400}, "640", "256"),
+        "mapped12": ("v12|g4|r32", {"avail_mib": 22 * 1024}, "640", "256"),
+        "mapped10": ("v10|g4|r32", {"avail_mib": 22 * 1024}, "704", "320"),
+        "24": ("v24|g4|r64", {}, None, None),
+    }
+    profiles = {**H.PROFILES}
+    for name, (_, card, *_rest) in cards.items():
+        profiles |= {
+            f"on{name}": {**lib, **card},
+            f"off{name}": {**lib, **card, "env": {switch: "0"}},
+        }
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|{}|{}{}".format
+    ids = [cell(v, p, name) for name, (v, *_) in cards.items() for p in ("on", "off")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0]
+    for name, (v, _, target, room) in cards.items():
+        on, today = (plans[cell(v, p, name)][0] for p in ("on", "off"))
+        if target is None:
+            assert H.normalize(on["argv"], None) == H.normalize(today["argv"], None)
+            assert limit not in on["env_added"]
+            continue
+        assert H.flag(today["argv"], "--fit-target") == "512"
+        want = [
+            target if before == "--fit-target" else x
+            for before, x in zip(["", *today["argv"]], today["argv"])
+        ]
+        assert H.normalize(on["argv"], None) == H.normalize(want, None)
+        before = {k: x for k, x in today["env_added"].items() if k != switch}
+        assert limit not in before
+        assert on["env_added"] == {**before, limit: room, "GGML_CUDA_GRAPH_RESERVE_MIB": room}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_keeps_a_users_fit_target(tmp_path):
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|{}".format
+    profiles = {**H.PROFILES}
+    for ft in ("512", "1024"):
+        profiles["user" + ft] = {"pin_oi_lib": True, "env": {"LLAMA_ARG_FIT_TARGET": ft}}
+    ids = [cell("user512"), cell("user1024")]
+    for id_, (row, *_) in H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0].items():
+        assert H.flag(row["argv"], "--fit-target") != "704", id_
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" not in row["env_added"], id_

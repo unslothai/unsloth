@@ -311,6 +311,7 @@ def _escape_link_destination(url: str) -> str:
     return "".join(out)
 
 
+# Untrusted evidence must not close a wrapper block or move the report boundary.
 def _shield_untrusted(text: str) -> str:
     if not text:
         return text

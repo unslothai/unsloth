@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import os
+import sys
 import weakref
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -210,6 +211,16 @@ def _release_old_storage(torch: Any) -> None:
         pass
 
 
+def _host_buffer(torch: Any, buf: Any, size: int, dtype: Any) -> Any:
+    """One page-locked buffer for every copy: Windows HIP keeps the host pages of each pageable upload (~4 GiB)."""
+    if buf is not None and buf.dtype == dtype and buf.numel() >= size:
+        return buf
+    try:
+        return torch.empty(size, dtype = dtype, pin_memory = True)
+    except RuntimeError:
+        return torch.empty(size, dtype = dtype)
+
+
 def pad_weights(
     module: Any,
     logger: Any = None,
@@ -233,6 +244,7 @@ def pad_weights(
     p = 0
     oom: Optional[BaseException] = None
     unreleased = 0
+    staging = None
     # Not inference tensors: later LoRA / training must save these weights for backward.
     try:
         with torch.inference_mode(False), torch.no_grad():
@@ -283,7 +295,11 @@ def pad_weights(
                         buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
                         buf[:, :K].copy_(w.data)
                     else:
-                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        if sys.platform == "win32":
+                            staging = _host_buffer(torch, staging, N * (K + p), w.dtype)
+                            host = staging[: N * (K + p)].view(N, K + p)
+                        else:
+                            host = torch.empty((N, K + p), dtype = w.dtype)
                         host[:, :K].copy_(w.data)
                         buf = host.to(where)
                         del host

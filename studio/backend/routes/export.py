@@ -521,7 +521,6 @@ async def get_moe_info(
                 and base != model
                 and await asyncio.to_thread(hub_adapter_has_mtp_head, model, probe_token)
             ):
-                # Unsloth's loader re-attaches this adapter's MTP head, which REAP refuses.
                 base = None
             if base and base != model:
                 base_local = is_local_path(base)
@@ -531,7 +530,6 @@ async def get_moe_info(
                     await _require_model_access_or_caller_token(base, token)
                 info = await asyncio.to_thread(moe_export_info, base, probe_token, base_local)
     except MoeProbeError as exc:
-        # Unknown is not dense: REAP export stays blocked.
         raise HTTPException(status_code = 503, detail = restore_inventory_handles(str(exc))) from exc
     return MoeInfoResponse(model = restore_inventory_handles(model), **(info or {}))
 
@@ -949,7 +947,6 @@ async def _drive_export_run(
             key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
         )
         exports = [exports[i] for i in order]
-        # Outputs return in run order, and the page labels them by position.
         labels = (summary or {}).get("outputLabels")
         if isinstance(labels, list) and len(labels) == len(order):
             summary = {**summary, "outputLabels": [labels[i] for i in order]}
@@ -1018,7 +1015,7 @@ async def run_export(
     return run
 
 
-# Same event format as format_sse in routes/training.py.
+# Same SSE shape as routes/training.py.
 def _format_sse(
     data: str,
     event: str,

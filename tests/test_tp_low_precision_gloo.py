@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Low precision training under tensor parallel, a gloo world of 2 on the CPU: fp8 LoRA (the frozen base's GEMMs in
-fp8, scales per token or per tensor) and torchao's float8 full finetuning. Every rank quantizes its own shard and
-runs the one-GPU path on it. A row shard scales its part of each token by that part's own maximum, so tp 2 and one
-process round differently: what must hold is that tp 2 is no further from the 16-bit gradients than fp8 in one
-process is, that the fp8 path really ran, and that saves still hold the exact 16-bit weights."""
+"""A row shard scales by its own maximum, so tp 2 rounds unlike one process."""
 
 import multiprocessing
 import os
@@ -61,7 +57,7 @@ def _tensor_mm(a, b, scale_a, scale_b, out_dtype, fast_accum):
 
 
 def _fp8_on_the_cpu(rowwise):
-    """The fp8 GEMMs as dequantize + matmul (no fp8 GEMM on the CPU); quantizers and routing are the real ones."""
+    """No fp8 GEMM on CPU: dequantize + matmul, with the real quantizers and routing."""
     from unsloth.kernels import fp8_lora
 
     fp8_lora._MIN_ROWS = 0
@@ -86,8 +82,6 @@ def _step(model, ids, tpn):
 
 
 def swap_first_layer(model, layers, tpn):
-    """offload_layers as the shards see it: layer 0's frozen shards leave their storage, the stand-ins follow, and the
-    shards come back in other storage. Returns whether nothing kept the storage they left."""
     from torch.multiprocessing.reductions import StorageWeakRef
     from unsloth.models.layout_offload import swap_tensor_parallel_shards
 
@@ -105,7 +99,6 @@ def swap_first_layer(model, layers, tpn):
 
 
 def _moves(tp, ids, tpn, f8, stats):
-    """A device move, then offload_layers over layer 0, on a model that runs its fp8 LoRA kernels."""
     from torch.multiprocessing.reductions import StorageWeakRef
 
     layers = tp.base_model.model.model.layers
@@ -129,8 +122,7 @@ def _moves(tp, ids, tpn, f8, stats):
 
 
 def _exact(mesh):
-    """INT8 LoRA: the MLP output that writes the first token's huge activation stays in 16-bit, as on one GPU, also when
-    the model is probed on its shards; every other layer runs on int8."""
+    """The MLP output writing the first token's huge activation must stay 16-bit under INT8 LoRA."""
     from unsloth.kernels import int8_lora
     from unsloth.models import float8_training as f8
     from unsloth.models import tp_native as tpn

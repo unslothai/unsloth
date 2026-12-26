@@ -14,6 +14,7 @@ export interface SystemGpuDevice {
   pcieLinkGen?: number;
   sharedMemory: boolean;
   sharedMemoryHostBackedGb?: number | null;
+  dedicatedMemoryReported?: boolean;
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;

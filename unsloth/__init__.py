@@ -75,6 +75,11 @@ from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 _let_hub_refs_be_replaced()
 del _let_hub_refs_be_replaced
 
+from ._windows_full_speed import install as _ask_for_the_fast_cores
+
+_ask_for_the_fast_cores()
+del _ask_for_the_fast_cores
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 

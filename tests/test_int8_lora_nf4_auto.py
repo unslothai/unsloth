@@ -444,3 +444,14 @@ def test_a_base_moved_off_the_gpu_keeps_the_4bit_path(monkeypatch):
     monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: seen.append(x) or x)
     x = torch.randn(2, 256)
     assert int8_lora._int8_nf4_base_forward(lora.base_layer, x) is x and seen == [x]
+
+
+@pytest.mark.parametrize("most", [None, 1])
+def test_a_resumed_run_has_no_more_layers_in_int8_than_before(settle, most):
+    model, state, calls = settle
+    bases = f8t._nf4_int8_candidates(model, exact = ())
+    assert len(bases) > 1
+    f8t._settle_int8_lora_nf4(model, _ids(4, 2048), floor = 0, most = most)
+    part = f8t._fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_nf4_part")
+    assert part == (None if most is None else frozenset({id(bases[0])}))
+    assert calls["enable"] == [f8t.INT8_LORA_NF4_ON]

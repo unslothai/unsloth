@@ -463,6 +463,25 @@ _STICKY_CUDA_ERRORS = (
 )
 
 
+# As PyTorch names the errors that end CUDA for the process; the native engines' logs word them differently.
+CARD_LOST_NEEDLES = (
+    "cudaerrorillegaladdress",
+    "cudaerrorlaunchtimeout",
+    "cudaerrorassert",
+    "cudaerrorhardwarestackerror",
+    "cudaerrorillegalinstruction",
+    "cudaerrormisalignedaddress",
+    "cudaerrorinvalidaddressspace",
+    "cudaerrorinvalidpc",
+    "cudaerrorlaunchfailure",
+    "hiperrorlaunchfailure",
+)
+CARD_LOST_DETAIL = (
+    "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
+    "again. Restart Studio, then try again."
+)
+
+
 def sticky_cuda_error(exc: Optional[BaseException]) -> bool:
     """True for CUDA errors that poison the context, so a one-card retry cannot succeed; out-of-memory is not one."""
     seen = set()

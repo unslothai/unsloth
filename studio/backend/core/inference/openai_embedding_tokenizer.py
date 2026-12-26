@@ -6,7 +6,7 @@ import gzip
 import hashlib
 from pathlib import Path
 
-# gzip of tiktoken 0.13.0's cl100k_base.tiktoken.
+# gzip of https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken (tiktoken 0.13.0).
 _VOCABULARY = (
     Path(__file__).resolve().parents[2] / "assets" / "tokenizers" / "cl100k_base.tiktoken.gz"
 )

@@ -111,9 +111,9 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
-  /** MiB; null = default 8192, 0 disables, -1 unlimited */
+  /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
-  /** Managed flags get a 4xx; null inherits, [] means none. */
+  /** Managed flags get a 4xx; null inherits, [] none. */
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
   tensor_parallel?: boolean | null;
@@ -137,7 +137,7 @@ export interface ValidateModelResponse {
   display_name?: string | null;
   is_gguf?: boolean;
   is_diffusion?: boolean;
-  /** When true, is_diffusion false means unknown. */
+  /** True means is_diffusion false is unknown. */
   diffusion_unknown?: boolean;
   is_lora?: boolean;
   is_vision?: boolean;
@@ -145,7 +145,7 @@ export interface ValidateModelResponse {
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
-  /** Max gpu-layers is this + 1, for the output layer. */
+  /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
   moe_layer_count?: number | null;
   chat_template?: string | null;
@@ -194,6 +194,9 @@ export interface GgufVariantsResponse {
   variant_format?: string | null;
   engram_tables?: EngramTableDetail[];
   engram_supported?: boolean | null;
+  /** Separate-file drafters; null if the Hub list was unavailable. */
+  drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 export function isMultimodalResponse(
@@ -235,7 +238,7 @@ export interface LoadModelResponse {
   is_gguf?: boolean;
   gguf_variant?: string | null;
   is_local_model?: boolean;
-  /** Typed unknown so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
+  /** Typed unknown so an older backend can't render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
   memory_warning?: string | null;
   is_diffusion?: boolean;
@@ -324,7 +327,7 @@ export interface LoadModelResponse {
   requested_parallel_slots?: number | null;
   reasoning_budget?: number;
   reasoning_budget_message?: string;
-  /** Value before LLAMA_ARG_THINK_BUDGET*; clients can resend it. */
+  /** Pre-LLAMA_ARG_THINK_BUDGET* value; clients can resend it. */
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -503,6 +506,7 @@ export interface InferenceStatusResponse {
   spec_probe_retry_pending?: boolean | null;
   spec_dflash_retry_pending?: boolean | null;
   spec_dspark_sidecar_absent?: boolean | null;
+  spec_dflash_sidecar_absent?: boolean | null;
   tensor_parallel_dropped_by_arch_gate?: boolean | null;
   gpu_placement_paravirtual?: boolean | null;
   audio_probe_pending?: boolean | null;
@@ -568,7 +572,7 @@ export interface ApiMonitorResponse {
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
-  /** Only explicit false means disabled; older backends omit it. */
+  /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];
 }
@@ -685,7 +689,6 @@ export interface OpenAIChatCompletionsRequest {
   mcp_image?: string;
   image_generator?: string;
   create_image_server?: string;
-  /** Temporary chats' tool outputs stay unlisted until the chat is saved. */
   temporary_chat?: boolean;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
@@ -757,6 +760,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  repeating?: boolean;
   reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
@@ -772,6 +776,8 @@ export interface OpenAIChatChunk {
     shared_prompt_tokens?: number;
     // Stops repeated refits advancing past evicted turns.
     boundary_messages?: number;
+    // absent for a rolling cut
+    checkpoint?: boolean;
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;

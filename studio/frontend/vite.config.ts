@@ -15,6 +15,7 @@ import { katexWoff2Only } from "./vite-plugin-katex-woff2";
 import { localeCatalogPreload } from "./vite-plugin-locale-preload";
 import { pdfData } from "./vite-plugin-pdf-data";
 import { preloadNonceInHead } from "./vite-plugin-preload-nonce";
+import { selectViewportStyle } from "./vite-plugin-select-style";
 import { joinStartFiles } from "./vite-plugin-start-files";
 import { viewportMediaGate } from "./vite-plugin-viewport-media";
 import { previewRuntime } from "./vite-preview-runtime.ts";
@@ -65,7 +66,7 @@ function smokeModuleDelay(): Plugin {
 export default defineConfig({
   cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
   worker: { format: "es" },
-  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), katexWoff2Only(), preloadNonceInHead()],
+  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), katexWoff2Only(), preloadNonceInHead()],
   // Stops ancestor PostCSS configs leaking in.
   css: {
     postcss: {
@@ -75,7 +76,7 @@ export default defineConfig({
   optimizeDeps: {
     // A late react-remove-scroll/UI forces a dev reload native Safari can't survive.
     include: ["@dagrejs/dagre", "@dagrejs/graphlib", "react-remove-scroll/UI"],
-    rolldownOptions: { plugins: [assistantUiTapStandIn()] },
+    rolldownOptions: { plugins: [assistantUiTapStandIn(), selectViewportStyle()] },
   },
   server: {
     host: "0.0.0.0",

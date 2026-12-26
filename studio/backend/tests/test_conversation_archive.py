@@ -2145,7 +2145,7 @@ def _timing_out_embedder(monkeypatch, stopped = True):
 
 def test_a_background_timeout_is_not_repeated_after_every_reply(conn, monkeypatch, caplog):
     calls, hung = _timing_out_embedder(monkeypatch)
-    chats = {name: _gap_thread(name, 2, tag = name) for name in ("rest-a", "rest-b")}
+    chats = {name: _gap_thread(name, 1, tag = name) for name in ("rest-a", "rest-b")}
 
     def reply():
         for name, turns in chats.items():

@@ -849,6 +849,57 @@ def test_another_accounts_command_text_is_not_on_the_process_list(tmp_path):
     assert not list(Path(run_as(ALICE, tools._get_workdir, "chat")).glob(".studio_cmd_*"))
 
 
+@pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
+@pytest.mark.parametrize("full_access", [False, True])
+def test_the_owners_command_text_is_not_readable_by_a_managed_tool(tmp_path, full_access):
+    import secrets
+    import threading
+
+    _seed(tmp_path)
+    marker = secrets.token_hex(8)
+    owner = {}
+
+    def run_owner():
+        owner["out"] = run_as(
+            OWNER,
+            tools._bash_exec,
+            f"export T={marker}; echo begin; sleep 4; echo $T; env | grep -c {tools._COMMAND_ENV}",
+            session_id = "chat",
+            disable_sandbox = full_access,
+        )
+
+    thread = threading.Thread(target = run_owner)
+    thread.start()
+    try:
+        snoop = (
+            "import glob, time\n"
+            "hits = []\n"
+            "for _ in range(20):\n"
+            "    for name in ('cmdline', 'environ'):\n"
+            "        for path in glob.glob('/proc/[0-9]*/' + name):\n"
+            "            try:\n"
+            "                text = open(path, 'rb').read()\n"
+            "            except OSError:\n"
+            "                continue\n"
+            f"            if b'{marker}' in text:\n"
+            "                hits.append(text)\n"
+            "    time.sleep(0.1)\n"
+            "print('HITS', len(hits))\n"
+        )
+        out = run_as(ALICE, tools._python_exec, snoop, session_id = "chat")
+    finally:
+        thread.join()
+    assert "HITS 0" in out, out
+    assert f"begin\n{marker}\n0" in owner["out"], owner["out"]
+
+
+def test_a_single_user_command_keeps_its_plain_argv(monkeypatch):
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: False)
+    argv, env = ["bash", "-c", "echo hi"], {}
+    assert tools._owner_shell_argv(argv, env) is argv
+    assert env == {}
+
+
 def _make_private_roots(account):
     for root in (
         storage_roots.workspace_root,

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 FP8_E4M3_MAX = 448.0
 # "static": the checkpoint's calibrated input scale; "dynamic": per-row activation scales.
@@ -868,6 +869,7 @@ def load_modelopt_fp8_transformer(
     for shard in scan.shards:
         with safe_open(shard, framework = "pt", device = "cpu") as handle:
             for key in handle.keys():
+                raise_if_load_stopped()
                 stem = next(
                     (
                         key[: -len(s)]
@@ -895,6 +897,7 @@ def load_modelopt_fp8_transformer(
         from .diffusion_native_quant import native_linear_class
         native_cls = native_linear_class()
     for stem, parts in sorted(layers.items()):
+        raise_if_load_stopped()
         module = modules.get(stem)
         if not isinstance(module, torch.nn.Linear):
             raise ValueError(
