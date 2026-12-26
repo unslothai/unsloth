@@ -91,6 +91,41 @@ def test_a_file_that_cannot_be_applied_says_so_in_plain_words(pipe, tmp_path, ki
     assert not pipe.get_list_adapters()
 
 
+@pytest.mark.parametrize("kind", ["lokr kohya", "dotted lora_down"])
+def test_a_bad_alpha_keeps_its_own_error(pipe, tmp_path, kind):
+    state = dict(REFUSED[kind][0])
+    stem = next(iter(state)).split(".lo")[0]
+    path = str(tmp_path / "file.safetensors")
+    save_file({**state, f"{stem}.alpha": torch.tensor(-1.0)}, path)
+    with pytest.raises(ValueError, match = "a LoRA alpha must be a positive number"):
+        lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+
+
+@pytest.mark.parametrize(
+    "error, words",
+    [
+        (
+            NotImplementedError("Int8Tensor dispatch: attempting to run unimplemented operator"),
+            "quantized model",
+        ),
+        (NotImplementedError("Cannot copy out of meta tensor; no data!"), "meta tensor"),
+        (AttributeError("'NoneType' object has no attribute 'dtype'"), "NoneType"),
+        (RuntimeError("Cancelled"), "^Cancelled$"),
+    ],
+)
+def test_only_a_fault_of_the_file_is_reworded(monkeypatch, pipe, tmp_path, error, words):
+    path = str(tmp_path / "file.safetensors")
+    save_file(_lokr(f"diffusion_model.{QKV}"), path)
+
+    def fail(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(pipe, "load_lora_weights", fail)
+    expected = LoraSelectionError if words == "quantized model" else type(error)
+    with pytest.raises(expected, match = words):
+        lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+
+
 @pytest.mark.parametrize("magnitude", [False, True])
 def test_what_works_still_works(pipe, tmp_path, magnitude):
     state = _low_rank(TO_Q, DIM)
