@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""checkpoint_skip_layers = "auto" under torchrun: every rank keeps the same (smallest) set of layers."""
-
 import multiprocessing
 import os
 import sys
@@ -30,7 +28,7 @@ def _worker(rank, world, port, usable, queue):
 
         ns, _ = T._load()
         memory = {"allocated": 0}
-        # Process-local CPU stand-ins for the CUDA calls the planner makes (as T._fake_cuda does).
+        # Process-local CPU stand-ins for the planner's CUDA calls.
         torch.cuda.is_available = lambda: True
         torch.Tensor.is_cuda = property(lambda self: True)
         torch.cuda.reset_peak_memory_stats = lambda device = None: None
@@ -43,7 +41,7 @@ def _worker(rank, world, port, usable, queue):
         T._fake_step(model, rows = 16)
         model(torch.zeros(1, 16, 4))
         queue.put((rank, list(planner.kept), None))
-    except Exception as error:  # reported to the parent instead of hanging it
+    except Exception as error:
         import traceback
         queue.put((rank, None, traceback.format_exc()))
     finally:
@@ -53,8 +51,7 @@ def _worker(rank, world, port, usable, queue):
 
 @pytest.mark.timeout(240)
 def test_auto_agrees_on_the_smallest_count_across_ranks():
-    # Rank 0 has room for all 8 layers, rank 1 for 2: both must keep the same 2.
-    # (4 GiB - 0.5 GiB step) * 0.75 - 1 GiB = 1.6 GiB -> 8; (2 GiB - 0.5) * 0.75 - 1 = 0.125 GiB -> 2.
+    # Rank 0 has room for all 8 layers, rank 1 for 2.
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     port = _free_port()

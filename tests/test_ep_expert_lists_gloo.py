@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel over per-expert ModuleList experts (the transformers 4.x MoE layout, the block loops over its
-experts itself): gloo CPU, fp32, 2 or 3 ranks, each its own rows, vs one process on all of them. LoRA on every
-Linear (attention, routers, shared experts and each routed expert). Loss, every gradient (the per-expert ones
-gathered by name), the clipped norm, and the adapter save_pretrained writes on rank 0 (bitwise the one-process
-adapter). Runs on the transformers in the environment; families whose experts are fused there are skipped."""
 
 import multiprocessing
 import os
@@ -98,7 +93,7 @@ def _case_list_family(
     shared_calls = {"ref": 0, "ep": 0}
 
     def count_shared(model, key):
-        # `warm`: one no-grad forward first so pass 1 learns which children it may skip.
+        # `warm`: a no-grad forward first, so pass 1 learns which children it may skip.
         if not warm:
             return
         with torch.no_grad():
@@ -225,8 +220,6 @@ def _case_portable(
     repo,
     overrides = None,
 ):
-    """Resume on another layout (portable_resume) with per-expert modules: the 1-GPU optimizer state gathered from
-    an ep 2 step equals one process' after the same step, and a 1-GPU adapter loads into each rank's experts."""
     import torch.distributed as dist
     from peft import get_peft_model_state_dict
     from torch.distributed.device_mesh import init_device_mesh
@@ -308,8 +301,7 @@ def _case_portable(
 
 
 class _RandomRouterMoE(torch.nn.Module):
-    """A block that loops its experts, with a sampling router (noise drawn every forward) and dropout inside each
-    expert, recording the router's draws: both passes of a forward must draw the same noise."""
+    """Both passes of a forward must draw the same router noise."""
 
     def __init__(
         self,
@@ -366,8 +358,7 @@ def _case_generate(
     repo,
     overrides = None,
 ):
-    """generate under expert parallel: each rank its own prompt and max_new_tokens (rank 1 stops 3 tokens early);
-    synced_gpus keeps the finished rank stepping, every rank's tokens equal one process' greedy decode."""
+    """Rank 1 stops 3 tokens early; synced_gpus keeps the finished rank stepping."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -389,8 +380,6 @@ def _case_generate(
 
 
 def _gpt_oss_linear_lists(gc = False):
-    """A tiny gpt-oss whose experts are unsloth_zoo's GptOssExpertsBnb4bit (the load_in_4bit layout: one fused
-    experts call over per-expert Linear lists), here with plain fp32 Linears; LoRA on every Linear."""
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
     import transformers
@@ -427,8 +416,7 @@ def _gpt_oss_linear_lists(gc = False):
             for p in experts.parameters():
                 p.copy_(torch.randn(p.shape, generator = g) * 0.1)
         layer.mlp.experts = experts
-        # The zoo's router too: its dense [tokens, E] scores are what GptOssExpertsBnb4bit indexes (transformers
-        # 5's own router returns [tokens, top_k]).
+        # zoo's router: GptOssExpertsBnb4bit indexes dense [tokens, E] scores, not transformers 5's top_k.
         router = GptOssTopKRouter(config)
         with torch.no_grad():
             router.weight.copy_(layer.mlp.router.weight)
@@ -542,8 +530,7 @@ def _case_fused_lists_idle_rank(
     wide_out = False,
     experts_only = False,
 ):
-    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input.
-    experts_only: only expert LoRA trains, so the exchanged rows carry no grad."""
+    """Rank 1's experts (2, 3) are never routed, so AdamW must skip them."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -643,7 +630,6 @@ def _case_fused_lists_idle_rank(
 
 
 def _case_refuse_stacked_read(rank, world, tmp, repo):
-    """A block forward that reads an expert's weights instead of calling it is refused on every rank."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -867,7 +853,6 @@ def _check(results, world):
 def test_ep_expert_lists_match_one_process(family):
     results = _spawn("_case_list_family", **_spec(family))
     _check(results, 2)
-    # rank 0 alone points a model that fits one GPU to data parallel / transformers 5
     assert [r["hint"] for r in results] == [True, False], [r["hint"] for r in results]
 
 
@@ -877,22 +862,19 @@ def test_list_exchange_hint_only_when_the_whole_model_fits_one_gpu(monkeypatch):
     monkeypatch.setattr(epn, "_device_total_bytes", lambda: 1000)
     hint = epn._list_exchange_hint(model, 2, 2)
     assert "2 mixture-of-experts blocks" in hint and "UNSLOTH_EP_SIZE" in hint, hint
-    assert (
-        epn._list_exchange_hint(model, 0, 2) is None
-    )  # fused experts only: no per-expert exchange
+    assert epn._list_exchange_hint(model, 0, 2) is None
     setattr(
         model.weight, epn._EP, ("list", 4, 2)
     )  # a sharded expert tensor counts ep times: 64 * 8 + 16 bytes
     monkeypatch.setattr(epn, "_device_total_bytes", lambda: 800)
     assert epn._list_exchange_hint(model, 2, 8) is None
     assert epn._list_exchange_hint(model, 2, 2) is not None
-    monkeypatch.setattr(epn, "_device_total_bytes", lambda: None)  # no GPU to compare with
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: None)
     assert epn._list_exchange_hint(model, 2, 2) is None
 
 
 def test_list_exchange_hint_survives_an_unreadable_current_device(monkeypatch):
-    # gfx1151 Windows: a CPU-mesh rank whose current device is not a real card raised "Invalid device id" out of
-    # apply_expert_parallel; the advisory hint must give none instead.
+    # gfx1151 Windows: current_device may not be a real card ("Invalid device id"); give no hint.
     _, _, epn = _modules()
 
     def _invalid(*args, **kwargs):
@@ -913,7 +895,6 @@ def test_ep_expert_lists_with_checkpointing_match_one_process(family):
 @pytest.mark.parametrize("family", SHARED_FAMILIES)
 @pytest.mark.parametrize("gc", (False, True))
 def test_ep_expert_lists_run_the_shared_expert_once(family, gc):
-    """After the first forward, pass 1 skips the shared expert: calls and results match one process."""
     if gc and family not in ("qwen2_moe", "deepseek_v3"):
         pytest.skip("checkpointing: two families are enough")
     results = _spawn("_case_list_family", gc = gc, warm = True, **_spec(family))
@@ -925,7 +906,7 @@ def test_ep_expert_lists_run_the_shared_expert_once(family, gc):
 
 
 def test_ep_expert_lists_run_the_shared_expert_in_pass1_while_its_dropout_draws():
-    """A shared expert dropout enabled after warmup still runs in pass 1, keeping the RNG in sync."""
+    """Dropout enabled after warmup must still run in pass 1, keeping RNG in sync."""
     results = _spawn("_case_list_family", warm = True, shared_dropout = True, **_spec("qwen2_moe"))
     _check(results, 2)
     for r in results:
@@ -934,7 +915,7 @@ def test_ep_expert_lists_run_the_shared_expert_in_pass1_while_its_dropout_draws(
 
 
 def test_ep_expert_lists_watch_only_shared_expert_children():
-    """A router as wide as the hidden size is H to H too, but only the shared expert children are candidates."""
+    """A router as wide as the hidden size is H to H too, but is no candidate."""
     from unsloth.models import ep_expert_lists as lists
 
     block = torch.nn.Module()
@@ -1084,8 +1065,6 @@ def test_ep_env_load_keeps_the_zoo_per_expert_paths(monkeypatch):
 
 
 def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
-    """The grouped local experts take only the 4.x expert MLPs whose forward is down(act(gate(x)) * up(x)), untouched;
-    off the GPU (or fp32) every block keeps the per-expert loop and says why."""
     import types
 
     import transformers.models.qwen3_moe.modeling_qwen3_moe as qwen3_moe
@@ -1102,8 +1081,8 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         experts, names = lists._grouped_spec(shard, lst, [3, 1])
         assert list(experts) == [lst._modules["2"], lst._modules["3"]]
         assert names == ("gate_proj", "up_proj", "down_proj")
-        assert lists._grouped_spec(shard, lst, [3, 1])[0] is experts  # the ModuleList is reused
-        # Only experts that received rows: one with none keeps unset gradients, as in the loop.
+        assert lists._grouped_spec(shard, lst, [3, 1])[0] is experts
+        # An expert with no rows must keep unset gradients, as in the loop.
         assert list(lists._grouped_spec(shard, lst, [0, 2])[0]) == [lst._modules["3"]]
         rows = torch.randn(3, 16)
         assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
@@ -1178,7 +1157,7 @@ def test_ep_grouped_expert_mlps_have_the_grouped_forward():
         except ImportError:
             continue
         kind = getattr(mod, name, None)
-        if kind is None:  # transformers 5.x fused the experts: nothing to group per module
+        if kind is None:  # transformers 5.x fused the experts
             continue
         body = "".join(inspect.getsource(kind.forward).split("\n", 1)[1].split())
         arg = "hidden_states" if "(hidden_states)" in body else "x"
@@ -1201,9 +1180,7 @@ def _case_cast_after_shard(
     tmp,
     mixed = False,
 ):
-    # The CPU trainer (and a resume) upcast bf16 LoRA in place after sharding, leaving frozen experts and
-    # buffers as they are when `mixed`: the gather follows each expert's live dtype, also on a rank holding none
-    # of the experts, and never reinterprets float32 bytes as bf16.
+    # The gather must follow each expert's live dtype after an in-place LoRA upcast, never reinterpret bytes.
     from torch.distributed.device_mesh import init_device_mesh
 
     _, _, epn = _modules()
@@ -1220,9 +1197,7 @@ def _case_cast_after_shard(
     with torch.no_grad():
         for n, t in list(model.named_parameters()) + list(model.named_buffers()):
             e = int(n.split(".experts.")[1].split(".")[0]) if ".experts." in n else 0
-            if (
-                not mixed or e < 2
-            ):  # mixed: experts 0, 1 (rank 0) float32, 2, 3 (rank 1) bf16, one slot each
+            if not mixed or e < 2:  # mixed: experts 0, 1 (rank 0) float32, 2, 3 (rank 1) bf16
                 t.data = t.data.float()
             t.copy_(
                 torch.randn(t.shape, generator = g) * 1e-3 + 0.1
@@ -1230,7 +1205,7 @@ def _case_cast_after_shard(
             if ".experts." in n:
                 live[n] = t.detach().clone()
     merged = lists.gather_list_state(model, mesh.get_group(), dst = 0)
-    # Experts holding different buffers: an adapter save gathers no buffers, so it neither reads nor needs them.
+    # An adapter save gathers no buffers, so differing buffers must not matter.
     if shard.lo < shard.hi:
         del model[0].experts._modules[str(shard.lo)]._buffers["scale"]
     shard.uniform_buffers = False
@@ -1239,7 +1214,7 @@ def _case_cast_after_shard(
 
 
 def _case_agree_upcast(rank, world, tmp):
-    # A rank loading no float32 LoRA (one holding no experts) upcasts its replicated adapters with the others.
+    # A rank holding no experts must still upcast its replicated adapters with the others.
     os.environ["UNSLOTH_FORCE_CPU"] = "1"  # unsloth_zoo's cast helper, imported on CPU-only ranks
     _, _, epn = _modules()
     model = torch.nn.Module()
@@ -1251,8 +1226,7 @@ def _case_agree_upcast(rank, world, tmp):
     dtype = torch.bfloat16 if rank == world - 1 else torch.float32
     epn._float32_lora_for(model, {"q.lora_A.default": torch.ones(4, 8, dtype = dtype)})
     first = model.q.lora_A["default"].dtype
-    # The CPU trainer clears the marker on a rank with no bf16 adapter (no experts of an expert-only LoRA): it
-    # still joins the vote instead of leaving the others waiting.
+    # A rank whose marker the CPU trainer cleared must still join the vote, or others hang.
     model.q.lora_A["default"].data = model.q.lora_A["default"].data.to(torch.bfloat16)
     if rank == world - 1:
         model._unsloth_cpu_lora_dtype = None
@@ -1265,7 +1239,7 @@ def _case_agree_upcast(rank, world, tmp):
 def test_ep_expert_lists_gather_follows_a_cast_after_sharding(mixed):
     results = _spawn("_case_cast_after_shard", world = 3, mixed = mixed)
     assert all(r is not None and "error" not in r for r in results), results
-    assert results[2]["range"][0] == results[2]["range"][1]  # a rank without experts
+    assert results[2]["range"][0] == results[2]["range"][1]
     merged = results[0]["merged"]
     live = {k: v for r in results for k, v in r["live"].items()}
     assert len(merged) == len(live) == 4 * 5, (sorted(merged), sorted(live))
@@ -1289,8 +1263,7 @@ def test_ep_resume_upcast_is_agreed_across_ranks():
 
 
 def _case_frozen_float8_experts(rank, world, tmp):
-    # Frozen base weights stored as float8 on some experts, bf16 on others: the adapter save sends only the
-    # trainable tensors; a whole-model save refuses on every rank (float8 promotes to nothing) instead of hanging.
+    # float8 promotes to nothing: a whole-model save must refuse on every rank, not hang.
     from torch.distributed.device_mesh import init_device_mesh
 
     _, _, epn = _modules()

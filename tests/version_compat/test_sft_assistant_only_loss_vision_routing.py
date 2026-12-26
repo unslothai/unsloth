@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""SFT `assistant_only_loss = True` on a vision dataset masks with Unsloth's train_on_responses_only.
-
-TRL refuses it below transformers 5.18 ("Assistant-only loss for vision datasets requires transformers>=5.18.0")
-and above it uses processor assistant masks; UnslothVisionDataCollator never read the flag and trained on every
-turn. The labels must equal UnslothVisionDataCollator(train_on_responses_only = True) with the chat template's
-markers, on every transformers version; runs without the flag, and text runs, are unchanged."""
+"""Labels must match UnslothVisionDataCollator(train_on_responses_only = True) on every transformers."""
 
 from __future__ import annotations
 
@@ -38,12 +33,11 @@ def _trl_has_assistant_only_loss():
     return any(field.name == "assistant_only_loss" for field in dataclasses.fields(SFTConfig))
 
 
-# TRL added SFTConfig.assistant_only_loss in 0.20; below it (the GRPO fake-run floor lane, TRL 0.18.2) the flag
-# cannot be requested, so there is nothing to route.
+# SFTConfig.assistant_only_loss needs TRL 0.20; the GRPO floor lane runs 0.18.2.
 if not _trl_has_assistant_only_loss():
     pytest.skip("this TRL's SFTConfig has no assistant_only_loss", allow_module_level = True)
 
-# Reuse the fake-train harness: it applies the CUDA spoof at import and provides the CPU patches.
+# The fake-train harness applies the CUDA spoof at import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_trl_fake_train_cpu as _harness  # noqa: E402
 
@@ -99,7 +93,6 @@ def _load(repo):
     except OSError as e:
         pytest.skip(f"could not fetch {repo} (network/hub): {str(e)[:150]}")
     except (KeyError, ValueError) as e:
-        # An architecture this transformers predates (Qwen3-VL before 4.57).
         if "does not recognize this architecture" not in str(e) and not isinstance(e, KeyError):
             raise
         pytest.skip(f"{repo}: this transformers cannot build it ({str(e)[:120]})")
@@ -159,7 +152,6 @@ def _config(
 
 
 def _reference_labels(repo, rows):
-    """What Unsloth's own collator produces with the chat template's markers."""
     from unsloth.trainer import UnslothVisionDataCollator
     from unsloth_zoo.dataset_utils import get_chat_template_parts
 
@@ -247,7 +239,6 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
         train_dataset = rows,
     )
     assert collator.train_on_responses_only is masker
-    # Re-created on the same args with a fresh plain collator: still masked.
     second = SFTTrainer(
         model = model,
         processing_class = processor,
@@ -259,8 +250,7 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
 
 
 def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
-    """Markers cannot be detected without a chat template, which TRL cannot mask either: Unsloth changes
-    nothing (flag, collator) and prints how to pass the parts, so TRL fails exactly as it does on main."""
+    """Without a chat template Unsloth changes nothing and TRL fails on its own."""
     import transformers
     from datasets import Dataset
     from packaging.version import Version
@@ -280,7 +270,6 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
     assert not getattr(args, "_unsloth_assistant_only_loss", False)
     assert "could not auto-detect" in capsys.readouterr().out
 
-    # End to end, the error is TRL's own: its <5.18 vision refusal, or (5.18+) its missing-template failure.
     with pytest.raises((ValueError, TypeError)) as raised:
         SFTTrainer(
             model = model,
@@ -335,5 +324,4 @@ def test_text_assistant_only_loss_keeps_only_the_replies(tmp_path):
     batch = _first_batch(trainer)
     ids, labels = batch["input_ids"][0], batch["labels"][0]
     kept = tok.decode(ids[labels != -100])
-    # Byte-identical to unsloth main on transformers 5.17 and 5.18 (Qwen3's template adds the empty think block).
     assert kept == "A red square.<|im_end|>\n<think>\n\n</think>\n\nIt is red.<|im_end|>\n"

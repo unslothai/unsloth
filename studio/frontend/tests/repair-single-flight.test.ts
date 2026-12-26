@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Concurrent Retry clicks raced start_managed_repair; guards are read off the shipped source.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -35,7 +33,6 @@ test("a preflight already in flight is not run again", () => {
     /finally \{\s*releasePreflight\(\);\s*\}/,
     "a failed preflight must release the flag or Retry is dead for the session",
   );
-  // Held past the probe, the server-start-timeout Retry is swallowed.
   const release = body.indexOf("releasePreflight();");
   const dispatch = body.indexOf("switch (preflight.disposition)");
   assert.ok(
@@ -47,7 +44,7 @@ test("a preflight already in flight is not run again", () => {
     "no long await may run while the flag is held",
   );
   assert.ok(body.indexOf("await startRepair({ preflightReason: preflight.reason })") > release);
-  // A later call may hold the flag by then, so an unowned clear lets a third preflight in.
+  // A later call may hold the flag, so an unowned clear lets a third preflight in.
   assert.match(
     body,
     /const releasePreflight = \(\) => \{\s*if \(!ownsPreflight\) return;\s*ownsPreflight = false;\s*preflightInFlightRef\.current = false;\s*\};/,
@@ -85,7 +82,6 @@ test("the repair body itself is unchanged in what it invokes", () => {
   const body = section("async function runRepair(", "async function startServer()");
   assert.match(body, /invoke\("start_managed_repair", \{ forceInstaller \}\)/);
   assert.match(body, /forcedRepairRef\.current = forceInstaller;/);
-  // Holding the flag across the following start swallows the server-start-timeout Retry.
   const native = body.indexOf('invoke("start_managed_repair"');
   const release = body.indexOf("releaseRepair();");
   const start = body.indexOf("await startManagedServer();");

@@ -149,7 +149,7 @@ def test_planner_sizes_each_layer_at_its_gguf_bytes(tmp_path):
         name = _name_of_module(model, layer)
         assert abs(packed[name] - _layer_bytes_by_hand()) <= 1
         assert dense[name] > 2.5 * packed[name]
-    # Embeddings are dequantized at load, so they size at the load dtype, not as GGUF blocks.
+    # Embeddings are dequantized at load, so they size at the load dtype.
     embed = model.get_input_embeddings()
     assert packed[_name_of_module(model, embed)] == _VOCAB * _HIDDEN * 2
 
@@ -187,7 +187,7 @@ def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
 
 @pytest.fixture
 def discrete_gpu(monkeypatch):
-    """Offload at load refuses an APU by design; the swap mechanics are the same, so treat it as discrete."""
+    """Offload at load refuses an APU by design, so treat it as discrete."""
     from unsloth.models._uma_safetensors import is_integrated_unified_memory_gpu
 
     monkeypatch.setenv("UNSLOTH_FORCE_UMA", "0")
@@ -383,8 +383,7 @@ def _write_qwen3moe_gguf(path, up_types):
 
 @pytest.mark.parametrize("packs", [True, False], ids = ["packed", "old_zoo"])
 def test_mixed_type_merged_experts_size_as_held(tmp_path, monkeypatch, packs):
-    # gate_exps + up_exps merge into gate_up_proj: two types are padded to the wider rows, or dequantized without a
-    # packed expert class.
+    # gate_exps and up_exps merge, so two types are padded, or dequantized without a packed expert class.
     _needs_packed_loading()
     if not packs:
         monkeypatch.setattr(gp, "gguf_expert_param_class", lambda: None)
@@ -411,7 +410,7 @@ def test_mixed_type_merged_experts_size_as_held(tmp_path, monkeypatch, packs):
 
 
 def test_layer_bytes_read_every_type_the_packed_load_reads(tmp_path):
-    # transformers' reader lacks Q5_0 until the packed load registers it; sizing must not decline such files.
+    # transformers' reader lacks Q5_0 until the packed load registers it.
     _needs_packed_loading()
     _write_llama_gguf(tmp_path / "q5.gguf", types = {"ffn_up": "Q5_0"})
     sizes = gp.gguf_layer_bytes(str(tmp_path / "q5.gguf"))
@@ -424,7 +423,7 @@ def test_layer_bytes_read_every_type_the_packed_load_reads(tmp_path):
 
 
 def test_scaled_weights_size_as_dequantized(tmp_path):
-    # The packed load folds a 2-D weight's .scale into a dense copy of it.
+    # The packed load folds a 2-D weight's .scale into a dense copy.
     _needs_packed_loading()
     _write_llama_gguf(tmp_path / "scaled.gguf", scaled = ("attn_q",))
     sizes = gp.gguf_layer_bytes(str(tmp_path / "scaled.gguf"), dtype = torch.bfloat16)
@@ -435,7 +434,7 @@ def test_scaled_weights_size_as_dequantized(tmp_path):
 
 
 def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
-    # F16 norms are cast to the load dtype: 4 bytes per element in a float32 load.
+    # F16 norms are cast to the load dtype.
     _needs_packed_loading()
     _write_llama_gguf(tmp_path / "f16.gguf", norm_dtype = np.float16)
     path = str(tmp_path / "f16.gguf")
@@ -449,7 +448,7 @@ def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, discrete_gpu):
-    # Compare each route to its own right-padded loss: left padding shifts the loss, and the routes' kernels differ.
+    # Each route uses its own right-padded loss: left padding shifts it and route kernels differ.
     _needs_packed_loading()
     from unsloth import FastLanguageModel
 
@@ -494,8 +493,7 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, dis
 
 
 def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
-    """Packed loads without a disk tier (UNSLOTH_GGUF_OFFLOAD_DISK=0) size the swapped layers against host RAM at plan
-    time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
+    """With UNSLOTH_GGUF_OFFLOAD_DISK=0, a count host RAM cannot hold is refused before weights load."""
     _needs_packed_loading()
     monkeypatch.setenv("UNSLOTH_GGUF_OFFLOAD_DISK", "0")
     block_swap = pytest.importorskip("unsloth_zoo.block_swap")

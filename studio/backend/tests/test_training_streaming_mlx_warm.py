@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A streaming start must force detection first, since DEVICE is None during warm-up."""
-
 from __future__ import annotations
 
 import platform
@@ -16,7 +14,7 @@ import routes.training as training_routes
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from utils.hardware import hardware as hw
 
-# Clears every streaming precondition; load_in_4bit off keeps the sidecar probe offline.
+# load_in_4bit off keeps the sidecar probe offline.
 _STREAMING_START = {
     "model_name": "unsloth/Llama-3.2-1B-Instruct",
     "training_type": "LoRA/QLoRA",
@@ -37,7 +35,7 @@ _NON_STREAMING_START = {
 
 @pytest.fixture
 def hardware_globals():
-    """Restore the detection globals -- the route mutates them for real here."""
+    """The route mutates the detection globals for real."""
     saved = (hw.DEVICE, hw.CHAT_ONLY, hw.CHAT_ONLY_REASON, hw.IS_ROCM)
     try:
         yield hw
@@ -47,7 +45,7 @@ def hardware_globals():
 
 @pytest.fixture(autouse = True)
 def _hub_preflight_passes(monkeypatch):
-    """Stubs the Hub preflights, since start_training would otherwise reach huggingface.co."""
+    """Stubs the Hub preflights; start_training would otherwise reach huggingface.co."""
     monkeypatch.setattr(training_routes, "_preflight_hf_dataset_request", lambda request: None)
     monkeypatch.setattr(
         training_routes,
@@ -62,7 +60,6 @@ def _hub_preflight_passes(monkeypatch):
 
 @pytest.fixture
 def spawn_calls(monkeypatch):
-    """Stub the backend so a start past validation is observable without a worker."""
     backend = MagicMock()
     backend.is_training_active.return_value = False
     backend.current_job_id = ""
@@ -81,7 +78,6 @@ def client(spawn_calls):
 
 
 def _pretend_apple_silicon(monkeypatch):
-    """Make detection resolve to MLX: arm64 Darwin, no torch, usable MLX stack."""
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
     monkeypatch.setattr(hw, "_has_torch", lambda: False)
@@ -89,7 +85,6 @@ def _pretend_apple_silicon(monkeypatch):
 
 
 def _pretend_cpu_linux(monkeypatch):
-    """Make detection resolve to CPU: no torch, not a Mac."""
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(hw, "_has_torch", lambda: False)
@@ -98,7 +93,6 @@ def _pretend_cpu_linux(monkeypatch):
 
 @pytest.mark.parametrize("detected", [False, True], ids = ["warm-window", "detected"])
 def test_streaming_starts_on_mlx(monkeypatch, hardware_globals, spawn_calls, client, detected):
-    """The MLX worker streams too, whether or not the warm thread has detected the device yet."""
     _pretend_apple_silicon(monkeypatch)
     hardware_globals.DEVICE = hw.DeviceType.MLX if detected else None
 
@@ -113,7 +107,6 @@ def test_streaming_starts_on_mlx(monkeypatch, hardware_globals, spawn_calls, cli
 def test_streaming_still_starts_on_a_non_mlx_host_during_the_warm_window(
     monkeypatch, hardware_globals, spawn_calls, client
 ):
-    """Forcing detection must not turn the guard into a blanket rejection."""
     _pretend_cpu_linux(monkeypatch)
     hardware_globals.DEVICE = None
 
@@ -128,7 +121,6 @@ def test_streaming_still_starts_on_a_non_mlx_host_during_the_warm_window(
 def test_non_streaming_start_detects_before_entering_the_sync_backend(
     monkeypatch, hardware_globals, spawn_calls, client
 ):
-    """Worker-config build reads the device, so detection must also use the off-loop handoff."""
     _pretend_cpu_linux(monkeypatch)
     hardware_globals.DEVICE = None
 

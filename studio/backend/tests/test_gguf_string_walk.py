@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The buffered GGUF string-array walkers must leave the stream exactly where the old
-one-read-per-entry loops did, and hand back the same entries, for every array shape."""
-
 from __future__ import annotations
 
 import io
@@ -169,8 +166,6 @@ def test_walk_reads_in_chunks_not_per_entry():
 
 
 class _ForwardOnly(io.BytesIO):
-    """Skips ahead but cannot seek back, like a pipe that discards; reports that honestly."""
-
     def seekable(self):
         return False
 
@@ -192,7 +187,7 @@ class _ForwardOnly(io.BytesIO):
 
 
 class _NoSeekableMethod:
-    """read / seek / tell without seekable(), as mmap.mmap was before Python 3.13."""
+    """Has no seekable(), like mmap.mmap before Python 3.13."""
 
     def __init__(self, data):
         self._f = io.BytesIO(data)

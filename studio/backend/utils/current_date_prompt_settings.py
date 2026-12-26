@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted preference for telling the model today's date."""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -15,9 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from utils.bool_settings import read_bool_setting, save_bool_setting
 
 CURRENT_DATE_PROMPT_SETTING_KEY = "include_current_date_in_prompt"
-# Lets callers recognise a prompt that already states a date, whoever put it there.
 CURRENT_DATE_PROMPT_PREFIX = "The current date is "
-# Leads the turn: a trailing sentence made small models answer about the date instead (PR #12096).
+# Leads the turn: trailing, it made small models answer about the date (PR #12096).
 CURRENT_DATE_UPDATE_PREFIX = "[Current date: "
 CURRENT_DATE_UPDATE_NOTE_RE = re.compile(
     rf"^\s*{re.escape(CURRENT_DATE_UPDATE_PREFIX)}[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\]\s*"
@@ -25,7 +22,7 @@ CURRENT_DATE_UPDATE_NOTE_RE = re.compile(
 CURRENT_DATE_PROMPT_LINE_RE = re.compile(
     rf"(?m)^{re.escape(CURRENT_DATE_PROMPT_PREFIX)}[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\.(?=\r?$)"
 )
-# default on: date-blind models answer from their training cutoff and search for stale material.
+# On by default: date-blind models assume their training cutoff.
 DEFAULT_CURRENT_DATE_PROMPT_ENABLED = True
 CURRENT_DATE_TIMEZONE_HEADER = "x-unsloth-timezone"
 CURRENT_DATE_TIMEZONE_OFFSET_HEADER = "x-unsloth-timezone-offset-minutes"
@@ -51,12 +48,10 @@ def strip_current_date_prompt_lines(text: str) -> str:
 
 
 def get_current_date_prompt_enabled() -> bool:
-    """Read the persisted preference, defaulting to enabled when it is missing or unreadable."""
     return read_bool_setting(CURRENT_DATE_PROMPT_SETTING_KEY, DEFAULT_CURRENT_DATE_PROMPT_ENABLED)
 
 
 def set_current_date_prompt_enabled(value: Any) -> bool:
-    """Persist whether prompts should state the current date."""
     return save_bool_setting(
         CURRENT_DATE_PROMPT_SETTING_KEY,
         value,
@@ -89,7 +84,6 @@ def _request_local_date(request: Any, now: datetime | None = None) -> date:
 
 
 def current_date_prompt_line(today: date | None = None, request: Any = None) -> str:
-    """Return the shared date sentence, or an empty string when the preference is off."""
     if not get_current_date_prompt_enabled():
         return ""
     resolved_date = today or _request_local_date(request)
@@ -98,16 +92,15 @@ def current_date_prompt_line(today: date | None = None, request: Any = None) -> 
 
 _PROBE_SYSTEM = "UNSLOTH_DATE_PROBE_SYSTEM"
 _PROBE_USER = "UNSLOTH_DATE_PROBE_USER"
-# stand-ins for the tokenizer's control tokens, so a default that carries one can be told apart.
+# Stand-ins for control tokens, to detect a default that carries one.
 _PROBE_SPECIAL_TOKENS = {
     f"{name}_token": f"UNSLOTH_DATE_PROBE_{name.upper()}"
     for name in ("bos", "eos", "pad", "unk", "sep", "cls", "mask")
 }
-# Names the probe passes itself; a caller's template kwarg of the same name would collide.
+# A caller's template kwarg with one of these names would collide.
 PROBE_RENDER_KEYS = frozenset(
     {"messages", "tools", "documents", "add_generation_prompt", *_PROBE_SPECIAL_TOKENS}
 )
-# a catalog a tool request's branch can render, for probing the template it selects.
 PROBE_TOOLS = [
     {
         "type": "function",
@@ -137,7 +130,7 @@ def _compile_probe(chat_template: str, today: date):
             next(parser.stream)
             return parser.parse_statements(["name:endgeneration"], drop_needle = True)
 
-    # Match transformers' chat-template syntax; a generation block is transparent in this text-only probe.
+    # Match transformers' syntax; a generation block is transparent in this text-only probe.
     env = ImmutableSandboxedEnvironment(
         trim_blocks = True,
         lstrip_blocks = True,
@@ -145,7 +138,7 @@ def _compile_probe(chat_template: str, today: date):
     )
     env.filters["tojson"] = chat_template_tojson
     env.globals["raise_exception"] = raise_exception
-    # the user's day, so a default that dates itself (or works out yesterday) is dated for them.
+    # The user's day, so a self-dating default is dated for them.
     env.globals["strftime_now"] = today.strftime
     return env.from_string(chat_template)
 
@@ -162,7 +155,6 @@ def _render_probe(template, messages: list[dict], tools: list | None, controls: 
 
 
 def _is_whitespace_normalized_substring(value: str, container: str) -> bool:
-    """Whether ``value`` remains intact after ignoring formatting whitespace."""
     return " ".join(value.split()) in " ".join(container.split())
 
 
@@ -170,7 +162,7 @@ def _is_whitespace_normalized_substring(value: str, container: str) -> bool:
 def template_accepts_followup_system(
     chat_template: str | None, date_line: str, controls: tuple
 ) -> bool:
-    """A second system turn must survive both replay and eviction of the preceding exchange."""
+    """A second system turn must survive replay and eviction of the preceding exchange."""
     if not chat_template:
         return False
     try:
@@ -204,7 +196,7 @@ def template_system_turn(
     tools: bool = False,
     controls: tuple = (),
 ) -> tuple[bool, str | None]:
-    """Default is empty when the template has none or the probe cannot render; None when no system turn reproduces it."""
+    """Default is "" if absent or unrenderable; None when no system turn reproduces it."""
     if not chat_template:
         return True, ""
     catalog = PROBE_TOOLS if tools else None
@@ -215,7 +207,7 @@ def template_system_turn(
         template = _compile_probe(chat_template, today)
     except Exception:
         return True, ""
-    # some templates read message text only from content parts, as a vision processor sends it.
+    # Some templates read text only from content parts.
     for content in (lambda text: text, lambda text: [{"type": "text", "text": text}]):
         user = {"role": "user", "content": content(_PROBE_USER)}
 
@@ -244,19 +236,19 @@ def template_system_turn(
             except Exception:
                 # A template that reads messages[0] cannot render no chat: take what both renders open with.
                 prefix = os.path.commonprefix([bare, head])
-        # what the template writes before any message, like BOS or GLM's [gMASK]<sop>, is no turn.
+        # Text before any message (BOS, GLM's [gMASK]<sop>) is no turn.
         fixed = len(prefix) if bare.startswith(prefix) and head.startswith(prefix) else 0
         if fixed and _is_whitespace_normalized_substring(bare[fixed:], without_system[fixed:]):
             return True, ""
         if len(bare) <= len(without_system) or not bare.startswith(head) or not bare.endswith(tail):
-            # Replaying it would silently replace the native default with the date, so the branch is non-replayable.
+            # Replaying would silently replace the native default with the date: non-replayable.
             return True, None
         default = bare[len(head) : len(bare) - len(tail)]
         try:
             replayed = render(default)
         except Exception:
             replayed = None
-        # replayed as text, a control token in the default would no longer be one.
+        # Replayed as text, a control token would no longer be one.
         carries_token = any(token in default for token in _PROBE_SPECIAL_TOKENS.values())
         return True, (default.strip() if replayed == bare and not carries_token else None)
     return not renders_chat, ("" if not renders_chat else None)
@@ -269,7 +261,7 @@ def template_system_text(
     tools: bool = False,
     controls: tuple = (),
 ) -> tuple[bool, bool]:
-    """(the template writes today's date itself, it puts the system text into the user's turn)."""
+    """Returns (template writes today's date, template puts system text in the user turn)."""
     if not chat_template:
         return False, False
     catalog = PROBE_TOOLS if tools else None
@@ -301,14 +293,13 @@ def template_dates_itself(
     tools: bool = False,
     controls: tuple = (),
 ) -> bool:
-    """The engine fills the date in from the server's clock, so it only counts when the user's day is the same."""
+    """The engine dates from the server's clock, so the user's day must match it."""
     return (
         today == _server_date() and template_system_text(chat_template, today, tools, controls)[0]
     )
 
 
 def leading_date_turn(messages: list) -> str | None:
-    """The ISO date when the chat opens with a system turn that is only the date line, before a user turn."""
     if len(messages) < 2:
         return None
     if messages[0].get("role") != "system" or messages[1].get("role") != "user":
@@ -323,8 +314,7 @@ def leading_date_turn(messages: list) -> str | None:
 
 
 def date_as_own_turns(messages: list, chat_template: str | None) -> list:
-    """Gemma 3 answers about a date it finds in the user's turn, so a system turn that is only the date line
-    becomes a short exchange before the chat when the template would fold it into that turn."""
+    """Gemma 3 answers about a date in the user turn, so give a folded date its own exchange."""
     iso = leading_date_turn(messages) if isinstance(chat_template, str) else None
     if iso is None:
         return messages

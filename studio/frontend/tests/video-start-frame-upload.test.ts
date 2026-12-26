@@ -85,8 +85,7 @@ test("a frame the newly loaded model cannot take is dropped, each on its own", (
 });
 
 test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas", () => {
-  // A preset family centre-crops any picture onto its nearest preset, so it never refuses one; a family whose
-  // keyframes keep the chosen canvas (MiniMax-H3, as the reference workflow) stretches any picture onto it.
+  // Preset and keep-canvas families never refuse an aspect.
   assert.match(
     page,
     /const canvasRefusesAspect = !status\?\.defaults\?\.canvas_from_presets;/,

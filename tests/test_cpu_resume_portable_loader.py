@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a plain Trainer resume goes through the layout-portable optimizer loader, like the GPU Trainer.
-- AdamW4bit's packed 4-bit moments resumed by torch AdamW are decoded (they reached torch as codes, so the first
-  step failed with KeyError: 'exp_avg').
-- A tensor parallel checkpoint's name-keyed optimizer.pt, whose groups are split by tensor type and do not match
-  the CPU Trainer's, loads by parameter name (torch's positional load refused the group sizes)."""
 
 from __future__ import annotations
 
@@ -143,7 +138,6 @@ def test_cpu_resume_uses_the_portable_loader(tmp_path):
     result = json.loads(lines[-1][6:])
     assert result["packed"] > 0, result
     assert result["named_groups"][0] == 1, result
-    # Every moment restored bit equal to the saved (decoded) one, and the resumed step runs.
     for case in ("q4_to_torch", "tp_named", "plain"):
         assert isinstance(result[case], dict), result
         ok, total = result[case]["restored"]

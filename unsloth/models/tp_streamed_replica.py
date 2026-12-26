@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate under tensor parallel with offload_layers, on GPUs too small for the whole model.
-
-The training swap pauses with this rank's shards in place, its layers are gathered whole into host RAM, and a second
-swap streams those copies for every token while the replica is in. UNSLOTH_TP_STREAM_GENERATE = 1 / 0 forces it on /
-off."""
+"""Streams layers for generate under TP with offload_layers; UNSLOTH_TP_STREAM_GENERATE = 1 / 0 forces it on / off."""
 
 from __future__ import annotations
 
@@ -30,8 +26,7 @@ def _agree(ok, group, device):
 
 
 def _wanted(root, swapper, device):
-    """None: this rank cannot stream. Else whether tp_replica._plan would refuse the whole model once bring_back put
-    the offloaded layers on the GPU."""
+    """None: this rank cannot stream. Else whether the whole model would not fit on the GPU."""
     from .layout_offload import StageHost
     from .tp_replica import _bytes, _free_bytes, _items, _margin, _workspace
 
@@ -98,7 +93,6 @@ class Streamed:
         return id(param) in self.shards
 
     def slot_bytes(self):
-        """The GPU slots the whole layers stream through."""
         import torch.distributed as dist
 
         blocks = self.training.blocks
@@ -136,14 +130,12 @@ class Streamed:
         _point_at(self.root, self.replica)
 
     def detach(self):
-        """Before the sharded parameters return: the whole copies go."""
+        """Call before the sharded parameters return."""
         if self.replica is not None:
             self.replica.discard()
             self.replica = None
 
     def stop(self):
-        """The training swap again, over the sharded parameters."""
         from .layout_offload import _point_at
-
         self.training.resume(_layers(self.root))
         _point_at(self.root, self.training)

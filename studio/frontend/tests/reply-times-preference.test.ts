@@ -103,7 +103,6 @@ test("prefers the finish time, falls back to creation, hides while running", () 
     metadata: { custom: { researchRun: { status: "completed", completedAt } } },
   });
   assert.equal(replyFinishedTimestamp(research(researchDone)), researchDone);
-  // A run still going after a reload is restored as a complete message.
   assert.equal(replyFinishedTimestamp(research(null)), undefined);
   assert.equal(
     replyFinishedTimestamp({

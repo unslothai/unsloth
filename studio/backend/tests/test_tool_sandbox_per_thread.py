@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each conversation runs tools in its own sandbox directory, so parallel chats cannot collide."""
-
 import os
 import sys
 
@@ -14,13 +12,11 @@ sys.path.insert(0, _backend)
 
 @pytest.fixture
 def sandbox_root(tmp_path):
-    """Where the sandboxes live for these tests: under the studio home."""
     return tmp_path / "sandbox"
 
 
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
-    """_get_workdir against a throwaway studio home, with its cache cleared."""
     from core.inference import tools
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))

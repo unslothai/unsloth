@@ -5143,16 +5143,16 @@ if (-not $PythonOk -and $HasPython) {
 if ($PythonOk) {
     substep "Python $DetectedPyVer"
 } elseif (-not $HasPython) {
-    Write-StudioLine "Python 3.11-3.13 not found -- installing Python 3.12 via winget..." -ForegroundColor Yellow
+    Write-StudioLine "Python 3.11-3.13 not found -- installing Python 3.13 via winget..." -ForegroundColor Yellow
     $HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
     if ($HasWinget) {
-        winget install -e --id Python.Python.3.12 --source winget --accept-package-agreements --accept-source-agreements
+        winget install -e --id Python.Python.3.13 --source winget --accept-package-agreements --accept-source-agreements
         Refresh-Environment
     }
     $HasPython = $null -ne (Get-Command python -ErrorAction SilentlyContinue)
     if (-not $HasPython) {
         Write-StudioLine "[ERROR] Python could not be installed automatically." -ForegroundColor Red
-        Write-StudioLine "        Install Python 3.12 from https://python.org/downloads/" -ForegroundColor Yellow
+        Write-StudioLine "        Install Python 3.13 from https://python.org/downloads/" -ForegroundColor Yellow
         Exit-SetupFailure "Python could not be installed automatically"
     }
     step "python" "$(python --version 2>&1)"
@@ -5160,7 +5160,7 @@ if ($PythonOk) {
 } else {
     Write-StudioLine "[ERROR] No supported Python (3.11-3.13) found on this system." -ForegroundColor Red
     Write-StudioLine "        py.exe could not locate -3.11/-3.12/-3.13 and `python` on PATH is unsupported." -ForegroundColor Yellow
-    Write-StudioLine "        Install Python 3.12 from https://python.org/downloads/" -ForegroundColor Yellow
+    Write-StudioLine "        Install Python 3.13 from https://python.org/downloads/" -ForegroundColor Yellow
     Exit-SetupFailure "No supported Python 3.11-3.13 was found"
 }
 
@@ -5540,7 +5540,7 @@ if (-not $PythonCmd) {
 if (-not $PythonCmd) {
     Write-StudioLine "[ERROR] No standalone Python 3.11-3.13 found (conda Python is not supported)." -ForegroundColor Red
     Write-StudioLine "        Install Python from https://python.org/downloads/ or via:" -ForegroundColor Yellow
-    Write-StudioLine "        winget install -e --id Python.Python.3.12" -ForegroundColor Yellow
+    Write-StudioLine "        winget install -e --id Python.Python.3.13" -ForegroundColor Yellow
     Exit-SetupFailure "No standalone Python 3.11-3.13 was found"
 }
 

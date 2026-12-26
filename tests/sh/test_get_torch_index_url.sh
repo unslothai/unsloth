@@ -6,11 +6,10 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_harness.sh"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
-# The hardcoded /usr/bin/nvidia-smi fallback is rewritten so the no-GPU case works on GPU hosts.
+# The /usr/bin/nvidia-smi fallback is rewritten so no-GPU cases work on GPU hosts.
 _FUNC_FILE=$(mktemp)
 _FAKE_SMI_DIR=$(mktemp -d)
-# Redirect /opt/rocm to an empty dir: the ROCm probes read it by absolute path and would
-# leak a real host GPU into the harness.
+# /opt/rocm is redirected so a real host GPU cannot leak into the harness.
 _FAKE_ROCM_DIR=$(mktemp -d)
 {
     sed -n '/^_run_bounded()/,/^}/p' "$INSTALL_SH"
@@ -21,8 +20,7 @@ _FAKE_ROCM_DIR=$(mktemp -d)
     echo ""
     sed -n '/^_has_usable_nvidia_gpu()/,/^}/p' "$INSTALL_SH"
     echo ""
-    # MUST stay in sync with install.sh: a missing helper makes the ROCm branch silently fall
-    # through to the CPU index.
+    # MUST stay in sync with install.sh: a missing helper silently sends the ROCm branch to the CPU index.
     sed -n '/^_rocm_torch_explicitly_requested()/,/^}/p' "$INSTALL_SH"
     echo ""
     sed -n '/^_ensure_rocm_probe_env()/,/^}/p' "$INSTALL_SH"
@@ -55,7 +53,6 @@ _FAKE_ROCM_DIR=$(mktemp -d)
     echo ""
     sed -n '/^_cap_cuda_family_for_pre_turing()/,/^}/p' "$INSTALL_SH"
     echo ""
-    # Same sync rule for the version sources and their resolver.
     sed -n '/^_rocm_tag_from_amd_smi()/,/^}/p' "$INSTALL_SH"
     echo ""
     sed -n '/^_rocm_tag_from_version_file()/,/^}/p' "$INSTALL_SH"
@@ -90,7 +87,7 @@ done
 
 _SYS_PATH="/usr/local/bin:/usr/bin:/bin"
 
-# Mock nvidia-smi: $1 CUDA version, $2 compute caps (default one Ampere), $3 compute_cap exit code.
+# $1 CUDA version, $2 compute caps, $3 compute_cap exit code.
 make_mock_smi() {
     _dir=$(mktemp -d)
     _caps="${2-8.6}"
@@ -118,7 +115,7 @@ MOCK
     echo "$_dir"
 }
 
-# Newer drivers print a "CUDA UMD Version" header instead.
+# Newer drivers print a "CUDA UMD Version" header.
 make_mock_smi_umd() {
     _dir=$(mktemp -d)
     cat > "$_dir/nvidia-smi" <<MOCK
@@ -161,9 +158,7 @@ MOCK
     echo "$_dir"
 }
 
-# The amd-smi mock above emits ONE gfx token, unlike a real host where rocminfo names each agent
-# twice (Name and ISA Name); gfx checks must be tested with that shape; $1 ROCm version, $2 gfx
-# arch, $3 agent count (default 1).
+# Real rocminfo names each agent twice, so gfx checks must be tested with that shape.
 make_mock_rocminfo() {
     _dir=$(make_mock_amd_smi "$1" "$2")
     _rocm_gfx="$2"
@@ -190,7 +185,6 @@ make_mock_rocminfo() {
     echo "$_dir"
 }
 
-# Same, for a mixed host: $2 is a space-separated arch list, one GPU agent each.
 make_mock_rocminfo_multi() {
     _dir=$(make_mock_amd_smi "$1" "${2%% *}")
     _rocm_n=1
@@ -215,15 +209,12 @@ make_mock_rocminfo_multi() {
     echo "$_dir"
 }
 
-# Build a minimal tools directory with symlinks to essential commands
-# (uname, grep, head, etc.) but WITHOUT nvidia-smi or amd-smi.
 _TOOLS_DIR=$(mktemp -d)
 for _cmd in uname grep sed head sh bash cat awk printf tr; do
     _real=$(command -v "$_cmd" 2>/dev/null || true)
     [ -n "$_real" ] && ln -sf "$_real" "$_TOOLS_DIR/$_cmd"
 done
 
-# $1 = dir with mock nvidia-smi, or "none"; optional $2 sets CUDA_VISIBLE_DEVICES.
 run_func() {
     _mock_dir="$1"
     if [ "$#" -ge 2 ]; then
@@ -231,7 +222,7 @@ run_func() {
     else
         _cvd_setup="unset CUDA_VISIBLE_DEVICES"
     fi
-    # Pin the arch: the cap is x86_64-only.
+    # The pre-Turing cap is x86_64-only.
     _cvd_setup="$_cvd_setup; _ARCH=x86_64"
     if [ "$_mock_dir" = "none" ]; then
         PATH="$_TOOLS_DIR" bash -c "$_cvd_setup; . '$_FUNC_FILE'; get_torch_index_url" 2>/dev/null
@@ -297,7 +288,7 @@ _result=$(run_func "$_dir")
 assert_eq "unparseable -> cu126" "https://download.pytorch.org/whl/cu126" "$_result"
 rm -rf "$_dir"
 
-# python3 stand-in for the driver-library probe, printing "<cuda> <caps>".
+# python3 stand-in for the probe, printing "<cuda> <caps>".
 make_mock_probe() {
     printf '#!/bin/sh\ncat >/dev/null\necho "%s"\n' "$2" > "$1/python3"
     chmod +x "$1/python3"
@@ -328,7 +319,6 @@ _result=$(run_func "$_dir")
 assert_eq "no nvidia-smi, library says 12.9 -> cu128" "https://download.pytorch.org/whl/cu128" "$_result"
 rm -rf "$_dir"
 
-# The inventory is read once per run; the probe is not launched again.
 _dir=$(mktemp -d)
 printf '#!/bin/sh\ncat >/dev/null\nn=$(cat "%s/calls" 2>/dev/null || echo 0)\necho $((n + 1)) > "%s/calls"\n[ "$n" = 0 ] && echo "12.9 8.9"\n' "$_dir" "$_dir" > "$_dir/python3"
 chmod +x "$_dir/python3"
@@ -337,7 +327,6 @@ assert_eq "memoised inventory -> cu128 from the first answer" "https://download.
 assert_eq "memoised inventory -> one probe launch" "1" "$(cat "$_dir/calls")"
 rm -rf "$_dir"
 
-# No system python3: the venv's interpreter reads the library once it exists.
 _dir=$(mktemp -d)
 mkdir -p "$_dir/venv/bin"
 make_mock_probe "$_dir/venv/bin" "12.9 8.9"
@@ -372,7 +361,6 @@ assert_eq "no inventory, cuDriverGetVersion says 13.1 -> cu130" "https://downloa
 _err=$(PATH="$_dir:$_TOOLS_DIR" bash -c "unset CUDA_VISIBLE_DEVICES; _ARCH=x86_64; . '$_FUNC_FILE'; get_torch_index_url" 2>&1 >/dev/null)
 case "$_err" in *"Selecting the cu130 PyTorch wheels"*UNSLOTH_TORCH_INDEX_URL=*) _result=warned ;; *) _result="$_err" ;; esac
 assert_eq "driver-only selection names the index and the override" "warned" "$_result"
-# No interpreter answers: the /proc kernel module version bounds the CUDA version.
 printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$_dir/python3"
 for _case in "590.48.01 cu130" "575.51.03 cu128" "565.57.01 cu126" "535.183.01 cu124"; do
     printf 'NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (dvs-builder@U22)  Mon Dec  8 13:05:00 UTC 2025\n' "${_case% *}" > "$_FAKE_SMI_DIR/proc-nvidia-version"
@@ -387,7 +375,7 @@ case "$_err" in *"defaulting to cu126"*"UNSLOTH_TORCH_INDEX_URL=https://download
 assert_eq "cu126 default names the override" "warned" "$_result"
 rm -rf "$_dir"
 
-# Fake `timeout` returns 124 on the first 10s call: nvidia-smi is retried with a longer bound.
+# The fake timeout returns 124 on the first 10s call to force a longer retry.
 _dir=$(make_mock_smi "13.0" "10.0")
 cat > "$_dir/timeout" <<MOCK
 #!/bin/sh
@@ -403,7 +391,6 @@ case "$(tr '\n' ' ' < "$_dir/bounds")" in *45*) _result=retried ;; *) _result="b
 assert_eq "the retry uses the 45s bound" "retried" "$_result"
 rm -rf "$_dir"
 
-# 9) ROCm 6.3 (no nvidia-smi) -> rocm6.4 for the generic BNB ABI floor
 _dir=$(make_mock_amd_smi "6.3")
 _result=$(run_func "$_dir")
 assert_eq "ROCm 6.3 automatic generic floor -> rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
@@ -431,13 +418,11 @@ rm -rf "$_cuda_dir" "$_amd_dir" "$_combined_dir"
 _result=$(run_func "none")
 assert_eq "no GPU -> cpu" "https://download.pytorch.org/whl/cpu" "$_result"
 
-# 14) ROCm 6.1 (no nvidia-smi) -> rocm6.4 for the generic BNB ABI floor
 _dir=$(make_mock_amd_smi "6.1")
 _result=$(run_func "$_dir")
 assert_eq "ROCm 6.1 automatic generic floor -> rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
 rm -rf "$_dir"
 
-# 14a) The other old supported tags share the same automatic generic floor.
 _dir=$(make_mock_amd_smi "6.0")
 _result=$(run_func "$_dir")
 assert_eq "ROCm 6.0 automatic generic floor -> rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
@@ -448,17 +433,12 @@ _result=$(run_func "$_dir")
 assert_eq "ROCm 6.2 automatic generic floor -> rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
 rm -rf "$_dir"
 
-# gfx906 is intentionally exempt from the generic floor; its later installer block
-# keeps the legacy rocm6.3 route for hosts whose detected tag is newer than 6.3.
+# gfx906 is intentionally exempt from the generic ROCm floor.
 _dir=$(make_mock_amd_smi "6.1" "gfx906")
 _result=$(run_func "$_dir")
 assert_eq "gfx906 ROCm 6.1 keeps its legacy generic tag" "https://download.pytorch.org/whl/rocm6.1" "$_result"
 rm -rf "$_dir"
 
-# The exemption must survive the shape REAL discovery produces, not just the single
-# token amd-smi emits. rocminfo names each agent twice, so one MI50 probes as
-# "gfx906\ngfx906"; comparing the raw probe floored it to rocm6.4 and handed it to
-# the legacy reroute, which then rewrote it to rocm6.3 instead of the literal tag.
 _dir=$(make_mock_rocminfo "6.1" "gfx906" 1)
 _result=$(run_func "$_dir")
 assert_eq "gfx906 via rocminfo (agent named twice) keeps rocm6.1" "https://download.pytorch.org/whl/rocm6.1" "$_result"
@@ -469,21 +449,18 @@ _result=$(run_func "$_dir")
 assert_eq "two gfx906 agents still keep rocm6.1" "https://download.pytorch.org/whl/rocm6.1" "$_result"
 rm -rf "$_dir"
 
-# A copied HIP gcnArchName in the override keeps its ISA suffix; every other gfx906
-# comparison in install.sh strips it, so this one must too.
+# A gfx906 override may carry an ISA suffix, which must be stripped before comparing.
 _dir=$(make_mock_amd_smi "6.1" "gfx906")
 _result=$(UNSLOTH_ROCM_GFX_ARCH=gfx906:sramecc-:xnack- run_func "$_dir")
 assert_eq "suffixed gfx906 override keeps rocm6.1" "https://download.pytorch.org/whl/rocm6.1" "$_result"
 rm -rf "$_dir"
 
-# The floor itself must still reach a non-gfx906 host through the same real shape.
 _dir=$(make_mock_rocminfo "6.1" "gfx1100" 1)
 _result=$(run_func "$_dir")
 assert_eq "gfx1100 via rocminfo still floors to rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
 rm -rf "$_dir"
 
-# RDNA 1 / Polaris read fine through a real ROCm install and still have no wheels (#8529):
-# every generic tag lacks their kernels, so the readable arch must not pick one.
+# RDNA 1 and Polaris have no ROCm wheels (#8529), so a readable arch must not pick one.
 _dir=$(make_mock_rocminfo "6.4" "gfx1010" 1)
 _result=$(run_func "$_dir")
 assert_eq "gfx1010 via rocminfo with ROCm 6.4 takes the CPU index" "https://download.pytorch.org/whl/cpu" "$_result"
@@ -499,13 +476,11 @@ _result=$(run_func "$_dir")
 assert_eq "gfx803 via rocminfo with ROCm 6.4 takes the CPU index" "https://download.pytorch.org/whl/cpu" "$_result"
 rm -rf "$_dir"
 
-# A covered card beside it still gets the generic wheels it can run.
 _dir=$(make_mock_rocminfo_multi "6.4" "gfx1010 gfx1100")
 _result=$(run_func "$_dir")
 assert_eq "gfx1010 beside gfx1100 keeps rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
 rm -rf "$_dir"
 
-# A mixed host is not a sole gfx906 target, so it keeps the generic floor.
 _dir=$(make_mock_rocminfo_multi "6.1" "gfx906 gfx1100")
 _result=$(run_func "$_dir")
 assert_eq "mixed gfx906 + gfx1100 host floors to rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
@@ -546,7 +521,6 @@ _result=$(run_func "$_dir")
 assert_eq "N/A amd-smi version -> cpu" "https://download.pytorch.org/whl/cpu" "$_result"
 rm -rf "$_dir"
 
-# 20) ROCm version with trailing text (e.g. "6.3.1-beta") -> rocm6.4 floor
 _dir=$(make_mock_amd_smi "6.3.1-beta")
 _result=$(run_func "$_dir")
 assert_eq "ROCm 6.3.1-beta automatic generic floor -> rocm6.4" "https://download.pytorch.org/whl/rocm6.4" "$_result"
@@ -629,7 +603,6 @@ _result=$(run_func "$_dir")
 assert_eq "CUDA 13.0 + Turing -> cu130" "https://download.pytorch.org/whl/cu130" "$_result"
 rm -rf "$_dir"
 
-# cu126 spans sm_50-90, so a mixed host is served whole while its newest card is Hopper.
 _dir=$(make_mock_smi "13.0" "7.0 8.6")
 _result=$(run_func "$_dir")
 assert_eq "CUDA 13.0 + Volta and Ampere -> cu126" "https://download.pytorch.org/whl/cu126" "$_result"
@@ -713,7 +686,6 @@ rm -rf "$_dir"
 _result=$(UNSLOTH_TORCH_INDEX_FAMILY="cu128" run_func "none")
 assert_eq "family override (no GPU) -> cu128" "https://download.pytorch.org/whl/cu128" "$_result"
 
-# Docker-build case: the builder sees the host driver but publishes a cu128 image.
 _dir=$(make_mock_smi "12.6")
 _result=$(UNSLOTH_TORCH_INDEX_FAMILY="cu128" run_func "$_dir")
 assert_eq "family override beats detected 12.6 -> cu128" "https://download.pytorch.org/whl/cu128" "$_result"
@@ -733,13 +705,11 @@ assert_eq "url override trailing slash stripped" "https://mirror.example.com/whl
 _result=$(UNSLOTH_TORCH_INDEX_URL="https://mirror.example.com/whl/cu130" UNSLOTH_TORCH_INDEX_FAMILY="cu128" run_func "none")
 assert_eq "url override beats family override -> url" "https://mirror.example.com/whl/cu130" "$_result"
 
-# 44a) Explicit ROCm pins remain authoritative and are not floored.
 _result=$(UNSLOTH_TORCH_INDEX_FAMILY="rocm6.1" run_func "none")
 assert_eq "explicit ROCm family pin remains rocm6.1" "https://download.pytorch.org/whl/rocm6.1" "$_result"
 _result=$(UNSLOTH_TORCH_INDEX_URL="https://download.pytorch.org/whl/rocm6.1" run_func "none")
 assert_eq "explicit ROCm URL pin remains rocm6.1" "https://download.pytorch.org/whl/rocm6.1" "$_result"
 
-# 45) An empty override is ignored (falls through to normal detection).
 _result=$(UNSLOTH_TORCH_INDEX_FAMILY="" UNSLOTH_TORCH_INDEX_URL="" run_func "none")
 assert_eq "empty overrides ignored -> detected cpu" "https://download.pytorch.org/whl/cpu" "$_result"
 
@@ -749,7 +719,7 @@ assert_eq "url override double slash stripped" "https://mirror.example.com/whl/c
 _result=$(UNSLOTH_TORCH_INDEX_FAMILY="//cu128//" run_func "none")
 assert_eq "family override slashes stripped" "https://download.pytorch.org/whl/cu128" "$_result"
 
-# Only path slashes are trimmed, so a base64 query token ending in "/" survives.
+# Only path slashes are trimmed, so a query token ending in "/" survives.
 _result=$(UNSLOTH_TORCH_INDEX_URL="https://mirror.example.com/whl/cu128?token=ab12cd/" run_func "none")
 assert_eq "url override preserves query token slash" "https://mirror.example.com/whl/cu128?token=ab12cd/" "$_result"
 

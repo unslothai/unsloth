@@ -408,9 +408,7 @@ def test_load_state_dict_round_trip_still_loads(api):
 
 
 def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
-    # torch's loader casts each floating state tensor to the parameter dtype; the FP32 moments are rebuilt
-    # from the checkpoint afterwards, so a BF16 copy of them would only be a transient (4 bytes per
-    # parameter) that sets the resume's memory peak.
+    # BF16 copies of the FP32 moments would only raise the resume's memory peak.
     p = torch.nn.Parameter(torch.linspace(-1, 1, 96, dtype = torch.bfloat16).view(8, 12))
     opt = api.AdamWBF16([p], lr = 1e-3, seed = 5)
     for step in range(2):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_int8_gemm.py``: the per-arch gate and kill switch run anywhere; the kernel / Linear tests
-need NVIDIA CUDA, Triton and torchao (they force the lever on, so an arch outside the shipped table still runs)."""
-
 from __future__ import annotations
 
 import types
@@ -46,7 +43,7 @@ def _clean(monkeypatch):
         ((8, 6), False),
         ((8, 9), True),
         ((9, 0), False),
-        ((10, 0), False),  # B200: Triton int8 ~2.5x slower than cuBLAS
+        ((10, 0), False),  # B200: Triton int8 is slower than cuBLAS
         ((12, 0), True),
     ],
 )
@@ -72,7 +69,6 @@ def test_force_enables_unmeasured_sm80_plus_only(monkeypatch):
 @pytest.mark.parametrize("fixed", [False, True])
 @pytest.mark.parametrize("newer", [False, True])
 def test_triton38_keeps_every_sm8x_stock(monkeypatch, newer, fixed):
-    """Without the prefetch fix every sm8x stays stock on Triton >= 3.8; with it, as on 3.7."""
     from core.inference import diffusion_triton_prefetch
 
     monkeypatch.setattr(g8, "_triton_at_least", lambda major, minor: newer)
@@ -81,12 +77,12 @@ def test_triton38_keeps_every_sm8x_stock(monkeypatch, newer, fixed):
     for cap, cfg in g8._ARCH_CONFIG.items():
         stock = newer and cap[0] == 8
         assert g8.arch_config(cap, "auto") == (None if stock else cfg)
-        assert g8.arch_config(cap, "force") == cfg  # forcing still runs the kernel
+        assert g8.arch_config(cap, "force") == cfg
         assert not g8.unlisted_arch(cap) and not g8.unlisted_wanted(cap, "auto")
     for cap in ((8, 6), (8, 7)):  # unlisted sm8x: no probe / latency check either
         assert g8.unlisted_wanted(cap, "auto") is not newer
         assert g8.unlisted_wanted(cap, "force")
-    for cap in ((9, 0), (12, 1)):  # no spill there: unchanged
+    for cap in ((9, 0), (12, 1)):  # No spill on these archs.
         assert g8.unlisted_wanted(cap, "auto")
     assert g8.arch_config((12, 0), "auto") == g8._ARCH_CONFIG[(12, 0)]
     assert g8._gates((8, 9))[0] is not newer
@@ -142,7 +138,6 @@ def test_rocm_never_probes(monkeypatch):
 
 
 def test_deferred_finalize_records_the_final_count():
-    """A deferred install records the candidate count; a first forward that swaps nothing must clear it (status)."""
     holder = torch.nn.Sequential(torch.nn.Linear(64, 64))
     holder._unsloth_int8_gemm = 3
     assert g8._finalize(holder) == 0
@@ -214,7 +209,6 @@ needs_cuda = pytest.mark.skipif(
 
 
 def _unlisted_card() -> bool:
-    """RTX 30, H100, B200, DGX Spark ...: no measured tile table, so the rules of the listed cards do not apply."""
     return g8.unlisted_arch(torch.cuda.get_device_capability())
 
 
@@ -320,7 +314,6 @@ def test_probe_covers_the_double_rounding():
 
 
 def _one_rounding_bf16(c):
-    """int32 -> bf16 with ONE round-to-nearest-even (exact, in int64), as fp32 values."""
     v = c.to(torch.int64)
     a = v.abs()
     e = torch.floor(torch.log2(a.double().clamp(min = 1))).to(torch.int64)
@@ -362,7 +355,7 @@ def test_linear_swap_is_bit_identical_eager_and_compiled(forced, version, bias):
 @needs_cuda
 @pytest.mark.parametrize("bias", [False, True])
 def test_prequant_style_fp32_weight_scale(forced, bias):
-    """Studio's int8 prequant checkpoints rebuild an Int8Tensor with fp32 weight scales (bias added before rounding)."""
+    """Studio's int8 prequant checkpoints have fp32 weight scales."""
     from torch._dynamo.utils import counters
 
     stock = _int8_linear(1024, 768, bias, 2)
@@ -421,7 +414,6 @@ def test_small_m_and_misaligned_keep_stock(forced):
 
 @needs_cuda
 def test_pinned_group_offloaded_denoiser_takes_the_gemm_and_survives_release(forced, monkeypatch):
-    """Every group pinned: the GEMM engages after placement, bit-identical to torchao through release and restore."""
     pytest.importorskip("diffusers.hooks")
     from diffusers.hooks import apply_group_offloading
     import types as _types
@@ -496,8 +488,6 @@ def test_pinned_group_offloaded_denoiser_takes_the_gemm_and_survives_release(for
 
 @needs_cuda
 def test_fused_mlp_down_projection_traces_without_breaks(forced, monkeypatch):
-    """The fused MLP's down projection reaches the GEMM through ``linear_from_q`` inside the compiled block: no host
-    sync, no graph break, and the same bits as the fused MLP's own stock epilogue (kill switch), eager and compiled."""
     from torch._dynamo.utils import counters
 
     from core.inference import diffusion_int8_fused as f8
@@ -587,7 +577,6 @@ def test_other_linear_subclasses_and_bad_groups_stay_stock(monkeypatch):
 @needs_cuda
 @pytest.mark.parametrize("version", [None, 2])
 def test_convrot_linear_swap_is_bit_identical_eager_and_compiled(forced, monkeypatch, version):
-    """MiniMax-H3's rotated int8 Linear (and its fused QKV): rotation, act quant, fused GEMM == ConvRotLinear.forward."""
     from torch._dynamo.utils import counters
 
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
@@ -630,7 +619,6 @@ def test_convrot_kill_switch_keeps_rotated_linears_stock(forced, monkeypatch):
 def test_block_streamed_denoiser_installs_against_its_onload_device(
     forced, monkeypatch, use_stream, version
 ):
-    """Group-offloaded int8 blocks (H3 on 40 GB): installed while on the host, the fused GEMM follows each onload."""
     hooks = pytest.importorskip("diffusers.hooks")
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     monkeypatch.delenv(g8.INT8_GEMM_STREAMED_ENV, raising = False)
@@ -711,7 +699,6 @@ def forced_rotq(forced):
 
 @pytest.fixture
 def dense_rotq(forced, monkeypatch):
-    """The dense ``rotq_i8`` only (``UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16=0``): codes bit-identical to the stock path."""
     monkeypatch.setenv(cq.INT8_ROTQUANT_H16_ENV, "0")
     cfg = cq.rotquant_device_config(torch.cuda.current_device())
     if cfg is None:
@@ -787,8 +774,6 @@ def test_rotquant_unsupported_shapes_take_the_stock_math(dense_rotq):
 def test_convrot_linear_fuses_rotation_into_act_quant_eager_and_compiled(
     dense_rotq, monkeypatch, version
 ):
-    """The rotated Linear quantizes its activation with the fused kernel: same output as ConvRotLinear.forward, eager
-    and compiled, one graph, no graph break, no recompile on a second call."""
     from torch._dynamo.utils import counters
 
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
@@ -916,8 +901,6 @@ def _shipped_tiles():
 @pytest.mark.parametrize("tile", _shipped_tiles() or [None])
 @pytest.mark.parametrize("ws32", [False, True])
 def test_every_shipped_shape_tile_is_bit_exact(forced, tile, ws32):
-    """Every tile in the shape table, at a shape it is picked for and ragged neighbours: int32 accumulation makes the
-    output independent of the tile, so each must equal the eager torchao epilogue bit for bit (and the tie operands)."""
     if tile is None:
         pytest.skip("no per-shape tiles shipped")
     g = torch.Generator().manual_seed(7)
@@ -946,11 +929,10 @@ def test_every_shipped_shape_tile_is_bit_exact(forced, tile, ws32):
 
 @pytest.fixture
 def rotq_only(monkeypatch):
-    """The fused rotation forced on, the fused GEMM forced off (what sm100 and other unfused archs run)."""
     monkeypatch.setenv(cq.INT8_ROTQUANT_ENV, "1")
     monkeypatch.setenv(
         cq.INT8_ROTQUANT_H16_ENV, "0"
-    )  # the bit-identity tests below run the dense kernel
+    )  # The bit-identity tests run the dense kernel.
     monkeypatch.setattr(g8, "device_config", lambda index: None)
     monkeypatch.setattr(g8, "arch_config", lambda cap, mode = None: None)
     cfg = cq.rotquant_device_config(torch.cuda.current_device())
@@ -976,8 +958,6 @@ def test_rotquant_mode_follows_its_own_switch_and_the_gemm_master(monkeypatch):
 def test_rotated_linear_without_the_fused_gemm_is_bit_identical(
     rotq_only, monkeypatch, version, bias
 ):
-    """Fused GEMM off, rotation kernel on: only the ConvRot Linear is swapped; rotq + cuBLAS _int_mm + torchao's
-    epilogue equals ConvRotLinear.forward eager, compiled fullgraph keeps one graph, the plain Linear stays stock."""
     from torch._dynamo.utils import counters
 
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
@@ -1068,11 +1048,8 @@ def test_every_shipped_rotq_k_tile_is_bit_exact(forced):
                 assert torch.equal(q, rq) and torch.equal(s, rs), (tile, m, k, kind)
 
 
-# ---- rotq_h16 (H16 x H16 rotation), the shared act quant and the SwiGLU prologue ----
-
-
 def _exact_codes(x, kind):
-    """Codes of an exact (fp64) rotation, rounded to bf16, then the stock quant: the target both kernels approximate."""
+    """Exact fp64 rotation rounded to bf16, then stock quant: the target both kernels approximate."""
     from core.inference.diffusion_convrot import build_convrot_hadamard
 
     h = build_convrot_hadamard(256, device = x.device, dtype = torch.float64)
@@ -1112,7 +1089,7 @@ def test_h16_plan_keeps_every_chunk_full():
         assert ng % cg == 0 and nch * cg == ng and cg * rows == cq._H16_TILE_ROWS
         assert one == (nch == 1)
     assert cq._h16_plan(16) == (16, 1, 1, True) and cq._h16_plan(4) == (4, 4, 1, True)
-    assert cq._h16_plan(48) == (16, 1, 3, False)  # Qwen-Image-2.1's K 12288
+    assert cq._h16_plan(48) == (16, 1, 3, False)
 
 
 @needs_cuda
@@ -1131,8 +1108,6 @@ def test_h16_plan_keeps_every_chunk_full():
 @pytest.mark.parametrize("tf32x3", [False, True])
 @pytest.mark.parametrize("kind", ["v1", "v2"])
 def test_h16_kernel_matches_the_stock_codes_and_the_exact_rotation(h16_rotq, m, k, kind, tf32x3):
-    """Within ``codes_close`` of the stock rotation + quant, and no further from the exact rotation than the stock
-    (dense GEMM) path itself: the two only differ where an fp32 sum lands on the other side of a bf16 rounding."""
     x = _act(m, k, m * 7 + k)
     q, s = cq._h16_launch(x, kind, tf32x3 = tf32x3)
     rq, rs = cq.rotquant_reference(x, 256, kind)
@@ -1204,7 +1179,7 @@ def test_swiglu_prologue_matches_the_stock_product_rotation_and_quant(h16_rotq, 
     q, s = cq._h16_launch(gate, kind, value)
     rq, rs = cq.rotquant_reference(gate, 256, kind, value)
     assert cq.codes_close(q, s, rq, rs)
-    # a different tile (rows per program) gives the same codes bit for bit: the rotation is per group
+    # The rotation is per group, so another tile size gives bit-identical codes.
     q2, s2 = cq._h16_launch(gate, kind, value, tile_rows = 32)
     assert torch.equal(q, q2) and torch.equal(s, s2)
     before = cq.swiglu_call_count()
@@ -1231,8 +1206,6 @@ def test_swiglu_kill_switch(forced, monkeypatch):
 def test_shared_input_linears_quantize_once_and_match_the_separate_calls(
     h16_rotq, monkeypatch, version
 ):
-    """Q / K / V on one input: one fused rotation + act quant, three GEMMs, outputs bit-identical to the three swapped
-    Linears called one by one (each of those quantizes the same input to the same codes)."""
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     lins = [
         _convrot(_int8_linear(1024, n, bias, version))
@@ -1248,19 +1221,16 @@ def test_shared_input_linears_quantize_once_and_match_the_separate_calls(
         shared = g8.shared_rotq_linears(x, tuple(lins))
         assert cq.rotquant_call_count() == before + 1
     assert shared is not None and all(torch.equal(a, b) for a, b in zip(shared, separate))
-    # a plain (unrotated) Linear, a replaced weight or a wrapped forward: not shareable
     plain = _int8_linear(1024, 256, False, version)
     g8.install(torch.nn.Sequential(plain))
     assert g8.shared_rotq_linears(x, (lins[0], plain)) is None
-    lins[1]._diffusers_hook = object()  # a leaf-level offload hook on one of them
+    lins[1]._diffusers_hook = object()  # A leaf-level offload hook.
     assert g8.shared_rotq_linears(x, tuple(lins)) is None
     del lins[1]._diffusers_hook
     g8.uninstall(holder)
 
 
 def _swiglu_ff(dim, hidden, version):
-    """A module shaped and named like diffusers' QwenImage21SwiGLUFeedForward, int8 + ConvRot."""
-
     def forward(self, hidden_states):
         return self.out(
             self.activation_fn(self.gate_layer(hidden_states)) * self.proj(hidden_states)
@@ -1276,7 +1246,6 @@ def _swiglu_ff(dim, hidden, version):
 
 
 def _swapped_unfused(ff):
-    """``ff`` with its Linears swapped but the MLP forward left stock: each Linear quantizes on its own."""
     assert g8.install(torch.nn.Sequential(ff)) == 3
     ff.__dict__.pop("forward", None)
     ff.__dict__.pop(g8._FF_MARK, None)
@@ -1288,7 +1257,6 @@ def _swapped_unfused(ff):
 def test_swiglu_mlp_fuses_the_product_into_the_down_quant_eager_and_compiled(
     h16_rotq, monkeypatch, version
 ):
-    """Patched MLP: gate/value share one act quant, down takes the halves' codes; one fullgraph graph."""
     from torch._dynamo.utils import counters
 
     if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
@@ -1307,7 +1275,6 @@ def test_swiglu_mlp_fuses_the_product_into_the_down_quant_eager_and_compiled(
         before, sw = cq.rotquant_call_count(), cq.swiglu_call_count()
         out = ff(x)
         assert cq.rotquant_call_count() == before + 2 and cq.swiglu_call_count() == sw + 1
-        # vs the same kernels unfused (four quants, the product through HBM) and vs the stock ConvRotLinear MLP
         for ref in (unfused(x), stock(x)):
             cos = torch.nn.functional.cosine_similarity(
                 out.float().flatten(), ref.float().flatten(), dim = 0
@@ -1447,7 +1414,6 @@ def test_rocm_torch_swaps_nothing_for_an_onload_device(monkeypatch):
 
 @needs_cuda
 def test_block_streamed_swiglu_mlp_runs_fused_after_the_onload(h16_rotq, monkeypatch):
-    """Streamed host MLP runs fused, bit-identical to resident; the kill switch keeps it stock."""
     hooks = pytest.importorskip("diffusers.hooks")
     if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
         pytest.skip("SwiGLU prologue probe refused this device")
@@ -1494,8 +1460,7 @@ def test_block_streamed_swiglu_mlp_runs_fused_after_the_onload(h16_rotq, monkeyp
 
 
 def test_hooked_linear_is_not_shared():
-    """A forward hook or pre-hook (module-level or global) on a swapped Linear must see its call, so the shared QKV /
-    SwiGLU paths, which run the GEMM without calling the module, decline it and the per-module call runs instead."""
+    """Shared QKV/SwiGLU paths skip the module call, so hooked Linears must decline them."""
     lin = torch.nn.Linear(8, 8)
     lin.__dict__[g8._REC] = ("v2", 64, True, lin.weight, False)
     lin.__dict__[g8._MARK] = True
@@ -1518,8 +1483,6 @@ def test_hooked_linear_is_not_shared():
 
 
 def test_replaced_linear_forward_is_not_shared():
-    """An instance ``forward`` assigned over the installed ``_linear_forward`` (adapter / instrumentation code) is
-    what a module call runs, so the shared paths, which skip the call, decline it; restoring it re-enables them."""
     lin = torch.nn.Linear(8, 8)
     lin.__dict__[g8._REC] = ("v2", 64, True, lin.weight, False)
     lin.__dict__[g8._MARK] = True
@@ -1537,8 +1500,7 @@ def test_replaced_linear_forward_is_not_shared():
 
 
 def test_hooked_activation_declines_the_swiglu_fusion(monkeypatch):
-    """The fused SwiGLU path never calls ``activation_fn``: a hook (module-level or global) or an instance
-    ``forward`` on it has to see the call, so the MLP takes ``out(act(gate) * value)`` instead."""
+    """The fused SwiGLU path never calls activation_fn, so hooks on it must decline fusion."""
     ff = torch.nn.Module()
     ff.gate_layer, ff.proj, ff.out = (
         torch.nn.Linear(8, 8),
@@ -1569,13 +1531,12 @@ def test_hooked_activation_declines_the_swiglu_fusion(monkeypatch):
         finally:
             handle.remove()
         assert g8._swiglu_ff_forward(ff, x) is fused
-    ff.activation_fn.forward = lambda t: t  # an instance override replacing the activation
+    ff.activation_fn.forward = lambda t: t
     assert g8._swiglu_ff_forward(ff, x) is not fused
 
 
 def test_replaced_activation_declines_the_swiglu_fusion(monkeypatch):
-    """The fused prologue hard-codes SiLU: an ``activation_fn`` swapped after install for GELU, a custom module or a
-    ``SiLU`` subclass (no hooks, no instance ``forward``) has to run itself, and restoring a plain SiLU fuses again."""
+    """The fused prologue hard-codes SiLU."""
 
     class _SiLUSub(torch.nn.SiLU):
         def forward(self, t):
@@ -1607,7 +1568,7 @@ def test_replaced_activation_declines_the_swiglu_fusion(monkeypatch):
 
 
 def test_codes_close_rejects_non_finite_scales():
-    """NaN compares false to all tolerances: NaN or inf scales must still fail, on either side."""
+    """NaN compares false to all tolerances."""
     rq = torch.randint(-120, 120, (64, 1024), dtype = torch.int8)
     rs = torch.rand(64) + 0.5
     for bad in (float("nan"), float("inf"), float("-inf")):
@@ -1619,7 +1580,6 @@ def test_codes_close_rejects_non_finite_scales():
 
 @needs_cuda
 def test_h16_probe_covers_the_one_pass_branch_and_rejects_nan_scales(forced):
-    """Per-device probe runs both rotq_h16 branches and refuses a kernel returning a NaN scale."""
     index = torch.cuda.current_device()
     real = cq._h16_launch
     seen = set()
@@ -1670,7 +1630,7 @@ def test_the_sm8x_prefetch_fix_is_part_of_the_kernel_cache_key(monkeypatch):
             "fix_triton_sm8x_8bit_prefetch",
             lambda installed = installed: calls.append(1) or installed,
         )
-        # asked once, not on every launch (Triton 3.7 or the kill switch would pay it per Linear)
+        # Asked once, not on every launch, which would pay it per Linear.
         assert [g8._prefetch_fix_key() for _ in range(3)] == [installed] * 3
         assert len(calls) == 1
 
@@ -1699,8 +1659,6 @@ def test_install_passes_exact_to_the_swap(monkeypatch):
 
 
 class _FakeAct:
-    """A bf16 CUDA activation as far as ``convrot_act_quant`` looks (CPU-only hosts)."""
-
     def __init__(self, m, k):
         self.shape = (m, k)
         self.dtype = torch.bfloat16
@@ -1729,9 +1687,8 @@ def test_exact_act_quant_never_takes_rotq_h16(monkeypatch):
     assert cq.convrot_act_quant(x, 256, True, True) == ("dense", "v2")
     assert cq.convrot_act_quant(x, 256, False, True) == ("dense", "v1")
     assert launched == [("v2", (128, 32, 8, 4)), ("v1", (128, 32, 8, 4))]
-    # the default (compiled) route still goes through the op, which picks rotq_h16 where it passed its probe
+    # The compiled route goes through the op, which picks rotq_h16 if it passed its probe.
     assert cq.convrot_act_quant(x, 256, True) == ("op", True)
-    # a shape the dense tile cannot hold: the caller keeps the stock rotation + quant
     assert cq.convrot_act_quant(_FakeAct(64, 256 * 256), 256, True, True) is None
 
 
@@ -1763,7 +1720,6 @@ def test_uninstall_clears_the_exact_mark():
 @needs_cuda
 @pytest.mark.parametrize("version", [None, 2])
 def test_eager_install_is_bit_identical_to_torchao_convrot_linear(forced, monkeypatch, version):
-    """``install_eager`` keeps the eager Linear bit for bit, with rotq_h16 armed on the card (it is never taken)."""
     from core.inference.diffusion_convrot import _install_rotation
 
     lin = _int8_linear(5376, 1024, True, version)
@@ -1822,7 +1778,6 @@ def test_streamed_eager_honours_the_streamed_and_global_switches(monkeypatch):
 
 
 def test_shared_rotq_quant_is_exact_only_when_every_linear_is(monkeypatch):
-    """The shared Q / K / V quant takes the dense kernel when the Linears are on the eager routes."""
     exacts = []
     monkeypatch.setattr(
         cq, "convrot_act_quant", lambda x, g, v2, exact = False: exacts.append(exact) or None
@@ -1860,8 +1815,6 @@ def test_shared_rotq_quant_is_exact_only_when_every_linear_is(monkeypatch):
 @needs_cuda
 @pytest.mark.parametrize("version", [None, 2])
 def test_streamed_eager_follows_the_onloaded_weight_bit_identically(forced, version):
-    """Installed while the weight is on the host; after a prefetcher-style onload (same Parameter, new payload) the
-    call takes the eager routes and matches torchao's Linear bit for bit; on the host it stays torchao's."""
     from core.inference.diffusion_convrot import _install_rotation
     from core.inference.diffusion_offload_prefetch import _go, _to_device
 
@@ -1899,8 +1852,7 @@ def test_streamed_eager_follows_the_onloaded_weight_bit_identically(forced, vers
 
 @needs_cuda
 def test_streamed_eager_leaves_a_linear_with_its_own_offload_hook_alone(forced):
-    """A Linear directly inside a top-level Sequential / ModuleList carries its own diffusers offload hook; a swap after
-    placement would replace the hooked forward and skip its onload (torchao then sees a host weight)."""
+    """A swap after placement would replace the Linear's own offload hook and skip its onload."""
     from types import SimpleNamespace
 
     from diffusers.hooks import apply_group_offloading

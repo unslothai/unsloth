@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""No native library: every handle exists but raises when called and has no ctypes `restype`,
-which is how callers (Unsloth's native_kernels_ready, bitsandbytes' own error mock) tell a
-missing native library apart from a loaded one."""
+"""No native library: handles raise when called and lack `restype`, which callers probe to detect that."""
 
 import torch
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: this stands in for bitsandbytes, which can be imported before unsloth. The +rocm
-    # version tag backs up a build that leaves torch.version.hip unset.
+    # Inlined, not imported from unsloth: this stand-in can be imported before unsloth.
     if getattr(torch.version, "hip", None):
         return True
     version = getattr(torch, "__version__", None)
