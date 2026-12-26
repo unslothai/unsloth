@@ -119,6 +119,7 @@ def _whisper(binary):
 
 
 def _launch_env(start, *patches):
+    """The environment `start` gives the server it launches."""
     seen = []
 
     def popen(

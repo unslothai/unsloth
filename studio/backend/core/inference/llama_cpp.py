@@ -12774,9 +12774,11 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
 
 
 def keep_vulkan_kernels(env: dict[str, str], binary: Optional[str]) -> dict[str, str]:
-    """Gives a helper server chat's shader folder, not beside an NVIDIA card (see the chat launch); on Linux CUDA-hidden cards count."""
+    """Gives a helper server (speech, embeddings, decisions) chat's shader folder. Not beside an NVIDIA card: see the chat launch."""
     if folder := _vulkan_kernel_cache_dir(env, binary):
         from utils.llama_cpp_path_settings import host_gpu_vendors
+
+        # On Linux also a card that CUDA_VISIBLE_DEVICES hides: Vulkan does not read it.
         if "nvidia" not in (host_gpu_vendors(reachable = sys.platform == "win32") or ()):
             env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
     return env
