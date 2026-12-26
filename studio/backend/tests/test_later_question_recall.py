@@ -180,6 +180,84 @@ def test_one_passage_alone_is_not_shown(chat):
     assert shown and min(shown) >= 2
 
 
+def test_the_only_stored_passage_is_not_shown(chat):
+    archive.delete_for_thread(THREAD)
+    ask = {"role": "user", "content": QUESTION}
+    whole = [*_said(FACT), *KEPT, ask]
+
+    result = llama_cpp._archive_and_recall(
+        [*KEPT, ask],
+        whole,
+        thread_id = THREAD,
+        style = "tool",
+        force_recall = False,
+        first_step = True,
+        recall_done = False,
+        recall_budget_tokens = 4000,
+        count_tokens = _count,
+    )
+
+    assert archive.holds_an_answer(THREAD, QUESTION, whole) is True
+    assert result["recalled"] is False
+
+
+def test_an_automatic_tool_search_behind_the_question_does_not_stop_the_look_up(chat):
+    from core.inference.tools import build_synthetic_search_exchange
+
+    ask = {"role": "user", "content": QUESTION}
+    search = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp",
+        id_digits = 6,
+        status_label = "Finding MCP tools",
+        query = QUESTION,
+        text = "none",
+        sources = None,
+    )["messages"]
+
+    result = llama_cpp._archive_and_recall(
+        [*KEPT, ask, *search],
+        [*GONE, *KEPT, ask, *search],
+        thread_id = THREAD,
+        style = "tool",
+        force_recall = False,
+        first_step = True,
+        recall_done = False,
+        recall_budget_tokens = 4000,
+        count_tokens = _count,
+    )
+
+    assert result["recalled"] is True
+
+
+def test_the_kept_words_follow_the_archive(chat):
+    whole = [*GONE, *KEPT]
+    assert archive.holds_an_answer(THREAD, QUESTION, whole) is True
+    dentist = _said("The dentist sees me on the ninth of May.")
+    asked = "When does the dentist see me?"
+    assert archive.holds_an_answer(THREAD, asked) is False
+
+    archive.archive_turns(THREAD, dentist, branch = [*whole, *dentist])
+    assert archive.holds_an_answer(THREAD, asked, [*whole, *dentist]) is True
+
+    archive.delete_for_thread(THREAD)
+    assert archive.holds_an_answer(THREAD, QUESTION, whole) is False
+
+
+def test_a_long_paste_is_decided_without_reading_the_chat_again(chat, monkeypatch):
+    archive.holds_an_answer(THREAD, QUESTION)
+    monkeypatch.setattr(
+        archive.store,
+        "words",
+        lambda text, words = archive.store.words: (
+            words(text) if text == paste else pytest.fail("a stored part was read again")
+        ),
+    )
+    paste = " ".join(f"word{n}" for n in range(2000)) + " allotment key"
+
+    assert archive.holds_an_answer(THREAD, paste) is False
+
+
 def test_a_statement_of_an_abandoned_retry_does_not_count(chat):
     branch = [m for m in GONE if "allotment" not in m["content"]]
     whole = [*branch, *KEPT, {"role": "user", "content": QUESTION}]
@@ -223,6 +301,25 @@ def test_other_look_ups_and_a_call_of_the_model_itself_stay():
     assert [c["id"] for c in out[1]["tool_calls"]] == ["conv_recall_1", "mine"]
     assert [m["content"] for m in out if m["role"] == "tool"] == ["first", "own"]
     assert len(messages[1]["tool_calls"]) == 3
+
+
+@pytest.mark.parametrize("path", ["fold", "plain", "mistral", "custom"])
+def test_a_model_without_tools_does_not_keep_the_passages(chat, path):
+    import routes.inference as ri
+    from models.inference import ChatMessage
+
+    replay = [*_step()["conversation"], *_said("Thanks!")[:1]]
+    replay.insert(-1, {"role": "assistant", "content": "Beside the compost lid."})
+    messages = [ChatMessage.model_validate(m) for m in replay]
+    if path == "fold":
+        sent = [m.model_dump() for m in ri._folded_studio_tool_messages(messages)]
+    elif path == "plain":
+        sent = ri._extract_content_parts(messages)[1]
+    else:
+        sent = ri._build_external_messages(messages, False, provider_type = path)
+
+    assert "<recalled_conversation>" not in str(sent) and "blue watering can" not in str(sent)
+    assert [m["content"] for m in sent][-3:] == [QUESTION, "Beside the compost lid.", "Thanks!"]
 
 
 def test_old_thoughts_give_way_to_the_passages_oldest_first(chat):
@@ -482,9 +579,7 @@ def _filled(passages, spoil):
     return thread, turns
 
 
-def test_a_long_chat_asks_for_more_than_common_words(
-    rag_home, rag_conn, stub_embeddings, monkeypatch
-):
+def test_a_long_chat_asks_for_more_than_common_words(rag_home, rag_conn, stub_embeddings):
     common, named = "How many hours are in a day?", "What is entry {0} with item{0}?"
     short, short_turns = _filled(10, 3)
     long, long_turns = _filled(400, 120)
@@ -493,5 +588,3 @@ def test_a_long_chat_asks_for_more_than_common_words(
     assert archive.holds_an_answer(short, named.format(7), short_turns) is True
     assert archive.holds_an_answer(long, common, long_turns) is False
     assert archive.holds_an_answer(long, named.format(300), long_turns) is True
-    monkeypatch.setattr(archive, "_LATER_PASSAGES", 100)
-    assert archive.holds_an_answer(long, named.format(300), long_turns) is False

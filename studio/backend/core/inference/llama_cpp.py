@@ -3139,7 +3139,7 @@ def _is_unanswered(conversation: list[dict]) -> bool:
     for message in reversed(conversation):
         if message.get("role") == "user":
             return True
-        if not is_injected(message):
+        if not is_injected(message, ("rag_auto_", "conv_recall_", "mcp")):
             return False
     return False
 
@@ -3216,7 +3216,7 @@ def _search_recall(
                 top_k = k,
                 **recall_kwargs,
             )
-            if not recall:
+            if not recall or (later and int(recall.get("sources") or 0) < 2):
                 return None
 
             candidate = _inject_recall(conversation, recall, style)

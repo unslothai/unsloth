@@ -150,13 +150,13 @@ def _or_terms(tokens) -> str:
     )
 
 
+_ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == "_")}
+
+
 def words(text: str) -> list[str]:
-    return _TOKEN.findall(text.lower())
-
-
-def whole_word(pattern: str) -> "re.Pattern[str]":
-    mark = _class(_MARKS)
-    return re.compile(rf"(?<![\w{mark}]){pattern}(?![\w{mark}])")
+    text = text.lower()
+    # Several times faster than the pattern, with the same words.
+    return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
 
 
 def _match_query(query: str) -> str:
