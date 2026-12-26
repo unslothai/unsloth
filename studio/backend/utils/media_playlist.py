@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse uploads that FFmpeg would probe as a playlist (HLS, concat, DASH), which open the files they name."""
-
 from __future__ import annotations
 
 import io
 import os
 from typing import Any
 
-_HEAD_BYTES = 1 << 20  # FFmpeg grows its probe buffer past a few KB
+_HEAD_BYTES = 1 << 20  # FFmpeg probes past a few KB.
 _PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
 
 
@@ -36,16 +34,15 @@ def _head(source: Any) -> bytes:
 
 
 def refuse_playlist(source: Any) -> None:
-    """Raise ``PlaylistRefused`` when ``source`` looks like an HLS, concat or DASH playlist."""
     raw = _head(source)
-    # FFmpeg skips leading ID3v2 tags before it probes the format.
+    # FFmpeg skips leading ID3v2 tags before probing.
     while raw[:3] == b"ID3" and len(raw) >= 10:
         size = 10 + (
             (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)
         )
         raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
     head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
-    # Mirrors FFmpeg's dash_probe: case-insensitive "<MPD" plus a DASH profile, up to the first NUL.
+    # Mirrors FFmpeg's dash_probe: any case, up to the first NUL.
     text = raw.split(b"\x00", 1)[0].lower()
     dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
     if head.startswith(_PLAYLIST_MARKS) or dash:

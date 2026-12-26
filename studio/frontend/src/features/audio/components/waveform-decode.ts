@@ -5,7 +5,7 @@ import { computePeaks } from "./waveform-peaks";
 
 const DECODE_MAX_BYTES = 60 * 1024 * 1024;
 
-/** Decodes the Blob itself: fetching a blob: URL is blocked by the page's connect-src. */
+/** CSP blocks fetching blob: URLs. */
 export async function decodePeaks(
   blob: Blob,
 ): Promise<{ peaks: number[] | null; durationS: number | null }> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Safari's History.json and Chrome's Takeout export: JSON, times in microseconds since 1970.
+// Safari History.json or Chrome Takeout; times are microseconds since 1970.
 
 import { isWebUrl } from "./address";
 import { MAX_TITLE_CHARS, MAX_URL_CHARS, useBrowserHistoryStore } from "./history-store";
@@ -31,7 +31,6 @@ export function parseHistoryExport(text: string): { url: string; title: string; 
   const entries = Array.isArray(root.history) ? root.history : root["Browser History"];
   if (!Array.isArray(entries)) throw new HistoryFileError("not a history file");
   const now = Date.now();
-  // Takeout lists a notice string in place of visits when the synced history is encrypted.
   return entries.flatMap((entry: unknown) => {
     if (entry === null || typeof entry !== "object") return [];
     const { url, title, time_usec: usec } = entry as Record<string, unknown>;

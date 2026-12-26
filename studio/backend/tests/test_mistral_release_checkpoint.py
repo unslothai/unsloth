@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Mistral 5 release (params.json, consolidated-* shards, no config.json) through the listing and load checks."""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,8 +55,6 @@ def _convert(path):
 
 @pytest.fixture
 def host(monkeypatch):
-    """Choose the device and whether unsloth_zoo can convert a release."""
-
     def choose(device = "MLX", converts = True):
         loader = ModuleType("unsloth_zoo.mlx.loader")
         if converts:
@@ -98,7 +94,6 @@ def _cached_release(hub):
 
 @pytest.fixture(params = ["folder", "cache"])
 def listed(request, tmp_path):
-    """A release and the scan that lists it, as a plain folder and as a Hugging Face cache snapshot."""
     if request.param == "folder":
         return _release(tmp_path / "models" / "release"), lambda: local_inventory._scan_models_dir(
             tmp_path / "models"
@@ -114,7 +109,7 @@ def test_a_release_is_listed_as_a_complete_chat_model(host, listed):
     assert row.size_bytes == _shard_bytes(folder, SHARDS)
     assert local_model_resolver.local_servable_model(row)
     assert not row.capabilities.can_train and row.capabilities.train_block_reason
-    # Asked only before a transformers or SentenceTransformers load, which cannot open a release.
+    # Asked only before transformers or SentenceTransformers loads, which cannot open a release.
     assert not snapshot_is_loadable(folder, "mistralai/Release")
 
 
@@ -204,14 +199,13 @@ def test_a_cached_release_is_found_by_its_snapshot(host, monkeypatch, tmp_path):
     )
     config, weights = ("config.json", "adapter_config.json"), ("model.safetensors",)
     assert find(config) == str(folder)
-    # Training asks for both, and cannot start from a release.
+    # Training asks for both and cannot start from a release.
     assert find(required_groups = (config, weights)) is None
     assert find(("adapter_config.json",)) is None
     assert hf_cache_state.repo_cache_has_usable_snapshot("model", "mistralai/Release", config)
     host(converts = False)
     assert find(config) is None
     host()
-    # Mid-download, as with an ordinary config.json.
     for shard in SHARDS:
         (folder / shard).unlink()
     assert find(config) == str(folder)

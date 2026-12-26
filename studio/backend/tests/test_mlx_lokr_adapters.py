@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LyCORIS LoKr adapters on the MLX Z-Image engine, with mlx / mflux stubbed out. mflux's Z-Image mapping
-names LoRA tensors only, and its LoKrLinear.from_linear truncates the width of 5-bit quantized layers; the
-fake classes below copy mflux 0.24.0's (identical in 0.22.0) LoRATarget fields and LoKrLinear sizing."""
+"""The fake LoRATarget and LoKrLinear classes copy mflux 0.24.0's (identical in 0.22.0)."""
 
 from __future__ import annotations
 

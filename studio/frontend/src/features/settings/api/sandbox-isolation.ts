@@ -20,7 +20,6 @@ export type SandboxToolStatus = {
 
 export type TerminalShell = "bash" | "cmd_isolated" | "cmd_fallback";
 
-// MXC needs x64 or ARM64 Windows 11 build 26100 or newer.
 export type RuntimeUnsupported = "arch" | "build";
 
 export type WindowsSandboxStatus = {
@@ -32,12 +31,9 @@ export type WindowsSandboxStatus = {
   persistentReadGrants: boolean;
   persistentReadGrantsSaved: boolean;
   grantsLockedByEnvironment: boolean;
-  // null: MXC could not tell which host preparation steps are missing.
   hostPrepMissing: string[] | null;
   prepareRepeatsAfterRestart: boolean;
-  // true: MXC runs in Windows' built-in container; false: this Windows has none; null: unknown.
   builtinContainer: boolean | null;
-  // Set only when a Windows update adds the built-in container: this PC's build and the first with it.
   windowsBuild: string | null;
   builtinContainerBuild: string | null;
 };
@@ -50,20 +46,16 @@ export type SandboxSetupPlan = {
   canRun: boolean;
 };
 
-// null on backends without the setting.
 export type SandboxMemoryStatus = {
-  // null: no cap.
   limitGb: number | null;
   savedGb: number;
   defaultGb: number;
-  // true: follows half of this computer's RAM (defaultGb). null: a backend without the choice.
   auto: boolean | null;
   minGb: number;
   maxGb: number;
   lockedByEnvironment: boolean;
 };
 
-// MB one file a sandboxed call writes can reach. null on Windows and on backends without the setting.
 export type SandboxFileSizeStatus = {
   limitMb: number;
   savedMb: number;
@@ -333,7 +325,6 @@ export function jobFromApi(job: ApiHostPrepJob): HostPrepJob {
   };
 }
 
-// Older backends lack these routes; report that apart from a failure.
 async function checked(
   res: Response,
   route: string,

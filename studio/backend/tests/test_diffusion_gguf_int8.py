@@ -54,7 +54,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         "flux.2-klein",
         "qwen-image-2.1",
         "z-image",
-        # its base is Edit 2511; ``qwen-image`` is the first release, only 2512 is taken (test_diffusion_gguf_int8_qwen_image)
+        # Its base is Edit 2511; of the qwen-image releases only 2512 is taken.
         "qwen-image-edit",
     }
 
@@ -78,7 +78,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9b-kv", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
-        # either name is enough, whatever the other one says
+        # Either name is enough to refuse.
         ("flux.2-klein", "x/FLUX.2-klein-base-4B-ft", "flux-2-klein-4b-Q4_K_M.gguf", False),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", "m-Q4_K_M.gguf", True),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1-Turbo", "m-Q4_K_M.gguf", True),
@@ -108,7 +108,7 @@ def test_klein_9b_kv_beside_the_stock_9b_base_runs_as_stored(gguf_name, repo, ow
         "Tongyi-MAI/Z-Image-Turbo",
         "unsloth/Z-Image-Turbo",
         "Tongyi-MAI/Z-Image",
-        "unsloth/Z-Image-GGUF",  # no hosted INT8 file: the GGUF route does not need one
+        "unsloth/Z-Image-GGUF",
     ],
 )
 def test_z_image_turbo_and_base_leave_the_stored_path(base):

@@ -19,7 +19,6 @@ export type SidebarProjectSort = "updated" | "name" | "created" | "manual";
 export { SIDEBAR_ORGANIZATION_STORAGE_KEY } from "./sidebar-organization-keys.ts";
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY } from "./sidebar-organization-keys.ts";
 
-// Manual order is per list, so each list gets its own key.
 export const RECENTS_ORDER_SCOPE = "recents";
 export const PINNED_ORDER_SCOPE = "pinned";
 export const PROJECT_ORDER_SCOPE = "projects";
@@ -40,7 +39,7 @@ export interface SidebarCustomSection {
 export const PROJECTS_SECTION_KEY = "projects";
 export const PINNED_SECTION_KEY = "pinned";
 
-// Prefixed so a hand-edited section id cannot collide with the fixed scopes above.
+// Prefixed so a hand-edited section id cannot collide with the fixed scopes.
 const CUSTOM_SECTION_PREFIX = "section:";
 
 export function customSectionScope(sectionId: string): `section:${string}` {
@@ -55,7 +54,6 @@ export function customSectionIdOf(scope: string): string | null {
 
 export const CUSTOM_SECTION_NAME_MAX = 60;
 
-/** Section order above Recents; missing keys are dropped and new ones get a default place. */
 export function resolveSectionOrder(
   saved: readonly string[],
   customSections: readonly SidebarCustomSection[],
@@ -87,13 +85,13 @@ export function inSectionOrder(
 }
 
 function newSectionId(): string {
-  // randomUUID needs a secure context, which a LAN address over plain http is not.
+  // randomUUID needs a secure context, which plain http on a LAN is not.
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Prototype-free map so row ids like "constructor" do not read as filed. */
+/** Prototype-free so row ids like "constructor" do not read as filed. */
 export function assignmentMap(from?: Record<string, string>): Record<string, string> {
   const map = Object.create(null) as Record<string, string>;
   if (from) for (const [rowId, sectionId] of Object.entries(from)) map[rowId] = sectionId;
@@ -136,7 +134,7 @@ function readOrderMoves(value: unknown): SidebarOrderMove[] | undefined {
 }
 
 export interface SidebarOrganizationState {
-  /** Last acknowledged shared layout, persisted with the view so offline edits survive reload. */
+  /** Persisted with the view so offline edits survive reload. */
   syncedLayout?: string;
   pendingLayoutEdit?: { id: string; layout: string; orderMoves?: SidebarOrderMove[] };
   orderMoves?: SidebarOrderMove[];
@@ -148,9 +146,9 @@ export interface SidebarOrganizationState {
   customSections: SidebarCustomSection[];
   sectionByChatId: Record<string, string>;
   sectionByProjectId: Record<string, string>;
-  /** Pinned page id -> the custom section it shows in instead of Pinned. */
+  /** Pinned page id -> custom section shown in place of Pinned. */
   sectionByPageId: Record<string, string>;
-  /** Section keys the "Show" toggles turned off: Projects or a custom section's id. */
+  /** Projects or custom section ids turned off by Show. */
   hiddenSections: string[];
   sectionOrder: string[];
   /** Not persisted; only applies to the new chat on screen now. */
@@ -275,7 +273,7 @@ export function showsInRecents(
   return organizeBy === "list" || !projectId;
 }
 
-/** Treats a folder's block of rows as one strip so the drop line flips once, mid-block. */
+/** A folder's rows act as one strip, so the drop line flips once, mid-block. */
 export function folderDropTarget(params: {
   draggedId: string;
   folderIds: string[];
@@ -299,7 +297,7 @@ export function dropEdgeAt(
   return pointerY >= rect.top + rect.height / 2 ? "bottom" : "top";
 }
 
-/** Keyboard path for reorder: keyboards never fire dragstart, so alt+arrow drives this. */
+/** Keyboards never fire dragstart, so alt+arrow drives reorder. */
 export function moveIdBy(
   ids: string[],
   id: string,
@@ -315,7 +313,7 @@ export function moveIdBy(
   return next;
 }
 
-/** Rows the saved order does not mention stay on top in their incoming order. */
+/** Rows the saved order does not mention stay on top in incoming order. */
 export function applyManualOrder<T>(
   items: T[],
   order: string[] | undefined,
@@ -344,7 +342,7 @@ export function mergePersistedOrganization(
     value === "updated" || value === "manual" ? value : fallback;
   const chatSort = readSort(saved?.chatSort, "updated");
   const pinnedSort = readSort(saved?.pinnedSort, "manual");
-  // A saved automatic folder sort is no longer offered, so it falls back to Manual.
+  // Saved folder sorts are ignored on purpose: only Manual is offered.
   const projectSort: SidebarProjectSort = "manual";
   const manualOrder: Record<string, string[]> = {};
   if (saved?.manualOrder && typeof saved.manualOrder === "object") {
@@ -408,7 +406,7 @@ export function mergePersistedOrganization(
       )
     : [];
   const nativeBaseline = typeof saved?.syncedLayout === "string" ? saved.syncedLayout : undefined;
-  // Released tabs rewrite this key without sync fields. This exact account's base lives separately.
+  // Released tabs rewrite this key without sync fields, so the account's base lives separately.
   const recoveredBaseline = saved && saved.sidebarSyncVersion !== 1 && nativeBaseline === undefined
     ? readSidebarSyncBaseline()
     : undefined;

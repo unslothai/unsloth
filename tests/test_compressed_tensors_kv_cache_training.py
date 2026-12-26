@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""FP8 / NVFP4 checkpoints with a `kv_cache_scheme` (Qwen3.6, Qwen3.8): training rounds no key or value to 8 bits,
-inference rounds them as before, and the saved config still names the scheme."""
 
 import json
 import os
