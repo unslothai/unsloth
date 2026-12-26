@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -371,7 +372,7 @@ class TestWaitForHealthResilience:
         b._health_probe_event = mock.Mock()
         b._health_probe_event.wait.side_effect = lambda _interval: b._cancel_event.set()
         ticks = iter((0.0, 0.0, 1.0))
-        monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+        patch_own_clock(monkeypatch, time, "monotonic", lambda: next(ticks))
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock.Mock(status_code = 503))
 
         assert b._wait_for_health(timeout = 0.5, interval = 0.5) is False

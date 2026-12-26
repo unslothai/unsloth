@@ -175,9 +175,9 @@ GIB_TO_GB = 1.073741824
 
 def free_gb(hardware: Optional[HardwareSlot]) -> Optional[float]:
     free = [
-        (device.vram_total_gb - device.vram_used_gb) * GIB_TO_GB
+        left * GIB_TO_GB
         for device in (hardware.devices if hardware else [])
-        if device.vram_total_gb is not None and device.vram_used_gb is not None
+        if (left := device.free_gib()) is not None
     ]
     return max(free) if free else None
 

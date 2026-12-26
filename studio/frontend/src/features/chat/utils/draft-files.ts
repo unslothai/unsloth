@@ -77,6 +77,18 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
   return kept.get(key)!;
 }
 
+export async function savedFilesAreOurs(key: string): Promise<boolean> {
+  await draftFiles(key);
+  await writes;
+  try {
+    const row = await drafts().get(key);
+    return !row || revisionOf(row) === revisions.get(key);
+  } catch {
+    // Without a store no tab can have saved any.
+    return typeof indexedDB === "undefined";
+  }
+}
+
 export function unsentFiles(key: string, shown: readonly File[], refused: readonly File[]): File[] {
   const saved = kept.get(key) ?? [];
   return [...shown, ...refused.filter((file) => saved.includes(file) && !shown.some((other) => sameFile(other, file)))];

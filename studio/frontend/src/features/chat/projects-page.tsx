@@ -81,7 +81,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { ArrowDownIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   exportBulkConversationsMerged,
   exportBulkConversationsSeparate,
@@ -203,6 +203,22 @@ function buildProjectChatEntries(
   return entries;
 }
 
+function DialogDraft({
+  owner,
+  initial,
+  children,
+}: {
+  owner: object | null;
+  initial: string;
+  children: (draft: string, setDraft: (draft: string) => void) => ReactNode;
+}) {
+  const [held, setHeld] = useState({ owner, draft: initial });
+  if (owner !== null && owner !== held.owner) {
+    setHeld({ owner, draft: initial });
+  }
+  return children(held.draft, (draft) => setHeld({ owner, draft }));
+}
+
 export function ProjectsPage({
   embedded = false,
   ordered,
@@ -254,12 +270,12 @@ export function ProjectsPage({
   const fileProjectInSection = useFileProjectInSection();
   const [deleting, setDeleting] = useState<ProjectRecord | null>(null);
   const [renamingChat, setRenamingChat] = useState<SidebarItem | null>(null);
-  const [chatNameDraft, setChatNameDraft] = useState("");
   const [folderDialog, setFolderDialog] = useState<
     | { kind: "rename"; folderId: string }
     | { kind: "create"; projectId: string; parentId: string | null; chatId?: string }
     | null
   >(null);
+  // The name the dialog opens with; DialogDraft holds what is typed.
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const folderImeRef = useRef(newInputImeState());
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
@@ -537,9 +553,9 @@ export function ProjectsPage({
     }
   }
 
-  async function commitChatRename() {
+  async function commitChatRename(draft: string) {
     const target = renamingChat;
-    const name = chatNameDraft.trim();
+    const name = draft.trim();
     setRenamingChat(null);
     if (!target || !name || name === target.title) return;
     try {
@@ -578,9 +594,9 @@ export function ProjectsPage({
     setFolderDialog({ kind: "create", projectId, parentId, chatId });
   }
 
-  function commitFolderDialog() {
+  function commitFolderDialog(draft: string) {
     const dialog = folderDialog;
-    const name = folderNameDraft.trim();
+    const name = draft.trim();
     setFolderDialog(null);
     if (!(dialog && name)) {
       return;
@@ -1175,7 +1191,6 @@ export function ProjectsPage({
                             >
                               <DropdownMenuItem
                                 onSelect={() => {
-                                  setChatNameDraft(chat.title);
                                   setRenamingChat(chat);
                                 }}
                               >
@@ -1335,37 +1350,43 @@ export function ProjectsPage({
           <DialogHeader>
             <DialogTitle>{t("projectsPage.renameChat")}</DialogTitle>
           </DialogHeader>
-          <Input
-            value={chatNameDraft}
-            onChange={(e) => setChatNameDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void commitChatRename();
-              }
-            }}
-            autoFocus
-            maxLength={200}
-            placeholder={t("projectsPage.chatName")}
-            aria-label={t("projectsPage.chatName")}
-            className="focus-visible:border-input focus-visible:ring-0"
-          />
-          <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-            <Button type="button" variant="ghost" onClick={() => setRenamingChat(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              type="button"
-              variant="dark"
-              onClick={() => void commitChatRename()}
-              disabled={
-                !chatNameDraft.trim() ||
-                chatNameDraft.trim() === renamingChat?.title
-              }
-            >
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
+          <DialogDraft owner={renamingChat} initial={renamingChat?.title ?? ""}>
+            {(draft, setDraft) => (
+              <>
+                <Input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void commitChatRename(draft);
+                    }
+                  }}
+                  autoFocus
+                  maxLength={200}
+                  placeholder={t("projectsPage.chatName")}
+                  aria-label={t("projectsPage.chatName")}
+                  className="focus-visible:border-input focus-visible:ring-0"
+                />
+                <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+                  <Button type="button" variant="ghost" onClick={() => setRenamingChat(null)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="dark"
+                    onClick={() => void commitChatRename(draft)}
+                    disabled={
+                      !draft.trim() ||
+                      draft.trim() === renamingChat?.title
+                    }
+                  >
+                    {t("common.save")}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
+          </DialogDraft>
         </DialogContent>
       </Dialog>
 
@@ -1390,40 +1411,46 @@ export function ProjectsPage({
               )}
             </DialogTitle>
           </DialogHeader>
-          <Input
-            value={folderNameDraft}
-            onChange={(e) => setFolderNameDraft(e.target.value)}
-            {...inputImeHandlers(folderImeRef.current)}
-            onKeyDown={(e) => {
-              if (imeOwnsInputKeydown(e, folderImeRef.current)) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commitFolderDialog();
-              }
-            }}
-            autoFocus
-            maxLength={FOLDER_NAME_MAX}
-            placeholder={t("projectsPage.folderName")}
-            aria-label={t("projectsPage.folderName")}
-            className="focus-visible:border-input focus-visible:ring-0"
-          />
-          <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setFolderDialog(null)}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              type="button"
-              variant="dark"
-              onClick={() => commitFolderDialog()}
-              disabled={!folderNameDraft.trim()}
-            >
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
+          <DialogDraft owner={folderDialog} initial={folderNameDraft}>
+            {(draft, setDraft) => (
+              <>
+                <Input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  {...inputImeHandlers(folderImeRef.current)}
+                  onKeyDown={(e) => {
+                    if (imeOwnsInputKeydown(e, folderImeRef.current)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitFolderDialog(draft);
+                    }
+                  }}
+                  autoFocus
+                  maxLength={FOLDER_NAME_MAX}
+                  placeholder={t("projectsPage.folderName")}
+                  aria-label={t("projectsPage.folderName")}
+                  className="focus-visible:border-input focus-visible:ring-0"
+                />
+                <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setFolderDialog(null)}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="dark"
+                    onClick={() => commitFolderDialog(draft)}
+                    disabled={!draft.trim()}
+                  >
+                    {t("common.save")}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
+          </DialogDraft>
         </DialogContent>
       </Dialog>
 

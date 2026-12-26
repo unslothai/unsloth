@@ -47,12 +47,18 @@ class _Model:
     def __init__(self, training):
         self.training = training
         self.calls = []
+        self.gradient_checkpointing = True
 
     def for_training(self, use_gradient_checkpointing = True):
         self.calls.append("for_training")
         self.training = True
 
+    def eval(self):
+        self.calls.append("eval")
+        self.training = False
+
     def for_inference(self):
+        self.gradient_checkpointing = False
         self.calls.append("for_inference")
         self.training = False
 
@@ -100,7 +106,8 @@ def test_generation_really_does_flip_the_flag_midway():
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert "for_training" in trainer.model.calls
-    assert trainer.model.calls[-1] == "for_inference"
+    assert trainer.model.training is False
+    assert trainer.model.gradient_checkpointing is True
 
 
 def test_eval_mode_is_restored_even_when_generation_raises():

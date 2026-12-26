@@ -435,7 +435,10 @@ import {
   shouldAbortPendingQueueForSettingsChange,
   resolveDeferredQueuedModelSettings,
   snapshotQueuedChatRunSettings,
+  draftMemoryIsOff,
   flushComposerDraft,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   latestDraft,
   NEW_CHAT_DRAFT_ID,
   stageComposerDraft,
@@ -646,8 +649,9 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { addDraftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
+import { returnDraftMemoryOff, useDraftMemoryOff, useFilesDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import {
   ArrowUpIcon,
   Loader2Icon,
@@ -3924,6 +3928,9 @@ const Composer: FC<{
   const composerAttachmentSignature = useAuiState(({ composer }) =>
     composer.attachments.map((attachment) => attachment.id).join(","),
   );
+  const composerHasFiles = useAuiState(({ composer }) =>
+    composer.attachments.some(({ file }) => draftPasteOf(file) === undefined),
+  );
   const hasPendingAudio = useChatRuntimeStore((s) =>
     Boolean(s.pendingAudioName),
   );
@@ -4230,6 +4237,7 @@ const Composer: FC<{
         writeComposerDraft(draftKey, text);
         stageComposerDraft(draftKey, text);
         writePasteDraft(pasteDraftKey, pastes);
+        moveDraftMemoryOff(previousKey, draftKey);
         pasteKeyShownRef.current = draftKey;
       }
       writeComposerDraft(previousKey, "");
@@ -4510,6 +4518,16 @@ const Composer: FC<{
       observer.disconnect();
     };
   }, []);
+  useFilesDraftMemoryOff(incognito ? null : draftKey, composerHasFiles);
+  useDraftMemoryOff(
+    incognito || threadListItemRemoteId ? null : draftThreadId,
+    shareDraft,
+    composerText + composerAttachmentSignature,
+  );
+  useSentDraftMemoryOff(
+    incognito || !threadListItemRemoteId ? null : draftKey,
+    composerText + composerAttachmentSignature,
+  );
   const effectiveMenuSide = menuSide ?? "bottom";
 
   const [indexingActive, setIndexingActive] = useState(false);
@@ -5105,6 +5123,7 @@ const Composer: FC<{
       draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || isTemporaryDraft(draftThreadIdRef.current);
     const unsentFrom = {
       temporaryChat: inTemporaryChat(),
+      memoryOff: draftKeyRef.current !== null && draftMemoryIsOff(draftKeyRef.current),
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
       pasteDraftKey: pasteDraftKeyRef.current,
@@ -5114,14 +5133,17 @@ const Composer: FC<{
       const aboveTyped = (text: string) =>
         [message, text === message ? "" : text].filter((part) => part.trim()).join("\n\n");
       justSentRef.current = null;
-      if (!stillOnScreen(unsentFrom.composer) || (unsentFrom.temporaryChat && !inTemporaryChat())) {
+      const shown = stillOnScreen(unsentFrom.composer) && (!unsentFrom.temporaryChat || inTemporaryChat());
+      const putBackIn = shown ? draftKeyRef.current : unsentFrom.draftKey;
+      if (putBackIn && unsentFrom.memoryOff && !unsentFrom.temporaryChat) returnDraftMemoryOff(putBackIn);
+      if (!shown) {
         const { draftKey, pasteDraftKey } = unsentFrom;
         if (!draftKey || unsentFrom.temporary) return;
         writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
         const pastes = unsentFiles.flatMap(({ file }) => draftPasteOf(file) ?? []);
         if (pastes.length > 0) writePasteDraft(pasteDraftKey, [...pastes, ...latestPasteDraft(pasteDraftKey)]);
         const files = unsentFiles.flatMap(({ file }) => (file && draftPasteOf(file) === undefined ? [file] : []));
-        if (files.length > 0) void addDraftFiles(draftKey, files);
+        if (files.length > 0) void saveDraftFiles(draftKey, files, true);
         return;
       }
       const composer = aui.composer();
