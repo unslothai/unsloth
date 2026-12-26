@@ -1731,8 +1731,12 @@ def _h3_refuse_unreleased_load(
     from .diffusion_memory import cuda_reusable_cache_bytes
     from .video_minimax_h3 import (
         H3_RELEASED_CARD_OTHER_GB,
+        h3_host_capacity_bytes,
+        h3_host_total_bytes,
+        h3_or_gguf_advice,
         h3_predicted_released_gb,
         h3_released_host_ram_gb,
+        h3_whole_gb,
     )
 
     free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
@@ -1745,10 +1749,11 @@ def _h3_refuse_unreleased_load(
     need_gb = h3_released_host_ram_gb(
         released_gb or 0.0, adapter_gb = adapter_gb, budgeted_pins = released_gb is not None
     )
+    need, free_ram = h3_whole_gb(need_gb, h3_host_capacity_bytes() / 1e9)
     message = (
-        f"MiniMax-H3 needs about {need_gb:.0f} GB of free system RAM with the "
-        f"{free_gb:.0f} GB free on this GPU, more than this machine has. Close other programs that use the GPU or "
-        "system RAM and load it again."
+        f"MiniMax-H3 needs about {need} GB of free system RAM with the {free_gb:.0f} GB free on this GPU; "
+        f"{free_ram} GB of {h3_host_total_bytes() / 1e9:.0f} GB is free. Close other programs that use the GPU or "
+        f"system RAM and load it again.{h3_or_gguf_advice()}"
     )
     logger.error("video.h3_host_ram: refusing load: %s", message)
     raise RuntimeError(message)

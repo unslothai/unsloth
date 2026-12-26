@@ -435,6 +435,12 @@ def _within_measured_streamed_set(text_encoder_gb: float, transformer_gb: float)
     )
 
 
+def h3_whole_gb(need_gb: float, free_gb: float) -> tuple[int, int]:
+    """Both numbers of a RAM refusal in whole GB, the need always above what is free."""
+    free = int(free_gb)
+    return max(round(need_gb), free + 1), free
+
+
 def h3_host_ram_shortfall(
     available_vram_gb: float,
     *,
@@ -464,9 +470,10 @@ def h3_host_ram_shortfall(
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
+        need, free = h3_whole_gb(required_host_gb, host_capacity_gb)
         return (
-            f"MiniMax-H3 needs about {required_host_gb:.0f} GB available "
-            f"system RAM at this VRAM tier; {host_capacity_gb:.1f} GB is "
+            f"MiniMax-H3 needs about {need} GB available "
+            f"system RAM at this VRAM tier; {free} GB is "
             f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
         )
     return None
@@ -529,6 +536,13 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
         f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
         f" needs about {_gib(q2_need)} of system RAM."
     )
+
+
+def h3_or_gguf_advice(outgoing_bytes: int = 0) -> str:
+    """``h3_gguf_host_advice`` after a sentence that already names another way out."""
+    room = h3_gguf_host_room_bytes()
+    advice = h3_gguf_host_advice(None if room is None else room + outgoing_bytes)
+    return advice.replace(" Load the GGUF", " Or load the GGUF", 1)
 
 
 # Kill switch for the pre-download refusal below; "0" restores the load-then-refuse-every-render behaviour.
@@ -629,9 +643,10 @@ def h3_diffusers_preload_host_shortfall(
                 return None
             state = "would be free once Studio unloads the model it has loaded"
             advice = "Close other programs and load it again."
+        need, free = h3_whole_gb(need_gb, capacity_gb)
         return (
-            f"MiniMax-H3 needs about {need_gb:.0f} GB of free system RAM on this GPU; "
-            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB {state}, so it was not downloaded or loaded. {advice}"
+            f"MiniMax-H3 needs about {need} GB of free system RAM on this GPU; {free} GB of {total_gb:.0f} GB {state}, "
+            f"so it was not downloaded or loaded. {advice}{h3_or_gguf_advice(outgoing_bytes)}"
         )
     why = (
         "its text encoder and denoiser weights stay in host RAM between steps"

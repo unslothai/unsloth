@@ -88,8 +88,30 @@ def test_a_32_gb_pc_with_an_8_to_12_gb_card_may_load(host, card, total_mib, free
 def test_too_little_free_ram_is_refused_with_the_real_need(host, card, total_mib):
     host(total_gb = 32.1, available_gb = 26.0, held_gb = 0.0)
     card(total_mib)
-    with pytest.raises(RuntimeError, match = r"about 29 GB of free system RAM.*26\.0 GB of 32\.1"):
+    with pytest.raises(
+        RuntimeError, match = "about 29 GB of free system RAM.* 26 GB of 32 GB is free.* GGUF"
+    ):
         _gate()
+
+
+@pytest.mark.parametrize("free_gb, outgoing_gb", [(28.45, 0), (20.0, 8.9)])
+def test_a_refusal_never_reads_as_if_enough_were_free(
+    host, card, monkeypatch, free_gb, outgoing_gb
+):
+    from core.inference import gpu_arbiter, gpu_residency
+
+    host(total_gb = 32.1, available_gb = free_gb, held_gb = 0.0)
+    card(12282)
+    monkeypatch.setattr(gpu_residency, "outgoing_server_host_bytes", lambda: int(outgoing_gb * GB))
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"chat": 1} if outgoing_gb else {})
+    with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM.* 28 GB of 32 GB"):
+        _gate()
+
+
+@pytest.mark.parametrize("need_gb, free_gb", [(29.4, 29.3), (29.0, 28.49), (28.5, 27.99)])
+def test_the_need_is_always_above_what_is_free(need_gb, free_gb):
+    need, free = vmh3.h3_whole_gb(need_gb, free_gb)
+    assert free <= free_gb and free < need <= need_gb + 1
 
 
 def test_a_lora_loads_where_the_model_does(host, card):
@@ -168,7 +190,7 @@ def test_ram_that_other_programs_hold_does_not_count(host, card, total_mib, need
     host(total_gb = 33.4, available_gb = 22.0)
     card(total_mib)
     with pytest.raises(
-        RuntimeError, match = rf"about {needs} GB of free system RAM.*22\.5 GB of 33\.4"
+        RuntimeError, match = rf"about {needs} GB of free system RAM.* 22 GB of 33 GB is free"
     ):
         _gate()
 
@@ -226,7 +248,12 @@ def test_every_other_small_host_is_refused_as_before(
         (24.8, True, {}, None),  # the RTX 3090's log
         # another program holds part of the card
         (14.0, True, {}, "30 GB of free system RAM with the 14 GB free"),
-        (11.0, True, {}, "29 GB of free system RAM with the 11 GB free"),
+        (
+            11.0,
+            True,
+            {},
+            "29 GB of free system RAM with the 11 GB free on this GPU; 27 GB of 32 GB.* GGUF",
+        ),
         (8.0, True, {"available_gb": 28.6}, None),
         (5.0, True, {"available_gb": 28.6}, "40 GB of free system RAM with the 5 GB free"),
         (24.8, False, {}, "40 GB of free system RAM"),  # a hosted component fell back to bf16
