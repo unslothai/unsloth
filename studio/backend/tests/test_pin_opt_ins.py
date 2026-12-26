@@ -38,7 +38,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 6,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 8,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -2784,9 +2784,10 @@ def test_prompt_switches_stay_off_elsewhere(tmp_path, linux, case):
     [
         (_but(IQ3_12, ctx = "131072", target = "1104"), ROOM),
         (IQ3_16, ROOM_16_IQ3),
+        (_but(Q4_16, free = 15000), ROOM_16),
     ],
 )
-def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
+def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     tmp_path, linux, monkeypatch, launch, room
 ):
     def build(name, *reads):
@@ -2801,6 +2802,7 @@ def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         **kw,
     ):
         kw = {"arch": "qwen4exp", "gpu_free_mib": [launch[1]], "cuda_sm": 89, **kw}
+        kw["env"] = {**PARTIAL, **kw.get("env", {})}
         return _run(binary, _qwen4(*launch), **kw)[1]
 
     want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
@@ -2819,6 +2821,52 @@ def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     off = env_of(launch)
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
+    launch, room, target = Q4_16, ROOM_16, "608"
+    binary = _build(
+        tmp_path, {"libllama.so.1.1.1": (FLOOR, CHAIN), "libggml-cuda.so.1.2.0": (GRAPHS,)}
+    )
+    for free, on in ((14848, False), (14849, True), (15360, True), (15361, True)):
+        args = _qwen4(*_but(launch, free = free))
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], "cuda_sm": 89, "env": dict(PARTIAL)}
+        env = _run(binary, args, **kw)[1]
+        assert (room.items() <= env.items()) == on, free
+        raised = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", (free,))
+        want = [binary, *_qwen4(*_but(launch, free = free, target = target))]
+        assert raised == (want if on and target else None), free
+
+
+Q4_12_DESKTOP = ("Q4_K_XL", 11200, "131072", "1024", "1024", (*Q8, *MTP, *LOCKED))
+
+
+def test_a_12_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
+    reads = {
+        "libllama.so.1.1.1": (FLOOR, CHAIN, EXPERTS_AT),
+        "libggml-cuda.so.1.2.0": (GRAPHS, "GGML_CUDA_HC_STEP_FUSE"),
+    }
+    binary = _build(tmp_path, reads)
+    lend = {"LLAMA_KV_LEND": "20480"}
+
+    def env_of(launch = Q4_12_DESKTOP, sm = 89):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [launch[1]], "cuda_sm": sm, "env": dict(lend)}
+        return {k: v for k, v in _run(binary, _qwen4(*launch), **kw)[1].items() if k not in lend}
+
+    on = {**ROOM, CHAIN: "1", EXPERTS_AT: "1", "GGML_CUDA_HC_STEP_FUSE": "1"}
+    for free, want in ((11136, {}), (11137, on), (11200, on), (11520, on), (11521, {})):
+        assert env_of(_but(Q4_12_DESKTOP, free = free)) == want, free
+    for sm in (86, 120, None):
+        assert env_of(sm = sm) == {}
+    for changed in (
+        {"ubatch": "512"},
+        {"ctx": "65536"},
+        {"quant": "IQ3_XXS"},
+        {"more": (*MTP, *LOCKED)},
+        {"more": (*Q8, *DFLASH_SPEC, *LOCKED)},
+        {"more": (*Q8, *MTP)},
+    ):
+        assert env_of(_but(Q4_12_DESKTOP, **changed)) == {}, changed
 
 
 @pytest.mark.parametrize("keep, placed, second", [("2", 0, False), ("2", 1, True), ("0", 0, True)])
@@ -3060,6 +3108,8 @@ def test_qwen4_expert_lookup_needs_both_libraries(tmp_path, x86):
     "free, args, env, on",
     [
         (15750, _from_ram("1024"), ROOM_16, False),
+        (11200, _from_ram("1024"), ROOM, True),
+        (11136, _from_ram("1024"), ROOM, False),
         (15750, _from_ram("1024", IQ3_GGUF), ROOM_16_IQ3, True),
         (11700, _from_ram("1536"), ROOM, True),
         (11700, _from_ram("1536", IQ3_GGUF), ROOM, True),

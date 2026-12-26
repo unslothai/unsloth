@@ -16206,6 +16206,10 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+# A 16 GB card that also shows a desktop, down to the 15,000 MiB free that were measured.
+_FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+# A 12 GB card that also shows a desktop: measured at 11,200 MiB free, planned from about 11,180 to 11,430.
+_FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
@@ -16792,6 +16796,17 @@ _PROMPT_FREE_FLOORS = (
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_12_DESKTOP,
+        384,
+        384,
+        launch = (131072, 1024, "q8_0", "draft-mtp"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
         _KV_LEND_FREE_MIB_16,
         296,
@@ -16811,6 +16826,18 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_16_DESKTOP,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -16892,19 +16919,23 @@ def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# On 12 and 16 GB: UD-Q4_K_XL at micro-batch 1024 was no faster; 2048 was not timed.
+# On 12 and 16 GB, by micro-batch: the pool (MiB) the launch must have. UD-Q4_K_XL at 1024 gains on 12 GB (384), not on 16 GB (288).
 _QWEN4_STEP_SMALL_CARDS = {
-    "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
-    "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
+    "qwen4-35b-a3b-ud-q4_k_xl": {"1024": 384, "1536": 0},
+    "qwen4-35b-a3b-ud-iq3_xxs": {"1024": 0, "1536": 0},
 }
 
 
 def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    pool = next(
+        (u.get(ubatch) for m, u in _QWEN4_STEP_SMALL_CARDS.items() if model.startswith(m)), None
+    )
     return (
-        any(model.startswith(m) and ubatch in u for m, u in _QWEN4_STEP_SMALL_CARDS.items())
+        pool is not None
         and _prompts_from_ram_with_room(cmd, env)
+        and int(env[_PROMPT_ROOM_ENVS[0]]) >= pool
         and _qwen4_step_kernels(cmd, env)
     )
 
@@ -16914,7 +16945,7 @@ _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
         frozenset({89}),
-        (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         _qwen4_step_kernels_with_room,
     ),
 )
@@ -17338,7 +17369,7 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         when = _prompts_from_ram_with_room,
         host = _x86_64_linux,
-        free_mib = (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        free_mib = (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         cuda_sms = frozenset({89}),
     ),
     _PinOptIn(
