@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two cards: a denoiser that one card holds whole is never cut over both."""
+"""Two cards: a denoiser that one card holds whole is not cut over both."""
 
 from __future__ import annotations
 
@@ -43,6 +43,22 @@ class QwenImage21Transformer2DModel(torch.nn.Linear):
     """The planner knows the model by its class name."""
 
 
+class ZImageTransformer2DModel(torch.nn.Linear):
+    pass
+
+
+class Flux3Transformer2DModel(torch.nn.Linear):
+    pass
+
+
+class MOSSImageTransformer(torch.nn.Linear):
+    pass
+
+
+class Flux2Transformer2DModel(torch.nn.Linear):
+    pass
+
+
 def _card(
     index,
     total,
@@ -79,7 +95,7 @@ def _place(
     reserve = None,
     automatic = True,
     seen = None,
-    model = torch.nn.Linear,
+    model = ZImageTransformer2DModel,
     peak = 3072,
     set_up_for_cut = None,
 ):
@@ -171,6 +187,19 @@ def test_a_denoiser_one_card_holds_is_not_cut(monkeypatch, cards, sizes, lora_mi
     assert one.resident_transformer_mib == sizes["transformer"][0]
     names = ("text_encoder", "vae") if cards[1].total_mib > 20000 else ("text_encoder",)
     _assert_whole_with_parked_encoder(one, two, decision, names)
+
+
+def test_flux3_klein_stays_whole(monkeypatch):
+    got = _place(monkeypatch, _pair(12288), KLEIN3, model = Flux3Transformer2DModel, peak = 2816)
+    _assert_whole_with_parked_encoder(*got)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize("model", [MOSSImageTransformer, Flux2Transformer2DModel])
+def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, policy):
+    one, two, decision = _place(monkeypatch, _pair(12288), policy = policy, model = model)
+    assert one.resident_transformer_mib == Z_IMAGE["transformer"][0]
+    assert two.layer_split is not None and decision.chosen == "layer_split"
 
 
 def test_cards_the_user_picked_are_not_cut_either(monkeypatch):

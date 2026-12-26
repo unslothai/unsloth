@@ -2375,6 +2375,14 @@ def _replica_over_planned_split(
 SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
 
 
+# Kept whole on one card, measured on two RTX 3060. Every other model is still cut as before, until a pair has run it.
+_WHOLE_FIRST_DENOISERS = (
+    "Flux3Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "ZImageTransformer2DModel",
+)
+
+
 def _whole_denoiser_plan(
     pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
 ) -> Optional[Any]:
@@ -2382,6 +2390,8 @@ def _whole_denoiser_plan(
     Both tiers size a whole denoiser alike, but only the group tier takes parked encoders or a CFG replica."""
     policy = getattr(plan, "offload_policy", None)
     if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
+        return None
+    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
         return None
     if not bool(getattr(plan, "stream_transformer", True)):
         return None  # never cut: refine_plan_for_layer_split declines it
