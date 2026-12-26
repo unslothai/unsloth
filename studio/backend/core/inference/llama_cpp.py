@@ -13244,6 +13244,13 @@ _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNO
 _VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
 _VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
 _GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+# ggml-vulkan.dll reads it with _wgetenv, for folders outside the code page, so its name is there in UTF-16 only.
+_VULKAN_KERNEL_CACHE_DIR_RE = re.compile(
+    b"|".join(
+        re.escape((_VULKAN_KERNEL_CACHE_DIR_ENV + "\0").encode(code))
+        for code in ("ascii", "utf-16-le")
+    )
+)
 
 
 def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
@@ -13253,8 +13260,8 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
             not binary
             or _VULKAN_KERNEL_CACHE_DIR_ENV in env
             or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
-            or not _lib_reads_env(
-                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            or not _lib_dir_matches(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE
             )
         ):
             return None
@@ -76772,7 +76779,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
-_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(

@@ -15,12 +15,18 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from utils import binary_scan  # noqa: E402
 from utils.paths import storage_roots  # noqa: E402
 
 _DIR, _SWITCH = "GGML_VK_KERNEL_CACHE_DIR", "UNSLOTH_VULKAN_KERNEL_CACHE"
+# The bytes around the name in real files. Windows reads the folder with _wgetenv: UTF-16, nowhere in single bytes.
+_REAL = {
+    "ggml-vulkan.dll": b"b\0\0\0" + _DIR.encode("utf-16-le") + b"\0\0*\0\0\0ba",
+    "libggml-vulkan.so": b"x\0" + _DIR.encode() + b"\0",
+}
 
 
-@pytest.mark.parametrize("lib", ["ggml-vulkan.dll", "libggml-vulkan.so"])
+@pytest.mark.parametrize("lib", _REAL)
 @pytest.mark.parametrize(
     "env, marker, on",
     [
@@ -34,11 +40,20 @@ _DIR, _SWITCH = "GGML_VK_KERNEL_CACHE_DIR", "UNSLOTH_VULKAN_KERNEL_CACHE"
     ],
 )
 def test_the_build_and_the_user_decide(tmp_path, monkeypatch, lib, env, marker, on):
-    (tmp_path / lib).write_bytes(b"x\0" + (_DIR.encode() + b"\0" if marker else b""))
+    (tmp_path / lib).write_bytes(_REAL[lib] if marker else b"x\0")
     monkeypatch.setattr(lc, "_llama_lib_dir", lambda b: tmp_path)
     monkeypatch.setattr(storage_roots, "cache_root", lambda: tmp_path / "cache")
     got = lc._vulkan_kernel_cache_dir(env, "/x/llama-server")
     assert got == (str(tmp_path / "cache" / "vulkan-kernels") if on else None)
+
+
+@pytest.mark.parametrize("name, on", [(_DIR + "\0", True), (_DIR + "_OLD\0", False), (_DIR, False)])
+def test_only_the_whole_name_counts_and_the_dll_is_read_once(tmp_path, monkeypatch, name, on):
+    (tmp_path / "ggml-vulkan.dll").write_bytes(b"MZ" + name.encode("utf-16-le"))
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda b: tmp_path)
+    binary_scan.map_counts.clear()
+    assert (lc._vulkan_kernel_cache_dir({}, "llama-server.exe") is not None) == on
+    assert list(binary_scan.map_counts.values()) == [1]
 
 
 def test_no_server_no_change():
