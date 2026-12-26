@@ -22,7 +22,6 @@ BNB_FIXED = Version("0.50.0")
 
 
 def _installer_bnb_floor() -> Version:
-    """The version install.sh asks for on ROCm; the extra has to accept the same releases."""
     source = (REPO_ROOT / "install.sh").read_text(encoding = "utf-8")
     [floor] = re.findall(
         r'^_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=([\d.]+)"$', source, re.MULTILINE
