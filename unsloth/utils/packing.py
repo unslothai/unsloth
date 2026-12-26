@@ -2034,7 +2034,6 @@ def _install_packed_forward_no_cache(model) -> None:
 
 
 def _raise_packed_neftune_alpha(module, args, kwargs):
-    # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
     lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
     if input_ids is None or not module.training or _is_compiling():
         return
@@ -2042,20 +2041,29 @@ def _raise_packed_neftune_alpha(module, args, kwargs):
         from ..context_parallel import get_cp_manager
 
         manager = get_cp_manager()
-        # Media rows are embedded whole and split after.
-        if manager is None or getattr(manager, "_media_shard", None):
+        if (
+            getattr(manager, "shard_at_decoder", False)
+            and vars(module).get("_unsloth_cp_rl_manager") is not manager
+        ):
             return
-        lengths = torch.tensor([input_ids.shape[1] * manager.size])  # each GPU embeds its part
-    embeddings = module.get_input_embeddings()
+        longest = getattr(manager, "caller_seq_len", None)
+        if longest is None or longest == input_ids.shape[1]:
+            return
+    embeddings = (
+        module.get_input_embeddings()
+        if hasattr(module, "get_input_embeddings")
+        else module.embed_tokens
+    )
     alpha = getattr(embeddings, "neftune_noise_alpha", None)
     # A PEFT wrapper around this module already raised alpha for this forward.
     if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
         return
-    lengths = _host_segment_lengths(lengths)
-    longest = max(lengths)
-    blocks = sys.modules.get("unsloth.models._block_compile")
-    if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
-        longest = max(lengths[:-1])
+    if lengths is not None:
+        lengths = _host_segment_lengths(lengths)
+        longest = max(lengths)
+        blocks = sys.modules.get("unsloth.models._block_compile")
+        if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
+            longest = max(lengths[:-1])
 
     def restore(*_):
         for handle in handles:

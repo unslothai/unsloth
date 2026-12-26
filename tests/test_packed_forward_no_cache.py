@@ -249,23 +249,27 @@ def test_neftune_counts_a_long_last_document_of_a_full_row(monkeypatch):
     assert seen == [pytest.approx(5.0 * (64 / 20) ** 0.5)]
 
 
-@pytest.mark.parametrize("media", [False, True])
-def test_context_parallel_shards_get_the_neftune_noise_of_the_whole_row(monkeypatch, media):
-    from unsloth import context_parallel
+@pytest.mark.parametrize("width, media", [(64, False), (61, False), (64, True), (61, True)])
+def test_context_parallel_shards_get_the_neftune_noise_of_the_whole_row(width, media):
+    from unsloth import context_parallel as cp
     from unsloth.utils.packing import install_packed_neftune_alpha
 
-    model = _tiny().train()
+    model = _tiny().model.train()
+    model.layers = torch.nn.ModuleList()
     install_packed_neftune_alpha(model)
     embed = model.get_input_embeddings()
     embed.neftune_noise_alpha = 5.0
     seen = []
     embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
-    row = {"input_ids": torch.ones(1, 64, dtype = torch.long), "use_cache": False}
-    # Media rows reach the embeddings whole; text rows as this GPU's quarter.
-    # Another test in the same process may leave the Ulysses attention patch installed: it reads backend.
-    manager = SimpleNamespace(size = 4, backend = "ring", _media_shard = (0, 4, 64) if media else None)
-    with monkeypatch.context() as patch:
-        patch.setattr(context_parallel, "_ACTIVE_MANAGER", manager)
-        model(**row)
-    model(**row)
-    assert seen == [5.0 if media else 2.5, 5.0]
+    manager = object.__new__(cp.ContextParallelManager)
+    manager.size, manager.backend = 4, "ulysses"
+    manager.mesh = SimpleNamespace(get_local_rank = lambda: 0)
+    row = {"input_ids": torch.ones(1, width, dtype = torch.long)}
+    if media:
+        manager._media_ready = True
+        row["pixel_values"] = torch.ones(1, 3, 4, 4)
+    with manager.apply(row):
+        model(input_ids = row["input_ids"], use_cache = False)
+    model(input_ids = row["input_ids"], use_cache = False)
+    embedded = 64 if media else 16
+    assert seen == [pytest.approx(5.0 * (embedded / width) ** 0.5), 5.0]
