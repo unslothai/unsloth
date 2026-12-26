@@ -19493,7 +19493,7 @@ async def _preflight_native_audio_placement(
         )
 
     # Before every VRAM question: sizing a CPU load refuses it on a full GPU.
-    if _native_audio_cpu_load(config, request):
+    if await asyncio.to_thread(_native_audio_cpu_load, config, request):
         if audio_type == "minimax_music3":
             raise HTTPException(
                 status_code = 400,
@@ -23356,7 +23356,7 @@ async def _load_model_impl(
             "cancelled": lambda: load_cancel_event is not None and load_cancel_event.is_set(),
         }
         chat_load_needs_gpu = not (
-            _native_audio_cpu_load(config, request)
+            await asyncio.to_thread(_native_audio_cpu_load, config, request)
             or config.is_gguf
             and await asyncio.to_thread(
                 zero_vram_chat_load,

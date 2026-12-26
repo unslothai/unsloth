@@ -120,6 +120,7 @@ def _send_path_slice() -> str:
         + "  const sideContext: any[] = [], mainMessages: any[] = [];\n"
         # Every case is text only, so the earlier-image gate (#24062) never fires.
         + "  const dropEarlierImages = false;\n"
+        + "  const imageGateReason: string | null = null;\n"
     )
     unbound = _unbound_run_locals(body, prelude)
     assert not unbound, (
