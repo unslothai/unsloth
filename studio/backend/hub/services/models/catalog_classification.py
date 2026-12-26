@@ -391,6 +391,7 @@ def _task_classify_sort_key(root: Path, path: Path) -> tuple[str, str]:
 
 
 def _decoder_task(task: Optional[str], id_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """audio.cpp ASR packages can keep their decoder's architecture (nemotron_h_moe), which reads as chat."""
     if task != "text-generation":
         return task
     try:
