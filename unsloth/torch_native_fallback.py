@@ -30,7 +30,6 @@ def _is_out_of_memory(exc):
 
 
 def _named_compiler():
-    """CC, unless it is _linux_cc.py's shim for a zig that could not be downloaded."""
     cc = os.environ.get("CC")
     if cc and os.path.basename(cc) == "unsloth-zig-cc":
         if importlib.util.find_spec("ziglang") is None:

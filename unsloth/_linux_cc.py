@@ -72,7 +72,6 @@ def _is_our_shim(cc: str | None) -> bool:
 
 
 def compiler_is_pending() -> bool:
-    """CC is our shim and zig is not there: not downloaded yet, or the download failed."""
     cc = os.environ.get("CC") or ""
     return os.path.basename(cc) == SHIM_NAME and ziglang_binary() is None
 
@@ -94,7 +93,6 @@ def _may_download() -> bool:
 
 
 def compiler_can_be_had() -> bool:
-    """A compiler is there, or Triton's first compilation would download one."""
     return system_c_compiler() is not None or (
         _fallback_enabled()
         and bool(shutil.which("cc") or ziglang_binary() is not None or _may_download())
@@ -118,7 +116,6 @@ def _is_downloading() -> bool:
 
 
 def tell_when_downloading(notify) -> None:
-    """``notify(message)`` once if a kernel of this start needs the download."""
     if not compiler_is_pending():
         return
 
@@ -334,10 +331,7 @@ def ensure_linux_c_compiler(
     warn: bool = True,
     download: bool = True,
 ) -> str | None:
-    """``warn = False``: the caller reports a missing compiler or header itself.
-
-    Without any compiler, CC becomes a shim that downloads zig at the first compilation, so a start that
-    finds its kernels in Triton's cache downloads nothing. ``download = False``: not worth 100 MB here."""
+    """``warn = False``: the caller reports a missing compiler or header; ``download = False``: no 100 MB fetch."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None

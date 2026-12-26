@@ -11734,7 +11734,6 @@ def _triton_kernels_step() -> None:
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 _ZIG_SHIM_NAME = "unsloth-zig-cc"
-# UNSLOTH_USER_CC_FALLBACK=1 is remembered, so a later update without it keeps the compiler.
 _ZIG_REQUESTED_MARKER = ".unsloth-ziglang-requested"
 
 
@@ -11845,7 +11844,6 @@ def _ensure_user_c_compiler() -> None:
                 "could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels"
             )
         return
-    # Setup used to add 400 MB on every such PC.
     if installed and (has_compiler or not (requested.exists() or _zig_has_compiled())):
         if _uninstall_distribution("ziglang"):
             _note("removed ziglang (400 MB), which nothing used -- Studio gets it again if needed")

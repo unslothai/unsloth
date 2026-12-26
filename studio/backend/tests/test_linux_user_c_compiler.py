@@ -249,7 +249,6 @@ def test_update_removes_a_ziglang_that_nothing_uses(
         monkeypatch.setenv("CC", cc)
     monkeypatch.delenv("ZIG_GLOBAL_CACHE_DIR", raising = False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    # Each start of Studio writes the shim, so it does not say that a kernel was built.
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / _linux_cc.SHIM_NAME).write_text("")
     if used:
@@ -413,7 +412,6 @@ def test_installer_step_runs_after_triton_kernels_on_linux_only():
 
 @pytest.fixture
 def studio_env(clean_env, monkeypatch):
-    """Studio's environment without a compiler; a stand-in uv "installs" a stand-in zig."""
     prefix = clean_env / "venv"
     (prefix / "bin").mkdir(parents = True)
     (prefix / "unsloth_install_manifest.json").write_text("{}")
@@ -428,7 +426,6 @@ def studio_env(clean_env, monkeypatch):
     uv.chmod(0o755)
     (clean_env / "cache").mkdir()
     (clean_env / "cache" / "uv-cache-dir").write_text(f"{clean_env}/cache/uv\n")
-    # The shim starts a new Python: this one has the prefix, the PATH and the folder of the stand-ins.
     python = clean_env / "python"
     python.write_text(
         f"#!{sys.executable}\n"
@@ -534,7 +531,6 @@ def test_a_caller_that_can_do_without_triton_downloads_nothing(studio_env):
 @needs_linux
 @pytest.mark.parametrize("now", ["gcc", "download", "nothing"])
 def test_an_inherited_shim_without_its_zig_is_not_kept(studio_env, monkeypatch, now):
-    # An update removed the ziglang of a running Studio, and its workers inherit CC.
     shim = _linux_cc.write_shim("/gone/zig", "cc")
     monkeypatch.setenv("CC", shim)
     if now == "gcc":

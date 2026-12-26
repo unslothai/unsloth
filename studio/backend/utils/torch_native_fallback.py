@@ -38,7 +38,6 @@ def install(log = None) -> bool:
 
 
 def triton_works_now() -> None:
-    """Triton was built after install(): torch.bmm may use it too."""
     module = sys.modules.get("_unsloth_torch_native")
     if module is not None:
         module._DRIVER["ready"] = True

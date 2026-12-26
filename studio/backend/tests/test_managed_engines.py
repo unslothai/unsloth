@@ -1686,7 +1686,6 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         )
         return [sys.executable, "-u", "-c", code]
 
-    # On a PC without gcc, Studio's shim has to reach the engine's Triton.
     from core import _linux_cc
 
     monkeypatch.setenv("CC", "")

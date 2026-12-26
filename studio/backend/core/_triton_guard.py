@@ -321,8 +321,6 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             return True
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
-
-            # gcc or clang, else a user-level zig cc.
             ensure_linux_c_compiler(log, warn = False)
         try:
             _build_driver()
