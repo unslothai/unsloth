@@ -23,12 +23,10 @@ _CREDIT = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"
 def opt(clean):  # noqa: F811
     mp, env, auto = clean
     for key in (_OFFLOAD, _OFFLOAD + "_CHUNK_MB", _OFFLOAD + "_RESIDENT", _CREDIT):
-        mp.setenv(key, "")  # restored (removed) after the test
+        mp.setenv(key, "")
         mp.delenv(key)
     mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
-    mp.setenv(
-        "UNSLOTH_PARALLEL_AUTO_EP", "0"
-    )  # no expert-parallel probe: these names have no Hub config
+    mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")  # these names have no Hub config to probe
     yield mp, env, auto
 
 
@@ -158,7 +156,6 @@ def test_offload_chunk_holds_the_largest_parameter(opt, parts, want):
 
 
 def _load(mp, auto, offload, parts, **kwargs):
-    """Full finetune, 16 Mi params in `parts` tensors, T4 precision, 350 MiB per rank."""
     _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)
     tensors = [
         (f"model.layers.{i}.mlp.up_proj.weight", "BF16", (4096 // parts, 4096))
@@ -187,7 +184,6 @@ def _load(mp, auto, offload, parts, **kwargs):
     "offload, parts, want", [(False, 8, "fsdp2"), (True, 8, "ddp"), (True, 1, "fsdp2")]
 )
 def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
-    """A 16 MiB offload chunk fits 350 MiB, but one 128 MiB tensor's state stages whole and does not."""
     mp, _, auto = opt
     got = _load(mp, auto, offload, parts)
     assert got == want, auto._STATE["reason"]
@@ -202,12 +198,10 @@ def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
         (True, types.SimpleNamespace(value = "adamw_8bit"), False),
         (True, "schedule_free_adamw", True),
         (True, "galore_adamw", True),
-        (False, "schedule_free_adamw", False),  # FSDP2, sized without any credit
+        (False, "schedule_free_adamw", False),
     ],
 )
 def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_load(opt, offload, optim, raises):
-    """DDP fit at load only through the chunked offload credit: an optimizer that stages its whole state fails
-    at Trainer init, not at the first optimizer step."""
     mp, _, auto = opt
     choice = _load(mp, auto, offload, 8)
     args = types.SimpleNamespace(optim = optim, optim_args = None)
@@ -224,10 +218,9 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_load(opt, offlo
     [
         ((4096, 4096), 16 * 4096),
         ((64, 768, 2048), 64 * 16 * 2048),
-    ],  # dense; fused [E, in, out] stack
+    ],
 )
 def test_lora_load_charges_its_largest_adapter_matrix(opt, shape, want):
-    """A fresh r = 16 adapter: its largest factor (E x r x max(in, out) on a fused expert stack) stages whole."""
     mp, _, auto = opt
     seen = []
     real = auto._state_with_offload
@@ -251,15 +244,13 @@ def test_lora_load_charges_its_largest_adapter_matrix(opt, shape, want):
 
 
 def test_trainer_sizes_flash_adamw_by_its_own_name(opt):
-    """adamw_flash is optim="adamw_torch" plus an optim_args marker; its step is not chunked by state_offload."""
+    """state_offload does not chunk the adamw_flash step."""
     mp, _, auto = opt
     mp.setenv(_OFFLOAD, "1")
     mp.setenv(_OFFLOAD + "_CHUNK_MB", "1")
     flash = "unsloth_adamw_flash=1"
     assert _trainer_choice(mp, auto, "adamw_torch", optim_args = flash) == "fsdp2"
-    assert (
-        _trainer_choice(mp, auto, "sgd", optim_args = flash) == "ddp"
-    )  # marker inert off adamw_torch
+    assert _trainer_choice(mp, auto, "sgd", optim_args = flash) == "ddp"
 
 
 def test_trainer_refuses_flash_adamw_after_a_credited_load(opt):
@@ -272,7 +263,6 @@ def test_trainer_refuses_flash_adamw_after_a_credited_load(opt):
 
 @pytest.mark.parametrize("trainable_mi, raises", [(2, False), (40, True)])
 def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(opt, trainable_mi, raises):
-    """Expert parallel chosen with the offload credit is re-charged like DDP."""
     mp, _, auto = opt
     auto._STATE.update(choice = None, reason = None)
     _auto_env(mp, auto, budget_mib = 350)
@@ -290,7 +280,6 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(opt, tr
 
 @pytest.mark.parametrize("optim, raises", [("adamw_torch", False), ("ademamix", True)])
 def test_trainer_recharges_the_staged_parameter_for_a_larger_state(opt, optim, raises):
-    """Two 8 Mi tensors, 16 MiB chunks: each stages whole, 64 MiB as AdamW but 96 MiB as AdEMAMix (12 B)."""
     mp, _, auto = opt
     assert _load(mp, auto, True, 2) == "ddp", auto._STATE["reason"]
     args = types.SimpleNamespace(optim = optim, optim_args = None)
@@ -302,9 +291,6 @@ def test_trainer_recharges_the_staged_parameter_for_a_larger_state(opt, optim, r
 
 
 class _UnchunkedOptimizer(torch.optim.SGD):
-    """Steps outside torch.optim / bitsandbytes / transformers / unsloth, like schedulefree: state_offload restores
-    its whole state for the step."""
-
     def step(self, closure = None):
         return super().step(closure)
 
@@ -319,7 +305,6 @@ class _UnchunkedOptimizer(torch.optim.SGD):
     ],
 )
 def test_trainer_checks_a_supplied_optimizer_after_a_credited_load(opt, supplied, raises):
-    """Trainer(optimizers = (opt, None)) or optimizer_cls_and_kwargs: `optim` does not name what runs."""
     mp, _, auto = opt
     assert _load(mp, auto, True, 8) == "ddp"
     model = torch.nn.Linear(4, 4)
@@ -347,7 +332,6 @@ def test_trainer_sizes_a_supplied_unchunked_optimizer_without_credit(opt):
 
 @pytest.mark.parametrize("choice", ["ddp", "ep"])
 def test_child_process_inherits_the_offload_credit_check(opt, choice):
-    """A child adopting the parent's layout (check_auto_env) keeps the parent's offload credit check."""
     mp, _, auto = opt
     assert _load(mp, auto, True, 8) == "ddp"
     exported = os.environ.get(_CREDIT)
@@ -407,7 +391,6 @@ def test_supplied_optimizer_state_matches_torch(opt, cls, kw):
     ],
 )
 def test_trainer_recharges_a_supplied_optimizers_own_state(opt, supplied, raises):
-    """Two 8 Mi tensors staged whole: centered RMSprop with momentum keeps 96 MiB where AdamW keeps 64."""
     mp, _, auto = opt
     assert _load(mp, auto, True, 2) == "ddp"
     model = torch.nn.Linear(4, 4)
@@ -420,7 +403,6 @@ def test_trainer_recharges_a_supplied_optimizers_own_state(opt, supplied, raises
 
 
 def test_trainer_init_reads_a_positional_optimizer():
-    """The Trainer.__init__ wrapper binds `optimizers` passed by position (native_fsdp2_trainer_init_arguments)."""
     import ast
     import inspect
 
@@ -453,12 +435,11 @@ _SHIM_PAGED = type("PagedAdamW8bit", (torch.optim.AdamW,), {"_unsloth_state_not_
         (torch.optim.AdamW, "custom:chunked"),
         ((torch.optim.AdamW, {"lr": 1e-3}), "custom:chunked"),
         (type("PagedAdamW", (torch.optim.AdamW,), {}), "custom"),  # a bitsandbytes Paged* class
-        ((torch.optim.AdamW, {"is_paged": True}), "custom"),  # bnb.optim.AdamW(is_paged = True)
+        ((torch.optim.AdamW, {"is_paged": True}), "custom"),
         (_SHIM_PAGED, "custom:chunked"),
         ((_SHIM_PAGED, {"is_paged": True}), "custom:chunked"),
     ],
 )
 def test_supplied_paged_optimizer_gets_no_offload_credit(opt, supplied, want):
-    """offload_optimizer_state skips paged optimizers, also when supplied as a class with its kwargs."""
     _, _, auto = opt
     assert auto._custom_optim(supplied) == want

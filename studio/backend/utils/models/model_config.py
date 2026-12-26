@@ -7,6 +7,7 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass, replace as _dataclass_replace
+from types import SimpleNamespace
 from typing import Optional, Dict, Any
 from utils import gguf_names as _gguf_names
 from utils.paths.storage_roots import own_entry, within_account
@@ -1359,6 +1360,12 @@ _hub_model_info_scope: ContextVar[Optional[_HubModelInfoScope]] = ContextVar(
     "hub_model_info_scope", default = None
 )
 
+_commit_listings: ContextVar[Optional[Dict[tuple, frozenset]]] = ContextVar(
+    "hub_commit_listings", default = None
+)
+# The Hub cuts model_info's file list at 100,000; only a list up to this cap proves a file absent.
+_MAX_COMPLETE_LISTING = 50_000
+
 
 # Bound the Hub lookup so a DNS-dead session fails fast to the cache instead of hanging on retries.
 _HUB_MODEL_INFO_TIMEOUT = 15.0
@@ -1414,7 +1421,30 @@ def _hub_model_info(
 
     if scope is not None:
         scope[key] = (info, rejected)
+    listings, files = _commit_listings.get(), getattr(info, "siblings", None)
+    if listings is not None and files and len(files) <= _MAX_COMPLETE_LISTING:
+        listings[(*key, getattr(info, "sha", None))] = frozenset(file.rfilename for file in files)
     return info
+
+
+def keep_commit_listings() -> None:
+    """Keep this request's listings for ``commit_listing``; which commit is current is for the caller to ask."""
+    _commit_listings.set({})
+
+
+def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[frozenset]:
+    return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
+
+
+def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    if getattr(info, "sha", None) != commit:
+        return []
+    sizes = {sibling.rfilename: sibling.size for sibling in info.siblings or ()}
+    if not all(isinstance(sizes.get(path), int) for path in paths):
+        return []
+    return [SimpleNamespace(path = path, size = sizes[path]) for path in paths]
 
 
 def read_hub_model_info_ahead(repo_id: str, hf_token: HfTokenArg) -> Optional[threading.Thread]:

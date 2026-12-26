@@ -108,6 +108,15 @@ def _refusal(root, what):
             f"Unsloth: `{what}` is not supported on a tensor parallel x native FSDP2 model yet; save the adapter "
             "(model.save_pretrained or save_tp_adapter, on every rank) and run it on one GPU."
         )
+    if what not in ("generate", "for_inference"):
+        from .ep_native import is_expert_parallel
+        if is_expert_parallel(
+            root
+        ):  # the experts stay split: ep_native gathers an adapter save itself
+            return (
+                f"Unsloth: `{what}` is not supported under expert parallel with tensor parallel; save the adapter "
+                "(model.save_pretrained on every rank) and run it on one GPU."
+            )
     if any(tpn._is_dtensor(p) and p.device_mesh.ndim != 1 for p in root.parameters()):
         return f"Unsloth: `{what}` supports 1-D tensor parallel meshes only."
     return None
@@ -230,7 +239,17 @@ def _full_params4bit(weight, base, group, device, keep):
         absmax = _gather_cat(
             state.absmax.float().view(out_local, in_local // blocksize), dim, group, tp
         )
-    if kv:
+    head_rows = getattr(weight, "_unsloth_tp_head_rows", None)
+    if head_rows is not None:  # a head held by several ranks: any copy
+        rows = torch.cat(head_rows).to(codes.device)
+
+        def whole(t):
+            return t.new_empty((sum(parts),) + tuple(t.shape[1:])).index_copy_(0, rows, t)
+
+        codes = whole(codes)
+        absmax = None if absmax is None else whole(absmax)
+        tp = 1
+    elif kv:
         # Replicated key / value heads: tp / num_key_value_heads consecutive ranks hold the same head's rows.
         step = tp // (sum(parts) // out_local)
         codes = torch.cat(codes.split(out_local)[::step])
@@ -515,7 +534,10 @@ def _switch_to_one_gpu(root, replica):
                 replica.set(p, "forward", p.__dict__["_unsloth_tp_prior_forward"])
             if "_unsloth_tp_local" in p.__dict__:
                 replica.set(p, "_unsloth_tp_local", tpn._MISSING)
+    left = {id(b) for b in plan.moe_expert_parallel} if plan is not None else ()
     for block in plan.moe_blocks if plan is not None else ():
+        if id(block) in left:
+            continue  # expert parallel keeps routing to every rank's experts
         replica.set(block, "_unsloth_tp_gathered", True)  # replicated MoE: no tp average
         shard = block.__dict__.get("_unsloth_tp_expert_shard")
         for module, key, value in shard.full_attrs if shard is not None else ():

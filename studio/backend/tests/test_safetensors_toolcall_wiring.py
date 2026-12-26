@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drives the tool-injection seam with fakes, so the whole agentic chain runs without torch or mlx."""
-
 from core.inference.chat_template_helpers import apply_chat_template_for_generation
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
 
@@ -26,8 +24,6 @@ TOOL_RESULT = "Paris: sunny, 22C"
 
 
 class RecordingTokenizer:
-    """Records the tools handed to apply_chat_template; a silent drop would leave tools_seen as None."""
-
     def __init__(self):
         self.tools_seen: list = []
         self.call_count = 0
@@ -46,7 +42,7 @@ class RecordingTokenizer:
 
 
 class StubExecutor:
-    """Stub executor records calls and returns a fixed result, so no real tool side effect can run."""
+    """No real tool side effect can run."""
 
     def __init__(self, result: str):
         self.result = result
@@ -82,8 +78,6 @@ def _tool_names(tools):
 
 
 def test_backend_seam_injects_tools_and_drives_full_tool_loop():
-    """The shared backend seam forwards tools into the chat template, and the loop parses the call,
-    dispatches it once, feeds the result back, and re-enters generation for the final answer."""
     tok = RecordingTokenizer()
     executor = StubExecutor(TOOL_RESULT)
     turns = iter([TOOL_CALL_TEXT, FINAL_ANSWER])

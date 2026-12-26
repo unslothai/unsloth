@@ -13,7 +13,7 @@
 from unsloth_zoo.utils import Version
 from importlib.metadata import version as importlib_version
 from unsloth_zoo.hf_utils import dtype_from_config, HAS_TORCH_DTYPE
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from unsloth_zoo.llama_cpp import (
     convert_to_gguf,
     quantize_gguf,
@@ -52,7 +52,7 @@ import torch
 import os
 import json
 import shutil
-import pickle
+import tempfile
 import gc
 import time
 import contextvars
@@ -105,6 +105,7 @@ from .models._utils import (
     RESIDUAL_INIT_LORA_WEIGHTS,
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
+    map_through_disk,
 )
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -2232,8 +2233,11 @@ def unsloth_save_model(
     if IS_KAGGLE_ENVIRONMENT:
         temporary_location = os.path.join(KAGGLE_TMP, temporary_location)
 
-    if not os.path.exists(temporary_location):
-        os.makedirs(temporary_location)
+    # Scratch goes inside the folder, not beside it: the folder may be a mount on another disk.
+    scratch_parent = os.path.abspath(temporary_location)
+    os.makedirs(scratch_parent, exist_ok = True)
+    scratch = tempfile.TemporaryDirectory(dir = scratch_parent)
+    temporary_location = scratch.name
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
@@ -2302,16 +2306,7 @@ def unsloth_save_model(
             else:
                 logger.warning_once("\nWe will save to Disk and not RAM now.")
                 filename = os.path.join(temporary_location, f"{name}.pt")
-                torch.save(
-                    W,
-                    filename,
-                    pickle_module = pickle,
-                    pickle_protocol = pickle.HIGHEST_PROTOCOL,
-                )
-                # weights_only = True weirdly fails.
-                state_dict[name] = torch.load(
-                    filename, map_location = "cpu", mmap = True, weights_only = False
-                )
+                state_dict[name] = map_through_disk(W, filename)[0]
         for item in LLAMA_LAYERNORMS:
             try:
                 state_dict[f"model.layers.{j}.{item}.weight"] = eval(f"layer.{item}.weight.data")
@@ -2498,7 +2493,10 @@ def unsloth_save_model(
     clean_gpu_cache()
     gc.collect()
 
-    shutil.rmtree(temporary_location, ignore_errors = True)
+    with suppress(OSError):  # `ignore_cleanup_errors` needs Python 3.10
+        scratch.cleanup()
+    with suppress(OSError):  # not empty: another run uses it
+        os.rmdir(scratch_parent)
 
     _collect_garbage(before = clean_gpu_cache)
     return save_directory, username
@@ -2598,6 +2596,14 @@ def _transformers_exceeds_llm_compressor_ceiling(transformers_version = None):
         return False, str(transformers_version)
 
 
+# What saves the same model without llm-compressor, for the messages that refuse an export.
+_WITHOUT_LLM_COMPRESSOR = (
+    'This works here instead: model.save_pretrained_merged("model", tokenizer, save_method = "merged_16bit"), '
+    'the same call with save_method = "torchao_fp8" for FP8, or '
+    'model.save_pretrained_gguf("model", tokenizer, quantization_method = "q8_0").'
+)
+
+
 # A caller (Unsloth Studio) can point this at an llm-compressor-main shadow (transformers>=5.9 over the existing torch); the subprocess then uses it and the ceiling check is bypassed.
 _COMPRESSED_QUANTIZE_PYTHONPATH_ENV = "UNSLOTH_COMPRESSED_QUANTIZE_PYTHONPATH"
 
@@ -2632,14 +2638,14 @@ def _llm_compressor_missing_error(*, autoinstall_disabled: bool) -> str:
             "\nOr drop install_missing_dependencies=False to let Unsloth install the pinned "
             "package into this interpreter."
         )
-    return message
+    return f"{message}\n{_WITHOUT_LLM_COMPRESSOR}"
 
 
 def _llm_compressor_imports_in_subprocess():
     """True only if a fresh interpreter, launched like the export's quantize runner, imports an llm-compressor inside _LLM_COMPRESSOR_SPEC."""
-    # sys.path[0] as `python _compressed_quantize.py` sets it; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
+    # As _compressed_quantize.py, which takes its own folder off sys.path; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
     probe = (
-        f"import sys; sys.path[0] = {os.path.dirname(os.path.abspath(__file__))!r}\n"
+        "import sys; sys.path[:1] = [] if sys.path[0] == '' else sys.path[:1]\n"
         "import llmcompressor\n"
         "from llmcompressor import oneshot\n"
         "from llmcompressor.modifiers.quantization import QuantizationModifier\n"
@@ -2740,7 +2746,8 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
             f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
-            "(pin torch and transformers to your current versions to avoid upgrading them)."
+            "(pin torch and transformers to your current versions to avoid upgrading them).\n"
+            f"{_WITHOUT_LLM_COMPRESSOR}"
         )
     cmd = [*installer, _LLM_COMPRESSOR_SPEC]
     pillow = _pillow_version()
@@ -2758,7 +2765,7 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
             f"    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
             f"or, if pip is available:\n    {sys.executable} -m pip install '{_LLM_COMPRESSOR_SPEC}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them).\n"
-            f"Underlying error: {e}"
+            f"Underlying error: {e}\n{_WITHOUT_LLM_COMPRESSOR}"
         )
     finally:
         if cpath is not None:
@@ -6429,11 +6436,15 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._fp8_adapter import ADAPTER_BASE_RECORD
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
-    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
-    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
+    for name in _LORA_ADAPTER_FILES + (
+        ADAPTER_GGUF_RECORD,
+        ADAPTER_BASE_RECORD,
+        "mtp_head.safetensors",
+    ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -7440,7 +7451,9 @@ def _lora_base_model_id(model):
         base = getattr(cfg, "base_model_name_or_path", None)
     if not base:
         base = getattr(getattr(model, "config", None), "_name_or_path", None)
-    return os.fspath(base) if base else ""
+    from ._fp8_adapter import original_model_name
+
+    return os.fspath(original_model_name(model, base)) if base else ""
 
 
 # Upstream Unsloth GGUF repos ship a calibration imatrix under one of these names; the GGUF one is suffixed .gguf_file so the Hub does not list it as a model, and renamed locally.
@@ -10923,6 +10936,14 @@ def _parameter_homes(model):
     return [homes.get(id(p), p.device) for p in model.parameters()]
 
 
+def _model_to_ram(model):
+    try:
+        from unsloth_zoo.host_copy import model_to_ram
+    except ImportError:  # an older unsloth_zoo
+        return model.to("cpu")
+    return model_to_ram(model)
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -10951,7 +10972,7 @@ def _offload_model_for_quantize_subprocess(model):
                 )
             remove_hook_from_submodules(root)
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 # The move failed after the hooks came off, so re-dispatch and leave the model usable rather than hookless and half-moved across CPU/GPUs.
                 _restore_model_after_quantize_subprocess(model, ("dispatch", dict(device_map)))
@@ -10965,7 +10986,7 @@ def _offload_model_for_quantize_subprocess(model):
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
             device = homes[0]
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 _restore_model_after_quantize_subprocess(model, ("device", device))
                 return None
@@ -11085,16 +11106,20 @@ def _unsloth_save_compressed_tensors(
 
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
-    if _shadow_pythonpath is None:
-        install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge.
-        _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
-        if _exceeds:
+    _own_pythonpath = None
+    _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
+    if _shadow_pythonpath is None and _exceeds:
+        # Transformers 5: llm-compressor comes from its own folder, so nothing is installed here.
+        from .utils.llm_compressor_folder import child_pythonpath, llm_compressor_folder
+
+        _folder, _problem = llm_compressor_folder(_tf_ver, install_missing_dependencies)
+        if _problem:
             raise RuntimeError(
-                f"Unsloth: FP8/FP4 compressed-tensors export is not available for this model. It runs "
-                f"under transformers {_tf_ver}, but llm-compressor supports transformers "
-                f"<= {_LLM_COMPRESSOR_MAX_TRANSFORMERS}. Export to GGUF or 16-bit instead."
+                f"Unsloth: this FP8/FP4 export {_problem}. {_WITHOUT_LLM_COMPRESSOR}"
             )
+        _own_pythonpath = child_pythonpath(_folder)
+    elif _shadow_pythonpath is None:
+        install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
         if not _scheme_is_available(scheme):
             try:
                 import transformers as _tf
@@ -11263,6 +11288,8 @@ def _unsloth_save_compressed_tensors(
         # Clean PYTHONPATH means shadow only: torch still comes from site-packages while transformers 5.x and llm-compressor main come from the shadow, and dropping the inherited PYTHONPATH removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
+        elif _own_pythonpath:
+            env["PYTHONPATH"] = _own_pythonpath
 
         print(
             f"Unsloth: Quantizing the merged model to {scheme} with llm-compressor "

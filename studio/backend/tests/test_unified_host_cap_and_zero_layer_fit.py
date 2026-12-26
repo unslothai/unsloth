@@ -272,8 +272,7 @@ def test_vulkan_shared_rows_never_take_the_carve_out(monkeypatch):
     assert backend._unified_host_available_mib(rocm_apu = True) == 96 * 1024
 
 
-# A 128 GB Strix Halo with 96 GB set aside for the GPU in the BIOS: the OS sees about 32 GB, and
-# ggml-vulkan's free reading for an iGPU sums every heap, so it carries the carve-out too.
+# A Vulkan iGPU's free reading includes the BIOS carve-out.
 CARVE_OUT_POOL = 110_000
 OS_RAM = 32 * 1024
 OS_AVAIL = 22 * 1024

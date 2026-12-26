@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Behavioural difference between calling `model.train()` every micro-step and asserting
-train mode once, which is the only thing that can make that optimisation unsafe.
-"""
-
 import copy
 
 import pytest
@@ -18,8 +14,6 @@ needs_helper = pytest.mark.skipif(HELPER is None, reason = "base tree: no _unslo
 
 
 class _Tree(nn.Module):
-    """Root with a deep child, so a submodule can be flipped on its own."""
-
     def __init__(self):
         super().__init__()
         self.block = nn.Sequential(nn.Linear(4, 4), nn.Dropout(0.5))
@@ -29,8 +23,6 @@ class _Tree(nn.Module):
 
 
 class _Wrapper(nn.Module):
-    """DDP shape: `training_step` gets this, other code holds `.module`."""
-
     def __init__(self, inner):
         super().__init__()
         self.module = inner
@@ -75,7 +67,6 @@ def test_marker_is_not_in_state_dict_and_does_not_survive_a_fresh_module():
 
 
 def test_reference_submodule_only_eval_is_repaired_by_stock_train():
-    """What the stock per-micro-step `model.train()` does. Passes on both arms."""
     m = _Tree()
     m.train()
     m.block[1].eval()
@@ -86,7 +77,7 @@ def test_reference_submodule_only_eval_is_repaired_by_stock_train():
 
 @needs_helper
 def test_submodule_only_eval_is_NOT_repaired_by_the_helper():
-    """Documented semantic change: a submodule flipped to eval on its own keeps that mode."""
+    """Intended: a submodule flipped to eval on its own keeps that mode."""
     m = _Tree()
     HELPER(m)
     m.block[1].eval()
@@ -111,8 +102,7 @@ def test_reference_wrapper_inner_eval_is_repaired_by_stock_train():
     reason = "the wrappee check repairs this; kept to document what it repairs",
 )
 def test_wrapper_inner_eval_is_permanently_stale_under_the_helper():
-    """A wrapper's own `.training` never flips when the module inside it is eval'd, so a
-    root-flag check strands the whole model in eval for the rest of the run."""
+    """A wrapper's .training stays True when its inner module is eval'd."""
     inner = _Tree()
     w = _Wrapper(inner)
     HELPER(w)
@@ -145,8 +135,7 @@ needs_fix = pytest.mark.skipif(WRAPPEE_CHECK is None, reason = "tree without the
 
 @needs_fix
 def test_wrapper_inner_eval_is_repaired_once_wrappees_are_checked():
-    """DDP + eval_strategy: evaluation_loop evals `self.model`, training_step gets
-    `self.model_wrapped`."""
+    """DDP + eval_strategy evals self.model, but training_step gets self.model_wrapped."""
     inner = _Tree()
     w = _Wrapper(inner)
     HELPER(w)

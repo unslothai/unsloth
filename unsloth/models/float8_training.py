@@ -680,6 +680,7 @@ def int8_lora_disabled() -> bool:
 # Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
+_INT8_LORA_AUTO_FP8_MEASURED = "RTX 5060 Ti 1.4x at Qwen3-1.7B"
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
 # Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
 # faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
@@ -1365,8 +1366,11 @@ def _probe_first_token(model):
         return None
     if count < _INT8_SPIKE_MIN_BLOCKS:
         return {}
-    if _parallel_layout_requested() or any(
-        hasattr(p, "placements") or p.is_meta for p in model.parameters()
+    sharded = _tensor_parallel_shards(
+        model
+    )  # its forward runs over the shards, on every rank at once
+    if (_parallel_layout_requested() and not (sharded and _tensor_parallel_alone())) or any(
+        p.is_meta or (hasattr(p, "placements") and not sharded) for p in model.parameters()
     ):
         return None
     ids = _first_token_ids(model, embedding.weight.shape[0])
@@ -1823,8 +1827,8 @@ def int8_lora_auto_expected(
             return False
         if full_finetuning or qat_scheme is not None or fast_inference:
             return False
-        # int8_lora_from_env ignores an explicit request under a parallel layout too.
-        if _parallel_layout_requested():
+        # int8_lora_from_env ignores an explicit request under a parallel layout too, tensor parallel aside.
+        if _parallel_layout_requested() and not (explicit and _tensor_parallel_alone()):
             return False
         index = torch.cuda.current_device() if device is None else int(device)
         if explicit or int8_lora_requested():
@@ -1917,6 +1921,18 @@ def _parallel_layout_requested() -> bool:
         from .tp_env import env_layout
         from .ep_native import ep_env_size
         return env_layout() is not None or ep_env_size() > 1
+    except Exception:
+        return False
+
+
+def _tensor_parallel_alone() -> bool:
+    """tp (with or without dp / cp): its shards take the int8 base (_enable_tp_fp8_lora)."""
+    try:
+        from .ep_native import ep_env_size
+        from .tp_env import env_layout
+
+        layout = env_layout()
+        return layout is not None and layout.tp > 1 and layout.pp == 1 and ep_env_size() <= 1
     except Exception:
         return False
 
@@ -2037,6 +2053,9 @@ def _fp8_linear_to_16bit(module, dtype):
             forward = module.__dict__.get("forward")
             if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
                 del module.__dict__["forward"]
+            hooked = module.__dict__.get("_old_forward")
+            if getattr(hooked, "__name__", None) == "_float8_tensor_linear_forward":
+                module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
         elif block is not None:
             dense = _blockwise_weight_dequant_any_shape(
                 module.weight, module.weight_scale_inv, [int(block[0]), int(block[1])], dtype
@@ -2186,6 +2205,14 @@ def int8_lora_from_env(
                 "only if the int8 weights plus that step's memory fit on the GPU (the 4-bit weights then wait in "
                 "host RAM); else training stays 4-bit. UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps 4-bit."
             )
+        elif _fp8_base_convertible(model):
+            print(
+                f"Unsloth: {name}: this FP8 checkpoint does not stay FP8: LoRA's frozen base trains in int8 "
+                f"(rotated, int32 accumulation), measured faster than FP8 ({_INT8_LORA_AUTO_FP8_MEASURED}) and "
+                f"than bfloat16 ({_INT8_LORA_AUTO_MEASURED}). A 16-bit copy of its layers, about "
+                f"{_linear_master_bytes(model, True) / 2**30:.1f} GB, waits in host RAM and moves to the GPU after training. "
+                "UNSLOTH_LORA_BASE_INT8=0 with use_exact_model_name = True keeps FP8."
+            )
         else:
             print(
                 f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
@@ -2206,8 +2233,8 @@ def int8_lora_from_env(
         why = "full finetuning trains the base weight"
     elif qat_scheme is not None:
         why = f"qat_scheme = {qat_scheme!r} fake-quantizes the base weight"
-    elif _parallel_layout_requested():
-        why = "tensor / pipeline / expert parallel runs keep the frozen base in 16 bit"
+    elif _parallel_layout_requested() and not _tensor_parallel_alone():
+        why = "pipeline / expert parallel runs keep the frozen base in 16 bit"
     else:
         kind = _loaded_base_kind(model)
         if kind == "quantized" and _fp8_base_convertible(model):
@@ -2573,9 +2600,11 @@ def _block_swapped_modules(model) -> set:
         swapper = module.__dict__.get("_unsloth_block_swap")
         if swapper is None or not isinstance(module, torch.nn.ModuleList):
             continue
+        from .gguf_packed import _modules_and_shards
+
         for index in getattr(swapper, "indices", ()) or ():
             if 0 <= index < len(module):
-                out.update(id(m) for m in module[index].modules())
+                out.update(id(m) for m in _modules_and_shards(module[index]))
     return out
 
 
@@ -3311,6 +3340,87 @@ def _int8_fp8_bases(model, kernels, is_hp, tower_skips):
     return bases
 
 
+def _tensor_parallel_shards(model) -> bool:
+    import sys
+    tp_native = sys.modules.get("unsloth.models.tp_native")
+    return tp_native is not None and tp_native.is_tensor_parallel(model)
+
+
+def _tensor_parallel_pending() -> bool:
+    """UNSLOTH_TP_SIZE cuts this model after get_peft_model (models/tp_env.py)."""
+    try:
+        from .tp_env import env_layout
+        layout = env_layout()
+        return layout is not None and layout.tp > 1
+    except Exception:
+        return False
+
+
+def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
+    """fp8 / int8 LoRA bases on a tensor parallel model: each rank quantizes its own shard of every projection and
+    runs the one-GPU kernels on it. Column shards keep whole rows and see whole input tokens; row shards see their
+    part of each token, so its scale is that part's own (never coarser than the whole token's)."""
+    from .tp_native import lora_base_stand_in
+
+    int8 = is_int8_lora_recipe(recipe)
+    owner = _fp8_lora_owner(model)
+    swapped = _block_swapped_modules(model)
+    exact = int8_exact_linears(model) if int8 else ()
+    converted, skipped, kept = [], {}, []
+    bases = []
+    for name, module in model.named_modules():
+        if not hasattr(module, "lora_A") or "_unsloth_tp_style" not in module.__dict__:
+            continue
+        if is_hp(module.base_layer, name + ".base_layer") or is_hp(module, name):
+            skipped[name] = "high precision layer"
+            continue
+        if id(module) in swapped:
+            skipped[name] = "block-swapped layer"
+            continue
+        if id(module.base_layer) in exact:
+            skipped[name] = "it writes the first token's largest activation"
+            kept.append(id(module.base_layer))
+            continue
+        local = lora_base_stand_in(module)
+        why = "its base is not a frozen 16-bit shard" if local is None else None
+        if why is None and "_unsloth_fp8_lora" not in local.__dict__:
+            why = kernels.eligible_base(local)
+            if why is None and not allow_cpu:
+                device = local.weight.device
+                if device.type != "cuda":
+                    why = f"weight on {device}"
+                elif int8:
+                    why = kernels._device_refusal(device)
+                elif _is_rocm_torch(torch) or torch.cuda.get_device_capability(device) < (8, 9):
+                    why = "no fp8 GEMM on this GPU"
+        if why is not None:
+            skipped[name] = why
+            continue
+        attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
+        attach(local, offload = False)
+        bases.append(local)
+        converted.append(name)
+    owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(bases)
+    owner.__dict__.pop(_PARTLY_RESTORED, None)
+    _record_engagement(model, recipe, len(converted), detail = {"tensor parallel": True})
+    if kept:
+        report_int8_exact_linears(model, kept)
+    if _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base shards"):
+        print(
+            f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on this rank's shards of {len(converted)} Linear layers."
+        )
+    else:
+        print(
+            f"Unsloth: {'the int8 LoRA base' if int8 else 'float8_training with LoRA'} found no eligible shards"
+            + (f" ({next(iter(skipped.values()))})" if skipped else "")
+            + "; training stays in 16 bit."
+        )
+    if converted and getattr(model, "_unsloth_block_compile_installed", False):
+        from ._block_compile import patch_block_compile
+        patch_block_compile(model)
+    return converted
+
+
 def enable_fp8_lora(
     model,
     recipe = None,
@@ -3379,6 +3489,10 @@ def _enable_fp8_lora(
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
             _require_engagement(recipe, 0, f"hidden size {hidden} below {floor}")
             return []
+    if _tensor_parallel_shards(model):
+        return _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu)
+    if _tensor_parallel_pending():
+        return []  # called again on the shards, right after tensor parallel cuts the model
     tower_skips = _int8_tower_skips(model) if int8 else ()
     exact = int8_exact_linears(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None

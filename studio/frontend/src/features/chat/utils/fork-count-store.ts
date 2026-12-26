@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** One fork-count fetch per thread, shared by every badge, instead of one per message. */
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   getThreadForkCounts,
@@ -10,7 +9,7 @@ import { isThreadIncognito } from "./chat-history-storage";
 
 export const FORK_COUNT_REFRESH_DEBOUNCE_MS = 300;
 
-// Max-wait ceiling: streaming fires the history event per chunk, starving a pure debounce.
+// Streaming fires the history event per chunk, starving a pure debounce.
 export const FORK_COUNT_REFRESH_MAX_WAIT_MS = 2000;
 
 type Counts = ReadonlyMap<string, number>;
@@ -25,14 +24,13 @@ type Entry = {
 
 const entries = new Map<string, Entry>();
 let pendingRefresh: ReturnType<typeof setTimeout> | null = null;
-// Not restarted by later events, which makes it a ceiling rather than a second debounce.
 let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let listening = false;
 
 async function refresh(threadId: string): Promise<void> {
   const entry = entries.get(threadId);
   if (!entry) return;
-  // Temporary chats cannot have forks; the row decides that, not the `__LOCALID_` prefix.
+  // The row decides incognito, not the `__LOCALID_` prefix.
   if (isThreadIncognito(threadId)) return;
   const seq = ++entry.seq;
   let counts: Counts;
@@ -63,7 +61,6 @@ function runRefresh(): void {
 }
 
 function onHistoryUpdated(): void {
-  // Clear and reschedule: a leading-edge throttle would refetch every window during streaming.
   if (pendingRefresh) clearTimeout(pendingRefresh);
   pendingRefresh = setTimeout(runRefresh, FORK_COUNT_REFRESH_DEBOUNCE_MS);
   if (!maxWaitTimer) {

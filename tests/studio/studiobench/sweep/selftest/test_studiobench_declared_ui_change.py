@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`--declared-ui-change` excuses a rendering difference and nothing else.
-
-A PR that says it changes the screen (#13402 renamed the composer's Code toggle to Tools) should not
-fail the parity gate for doing so, but the same exit code also carries "a control could not be
-operated on one build" and "an action's own assertion failed on one build". Those are the head build
-behaving differently, which a label about the screen does not excuse.
-"""
+"""`--declared-ui-change` excuses rendering differences only, never behaviour differences."""
 
 from __future__ import annotations
 
@@ -89,7 +83,6 @@ def test_the_same_film_with_both_assertions_passing_is_clean(tmp_path):
 
 
 def _every_action_differs(tmp_path: Path) -> Path:
-    """A wrapper change: every action renders differently on head, in both repetitions."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -117,7 +110,6 @@ def _windowed_film(
     head_visible: str,
     head_root: str = "thread",
 ) -> Path:
-    """`settings` on a windowed treatment arm (no structural verdict), its visible region as given."""
     from tests.studio.studiobench.sweep.selftest.test_studiobench_windowed_parity import _capture
 
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
@@ -187,7 +179,7 @@ def test_a_declared_visible_change_on_every_pair_is_still_a_decided_run(tmp_path
 
 
 def test_a_visible_pair_the_digest_calls_not_comparable_still_gets_its_evidence(tmp_path):
-    """The verdict's own plan picks the pair, not the structural verdict (different root_kind here)."""
+    """The differing root_kind keeps the structural verdict from being `not_applicable`."""
     from tests.studio.studiobench.sweep import parity_shots as S
 
     result = U.shards_of(str(_windowed_film(tmp_path, "result", "HEAD", head_root = "body")))

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AsyncGRPO / AsyncDistillation merged weight sync with offloaded layers. TRL builds its manifest from, and
-streams, the model's parameters; BlockSwap leaves zero-size placeholders on evicted layers between forwards,
-so a dense model's sync sent vLLM empty weights. Only the packed GGUF case used to be refused."""
-
 import types
 
 import pytest
@@ -24,7 +20,7 @@ def _trainer(lora_sync = False, fsdp = False):
 
 def _block_swapped():
     model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4))
-    # What an evicted BlockSwap layer looks like between forwards.
+    # An evicted BlockSwap layer.
     model[1].weight.data = torch.empty(0)
     model[1]._unsloth_block_swap = object()
     return model
@@ -49,7 +45,7 @@ def test_dense_meta_offloaded_merged_sync_is_refused():
 
 
 def test_dense_fsdp_meta_rank_is_left_to_trl():
-    # FSDP cpu_ram_efficient_loading: non-rank-0 weights stay meta until prepare() syncs them from rank 0.
+    # FSDP cpu_ram_efficient_loading keeps non-rank-0 weights meta until prepare().
     trainer = _trainer(fsdp = True)
     rl._async_grpo_gguf_merged_sync(trainer, nn.Sequential(nn.Linear(4, 4, device = "meta")))
     assert not hasattr(trainer, "_streaming_iter")
