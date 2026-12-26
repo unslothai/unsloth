@@ -24,6 +24,8 @@ __all__ = [
 
 # config.model_type -> the attention class that refuses packed rows, for a model that is not built yet.
 QWEN4_MODEL_TYPES = {
+    "qwen4": "Qwen4TextAttention",
+    "qwen4_text": "Qwen4TextAttention",
     "qwen4_moe": "Qwen4MoeTextAttention",
     "qwen4_moe_text": "Qwen4MoeTextAttention",
     "qwen4_exp": "Qwen4ExpTextAttention",

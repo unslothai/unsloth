@@ -62,6 +62,8 @@ _PP_MOE_AUX_WRAPPERS = (
 )
 _PP_MOE_AUX_FAMILIES = (
     "Qwen3MoeForCausalLM",
+    "Qwen3_5MoeForCausalLM",
+    "Qwen3NextForCausalLM",
     "Qwen4ExpForCausalLM",
     "Qwen4MoeForCausalLM",
     # OLMoE, Qwen2-MoE and GraniteMoE record router logits from transformers 5.x on.
@@ -84,6 +86,7 @@ _PP_MOE_NO_AUX_FAMILIES = (
     "Inkling2ForConditionalGeneration",
     "Inkling2LoopForCausalLM",
     "Inkling2LoopForConditionalGeneration",
+    "MuseSparkForConditionalGeneration",
     "NemoChonkForCausalLM",
 )
 _ADAPTER_COMPOSED = "Unsloth: pipeline parallelism over {} runs on a pp-only mesh; pp x dp / pp x tp is not supported yet."
@@ -104,6 +107,12 @@ _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attent
 # These layers keep state across tokens inside one layer, never across layers, so any cut is safe.
 _PP_HYBRID_FAMILIES = {
     "NemoChonkForCausalLM": {"linear_attention"},
+    "Qwen4ForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
+    "Qwen4ForConditionalGeneration": {
+        "linear_attention",
+        "qwen_sparse_attention",
+        "indexed_attention",
+    },
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
     "Qwen4ExpForConditionalGeneration": {
         "linear_attention",
@@ -118,7 +127,9 @@ _PP_HYBRID_FAMILIES = {
     },
     "Qwen3_5ForCausalLM": {"linear_attention"},
     "Qwen3_5ForConditionalGeneration": {"linear_attention"},
+    "Qwen3_5MoeForCausalLM": {"linear_attention"},
     "Qwen3_5MoeForConditionalGeneration": {"linear_attention"},
+    "Qwen3NextForCausalLM": {"linear_attention"},
 }
 _MEDIA_CONFIG_KEYS = ("vision_config", "audio_config", "speech_config")
 _MEDIA_INPUTS = ("pixel", "image", "video", "audio", "input_features", "speech")
