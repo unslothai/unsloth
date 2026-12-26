@@ -2208,8 +2208,7 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
-# Qwen-Image files with a speed LoRA already inside ("..._lightning_4steps_v1.0"): the name states the steps, and
-# they run without guidance. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
+# Speed-LoRA files run at guidance 1.0. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
 _FEW_STEP_ROWS = frozenset(
     {"qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"}
 )

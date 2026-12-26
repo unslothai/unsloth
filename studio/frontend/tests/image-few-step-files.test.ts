@@ -9,7 +9,6 @@ import { defaultsFor, defaultsKeyFor } from "../src/features/images/image-genera
 const EDIT = "lightx2v/Qwen-Image-Edit-2511-Lightning";
 const T2I = "lightx2v/Qwen-Image-2512-Lightning";
 
-// Same rows as backend tests/test_generation_defaults_few_step_files.py.
 const FILES: Array<[string, string, number, number]> = [
   [EDIT, "qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors", 4, 1],
   [EDIT, "qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors", 8, 1],

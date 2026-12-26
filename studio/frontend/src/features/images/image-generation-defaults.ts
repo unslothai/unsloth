@@ -99,7 +99,6 @@ export function stepsSliderMax(modelDefault: number, current: number): number {
   return Math.min(STEPS_REQUEST_MAX, Number.isFinite(wanted) ? Math.ceil(wanted) : STEPS_SLIDER_MAX);
 }
 
-// Mirrors backend _named_steps: Qwen-Image files with a speed LoRA inside name their steps and run without guidance.
 const FEW_STEP_ROWS = new Set(["qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"]);
 const NAMED_STEPS = /(?:^|[^0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))/;
 

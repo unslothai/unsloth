@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image files with a speed LoRA inside run the steps their name states, without guidance."""
-
 import pytest
 
 from core.inference import diffusion as d
@@ -16,7 +14,6 @@ FILES = [
     (T2I, "qwen_image_2512_fp8_e4m3fn_scaled_4steps_v1.0.safetensors", 4, 1.0),
     ("/models/x", "qwen-image-edit-2509-lightning-4steps-251115.safetensors", 4, 1.0),
     ("/models/x", "Qwen-Image-merged-8-step.safetensors", 8, 1.0),
-    # no steps named, a training step, or a family with a recipe of its own; image-few-step-files.test.ts asks the same
     (EDIT, "qwen_image_edit_2511_lightning_merge.safetensors", 40, 4.0),
     (EDIT, "qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors", 40, 4.0),
     (T2I, "qwen_image_2512_fp8_e4m3fn_scaled.safetensors", 50, 4.0),
