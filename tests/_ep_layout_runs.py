@@ -46,7 +46,7 @@ model, tok = FastModel.from_pretrained(
 from unsloth.models.tp_native import _holds_unapplied_shards
 cut = bool(_holds_unapplied_shards(model))  # only this rank's experts were read
 model = FastModel.get_peft_model(
-    model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
+    model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
 )
 from unsloth.models.ep_native import is_expert_parallel
@@ -61,7 +61,10 @@ if "tower" in mode and resume == "-":  # as after a run on images; a resumed run
         for n, p in model.named_parameters():
             if "vision" in n and "lora_B" in n:
                 p.fill_(0.25)
-seen, frozen = {}, {}
+seen, frozen, sums = {}, {}, []
+last = [m for n, m in model.named_modules() if n.endswith("model.norm")]
+if last:
+    last[0].register_forward_pre_hook(lambda m, a: sums.append(a[0].detach().double().abs().sum().item()))
 
 
 class Look(TrainerCallback):
@@ -121,7 +124,7 @@ if "logits" in mode:  # the trained model's, and in one process also those of th
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
-    cut = cut, wrapped = wrapped, tokens = sorted(tokens), logits = logits,
+    cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],

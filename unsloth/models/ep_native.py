@@ -1248,6 +1248,16 @@ def _ep_setup_plan(model, mesh, world):
             raise NotImplementedError(message)
         reasons = sorted({str(p) for _, p in kept})[:3]
         raise ValueError(f"Unsloth: expert parallel found no shardable MoE block ({reasons}).")
+    # Each tp rank sends its own copy of a token to per-expert modules: another mask per copy, so the ranks would diverge.
+    if share is not None and any(
+        isinstance(m, nn.Dropout) and m.p > 0
+        for b in listed
+        for m in b._modules["experts"].modules()
+    ):
+        raise NotImplementedError(
+            "Unsloth: lora_dropout on the experts is not supported under expert parallel with tensor parallel on "
+            "transformers 4.x. Use lora_dropout = 0, transformers 5, or ep without tp."
+        )
     return ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists
 
 

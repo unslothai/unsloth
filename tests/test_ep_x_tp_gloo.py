@@ -16,6 +16,7 @@ from _ep_layout_runs import (  # noqa: E402
     _needs_fused_experts,
     _PROBE,
     _close_adapter,
+    _launch,
     _router_loss,
     _run,
     _same_adapter,
@@ -221,6 +222,17 @@ def test_rows_are_kept_by_default_after_the_first_step(work):
     for a, b in zip(auto, sent):
         assert a["kept"] == {"kept": 2 * 3, "reused": 2 * 3}  # layers x the steps after the first
         assert a["loss"] == b["loss"] and a["norm"] == b["norm"]
+
+
+def test_expert_dropout_keeps_the_ranks_of_a_row_equal(work):
+    if not _fused_experts():
+        args = ["dropout", "1", "-", "loaded-dropout", _FAMILY]
+        codes, text = _launch(work, "dropout", 4, "ep=2,tp=2", args)
+        assert any(codes) and "lora_dropout on the experts is not supported" in text, text
+        return
+    ranks = _run(work, "dropout", 4, "ep=2,tp=2", mode = "loaded-dropout", family = _FAMILY)
+    assert len(ranks[0]["sums"]) >= 4 and ranks[0]["sums"] != ranks[2]["sums"]
+    assert ranks[0]["sums"] == ranks[1]["sums"] and ranks[2]["sums"] == ranks[3]["sums"]
 
 
 def test_a_token_part_and_its_inverse():
