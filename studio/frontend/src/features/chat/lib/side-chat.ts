@@ -66,7 +66,6 @@ const typedText = ({ content }: MessageLike) =>
 const messageText = (message: MessageLike) =>
   joined([filesText(message), typedText(message)]).trim();
 
-/** What `usual`, a cut `messageText`, still has of the typed text. */
 function typedLeft(message: MessageLike, usual: string): string {
   const files = filesText(message);
   const typed = typedText(message);
@@ -79,7 +78,6 @@ function typedLeft(message: MessageLike, usual: string): string {
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
-/** Errs high: short words cost a token per four letters and at least one, long ones, those with no vowel but a (codes, sequences) and Cyrillic one per two, spaces one per sixteen, rarer scripts, maths and emoji two a character, anything else (tabs too) one. */
 export function tokensAtMost(text: string): number {
   let tokens = text.length;
   for (const [run, latin = "", cyrillic = "", rare = "", spaces = ""] of text.matchAll(
@@ -92,7 +90,7 @@ export function tokensAtMost(text: string): number {
 // A 12-megapixel photo at 28 x 28 pixels a token. Most models take far less, but which one does is not known here.
 const PICTURE_TOKENS = 16_512;
 
-/** Tokens of messages, sent or saved. How long a clip or video is cannot be told, so one leaves no room. */
+/** Audio, video and files cannot be sized, so they count as Infinity. */
 export function sentTokens(value: unknown): number {
   if (typeof value === "string") return tokensAtMost(value);
   if (!value || typeof value !== "object") return 0;
@@ -102,7 +100,6 @@ export function sentTokens(value: unknown): number {
   return Object.values(value).reduce<number>((sum, part) => sum + sentTokens(part), 0);
 }
 
-/** The same context with its cut files as long as `tokens` allow: whole, or all cut to the same length. */
 export function withLongerFiles(
   context: ChatMessage[],
   messages: readonly MessageLike[],

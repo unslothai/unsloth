@@ -5036,7 +5036,6 @@ async function deepResearchRunSettings(
   };
 }
 
-// The tools' definitions and what the server adds to the system prompt.
 const SIDE_CONTEXT_RESERVE = 4_096;
 
 /** Tokens a side chat may spend on the main chat: the server drops the oldest turns first, and those are the main chat's. */
@@ -5079,15 +5078,14 @@ function sideContextTokens(
   // A strict server refuses a prompt that does not leave the reply all it may take.
   if (external && window) trigger = Math.min(trigger, window - (external.replyLimit ?? 0));
   let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
-  // Tool results come in behind the main chat.
   if (run.usesTools) taken += trigger / 3;
   // With one slot this reply waits for the others anyway, and then has the context to itself.
   if (!external && runtime.loadedParallelSlots !== 1) {
-    // Local replies running at once share the context, and one that does not fit waits for the other.
+    // Local replies share the context, so with another chat's run going, none is left.
     const running = Object.keys(useChatRuntimeStore.getState().localRunByThreadId);
     if (running.some((id) => id !== mainChat.threadId)) return 0;
     if (running.length > 0) {
-      // As _openai_llama_admission_tokens: each run keeps its reply limit, 1,024 without one, and with tools at least its share.
+      // As _openai_llama_admission_tokens: the reply limit if it fits the window, else 1,024; with tools, at least its share.
       const reply = maxTokens > 0 && maxTokens < loaded ? maxTokens : 1_024;
       const sent = mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]);
       const share = run.usesTools && runtime.loadedParallelSlots ? loaded / runtime.loadedParallelSlots : 0;
@@ -6174,7 +6172,7 @@ export function createOpenAIStreamAdapter(
               externalProvider,
             );
       if (options.side) {
-        // This turn's clip or video goes along outside the messages.
+        // A clip or video's length is unknown, so it leaves no room for longer files.
         const clip =
           findLatestUserAudioBase64(survivingMessages, !queuedRunSettings && !continuation) ||
           findLatestUserVideoBase64(survivingMessages);
