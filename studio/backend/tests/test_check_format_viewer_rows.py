@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+import io
 import json
 import time
 import types
@@ -58,7 +60,11 @@ FEATURES = {"instruction": STRING, "input": STRING, "output": STRING}
 def hub(monkeypatch):
     import httpx
     import huggingface_hub
+    import pyarrow as pa
+    import pyarrow.parquet as pq
 
+    shard_bytes = io.BytesIO()
+    pq.write_table(pa.Table.from_pylist(ROWS), shard_bytes)
     state = types.SimpleNamespace(
         calls = [],
         files = [*SHARDS, "README.md"],
@@ -67,7 +73,9 @@ def hub(monkeypatch):
         viewer_sha = "c1",
         status = 200,
         body = _body(ROWS, FEATURES, total = 500),
-        file_size = 50_000_000,
+        shard_data = shard_bytes.getvalue(),
+        range_status = 206,
+        content_range = None,
         streamed = ROWS,
         info_delay = 0.0,
     )
@@ -97,17 +105,6 @@ def hub(monkeypatch):
             state.calls.append(("list", token))
             return state.files
 
-        def get_paths_info(
-            self,
-            repo,
-            paths,
-            revision = None,
-            repo_type = None,
-            token = None,
-        ):
-            state.calls.append(("size", token))
-            return [types.SimpleNamespace(size = state.file_size)]
-
     def fake_get(
         url,
         params = None,
@@ -119,8 +116,23 @@ def hub(monkeypatch):
         return types.SimpleNamespace(
             status_code = state.status,
             headers = {"x-revision": state.viewer_sha},
-            content = json.dumps(state.body).encode(),
             json = lambda: state.body,
+        )
+
+    def fake_stream(method, url, *, headers, timeout, follow_redirects):
+        assert method == "GET"
+        state.calls.append(("range", url, headers))
+        size = int(headers["Range"].removeprefix("bytes=-"))
+        length = len(state.shard_data)
+        start = max(0, length - size)
+        content_range = state.content_range or f"bytes {start}-{length - 1}/{length}"
+        return nullcontext(
+            httpx.Response(
+                state.range_status,
+                headers = {"Content-Range": content_range},
+                content = state.shard_data[start:],
+                request = httpx.Request(method, url),
+            )
         )
 
     def fake_load(**kwargs):
@@ -129,6 +141,7 @@ def hub(monkeypatch):
 
     monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
     monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "stream", fake_stream)
     monkeypatch.setattr("datasets.load_dataset", fake_load)
     monkeypatch.setattr(row_counts, "start_hub_split_rows", lambda *a, **k: lambda: 500)
     monkeypatch.setattr(formatting, "refuse_unauthorized_dataset_preview", lambda *a, **k: None)
@@ -153,6 +166,10 @@ def test_identical_viewer_rows_replace_the_stream(hub):
     response = _check()
     assert not _streamed(hub)
     assert ("rows", "default", "train", {"Authorization": "Bearer hf_x"}) in hub.calls
+    _, shard_url, headers = next(call for call in hub.calls if call[0] == "range")
+    assert shard_url.endswith(f"/resolve/c1/{SHARDS[0]}")
+    assert headers["Authorization"] == "Bearer hf_x"
+    assert headers["Range"] == "bytes=-524288"
     hub.calls.clear()
     hub.status = 503
     assert _check() == response
@@ -165,7 +182,10 @@ def test_identical_viewer_rows_replace_the_stream(hub):
     [
         {"status": 401},
         {"viewer_sha": "older"},
-        {"file_size": 1000},
+        {"range_status": 200},
+        {"range_status": 416},
+        {"content_range": "bytes 0-100/200"},
+        {"shard_data": b"not a Parquet footer"},
         {"files": [*SHARDS, "data.py"]},
         {
             "card": {
@@ -197,6 +217,47 @@ def test_a_json_file_must_start_with_the_viewers_first_row(hub, monkeypatch, nam
     assert not _streamed(hub)
     _check()
     assert _streamed(hub)
+
+
+def test_format_preview_stays_in_the_first_shard(hub, tmp_path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    first_shard = tmp_path / "first.parquet"
+    later_shard = tmp_path / "later.parquet"
+    first = pa.Table.from_pylist(ROWS[:1])
+    # Parquet metadata can make a one-row file larger than an entire preview.
+    with pq.ParquetWriter(first_shard, first.schema) as writer:
+        writer.add_key_value_metadata({"description": "x" * (300 * 1024)})
+        writer.write_table(first)
+    pq.write_table(pa.Table.from_pylist(ROWS[1:]), later_shard)
+    hub.shard_data = first_shard.read_bytes()
+    assert len(hub.shard_data) > 8 * len(json.dumps(hub.body).encode()) + 256 * 1024
+    assert pq.read_metadata(first_shard).num_rows == 1
+
+    def stream_shards(**kwargs):
+        paths = (
+            [first_shard]
+            if kwargs.get("data_files") == {"train": [SHARDS[0]]}
+            else [first_shard, later_shard]
+        )
+        hub.calls.append(("stream", kwargs.get("data_files")))
+        return iter(pq.read_table(paths).to_pylist())
+
+    monkeypatch.setattr("datasets.load_dataset", stream_shards)
+
+    assert _check().preview_samples == ROWS[:1]
+    assert _streamed(hub)
+
+
+def test_format_preview_uses_the_named_reader_for_text_shards(hub):
+    hub.files = ["train-0.jsonl", "train-1.jsonl"]
+    hub.card = None
+    hub.streamed = ROWS[:1]
+
+    assert _check().preview_samples == ROWS[:1]
+    assert _streamed(hub)
+    assert not any(call[0] in {"rows", "range"} for call in hub.calls)
 
 
 def test_starts_with_row():
