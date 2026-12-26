@@ -22,7 +22,8 @@ export function isQueryDraftId(threadId: string | null | undefined): threadId is
 }
 
 export function isTemporaryDraft(idOrKey: string): boolean {
-  return idOrKey.slice(idOrKey.indexOf(":") + 1).startsWith(TEMPORARY_DRAFT_ID_PREFIX);
+  // An address may hold a colon itself.
+  return [idOrKey, idOrKey.slice(idOrKey.indexOf(":") + 1)].some((id) => id.startsWith(TEMPORARY_DRAFT_ID_PREFIX));
 }
 
 const NO_STORAGE = { getItem: () => null, setItem() {}, removeItem() {} };

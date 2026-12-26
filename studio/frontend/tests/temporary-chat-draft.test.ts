@@ -530,3 +530,14 @@ test("an archive, a document without text and a scanned PDF are known as files o
   incognito = true;
   assert.equal((await zip.send(value)).original, undefined, "sent as the button is pressed, it is not uploaded");
 });
+
+test("a temporary draft is known by its id and its key, also when its address holds a colon", async () => {
+  const drafts = await import("../src/features/chat/utils/composer-draft.ts");
+  for (const nonce of ["n1", "nonce:1", "a:b:c"]) {
+    const id = `temporary-${nonce}`;
+    for (const name of [id, drafts.composerDraftKey(id)]) assert.equal(drafts.isTemporaryDraft(name), true, name);
+  }
+  for (const id of ["__new__", "saved-chat", "query-temporary-1"]) {
+    for (const name of [id, drafts.composerDraftKey(id)]) assert.equal(drafts.isTemporaryDraft(name), false, name);
+  }
+});
