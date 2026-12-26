@@ -4,8 +4,9 @@
 """Remove old packages from Studio's own uv cache after an update.
 
 uv keeps every version it ever unpacked, and `uv cache prune` calls none of them unused. A package goes only if
-no environment under the Studio home has that version and none of its files is linked elsewhere: Windows can
-replace a loaded .pyd only while the cache holds a second hard link to it. Standard library only.
+no environment under the Studio home has that version, and each file that is linked outside the cache keeps
+another link in it: Windows can replace a loaded .pyd only while the cache holds a second hard link to it.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import stat
 import sys
 import sysconfig
 import time
+from collections import Counter
 from pathlib import Path
 
 KEEP_ENV = "UNSLOTH_STUDIO_KEEP_OLD_DOWNLOADS"
@@ -79,15 +81,35 @@ def installed_packages(roots: list[Path]) -> set[tuple[str, str]]:
     return found
 
 
-def _size_if_not_linked(archive: Path) -> int | None:
-    size = 0
+def _files(archive: Path) -> list[tuple[int, int, int]]:
+    """(inode, links, size) of every file."""
+    found = []
     for folder, _, files in os.walk(archive):
         for name in files:
             info = os.lstat(os.path.join(folder, name))
-            if info.st_nlink > 1:
-                return None
-            size += info.st_size
-    return size
+            found.append((info.st_ino, info.st_nlink, info.st_size))
+    return found
+
+
+def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
+    """inode -> path, for the inodes in `wanted` (inode -> size) that the folders hold."""
+    found: dict[int, str] = {}
+    sizes = set(wanted.values())
+    folders = [str(folder) for folder in folders]
+    while folders and wanted.keys() - found.keys():
+        with contextlib.suppress(OSError), os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks = False):
+                    folders.append(entry.path)
+                elif os.name != "nt":
+                    if entry.inode() in wanted:
+                        found[entry.inode()] = entry.path
+                # Windows opens the file for its inode, but the folder already tells the size.
+                elif entry.stat(follow_symlinks = False).st_size in sizes:
+                    inode = os.lstat(entry.path).st_ino
+                    if inode in wanted:
+                        found[inode] = entry.path
+    return found
 
 
 def _pointers(cache: Path) -> dict[str, list[Path]]:
@@ -167,31 +189,77 @@ def clean(
         if not installed:
             return 0, 0
         names = {name for name, _ in installed}
-        old = []
+        old: dict[Path, list[tuple[int, int, int]]] = {}
+        kept: dict[str, list[Path]] = {}
+        old_names = set()
         for bucket in cache.glob("archive-v*"):
             for entry in _names(bucket):
                 archive = bucket / entry
                 packages = [package for name in _names(archive) if (package := _package(name))]
-                if len(packages) != 1 or packages[0] in installed or archive.is_symlink():
+                if len(packages) != 1 or archive.is_symlink():
                     continue
-                size = _size_if_not_linked(archive)
-                if size is None or (packages[0][0] not in names and size < SMALL_BYTES):
-                    continue
-                old.append((size, archive))
+                name = packages[0][0]
+                if packages[0] not in installed:
+                    files = _files(archive)
+                    if name in names or sum(size for _, _, size in files) >= SMALL_BYTES:
+                        old[archive] = files
+                        old_names.add(name)
+                        continue
+                kept.setdefault(name, []).append(archive)
+        # From uv 0.14 on, files-v0 holds one more link to each file, and equal files of several archives are one.
+        linked = {
+            inode: size for files in old.values() for inode, links, size in files if links > 1
+        }
+        objects = _find_inodes(list(cache.glob("files-v*")), linked) if linked else {}
+        known = Counter(inode for files in old.values() for inode, _, _ in files) + Counter(
+            objects.keys()
+        )
+        elsewhere = {
+            inode: size
+            for files in old.values()
+            for inode, links, size in files
+            if links > known[inode]
+        }
+        if elsewhere:
+            # Not in the way if an archive that stays holds the same file, most likely the new version.
+            same, others = [], []
+            for name, archives in kept.items():
+                (same if name in old_names else others).extend(archives)
+            for archives in (same, others):
+                for inode in _find_inodes(archives, elsewhere):
+                    del elsewhere[inode]
+            old = {
+                archive: files
+                for archive, files in old.items()
+                if not any(inode in elsewhere for inode, _, _ in files)
+            }
         if not old:
             return 0, 0
         pointers = _pointers(cache)
+        left = {inode: links for files in old.values() for inode, links, _ in files}
         count = total = 0
-        for size, archive in sorted(old, reverse = True):
+        for archive, files in sorted(
+            old.items(), key = lambda item: -sum(file[2] for file in item[1])
+        ):
             if time.monotonic() > end:
                 break
+            removed = True
             if not dry_run:
                 try:
                     _remove(archive, pointers.get(f"{archive.parent.name}/{archive.name}", []))
                 except OSError:
-                    continue
+                    removed = False
+                for inode in {inode for inode, _, _ in files} & objects.keys():
+                    with contextlib.suppress(OSError):
+                        if os.lstat(objects[inode]).st_nlink == 1:
+                            os.unlink(objects[inode])
+            if not removed:
+                continue
             count += 1
-            total += size
+            for inode, _, size in files:
+                left[inode] -= 1
+                if left[inode] == (inode in objects):
+                    total += size
         return count, total
 
 

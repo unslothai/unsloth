@@ -33,6 +33,7 @@ def _wheel(folder: Path, name: str, version: str) -> None:
     files = {
         f"{name}/__init__.py": f"version = {version!r}\n",
         f"{name}/native.pyd": f"{name} {version} " * 500,
+        f"{name}/same.js": f"the same text in every version of {name} " * 100,
         f"{name}-{version}.dist-info/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
         f"{name}-{version}.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
@@ -118,6 +119,10 @@ def test_only_the_version_that_nothing_has_goes(studio):
     assert "removed 1 old packages" in studio.clean()
     kept = ["alpha-2.0", "beta-1.0", "beta-2.0", "beta-3.0"]
     assert studio.cached() == kept
+    # uv 0.14 has one more link to each file in files-v0. It has to go too, or no space is free.
+    assert not [
+        p for p in studio.cache.glob("files-v*/**/*") if p.is_file() and p.stat().st_nlink == 1
+    ]
     assert studio.clean() == ""
     # uv agrees that the cache is whole, and can give back the version that went.
     studio.uv("cache", "prune")
@@ -215,6 +220,41 @@ def test_small_build_tools_and_a_missing_environment(cleaner, tmp_path):
     assert cleaner.clean(cache, [tmp_path], budget = -1) == (0, 0)
     assert cleaner.clean(cache, [tmp_path]) == (1, cleaner.SMALL_BYTES)
     assert os.listdir(cache / "archive-v0") == ["setuptools"]
+
+
+def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
+    """files-v0 links every file once more, and equal files of two versions are one file."""
+    cache, site = tmp_path / "cache" / "uv", tmp_path / "unsloth_studio" / "lib"
+    store = cache / "files-v0" / "ab"
+    store.mkdir(parents = True)
+    (site / "pkg-2.0.dist-info").mkdir(parents = True)
+    versions = {}
+    for version in ("1.0", "2.0"):
+        versions[version] = archive = cache / "archive-v0" / version
+        (archive / f"pkg-{version}.dist-info").mkdir(parents = True)
+        (store / f"own-{version}").write_bytes(b"x" * 2000)
+        os.link(store / f"own-{version}", archive / "own.pyd")
+    (store / "shared").write_bytes(b"y" * 3000)
+    for archive in versions.values():
+        os.link(store / "shared", archive / "shared.pyd")
+    for name in ("own.pyd", "shared.pyd"):
+        os.link(versions["2.0"] / name, site / name)
+
+    os.link(versions["1.0"] / "own.pyd", tmp_path / "loaded.pyd")
+    assert cleaner.clean(cache, [tmp_path]) == (
+        0,
+        0,
+    ), "a file that only the old version has is in use"
+    (tmp_path / "loaded.pyd").unlink()
+    assert cleaner.clean(cache, [tmp_path], dry_run = True) == (1, 2000)
+    assert cleaner.clean(cache, [tmp_path]) == (1, 2000)
+    assert sorted(os.listdir(store)) == ["own-2.0", "shared"]
+    assert not versions["1.0"].exists()
+    # In use, in the store and in the version that stayed.
+    assert {p.name: p.stat().st_nlink for p in site.glob("*.pyd")} == {
+        "own.pyd": 3,
+        "shared.pyd": 3,
+    }
 
 
 def test_both_setup_scripts_run_it_last():
