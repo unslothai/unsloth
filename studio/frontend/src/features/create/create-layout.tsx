@@ -565,6 +565,10 @@ export function CreateDock({
   className,
 }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  // An open picture or video brings its own prompt bar, and two at once are confusing. A clip has none.
+  const covered = useCreateView(
+    (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
+  );
   useLayoutEffect(() => {
     const dock = ref.current;
     const stage = dock?.parentElement;
@@ -589,7 +593,8 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 max-sm:pb-2 [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          covered && "invisible opacity-0",
           className,
         )}
       >

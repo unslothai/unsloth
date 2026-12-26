@@ -268,6 +268,9 @@ test("pictures run past the prompt bar, which has an edge and no shadow", () => 
   const layout = readSrc("features/create/create-layout.tsx");
   const dock = layout.slice(layout.indexOf("export function CreateDock("), layout.indexOf("export function RatioGlyph("));
   assert.doesNotMatch(dock, /gradient|shadow/);
+  // Out of the way of the one an open picture or video has.
+  assert.match(dock, /s\.viewing !== null && !s\.viewing\.startsWith\("audio:"\)/);
+  assert.match(dock, /covered && "invisible opacity-0"/);
   const css = readSrc("features/create/create.css");
   assert.match(css, /\.create-dock \{[\s\S]*?--from: calc\(var\(--wall-rail, var\(--tool-rail, 0px\)\) \+ var\(--create-edge\)\);[\s\S]*?--composer-shadow: 0 0 0 1px/);
 });

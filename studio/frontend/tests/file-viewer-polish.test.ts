@@ -36,10 +36,10 @@ test("a picture sits where fit puts it before it is measured, so opening it neve
   assert.match(zoom, /left: inset\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{inset\.left \+ inset\.right\}px\)`/);
 });
 
-test("the lightbox backdrop is a faint grey in light mode and near black in dark", () => {
+test("the lightbox backdrop is a pale veil in light mode and near black in dark", () => {
   const css = read("index.css");
-  assert.match(css, /\.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 7%\) 64%, transparent\);/);
-  assert.match(css, /\.dark \.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 45%\) 78%, transparent\);/);
+  assert.match(css, /\.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 8%\) 88%, transparent\);\s*backdrop-filter: blur\(1\.5px\);/);
+  assert.match(css, /\.dark \.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 60%\) 92%, transparent\);\s*backdrop-filter: none;/);
   assert.match(read("components/media-viewer.tsx"), /"media-lightbox-overlay bg-transparent /);
 });
 

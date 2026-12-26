@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // Popups dim what is behind them but never blur it, including the titlebar layer that repeats the backdrop.
+// The one exception is an open picture in light mode, whose pale veil is slightly soft (index.css).
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -35,8 +36,7 @@ test("no dialog passes a blurring overlay", () => {
   }
 });
 
-test("lightboxes, the browser panel and the titlebar backdrop do not blur", () => {
-  assert.doesNotMatch(read("components/media-viewer.tsx"), /media-lightbox-overlay[^"]*backdrop-blur/);
+test("the chat overlays, the browser panel and the titlebar backdrop do not blur", () => {
   assert.match(
     read("components/assistant-ui/thread.tsx"),
     /className="pointer-events-auto absolute inset-0 bg-background\/65 dark:bg-background\/55"/,
