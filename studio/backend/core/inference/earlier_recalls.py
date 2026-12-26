@@ -10,6 +10,7 @@ again."""
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -20,6 +21,9 @@ logger = logging.getLogger(__name__)
 PREFIX = "conv_recall_"
 # The saved record of a reply: the look-ups that were out of its prompt, with the tokens they had.
 RECORD = "left_recalls"
+# Tokens of a look-up that stands in a prompt, by model, id and length: not counted again for each question.
+_sizes: "OrderedDict[tuple, int]" = OrderedDict()
+_SIZES_MAX = 64
 
 
 def _card_ids(message: Any) -> list[str]:
@@ -70,7 +74,13 @@ def recorded(states: Optional[list]) -> tuple[dict[str, int], Optional[int]]:
 class EarlierRecalls:
     """The look-ups of the last question, held back until the new one is fitted."""
 
-    def __init__(self, thread_id: Optional[str], messages: Sequence[dict]):
+    def __init__(
+        self,
+        thread_id: Optional[str],
+        messages: Sequence[dict],
+        model: Optional[str] = None,
+    ):
+        self.model = model
         self.states = branch_states(thread_id, messages)
         self.left, self.turns = recorded(self.states)
         self.held: list[tuple[Optional[dict], dict]] = []
@@ -95,11 +105,19 @@ class EarlierRecalls:
         is out or held back. One for a later question came after the fit: it stands in that place."""
 
         def size(cards: list[dict]) -> int:
-            ask = [{"role": "user", "content": "."}]
-            try:
-                return max(0, count([*ask, *cards]) - count(ask))
-            except Exception:
-                return sum(map(estimate_message_tokens, cards))
+            key = (self.model, *((*_card_ids(m), len(str(m.get("content")))) for m in cards))
+            tokens = _sizes.get(key)
+            if tokens is None:
+                ask = [{"role": "user", "content": "."}]
+                try:
+                    tokens = max(0, count([*ask, *cards]) - count(ask))
+                except Exception:
+                    return sum(map(estimate_message_tokens, cards))
+                if tokens:
+                    _sizes[key] = tokens
+                    while len(_sizes) > _SIZES_MAX:
+                        _sizes.popitem(last = False)
+            return tokens
 
         cards = [m for _, m in self.held if not _later(_card_ids(m))]
         if cards and not self.tokens:

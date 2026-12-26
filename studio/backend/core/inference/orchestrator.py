@@ -4089,7 +4089,9 @@ class InferenceOrchestrator:
         from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
         from core.inference.tool_loop_controller import restore_replayed_tool_results
 
-        _earlier = EarlierRecalls(thread_id, restore_replayed_tool_results(messages))
+        _earlier = EarlierRecalls(
+            thread_id, restore_replayed_tool_results(messages), self.active_model_name
+        )
         initial = list(_earlier.messages)
         if system_prompt:
             initial = [{"role": "system", "content": system_prompt}] + initial

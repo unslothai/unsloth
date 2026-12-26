@@ -709,6 +709,20 @@ def test_passages_that_stay_in_the_place_of_what_left_move_nothing(
     assert stayed > 2
 
 
+def test_a_look_up_that_stands_is_counted_once(records):
+    records.update(conv_recall_first = 500)
+    messages = [*_asked("conv_recall_later_9", "kept " * 90), *_said("Thanks!"), THANKS]
+    counted = []
+    empty = []
+    for model in ("a", "a", "b"):
+        held = earlier_recalls.EarlierRecalls(THREAD, messages, model)
+        with held.left_out(held.messages, lambda rows: counted.append(1) or _count(rows)):
+            empty.append(earlier_recalls.left_out.get()[0])
+    assert len(set(empty)) == 1 and 0 < empty[0] < 500
+    # The look-up with and without the question in front of it, for each model.
+    assert len(counted) == 4
+
+
 @LOCAL
 def test_the_older_turns_in_the_prompt_stay_as_they_were(compacted, monkeypatch, path):
     """None leaves while the empty place has room for it, and none comes in later."""

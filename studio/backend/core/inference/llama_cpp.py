@@ -67613,7 +67613,7 @@ class LlamaCppBackend:
         ]
         from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
 
-        _earlier = EarlierRecalls(thread_id, conversation)
+        _earlier = EarlierRecalls(thread_id, conversation, _model_key)
         conversation = list(_earlier.messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
