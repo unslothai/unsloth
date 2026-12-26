@@ -187,9 +187,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # One path for torch whatever the interpreter: the kernels include c10/cuda/CUDAException.h, and
-      # its path is in the text ccache hashes. With it every interpreter takes the device code one of
-      # them compiled (measured with 3.13 and 3.12: preprocessed_cache_hit; without it a miss).
+      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
       - name: Use one path for every interpreter (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         shell: pwsh
@@ -456,9 +454,6 @@ jobs:
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
 
-      # Drop causal-conv1d's and mamba-ssm's -lineinfo (same SASS, half the size), their SASS for
-      # the integrated Arm GPUs on x86 wheels (sm_87 / 110 / 121), and flash-attn's PTX copy of its
-      # newest arch (the Arm wheels get one PTX back). Asserts on the text it edits, like the mamba patches above.
       - name: Trim the CUDA targets
         env:
           PACKAGE: ${{ matrix.package }}
@@ -606,9 +601,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # One path for torch whatever the interpreter: the kernels include c10/cuda/CUDAException.h, and
-      # its path is in the text ccache hashes. With it every interpreter takes the device code one of
-      # them compiled (measured with 3.13 and 3.12: preprocessed_cache_hit; without it a miss).
+      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
       - name: Use one path for every interpreter (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         shell: pwsh
@@ -870,9 +863,6 @@ jobs:
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
 
-      # Drop causal-conv1d's and mamba-ssm's -lineinfo (same SASS, half the size), their SASS for
-      # the integrated Arm GPUs on x86 wheels (sm_87 / 110 / 121), and flash-attn's PTX copy of its
-      # newest arch (the Arm wheels get one PTX back). Asserts on the text it edits, like the mamba patches above.
       - name: Trim the CUDA targets
         env:
           PACKAGE: ${{ matrix.package }}
@@ -972,9 +962,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py size-gate --package "$PACKAGE" "dist/${WHEEL_NAME}"
 
-      # The trim above only edits text; this proves the binary. Every target sm_XX has SASS, none
-      # other does, and the PTX is exactly the cell's (one on Arm, none on x86_64): a missing cubin would fail at the first kernel launch on
-      # that GPU, which neither a CPU runner nor the single-GPU gpu-smoke job would notice.
+      # The trim only edits text: a missing cubin passes CPU and 1-GPU smoke tests, so check the binary.
       - name: Check the device code targets
         working-directory: src
         env:

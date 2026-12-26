@@ -214,8 +214,6 @@ class TestFlashTrim:
 
 
 class TestArmPtx:
-    """The Arm wheels carry one PTX, so the next GPU in an Arm machine runs them too."""
-
     LINE = 'cc_flag += ["-gencode", "arch=compute_80,code=compute_80"]'
 
     def test_flash_gets_the_asked_ptx_instead_of_the_newest(self, tmp_path):

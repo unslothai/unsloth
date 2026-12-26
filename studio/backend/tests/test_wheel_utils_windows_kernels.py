@@ -221,7 +221,6 @@ def test_win_arm64_flash_attn_is_ours_first_and_nvidias_elsewhere(torch_mm, cuda
             f"{OURS}flash_attn-2.8.4+cu13torch{torch_mm}cxx11abiTRUE-{abi_tag}-{abi_tag}-win_arm64.whl"
         )
     else:
-        # NVIDIA's torch 2.14 release has no cp315 wheel.
         assert url == wheel_utils.nvidia_woa_flash_attn_wheel_url(e)
         assert (url is None) == (abi_tag == "cp315" and torch_mm == "2.14")
 
@@ -231,7 +230,7 @@ def test_win_arm64_flash_attn_is_ours_first_and_nvidias_elsewhere(torch_mm, cuda
     [
         ("win_arm64", "2.8.4+cu13torch2.15", True),
         ("win_arm64", "2.8.4+cu13torch2.14", True),
-        ("win_arm64", "2.8.4", False),  # our wheels carry the plain version
+        ("win_arm64", "2.8.4", False),
         ("win_arm64", "2.8.4+cu13torch2.15cxx11abitrue", False),
         ("win_arm64", None, False),
         ("win_amd64", "2.8.4+cu13torch2.15", False),

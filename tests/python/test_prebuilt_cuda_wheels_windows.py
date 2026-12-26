@@ -683,7 +683,6 @@ class TestWorkflow:
             assert 'timeout --signal=INT --kill-after=120 "$BUILD_TIMEOUT"' in run
 
     def test_the_deadline_runner_starts_the_program_path_finds(self, monkeypatch):
-        """Windows would otherwise start the base interpreter from inside a virtual environment."""
         started = []
 
         class Process:

@@ -17,10 +17,6 @@ Device code is almost all of every wheel, and part of it is dead weight:
   SASS here, and compute_120 PTX cannot JIT for anything older than sm_120, so it is a second copy
   of every kernel for hardware that does not exist yet.
 
-- The Arm wheels ask for PTX back with --ptx (one architecture, all three packages): their GPU comes
-  with the machine, so a wheel has to run on the next one too. There the driver compiles the PTX
-  once and keeps the result; a GPU with SASS never touches it.
-
 Like patch_mamba_cxx20.py this asserts on text rather than applying a diff: every line it touches
 must be in one of two known states, an already-trimmed file is a success, and anything else fails
 loudly so a pin bump is re-read by a human instead of building something nobody chose.

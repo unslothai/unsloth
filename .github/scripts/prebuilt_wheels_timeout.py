@@ -61,8 +61,7 @@ def kill_tree(process: subprocess.Popen) -> None:
 
 
 def run(seconds: float, command: list[str]) -> int:
-    # CreateProcess looks beside the running python.exe before PATH, and in a virtual environment that
-    # is the base interpreter, without torch: name the program PATH finds.
+    # CreateProcess checks beside the running python.exe before PATH, which in a venv is the base Python.
     command = [shutil.which(command[0]) or command[0], *command[1:]]
     if os.name == "nt":
         process = subprocess.Popen(command, creationflags = subprocess.CREATE_NEW_PROCESS_GROUP)

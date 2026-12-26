@@ -245,7 +245,6 @@ _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-# Exactly what the release carries for win_arm64: prefix -> torch minor -> interpreters.
 _WIN_ARM64_FLASH_PYTHONS = frozenset({"cp311", "cp312", "cp313", "cp314"})
 _UNSLOTH_WIN_ARM64_CELLS: dict[str, dict[str, frozenset[str]]] = {
     "flash_attn": {"2.14": _WIN_ARM64_FLASH_PYTHONS, "2.15": _WIN_ARM64_FLASH_PYTHONS},
@@ -263,7 +262,6 @@ def _cuda_at_least(env: dict[str, str], floor: tuple[int, int]) -> bool:
     return (major, minor) >= floor
 
 
-# Third-party wheels for the cells we do not publish, pinned by #sha256= fragments that uv and pip enforce.
 NVIDIA_WOA_FLASH_ATTN_RELEASE_URL = (
     "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA"
 )
@@ -322,7 +320,6 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
 
 
 def is_nvidia_woa_flash_attn(version: str | None) -> bool:
-    """Whether an installed flash-attn is NVIDIA's 1.6 GB Windows on ARM build: its metadata carries +cu13torchX.Y, ours is the plain version."""
     return bool(
         wheel_platform_tag() == "win_arm64"
         and re.fullmatch(r"[0-9.]+\+cu13torch[0-9.]+", str(version or ""))

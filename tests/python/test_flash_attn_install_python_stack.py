@@ -727,7 +727,6 @@ class TestEnsureFlashAttn:
         published = True,
         url = OURS_WOA,
     ):
-        """NVIDIA's 1.6 GB flash-attn is installed and works; which wheels are installed over it."""
         installed: list[str] = []
         codes = iter(returncodes)
 

@@ -6985,7 +6985,6 @@ def _flash_attn_gpu_below_floor() -> bool:
 
 
 def _replace_nvidia_woa_flash_attn(env: dict[str, str] | None) -> None:
-    """Swap a working NVIDIA flash-attn (1.6 GB) for our small build; any failure keeps or restores it."""
     ours = _build_flash_attn_wheel_url(env) if env else None
     nvidia = nvidia_woa_flash_attn_wheel_url(env)
     if not ours or ours == nvidia or not url_exists(ours):

@@ -73,14 +73,8 @@ CCACHE_TAG = "fatbin-size-sass"
 # for its own arch (ptxas schedules 87 / 103 / 121 differently from 80 / 100 / 120), so nothing
 # falls back to a sibling's cubin. flash-attn keeps its list in its SPECS env
 # (FLASH_ATTN_CUDA_ARCHS); the patch only drops the PTX its setup.py adds for the newest arch.
-# On Arm the GPU comes with the machine, so those wheels hold SASS for the machines there are and one
-# PTX (ARM_PTX) for the next ones. SASS: sm_120 on Windows (N1X is sm_121, and nvcc writes the same
-# bytes for both: all 3538 kernels of NVIDIA's own wheel compare equal); on Linux sm_90 (GH200),
-# sm_100 (GB200), sm_110 (Jetson Thor) and sm_120 (DGX Spark).
-# compute_80 is the lowest flash-attn supports, so it reaches every GPU without SASS here, not only
-# newer ones: an A100 in an Arm server, Jetson Orin, B300. It is also 15% smaller than compute_120.
-# Measured on a B200 with only the PTX, as a future chip sees it: 32 s for the first forward and 13 s
-# for the first backward, then 0.06 s from the driver's cache; same speed and results as SASS.
+# Arm wheels add one compute_80 PTX (ARM_PTX), the lowest flash-attn supports, so GPUs without SASS JIT it.
+# Windows keeps sm_120 alone: N1X (sm_121) gets the same bytes from nvcc (all 3538 kernels compare equal).
 SSM_SASS = "75;80;90;100;103;120"
 SSM_SASS_ARM = "75;80;87;90;100;103;110;120;121"
 SSM_SASS_BY_PLATFORM = {"linux_aarch64": SSM_SASS_ARM, "win_arm64": SSM_SASS_ARM}
@@ -96,7 +90,6 @@ def cuda_archs(package: str, platform: str) -> str:
 
 
 def cuda_ptx(package: str, platform: str) -> str:
-    """The one PTX target the cell must contain, "" for none (x86_64)."""
     return ARM_PTX.get(platform, "")
 
 
@@ -141,9 +134,7 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
-    # Built against the CUDA torches that exist for it on NVIDIA's index: 2.14.0+cu134 (CUDA 13.4,
-    # the first toolkit with a Windows ARM64 nvcc) and 2.15.0+cu135. NVIDIA publishes flash-attn for
-    # them too, 447 MB to download and 1.6 GB installed; ours is about 90 MB.
+    # Torch 2.14 and 2.15 only: cu134 (CUDA 13.4) is the first toolkit with a Windows ARM64 nvcc.
     # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
@@ -181,9 +172,7 @@ _PLATFORM_DEFAULTS = {
     "torches": None,  # every TORCH_VERSIONS entry
     "packages": None,  # every SPECS entry
     "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
-    # Packages whose .cu sources include no Python header: the warm slices of one interpreter serve
-    # all of them, as the workflow keeps torch at one path there; only flash_api.cpp is compiled
-    # per interpreter.
+    # Their .cu sources include no Python header, so one interpreter's warm slices serve all of them.
     "shared_device_code": (),
     "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
     "torch_local": "",
@@ -250,7 +239,6 @@ SPECS = {
         "env": {
             "FLASH_ATTENTION_FORCE_BUILD": "TRUE",
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
-            # sm_86/89 run sm_80 cubins. The Arm platforms have their own list and a PTX.
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
         # Shard the compile to stay below GitHub's 6-hour job limit.
@@ -258,7 +246,6 @@ SPECS = {
         # Leave time to upload partial caches after a build timeout.
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
-        # Size cap for flash-attn, in MB: x86 ~165, linux_aarch64 with its PTX ~232, uncompressed 1490.
         "max_extension_mb": 260,
     },
     "causal-conv1d": {
@@ -328,17 +315,14 @@ ALLOWED_TORCH = tuple(
 )
 
 # cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
-# torch has a cu130 wheel for it, but nothing in the Unsloth stack is tested on 3.14 yet. Only
-# flash-attn on win_arm64 takes it (`extra_pythons`), where NVIDIA's own wheel covers 3.14.
+# torch has a cu130 wheel for it, but nothing here is tested on 3.14; only flash-attn on win_arm64 takes it.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
 
 
 def _platform_pythons(platform: str, package: str) -> tuple[str, ...]:
-    """The interpreters one platform builds a package for."""
     return PYTHON_VERSIONS + (_platform(platform, "extra_pythons") or {}).get(package, ())
 
 
-# Accepted from a dispatch; a cell outside its platform's own list is left out.
 ALLOWED_PYTHON = tuple(
     sorted(
         {
@@ -419,7 +403,7 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 def _build_env(spec: dict, platform: str) -> str:
     """The package's NAME=VALUE pairs for one platform.
 
-    Per platform: flash-attn's FLASH_ATTN_CUDA_ARCHS, and its FORCE_CXX11_ABI, which makes its setup.py set
+    Per platform: flash-attn's FORCE_CXX11_ABI, which makes its setup.py set
     torch._C._GLIBCXX_USE_CXX11_ABI before it builds and names the wheel. It follows the platform's
     `abi`, so the name it writes always agrees with the one the build asserts. Today that is TRUE on
     both platforms, which on a torch already reporting True is a no-op.
@@ -614,8 +598,7 @@ def check_pure_wheel(wheel: str) -> list[str]:
 
 
 def warm_matrix(include: list[dict]) -> list[dict]:
-    """One warm job per (cell, shard), for the cells whose package is sharded. Cells that share
-    their device code are warmed once, by the interpreter `warm_python_tag` names."""
+    """One warm job per (cell, shard); cells sharing device code warm only under warm_python_tag."""
     return [
         {
             **cell,
@@ -923,7 +906,6 @@ def check_targets(
     want: set[str],
     want_ptx: set[str] = frozenset(),
 ) -> list[str]:
-    """Problems with one extension's device code: every wanted SASS and PTX present, nothing else."""
     problems = []
     if missing := want - sass:
         problems.append(f"{name}: no SASS for {_archs('sm', missing)}")

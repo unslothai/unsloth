@@ -102,7 +102,6 @@ class TestWorkflowAndResolverAgree:
                     )
                 )
                 for package in packages:
-                    # flash-attn on win_arm64 is published for every interpreter it is built for.
                     shared = package in prebuilt_wheels._platform(platform, "shared_device_code")
                     for python_version in (
                         prebuilt_wheels._platform_pythons(platform, package) if shared else pythons

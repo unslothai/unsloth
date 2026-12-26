@@ -144,8 +144,6 @@ class TestMatrix:
         assert len(both) == 18
 
     def test_win_arm64_flash_attn_is_sm_120_and_ptx_compiled_once_per_torch(self):
-        """sm_120 code runs on the N1X (sm_121), and nvcc writes the same bytes for both. The .cu
-        files include no Python header, so one interpreter's warm slices serve all."""
         cells = pw.build_matrix(
             platforms = "win_arm64",
             packages = "flash-attn",
@@ -160,13 +158,10 @@ class TestMatrix:
         warm = pw.warm_matrix(cells)
         assert len(warm) == 16
         assert {w["python_tag"] for w in warm} == {"cp313"}
-        # Without cp313 in the request the first interpreter warms.
         some = pw.build_matrix(platforms = "win_arm64", packages = "flash-attn", pythons = "3.12,3.14")
         assert {c["warm_python_tag"] for c in some} == {"cp312"}
 
     def test_warm_and_build_keep_torch_at_one_path_on_win_arm64(self, workflow):
-        """The kernels include a c10 header, and ccache hashes its path: a per-interpreter path
-        compiles all the device code again for each of them."""
         name = "Use one path for every interpreter (Windows ARM64)"
         found = []
         for job in ("warm", "build"):
