@@ -267,7 +267,7 @@ def loader():
         _revision_for_resolved_repo = lambda revision, *args: revision,
         AutoConfig = SimpleNamespace(from_pretrained = config),
         PeftConfig = SimpleNamespace(from_pretrained = no_adapter),
-        # No load scope here, so every probe reaches its loader.
+        # No load scope, so every probe reaches its loader.
         _memo_config_probe = lambda loader, name, **kwargs: loader(name, **kwargs),
         get_transformers_model_type = lambda *args, **kwargs: ["llama"],
         FastLlamaModel = SimpleNamespace(from_pretrained = dispatch),
@@ -320,7 +320,7 @@ def loader():
     for name, value in _stdlib_sibling_imports(tree, path.parent).items():
         env.setdefault(name, value)
     env.setdefault("inspect", inspect)
-    flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated
+    flags = __future__.annotations.compiler_flag
     # .mapper too: from_pretrained calls mapper.bf16_repo_loads_16bit since #18061.
     for module in _LIFTED_MODULES:
         real = [n for n in _loader_utils_functions(tree, path, method, module) if n.name not in env]
@@ -335,7 +335,7 @@ def loader():
     for node in helpers:
         if isinstance(node, ast.FunctionDef):
             node.decorator_list = []
-    # Relative imports cannot run here without a package context, so they are rewritten.
+    # Relative imports fail here without a package context.
     ast.fix_missing_locations(_RelativeImports(env, path.parent).visit(method))
     exec(compile(ast.Module(body = [*helpers, method], type_ignores = []), str(path), "exec"), env)
     return env, captured

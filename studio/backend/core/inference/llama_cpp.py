@@ -36,7 +36,7 @@ from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_mem
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
-from utils.rocm_pal_env import strip_copy_serialize_default
+from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
 import shutil
@@ -33100,6 +33100,7 @@ class LlamaCppBackend:
         strip_torch_blas_env(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
+        limit_llama_resource_cache(env, binary_dir)
 
         if sys.platform == "win32":
             path_dirs = LlamaCppBackend._build_windows_path_dirs(

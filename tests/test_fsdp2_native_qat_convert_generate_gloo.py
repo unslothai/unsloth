@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""convert swaps in new nn.Linear modules, so FSDP2 must be rebound to them before generate."""
+"""convert swaps in new nn.Linear modules; rebind FSDP2 to them before generate."""
 
 import multiprocessing
 import os

@@ -21,7 +21,7 @@ test("changing the dictation device releases only this tab's model", () => {
 });
 
 test("switching device never kills a transcription being decoded", () => {
-  // The default drains 30s, then releases, discarding the recording.
+  // The default drains 30s, then releases, dropping the recording.
   assert.match(voiceTab, /wait: false/);
   assert.match(adapter, /if \(options\?\.wait === false\) params\.set\("wait", "false"\)/);
 });

@@ -1391,8 +1391,6 @@ _CP_TP_RUNS = {
 )
 @pytest.mark.parametrize("run", list(_CP_TP_RUNS))
 def test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process(run, compile, arch):
-    """Packed / padding-free rows and full finetuning on cp 2 x tp 2: every tensor parallel rank sees the same shard
-    of the packed row, and the sharded base weights train."""
     from unsloth.utils.compile_counters import not_above
 
     kw = dict(arch = arch, **_CP_TP_RUNS[run])
@@ -1424,8 +1422,7 @@ def test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process(run, compile,
             assert res["ulysses_calls"] >= res["n_layers"], (what, res["ulysses_calls"])
         if compile:
             assert res["compiled_classes"] and res["compile"]["unique_graphs"] > 0, what
-            # On the CPU the packed lengths and their device copy are one tensor from the second batch on: one more
-            # guard than one process, which cp 2 alone has too. CUDA ranks hold two tensors.
+            # On CPU only, packed lengths and their device copy become one tensor, which costs one more guard.
             same = [r for r in res["compile"]["recompile_reasons"] if "Duplicate tensors" in r]
             used = {k: v for k, v in res["compile"].items() if isinstance(v, int)}
             for k in ("unique_graphs", "frames"):

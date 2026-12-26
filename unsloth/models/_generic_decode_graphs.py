@@ -550,9 +550,7 @@ def wanted(model):
 
 
 def _slower_on_rocm(model):
-    """Where a replay is not measured or saves nothing. R9700: only gpt-oss 4-bit (short calls 5% slower). Ryzen AI Max:
-    experts (Gemma 4 26B 0 to 5%) and Qwen3.5 (up to 18% slower on Windows, where a replayed sort takes 10 times as long).
-    An RX 9000 on Windows is not measured, so it follows the Ryzen."""
+    """Where a ROCm replay is unmeasured or saves nothing; RX 9000 on Windows follows the Ryzen AI Max."""
     index = (
         model.device.index or 0
     )  # this model's card: another card in the machine may be a measured one

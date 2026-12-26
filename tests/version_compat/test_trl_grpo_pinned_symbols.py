@@ -352,7 +352,7 @@ def test_trl_kto_get_batch_logps_signature(tag: str):
         'must have the same shape.")'
     )
     if checked_sources and not any(old_shape_check in src for _, src in checked_sources):
-        # TRL main inlined KTO log-probs, so returning without failing is deliberate.
+        # TRL main inlined KTO log-probs, so not failing is deliberate.
         return
     pytest.fail(
         f"{tag}: KTO log-prob computation not found in any of {candidates}; "
@@ -495,7 +495,7 @@ def test_trl_grpo_quantized_model_cast_contract(tag: str):
 
 
 def test_trl_grpo_aux_loss_enabled_contract(tag: str):
-    """Anchor on the aux_loss_enabled assignment, not its expression, which TRL rewrote."""
+    """TRL rewrote the aux_loss_enabled expression, so anchor on the assignment."""
     if not _tag_ge(tag, "1.7.0"):
         pytest.skip(f"{tag}: aux_loss_enabled / router_aux_loss_coef added in TRL 1.7.0")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")

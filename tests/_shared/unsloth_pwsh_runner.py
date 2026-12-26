@@ -74,7 +74,7 @@ def _agree_on_utf8(argv: list[str], kwargs: dict) -> list[str]:
     if named is not None and named.lower().replace("_", "-") not in _UTF8_ALIASES:
         return argv
     kwargs["encoding"] = "utf-8"
-    # Prepend only to the -Command script; on the wrong element the prologue runs as a file path.
+    # Only -Command's script takes the prologue.
     try:
         script = argv.index("-Command") + 1
     except ValueError:

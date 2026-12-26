@@ -42,7 +42,7 @@ def test_user_rope_scaling_fills_rope_type_from_legacy_type():
 
     scaling = _user_rope_scaling(_qwen2_config(), {"type": "yarn", "factor": 4.0})
     assert scaling["rope_type"] == "yarn"
-    # The checkpoint window, not the widened max_seq_length transformers would fall back to.
+    # The checkpoint window, not the widened max_seq_length transformers falls back to.
     assert scaling["original_max_position_embeddings"] == 32768
 
 

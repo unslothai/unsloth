@@ -213,7 +213,6 @@ def test_amd_support_checks_the_selected_gpus_architecture(amd_host):
 
 
 def test_amd_support_names_the_libraries_vllms_torch_links(amd_host):
-    # A rocm-libs-only install lacks the profiler libraries that torch imports.
     for soname in ("librocprofiler-sdk.so.1", "libhsa-amd-aqlprofile64.so.1"):
         (amd_host.rocm / "lib" / soname).unlink()
     assert install.support_reason("vllm", wait = False) == (

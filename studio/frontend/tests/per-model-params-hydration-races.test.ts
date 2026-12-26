@@ -99,7 +99,7 @@ test("a model that loaded mid-flight keeps its own context", async () => {
 });
 
 test("a pre-hydration edit survives on an install that has no model map", async () => {
-  // Legacy settings carry only inferenceParams, with no entry to replay.
+  // Legacy settings carry only inferenceParams, no entry to replay.
   settingsHttp.settings = { inferenceParams: { temperature: 0.55 } };
   reset({ checkpoint: A });
   settingsHttp.hold();

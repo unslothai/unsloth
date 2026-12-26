@@ -29,7 +29,7 @@ class ShardAxes:
 
 
 def expert_slice(p):
-    """Returns (mesh, ep mesh dim, tensor dim, whole shape, padded shape), or None if not an expert slice."""
+    """(mesh, ep mesh dim, tensor dim, whole shape, padded shape), or None if not an expert slice."""
     tag = p.__dict__.get("_unsloth_ep") if hasattr(p, "__dict__") else None
     if not isinstance(tag, tuple) or len(tag) != 6:
         return None  # a frozen packed stack, or an expert module held whole by its rank
