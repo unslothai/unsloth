@@ -494,6 +494,7 @@ test("a speaker's own model gets the Thinking of the chat that sent the turn, wh
   const open = (threadId: string, reasoningEnabled: boolean) => {
     store.setState({ settingsHydrated: true, activeThreadId: threadId, reasoningAlwaysOn: false });
     (store.getState().applyThreadScopedSettings as (id: string, s: object) => void)(threadId, { reasoningEnabled });
+    // The chat's model forces Thinking on, so only the chat's own value tells the two chats apart.
     store.setState({ reasoningAlwaysOn: true, reasoningEnabled: true });
   };
   const send = async (own: boolean, queued: object | null, live = true) => {
@@ -546,6 +547,7 @@ test("the model that replaces Kimi in a chat starts with the chat's own Thinking
     call("applyThreadScopedSettings", "reader", { toolsEnabled: true, ...stored });
     assert.equal(store.getState().reasoningEnabled, false);
   };
+  // chat-page's own lines, run around the model change as it does.
   const page = readSrc("features/chat/chat-page.tsx");
   const end = page.indexOf("const searchOnByDefault =", page.indexOf("store.setCheckpoint(value, null);"));
   const live = page.lastIndexOf("const { reasoningEnabled: liveThinking }", end);
@@ -568,6 +570,7 @@ test("the model that replaces Kimi in a chat starts with the chat's own Thinking
       assert.equal(adopt(store.getState(), OLLAMA, { adoptOnly }, threadScopedOverride, store), own, `${label} ${adoptOnly}`);
       assert.equal(store.getState().reasoningEnabled, own, label);
     }
+    // A local model already loaded: the status read that follows keeps the live value.
     open(thinkingDefault, stored);
     call("setCheckpoint", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
     assert.equal(store.getState().reasoningEnabled, own, label);

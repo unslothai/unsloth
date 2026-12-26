@@ -13,6 +13,7 @@ type ChatRuntime = Pick<
   "activeThreadId" | "activeGgufVariant" | "loadedModels" | "params"
 >;
 
+/** Null when the chat's model answers for the character. */
 export function ownAnsweringModel(character: Character | undefined, runtime: ChatRuntime): string | null {
   const own = speakerModelOf(character);
   if (!own) return null;
