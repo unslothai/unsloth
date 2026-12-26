@@ -294,7 +294,8 @@ def _rewrites_base(init):
 
 
 def guard_copied_adapter_init():
-    """Zero-init a copied-config adapter (TRL "ref") so its init does not rewrite the base again."""
+    """Zero-init a copied-config adapter (TRL "ref") so its init does not rewrite the base again, and let the next
+    trainer on the same model replace the "ref" copy of the last one, which PEFT refuses as already existing."""
     try:
         from peft import PeftModel
     except ImportError:
@@ -306,12 +307,18 @@ def guard_copied_adapter_init():
     @functools.wraps(original)
     def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
         configs = getattr(self, "peft_config", None) or {}
-        if _rewrites_base(getattr(peft_config, "init_lora_weights", None)) and any(
-            peft_config is existing for existing in configs.values()
-        ):
+        copied = any(peft_config is existing for existing in configs.values())
+        if copied and _rewrites_base(getattr(peft_config, "init_lora_weights", None)):
             peft_config = copy.copy(peft_config)
             peft_config.init_lora_weights = True
-        return original(self, adapter_name, peft_config, *args, **kwargs)
+        # Only a "ref" that was itself such a copy: one the user added has its own config and stays.
+        is_reference = copied and adapter_name == "ref"
+        if is_reference and "ref" in configs and getattr(self, "_unsloth_copied_ref", False):
+            self.delete_adapter("ref")
+        result = original(self, adapter_name, peft_config, *args, **kwargs)
+        if adapter_name == "ref":
+            self._unsloth_copied_ref = is_reference
+        return result
 
     add_adapter._unsloth_copied_init = True
     PeftModel.add_adapter = add_adapter
