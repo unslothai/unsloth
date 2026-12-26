@@ -91,7 +91,7 @@ test("while a render runs the page offers Queue beside Stop, and Generate queues
   assert.match(page, /\{canQueue && compareRun === null && \(\s*<RunArrow label="Queue" onClick=\{queueAnother\}/);
   assert.match(page, /const queueAnother = \(\) => \{[\s\S]{0,400}?void handleQueue\(\);/);
   assert.match(page, /if \(generateButton\.action === "queue"\) return void handleQueue\(\);/);
-  assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*return;/);
+  assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*else if /);
   assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
   assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);

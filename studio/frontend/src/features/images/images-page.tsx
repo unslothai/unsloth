@@ -7112,6 +7112,8 @@ export function ImagesPage({
     if (useCreateView.getState().dictating) return;
     if (busy === "generating") {
       if (canQueue && compareRun === null) queueAnother();
+      else if (performance.now() - startedAt.current > 500)
+        toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
     if (generateButton.disabled) return;
