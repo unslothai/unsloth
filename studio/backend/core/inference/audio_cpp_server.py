@@ -441,6 +441,12 @@ def child_env(binary: str) -> dict[str, str]:
         var = "LD_LIBRARY_PATH"
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(dedupe_existing_dirs([bin_dir, *runtime_dirs, *existing]))
+    # The slim package runs on llama.cpp's Vulkan library. Without a folder it translates its shaders again in each start:
+    # Kokoro's first request took 4 s instead of 1.1 (Radeon 8060S). Other packages do not know the variable: None.
+    from core.inference.llama_cpp import _VULKAN_KERNEL_CACHE_DIR_ENV, _vulkan_kernel_cache_dir
+
+    if folder := _vulkan_kernel_cache_dir(env, binary):
+        env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
     return env
 
 
