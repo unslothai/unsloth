@@ -2007,3 +2007,181 @@ def test_a_new_app_replaces_the_previous_apps_address_poller(fake_listener, monk
         _REAL_ENSURE_POLLER(new_app)
         assert old_stop.is_set() and lan_settings._address_poller_app is new_app
         lan_settings._stop_address_poller_locked()
+
+
+@pytest.fixture
+def raw_listener():
+    opened = []
+
+    def _open(behave):
+        listener = socket.socket()
+        listener.bind((_require_lan_address(), 0))
+        listener.listen()
+        opened.append(listener)
+
+        def _serve():
+            while True:
+                try:
+                    connection, _peer = listener.accept()
+                except OSError:
+                    return
+                opened.append(connection)
+                behave(connection)
+
+        threading.Thread(target = _serve, daemon = True).start()
+        return "{}:{}".format(*listener.getsockname())
+
+    yield _open
+    for sock in opened:
+        sock.close()
+
+
+@pytest.mark.allow_network
+def test_only_an_address_that_accepts_and_never_replies_is_silent(raw_listener, monkeypatch):
+    monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.5)
+
+    def _reply(connection):
+        connection.recv(1024)
+        connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+
+    denied = raw_listener(lambda connection: connection.close())
+    unanswered_prompt = raw_listener(lambda connection: None)
+    allowed = raw_listener(_reply)
+
+    for scheme in ("http", "https"):
+        assert lan_access._url_is_silent(f"{scheme}://{denied}") is True
+        assert lan_access._url_is_silent(f"{scheme}://{unanswered_prompt}") is True
+        assert lan_access._url_is_silent(f"{scheme}://{allowed}") is False
+        refused = f"{scheme}://{_require_lan_address()}:{_free_port()}"
+        assert lan_access._url_is_silent(refused) is False
+
+
+def _settled_silence(
+    app,
+    expected: list[str],
+    timeout: float = 5.0,
+) -> list[str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = lan_settings.lan_access_status(app)["silent_urls"]
+        if lan_access._reach_result is not None and found == expected:
+            break
+        time.sleep(0.02)
+    return found
+
+
+@pytest.fixture
+def fast_darwin_check(monkeypatch):
+    monkeypatch.setattr(lan_access.sys, "platform", "darwin")
+    monkeypatch.setattr(lan_access, "_already_served", lambda *_args: False)
+    monkeypatch.setattr(lan_access, "_reach_result", None)
+    monkeypatch.setattr(lan_access, "_REACH_TTL", 0.0)
+    monkeypatch.setattr(lan_access, "_REACH_SILENT_TTL", 0.0)
+    monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.5)
+
+
+@pytest.mark.allow_network
+def test_a_blocked_listener_is_reported_until_it_replies_again(
+    live_server, fast_darwin_check, monkeypatch
+):
+    address = _require_lan_address()
+    app = _app(lan_access_loop = live_server.loop)
+    lan_access.start_lan_listener(
+        live_server.app, live_server.loop, live_server.port, selected_addresses = (address,)
+    )
+    assert _settled_silence(app, []) == []
+
+    protocol = lan_access._server.config.http_protocol_class
+    with monkeypatch.context() as denied:
+        denied.setattr(protocol, "data_received", lambda self, _data: self.transport.close())
+        url = f"http://{address}:{live_server.port}"
+        assert _settled_silence(app, [url]) == [url]
+    assert _settled_silence(app, []) == []
+
+
+@pytest.mark.allow_network
+def test_a_blocked_launch_bind_is_reported_too(
+    live_server, raw_listener, fast_darwin_check, monkeypatch
+):
+    blocked = raw_listener(lambda connection: connection.close())
+    address, port = blocked.rsplit(":", 1)
+    monkeypatch.setattr(
+        lan_access, "detect_lan_addresses", lambda version = 4: [address] if version == 4 else []
+    )
+    launch = {"lan_access_launch_managed": True, "lan_access_loop": live_server.loop}
+
+    wildcard = _app(**launch, lan_access_wildcard_bind = True, lan_access_port = int(port))
+    assert _settled_silence(wildcard, [f"http://{blocked}"]) == [f"http://{blocked}"]
+
+    lan_access._reach_result = None
+    one_address = _app(**launch, server_url = f"http://{blocked}")
+    assert _settled_silence(one_address, [f"http://{blocked}"]) == [f"http://{blocked}"]
+
+    lan_access._reach_result = None
+    https = _app(
+        **launch, lan_access_wildcard_bind = True, lan_access_port = int(port), studio_tls = object()
+    )
+    assert _settled_silence(https, [f"https://{blocked}"]) == [f"https://{blocked}"]
+
+
+@pytest.mark.allow_network
+def test_a_busy_server_is_not_mistaken_for_a_firewall(live_server, monkeypatch):
+    address = _require_lan_address()
+    monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.2)
+    lan_access.start_lan_listener(
+        live_server.app, live_server.loop, live_server.port, selected_addresses = (address,)
+    )
+    monkeypatch.setattr(lan_access, "_reach_result", None)
+    live_server.loop.call_soon_threadsafe(time.sleep, 1.5)
+    lan_access._check_reach(
+        lan_access._server, live_server.loop, (f"http://{address}:{live_server.port}",)
+    )
+    assert lan_access._reach_result is None
+
+
+@pytest.mark.allow_network
+def test_a_stall_that_ends_with_the_probe_is_not_mistaken_for_a_firewall(live_server, monkeypatch):
+    address = _require_lan_address()
+    monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.5)
+    lan_access.start_lan_listener(
+        live_server.app, live_server.loop, live_server.port, selected_addresses = (address,)
+    )
+    probe, found = lan_access._url_is_silent, []
+
+    def _stalled_once(url):
+        if not found:
+            live_server.loop.call_soon_threadsafe(time.sleep, 0.7)
+        found.append(probe(url))
+        return found[-1]
+
+    monkeypatch.setattr(lan_access, "_url_is_silent", _stalled_once)
+    url = f"http://{address}:{live_server.port}"
+    assert lan_access._find_silent((url,), live_server.loop) == ()
+    assert found == [True, False]
+
+
+@pytest.mark.allow_network
+def test_other_systems_skip_the_firewall_check(live_server, monkeypatch):
+    address = _require_lan_address()
+    lan_access.start_lan_listener(
+        live_server.app, live_server.loop, live_server.port, selected_addresses = (address,)
+    )
+    monkeypatch.setattr(lan_access.sys, "platform", "linux")
+    assert lan_access.silent_lan_urls([f"http://{address}:1"], live_server.loop) == []
+    assert lan_access._reach_checking is False
+
+
+def test_status_names_the_silent_urls_and_the_program_macos_shows(monkeypatch):
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["192.168.1.24"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(lan_access, "silent_lan_urls", lambda urls, _loop: urls)
+    status = lan_settings.lan_access_status(_app())
+    assert status["silent_urls"] == ["http://192.168.1.24:8888"]
+    assert status["firewall_program"] == Path(sys.executable).resolve().name
+
+    monkeypatch.setattr(lan_access, "silent_lan_urls", lambda _urls, _loop: [])
+    status = lan_settings.lan_access_status(_app())
+    assert status["silent_urls"] == [] and status["firewall_program"] is None

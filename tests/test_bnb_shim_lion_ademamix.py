@@ -182,6 +182,28 @@ def test_classes_state_layout_checkpoints_and_refusals():
     assert "exp_avg" in out["adam_kept"] and "state1" not in out["adam_kept"]
 
 
+def test_lion_does_not_move_on_a_gradient_of_minus_zero():
+    out = run(
+        """
+        import types
+        moved = {}
+        for floor in (True, False):
+            own = types.ModuleType("unsloth.optimizers.own_8bit")
+            own.v_floor = lambda p, floor = floor: floor
+            sys.modules["unsloth.optimizers.own_8bit"] = own
+            p = torch.nn.Parameter(torch.zeros(20, 256))
+            opt = bnb.optim.Lion8bit([p], lr = 1e-3)
+            for _ in range(5):
+                p.grad = torch.full_like(p, -0.0)
+                p.grad[:, ::2] = 1.0
+                opt.step()
+            moved[str(floor)] = [int((p[:, 1::2] != 0).sum()), int((p[:, ::2] != 0).sum())]
+        print("OUT " + json.dumps(moved))
+        """
+    )
+    assert out["True"] == [0, 2560] and out["False"][0] > 0, out
+
+
 def test_torch_path_matches_float64_oracle_and_textbook_updates():
     out = run(
         """

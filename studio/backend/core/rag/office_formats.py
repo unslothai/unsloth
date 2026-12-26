@@ -93,7 +93,16 @@ def _row(cells: list[str], budget: _Budget | None = None) -> str:
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
+_EXCEL_PRECISION = decimal.Context(prec = 15, rounding = decimal.ROUND_HALF_UP)
+
+
+def _shown(value: float) -> float:
+    # Keep long integer IDs intact, as the spreadsheet preview does.
+    return value if value % 1 == 0 else float(_EXCEL_PRECISION.create_decimal_from_float(value))
+
+
 def _number(value: float) -> str:
+    value = _shown(value)
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return repr(value)
@@ -479,7 +488,7 @@ def _apply_section(value: float, plan) -> str | None:
         exp_digits,
         inserts,
     ) = plan
-    value = _shift(value, 2 * len(percent) - 3 * thousands)
+    value = _shift(_shown(value), 2 * len(percent) - 3 * thousands)
     power = 0
     if sign_style:
         if value:

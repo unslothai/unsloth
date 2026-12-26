@@ -6,8 +6,6 @@ import { cn } from "@/lib/utils";
 import {
   makeRepoPinRank,
   pinCoversId,
-  pinDropAnchor,
-  pinKey,
   usePinnedModelsStore,
   usePinnedRowDrag,
 } from "@/features/model-picker";
@@ -306,7 +304,6 @@ export function DownloadedList({
   showFormatDots?: boolean;
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
-  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
     const merged: InventoryItem[] = [
       ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
@@ -372,28 +369,23 @@ export function DownloadedList({
     [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
-  // By cell: formats of a repo share a pin key; no datasets, as pin keys lack repo type.
-  const pinKeyByRow = new Map<string, string>();
+  // By cell: formats of a repo share a pin id; no datasets, as pin keys lack repo type.
+  const pinIdByRow = new Map<string, string>();
   for (const item of pinnedItems) {
     const id = isDataset ? null : inventoryPinId(item.row);
-    if (id && pinnedSet.has(pinKey(id))) {
-      pinKeyByRow.set(`${item.variant}-${item.row.id}`, pinKey(id));
+    if (id && pinCoversId(pinnedIds, id)) {
+      pinIdByRow.set(`${item.variant}-${item.row.id}`, id);
     }
   }
   // Pointer events: the desktop webview never forwards HTML5 drag events.
   const pinnedDrag = usePinnedRowDrag({
     scope: isDataset ? "hub-datasets" : "hub-models",
-    order: () => [...pinKeyByRow.keys()],
+    order: () => [...pinIdByRow.keys()],
     onDrop: (fromRow, drop) => {
-      const from = pinKeyByRow.get(fromRow);
-      const target = pinKeyByRow.get(drop.key);
+      const from = pinIdByRow.get(fromRow);
+      const target = pinIdByRow.get(drop.key);
       if (!from || !target) return;
-      const store = usePinnedModelsStore.getState();
-      const anchor = pinDropAnchor(store.pinned, from, target, drop.edge);
-      if (!anchor) return;
-      store.beginPinnedDrag();
-      store.movePinned(from, anchor);
-      store.endPinnedDrag(true);
+      usePinnedModelsStore.getState().moveRepoPinned(from, target, drop.edge);
     },
   });
   const unpinnedItems = inventoryItems.slice(pinnedCount);
@@ -515,13 +507,13 @@ export function DownloadedList({
           >
             {pinnedItems.map((item) => {
               const rowKey = `${item.variant}-${item.row.id}`;
-              const edge = pinKeyByRow.has(rowKey)
+              const edge = pinIdByRow.has(rowKey)
                 ? pinnedDrag.lineEdge(rowKey)
                 : undefined;
               return (
                 <div
                   key={rowKey}
-                  {...(pinKeyByRow.has(rowKey) ? pinnedDrag.rowProps(rowKey) : {})}
+                  {...(pinIdByRow.has(rowKey) ? pinnedDrag.rowProps(rowKey) : {})}
                   className={cn(
                     "relative min-w-0",
                     edge && [DROP_CUE_CLASS, PINNED_DROP_CUE[edge]],

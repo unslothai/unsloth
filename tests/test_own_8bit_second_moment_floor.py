@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import importlib.util
+import inspect
 import os
 import subprocess
 import sys
@@ -112,6 +114,54 @@ def test_a_weight_that_never_had_a_gradient_stays(name, monkeypatch):
         moved[floor] = int((weights[0][~busy] != 0).sum())
         assert (weights[0][busy] != 0).all()
     assert moved[True] == 0 < moved[False]
+
+
+def test_lion_starts_at_the_code_of_zero(monkeypatch):
+    bnb = pytest.importorskip("bitsandbytes")
+    base = bnb.optim.Lion8bit
+    paged = []
+    original = inspect.unwrap(base.init_state)
+    monkeypatch.setattr(
+        base, "init_state", own._lion_init_state(original, lambda *a: paged.append(a))
+    )
+    noise = torch.randn(16, 256, generator = torch.Generator().manual_seed(3))
+    busy = torch.rand(16, 256, generator = torch.Generator().manual_seed(1)) < 0.5
+    package = os.path.join(REPO, "unsloth/bnb_shim/bitsandbytes/optim")
+    spec = importlib.util.spec_from_loader("_lion_start", loader = None, is_package = True)
+    monkeypatch.setitem(sys.modules, "_lion_start", importlib.util.module_from_spec(spec))
+    sys.modules["_lion_start"].__path__ = [package]
+    step_fn = importlib.import_module("_lion_start._lion_ademamix_torch").lion_8bit_blockwise_torch
+    moved, weights = {}, {}
+    for switch in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", switch)
+        p = torch.nn.Parameter(torch.zeros(16, 256))
+        opt = base([p], lr = LR)
+        opt.init_state(opt.param_groups[0], p, 0, 0)
+        st = opt.state[p]
+        assert (st["qmap1"][st["state1"].long()] == 0).all() == (switch == "1")
+        for step in range(1, 21):
+            grad = torch.where(busy, noise * (-1) ** (step // 3), -0.0)
+            grad = -0.0 * grad.abs() if step < 4 else grad
+            step_fn(
+                p.data, grad, st["state1"], st["qmap1"], st["absmax1"], step, LR, 0.9, 0.99, 0.0
+            )
+        moved[switch], weights[switch] = int((p[~busy] != 0).sum()), p.detach()[busy]
+    assert moved["1"] == 0 < moved["0"] and torch.equal(weights["1"], weights["0"])
+
+    class Paged(base):
+        def get_state_buffer(
+            self,
+            p,
+            dtype = torch.float32,
+        ):
+            buffer = torch.zeros_like(p, dtype = dtype)
+            buffer.is_paged = True
+            return buffer
+
+    monkeypatch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "1")
+    opt = Paged([p], lr = LR)
+    opt.init_state(opt.param_groups[0], p, 0, 0)
+    assert [a[1] for a in paged] == [127] and paged[0][0] is opt.state[p]["state1"]
 
 
 def test_every_weight_is_floored_unless_switched_off(monkeypatch):
