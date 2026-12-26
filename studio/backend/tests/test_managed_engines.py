@@ -2608,6 +2608,7 @@ def test_support_probe_waits_for_a_slow_driver_and_is_cached(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     assert install.support_reason("vllm") is None
     assert install.support_reason("sglang") is None
     assert len(calls) == 1
@@ -2735,6 +2736,7 @@ def test_status_never_waits_for_a_slow_support_probe(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     started = time.monotonic()
     for _ in range(5):
         assert install.support_reason("vllm", wait = False).startswith("Checking")
