@@ -333,6 +333,9 @@ Manager mutations carry `expected_account`, the displayed `profile`, optional
 `thread_id`/`binding_version`, the record `revision` (or the summary
 `updated_at`, or the conflict `incumbent_revision`). A moved binding, another
 account or stale record revision returns 409. A read-only binding returns 403.
+Every record route also returns 409 when the memory tables come from a newer
+Studio. A new fact saved without a key gets one derived from its text, so the
+project page, worktree copies and unranked recall list it.
 Manager responses serialize binding and summary timestamps as decimal strings
 to preserve nanosecond precision in browsers.
 
