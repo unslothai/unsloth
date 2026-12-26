@@ -41,8 +41,8 @@ def studio(monkeypatch, tmp_path):
     until(lambda status: status["state"] != "running")
 
 
-def until(done, seconds = 30):
-    deadline = time.monotonic() + seconds
+def until(done):
+    deadline = time.monotonic() + 30
     while not done(status := packages.status()):
         assert time.monotonic() < deadline, status
         time.sleep(0.02)
