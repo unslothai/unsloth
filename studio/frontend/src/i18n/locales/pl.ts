@@ -108,6 +108,7 @@ export const pl = {
     revealFolder: "Pokaż w folderze",
     pathCopied: "Skopiowano ścieżkę",
     contentsCopied: "Skopiowano zawartość",
+    versionNotKept: "Wersja pliku {name} z tej odpowiedzi nie została zachowana. To jest ta, która znajduje się teraz w folderze projektu.",
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
@@ -5278,6 +5279,8 @@ export const pl = {
         dockerCopyData: "Aby je zachować, skopiuj je do nowego wolumenu przed przejściem na najnowszy obraz. Polecenie najpierw zatrzymuje Unsloth. Pliki zapisane w innych folderach kontenera nie są kopiowane. W systemie Windows uruchom je w Wierszu polecenia (cmd), ponieważ PowerShell może uszkodzić kopię:",
         dockerCopyDataCommand: "Polecenie kopiowania Dockera",
         dockerPullThenAddVolume: "Następnie pobierz najnowszy obraz, usuń kontener i uruchom go ponownie tym samym poleceniem docker run, dodając poniższą opcję wolumenu:",
+        dockerModelsNotKept: "Pobrane modele nie znajdują się na nazwanym wolumenie ani w folderze hosta, więc znikną po usunięciu tego kontenera. Poniższa opcja wolumenu zachowuje modele pobrane od tego momentu. Wolumen jest na początku pusty i nie przywraca modeli, które masz teraz.",
+        dockerPullAndAddVolume: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami, dodając poniższą opcję wolumenu:",
         dockerVolumeOption: "Opcja wolumenu docker run",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
@@ -10133,11 +10136,13 @@ export const pl = {
         contextWindow: "Odpowiedź wypełniła okno kontekstu modelu.",
         empty: "Model zwrócił pustą odpowiedź.",
         quoteCut: "Ta odpowiedź mogła zakończyć się przedwcześnie.",
+        repeating: "Zatrzymano, ponieważ model wciąż powtarzał ten sam tekst.",
       },
       remedy: {
         contextWindow: "Rozpocznij nowy czat lub skróć ten, aby kontynuować.",
         empty: "Spróbuj ponownie lub wybierz inny model.",
         quoteCut: "Model mógł wygenerować token specjalny podczas jego cytowania. Zapisuj tokeny specjalne ze spacją w środku, np. < |im_end|> lub < end_of_turn>, poproś model o to samo i spróbuj ponownie.",
+        repeating: "Dotychczasowa odpowiedź została zachowana. Spróbuj ponownie lub zmniejsz poziom rozumowania.",
       },
     },
     infoHint: {

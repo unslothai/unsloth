@@ -108,6 +108,7 @@ export const cs = {
     revealFolder: "Zobrazit ve složce",
     pathCopied: "Cesta byla zkopírována",
     contentsCopied: "Obsah byl zkopírován",
+    versionNotKept: "Verze souboru {name} z této odpovědi nebyla uchována. Toto je ta, která je teď ve složce projektu.",
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
@@ -5247,6 +5248,8 @@ export const cs = {
         dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Soubory uložené v jiných složkách kontejneru se nezkopírují. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
         dockerCopyDataCommand: "Příkaz Dockeru pro kopírování",
         dockerPullThenAddVolume: "Potom stáhněte nejnovější image, kontejner odstraňte a spusťte znovu stejným příkazem docker run, do kterého přidáte volbu svazku níže:",
+        dockerModelsNotKept: "Stažené modely nejsou na pojmenovaném svazku ani ve složce na hostiteli, takže po odstranění tohoto kontejneru o ně přijdete. Volba svazku níže uchová modely, které stáhnete potom. Svazek je na začátku prázdný a modely, které máte teď, nevrátí.",
+        dockerPullAndAddVolume: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky a s volbou svazku níže:",
         dockerVolumeOption: "Volba svazku pro docker run",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
@@ -10095,11 +10098,13 @@ export const cs = {
         contextWindow: "Odpověď zaplnila kontextové okno modelu.",
         empty: "Model vrátil prázdnou odpověď.",
         quoteCut: "Tato odpověď možná skončila předčasně.",
+        repeating: "Zastaveno, protože model stále opakoval stejný text.",
       },
       remedy: {
         contextWindow: "Chcete-li pokračovat, začněte nový chat, nebo tento zkraťte.",
         empty: "Zkuste to znovu, nebo vyberte jiný model.",
         quoteCut: "Model mohl při citování speciálního tokenu tento token skutečně vydat. Speciální tokeny pište s mezerou uvnitř, například < |im_end|> nebo < end_of_turn>, požádejte model, aby to dělal stejně, a zkuste to znovu.",
+        repeating: "Dosavadní odpověď zůstala zachována. Zkuste to znovu nebo snižte úroveň uvažování.",
       },
     },
     infoHint: {

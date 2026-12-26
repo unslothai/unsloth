@@ -108,6 +108,7 @@ export const tr = {
     revealFolder: "Klasörde göster",
     pathCopied: "Yol kopyalandı",
     contentsCopied: "İçerik kopyalandı",
+    versionNotKept: "{name} dosyasının bu yanıttaki sürümü saklanmadı. Bu, şu anda proje klasöründe olan sürüm.",
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
@@ -5226,6 +5227,8 @@ export const tr = {
         dockerCopyData: "Bunları korumak için en yeni imaja geçmeden önce yeni bir birime kopyalayın. Komut önce Unsloth'u durdurur. Kapsayıcının başka klasörlerine kaydedilen dosyalar kopyalanmaz. Windows'ta komutu Komut İstemi'nde (cmd) çalıştırın, çünkü PowerShell kopyayı bozabilir:",
         dockerCopyDataCommand: "Docker kopyalama komutu",
         dockerPullThenAddVolume: "Ardından en yeni imajı çekin, kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutuyla yeniden başlatın:",
+        dockerModelsNotKept: "İndirilen modeller adlandırılmış bir birimde veya ana makinedeki bir klasörde değil; bu nedenle bu kapsayıcı silindiğinde kaybolurlar. Aşağıdaki birim seçeneği, bundan sonra indirdiğiniz modelleri korur. Birim boş başlar ve şu anki modellerinizi geri getirmez.",
+        dockerPullAndAddVolume: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutu ve aynı birimlerle yeniden başlatın:",
         dockerVolumeOption: "docker run birim seçeneği",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
@@ -10070,11 +10073,13 @@ export const tr = {
         contextWindow: "Yanıt, modelin bağlam penceresini doldurdu.",
         empty: "Model boş bir yanıt döndürdü.",
         quoteCut: "Bu yanıt erken bitmiş olabilir.",
+        repeating: "Model aynı metni tekrarlayıp durduğu için durduruldu.",
       },
       remedy: {
         contextWindow: "Devam etmek için yeni bir sohbet başlatın veya bu sohbeti kısaltın.",
         empty: "Yeniden deneyin veya farklı bir model seçin.",
         quoteCut: "Model, özel bir tokenı alıntılarken onu üretmiş olabilir. Özel tokenları < |im_end|> veya < end_of_turn> gibi içinde boşluk bırakarak yazın, modelden de aynısını yapmasını isteyin ve yeniden deneyin.",
+        repeating: "Şu ana kadarki yanıt korundu. Yeniden deneyin veya akıl yürütme düzeyini düşürün.",
       },
     },
     infoHint: {

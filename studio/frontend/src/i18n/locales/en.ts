@@ -106,6 +106,7 @@ export const en = {
     revealFolder: "Show in folder",
     pathCopied: "Path copied",
     contentsCopied: "Contents copied",
+    versionNotKept: "This answer's version of {name} was not kept. This is the one now in the project's folder.",
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
@@ -4957,6 +4958,10 @@ export const en = {
         dockerCopyDataCommand: "Docker copy command",
         dockerPullThenAddVolume:
           "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerModelsNotKept:
+          "Downloaded models are not on a named volume or a host folder, so they are lost when this container is removed. The volume option below keeps the models you download from then on. It starts empty and does not bring back the ones you have now.",
+        dockerPullAndAddVolume:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes, adding the volume option below:",
         dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
@@ -9325,11 +9330,13 @@ export const en = {
         contextWindow: "Response filled the model's context window.",
         empty: "The model returned an empty response.",
         quoteCut: "This response may have ended early.",
+        repeating: "Stopped because the model kept repeating the same text.",
       },
       remedy: {
         contextWindow: "Start a new chat, or shorten this one, to keep going.",
         empty: "Try again, or pick a different model.",
         quoteCut: "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again.",
+        repeating: "The reply so far is kept. Try again, or lower the reasoning effort.",
       },
     },
     infoHint: {

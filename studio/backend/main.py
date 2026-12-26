@@ -2317,6 +2317,7 @@ app.add_middleware(
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
         "X-Unsloth-Refusal",
+        "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
@@ -2759,9 +2760,14 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
 
 @app.get("/api/studio/install-source")
-def studio_install_source(_current_subject: str = Depends(get_current_subject)):
+def studio_install_source(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
     """Return source-aware install metadata without remote update checks."""
-    return get_studio_install_source_status(UNSLOTH_VERSION)
+    return redact_inventory_host_paths(
+        get_studio_install_source_status(UNSLOTH_VERSION), via_api_key = via_api_key
+    )
 
 
 @app.get("/api/studio/update-status")
@@ -3727,8 +3733,31 @@ def get_hardware_info(
     )
     from utils.hardware.hardware import _backend_label
 
+    gpu_summary = get_gpu_summary()
+    devices = get_backend_visible_gpu_info().get("devices", []) if include_details else []
+    if not gpu_summary.get("gpu_name"):
+        # No torch GPU (chat-only install): name the cards llama.cpp runs on (#22093).
+        try:
+            inference_devices = _get_cached_system_gpu_info(logger)[1].get("devices", [])
+        except Exception as e:
+            logger.debug("Inference GPU inventory failed: %s", e)
+            inference_devices = []
+        # A shared-memory total is borrowed RAM, not VRAM.
+        dedicated = sorted(
+            (d for d in inference_devices if not d.get("shared_memory")),
+            key = lambda d: d.get("visible_ordinal", 0),
+        )
+        devices = devices or dedicated
+        if dedicated:
+            # No free figure: the LoRA / QLoRA picker reads it, and torch cannot train on this card.
+            gpu_summary = {
+                "gpu_name": dedicated[0].get("name"),
+                "vram_total_gb": dedicated[0].get("memory_total_gb"),
+                "vram_free_gb": None,
+            }
+
     body = {
-        "gpu": get_gpu_summary(),
+        "gpu": gpu_summary,
         "device_backend": _backend_label(get_device()),
         "versions": get_package_versions(),
         **export_capability(),
@@ -3738,7 +3767,6 @@ def get_hardware_info(
         from utils.audio_cpp_update import get_installed_audio_cpp_version
         from utils.llama_cpp_update import get_installed_llama_version
 
-        devices = get_backend_visible_gpu_info().get("devices", [])
         body["gpus"] = [
             {
                 "name": d.get("name"),

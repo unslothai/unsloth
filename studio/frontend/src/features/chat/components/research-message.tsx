@@ -67,6 +67,7 @@ export function ResearchMessage(): ReactElement | null {
       return (
         <MarkdownPreview
           markdown={fallbackText}
+          inlineMath="tex"
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
           remarkPlugins={REPLY_REMARK_PLUGINS}
         />
@@ -127,6 +128,7 @@ export function ResearchMessage(): ReactElement | null {
         </button>
         <MarkdownPreview
           markdown={run.report}
+          inlineMath="tex"
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
           defer={true}
           remarkPlugins={REPLY_REMARK_PLUGINS}
