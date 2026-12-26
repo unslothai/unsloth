@@ -2264,7 +2264,12 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
     with monkeypatch.context() as m:
         m.setenv(switch, "off")
         assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
+    # Under Windows timed on an NVIDIA card: the whole model on it, and part of the experts in RAM. Not on the CPU.
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    for place in (["-ngl", "-1", "--fit", "off"], ["--fit", "on", "--moe-cache-mib", "auto"]):
+        got = run(binary, [*slots, *place], arch = "gemma4", backend = backend)
+        assert got == (on if backend == "cuda" else ([], {})), place
+    monkeypatch.setattr("platform.machine", lambda: "ARM64")
     assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")

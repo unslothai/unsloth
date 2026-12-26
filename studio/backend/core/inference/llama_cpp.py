@@ -17856,7 +17856,7 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
-        host = _x86_64_linux,
+        host = _x86_64_linux_or_windows,
         value = "25",
     ),
     _PinOptIn(
