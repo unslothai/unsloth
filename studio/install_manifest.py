@@ -894,6 +894,7 @@ def data_recipes_pending_path(root: Optional[Path] = None) -> Path:
 
 def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
     """What Data Recipes still needs. Another version than the pin is an update's work, not missing."""
+    import sysconfig
     from importlib.metadata import PackageNotFoundError, version
 
     if data_recipes_pending_path().exists():
@@ -905,6 +906,9 @@ def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
             parsed = _parse_requirement_line(line)
             if parsed is not None and _marker_applies(parsed[1]):
                 names.append(parsed[0])
+    if sysconfig.get_platform() == "win-arm64":
+        # The installer leaves it out there; core/data_recipe/tiktoken_compat.py stands in.
+        names.remove("tiktoken")
     missing: List[str] = []
     for name in names:
         try:

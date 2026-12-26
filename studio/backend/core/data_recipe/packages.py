@@ -52,6 +52,7 @@ def installed() -> bool:
     if not _ready:
         try:
             from studio.install_manifest import data_recipes_missing
+            importlib.invalidate_caches()
             _ready = not data_recipes_missing()
         except Exception as exc:  # noqa: BLE001 - no list to check against: use what is there
             logger.warning("data recipes packages could not be checked: %s", exc)
@@ -162,7 +163,6 @@ def _install() -> None:
         code, output = _run()
     except Exception as exc:  # noqa: BLE001
         code, output = 2, f"{type(exc).__name__}: {exc}"
-    importlib.invalidate_caches()
     if code == 0 and installed():
         logger.info("data recipes packages installed")
         _update(state = "done", reason = None)

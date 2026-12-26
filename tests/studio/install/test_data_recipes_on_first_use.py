@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -173,6 +174,16 @@ def test_missing_is_read_from_the_environment(monkeypatch, tmp_path):
     assert set(manifest.DATA_RECIPES_PLUGINS) == {path.name for path in stack._DATA_RECIPES_PLUGINS}
     manifest.data_recipes_pending_path().touch()
     assert manifest.data_recipes_missing() == [manifest.DATA_RECIPES_PENDING]
+
+
+def test_windows_on_arm_does_not_wait_for_what_its_installer_leaves_out(monkeypatch, tmp_path):
+    """Else Data Recipes would install again on every use, and never open."""
+    monkeypatch.setattr(manifest, "venv_root", lambda: tmp_path)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: None)
+    everywhere = set(manifest.data_recipes_missing())
+    monkeypatch.setattr("sysconfig.get_platform", lambda: "win-arm64")
+    left_out = everywhere - set(manifest.data_recipes_missing())
+    assert left_out == everywhere & stack.WINDOWS_ARM64_SKIP_PACKAGES == {"tiktoken"}
 
 
 def test_new_installations_keep_the_fsspec_that_data_recipes_accepts():
