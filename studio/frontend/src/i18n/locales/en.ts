@@ -9819,6 +9819,13 @@ export const en = {
     retry: "Try again",
     notInstalled: "The Data Recipes packages are not installed yet.",
   },
+  recipeCommand: {
+    title: "Run this recipe's command?",
+    body: "This recipe was imported and starts a local MCP server: the command below runs on the computer that runs Unsloth, outside the sandbox. Run it only if you trust where the recipe came from.",
+    env: "Environment variables: {names}",
+    run: "Run",
+    refused: "The command from the imported recipe was not approved.",
+  },
   projectDialog: {
     removeItem: "Remove {name}",
     create: {

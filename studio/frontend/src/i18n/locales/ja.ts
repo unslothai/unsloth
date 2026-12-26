@@ -9655,6 +9655,13 @@ export const ja = {
     retry: "再試行",
     notInstalled: "Data Recipes のパッケージはまだインストールされていません。",
   },
+  recipeCommand: {
+    title: "このレシピのコマンドを実行しますか？",
+    body: "このレシピはインポートされたもので、ローカル MCP サーバーを起動します。下のコマンドは、Unsloth を実行しているコンピューター上で、サンドボックスの外で実行されます。レシピの入手元を信頼できる場合にのみ実行してください。",
+    env: "環境変数: {names}",
+    run: "実行",
+    refused: "インポートしたレシピのコマンドは承認されませんでした。",
+  },
   projectDialog: {
     removeItem: "{name} を削除",
     create: {
