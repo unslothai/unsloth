@@ -331,6 +331,52 @@ def test_the_empty_tags_of_a_chat_without_thoughts_do_not_pass_the_window():
         assert truncation["fits"] and len(_render_switch(fitted)) < window
 
 
+@pytest.mark.parametrize("where", ["running turn", "text"])
+def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
+    chat = _without_any_thought(60, answer = 1)
+    if where == "text":
+        for message in chat[2::2]:
+            message["content"] = "t" * 60 + "</think>" + message["content"]
+    source = list(chat)
+    if where == "running turn":
+        call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+        chat += [
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "r" * 300,
+                "tool_calls": [call],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {"role": "user", "content": "a notice of Studio's own"},
+        ]
+
+    def split(message):
+        thought, end, text = (message.get("content") or "").rpartition("</think>")
+        return {**message, "content": text, "reasoning_content": thought} if end else message
+
+    def render(rows):
+        return _render_switch([split(message) for message in rows])
+
+    passed = []
+    for window in range(1000, 5000, 125):
+        prefix_boundary.clear()
+        fitted, truncation = llama_cpp._fit_context(
+            chat,
+            thoughts_first = True,
+            can_reset = False,
+            archive_health = {"degraded": False},
+            context_length = window,
+            max_tokens = 1,
+            headroom_ratio = 0.0,
+            checkpoint_source = source,
+            count_tokens = lambda rows: len(render(rows)),
+        )
+        if truncation and truncation["fits"] and len(render(fitted)) >= window:
+            passed.append(window)
+    assert not passed
+
+
 def test_the_saved_cut_is_read_back(monkeypatch):
     from storage import studio_db
 

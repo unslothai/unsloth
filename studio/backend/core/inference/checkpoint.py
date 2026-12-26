@@ -878,7 +878,7 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     return fitted
 
 
-# More than any template spends on "<think></think>" and its line breaks.
+# At least what a template spends on "<think></think>" and its line breaks.
 _EMPTY_TAGS_TOKENS = 8
 
 
@@ -990,8 +990,12 @@ def fit_old_thoughts_first(
         line = target + (window - target) // 4
         if truncation and not held:
             tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
+            # A running turn's thoughts and those inside the text were left out of the count too.
+            thinks = thoughts or any(
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted
+            )
             if window - target >= window // 4 or (
-                not thoughts and truncation["prompt_tokens_after"] + tags <= line
+                not thinks and truncation["prompt_tokens_after"] + tags <= line
             ):
                 return fitted, truncation
         best = fitted, count_tokens(fitted)
