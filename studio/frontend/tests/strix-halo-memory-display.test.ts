@@ -83,7 +83,7 @@ test("beside a discrete card, spill and free come from each device's own usage",
 test("no carve-out reading for discrete cards, unified pools, or a small UMA slice under a big shared pool", () => {
   const discrete = { memory_total_gb: 31.86, shared_memory: false } as GpuDevice;
   const unified = { memory_total_gb: 64, unified_memory: true } as GpuDevice;
-  // 8942: a small carve-out beside a large shared pool keeps the pool as GPU memory.
+  // #8942: a small carve-out beside a large shared pool keeps the pool as GPU memory.
   const umaSlice = {
     memory_total_gb: 36.2,
     shared_memory: true,

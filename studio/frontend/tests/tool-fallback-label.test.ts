@@ -132,7 +132,7 @@ test("the document search header stays one line, with the summary first and the 
   assert.match(fallback, /const wrapWhenOpen = !singleLine;/);
 });
 
-// 13788: passages wait behind "Show passages".
+// #13788: passages wait behind "Show passages".
 test("a document search lists each document once in the card, with its cited pages", () => {
   const read = (path: string) =>
     readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");

@@ -611,7 +611,7 @@ def test_a_failed_move_aside_warns_that_unsloth_may_not_upgrade(
     assert seen["backup"] == ORIGINAL_LAUNCHER
 
 
-# 8490: Application Control can deny the unsigned unsloth.exe while signed python.exe runs.
+# #8490: Application Control can deny the unsigned unsloth.exe while signed python.exe runs.
 POLICY_WINERRORS = [1260, 4551]
 
 

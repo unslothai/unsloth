@@ -470,7 +470,7 @@ def test_windows_rocm_apu_dense_and_switch_keep_the_share_cap(monkeypatch, tmp_p
 @pytest.mark.parametrize(
     "total_mib, avail_mib, need_mib, env, expected_pin, expected_past_share",
     [
-        # 24172: the 21 GiB host side is over the 40% share (19.16 GiB).
+        # #24172: the 21 GiB host side is over the 40% share (19.16 GiB).
         (49049, 40960, 21504, None, True, True),
         (49049, 40960, 14336, None, True, False),
         # This leaves less than 15% + 4 GiB ROCm margin, so the 40% share cap applies and refuses.

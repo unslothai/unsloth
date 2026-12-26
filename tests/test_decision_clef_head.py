@@ -272,7 +272,7 @@ def test_autocast_matches_the_per_record_head(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pads saved strides on CUDA")
 def test_checkpointed_head_trains_under_a_compiled_layer_norm(monkeypatch):
-    # 13160: a dynamic recompile served the checkpoint recompute after padded static strides; backward crashed.
+    # #13160: a dynamic recompile served the checkpoint recompute after padded static strides; backward crashed.
     original = getattr(clef.functional, "_uncompiled_layer_norm", clef.functional.layer_norm)
     monkeypatch.setattr(clef.functional, "_uncompiled_layer_norm", original, raising = False)
     monkeypatch.setattr(clef.functional, "layer_norm", torch.compile(original))

@@ -171,7 +171,7 @@ BONSAI_FILES = [
 
 
 def test_bonsai_dspark_drafter_is_not_a_variant():
-    # 11259: llama-server cannot load the DSpark drafter as a model.
+    # #11259: llama-server cannot load the DSpark drafter as a model.
     plans = build_gguf_variant_plans(
         [_sib(name, 1_000, f"sha-{i}") for i, name in enumerate(BONSAI_FILES)]
     )

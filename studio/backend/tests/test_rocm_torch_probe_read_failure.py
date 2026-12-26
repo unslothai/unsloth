@@ -162,7 +162,7 @@ def test_the_fallback_honours_the_list_devices_opt_out(gr33n, monkeypatch):
 
 
 def test_the_no_torch_inventory_still_declines_on_a_rocm_torch_host(gr33n):
-    # 22093's chat-only arm stays off with ROCm torch installed; only a failed read opens it.
+    # #22093's chat-only arm stays off with ROCm torch installed; only a failed read opens it.
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert gr33n["list_calls"] == 0
 

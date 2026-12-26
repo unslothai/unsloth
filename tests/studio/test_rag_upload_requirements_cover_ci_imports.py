@@ -147,7 +147,7 @@ _EMBEDDING_STACK = {"sentence_transformers", "torch", "transformers"}
 
 
 def test_every_backend_import_the_harness_runs_is_installed():
-    # 24768: without jinja2, the captioner's chat template check made the caption come back empty.
+    # #24768: without jinja2, the captioner's chat template check made the caption come back empty.
     upload = _pins(UPLOAD_REQS)
     missing = sorted(
         f"{path.relative_to(ROOT).as_posix()}: {module}"

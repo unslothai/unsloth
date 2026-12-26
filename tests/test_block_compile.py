@@ -2896,7 +2896,7 @@ def test_gdn_self_check_leaves_default_rng_alone():
 
 
 def test_gdn_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
-    # 14063: the check's autograd.grad must not recompute the checkpointed layer mid-forward.
+    # #14063: the check's autograd.grad must not recompute the checkpointed layer mid-forward.
     from torch.utils.checkpoint import checkpoint
 
     G = _load("_gdn_op")

@@ -82,7 +82,7 @@ def test_key_goes_through_env_only_where_windows_cannot_open_the_file(
     monkeypatch.setattr(llama_cpp.sys, "platform", platform)
     argv, env, path = llama_cpp._llama_server_key_launch("k")
     if via_env:
-        # 13123: Windows llama-server opens --api-key-file in the ANSI code page.
+        # #13123: Windows llama-server opens --api-key-file in the ANSI code page.
         assert (argv, env, path) == ([], {"LLAMA_API_KEY": "k"}, None)
         assert not auth.exists()
     else:

@@ -195,7 +195,7 @@ test("a model left before hydration keeps the globals it was running with", asyn
   assert.equal(params.systemPrompt, "A's prompt");
 });
 
-// 10671: the global set A inherits records its Max as Max.
+// #10671: the global set A inherits records its Max as Max.
 test("a model left before hydration on Max inherits Max, not its window", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"

@@ -1267,7 +1267,7 @@ def test_h3_binary_gate_logs_the_real_fault_for_a_managed_non_sd_cpp_binary(
 
 
 def test_h3_binary_gate_names_a_binary_that_is_not_sd_cpp_at_all(monkeypatch, tmp_path):
-    # 8507: SD_CLI_PATH pointed at Debian's `sd` find-and-replace tool.
+    # #8507: SD_CLI_PATH pointed at Debian's `sd` find-and-replace tool.
     own = tmp_path / "sd"
     own.write_text("binary")
     monkeypatch.setattr(bk, "ensure_sd_cpp_binary", lambda **_kwargs: str(own))
@@ -1601,7 +1601,7 @@ def test_paravirtual_mac_load_records_the_cpu_device(monkeypatch):
 
 @pytest.mark.parametrize("accelerator", ["vulkan", "auto"])
 def test_cpu_torch_on_the_vulkan_build_offloads_by_default(monkeypatch, accelerator):
-    # 13666: the card's VRAM was never measured, so auto streams weights.
+    # #13666: the card's VRAM was never measured, so auto streams weights.
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: accelerator)
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu")

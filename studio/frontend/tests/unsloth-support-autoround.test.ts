@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 
-// 7997: transformers writes "auto-round".
+// #7997: transformers writes "auto-round".
 const AUTOROUND = {
   modelId: "Lorbus/Qwen3.6-27B-int4-AutoRound",
   pipelineTag: "image-text-to-text",

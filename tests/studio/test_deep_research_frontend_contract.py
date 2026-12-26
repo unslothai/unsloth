@@ -291,7 +291,7 @@ def test_research_presentation_is_integrated() -> None:
     deep_research_update = store.split(
         "setDeepResearchEnabled: (deepResearchEnabled, options) =>", 1
     )[1].split("setResearchWebsitePolicy:", 1)[0]
-    # 24061: accept the resolution inline in the setter or in pillChange's enable branch.
+    # #24061: accept the resolution inline in the setter or in pillChange's enable branch.
     resolution_sites = [deep_research_update]
     if re.search(
         r"pillChange\(\s*state\s*,\s*[\"']deepResearchEnabled[\"']\s*,\s*deepResearchEnabled\s*\)",

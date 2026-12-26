@@ -765,7 +765,7 @@ def _listed():
 
 
 def test_list_names_every_on_disk_quant_of_a_multi_quant_repo(monkeypatch):
-    # 9340: dropdown-only clients cannot type ":Q4_K_M", so each quant needs its own row.
+    # #9340: dropdown-only clients cannot type ":Q4_K_M", so each quant needs its own row.
     _multi_quant_listing(monkeypatch, _FakeLlama(loaded = False))
     ids = [m["id"] for m in _listed()]
     at = ids.index("publisher/Qwen3")

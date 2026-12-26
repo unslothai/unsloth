@@ -90,7 +90,7 @@ def _ub(cmd):
     return int(v) if v else None
 
 
-# Mini CUDA compute MiB at load and after prompt; new is #399 (b12628), old is b12602.
+# Mini CUDA compute MiB at load and after prompt; new is llama.cpp #399 (b12628), old is b12602.
 MEASURED = [
     ("new", "f16", 512, 32768, 258, 747),
     ("new", "q8_0", 512, 32768, 258, 747),

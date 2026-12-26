@@ -335,7 +335,7 @@ def test_only_rocm_and_vulkan_have_a_rung_below_them(accelerator, expected, monk
         ("ROCm error: CUBLAS_STATUS_INVALID_VALUE at hipblasSetStream (ggml-cuda.cu:1679)", True),
         ("ggml_cuda_mul_mat_q: unspecified launch failure at mmq.cu:145", True),
         ("hipErrorNoBinaryForGpu: Unable to find code object for all current devices", True),
-        # 8814's line is a warning from builds that render fine, so it must not count.
+        # #8814's line is a warning from builds that render fine, so it must not count.
         ("Warning: Attempting to use CK on an unsupported architecture!", False),
         ("sd-cli exited 1. Last output:\nerror: failed to open prompt file", False),
         ("", False),

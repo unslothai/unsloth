@@ -1384,7 +1384,7 @@ def _stub_training_config(torch):
 
 @pytest.mark.parametrize("is_gguf", [True, False], ids = ["gguf_dequant", "regional"])
 def test_compile_runs_with_torch_defaults_not_the_training_config(monkeypatch, is_gguf):
-    # 9897: memory planning fails AOTAutograd's aliasing check; suppress_errors hid failed compiles.
+    # #9897: memory planning fails AOTAutograd's aliasing check; suppress_errors hid failed compiles.
     torch = _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     inductor, dynamo = _stub_training_config(torch)

@@ -76,7 +76,7 @@ def test_load_warms_before_publishing():
     assert warm < src.find("self._publish_healthy()", warm)
 
 
-# 22062: these prebuilts have the #268 direct-I/O seed bug; the guard turns direct I/O off.
+# #22062: these prebuilts have the #268 direct-I/O seed bug; the guard turns direct I/O off.
 def _direct_io_marker(
     monkeypatch,
     tag,

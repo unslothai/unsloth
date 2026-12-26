@@ -10749,7 +10749,7 @@ def test_two_local_paths_differing_only_in_case_are_not_the_same_model(monkeypat
 
 
 def test_a_cold_index_does_not_answer_a_build_stem_with_the_resident_sibling(monkeypatch):
-    # 13957: before the first scan, a resident sibling must not count as serving another build.
+    # #13957: before the first scan, a resident sibling must not count as serving another build.
     loaded = _FakeBackend(loaded_id = "local/model")
     loaded.hf_variant = "Q4_K_M"
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)

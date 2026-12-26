@@ -118,7 +118,7 @@ def _encoder(conv_dtype, other_dtypes = ()):
 
 
 def test_encode_follows_conv_in_when_the_vae_probe_fails():
-    # 16375: under offload the VAE parameter walk can fail.
+    # #16375: under offload the VAE parameter walk can fail.
     import torch
 
     class _BrokenVae(_RecordingVae):

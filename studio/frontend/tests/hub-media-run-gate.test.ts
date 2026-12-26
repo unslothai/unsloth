@@ -181,7 +181,7 @@ test("an audio model the Audio page runs opens there, the rest keep their chat R
   );
 });
 
-// 13775: Magpie GGUF and VoxCPM2 safetensors run only on audio.cpp, so chat Run failed.
+// #13775: Magpie GGUF and VoxCPM2 safetensors run only on audio.cpp, so chat Run failed.
 test("Run refuses an audio model neither Audio nor chat can run", () => {
   const audio = (overrides: Partial<SelectedModelView>): SelectedModelView => ({
     ...mediaModel(undefined, "cache"),

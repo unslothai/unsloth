@@ -2387,7 +2387,7 @@ def test_an_existing_specs_folder_is_kept_without_a_fetch(monkeypatch, tmp_path)
     assert calls == []
 
 
-# 14052: a tree staged under mkdtemp's ACL by an elevated run is unreadable unelevated.
+# #14052: a tree staged under mkdtemp's ACL by an elevated run is unreadable unelevated.
 
 
 def test_windows_staging_dirs_inherit_the_parent_acl(monkeypatch, tmp_path):
@@ -2457,7 +2457,7 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
         stuck.chmod(0o755)
 
 
-# 17638: overlayfs will not rename audio.cpp on a Docker image layer.
+# #17638: overlayfs will not rename audio.cpp on a Docker image layer.
 
 
 def _siblings(root):

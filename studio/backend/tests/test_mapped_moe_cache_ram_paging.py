@@ -543,7 +543,7 @@ def test_lowram_sweep_never_returns_the_flat_2048_problem(
 def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # 23584: auto paged despite a tiny CUDA-measured shortfall, so ROCm takes no auto band.
+    # #23584: auto paged despite a tiny CUDA-measured shortfall, so ROCm takes no auto band.
     value, short, _calls = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, True, total_gib = 15
     )

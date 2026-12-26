@@ -866,7 +866,7 @@ def test_partner_sized_tiles_engage_on_a_render_after_an_automatic_load(monkeypa
 
 
 def test_an_oom_in_the_partner_sized_split_falls_back_to_one_card_and_is_recorded(monkeypatch):
-    # 19220: a partner OOM decodes on one card at the stock tiles.
+    # #19220: a partner OOM decodes on one card at the stock tiles.
     vae, pipe, render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
 
     def oom(model, latents, partner):

@@ -200,7 +200,7 @@ def test_built_in_non_code_tools_keep_the_install_cap(monkeypatch, saved):
     assert "truncated to 16000 chars for the model" in out
 
 
-# 13576: Settings at 32,000, an MCP tool returning 23,098 characters.
+# #13576: Settings at 32,000, an MCP tool returning 23,098 characters.
 MCP_23K = ("y" * 99 + "\n") * 230 + "z" * 98
 
 

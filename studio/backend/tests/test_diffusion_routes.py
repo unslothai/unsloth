@@ -1551,7 +1551,7 @@ def test_cpu_native_load_skips_gpu_arbiter(client, monkeypatch):
 
 
 def test_cpu_torch_vulkan_native_load_takes_arbiter(client, monkeypatch):
-    # 13666: a CPU torch routed to the Vulkan sd.cpp build renders on the AMD / Arc card.
+    # #13666: a CPU torch routed to the Vulkan sd.cpp build renders on the AMD / Arc card.
     import core.inference.diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 

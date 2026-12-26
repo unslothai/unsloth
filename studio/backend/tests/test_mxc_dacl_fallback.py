@@ -322,7 +322,7 @@ def test_trusted_terminal_path_dirs_are_granted_read_only(monkeypatch, tmp_path)
 
 
 def test_reparse_point_on_terminal_path_is_skipped_not_fatal(monkeypatch, tmp_path):
-    # 13656: a directory symlink on PATH must not be fatal.
+    # #13656: a directory symlink on PATH must not be fatal.
     from core.inference import tools
 
     trusted = tmp_path / "Program Files" / "Git" / "usr" / "bin"

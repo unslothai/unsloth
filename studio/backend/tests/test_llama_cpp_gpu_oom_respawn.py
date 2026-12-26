@@ -195,7 +195,7 @@ def _ctx(cmd):
 
 
 def test_respawn_of_a_studio_planned_context_shrinks_it_by_the_headroom(tmp_path):
-    # 18757: --fit off respawn must shrink Studio's own context plan.
+    # #18757: --fit off respawn must shrink Studio's own context plan.
     backend, gguf = _planned_ctx_backend(tmp_path)
     intent = GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 0)
     first = _spawn_cmd(backend, intent)

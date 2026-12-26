@@ -215,7 +215,7 @@ def _not_inkling2_default_load(
     load_in_16bit = False,
     **_,
 ):
-    # 21689: the default precision pick changes only a released Inkling 2 repo.
+    # #21689: the default precision pick changes only a released Inkling 2 repo.
     key = str(model_name).strip().rstrip("/").lower()
     assert key not in _released_inkling2_repos(), "an Inkling 2 case needs the real resolver"
     return load_in_4bit, load_in_16bit
@@ -284,9 +284,9 @@ def loader():
         _probed_adapter_commit = lambda adapter_name, revision, *args: revision,
         # #19464: from_pretrained starts every load with a backend switch that needs a real torch.
         _unsloth_load_begins = lambda: None,
-        # 19889: the real helper returns the 4bit / 8bit flags unchanged without gguf_file.
+        # #19889: the real helper returns the 4bit / 8bit flags unchanged without gguf_file.
         gguf_drop_bitsandbytes = _real_function(path.parent / "_utils.py", "gguf_drop_bitsandbytes"),
-        # 20096: fixtures run with native bitsandbytes, never the NF4 stand-in.
+        # #20096: fixtures run with native bitsandbytes, never the NF4 stand-in.
         bnb_shim_refuse_int8 = lambda load_in_8bit: None,
         bnb_shim_vllm_blocked = lambda *args, **kwargs: False,
         check_gguf_packed_request = _real_function(
@@ -304,7 +304,7 @@ def loader():
         inkling2_default_load_device_map = lambda device_map: device_map,
         onthefly_fp4_active = lambda: None,
     )
-    # 19947: load all of the stdlib-only _gguf_load.py, so later helpers are included.
+    # #19947: load all of the stdlib-only _gguf_load.py, so later helpers are included.
     for name, value in vars(_gguf_load_module(path.parent.parent / "_gguf_load.py")).items():
         if callable(value) and not name.startswith("__"):
             env.setdefault(name, value)

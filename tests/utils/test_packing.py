@@ -1973,7 +1973,6 @@ def test_packing_sdpa(tmp_path, monkeypatch):
 
 # fmt: off
 # Named after the unsloth_zoo helper; deliberately omits its license header, like a newer Zoo.
-# Deliberately OMITS the "licensed under LGPLv3" header to emulate a newer Zoo whose header moved (dependency is only
 def sft_prepare_dataset(
     self, dataset, processing_class, args, packing, formatting_func, dataset_text_field
 ):

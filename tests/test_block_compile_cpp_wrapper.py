@@ -475,7 +475,7 @@ def test_backward_build_failure_never_reaches_training(monkeypatch, capsys):
         layer.zero_grad()
         layer(x).square().sum().backward()
         assert x.grad is not None and layer.proj.weight.grad is not None
-    # region was built, every block keeps the Python wrapper.
+    # No block region was built, so every block keeps the Python wrapper.
     assert M.CPP_WRAPPER_STATS == {"regions": 0, "fallbacks": 1}
     assert M._CPP_WRAPPER_BROKEN
     assert "failed a forward + backward probe" in capsys.readouterr().out

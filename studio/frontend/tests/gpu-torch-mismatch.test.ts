@@ -88,7 +88,7 @@ function mismatchFor(gpuInventory: Inventory | null) {
   };
 }
 
-// 14067: Repair installation cannot add an account to the render group.
+// #14067: Repair installation cannot add an account to the render group.
 const HINT =
   "This account cannot open /dev/kfd, so ROCm cannot use the AMD card even though the driver is loaded. Add the account to the render and video groups and then log out and back in: sudo usermod -a -G render,video ada";
 

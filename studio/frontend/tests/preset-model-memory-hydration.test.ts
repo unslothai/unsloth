@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// 14068: defaults can load before settings restore a custom preset; hydration must count it as that preset.
+// #14068: defaults can load before settings restore a custom preset; hydration must count it as that preset.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

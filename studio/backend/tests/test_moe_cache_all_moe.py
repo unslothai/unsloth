@@ -447,7 +447,7 @@ def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_
 def test_a_rocm_pin_refused_with_default_cache_retries_with_lazy_cache_pin(
     tmp_path, _moe_cache_host, monkeypatch, arch, ident, rocm_pin_env, answered, expected_pin
 ):
-    # 24172: a refused Qwen4 ROCm pin retries with a lazy lookup table and smaller prompt cache.
+    # #24172: a refused Qwen4 ROCm pin retries with a lazy lookup table and smaller prompt cache.
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_classification_answered", staticmethod(lambda: answered)

@@ -389,7 +389,7 @@ for (const [label, id] of [
   });
 }
 
-// 10671: "Max" is recorded apart from its window and replays as the load's window.
+// #10671: "Max" is recorded apart from its window and replays as the load's window.
 test("a remembered Max replays as the load's window, never as itself", () => {
   assert.deepEqual(recordMaxTokensAsMax({ maxTokens: 30000 }, 30000), {
     maxTokens: REMEMBERED_MAX_TOKENS_MAX,

@@ -69,7 +69,7 @@ _out="$(_run_gate false)"
 assert_contains "install proceeds"                       "$_out" "RC=0"
 assert_contains "says the prebuilt is used"              "$_out" "using prebuilt llama.cpp"
 assert_contains "names what is missing"                  "$_out" "cmake"
-# 4986: Debian package names mean nothing on NixOS, Fedora, Arch or SteamOS.
+# #4986: Debian package names mean nothing on NixOS, Fedora, Arch or SteamOS.
 assert_contains "names the compiler, not a Debian package" "$_out" "gcc"
 assert_contains "names the libcurl probe"                "$_out" "curl-config"
 assert_not_contains "no build-essential off apt"         "$_out" "build-essential"

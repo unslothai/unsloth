@@ -48,7 +48,7 @@ def _forced_scaler_fn():
         "_unsloth_forced_float32_init_scale",
         "_unsloth_forced_float32_grad_scaler",
         "_parallel_forced_scaler",
-        # 19442: the scaler asks the model being trained, not UNSLOTH_FORCE_FLOAT32.
+        # #19442: the scaler asks the model being trained, not UNSLOTH_FORCE_FLOAT32.
         "_model_forced_float32",
     )
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]

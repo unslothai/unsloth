@@ -119,7 +119,7 @@ class TestBuildDecidesTheQuantizedPath:
 
     @pytest.mark.parametrize("ctx", [32768, 131072, 262144])
     def test_old_build_reports_q8_above_f16(self, ctx):
-        # 18833: this is what the shipped build really does, so it must stay.
+        # #18833: this is what the shipped build really does, so it must stay.
         b = _inkling2_mini(OLD_CUDA)
         assert _total(b, ctx, "q8_0") > _total(b, ctx, "f16")
 

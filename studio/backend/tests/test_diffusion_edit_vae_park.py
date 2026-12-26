@@ -275,7 +275,7 @@ def test_generate_guard_parks_before_hooking_and_restores_in_finally():
 
 
 def test_a_refused_pinned_allocation_parks_in_pageable_memory(monkeypatch):
-    # 20221: the VAE is credited before the first pinned alloc; a refused pin must not abort.
+    # #20221: the VAE is credited before the first pinned alloc; a refused pin must not abort.
     vae = _Vae()
     pipe = _Pipe(vae)
     x = torch.randn(1, 3, 8, 8)

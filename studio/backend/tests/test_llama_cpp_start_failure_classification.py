@@ -269,7 +269,7 @@ class TestOllamaAndFallback:
         assert "Images page" in msg
 
     def test_missing_gguf_key_names_key_not_memory(self):
-        # 8513: a MiniMax-M3 GGUF made before llama.cpp's native MSA support.
+        # #8513: a MiniMax-M3 GGUF made before llama.cpp's native MSA support.
         out = (
             "llama_model_load: error loading model: error loading model hyperparameters: "
             "key not found in model: minimax-m3.attention.indexer.head_count\n"
@@ -287,21 +287,21 @@ class TestOllamaAndFallback:
     @pytest.mark.parametrize(
         "line, named",
         [
-            # 11259 comment, prism-ml/Ternary-Bonsai-2-27B-gguf PQ2_0 on the bundled build.
+            # #11259 comment, prism-ml/Ternary-Bonsai-2-27B-gguf PQ2_0 on the bundled build.
             (
                 "gguf_init_from_reader: tensor 'output.weight' has invalid ggml type 142. "
                 "should be in [0, 67)\n"
                 "gguf_init_from_reader: failed to read tensor info\n",
                 "quantization type 142",
             ),
-            # 13908, KittenML/kitten-tts-2 TQ2_1 on b11696-mix: an id below the bundled count.
+            # #13908, KittenML/kitten-tts-2 TQ2_1 on b11696-mix: an id below the bundled count.
             (
                 "gguf_init_from_reader: tensor 'blk.0.ffn_down.weight' of type 43 ((null)) has "
                 "6144 elements per row, not a multiple of block size (0)\n"
                 "gguf_init_from_reader: failed to read tensor info\n",
                 "quantization type 43",
             ),
-            # 11259 report: a group-128 Q2_0 tensor where the build defines group-64 Q2_0.
+            # #11259 report: a group-128 Q2_0 tensor where the build defines group-64 Q2_0.
             (
                 "gguf_init_from_reader: tensor 'dspark.fc.weight' has offset 337718592, "
                 "expected 357584192\n"
@@ -383,7 +383,7 @@ class TestOsKillReturncode:
         assert "GGUF file is valid" not in msg
 
     def test_sigkill_on_native_linux_has_no_wsl_hint(self, monkeypatch):
-        # 21554
+        # #21554
         import core.inference.llama_cpp as llama_cpp
 
         monkeypatch.setattr(sys, "platform", "linux")

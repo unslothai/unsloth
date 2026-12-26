@@ -1004,7 +1004,7 @@ def test_assert_trusted_base_model_rejects_local_non_pipeline(tmp_path):
 
 
 def test_quoted_local_base_is_unquoted_before_the_trust_gate(tmp_path):
-    # 9605: Windows "Copy as path" quotes the folder.
+    # #9605: Windows "Copy as path" quotes the folder.
     base = tmp_path / "my sdxl"
     base.mkdir()
     (base / "model_index.json").write_text(

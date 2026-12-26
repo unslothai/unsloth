@@ -757,7 +757,7 @@ def measure(page, label: str) -> dict:
     return facts
 
 
-# 9849 made the Downloads overlay always mount, and was reverted by #10298.
+# #9849 made the Downloads overlay always mount, and was reverted by #10298.
 DOWNLOADS = """
 () => {
   const rail = document.querySelector('[data-testid="overlay-rail"]');

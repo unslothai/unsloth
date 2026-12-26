@@ -966,7 +966,7 @@ def test_v1_models_exposes_real_context_window(monkeypatch):
 
 
 class _FakeSpillingLlamaBackend(_FakeLlamaBackend):
-    # Issue 12571: at 100k, Metal fits only 8k without spilling.
+    # Issue #12571: at 100k, Metal fits only 8k without spilling.
     context_length = 100000
     max_context_length = 8192
     vram_fit_context_length = 8192

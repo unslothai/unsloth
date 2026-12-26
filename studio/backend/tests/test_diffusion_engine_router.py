@@ -440,7 +440,7 @@ def test_the_prediction_agrees_with_the_selection_about_an_incapable_build(monke
 
 
 def test_the_prediction_counts_the_upgrade_a_load_performs_for_a_moved_pin(monkeypatch, tmp_path):
-    # 12470: the load replaces a moved-pin build before selecting, so the plan must count that.
+    # #12470: the load replaces a moved-pin build before selecting, so the plan must count that.
     _set_device(monkeypatch, "cpu")
     _set_runnable(monkeypatch)
     old = _write_binary(tmp_path, "sd-cli-old4", marker = False)

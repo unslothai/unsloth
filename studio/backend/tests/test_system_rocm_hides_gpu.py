@@ -108,7 +108,7 @@ def test_prepend_hiding_the_gpu_falls_back_to_the_bundle(monkeypatch, tmp_path, 
 
 
 def test_prepend_that_shows_the_gpu_is_kept_with_one_probe(monkeypatch, tmp_path, linux_host):
-    # 7208: here the bundle is the broken side.
+    # #7208: here the bundle is the broken side.
     binary, sysrocm, calls = _make_server(tmp_path, mixed = _GPU, bundled = _NONE)
     _use_system_rocm(monkeypatch, sysrocm)
     for _ in range(3):

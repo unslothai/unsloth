@@ -68,7 +68,7 @@ def test_uninstall_all(monkeypatch):
 def _inductor_error():
     from torch._inductor.exc import InductorError
 
-    # 9897: Triton's driver build (clang-cl on hip_utils.c) failed inside inductor codegen.
+    # #9897: Triton's driver build (clang-cl on hip_utils.c) failed inside inductor codegen.
     import subprocess
     return InductorError(subprocess.CalledProcessError(1, ["clang-cl.exe", "hip_utils.c"]), None)
 

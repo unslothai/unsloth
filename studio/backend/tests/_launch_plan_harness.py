@@ -89,7 +89,7 @@ PROFILES = {
     "auto": {},
     "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
     "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
-    # 24637: Windows ROCm MTP reserve off; lending is off too, as it has its own reserve.
+    # #24637: Windows ROCm MTP reserve off; lending is off too, as it has its own reserve.
     "rocm_win_reserve_off": {
         "env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0", "UNSLOTH_KV_LEND": "off"}
     },

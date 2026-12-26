@@ -100,7 +100,7 @@ def _case_optimizer_cls(native, tmp):
             except Exception as exc:
                 err = f"{type(exc).__name__}: {str(exc)[:200]}"
             res[f"{name}.{how}"] = {"error": err, "sharded": native.is_native_fsdp2(model)}
-    # 15008: real bitsandbytes Adam / AdamW steps local shards when this bitsandbytes can.
+    # #15008: real bitsandbytes Adam / AdamW steps local shards when this bitsandbytes can.
     res["_bnb_local"] = bool(native._bnb_local_shards_available())
     return res
 

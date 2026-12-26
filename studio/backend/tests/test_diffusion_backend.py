@@ -1140,7 +1140,7 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
 def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Issue 14114: compile turns LoRA off, so status must say a reload restores it.
+    # Issue #14114: compile turns LoRA off, so status must say a reload restores it.
     from core.inference import diffusion as dmod
     from models.inference import DiffusionStatusResponse
 
@@ -13869,7 +13869,7 @@ def test_plan_memory_prices_cached_dense_shards_over_a_cached_precast(monkeypatc
 
 @pytest.mark.parametrize("exact", [True, False])
 def test_mps_prices_the_int8_encoder_over_cached_dense_shards(monkeypatch, tmp_path, exact):
-    # issue 11792: on unified memory the int8 encoder is priced over cached dense shards.
+    # issue #11792: on unified memory the int8 encoder is priced over cached dense shards.
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import DeviceMemory, unified_memory_shortfall_message
 
@@ -14097,7 +14097,7 @@ def test_precast_text_encoder_mib_reads_the_cached_checkpoint(monkeypatch, tmp_p
 
 
 def test_precast_text_encoder_mib_prices_an_uncached_int8_encoder_on_mps(monkeypatch):
-    # Uncached there: the int8 file is fetched after the unified-memory check (issue 11792).
+    # Uncached there: the int8 file is fetched after the unified-memory check (issue #11792).
     import torch
 
     from core.inference import diffusion_prequant as pq
@@ -15680,7 +15680,7 @@ def test_family_render_cudnn_scope_overrides_an_inherited_benchmark():
     from core.inference.diffusion_families import _FAMILIES, detect_family
     from core.inference.diffusion_speed import family_render_cudnn_scope
 
-    # Read from the catalog: which families opt out changes as their renders get pinned (issue 19077).
+    # Read from the catalog: which families opt out changes as their renders get pinned (issue #19077).
     keeps = [f for f in _FAMILIES if f.cudnn_benchmark]
     opts_out = [f for f in _FAMILIES if not f.cudnn_benchmark]
     assert keeps and opts_out

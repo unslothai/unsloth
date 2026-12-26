@@ -76,7 +76,7 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         _prefer_legacy_lowercase_cache = lambda name, *a: name,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
-        # 22579: only the FP8 remap warning call is checked here; these names are not FP8.
+        # #22579: only the FP8 remap warning call is checked here; these names are not FP8.
         warn_fp8_checkpoint_remapped = lambda old, new, fp8: fp8_remaps.append((old, fp8)) and False,
         os = os,
         kwargs = {},

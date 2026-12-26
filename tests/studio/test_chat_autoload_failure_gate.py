@@ -1416,7 +1416,7 @@ def test_a_rejected_validation_still_lets_a_later_cached_model_load():
     assert _toasts(out, "toast.error") == []
 
 
-# 7374: a model already on disk must be found before anything is fetched.
+# #7374: a model already on disk must be found before anything is fetched.
 def test_an_indexed_local_gguf_loads_instead_of_downloading_the_default():
     out = _run("scenario({ localModels: [LOCAL_GGUF] })")
 
@@ -1538,7 +1538,7 @@ def test_saved_launch_flags_a_setting_replaces_are_cleared_not_omitted(saved, se
     assert load["llama_extra_args"] == sent
 
 
-# 18002: a fallback for a failed last-used model must say so and not replace it.
+# #18002: a fallback for a failed last-used model must say so and not replace it.
 def test_a_failed_last_used_model_is_kept_and_named_on_the_fallback():
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"

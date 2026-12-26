@@ -208,7 +208,7 @@ class TestApuRamShortfall:
         assert ".wslconfig" in msg
 
     def test_native_linux_shortfall_has_no_wsl_hint(self, monkeypatch):
-        # 21554: a native Linux host was told to edit .wslconfig.
+        # #21554: a native Linux host was told to edit .wslconfig.
         import core.inference.llama_cpp as llama_cpp
 
         monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
@@ -532,7 +532,7 @@ class TestAWindowsCarveOutIsCountedAboveHostRam:
         )
 
     def test_the_reported_strix_halo_gets_its_carve_out(self, monkeypatch):
-        # 19768: a 32 GB carve-out on Strix Halo must still be counted.
+        # #19768: a 32 GB carve-out on Strix Halo must still be counted.
         assert self._probe(monkeypatch, 44_765, 17_002, 30_500) == [(0, 44_765 - 1024, 0)]
 
     def test_the_hip_reading_still_bounds_it(self, monkeypatch):

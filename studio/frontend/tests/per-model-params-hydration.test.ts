@@ -891,7 +891,7 @@ function writtenFor(modelId: string): Record<string, unknown> {
   return written;
 }
 
-// 10671: Max remembered as a window number replayed at a larger context and queued other chats.
+// #10671: Max remembered as a window number replayed at a larger context and queued other chats.
 test("Max Tokens left on Max stays Max at a larger context", async () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,

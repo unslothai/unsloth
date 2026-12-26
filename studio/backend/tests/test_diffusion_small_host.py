@@ -103,7 +103,7 @@ def test_refuses_before_loading_when_even_the_route_cannot_fit(monkeypatch):
     assert _decide(QWEN, dtype = torch.float32, total = 16 * 1024, available = 14000).refuse is None
 
 
-# 14513: Qwen-Image GGUF, 48 GB Windows, 16 GB fixed pagefile; fp16 encoder load committed ~2x dense.
+# #14513: Qwen-Image GGUF, 48 GB Windows, 16 GB fixed pagefile; fp16 encoder load committed ~2x dense.
 QWEN_GGUF_COMPANIONS = {
     "text_encoder": sh.StoredComponent("text_encoder", 16717, "bfloat16"),
     "vae": sh.StoredComponent("vae", 242, "bfloat16"),

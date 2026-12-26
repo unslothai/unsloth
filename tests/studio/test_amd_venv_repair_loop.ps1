@@ -598,7 +598,7 @@ Check "reading the unassigned expected tag really does throw" $_strictUnassigned
 
 Write-Host ""
 Write-Host "=== the AMD fast-path probe is bounded too ==="
-# Anchor on and indent, or an earlier `elseif ($script:ROCmGfxArch) {` matches.
+# Anchor on \n and indent, or an earlier `elseif ($script:ROCmGfxArch) {` matches.
 $_amdFastPat = '(?s)(\n        if \(\$script:ROCmGfxArch\) \{\n.*?reinstalling ROCm PyTorch[^\n]*\n)'
 $_amdFast = if ($setupText -match $_amdFastPat) { $Matches[1] } else { "" }
 Check "the AMD fast-path escape was found"  ($_amdFast -ne "")

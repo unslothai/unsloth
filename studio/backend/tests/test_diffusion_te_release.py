@@ -194,7 +194,7 @@ def test_release_env_forces_either_way(monkeypatch, value, expected):
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
 def test_a_failed_int8_encoder_on_mps_never_falls_back_to_dense(monkeypatch, device):
-    # 11792: the MPS plan priced the int8 file, not the dense shards beside it.
+    # #11792: the MPS plan priced the int8 file, not the dense shards beside it.
     from core.inference import diffusion_precision, media_locality
 
     monkeypatch.setattr(diffusion_precision, "te_quant_supported", lambda t, m: device == "cuda")

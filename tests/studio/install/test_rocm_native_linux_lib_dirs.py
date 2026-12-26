@@ -421,7 +421,7 @@ class TestLlamaCppRuntimeNativeOrdering:
         assert (
             idx_helper != -1
         ), "serve-time launcher must call the native-Linux helper with binary_dir"
-        # 14933 holds the result in a local to drop it when it hides the GPU.
+        # #14933 holds the result in a local to drop it when it hides the GPU.
         call = source[source.rfind("\n", 0, idx_helper) : source.find("\n", idx_helper)]
         held = re.match(r"\s*(\w+)\s*=\s*_native_linux_system_rocm_lib_dirs", call)
         extend = f"lib_dirs.extend({held.group(1)})" if held else "lib_dirs.extend("
