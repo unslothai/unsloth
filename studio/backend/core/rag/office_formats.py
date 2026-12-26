@@ -84,11 +84,12 @@ def _row(cells: list[str]) -> str:
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
+_EXCEL_PRECISION = decimal.Context(prec = 15, rounding = decimal.ROUND_HALF_UP)
+
+
 def _shown(value: float) -> float:
-    # Excel shows at most 15 significant digits; the rest of a stored double is binary noise
-    # (=0.1+0.2 is saved as 0.30000000000000004 and shown as 0.3). Whole numbers stay as stored, as in
-    # the preview: the last digit of a 16-digit ID is not noise.
-    return value if value % 1 == 0 else float(f"{value:.15g}")
+    # Keep long integer IDs intact, as the spreadsheet preview does.
+    return value if value % 1 == 0 else float(_EXCEL_PRECISION.create_decimal_from_float(value))
 
 
 def _number(value: float) -> str:
@@ -461,7 +462,7 @@ def _apply_section(value: float, plan) -> str | None:
         exp_digits,
         inserts,
     ) = plan
-    value = _shift(value, 2 * len(percent) - 3 * thousands)
+    value = _shift(_shown(value), 2 * len(percent) - 3 * thousands)
     power = 0
     if sign_style:
         if value:
@@ -514,7 +515,6 @@ def _number_plan(code: str):
 def _apply_number(value: float, plan) -> str | None:
     if plan is None:
         return None
-    value = _shown(value)
     if value < 0 and len(plan) > 1:
         return _apply_section(-value, plan[1])
     if value == 0 and len(plan) > 2:
