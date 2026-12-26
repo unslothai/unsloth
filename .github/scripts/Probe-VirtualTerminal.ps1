@@ -30,6 +30,7 @@
 
 [CmdletBinding()]
 param(
+    # Required because a console-attached run has no usable stdout.
     [Parameter(Mandatory = $true)][string]$OutFile,
 
     [switch]$Attached
