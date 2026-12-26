@@ -136,6 +136,33 @@ def test_a_template_with_only_the_last_question_loses_nothing_of_a_short_chat(wa
     assert ": messages (1 chats)." in warnings_[0]
 
 
+def test_the_name_in_a_tool_result_is_no_tool_call(warnings_):
+    template = "{%- for m in messages %}{{- (m.name or '') + '>' + m.content }}{%- endfor %}"
+    _tokenizer(template).apply_chat_template(_rows(1, calls = 1), tokenize = False)
+    assert "tool calls." in warnings_[0]
+
+
+def test_the_options_of_the_render_count(warnings_, monkeypatch):
+    monkeypatch.setattr(drops, "_dropped", {})
+    template = PLAIN.replace(
+        "+ m.content", "+ (m.reasoning_content or '' if enable_thinking else '') + m.content"
+    )
+    row = [
+        {"role": "user", "content": "Q"},
+        {"role": "assistant", "content": "A", "reasoning_content": "R"},
+    ]
+    tokenizer = _tokenizer(template)
+    tokenizer.apply_chat_template(row, tokenize = False, enable_thinking = True)
+    assert warnings_ == []
+    for i in range(2 * drops._MOST_CHECKS):
+        tokenizer.apply_chat_template(row, tokenize = False, enable_thinking = True, date = str(i))
+    assert len(drops._dropped) <= drops._MOST_CHECKS + 1
+    drops._warned.clear()
+    warnings_.clear()
+    tokenizer.apply_chat_template(row, tokenize = False)
+    assert "reasoning (reasoning_content)." in warnings_[0]
+
+
 def test_nothing_is_said_when_nothing_is_lost(warnings_):
     for template, rows in ((ALL, _rows(5, calls = 5)), (PLAIN, _rows(5, calls = 0))):
         with drops.counting_dropped_text("some/model"):

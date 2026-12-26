@@ -2492,6 +2492,7 @@ def fix_gemma4_string_tool_arguments():
                 args[1] if len(args) > 1 else kwargs.get("tools"),
                 kwargs.get("chat_template", args[3] if len(args) > 3 else None),
                 render,
+                kwargs,
             )
         except Exception:
             logger.debug(

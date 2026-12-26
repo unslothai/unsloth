@@ -5,7 +5,6 @@
 The model is then trained on something else than the dataset. One warning at the start of training says what and how much."""
 
 import contextlib
-import functools
 import logging
 import os
 import sys
@@ -40,7 +39,12 @@ _PROBE_FUNCTIONS = ("train_on_responses_only", "get_chat_template_parts", "_forg
 _probing = threading.local()
 _open_files = {}
 _counted = {}
-_nothing_dropped = set()
+_dropped = {}
+_MOST_CHECKS = 64
+_OWN_ARGUMENTS = frozenset((
+    "conversations", "tools", "documents", "chat_template", "return_assistant_tokens_mask",
+    "continue_final_message", "add_generation_prompt",
+))  # fmt: skip
 
 
 def _user(text):
@@ -51,8 +55,11 @@ def _answer(text, **fields):
     return {"role": "assistant", "content": text, **fields}
 
 
-@functools.lru_cache(maxsize = 64)
-def dropped_by_template(chat_template, render):
+def dropped_by_template(
+    chat_template,
+    render,
+    options = (),
+):
     """The kinds of text this template leaves out. A template that raises instead tells the user itself."""
 
     def shown(
@@ -76,8 +83,7 @@ def dropped_by_template(chat_template, render):
                     [turns],
                     tools = tools,
                     chat_template = chat_template,
-                    bos_token = "",
-                    eos_token = "",
+                    **{"bos_token": "", "eos_token": "", **dict(options)},
                     **kwargs,
                 )[0][0]
             except Exception:
@@ -109,7 +115,7 @@ def dropped_by_template(chat_template, render):
             "messages": any(missing(chat[:2], marker) for marker in ("Uone", "Aone")),
             _LONG_CHATS: any(missing(chat, marker) for marker in ("Uone", "Aone", "Utwo", "Atwo")),
             "system": missing(system, "Sone") or missing(system, "Uone"),
-            "calls": missing(called, "Ccall"),
+            "calls": missing(called, "Rome"),
             "results": missing(called, "Rone"),
             "tools": missing(chat, "Tdescription", tool),
             "reasoning": missing(
@@ -176,9 +182,32 @@ def _row_key(row):
     return key
 
 
-def note_dropped_text(conversations, tools, chat_template, render):
+def _cached_dropped(chat_template, render, arguments):
+    """Options such as enable_thinking decide what a template writes."""
+    options = tuple(
+        [
+            (name, value)
+            for name, value in arguments.items()
+            if name not in _OWN_ARGUMENTS and isinstance(value, (str, int, float, type(None)))
+        ]
+    )
+    if (chat_template, options) not in _dropped and len(_dropped) >= _MOST_CHECKS:
+        options = ()  # An option that differs per row would check the template for each row.
+    key = (chat_template, options)
+    if key not in _dropped:
+        _dropped[key] = dropped_by_template(chat_template, render, options)
+    return _dropped[key]
+
+
+def note_dropped_text(
+    conversations,
+    tools,
+    chat_template,
+    render,
+    arguments = {},
+):
     """Called after a render. Only chats that end in an answer count: the others are prompts."""
-    if not isinstance(chat_template, str) or chat_template in _nothing_dropped:
+    if not isinstance(chat_template, str):
         return
     if getattr(_probing, "on", False) or not isinstance(conversations, (list, tuple)):
         return
@@ -195,9 +224,8 @@ def note_dropped_text(conversations, tools, chat_template, render):
     ]
     if not rows:
         return
-    dropped = dropped_by_template(chat_template, render)
+    dropped = _cached_dropped(chat_template, render, arguments)
     if not dropped:
-        _nothing_dropped.add(chat_template)
         return
     everywhere = {"all"} if path is not None and _NO_THINK_BLOCK in dropped else set()
     if path is None:
