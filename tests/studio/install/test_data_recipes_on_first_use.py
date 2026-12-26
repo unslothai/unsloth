@@ -56,7 +56,7 @@ def test_the_full_pass_installs_them_only_when_wanted():
     body = source[source.index("\ndef install_python_stack() -> int:") :]
     gate = body.index("if _data_recipes_wanted():")
     assert body.count("_data_recipes_steps()") == 1
-    assert gate < body.index("_data_recipes_steps()") < body.index('"on-demand")\n\n    # 11b.')
+    assert gate < body.index("_data_recipes_steps()") < body.index('REQ_ROOT / "diffusers-pin.txt"')
     assert "data-designer" not in body
 
 
