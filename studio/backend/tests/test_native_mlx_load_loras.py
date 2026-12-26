@@ -39,7 +39,15 @@ class _FakeMlxRuntime:
         self.lora_calls: list[list[tuple[str, float]]] = []
         self.freed = 0
 
-    def build(self, model_path: str, *, model_config: str, precision: str, te_bits: Optional[int]):
+    def build(
+        self,
+        model_path: str,
+        *,
+        model_config: str,
+        precision: str,
+        te_bits: Optional[int],
+        cancel_event = None,
+    ):
         self.builds.append(
             dict(
                 model_path = model_path,

@@ -2291,12 +2291,10 @@ class ExportBackend:
         is_torchao = torchao_info is not None
         is_compressed = compressed_alias is not None and not is_torchao
         # Merged by Unsloth into the folder itself, without llm-compressor.
-        gpt_oss_mxfp4 = (
-            compressed_alias == "mxfp4"
-            and self.is_peft
-            and getattr(getattr(self.current_model, "config", None), "model_type", None)
-            == "gpt_oss"
-        )
+        gpt_oss_mxfp4 = False
+        if compressed_alias == "mxfp4" and self.is_peft and not _IS_MLX:
+            from unsloth.save import _is_gpt_oss
+            gpt_oss_mxfp4 = _is_gpt_oss(self.current_model)
         try:
             if _IS_MLX and (is_compressed or is_torchao):
                 return (

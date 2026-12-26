@@ -118,11 +118,20 @@ def test_a_small_lora_keeps_its_effect(name):
 
 
 @pytest.mark.parametrize("name", list(BASES))
-def test_peft_order_drops_most_of_it(name):
+def test_peft_order_drops_most_of_it(name, monkeypatch):
+    # Base first, then the LoRA: what PEFT does, and what GRPO with vLLM asks for.
+    monkeypatch.setattr("unsloth.kernels.utils.LORA_FUSED_PASSES", False)
     model, layer = _lora(BASES[name](), enable = False)
     x, dy = _data()
     for share in _shares(layer, model, x, dy):
         assert share < 0.3
+
+
+@pytest.mark.parametrize("name", list(BASES))
+def test_peft_forward_keeps_a_small_lora_in_the_output(name):
+    model, layer = _lora(BASES[name](), enable = False)
+    assert 0.9 < _shares(layer, model, *_data())[0] < 1.1
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0  # not the fused operator: PEFT's own forward
 
 
 @pytest.mark.parametrize("name", list(BASES))

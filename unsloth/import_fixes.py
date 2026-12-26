@@ -143,7 +143,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     sys.stderr = HidePrintMessage(sys.stderr)
     # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
+    # MMA: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -2082,9 +2082,7 @@ def _text_block_format(
     key,
     with_tools = False,
 ):
-    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
-    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
-    or prints the list instead."""
+    """How a template reads text blocks: "same", "text" (own key), "string" (stops at list), "silent" (drops/prints)."""
     function = {"name": "f", "arguments": {}}
     calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
     schema = {"type": "object", "properties": {}}
@@ -2140,9 +2138,7 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
-    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
-    the list stay as they are."""
+    """For string-only templates, which print, blank or reject text-block lists; pictures and list readers stay."""
 
     def adapted(message):
         if not has_blocks(message):
@@ -2185,8 +2181,7 @@ def _reads_harmony_thinking(chat_template):
 
 
 def _harmony_messages_as_fields(turns):
-    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
-    the analysis message as one more final answer, and leaves the second instruction message out."""
+    """The gpt-oss template writes analysis as an extra final answer and omits the second instruction message."""
 
     def set_fields(turn):
         return {key for key, value in turn.items() if value is not None and value != []}

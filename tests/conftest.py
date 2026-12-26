@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-# Must run before torch is imported.
+# Before torch import.
 import importlib.util as _ilu  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
 
@@ -23,10 +23,10 @@ if _amx.is_file():
     _spec.loader.exec_module(_mod)
     _mod.install()
 
-# Before torch import, or each xdist worker's OpenMP pool spans the machine.
+# Before torch, or each xdist worker's OpenMP pool spans the machine.
 import os as _os  # noqa: E402
 
-# GPU-less runners must refuse `import unsloth`.
+# GPU-less runners must refuse unsloth.
 _os.environ.setdefault("UNSLOTH_DISABLE_CPU_FALLBACK", "1")
 
 _share_path = _iso.parent / "_shared" / "xdist_cpu_share.py"
@@ -55,6 +55,8 @@ import warnings
 
 import pytest
 
+# Every model load would ask Hugging Face for four repos; past 500 requests in 5 minutes all tests wait.
+os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
@@ -189,7 +191,7 @@ _MAIN_TORCH_THREADS: list = []
 
 @pytest.fixture(autouse = True)
 def _main_torch_threads_reasserted():
-    """More threads than a flex_attention kernel was compiled for overrun the heap."""
+    """Threads beyond a flex_attention kernel's compiled count overrun the heap."""
     torch = sys.modules.get("torch")
     if torch is None or not hasattr(torch, "get_num_threads"):
         yield
@@ -204,14 +206,14 @@ def _main_torch_threads_reasserted():
         )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    # Only on a leak: set_num_threads starts threads gloo tests fork.
+    # Only on a leak: it starts threads that gloo tests fork.
     if set_num_threads is not None and (
         torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
     ):
         set_num_threads(count)
 
 
-_Thread = threading.Thread  # Bound now: tests may patch threading.Thread.
+_Thread = threading.Thread  # Tests may patch threading.Thread.
 
 
 def _fresh_thread_torch_threads(torch) -> int:
@@ -245,7 +247,6 @@ def _fresh_bitsandbytes_overrides():
         manager.initialize()
 
 
-# Written once per process by an import of unsloth or a kernel module, which a later test does not run again.
 _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_BNB_ROCM_VERSION_SOURCE",
     "UNSLOTH_FORCE_SINGLE_COMPILE_WORKER",
@@ -255,7 +256,7 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
-# Unsloth itself writes these at each load or training start: put back like the others, but no fault of the test.
+# Unsloth writes these at load or train start: restored, not the test's fault.
 _ENV_SET_BY_LOADS = {
     "UNSLOTH_FORCE_FLOAT32",
     "UNSLOTH_MIXED_PRECISION",
@@ -275,9 +276,7 @@ def _unsloth_env() -> dict:
 
 @pytest.fixture(autouse = True)
 def _a_test_leaves_no_unsloth_env(request):
-    """Undo what a test, or a load in it, wrote around monkeypatch, and name the test: a left UNSLOTH_TP_SIZE=2
-    fails every later GRPO test of the process. Autouse fixtures start by name: `_a` comes before those that take
-    monkeypatch, so this ends after monkeypatch has put back its own."""
+    """Named `_a` to tear down after monkeypatch."""
     before = _unsloth_env()
     yield
     after = _unsloth_env()
@@ -309,9 +308,7 @@ def device_route_changes(
     after: dict,
     platform = sys.platform,
 ) -> list[str]:
-    def hides_on_windows(
-        name,
-    ):  # `import unsloth` turns "" into "-1" there: no GPU, before and after
+    def hides_on_windows(name):  # `import unsloth` turns "" into "-1" on Windows
         return (
             platform == "win32"
             and name == "CUDA_VISIBLE_DEVICES"
@@ -465,7 +462,7 @@ def _install_device_type_stub(name: str) -> None:
 
 
 def _preimport_bitsandbytes() -> None:
-    """Import before the CUDA spoof on CPU-only torch."""
+    """Must precede the CUDA spoof on CPU torch."""
     try:
         import bitsandbytes  # noqa: F401
     except Exception:
@@ -512,7 +509,7 @@ def _kernel_lock_dir(tmp_path_factory):
 
 @pytest.fixture(autouse = True)
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
-    # Never take the real install lock.
+    # Not the real install lock.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
 
 

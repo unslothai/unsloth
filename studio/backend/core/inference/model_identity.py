@@ -17,7 +17,6 @@ def _text(name: Optional[str]) -> str:
 
 
 def looks_like_path(name: Optional[str], *, strict: bool = False) -> bool:
-    """strict matches how the OpenAI route reads names."""
     if strict:
         text = str(name)
         return text.startswith(("/", "~")) or "\\" in text

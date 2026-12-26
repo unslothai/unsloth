@@ -55,7 +55,6 @@ def _uses_multimodal_rope(model_config) -> bool:
 
 
 def _config_has_stateful_mixer(config, trust_remote_code = False) -> bool:
-    # A string model= only has its config here: classify its modules on the meta device.
     if config is None or not hasattr(config, "model_type"):
         return False
     try:
@@ -186,7 +185,6 @@ def _split_before_check(model, arguments):
 
 
 def _check_failed(error):
-    """An error of the check is no verdict on whether the rows mix."""
     text = " ".join(str(error).split())
     return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
 
@@ -261,7 +259,7 @@ def _agreed_verdict(
     model_config,
     packed_lengths = True,
 ):
-    """(verdict, failure reason), the same on every rank, so every rank has to call this."""
+    """(verdict, failure reason), agreed across ranks: every rank has to call this."""
     verdict = failure = None
     try:
         verdict = _packed_rows_verdict(model, model_config, packed_lengths = packed_lengths)
@@ -310,7 +308,7 @@ def _checked_packed_rows(
 
 
 def _dpo_padding_free_allowed(model, arguments = None):
-    """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
+    """TRL's DPO `padding_free = True` flattens a batch into one row with position_ids alone."""
     if model is None or isinstance(model, str):
         return True
     if arguments is not None and not _dpo_copies_model(arguments):

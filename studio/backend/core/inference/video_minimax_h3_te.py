@@ -349,7 +349,7 @@ def h3_te_unread_bytes(shape: Optional[dict] = None, *, bytes_per_param: int = 2
         2 * hidden * c["num_attention_heads"] * head_dim  # q, o
         + 2 * hidden * c["num_key_value_heads"] * head_dim  # k, v
         + 3 * hidden * c["intermediate_size"]  # gate, up, down
-        + 2 * hidden  # input / post-attention norms
+        + 2 * hidden
         + 2 * head_dim  # q / k norms
     )
     unread_layers = max(0, c["num_hidden_layers"] - H3_TE_READ_LAYER)
@@ -723,7 +723,7 @@ def h3_te_pin_allowed(
     device: Any = None,
     spare_bytes: int = 0,
 ) -> bool:
-    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch and Windows/WSL cap; never raises."""
+    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch, Win/WSL cap; never raises."""
     try:
         import os
 
@@ -1477,8 +1477,8 @@ class _MappedLayerReadAhead:
             room = (available << 20) - int(TE_PAGE_KEEP_MARGIN_GB * 1e9)
             self._outgrows = sum(sizes) > max(0, room)
             if not self._outgrows:
-                return  # the page cache holds them all, or none is mapped
-        # No pin budget is asked: the ring takes the place of the 128 MiB pin each large weight gets without it.
+                return
+        # No pin budget is asked: the ring replaces the 128 MiB pin each large weight gets without it.
         self.reader = read_ahead(self, [(host, True) for row in hosts for host in row], device)
         for row in groups:
             for group in row:
