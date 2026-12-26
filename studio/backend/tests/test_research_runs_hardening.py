@@ -26,10 +26,10 @@ from core.research.citations import (
     _mask_code,
     _restore_placeholders,
     _validate_masked_document_sources,
-    _validate_masked_sources,
     _validate_report,
     _validate_report_document_sources,
     _validate_report_sources,
+    _validate_web_sources,
 )
 from core.research.parsing import _report_after_boundary
 from core.research.redaction import (
@@ -3686,9 +3686,7 @@ def test_every_allocated_token_is_one_restoration_recognises():
     """A kind missing from _PLACEHOLDER_KINDS would leave its raw sentinel in the report."""
     placeholders: dict[str, str] = {}
     report = "Run `curl https://a.com` per [1] and [Document: real.pdf]."
-    masked = _validate_masked_sources(
-        _mask_code(report, placeholders), [{"url": "https://a.com", "title": "A"}], placeholders
-    )
+    masked = _validate_web_sources(report, [{"url": "https://a.com", "title": "A"}], placeholders)
     masked = _validate_masked_document_sources(masked, [{"filename": "real.pdf"}], placeholders)
     kinds = {key.strip("\x00").rsplit("-", 1)[0] for key in placeholders}
     assert kinds == set(_PLACEHOLDER_KINDS)
