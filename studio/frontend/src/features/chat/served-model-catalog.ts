@@ -30,7 +30,7 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
 
 const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
 
-/** vLLM and remote Unsloth can be slow and hold a browser connection: share one request per saved state. */
+/** vLLM/remote Unsloth can be slow and hold a browser connection: share one request per saved state. */
 function askServer(provider: ExternalProviderConfig) {
   const ask = () =>
     listProviderModelCapabilities({
@@ -56,7 +56,7 @@ export async function refreshServedModelCatalog(
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
   } catch {
-    // Offline: keep the last controls.
+    // Offline: keep last controls.
   }
 }
 

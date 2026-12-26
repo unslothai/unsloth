@@ -3,7 +3,7 @@
 
 import { formulaText } from "./formula-text.ts";
 
-/** Form controls are refused to protect passwords. */
+/** Form controls are refused to guard passwords. */
 
 import { selectionHtml } from "./thread-copy-html.ts";
 

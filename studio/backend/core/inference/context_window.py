@@ -270,6 +270,10 @@ class WithoutThought(Shortened):
 counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
 
 
+# (tokens of left look-ups, older turns restated): a replay must not refill their place with older turns.
+left_out: ContextVar[tuple[int, Optional[int]]] = ContextVar("left_out", default = (0, None))
+
+
 def source_of(message: dict) -> dict:
     return message.source if isinstance(message, Shortened) else message
 
@@ -1033,6 +1037,21 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
+def estimated_once(messages: list[dict], estimate_message: Callable[[dict], int]) -> Callable:
+    """``estimate_message`` that measures each of ``messages`` once; they must stay alive and unchanged."""
+    sizes: dict[int, Optional[int]] = {id(message): None for message in messages}
+
+    def estimate(message: dict) -> int:
+        if id(message) not in sizes:
+            return estimate_message(message)
+        size = sizes[id(message)]
+        if size is None:
+            size = sizes[id(message)] = estimate_message(message)
+        return size
+
+    return estimate
+
+
 def _counted_overflow(
     messages: list[dict],
     target: int,
@@ -1110,6 +1129,7 @@ def fit_rolling_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     fitted = list(messages)
     dropped_total = 0
     proof = _counted_overflow(

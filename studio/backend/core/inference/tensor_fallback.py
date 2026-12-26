@@ -18,7 +18,7 @@ TENSOR_SPLIT_FALLBACK_ENV = "UNSLOTH_TENSOR_SPLIT_FALLBACK"
 
 
 class TensorSplitRefused(RuntimeError):
-    """A tensor split could not run and the layer-split fallback is switched off."""
+    """Tensor split could not run; layer-split fallback is off."""
 
 
 def tensor_split_fallback_enabled(env: Optional[Mapping[str, str]] = None) -> bool:

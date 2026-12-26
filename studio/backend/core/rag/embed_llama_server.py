@@ -768,7 +768,10 @@ class LlamaServerBackend:
             from core.inference.llama_cpp import LlamaCppBackend
 
             LlamaCppBackend._clear_device_placement_env(env)
-        return env
+            return env
+        from core.inference.llama_cpp import keep_vulkan_kernels
+
+        return keep_vulkan_kernels(env, binary)
 
     @staticmethod
     def _add_linux_cuda_libs(
@@ -1110,7 +1113,7 @@ class LlamaServerBackend:
         raise RuntimeError(f"llama-server embedder POST {path} failed after retry") from last_exc
 
     def _stop_if_hung(self) -> bool:
-        """Caller holds _serve_lock; stops only a server that misses a tiny probe."""
+        """Caller holds _serve_lock; stops only a server missing a tiny probe."""
         with self._operation_condition:
             if self._closed:
                 return False
@@ -1172,7 +1175,7 @@ class LlamaServerBackend:
         model_name = None,
         normalize = True,
     ):
-        """Returns (N, dim) float32; model_name pins the GGUF."""
+        """Returns (N, dim) float32; model_name pins GGUF."""
         self._served_identity_local.value = None
         with self._operation(), self._serve_lock:
             vectors = self._encode_active(texts, normalize = normalize, model_name = model_name)
@@ -1244,7 +1247,7 @@ class LlamaServerBackend:
         path = Path(model_path)
         root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
         if root is None:
-            # A plain folder may hold other models' projectors, so never scan subfolders.
+            # Plain folders may hold other models' projectors: never scan subfolders.
             from utils.models.model_config import detect_mmproj_file
 
             found = detect_mmproj_file(model_path)
@@ -1264,7 +1267,7 @@ class LlamaServerBackend:
         if not repo_dir.name.startswith("models--"):
             raise MediaEmbeddingUnsupported()
         repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
-        # Pin to the model's snapshot: a newer main would move refs/main.
+        # Pin to the model's snapshot: newer main would move refs/main.
         revision = root.name
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
@@ -1314,7 +1317,7 @@ class LlamaServerBackend:
         prefetched, prefetch_error = None, None
         path = self._model_path
         if self._mmproj_path is None and path is not None and path not in self._no_projector:
-            # The first projector download runs outside _serve_lock so text search keeps answering.
+            # First projector download runs outside _serve_lock; text search stays live.
             prefetched = path
             try:
                 self._resolve_mmproj(prefetched)
@@ -1325,7 +1328,7 @@ class LlamaServerBackend:
             if self._mmproj_path is None and self._mmproj_broken == self._model_path:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
-                # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
+                # Fetch first: spawn only looks locally, and a refusal skips the restart.
                 try:
                     if self._model_path in self._no_projector:
                         raise MediaEmbeddingUnsupported()
@@ -1334,7 +1337,7 @@ class LlamaServerBackend:
                     elif prefetch_error is not None:
                         raise prefetch_error
                 except MediaEmbeddingUnsupported as exc:
-                    # Only "ships no projector" is remembered; a network failure is retried.
+                    # Remember only "ships no projector"; retry network failures.
                     if str(exc) == UNSUPPORTED_MESSAGE:
                         self._no_projector.add(self._model_path)
                     raise
@@ -1363,7 +1366,7 @@ class LlamaServerBackend:
                     props = self._server_props() or {}
                     if not (props.get("modalities") or {}).get("vision", True):
                         raise MediaEmbeddingUnsupported()
-                    # Random per server start (prompt-injection guard): re-read after every respawn.
+                    # Random per start (prompt-injection guard): re-read on each respawn.
                     marker = props.get("media_marker") or "<__media__>"
                     payload = {
                         "content": [
@@ -1447,7 +1450,7 @@ class LlamaServerBackend:
             return width
 
     def _server_props(self) -> dict | None:
-        """Advisory: failures, even a malformed base URL on an unstarted server, return None."""
+        """Advisory: failures return None, even a bad base URL before server start."""
         try:
             data = httpx.get(
                 f"{self._base_url}/props",
@@ -1472,8 +1475,8 @@ class LlamaServerBackend:
         return self._positive(self._server_props(), "n_ctx")
 
     def _server_batch(self) -> int | None:
-        """Caps advertised input to the physical batch; non-causal prompts over it are refused."""
-        # Effective physical batch is min(n_batch, n_ubatch), so only n_ubatch can limit us.
+        """Caps advertised input to the physical batch; larger non-causal prompts are refused."""
+        # Effective physical batch is min(n_batch, n_ubatch): only n_ubatch can limit us.
         found = self._positive(self._server_props(), "n_ubatch")
         return min(found, _UBATCH_SIZE) if found else _UBATCH_SIZE
 
@@ -1487,7 +1490,7 @@ class LlamaServerBackend:
                     limit = min(limit, running)
                 elif running:
                     limit = running
-                # Past one batch llama.cpp returns a 500, not the 400 this limit exists to give.
+                # Past one batch llama.cpp gives 500, not the 400 this limit is for.
                 batch = self._server_batch()
                 if batch:
                     limit = min(limit, batch) if limit else batch
@@ -1499,7 +1502,7 @@ class LlamaServerBackend:
                     )
                     answer = max(1, limit - len(data.get("tokens", [])))
                     if running is None or batch is None:
-                        # Do not cache the guess, or a too-large limit outlives a later /props readback.
+                        # Do not cache the guess: a too-large limit would outlive a later /props read.
                         return answer
                     self._max_tokens = answer
             return self._max_tokens
@@ -1510,7 +1513,7 @@ class LlamaServerBackend:
             self.dim(model_name = model_name)
 
     def token_counter(self, *, model_name = None):
-        """Cached /tokenize counts; ``many`` sends an array, each string tokenized alone, so -1 markers split texts."""
+        """Cached /tokenize counts; ``many`` sends an array tokenized per string, so -1 markers split texts."""
         memo: OrderedDict[str, int] = OrderedDict()
         memo_lock = threading.Lock()
         batching = True
@@ -1579,7 +1582,7 @@ class LlamaServerBackend:
             keys = list(misses)
             start = 0
             while start < len(keys):
-                # Bounded batches, so a query encode waiting on _serve_lock never waits out a whole document.
+                # Bounded batches: no query encode waits on _serve_lock for a whole document.
                 end, chars = start, 0
                 while (
                     end < len(keys)

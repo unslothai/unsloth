@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Off by default as it perturbs; maxMs 0 means below clockGranularityMs, not free. */
+/* Off by default: perturbs. maxMs 0: under clockGranularityMs, not free. */
 
 (function () {
   "use strict";
@@ -22,7 +22,7 @@
   var MAX_KEYS = 24;
   var OTHER_KEY = "__other__";
 
-  // Capture before the app can replace performance.now.
+  // Capture before app can swap performance.now.
   var perf = W.performance;
   var rawNow =
     perf && typeof perf.now === "function" ? perf.now.bind(perf) : null;
@@ -101,7 +101,7 @@
     unavailable: [],
     selfCost: null,
     clockGranularityMs: null,
-    // Sink so the discarded read cannot be optimised out.
+    // Stops the unused read being optimised out.
     sink: 0
   };
 
@@ -117,7 +117,7 @@
     try {
       state.unavailable.push({ name: name, reason: reason });
     } catch (e) {
-      /* throwing here would take the app with it */
+      /* a throw kills the app */
     }
   }
 
@@ -129,7 +129,7 @@
     }
   }
 
-  // Keyed by descriptor, not element, so detached DOM is not pinned; keys are capped.
+  // Key by descriptor, not element: no pinned detached DOM; capped keys.
 
   function keyFor(el) {
     try {
@@ -153,7 +153,7 @@
           isViewport = !!list.contains && list.contains(VIEWPORT_CLASS);
         }
       } catch (e) {
-        /* SVG and exotic hosts: fall through with what we have */
+        /* SVG, exotic hosts: use what we have */
       }
       return tag + (cls ? "." + cls : "") + (isViewport ? "[vp]" : "");
     } catch (e) {
@@ -241,7 +241,7 @@
             return origGet.call(this);
           }
           var t0 = now();
-          // Outside try/catch: a throwing native getter must reach the app unchanged.
+          // No try/catch: native getter throws must reach app unchanged.
           var value = origGet.call(this);
           try {
             var dt = now() - t0;
@@ -254,7 +254,7 @@
               b.scrollHeightMaxMs = dt;
             }
           } catch (e) {
-            /* bookkeeping is never allowed to break a property read */
+            /* bookkeeping never breaks a read */
           }
           return value;
         },
@@ -287,7 +287,7 @@
             origSet.call(this, v);
             return;
           }
-          // Writes are counted, not timed; the cost lands in the next layout.
+          // Count writes, untimed: next layout pays.
           try {
             state.counters.scrollTopWrites += 1;
             bucketFor(this).scrollTopWrites += 1;
@@ -340,7 +340,7 @@
               b.scrollToMaxMs = dt;
             }
           } catch (e) {
-            /* never turn a scroll into an exception */
+            /* no scroll may throw */
           }
           return out;
         }
@@ -408,7 +408,7 @@
     }
   }
 
-  // A subclass, not a Proxy, so instanceof and native methods keep working.
+  // Subclass, not Proxy, so instanceof and native methods work.
 
   function installMutationObserver() {
     var Native = W.MutationObserver;
@@ -473,7 +473,7 @@
               moStates.set(this, obsState);
             }
           } catch (e) {
-            /* an uncounted observer is better than a failed construction */
+            /* better uncounted than unconstructed */
           }
         }
 
@@ -505,7 +505,7 @@
               }
             }
           } catch (e) {
-            /* classification is optional, observing is not */
+            /* classifying is optional, observing is not */
           }
           // apply(arguments): observe() with no options has its own spec behaviour.
           return super.observe.apply(this, arguments);
@@ -574,7 +574,7 @@
     state.breakdown = saved.breakdown;
     state.breakdownKeyCount = saved.breakdownKeyCount;
     state.breakdownCapped = saved.breakdownCapped;
-    // Rebind the aliases or readers of __sbLayoutCost.counters see a detached copy.
+    // Rebind, or __sbLayoutCost.counters is stale.
     api.counters = state.counters;
     api.timings = state.timings;
     api.mo = state.mo;
@@ -669,7 +669,7 @@
       try {
         restoreRawState(saved);
       } catch (e2) {
-        /* Leaving inflated counters would be worse than an empty catch; there is nothing further to try. */
+        /* Empty catch beats inflated counters; no other option. */
       }
     }
 
@@ -679,7 +679,7 @@
 
 
   function copyPlain(v) {
-    // Hand written: JSON turns non-finite into null and drops undefined.
+    // Not JSON: it nulls non-finite, drops undefined.
     if (v === null || typeof v !== "object") {
       return v;
     }
@@ -742,7 +742,7 @@
       api.timings = state.timings;
       api.mo = state.mo;
     } catch (e) {
-      /* reset failing loudly mid run would lose the run */
+      /* a reset throw loses the run */
     }
     return true;
   }
@@ -754,21 +754,21 @@
         Object.defineProperty(ElementProto, "scrollHeight", originals.scrollHeightDesc);
       }
     } catch (e) {
-      /* leave it wrapped rather than throw */
+      /* stay wrapped, no throw */
     }
     try {
       if (originals.scrollTopDesc && ElementProto) {
         Object.defineProperty(ElementProto, "scrollTop", originals.scrollTopDesc);
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.scrollToDesc && ElementProto) {
         Object.defineProperty(ElementProto, "scrollTo", originals.scrollToDesc);
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.setPropertyDesc && W.CSSStyleDeclaration) {
@@ -779,14 +779,14 @@
         );
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.MutationObserver) {
         W.MutationObserver = originals.MutationObserver;
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     api.enabled = false;
     return true;

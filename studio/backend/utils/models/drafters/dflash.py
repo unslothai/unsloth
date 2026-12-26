@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_dflash_architecture(path: str) -> bool:
-    """Downloads trust only the header: a dflash- filename can name a real weight."""
+    """Downloads trust only the header: real weights can be named dflash-."""
     return (read_gguf_architecture(str(path)) or "").lower() == "dflash"
 
 
@@ -37,7 +37,7 @@ def detect_dflash_file(
     accept: Optional[Callable[[str], bool]] = None,
     qwen4: Optional[bool] = None,
 ) -> Optional[str]:
-    """Searches the root, plus MTP/ for Qwen4 targets; never dflash/, a family name for real weights."""
+    """Searches root and, for Qwen4 targets, MTP/; never dflash/, a real-weight family name."""
     from utils.models.model_config import _local_gguf_load_path
 
     def _rank(candidate: Path) -> tuple[int, int, int, int, int, str]:
@@ -56,7 +56,7 @@ def detect_dflash_file(
     if qwen4 is None:
         qwen4 = is_qwen4_dflash_target(str(path), search_root)
     start_dir = p.parent if p.is_file() else p
-    # Not assets/: the sidecar names no family, so it is ambiguous in Hermes' shared pool.
+    # Not assets/: the sidecar names no family, so is ambiguous in Hermes' shared pool.
     dirs = [start_dir]
     if search_root is not None:
         dirs.append(Path(search_root))
@@ -84,7 +84,7 @@ def detect_dflash_file(
             lower = candidate.name.lower()
             if not lower.endswith(".gguf"):
                 continue
-            # Prefix only: a -dflash suffix file would also be a selectable main model (#7811).
+            # Prefix only: -dflash suffix files would also be selectable main models (#7811).
             if not lower.startswith("dflash-"):
                 other_weights.append(candidate.name)
                 continue

@@ -329,7 +329,7 @@ function javascriptSnippet(
     options.push(`  max_tokens: ${ADV.max_tokens},`);
   }
 
-  // The JS SDK forwards unknown options into the body; Python needs extra_body.
+  // The JS SDK sends unknown options in the body; Python needs extra_body.
   if (variant === "advanced") {
     options.push(`  top_k: ${ADV.top_k},`);
     options.push(`  min_p: ${ADV.min_p},`);
@@ -416,7 +416,7 @@ function looksLikePath(id: string): boolean {
 function useExampleModelName(keylessOnly: boolean): string | null {
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
-  // null until /v1/models answers: not asked is not the same as empty.
+  // null until /v1/models answers: unasked is not empty.
   const [catalog, setCatalog] = useState<OpenAIModel[] | null>(null);
   const [autoSwitch, setAutoSwitch] = useState(false);
   const usableCheckpoint =
@@ -430,7 +430,7 @@ function useExampleModelName(keylessOnly: boolean): string | null {
     let timeoutId: number | null = null;
 
     const update = () => {
-      // null on failure: an error is no evidence the server holds nothing.
+      // null on failure: an error does not mean the server is empty.
       void Promise.all([
         listOpenAIModels().catch(() => null),
         loadOpenAIAutoSwitchSettings()
@@ -590,10 +590,10 @@ export function UsageExamples({
   const [detectedAgents, setDetectedAgents] = useState<string[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const agentPickedByUserRef = useRef(storedPrefs.apiExampleAgent != null);
-  // A manual pick is kept only until the model's GGUF-ness changes.
+  // Keep a manual pick only until the model's GGUF-ness changes.
   const clickedUnderGgufRef = useRef<boolean | null>(null);
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  // server_url is the bind address, which an SSH forward or proxy does not expose.
+  // server_url is the bind address, not exposed by an SSH forward or proxy.
   const base =
     useTunnel && cloudflareUrl
       ? cloudflareUrl
@@ -640,7 +640,7 @@ export function UsageExamples({
     resident: string | null;
     isGguf: boolean | null;
   } | null>(null);
-  // Only this poll notices a model swap while the tab stays focused.
+  // Only this poll sees a model swap while the tab stays focused.
   useEffect(() => {
     let cancelled = false;
     let timeoutId: number | null = null;
@@ -714,7 +714,7 @@ export function UsageExamples({
         setDetectedAgents(info.detected);
       })
       .catch(() => {
-        // Best-effort: keep the default agent list and let the user pick manually.
+        // Best-effort: keep the default agent list; the user can pick manually.
       })
       .finally(() => {
         if (!cancelled) setAgentsLoaded(true);
@@ -749,7 +749,7 @@ export function UsageExamples({
     setStoredAgent,
   ]);
 
-  // An empty detected list is a valid answer, so gate on agentsLoaded.
+  // An empty detected list is valid, so gate on agentsLoaded.
   useEffect(() => {
     if (agentPickedByUserRef.current) return;
     if (isGguf === null) return;

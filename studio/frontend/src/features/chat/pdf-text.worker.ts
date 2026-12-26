@@ -9,7 +9,7 @@ self.onmessage = async ({ data: { file, password } }: MessageEvent<{ file: Blob;
   try {
     self.postMessage({ read: await readPdfText(file, password) });
   } catch (cause) {
-    // Cloning drops an error's name and code.
+    // Cloning drops error name and code.
     const { name, message, code } = cause as Error & { code?: number };
     self.postMessage({ error: { name, message, code } });
   }

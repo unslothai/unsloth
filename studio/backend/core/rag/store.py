@@ -75,7 +75,7 @@ _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
 
 def _class(chars) -> str:
-    # Ranges are used because sre scans a literal list per non-word character.
+    # Use ranges: sre scans a literal list per non-word character.
     runs = []
     for c in sorted(map(ord, chars)):
         if runs and runs[-1][1] == c - 1:
@@ -140,6 +140,14 @@ def _or_terms(tokens) -> str:
         for t in _terms(token)
         if " " not in t or not (t in seen or seen.add(t))
     )
+
+
+_ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == "_")}
+
+
+def words(text: str) -> list[str]:
+    text = text.lower()
+    return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
 
 
 def _match_query(query: str) -> str:
@@ -354,7 +362,7 @@ def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
         "num_chunks, created_at, linked_folder_id "
         "FROM documents d WHERE scope=? AND NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
-        "ORDER BY created_at DESC",
+        "ORDER BY created_at DESC, rowid DESC",
         (scope,),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -367,7 +375,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
         "FROM documents d WHERE NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "AND d.scope NOT LIKE 'convarchive#_%' ESCAPE '#' "
-        "ORDER BY created_at DESC"
+        "ORDER BY created_at DESC, rowid DESC"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -409,7 +417,7 @@ def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str |
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
         "AND linked_folder_id IS NULL "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (scope, sha256),
     ).fetchone()
     return row["id"] if row else None
@@ -438,7 +446,7 @@ def reusable_document_by_hash(
 def documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
     """Every live copy in the scope, oldest first, so the nth copy matches the nth transcript occurrence."""
     rows = conn.execute(
-        "SELECT id, archive_ordinal, embedding_model, created_at FROM documents "
+        "SELECT id, archive_ordinal, archive_messages, embedding_model, created_at FROM documents "
         "WHERE scope=? AND sha256=? AND status!='failed' AND linked_folder_id IS NULL "
         "ORDER BY COALESCE(archive_ordinal, -1), created_at",
         (scope, sha256),
@@ -985,7 +993,7 @@ def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placehold
     if lo is None:
         return None, None
     if len(scopes) > 1:
-        # With several scopes, reading content beats an index seek per scope per match.
+        # For several scopes, reading content beats an index seek per scope per match.
         return f"chunks_fts.rowid BETWEEN ? AND ? AND chunks_fts.scope IN ({placeholders})", [
             lo,
             hi,
@@ -1180,7 +1188,7 @@ _COMPATIBLE_CHUNKS = (
 
 
 def _search_compatible_dense(conn, scope, query, embedding_model, untagged):
-    # Prefilter on rowid because vec0 matches a TEXT IN list per row x per value.
+    # Prefilter on rowid: vec0 matches a TEXT IN list per row x per value.
     rows = conn.execute(
         "SELECT chunk_id, distance FROM chunks_vec "
         "WHERE scope=? AND embedding MATCH ? AND k=? AND rowid IN ("

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A transformer held whole leaves the rest of the card to the text encoder on every tier that streams it."""
+"""A whole transformer leaves the card's rest to the text encoder on all tiers streaming it."""
 
 from __future__ import annotations
 
@@ -20,8 +20,7 @@ from .test_diffusion_backend import _stub_pipeline_dense_quant, fake_runtime  # 
 
 _BACKEND = pathlib.Path(__file__).resolve().parents[1]
 CARD = 12288
-# family, loaded MiB (INT8 transformer, bf16 encoder without its unread layers, VAE) as 12 GB cards logged them, and the
-# runtime headroom the load plans with.
+# family, loaded MiB (INT8 transformer, bf16 encoder less unread layers, VAE) from 12 GB card logs, planned runtime headroom.
 KLEIN_4B = ("flux.2-klein", 3887, 5940, 160, 8192)
 Z_IMAGE = ("z-image", 6000, 7480, 160, 6963)
 
@@ -66,7 +65,7 @@ def _plan(
     plan = dm.plan_diffusion_memory(
         target = types.SimpleNamespace(supports_model_cpu_offload = True),
         device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", free, total),
-        # FLUX.2 klein's edits have no price, so its load plans without the calibrated table.
+        # FLUX.2 klein edits are unpriced: load skips calibrated table.
         calibrated_activation = None
         if family == "flux.2-klein"
         else dm.calibrated_image_activation(family),
@@ -120,7 +119,7 @@ def test_more_free_memory_never_keeps_less_of_the_encoder(monkeypatch, model, to
     for free in range(8000, total - 200, 100):
         plan = _plan(monkeypatch, model, free, total)
         if plan.offload_policy == dm.OFFLOAD_NONE:
-            break  # everything is on the card
+            break  # all on the card
         if not _whole(plan, dit):
             continue
         whole += 1
@@ -198,7 +197,7 @@ def test_a_card_that_filled_up_meanwhile_gets_the_transformer_back_first(monkeyp
     monkeypatch.setattr(dm, "_keep_groups_resident", keep)
     restore = dm.release_resident_groups(pipe, 200)
     assert free == [200]
-    free[0] -= 50  # another program, while the large picture ran
+    free[0] -= 50  # another program, during the large picture
     restore()
     assert parts["transformer"].groups[0]._unsloth_resident
     assert not parts["text_encoder"].groups[0]._unsloth_resident
@@ -225,6 +224,7 @@ def test_a_load_hands_the_encoder_share_to_the_placement(
     monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda *a, **k: "int8")
     monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)  # Windows CI has no Triton
     monkeypatch.setattr(dm, "_installed_torchao_version", lambda: (0, 18))
+    monkeypatch.setattr(dm, "_installed_diffusers_version", lambda: (0, 40))
     monkeypatch.setattr(dm, "_torchao_stream_pinnable", lambda plan, *a: True)
     card = dm.DeviceMemory("cuda", "cuda", "discrete_vram", free, CARD)
     monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: card)

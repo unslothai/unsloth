@@ -2593,6 +2593,7 @@ def _sticky_compaction_details(
     compaction_headroom_ratio: Optional[float] = None,
     allow_summary_boundary: bool = False,
     recap: Optional[dict] = None,
+    branch_states: Optional[list[_CompactionBranchState]] = None,
 ) -> tuple[int, bool, bool]:
     """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache."""
     if not thread_id:
@@ -2605,8 +2606,10 @@ def _sticky_compaction_details(
         has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
         if has_truncation is not None and not has_truncation(thread_id):
             return 0, False, False
-        stored = list(studio_db.list_chat_messages(thread_id) or [])
-        states = _compaction_branch_states(stored, branch_messages)
+        states = branch_states
+        if states is None:
+            stored = list(studio_db.list_chat_messages(thread_id) or [])
+            states = _compaction_branch_states(stored, branch_messages)
         if not states:
             return 0, False, False
 
@@ -2817,6 +2820,8 @@ def _archive_and_recall(
     keep_sent: bool = False,
     replacement_budget_tokens: Optional[int] = None,
     turn_record: Optional[TurnRecord] = None,
+    first_step: bool = False,
+    stays_within: Optional[int] = None,
 ) -> dict:
     """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
     result = {
@@ -2883,6 +2888,7 @@ def _archive_and_recall(
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
+        later = False
 
         def lookup(room: int):
             return _search_recall(
@@ -2893,6 +2899,7 @@ def _archive_and_recall(
                 count_tokens = count_tokens,
                 branch_messages = branch_messages,
                 query_messages = query_messages,
+                later = later,
             )
 
         def assemble(blocks: dict[str, dict]):
@@ -2949,6 +2956,13 @@ def _archive_and_recall(
                             found is None or fresh[1].get("sources", 0) > found[1].get("sources", 0)
                         ):
                             found, earlier = fresh, []
+                elif later:
+                    left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
+                    # In the room a compaction would leave they can stay for the questions after it.
+                    for size in dict.fromkeys((min(left, stays_within or 0), left)):
+                        found = lookup(size) if size > 0 else None
+                        if found is not None:
+                            break
             kept = {}
             updated = conversation
             if found is not None:
@@ -2978,7 +2992,15 @@ def _archive_and_recall(
 
         from core.rag.retrieval import query_vector_memo
 
-        with query_vector_memo():
+        with query_vector_memo(), conversation_archive.recall_session():
+            later = (
+                first_step
+                and not force_recall
+                and _is_unanswered(conversation)
+                and _matches_a_later_question(
+                    thread_id, query_messages or branch_messages or conversation, branch_messages
+                )
+            )
             found, kept, updated = assemble(blocks)
             if (
                 not keep_sent
@@ -3007,6 +3029,29 @@ def _archive_and_recall(
     return result
 
 
+def _is_unanswered(conversation: list[dict]) -> bool:
+    from core.inference.message_content import is_injected
+    for message in reversed(conversation):
+        if message.get("role") == "user":
+            return True
+        if not is_injected(message, ("rag_auto_", "conv_recall_", "mcp")):
+            return False
+    return False
+
+
+def _matches_a_later_question(
+    thread_id: str, asked: list[dict], branch_messages: Optional[list[dict]]
+) -> bool:
+    from core.inference import instruction_pin
+    from core.inference.tools import _last_user_text
+    from core.rag import conversation_archive
+
+    query = _last_user_text(asked)
+    return not instruction_pin.is_thin_query(query) and conversation_archive.holds_an_answer(
+        thread_id, query, branch_messages
+    )
+
+
 def _kept_recall_cap() -> int:
     try:
         from core.rag import config as rag_config
@@ -3024,6 +3069,7 @@ def _search_recall(
     count_tokens: Optional[Callable[[list[dict]], int]],
     branch_messages: Optional[list[dict]],
     query_messages: Optional[list[dict]],
+    later: bool = False,
 ) -> Optional[tuple[dict, dict, Optional[int], bool]]:
     from core.inference.tools import build_conversation_recall
     from core.rag import conversation_archive
@@ -3040,11 +3086,14 @@ def _search_recall(
         attempt_k = _recall_top_k(1 << 30)
     while True:
         attempts.append(attempt_k)
-        if attempt_k <= 1:
+        # One passage alone is mostly the first statement without the later one that corrects it.
+        if attempt_k <= (2 if later else 1):
             break
-        attempt_k = max(1, attempt_k // 2)
+        attempt_k = max(2 if later else 1, attempt_k // 2)
 
     recall_kwargs = {"branch_messages": branch_messages}
+    if later:
+        recall_kwargs["call_prefix"] = conversation_archive.LATER_RECALL_PREFIX
     if query_messages is not None:
         recall_kwargs["query_messages"] = query_messages
     with query_vector_memo(), conversation_archive.recall_session():
@@ -3056,7 +3105,7 @@ def _search_recall(
                 top_k = k,
                 **recall_kwargs,
             )
-            if not recall:
+            if not recall or (later and int(recall.get("sources") or 0) < 2):
                 return None
 
             candidate = _inject_recall(conversation, recall, style)
@@ -12647,7 +12696,7 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
-_HIP_BIT_MASK_UBATCH_MIN_CTX = 190720
+_HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -12771,6 +12820,17 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
         return str(vulkan_kernel_cache_root())
     except Exception:
         return None
+
+
+def keep_vulkan_kernels(env: dict[str, str], binary: Optional[str]) -> dict[str, str]:
+    """Gives a helper server (speech, embeddings, decisions) chat's shader folder. Not beside an NVIDIA card: see the chat launch."""
+    if folder := _vulkan_kernel_cache_dir(env, binary):
+        from utils.llama_cpp_path_settings import host_gpu_vendors
+
+        # On Linux also a card that CUDA_VISIBLE_DEVICES hides: Vulkan does not read it.
+        if "nvidia" not in (host_gpu_vendors(reachable = sys.platform == "win32") or ()):
+            env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
+    return env
 
 
 def _vulkan_picked_devices(argv: Sequence[str], env: Mapping[str, str]) -> list[str]:
@@ -15378,6 +15438,7 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
+    min_link_gbps: Optional[float] = None
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -16536,6 +16597,24 @@ def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _kv_lend_keep_launch(cmd, env)
+        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and _extra_args_requests_dflash(cmd, env)
+        and _qwen4_prompts_from_ram_24gb(cmd, env)
+        and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        > _CARD24_DFLASH_MIN_CTX
+    )
+
+
+def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    try:
+        return int(env.get("LLAMA_KV_LEND") or 0) > 0 and _qwen4_dflash_lends_24gb(cmd, env)
+    except ValueError:
+        return False
+
+
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     need = _prompts_from_ram(cmd, env)
     try:
@@ -16544,6 +16623,29 @@ def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> b
         )
     except ValueError:
         return False
+
+
+_PCIE_4_X8_GBPS = 15.7
+
+
+def _x86_64_windows() -> bool:
+    return sys.platform == "win32" and _x86_64_linux_or_windows()
+
+
+def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The two launches these were timed on: UD-Q4_K_XL with MTP, UD-IQ3_XXS with DFlash."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    q4, iq3 = _QWEN4_LONG_CTX_QUANTS
+    return (
+        (
+            (model.startswith(q4) and _extra_args_requests_mtp(cmd, env))
+            or (model.startswith(iq3) and _extra_args_requests_dflash(cmd, env))
+        )
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and "LLAMA_KV_LEND" not in env
+    )
 
 
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16825,6 +16927,17 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _FREE_MIB_16_DESKTOP,
+        296,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -16904,6 +17017,41 @@ def _prompt_free_floor_argv(
             out[at] = str(row.fit_target)
             return out if out != list(cmd) else None
     return None
+
+
+def _x86_64_windows_or_wsl() -> bool:
+    return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
+
+
+# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
+_QWEN4_WHOLE_WSL_HELD_MIB = 703
+
+
+def _qwen4_wsl_plan_mem(
+    rows: Sequence[tuple[int, int, int]],
+    model_path: Optional[str],
+    cuda_sm: Callable[[int], Optional[int]],
+) -> list[tuple[int, int, int]]:
+    rows = list(rows)
+    name = os.path.basename(model_path or "").lower()
+    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
+        return rows
+    idx, free, total = rows[0]
+    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
+    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
+        return rows
+    return [(idx, most, total)]
+
+
+def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
+        and _resolved_mmproj_offload(cmd, env) is not False
+        and not _moe_cache_on(cmd, env)
+    )
 
 
 # Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
@@ -17015,6 +17163,28 @@ _PIN_OPT_INS = (
         backends = frozenset(),
         single_gpu = False,
         requires = ("LLAMA_GRAMMAR_INDEX",),
+    ),
+    # Same two for small Qwen3.5 JSON answers: timed on 9B; 4B has the same vocabulary.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_INDEX",
+        "UNSLOTH_GRAMMAR_INDEX",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "LLAMA_GRAMMAR_TILES",
+        "UNSLOTH_GRAMMAR_TILES",
+        _LLAMA_COMMON_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("LLAMA_GRAMMAR_INDEX",),
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
     ),
     # llama.cpp#661: Gemma D512 target FA converts its KV heads one at a time; --fit gives the MoE cache more room.
     _PinOptIn(
@@ -17268,6 +17438,26 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_dflash_lends_24gb,
+        host = _x86_64_linux,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
+        cuda_sms = frozenset({86}),
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            b"LLAMA_MOE_PROMPT_CHAIN",
+        ),
+    ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -17375,6 +17565,16 @@ _PIN_OPT_INS = (
         "UNSLOTH_MOE_PROMPT_CHAIN",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
+        when = _qwen4_lending_prompts_24gb,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({86}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
         when = _prompts_from_ram_with_room,
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
@@ -17399,6 +17599,25 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cuda_sms = frozenset({89}),
         markers = (_MOE_CACHE_PLACED_MARKER,),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_16gb_prompts,
+            host = _x86_64_windows,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            cuda_sms = frozenset({120}),
+            # On an RTX 5060 Ti behind PCIe 3 x8, UD-Q4_K_XL wrote 7% slower.
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for name, requires in (
+            ("LLAMA_MOE_PROMPT_CHAIN", ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+        )
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -18030,6 +18249,17 @@ _PIN_OPT_INS = (
             ),
         )
     ),
+    _PinOptIn(
+        "LLAMA_SHARE_ENCODER_BUFFERS",
+        "UNSLOTH_SHARE_ENCODER_BUFFERS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_whole_with_pictures,
+        host = _x86_64_windows_or_wsl,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
+    ),
 )
 
 
@@ -18046,6 +18276,7 @@ def _pin_opt_in_env(
     gpu_free_mib: Optional[Sequence[int]] = None,
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
+    link_gbps: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> list:
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
@@ -18112,6 +18343,10 @@ def _pin_opt_in_env(
             if switch != "on" and row.cuda_sms:
                 sm = cuda_sm() if callable(cuda_sm) else cuda_sm
                 if sm not in row.cuda_sms:
+                    continue
+            if switch != "on" and row.min_link_gbps is not None:
+                link = link_gbps() if callable(link_gbps) else link_gbps
+                if link is None or link < row.min_link_gbps:
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -42358,6 +42593,13 @@ class LlamaCppBackend:
                 ids = tuple(self._cuda_compute_caps())
             return self._single_cuda_gpu_sm(ids[0]) if len(ids) == 1 else None
 
+        def _pin_link_gbps() -> Optional[float]:
+            links = self._nvidia_host_links()
+            ids = child_gpu_physical_ids
+            if ids is None or self._GPU_IDS_ARE_PCI_INDICES is not True:
+                ids = tuple(self._cuda_compute_caps()) or tuple(links)
+            return links.get(ids[0]) if len(ids) == 1 else None
+
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
@@ -42371,7 +42613,8 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+                if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
+                and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
         _set = _pin_opt_in_env(
             cmd,
@@ -42384,6 +42627,7 @@ class LlamaCppBackend:
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
             hip_arch = _pin_hip_arch,
             cuda_sm = _pin_cuda_sm,
+            link_gbps = _pin_link_gbps,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
@@ -44427,6 +44671,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_one_chat = False
                 _win_radeon_parks = False
                 # Set by the except arm below if the placement threw, so nothing was priced.
                 _placement_unpriced = False
@@ -44576,6 +44821,17 @@ class LlamaCppBackend:
                             None if tensor_parallel or n_cpu_moe else model_path,
                             extra_args,
                             binary,
+                        )
+                    if (
+                        requested_ctx <= 0
+                        and launch_mmproj_path
+                        and _user_mmproj_offload is not False
+                        and not is_vulkan_backend
+                        and gpu_memory_mode != "manual"
+                        and self._architecture in _QWEN4_ARCHS
+                    ):
+                        _gpu_mem = _qwen4_wsl_plan_mem(
+                            _gpu_mem, model_path, self._single_cuda_gpu_sm
                         )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:
@@ -54404,24 +54660,28 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm reads every chat's cells, so idle chats go to RAM.
-                    _win_radeon_parks = (
+                    _win_radeon_cache = (
                         sys.platform == "win32"
                         and not is_vulkan_backend
                         and gpu_indices is not None
-                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
                         and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
                         and self._llama_server_runs_on_rocm(binary)
                         and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
                     )
+                    # ROCm reads every chat's cells, so with several slots idle chats go to RAM.
+                    _win_radeon_parks = (
+                        _win_radeon_cache
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                    )
+                    _win_radeon_one_chat = _win_radeon_cache and not _win_radeon_parks
                     _size_win_full_cache = (
                         sys.platform == "win32"
                         and not use_fit
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # Never measured: a Radeon with one slot, and Vulkan.
-                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
+                        # Never measured: Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_cache)
                         and not is_vulkan_backend
                         # Excludes an RTX Spark, which charges GPU memory and this cache to the same Windows commit.
                         and not (
@@ -57614,7 +57874,12 @@ class LlamaCppBackend:
                     binary = binary,
                     n_parallel = n_parallel,
                     one_chat_bytes = _one_chat_bytes,
-                    checkpoints = _auto_ctx_checkpoints,
+                    # The cache of a one-slot Radeon takes no rewind points from the live chat.
+                    checkpoints = (
+                        None
+                        if _win_full_cache_ram is not None and _win_radeon_one_chat
+                        else _auto_ctx_checkpoints
+                    ),
                     checkpoint_flags = _auto_ckpt_emitted,
                 )
                 if _hybrid_keep_checkpoints is not None:
@@ -67383,6 +67648,9 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        from core.inference.earlier_recalls import without_later_recalls
+
+        messages = without_later_recalls(messages)
         messages = self._without_promoted_thought_echo(messages, preserve_thinking)
 
         from core.inference.chat_template_helpers import (
@@ -68434,6 +68702,10 @@ class LlamaCppBackend:
             dict(message) if message.get("name") == "search_knowledge_base" else message
             for message in restore_replayed_tool_results(messages)
         ]
+        from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
+
+        _earlier = EarlierRecalls(thread_id, conversation, _model_key)
+        conversation = list(_earlier.messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -69330,6 +69602,7 @@ class LlamaCppBackend:
                 can_reset = can_reset,
                 recap = recap,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                branch_states = _earlier.states,
             )
             return {
                 "sticky_dropped": dropped,
@@ -69459,33 +69732,37 @@ class LlamaCppBackend:
                     _count_round = _LastCount(
                         lambda fitted: _fit_count_tokens(fitted, safe_tools, _reasoning_kw)
                     )
-                    conversation, truncation = _fit_with_document(
+                    with _earlier.left_out(
                         conversation,
-                        continue_final_message = continue_final_message and not _open_reply,
-                        on_compacting = _compaction_reporter(perf_callback),
-                        context_length = self._effective_context_length,
-                        max_tokens = _iteration_max_tokens,
-                        count_tokens = _count_round,
-                        estimate_message = self._estimate_countable_message,
-                        anchor_ids = _round_anchors,
-                        recalled_message_ids = _epoch_recall_ids,
-                        turn_record = _turn_record,
-                        checkpoint_source = _request_branch,
-                        retain_tool_receipts = True,
-                        trims_reply = _length_continuations > 0,
-                        thread_id = thread_id,
-                        keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
-                        can_reset = _iteration_can_reset,
-                        recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        reserve_tokens = _conversation_recall_reserve(thread_id),
-                        **_boundary,
-                        force_reset = _iteration_force_reset,
-                        recovering_thought = recovering_thought,
-                        archive_health = _archive_health,
-                        **_compaction_fit_kwargs(
-                            context_policy, compaction_headroom_ratio, _fit_percent
-                        ),
-                    )
+                        lambda rows: _fit_count_tokens(rows, safe_tools, _reasoning_kw),
+                    ):
+                        conversation, truncation = _fit_with_document(
+                            conversation,
+                            continue_final_message = continue_final_message and not _open_reply,
+                            on_compacting = _compaction_reporter(perf_callback),
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = _count_round,
+                            estimate_message = self._estimate_countable_message,
+                            anchor_ids = _round_anchors,
+                            recalled_message_ids = _epoch_recall_ids,
+                            turn_record = _turn_record,
+                            checkpoint_source = _request_branch,
+                            retain_tool_receipts = True,
+                            trims_reply = _length_continuations > 0,
+                            thread_id = thread_id,
+                            keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
+                            can_reset = _iteration_can_reset,
+                            recall_offered = "search_conversation" in (_enabled_tool_names or ()),
+                            reserve_tokens = _conversation_recall_reserve(thread_id),
+                            **_boundary,
+                            force_reset = _iteration_force_reset,
+                            recovering_thought = recovering_thought,
+                            archive_health = _archive_health,
+                            **_compaction_fit_kwargs(
+                                context_policy, compaction_headroom_ratio, _fit_percent
+                            ),
+                        )
                     if (
                         _after_tool
                         and requested_choice == "auto"
@@ -69500,6 +69777,15 @@ class LlamaCppBackend:
                         _loop_cut = True
                         _turn_rescued[0] = None
                     _release_recalled(conversation, truncation)
+                    if truncation and truncation.get("checkpoint_started"):
+                        _shorter = _earlier.drop(
+                            conversation, (_request_branch, _live_branch, _before_fit)
+                        )
+                        if _shorter is not conversation:
+                            conversation = _shorter
+                            truncation["prompt_tokens_after"] = _fit_count_tokens(
+                                conversation, safe_tools, _reasoning_kw
+                            )
                     _fit_recall_cap = float("inf")
                     if _fit_percent != compaction_percent and truncation:
                         # Recall must not take back the room this fit kept for the reply.
@@ -69645,6 +69931,20 @@ class LlamaCppBackend:
                                 else "inline"
                             ),
                             force_recall = bool(truncation.get("checkpoint_started", True)),
+                            first_step = iteration == 0
+                            and not _open_reply
+                            and "search_conversation" in _enabled_tool_names,
+                            stays_within = room_line(
+                                prompt_budget(
+                                    *local_fit_limits(
+                                        self._effective_context_length,
+                                        _iteration_max_tokens,
+                                        _fit_percent,
+                                    )
+                                ),
+                                compaction_headroom_ratio,
+                            )
+                            - int(truncation.get("prompt_tokens_after") or 0),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]
@@ -69678,6 +69978,40 @@ class LlamaCppBackend:
                             _keep_recalled(_recalled["anchored"])
                             for _ev in _recalled["events"]:
                                 yield _ev
+                    if _earlier.held:
+                        _tokens = [0]
+
+                        def _leaves_room(messages: list[dict]) -> bool:
+                            _tokens[0] = _fit_count_tokens(messages, safe_tools, _reasoning_kw)
+                            line = prompt_budget(
+                                *local_fit_limits(
+                                    self._effective_context_length,
+                                    _iteration_max_tokens,
+                                    _fit_percent,
+                                )
+                            )
+                            if not _earlier.matched:
+                                line = room_line(line, compaction_headroom_ratio)
+                            return _tokens[0] <= line
+
+                        _settled = _earlier.settle(
+                            conversation,
+                            (_request_branch, _live_branch),
+                            _leaves_room,
+                            own = bool(truncation)
+                            and (
+                                not truncation.get("fits")
+                                or bool(truncation.get("checkpoint_started"))
+                                or bool(truncation.get("recalled_chunks"))
+                            ),
+                        )
+                        if _settled is not conversation:
+                            conversation = _settled
+                            _live_branch_ids.update(map(id, _live_branch))
+                            if truncation:
+                                truncation["prompt_tokens_after"] = _tokens[0]
+                    if truncation and _earlier.left:
+                        truncation[RECORD] = dict(_earlier.left)
                     if (
                         _handoff_enabled
                         and _after_tool
@@ -69725,6 +70059,10 @@ class LlamaCppBackend:
                 except Exception as exc:
                     logger.warning("Could not preflight the rolling context window: %s", exc)
 
+            # Not fitted: nothing took room from them.
+            conversation = _earlier.settle(
+                conversation, (_request_branch, _live_branch), lambda _: True, own = False
+            )
             yield from _initial_search_events()
             payload = {
                 # Re-run each iteration: tool results may contain forged turns.
@@ -72954,6 +73292,9 @@ class LlamaCppBackend:
         yield {"type": "status", "text": ""}
 
         # Final streaming pass with the full conversation context.
+        conversation = _earlier.settle(
+            conversation, (_request_branch, _live_branch), lambda _: True, own = False
+        )
         _final_tools = _last_sent_tools
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 

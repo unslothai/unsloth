@@ -18,7 +18,7 @@ _HOME_ATTR = "_unsloth_home_device"
 # Measured at 2-byte dtype; the picture figure excludes stored keys and values.
 _OUTPUT_MIB_PER_MP = 2_479 / 4
 _PICTURE_MIB_PER_MP = 560
-# Blocks on the card at once while streaming: the running one and the prefetched ones.
+# Blocks on the card at once while streaming: the running and prefetched ones.
 _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 _CARD_SPARE_MIB = 512
@@ -27,7 +27,7 @@ _CHUNK_BYTES = 512 << 20
 _CHUNK_DOUBLINGS = 3
 # A guidance branch above this never enters a CUDA graph, so its card copies may share a buffer.
 _PACK_BYTES = 1 << 30
-# Not an entry attribute: a second card's mirror copies every attribute of an entry.
+# Not an entry attribute: a second card's mirror copies all entry attributes.
 _STORES: Any = weakref.WeakKeyDictionary()
 
 
@@ -53,7 +53,7 @@ class Store:
         self.plan: Optional[list] = None
         self.copied = self.taken = 0
         self.budget: float = math.inf
-        self.stale = False  # the last attempt's chunks may have other sizes: give them back first
+        self.stale = False  # the last attempt's chunks may differ in size: give them back first
         self.released = self.refused = False
         self.keep_bytes = keep_bytes
         self.entries = entries
@@ -84,7 +84,7 @@ class Store:
         return (index + 1) * kept // self.entries > index * kept // self.entries
 
     def pack(self, entry: Any) -> None:
-        """One buffer per guidance branch: entries stored singly leave gaps no later block fits in."""
+        """One buffer per guidance branch: entries stored singly leave gaps no later block fits."""
         import torch
 
         if not self.layers or entry.k.shape[0] != 1 or entry.k.device.type not in ("cuda", "cpu"):
@@ -96,7 +96,7 @@ class Store:
         steps = [-(-t.numel() * t.element_size() // 512) * 512 for t in (entry.k, entry.v)]
         try:
             if self.card is None or self.card[0] != branch:
-                # stays so when there is no room: this branch is not packed then
+                # stays so without room: this branch is not packed then
                 self.card = (branch, None, 0)
                 left = range(index, (branch + 1) * self.layers)
                 left = sum(self._chosen(i, size) for i in left)
@@ -312,7 +312,7 @@ class Ahead:
         other.ready.record(self.stream)
 
     def _drop(self, device: Any) -> None:
-        """Wait for copies still writing before the card memory returns to the compute stream's pool."""
+        """Wait for copies still writing before card memory returns to the compute stream's pool."""
         import torch
 
         for slot in self.slots:
@@ -369,7 +369,7 @@ def _prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) ->
     every = " ".join(marks.format(i + 1) for i in range(len(pictures)))
     template = template.replace(marks.format(1), every)
     text = max(len(tokenizer(template.format(p or " "))["input_ids"]) for p in set(prompts))
-    # one placeholder per picture is counted as text and replaced by the picture's tokens
+    # one placeholder per picture is counted as text and replaced by picture tokens
     return text - dropped - len(pictures) + sum(_picture_tokens(s, resolution) for s in pictures)
 
 
@@ -442,7 +442,7 @@ def give_up_room(pipe: Any) -> bool:
     for store in stores:
         store.keep_bytes, store.whole = 0, False
         store.end_render()
-        store.stale = True  # its chunks may have other sizes than those of the whole store
+        store.stale = True  # its chunks may differ in size from the whole store's
     _share_budget(stores, budget)
     return True
 
@@ -604,7 +604,7 @@ def _undo(pipe: Any, stack: Any) -> None:
     pipe.transformer.__dict__.pop(_ACTIVE_ATTR, None)
     if stack is not None:
         stack.__dict__.pop(_ACTIVE_ATTR, None)
-    # Page-locking again takes seconds, so keep the chunks unless system memory is short.
+    # Page-locking again takes seconds: keep the chunks unless system memory is short.
     if spilled and (dm._available_system_memory_mib() or 0) < host_mib + _HOST_RESERVE_MIB:
         from .diffusion_cuda_graph import release_when_capture_idle
         release_when_capture_idle(dm.release_pinned_host_memory)
@@ -625,7 +625,7 @@ def admit(
     """(verdict, undo) for a store in system memory; (None, None) keeps the request check's answer."""
     from . import diffusion_memory as dm
 
-    # The quadratic fallback attention is not priced here.
+    # Quadratic fallback attention is not priced here.
     if dm._env_off(HOST_PREFIX_ENV) or guard_kwargs.get("quadratic_attention"):
         return None, None
     try:
@@ -658,7 +658,7 @@ def admit(
                 return None, None
             return None, _keep_whole(pipe, entries, need.tensor_bytes, branches)
         if stack is not None and need.on_card <= room:
-            # each card has room for its half: only the one-card price refused it
+            # each card can hold its half: only the one-card price refused it
             return replace(
                 verdict, action = dm.ACTIVATION_TILE, tiled_needed_mib = need.on_card, message = None
             ), None
