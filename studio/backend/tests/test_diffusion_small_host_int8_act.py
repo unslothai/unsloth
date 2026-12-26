@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""act_int8 runs torch._int_mm on per-row int8 activations; CPU uses an exact integer reference."""
-
 from __future__ import annotations
 
 import types
@@ -14,8 +12,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 
 import core.inference.diffusion_small_host as sh
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# Studio also reads ROCm from a "+rocm" version tag, so faking NVIDIA must clear it and torch.version.hip.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 
@@ -187,7 +184,6 @@ def test_forward_routes_by_dtype_rows_alignment_and_device(monkeypatch):
     layer.out_features = 128
     monkeypatch.setattr(sh, "int8_act_device_ok", lambda dev: False)
     assert not layer._int8_act_ok(cuda_x)
-    # CPU float32 takes the dequantised path, bit-identical to a layer without the flag
     x = torch.randn(32, 256)
     off, _ = _layer(k = 256, n = 128, act_int8 = False)
     assert torch.equal(layer(x), off(x))
@@ -195,7 +191,7 @@ def test_forward_routes_by_dtype_rows_alignment_and_device(monkeypatch):
 
 
 def test_armed_layer_compiles_once_and_still_counts_eager_calls():
-    """Counting under a trace used to recompile per call (recompile limit, then eager fallback or fullgraph failure)."""
+    """Counting under a trace used to recompile on every call."""
     from torch._dynamo.testing import CompileCounter
 
     layer, _ = _layer(k = 64, n = 64)

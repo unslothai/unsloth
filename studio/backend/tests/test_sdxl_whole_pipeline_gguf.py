@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SDXL single-file GGUFs are listed and validated; denoiser-only gets a precise refusal."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,7 @@ def _write_gguf(
     shapes: dict,
     arch: str | None = None,
 ) -> Path:
-    """A GGUF header with ``shapes`` and, like sd.cpp's convert, no metadata unless ``arch`` is given."""
+    """Like sd.cpp's convert, writes no metadata unless arch is given."""
 
     def s(text):
         b = text.encode()
@@ -94,7 +92,6 @@ def test_legacy_sd_cpp_text_encoder_layout_is_refused_up_front(tmp_path):
 
 
 def test_whole_pipeline_safetensors_still_reports_its_layout(tmp_path):
-    # The flag rides on CheckpointInfo for every format; a .safetensors path never takes the GGUF route.
     header = {k: {"dtype": "F16", "shape": v, "data_offsets": [0, 0]} for k, v in _SHAPES.items()}
     raw = json.dumps(header).encode()
     path = tmp_path / "RealVisXL_V4.0.safetensors"
@@ -105,7 +102,6 @@ def test_whole_pipeline_safetensors_still_reports_its_layout(tmp_path):
 
 def test_whole_pipeline_gguf_lists_on_the_images_page(tmp_path):
     path = _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
-    # Before: no architecture key fell through to the name, which reads as a chat model (task None).
     assert cc._gguf_file_task(path, ()) == "text-to-image"
 
 
@@ -119,7 +115,6 @@ def test_llm_gguf_classification_is_unchanged(tmp_path):
         tmp_path / "Qwen3-0.6B-Q8_0.gguf", {"token_embd.weight": [151936, 1024]}, "qwen3"
     )
     assert cc._gguf_file_task(path, ()) == "text-generation"
-    # An arch-less GGUF that is not a diffusion checkpoint falls back exactly as before.
     other = _write_gguf(tmp_path / "mystery.gguf", {"blk.0.attn_q.weight": [8, 8]})
     assert cc._gguf_file_task(other, ()) == cc._arch_to_task(None, name_hints = ())
 
@@ -310,7 +305,7 @@ def test_the_load_branch_routes_whole_pipeline_ggufs_to_the_bundle_loader():
     branch = branch[: branch.index("\n                        else:\n")]
     assert "load_whole_pipeline_gguf(" in branch
     assert "_dequantize_gguf_outside_linears(" in branch
-    # Auto precision must not take the dense fast path, which would load the base repo's UNet instead.
+    # Auto precision's dense fast path would load the base repo's UNet instead.
     assert 'if kind == "gguf" and fam.single_file_is_pipeline:\n' in src
 
 
@@ -386,7 +381,6 @@ def test_bundle_loader_redirects_only_its_own_file(monkeypatch):
         "conditioner.embedders.0.transformer.x",
         "first_stage_model.decoder.conv_in.weight",
     }
-    # Another file read during the load reaches the real reader, and the swap is undone afterwards.
     assert reads == ["/m/RealVisXL_V4.0-q8_0.gguf", "/elsewhere.safetensors"]
     assert single_file.load_single_file_checkpoint is real_read
 
@@ -427,7 +421,7 @@ def test_whole_pipeline_gguf_stages_only_the_base_config(tmp_path, monkeypatch):
         kind = "gguf",
         single_file_is_pipeline = True,
     )
-    # The GGUF carries the UNet, text encoders and VAE: no base weight is staged.
+    # The GGUF carries UNet, text encoders and VAE, so no base weight is staged.
     assert sorted(files) == ["model_index.json", "tokenizer/vocab.json", "unet/config.json"]
 
 
@@ -478,7 +472,7 @@ def test_whole_pipeline_gguf_resident_prices_dequantized_components(tmp_path, mo
 def test_status_reports_the_header_variant_recipe(tmp_path):
     from core.inference.diffusion import _generation_defaults_for
 
-    # A renamed FLUX.1-dev whose base resolves to schnell: the header variant decides, as the OpenAI route does.
+    # The header variant, not the base, decides a renamed FLUX.1-dev's recipe.
     shapes = {
         "double_blocks.0.img_attn.qkv.weight": [9216, 3072],
         "single_blocks.0.linear1.weight": [21504, 3072],
@@ -497,7 +491,6 @@ def test_status_reports_the_header_variant_recipe(tmp_path):
     assert (got["steps"], got["guidance"]) != df.default_generation_params(
         "black-forest-labs/FLUX.1-schnell"
     )
-    # SDXL fine-tune with an opaque name: its base names the family.
     _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     got = _generation_defaults_for(
         str(tmp_path), "RealVisXL_V4.0-q8_0.gguf", "stabilityai/stable-diffusion-xl-base-1.0"
@@ -518,7 +511,6 @@ def test_lora_on_a_whole_pipeline_gguf_is_refused_before_the_load(tmp_path):
             local_files_only = True,
             loras = [("some/sdxl-lora", 1.0)],
         )
-    # Nothing started: the resident model was never evicted.
     assert backend._loading is None
 
 

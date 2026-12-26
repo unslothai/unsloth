@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""patch_flash_attn_varlen_compat.py and its workflow steps.
-
-The pinned flash-attn revision appends `int num_splits = 0` to mha_varlen_fwd. pybind11 drops the
-default when it binds a function pointer, so `varlen_fwd` needs all 22 arguments and the 21-argument
-call that xFormers' FA2 operator makes is refused. The patch adds the 21-argument form back as an
-overload that forwards num_splits = 0.
-"""
+"""pybind11 drops the num_splits default, so the patch restores the 21-argument varlen_fwd for xFormers."""
 
 from __future__ import annotations
 
@@ -29,8 +23,7 @@ _spec = importlib.util.spec_from_file_location("patch_flash_attn_varlen_compat",
 patch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(patch)
 
-# The parts of csrc/flash_attn/flash_api.cpp the patch reads, verbatim from the pinned revision
-# (comments shortened).
+# Verbatim from the pinned flash-attn flash_api.cpp, comments shortened.
 _PINNED = """\
 std::vector<at::Tensor>
 mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size
@@ -94,7 +87,6 @@ def test_adds_a_21_argument_overload_that_forwards_num_splits_zero(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "21-argument" in result.stdout
     text = path.read_text(encoding = "utf-8")
-    # The 22-argument binding stays, and comes first.
     original = text.index('m.def("varlen_fwd", &FLASH_NAMESPACE::mha_varlen_fwd,')
     overload = text.index('m.def("varlen_fwd", [](')
     assert original < overload < text.index('m.def("bwd"')

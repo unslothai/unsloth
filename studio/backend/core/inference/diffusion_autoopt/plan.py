@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ordered optimizer steps and decline reasons, using the same predicates the primitives apply;
-primitives still decide at apply time and the plan never overrides a registered family"""
+"""Predicts optimizer steps and decline reasons; the primitives still decide at apply time."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from typing import Any, Optional
 from . import targets
 from .profile import ModelProfile, profile_model
 
-# Load order of the optimizer steps (design doc, section A). Names match the audit / ``speed_optims`` keys.
+# Load order; names match the ``speed_optims`` keys.
 STEP_ORDER: tuple[str, ...] = (
     "patches",
     "attention_backend",
@@ -59,7 +58,6 @@ class OptimizationPlan:
     steps: list[PlannedStep] = field(default_factory = list)
     profiles: list[ModelProfile] = field(default_factory = list)
     generic: bool = False
-    # The compile was declined for the model itself (no candidate, every profile declines), not for the device.
     compile_declined_by_model: bool = False
 
     def step(self, name: str) -> Optional[PlannedStep]:
@@ -74,7 +72,6 @@ class OptimizationPlan:
 
 
 def family_has_data(family: Any) -> bool:
-    """Whether ``family`` comes from a registry (image or video); a bare / synthesized family takes the generic path."""
     name = getattr(family, "name", None)
     if not isinstance(name, str) or not name:
         return False
@@ -86,7 +83,6 @@ def family_has_data(family: Any) -> bool:
     return any(f is family or f.name == name for f in tuple(image_families) + tuple(video_families))
 
 
-# Generic path (a family with no registry data): compile discovered repeated blocks under the runtime guard.
 DISCOVER_ENV = "UNSLOTH_DIFFUSION_AUTOOPT_DISCOVER"
 
 
@@ -104,8 +100,7 @@ def compile_ineligible_reason(
     *,
     probe: bool = True,
 ) -> Optional[str]:
-    """Why ``compile_eligible`` refuses, mirroring its checks in order; None when eligible.
-    ``probe=False`` reads only a recorded ROCm probe result and never runs the allocating probe."""
+    """Mirrors ``compile_eligible``'s checks in order; ``probe=False`` never runs the allocating ROCm probe."""
     from .. import diffusion_speed as ds  # noqa: PLC0415
 
     if not ds.torch_compile_runtime_available():
@@ -135,7 +130,6 @@ def build_plan(
     is_gguf: bool = False,
     offload_active: bool = False,
 ) -> OptimizationPlan:
-    """Predict each step's decision and reason from the same predicates the primitives use."""
     from .. import diffusion_speed as ds  # noqa: PLC0415
 
     mode = ds.normalize_speed_mode(speed_mode)
@@ -194,7 +188,7 @@ def build_plan(
         if compile_reason is None and dits:
             declines = [p.compile_decline() for p in profiles]
             if generic and discovery_enabled():
-                # No data: discovered (unverified) blocks get a guarded trial compile instead of a decline.
+                # Discovered (unverified) blocks get a guarded trial compile instead of a decline.
                 declines = [
                     None if (p.discovered_blocks and not p.repeated_blocks) else d
                     for p, d in zip(profiles, declines)
@@ -205,7 +199,7 @@ def build_plan(
             plan.compile_declined_by_model = True
     add("compiled", compile_reason is None, compile_reason)
     if generic and compile_reason is None:
-        # No measured data: a discovered block whose forward host-syncs would graph-break on every call.
+        # A discovered block whose forward host-syncs would graph-break on every call.
         for p in profiles:
             if not p.declared_blocks and p.graph_break_suspects:
                 suspects = "; ".join(
@@ -269,7 +263,6 @@ def compile_cache_kwargs(
     offload_below_hooks: bool,
     deferred: bool = False,
 ) -> dict[str, Any]:
-    """Compile kwargs the cache fingerprints; deferred forces default tier with dynamic=True."""
     from .. import diffusion_speed as ds  # noqa: PLC0415
 
     mode = SPEED_DEFAULT if deferred else ds.normalize_speed_mode(speed_mode)
@@ -285,7 +278,7 @@ def compile_cache_kwargs(
         "vae_decode": ds.vae_decode_compile_allowed(pipe, mode),
     }
     if offload_below_hooks:
-        # An offloaded denoiser compiles its blocks below the hooks, a different graph than a traced-hook bundle.
+        # Blocks compiled below the offload hooks give a different graph than a traced-hook bundle.
         kwargs["below_hooks"] = True
     if ds.unet_compiles_regionally(ds._denoiser_unet(pipe), max_autotune = mode == SPEED_MAX):
         # Per-block U-Net graphs: never served a whole-module bundle (nor the other way round).

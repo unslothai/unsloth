@@ -57,8 +57,7 @@ def _method(quant):
 
 
 def _bnb_weights(model):
-    """(name, param, scale) of every weight bitsandbytes holds as codes, also after merge_and_unload(). `scale` is the
-    row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
+    """The first forward moves an 8-bit weight's SCB to the module's state."""
     if _method(_quantization_config(model)) != "bitsandbytes":
         return
     # Every alias: the state dict names each of them.
@@ -105,11 +104,15 @@ def _dense_bnb_state_dict(model, dtype):
     return out
 
 
+def _is_torchao(value):
+    return type(value).__module__.startswith("torchao.") and hasattr(value, "dequantize")
+
+
 def _torchao_weights(model):
     """(name, weight) of every torchao quantized weight under every name, also after merge_and_unload()."""
     for prefix, module in model.named_modules(remove_duplicate = False):
         for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
-            if type(param).__module__.startswith("torchao.") and hasattr(param, "dequantize"):
+            if _is_torchao(param):
                 yield f"{prefix}.{name}" if prefix else name, param
 
 
@@ -345,13 +348,19 @@ def dense_state_dict(
         return _dense_bnb_state_dict(model, dtype)
     if state_dict is None and has_torchao_weights(model):
         return _dense_torchao_state_dict(model, dtype)
-    state_dict = model.state_dict() if state_dict is None else state_dict
+    if state_dict is None:
+        state_dict = model.state_dict()
+    elif any(map(_is_torchao, state_dict.values())):
+        with torch.inference_mode(False), torch.no_grad():
+            state_dict = {
+                k: v.dequantize().to(device = "cpu", dtype = dtype) if _is_torchao(v) else v
+                for k, v in state_dict.items()
+            }
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
 def _release_conversions(model):
-    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
-    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
+    """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
 
     def targets(conversion):
@@ -432,8 +441,18 @@ def saved_as_dense(
             owner.hf_quantizer = quantizer
 
 
+def _reloaded_torchao(model):
+    """A model from a torchao folder, as load_in_fp8 loads it: transformers 5 cannot turn its weights back into one."""
+    return any(
+        type(op).__name__ == "TorchAoDeserialize"
+        for conversion in vars(model).get("_weight_conversions") or ()
+        for op in getattr(conversion, "operations", None) or ()
+    ) and has_torchao_weights(model)
+
+
 def patch_packed_experts_save():
-    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names."""
+    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names.
+    A load_in_fp8 model too, where transformers' save_pretrained stops."""
     from transformers import PreTrainedModel
 
     original = PreTrainedModel.save_pretrained
@@ -442,10 +461,11 @@ def patch_packed_experts_save():
 
     @functools.wraps(original)
     def save_pretrained(self, save_directory, *args, **kwargs):
-        if (
-            not getattr(self, "_unsloth_per_expert_checkpoint", False)
-            or getattr(self, "_hf_peft_config_loaded", False)
-            or quantized_base_format(self) is None  # the caller is in saved_as_dense
+        torchao = _reloaded_torchao(self)
+        if getattr(self, "_hf_peft_config_loaded", False) or not (
+            torchao
+            or getattr(self, "_unsloth_per_expert_checkpoint", False)
+            and quantized_base_format(self) is not None  # else the caller is in saved_as_dense
         ):
             return original(self, save_directory, *args, **kwargs)
         bound = inspect.signature(original).bind(self, save_directory, *args, **kwargs)
@@ -456,7 +476,8 @@ def patch_packed_experts_save():
                 f"Unsloth: the experts are saved in 16 bit next to quantized layers; vLLM may not read this. {error}"
             )
             return original(self, save_directory, *args, **kwargs)
-        print("Unsloth: experts are saved in 16 bit, so the saved model has no quantization.")
+        if not torchao:
+            print("Unsloth: experts are saved in 16 bit, so the saved model has no quantization.")
         with saved_as_dense(self, dense, save_directory):
             bound.arguments["state_dict"] = dense
             return original(*bound.args, **bound.kwargs)

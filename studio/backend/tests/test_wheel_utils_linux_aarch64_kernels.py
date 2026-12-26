@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""linux_aarch64 kernel wheel resolution: upstream's aarch64 wheels stop at torch 2.10, so torch
-2.13 / 2.14 cp313 resolve to our builds on prebuilt-wheels-cu13, and every other cell resolves
-exactly as it did before."""
+"""Upstream's linux_aarch64 wheels stop at torch 2.10; 2.13/2.14 cp313 use our builds."""
 
 import sys
 from pathlib import Path

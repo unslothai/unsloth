@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 with a Trainer subclass that builds its own optimizer (gloo world of 2):
-UnslothTrainer's create_optimizer with `embedding_learning_rate` (unsloth/trainer.py, run here from
-its source) never calls the base Trainer.create_optimizer, so a group mixing a replicated trainable
-parameter with sharded ones reached the LR scheduler unsplit (transformers 4.x
-create_optimizer_and_scheduler builds the scheduler before Accelerator.prepare). The groups are now
-split before the scheduler is built: one base LR per final group, and every group follows the
-schedule during training."""
-
 import multiprocessing
 import os
 
@@ -44,8 +36,7 @@ _OPTIMIZERS = "unsloth.optimizers"
 
 
 def _load_optimizer_module(name):
-    """Load unsloth/optimizers/<x>.py (torch-only) under its full name: the stubbed unsloth package has
-    no import spec, and an import statement returns a sys.modules entry without consulting the parent."""
+    """Loaded under its full name: the stubbed unsloth package has no import spec."""
     if name not in sys.modules:
         path = os.path.join(REPO, *name.split(".")) + ".py"
         spec = importlib.util.spec_from_file_location(name, path)
@@ -71,7 +62,6 @@ def _is_optimizer_import(node):
 
 
 def _unbound_names(body, defined):
-    """Names the lifted code reads that it neither binds itself nor finds in `defined` or builtins."""
     loaded, bound, declared_global = set(), set(), set()
     for node in ast.walk(ast.Module(body = body, type_ignores = [])):
         if isinstance(node, ast.Global):
@@ -86,8 +76,7 @@ def _unbound_names(body, defined):
             bound.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound.add(node.name)
-    # A `global` store inside a function does not define the module-level name it reads first;
-    # only a top-level assignment does.
+    # A `global` store in a function does not define the name; only a top-level assignment does.
     top_level = {
         t.id
         for node in body
@@ -101,10 +90,7 @@ def _unbound_names(body, defined):
 
 
 def _unsloth_trainer_class():
-    """UnslothTrainer with its real create_optimizer and the optimizer builder it calls, from
-    unsloth/trainer.py (importing unsloth needs a GPU); SFTTrainer stands as transformers' Trainer.
-    Names trainer.py imports from unsloth.optimizers are bound from the real modules, and the
-    lifted code must not read a name the namespace lacks."""
+    """Lifted from unsloth/trainer.py source, since importing unsloth needs a GPU."""
     from transformers import Trainer
 
     path = os.path.join(REPO, "unsloth", "trainer.py")
@@ -137,8 +123,6 @@ def _unsloth_trainer_class():
             node.body = [method]
             node.decorator_list = []
             body.append(node)
-    # Also lift top-level helpers and constants the lifted code reaches (new ones included), so a
-    # helper added beside create_optimizer is run from source instead of failing the name check.
     top_level = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -213,7 +197,7 @@ def _case_train(native, tmp):
     trainer = _unsloth_trainer_class()(model = _mixed_model(native), args = args, train_dataset = ds)
     trainer.train()
     groups = trainer.optimizer.param_groups
-    # Scheduled groups end at lr 0 after 3 decay steps; unseen groups keep their initial LR.
+    # Scheduled groups end at lr 0; unseen groups keep their initial LR.
     return {
         "mixed_left": native._mixed_param_groups(trainer.optimizer),
         "lrs": [float(g["lr"]) for g in groups],

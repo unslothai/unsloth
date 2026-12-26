@@ -441,7 +441,9 @@ def test_cpu_flags_hide_the_gpu_and_keep_weights_unrepacked(home, stub, tmp_path
         assert value("-c") == value("-b") == value("-ub") == "4096"
         assert (value("-ngl"), value("--device")) == ("0", "none")
         assert "--no-repack" in argv and "--no-mmproj-offload" in argv
-        assert start["env"] == {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "-1"}
+        from utils.hidden_cuda import hidden_cuda
+
+        assert start["env"] == {"CUDA_VISIBLE_DEVICES": hidden_cuda(), "HIP_VISIBLE_DEVICES": "-1"}
         assert agent.device == "cpu" and agent.accepts_images
     finally:
         agent.close()

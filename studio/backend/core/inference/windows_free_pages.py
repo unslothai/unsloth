@@ -319,7 +319,8 @@ def make_room_for_load(
 ) -> Optional[dict]:
     """``make_room`` on a Radeon that shares the PC's memory. ``need_mib``: MiB on the card, or the memory plan;
     ``target``: a device or a load's device target. ``check`` raises once the load is stopped: the step then ends early
-    and the error goes to the caller."""
+    and the error goes to the caller. Nothing to do where the GPU has more memory of its own than the PC has RAM: the
+    model takes none of these pages."""
     if sys.platform != "win32" or not enabled():
         return None
 
@@ -333,8 +334,12 @@ def make_room_for_load(
 
     done = None
     try:
+        from utils.hardware import rocm_windows_apu_own_memory
+
         from .host_pinning import rocm_is_integrated
-        if rocm_is_integrated(getattr(target, "torch_device", target)):
+
+        device = getattr(target, "torch_device", target)
+        if rocm_is_integrated(device) and rocm_windows_apu_own_memory(device) is None:
             if not isinstance(need_mib, (int, float)):
                 need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")
             done = make_room(need_mib, tuple(keep_repos), logger, stopped)

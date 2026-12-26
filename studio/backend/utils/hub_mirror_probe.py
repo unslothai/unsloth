@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Warns when a custom Hub endpoint redirects to huggingface.co, which huggingface_hub would follow
-silently; sends no token and follows no redirect"""
+"""Warns when a custom Hub endpoint redirects to huggingface.co; sends no token, follows no redirect."""
 
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ _OFFICIAL_DOMAINS = ("huggingface.co", "hf.co")
 _TIMEOUT = httpx.Timeout(10.0)
 PROBE_ENV = "UNSLOTH_STUDIO_HUB_PROBE"
 
-# Tests swap in an httpx.MockTransport.
 transport: Optional[httpx.BaseTransport] = None
 
 _probed: set[str] = set()
@@ -38,7 +36,6 @@ def is_official_host(hostname: Optional[str]) -> bool:
 
 
 def _official_redirect(client: httpx.Client, method: str, url: str) -> Optional[str]:
-    """The huggingface.co URL ``url`` redirects to, or None when the endpoint answers itself."""
     response = client.request(method, url)
     location = response.headers.get("location")
     if not response.is_redirect or not location:
@@ -48,7 +45,6 @@ def _official_redirect(client: httpx.Client, method: str, url: str) -> Optional[
 
 
 def find_official_redirects(endpoint: str) -> list[tuple[str, str]]:
-    """``(what, target)`` for each probed route the endpoint sends to huggingface.co."""
     findings = []
     with httpx.Client(
         timeout = _TIMEOUT,
@@ -100,7 +96,6 @@ def should_probe(endpoint: str) -> bool:
 def warn_if_mirror_redirects_to_official(
     endpoint: str, *, start: Callable[[threading.Thread], None] = threading.Thread.start
 ) -> bool:
-    """Probe ``endpoint`` in the background once per process. True when a probe was started."""
     endpoint = (endpoint or "").rstrip("/")
     if not should_probe(endpoint):
         return False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Nothing else keeps the studio extra in sync with studio/backend/requirements/studio.txt."""
-
 from __future__ import annotations
 
 import pathlib
@@ -14,7 +12,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 STUDIO_TXT = REPO_ROOT / "studio" / "backend" / "requirements" / "studio.txt"
 
-# Imported at module scope by every CLI command: structlog via studio.backend, click via start.py.
+# Every CLI command imports these at module scope.
 CORE_RUNTIME_PACKAGES = ("structlog", "click")
 
 
@@ -36,13 +34,12 @@ def _requirement_lines(path: pathlib.Path) -> list[str]:
 
 
 def _studio_extra() -> list[str]:
-    """Without its reference to the Windows limits: Studio installs read constraints.txt instead."""
+    """Drops the Windows-limits self-reference; Studio installs read constraints.txt."""
     entries = _load_pyproject()["project"]["optional-dependencies"]["studio"]
     return [entry for entry in entries if not entry.startswith("unsloth[studio-windows-limits]")]
 
 
 def _normalise(name: str) -> str:
-    """PEP 503 normalisation, so PyJWT/pyjwt and nest_asyncio/nest-asyncio match."""
     head = name
     for sep in ("===", "==", ">=", "<=", "~=", "!=", ">", "<", "[", ";", " "):
         idx = head.find(sep)
@@ -75,8 +72,7 @@ def test_s3_sdk_is_only_in_the_s3_extra():
 
 
 def test_the_hnsw_pair_is_in_no_pip_requirement():
-    # Optional native pair, fetched on demand by studio/install_hnsw_prebuilt.py (hash-pinned,
-    # probed): no extra or requirements file may pull it, so no install can fail over it.
+    # This pair is fetched on demand; a requirement pulling it can break installs.
     from packaging.requirements import Requirement
 
     project = _load_pyproject()["project"]
@@ -122,7 +118,6 @@ def test_studio_extra_matches_requirements_file():
 
 
 def _specs(entries: list[str]) -> set[tuple[str, str, str]]:
-    """(name, specifier, marker) per entry, quote style and ordering normalised."""
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
@@ -141,7 +136,6 @@ def _specs(entries: list[str]) -> set[tuple[str, str, str]]:
 
 
 def test_studio_extra_matches_requirement_versions():
-    """Compare versions and markers, not just names: bare extras let pip resolve a different stack."""
     extra = _specs(_studio_extra())
     required = _specs(_requirement_lines(STUDIO_TXT))
     # Matplotlib is checked apart: Windows gets it without contourpy from extras-no-deps.txt.
