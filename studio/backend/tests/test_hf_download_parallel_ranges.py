@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -450,19 +451,11 @@ def _phases(server):
 
 
 @pytest.fixture
-def _hub_bars_on():
-    """Importing unsloth switches the Hub's progress bars off for the process, and a bar that is off counts nothing."""
-    from huggingface_hub.utils import (
-        are_progress_bars_disabled,
-        disable_progress_bars,
-        enable_progress_bars,
-    )
-
-    were_off = are_progress_bars_disabled()
-    enable_progress_bars()
-    yield
-    if were_off:
-        disable_progress_bars()
+def _hub_bars_on(monkeypatch):
+    """`import unsloth` or HF_HUB_DISABLE_PROGRESS_BARS = 1 switches the Hub's bars off, and a bar that is off counts nothing."""
+    # By name: `huggingface_hub.utils.tqdm` as an attribute is the class, not the module.
+    bars = importlib.import_module("huggingface_hub.utils.tqdm")
+    monkeypatch.setattr(bars, "are_progress_bars_disabled", lambda *args, **kwargs: False)
 
 
 @pytest.mark.usefixtures("_hub_bars_on")
