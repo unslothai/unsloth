@@ -448,6 +448,16 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
 
 
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_symbolic_values_across_tex_unit_spacing(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for gap in (r"\;", r"\:", r"\ ", "~", r"\quad ", r"\,"):
+        area = r"\pi" + gap + r"\mathrm{cm}^{2}"
+        assert _score(spec, ["9", "28.27433388", area], ["9" + area] * 2 + [area]) == [0, 1, 1]
+        values = [prefix + gap + "m^2" for prefix in (r"\sqrt{9}", "pi", "9pi")]
+        assert _score(spec, values, ["3", "3.14159265", "28.27433388"]) == [1, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
 def test_numeric_match_distinguishes_secant_from_seconds(mode):
     spec = {"type": "numeric_match", "extract": mode}
     for expr in (

@@ -164,6 +164,7 @@ _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
+_UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
 _UNIT = (
     r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
     r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
@@ -173,7 +174,7 @@ _UNIT_EXPONENT = _re.compile(
     rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
     rf"(?:\s*\}}{_UNIT_POWER}|{_EXPONENT}\s*\}})"
     rf"|(?:(?<![A-Za-z\\]){_UNIT}"
-    rf"|(?:(?<=[\d}}π)$])|(?<=\\pi))(?:\s+|~|\\[,:;!])[ms]"
+    rf"|(?:(?<=[\d}}π)$])|(?<=(?<![A-Za-z])pi))(?:\s|{_UNIT_SPACE})+[ms]"
     rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"
 )
 
@@ -335,6 +336,8 @@ def _root_or_pi_number(text: str):
     line = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
     answer = _without_unit_exponents(line)
     removed_unit = answer != line
+    if removed_unit:
+        answer = _re.sub(_UNIT_SPACE, " ", answer)
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
