@@ -20,29 +20,23 @@ function phoneBlock(): string {
   throw new Error("unbalanced phone media block");
 }
 
-test("phone toasts cut the description, warnings and errors keep two lines", () => {
+test("phone toasts cut a plain text description, warnings and errors keep two lines", () => {
   const block = phoneBlock();
   assert.match(
     block,
-    /\[data-type\]:not\(\[data-full-text='true'\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 1;[^}]*overflow: hidden;/,
+    /\[data-type\]:not\(\[data-full-text='true'\]\) \[data-description\]:not\(:has\(\*\)\)\s*\{[^}]*-webkit-line-clamp: 1;[^}]*overflow: hidden;/,
   );
   assert.match(
     block,
-    /:is\(\[data-type='warning'\], \[data-type='error'\]\):not\(\[data-full-text='true'\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 2;/,
+    /:is\(\[data-type='warning'\], \[data-type='error'\]\):not\(\[data-full-text='true'\]\) \[data-description\]:not\(:has\(\*\)\)\s*\{[^}]*-webkit-line-clamp: 2;/,
   );
 });
 
-test("the untyped model load toast keeps its progress bar whole", () => {
-  for (const [, selector] of phoneBlock().matchAll(/^\t(\[data-sonner-toast\][^{]*\[data-description\]) \{/gm)) {
-    assert.match(selector, /\[data-type/);
-  }
-});
-
-test("a tap on the toast body toggles the whole text and moves the toast below", () => {
+test("a tap on the toast body toggles the whole text and moves the toasts below", () => {
   assert.match(TOASTER, /toast\.dataset\.fullText = String\(toast\.dataset\.fullText !== "true"\)/);
   assert.match(TOASTER, /if \(target\.closest\("a,button"\)\) return;/);
-  assert.match(TOASTER, /if \(toast\) shiftToastsBelow\(toast\);/);
-  assert.match(phoneBlock(), /~ \[data-sonner-toast\]\s*\{\s*margin-top: var\(--toast-shift\);/);
+  assert.match(TOASTER, /shiftToasts\(list\);/);
+  assert.match(phoneBlock(), /\[data-sonner-toast\]\s*\{\s*margin-top: var\(--toast-shift, 0\);/);
 });
 
 test("a phone still shows every toast the caller allows", () => {

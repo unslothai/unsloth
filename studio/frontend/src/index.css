@@ -5356,27 +5356,27 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
 }
 
-/* Sonner's mobile layout, where toasts span the screen. data-full-text is set in sonner.tsx.
-   [data-type] leaves out the model load toast, whose description holds its progress bar. */
+/* Sonner's mobile layout, where toasts span the screen. data-full-text and --toast-shift are set in
+   sonner.tsx. Only plain text is cut: other descriptions hold progress bars or a disclosure. */
 @media (max-width: 600px) {
 	[data-sonner-toast][data-styled='true'][data-type] {
 		height: auto !important;
 		padding-top: calc(10px * var(--ui-space-scale, 1)) !important;
 		padding-bottom: calc(12px * var(--ui-space-scale, 1)) !important;
 	}
-	[data-sonner-toast][data-type]:not([data-full-text='true']) [data-description] {
+	[data-sonner-toast][data-type]:not([data-full-text='true']) [data-description]:not(:has(*)) {
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 1;
 		line-clamp: 1;
 		overflow: hidden;
 	}
-	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text='true']) [data-description] {
+	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text='true']) [data-description]:not(:has(*)) {
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
 	}
-	[data-sonner-toast][data-full-text]:not([data-removed='true']) ~ [data-sonner-toast] {
-		margin-top: var(--toast-shift);
+	[data-sonner-toast] {
+		margin-top: var(--toast-shift, 0);
 	}
 }
 

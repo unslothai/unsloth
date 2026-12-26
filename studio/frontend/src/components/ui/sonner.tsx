@@ -13,17 +13,19 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
+const stylePx = (element: HTMLElement, name: string) =>
+  Number.parseFloat(element.style.getPropertyValue(name)) || 0;
+
 // Sonner places toasts from heights it measures only when their content changes, not on a tap.
-function shiftToastsBelow(toast: HTMLElement): void {
-  const list = toast.parentElement;
-  const next = toast.nextElementSibling as HTMLElement | null;
-  if (!(list && next)) return;
-  const px = (element: HTMLElement, name: string) =>
-    Number.parseFloat(element.style.getPropertyValue(name)) || 0;
-  const measured = px(next, "--offset") - px(toast, "--offset") - px(list, "--gap");
-  const shift = `${toast.offsetHeight - measured}px`;
-  if (list.style.getPropertyValue("--toast-shift") !== shift) {
-    list.style.setProperty("--toast-shift", shift);
+function shiftToasts(list: HTMLElement): void {
+  let top = 0;
+  for (const toast of list.querySelectorAll<HTMLElement>("[data-sonner-toast]")) {
+    if (toast.dataset.removed === "true") continue;
+    const shift = `${top - stylePx(toast, "--offset")}px`;
+    if (toast.style.getPropertyValue("--toast-shift") !== shift) {
+      toast.style.setProperty("--toast-shift", shift);
+    }
+    top += toast.getBoundingClientRect().height + stylePx(list, "--gap");
   }
 }
 
@@ -32,17 +34,16 @@ function toggleFullTextOnTap(scope: HTMLElement): () => void {
   const onClick = (event: MouseEvent) => {
     const target = event.target as Element | null;
     const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
-    if (!(target && toast?.parentElement)) return;
+    if (!(target && toast)) return;
     if (target.closest("a,button")) return;
     if (window.getSelection()?.toString()) return;
-    for (const other of scope.querySelectorAll("[data-full-text]")) {
-      if (other !== toast) other.removeAttribute("data-full-text");
-    }
     toast.dataset.fullText = String(toast.dataset.fullText !== "true");
   };
   const changed = new MutationObserver(() => {
-    const toast = scope.querySelector<HTMLElement>("[data-full-text]");
-    if (toast) shiftToastsBelow(toast);
+    if (!scope.querySelector("[data-full-text]")) return;
+    for (const list of scope.querySelectorAll<HTMLElement>("[data-sonner-toaster]")) {
+      shiftToasts(list);
+    }
   });
   changed.observe(scope, {
     subtree: true,
