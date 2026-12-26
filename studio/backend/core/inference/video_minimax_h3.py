@@ -2922,6 +2922,7 @@ class H3NativeServerSlot:
         offload_flags: "tuple[str, ...] | list[str]" = (),
         *,
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
+        extra_args: "tuple[str, ...]" = (),
     ) -> None:
         import threading
 
@@ -2929,6 +2930,7 @@ class H3NativeServerSlot:
         self.files = files
         self.offload_flags = tuple(offload_flags)
         self.pressure_probe = pressure_probe
+        self.extra_args = tuple(extra_args)
         self.disabled_reason: Optional[str] = None
         self.last_release_reason: Optional[str] = None
         self._server: Any = None
@@ -2936,6 +2938,7 @@ class H3NativeServerSlot:
         self._signature: Optional[tuple] = None
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
+        self.render_flags: Optional[tuple[str, ...]] = None
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -3028,7 +3031,7 @@ class H3NativeServerSlot:
                     threads = _explicit_threads(),
                     env = dict(env_pairs) or None,
                     # The sd-cli path uses this RNG too, so seeds match.
-                    extra_args = ["--rng", "cpu"],
+                    extra_args = ["--rng", "cpu", *self.extra_args],
                 )
             except BaseException:
                 started.set()
@@ -3131,7 +3134,7 @@ class H3NativeServerSlot:
         self.last_release_reason = reason
         try:
             import logging
-            logging.getLogger(__name__).info("h3 native sd-server stopped: %s", reason)
+            logging.getLogger(__name__).info("native video sd-server stopped: %s", reason)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -3177,6 +3180,7 @@ def transcode_video_to_mp4(
     *,
     fps: int,
     h3: bool = False,
+    bt709: bool = False,
 ) -> bytes:
     import av
 
@@ -3191,7 +3195,7 @@ def transcode_video_to_mp4(
             source_video = src.streams.video[0]
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
-            reference = (
+            reference = bt709 or (
                 h3
                 and source_video.codec_context.name == "rawvideo"
                 and source_video.codec_context.pix_fmt == "bgr24"

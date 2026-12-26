@@ -134,7 +134,7 @@ test("the Images preview is a button named for its prompt", () => {
 
 test("the Video viewer plays only if the inline clip was, and hands its place back", () => {
   const page = readSrc("features/video/video-page.tsx");
-  const viewer = slice(page, "<video\n                ref={viewerVideoRef}", "</MediaViewer>");
+  const viewer = slice(page, "<video\n                  key={viewerVideo.id}", "</MediaViewer>");
   assert.ok(!/^\s*autoPlay(=|\s*$)/m.test(viewer), "no autoPlay");
   for (const line of [
     "if (viewer.from.playing) void playWithMutedFallback(video);",
@@ -154,7 +154,7 @@ test("the Video viewer plays only if the inline clip was, and hands its place ba
   ]) {
     assert.ok(effect.includes(line), line);
   }
-  assert.equal(page.split("handback.current = null;").length - 1, 3);
+  assert.equal(page.split("handback.current = null;").length - 1, 4);
   const remove = slice(page, "onDelete: () => {", "void handleDelete(viewerVideo.id);");
   const cleared = remove.indexOf("handback.current = null;");
   assert.ok(

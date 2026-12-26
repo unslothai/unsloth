@@ -5547,19 +5547,21 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	margin-block: 10px;
 }
 
-/* Unlayered to beat the global scrollbar rule; each draws its own overlay thumb. */
+/* Unlayered to beat the global scrollbar rule. */
 .composer-model-list,
 .composer-run-settings,
 .composer-tab-strip,
 .chat-files-list,
-.workspace-picker-list {
+.workspace-picker-list,
+.edge-fade-scroll {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
 .composer-tab-strip::-webkit-scrollbar,
 .chat-files-list::-webkit-scrollbar,
-.workspace-picker-list::-webkit-scrollbar {
+.workspace-picker-list::-webkit-scrollbar,
+.edge-fade-scroll::-webkit-scrollbar {
 	display: none;
 }
 .composer-row-menu[data-slot] {
@@ -5968,6 +5970,50 @@ html.dark .translate-page .hub-tab-toggle-pill {
 
 .dark .media-lightbox-overlay {
 	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 45%) 78%, transparent);
+}
+
+.edge-fade-scroll {
+	--fade-before: 0px;
+	--fade-after: 0px;
+	--fade-to: bottom;
+	--fade-mask: linear-gradient(
+		to var(--fade-to),
+		transparent,
+		rgb(0 0 0 / 0.06) calc(var(--fade-before) * 0.15),
+		rgb(0 0 0 / 0.22) calc(var(--fade-before) * 0.3),
+		rgb(0 0 0 / 0.5) calc(var(--fade-before) * 0.5),
+		rgb(0 0 0 / 0.78) calc(var(--fade-before) * 0.7),
+		rgb(0 0 0 / 0.94) calc(var(--fade-before) * 0.85),
+		#000 var(--fade-before),
+		#000 calc(100% - var(--fade-after)),
+		rgb(0 0 0 / 0.94) calc(100% - var(--fade-after) * 0.85),
+		rgb(0 0 0 / 0.78) calc(100% - var(--fade-after) * 0.7),
+		rgb(0 0 0 / 0.5) calc(100% - var(--fade-after) * 0.5),
+		rgb(0 0 0 / 0.22) calc(100% - var(--fade-after) * 0.3),
+		rgb(0 0 0 / 0.06) calc(100% - var(--fade-after) * 0.15),
+		transparent
+	);
+}
+
+/* An empty fade would still draw its first pixel transparent. */
+.edge-fade-scroll[data-faded] {
+	-webkit-mask-image: var(--fade-mask);
+	mask-image: var(--fade-mask);
+}
+
+.media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 7%);
+	background: linear-gradient(to right, var(--rail-scrim) 35%, transparent);
+}
+
+.dark .media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 45%);
+}
+
+@media (max-width: 639px) {
+	.media-rail-scrim {
+		background: linear-gradient(to top, var(--rail-scrim) 35%, transparent);
+	}
 }
 
 .browser-video-band {

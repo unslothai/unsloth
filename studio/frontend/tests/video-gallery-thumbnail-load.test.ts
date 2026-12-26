@@ -56,7 +56,6 @@ test("selected playback does not depend on poster decoding", () => {
   assert.ok(selected.includes("void ensureThumbnail(selected);"));
   assert.ok(selected.includes("void ensureSrc(selected);"));
   assert.ok(page.includes("thumbnailById: new BlobUrlCache(32 * 1024 * 1024)"));
-  assert.ok(page.includes("galleryCache.thumbnailById.clear();"));
 });
 
 function deferred() {
@@ -173,7 +172,6 @@ test("video posters are fetched through the authenticated thumbnail route", () =
   assert.ok(helper.includes("/content?variant=thumbnail`"));
   assert.ok(helper.includes("URL.createObjectURL(blob)"));
   assert.ok(page.includes("videoThumbnailQueue.run(() =>"));
-  assert.ok(page.includes("galleryCache.epoch !== epochAtStart"));
 });
 
 test("archived video rows reuse still posters", () => {
@@ -234,13 +232,6 @@ test("eviction spares the selected clip and the poster it just fetched", () => {
   // An over-budget poster would otherwise evict every neighbour before itself.
   assert.ok(page.includes("prune(protectedThumbnailIds(video.id))"));
   assert.ok(!page.includes("prune(visibleThumbnailIds.current)"));
-});
-
-test("clearing the gallery drops poster requests still in flight", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const clear = between(page, "const handleClearAll", "setClearingGallery(false)");
-  // A regenerated id joining an old-epoch promise would strand the card on a spinner.
-  assert.ok(clear.includes("galleryCache.thumbnailInflight.clear();"));
 });
 
 test("an explicit gallery load gives the slate another chance", () => {

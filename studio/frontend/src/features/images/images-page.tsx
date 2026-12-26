@@ -21,6 +21,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   memo,
   type ReactNode,
   type SetStateAction,
@@ -47,6 +48,7 @@ import {
   SparklesIcon,
   UndoIcon,
   ViewIcon,
+  ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
@@ -54,7 +56,23 @@ import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { MEDIA_GENERATE_BAR_CLASS, ReloadPendingNote } from "@/components/media-generate-bar";
+import {
+  MEDIA_ACTION_BUTTON,
+  MEDIA_GENERATE_BAR_CLASS,
+  MEDIA_GO_BUTTON,
+  MEDIA_STOP_BUTTON,
+  ReloadPendingNote,
+} from "@/components/media-generate-bar";
+import {
+  StripSelectionBar,
+  type StripFilter,
+  StripFrame,
+  StripMenu,
+  TileFavorite,
+  TileShown,
+  TileTick,
+  TileVersions,
+} from "@/components/gallery-strip-parts";
 import { MediaViewer } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
@@ -65,7 +83,10 @@ import {
   useNativeDropTarget,
 } from "@/features/native-intents";
 import { useImageCrop } from "@/hooks/use-image-crop";
+import { followTile, useGalleryKeys, useSelectAll, useStripFill } from "@/hooks/use-gallery-keys";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { extended, kept, neighbour, NO_SELECTION, type StripSelection, toggled } from "@/lib/strip-selection";
+import { offerUndoDelete } from "@/lib/undoable-delete";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildImagesTourSteps } from "./tour";
 import { Button } from "@/components/ui/button";
@@ -171,7 +192,9 @@ import { translate, useT } from "@/i18n";
 import {
   chatAboutMedia,
   revealInFolder,
+  setFavorites,
   useLibraryFavorites,
+  useLibraryFavoritesStore,
   useRevealLabel,
 } from "@/features/library";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
@@ -203,6 +226,7 @@ import {
 } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
@@ -241,6 +265,7 @@ import { DescribeImageButton } from "./describe-image-button";
 import { EditHistory } from "./edit-history";
 import { imageSourceUrl, readImageSources } from "./image-sources-api";
 import { restorableSlots } from "./lib/edit-history";
+import { editStacks, stackMoves } from "./lib/edit-stacks";
 import {
   currentMediaCatalog,
   promptAfterStarter,
@@ -436,6 +461,7 @@ import {
   getGenerateProgress,
   listDiffusionLoras,
   setGalleryImageFlags,
+  shelveGalleryImage,
   getDiffusionDownloadPlan,
   withSettledVramBudget,
   VramBudgetSaveError,
@@ -745,7 +771,7 @@ const galleryCache: {
   deleted: new Set(),
 };
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
 
 const RESYNC_MAX_ATTEMPTS = 3;
 
@@ -1468,9 +1494,9 @@ function RecipePopover({
   return (
     <Popover open={active && open} onOpenChange={(o) => setOpen(active && o)}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" className="gap-1.5">
+        <Button size="sm" variant="ghost" className="gap-1.5" title="Recipe" aria-label="Recipe">
           <HugeiconsIcon icon={InformationCircleIcon} className="size-4" />
-          Recipe
+          <span className="hidden @[47rem]:inline">Recipe</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -1786,6 +1812,14 @@ type LoadAdvanced = Pick<
   | "allow_oversized_load"
 >;
 
+type ImageFilter = "all" | "favorites" | "created" | "edits";
+const IMAGE_FILTERS: readonly StripFilter<ImageFilter>[] = [
+  { value: "all", label: "All images" },
+  { value: "favorites", label: "Favorites" },
+  { value: "created", label: "Created from a prompt" },
+  { value: "edits", label: "Edits" },
+];
+
 function openImageLabel(t: ReturnType<typeof useT>, prompt: string): string {
   const text = shortPrompt(prompt);
   return text ? t("library.viewer.openImageNamed", { prompt: text }) : t("library.viewer.openImage");
@@ -1794,7 +1828,7 @@ function openImageLabel(t: ReturnType<typeof useT>, prompt: string): string {
 /** Tiles read these at event time, so new page closures never re-render them. */
 interface StripTileActions {
   tileProps: ReturnType<typeof useStripReorder>["tileProps"];
-  select: (id: string) => void;
+  press: (id: string, event: ReactMouseEvent<HTMLElement>) => void;
   setMenuId: (id: string | null) => void;
   togglePin: (id: string, pinned: boolean) => void;
   archive: (id: string) => void;
@@ -1803,6 +1837,7 @@ interface StripTileActions {
   addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
   toggleFavorite: (key: string) => void;
   editImage: (image: GalleryImage) => void;
+  makeVideo: (image: GalleryImage) => void;
 }
 
 class StripTileActionsBox {
@@ -1815,12 +1850,41 @@ class StripTileActionsBox {
   }
 }
 
-function EditImageMenuItem({ onClick }: { onClick: () => void }) {
+function MakeVideoMenuItem({ onClick }: { onClick: () => void }) {
   return (
     <DropdownMenuItem onClick={onClick}>
-      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-      Edit image
+      <HugeiconsIcon icon={FlimSlateIcon} strokeWidth={1.75} className="size-icon" />
+      Make a video
     </DropdownMenuItem>
+  );
+}
+
+function StageAction({
+  icon,
+  label,
+  hint = label,
+  disabled,
+  onClick,
+}: {
+  icon: IconSvgElement;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
+        <span className="inline-flex">
+          <Button size="sm" variant="ghost" className="gap-1.5" aria-label={label} disabled={disabled} onClick={onClick}>
+            <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+            <span className="hidden @[34rem]:inline">{label}</span>
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">{hint}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -1834,6 +1898,8 @@ const GalleryStripTile = memo(function GalleryStripTile({
   dragging,
   cueEdge,
   promptBoundary,
+  versions,
+  ticked,
   actions,
 }: {
   image: GalleryImage;
@@ -1845,6 +1911,8 @@ const GalleryStripTile = memo(function GalleryStripTile({
   dragging: boolean;
   cueEdge: StripDropCue["edge"] | null;
   promptBoundary: boolean;
+  versions: number;
+  ticked: boolean | null;
   actions: StripTileActionsBox;
 }) {
   const id = image.id;
@@ -1868,10 +1936,13 @@ const GalleryStripTile = memo(function GalleryStripTile({
         <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
       )}
       {cueEdge && <StripDropLine edge={cueEdge} />}
+      <Tooltip>
+      <TooltipTrigger asChild={true}>
       <button
         type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
+        aria-pressed={ticked ?? undefined}
+        onClick={(event) => actions.get().press(id, event)}
+        className="relative size-full overflow-hidden rounded-md bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
       >
         {src ? (
           <img
@@ -1884,10 +1955,23 @@ const GalleryStripTile = memo(function GalleryStripTile({
           <SpinnerInView className="size-full" />
         )}
         {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
-        )}
+        {selected && <TileShown />}
       </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        <span className="line-clamp-4">{image.prompt || "Untitled"}</span>
+        <span className="mt-0.5 block opacity-70">
+          {recipeWorkflowLabel(image.workflow)} · {image.width} × {image.height}
+        </span>
+      </TooltipContent>
+      </Tooltip>
+      {ticked !== null ? <TileTick ticked={ticked} /> : versions > 1 && <TileVersions count={versions} />}
+      {favorite && (
+        <TileFavorite
+          className="bottom-0.5 right-0.5"
+          onRemove={ticked === null ? () => actions.get().toggleFavorite(`image:${id}`) : undefined}
+        />
+      )}
       {image.pinned && (
         <GalleryPinBadge
           noun="image"
@@ -1895,7 +1979,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
           onUnpin={() => actions.get().togglePin(id, false)}
         />
       )}
-      <div className="absolute right-0.5 top-0.5">
+      <div className={cn("absolute right-0.5 top-0.5", ticked !== null && "hidden")}>
         <GalleryItemMenu
           variant="overlay"
           noun="image"
@@ -1912,9 +1996,13 @@ const GalleryStripTile = memo(function GalleryStripTile({
           onDownload={() => actions.get().download(image)}
           onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
           leadingItems={
-            <EditImageMenuItem
-              onClick={() => actions.get().editImage(image)}
-            />
+            <>
+              <DropdownMenuItem onClick={() => actions.get().editImage(image)}>
+                <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
+                Edit image
+              </DropdownMenuItem>
+              <MakeVideoMenuItem onClick={() => actions.get().makeVideo(image)} />
+            </>
           }
         />
       </div>
@@ -2369,7 +2457,28 @@ export function ImagesPage({
   const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [aspectOpen, setAspectOpen] = useState(false);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
-  const promptBoundaries = useMemo(() => promptBoundaryIds(images), [images]);
+  const favoriteIds = useLibraryFavoritesStore((s) => s.ids);
+  const [ungrouped, setUngrouped] = usePersistedToggle("unsloth_images_ungroup_edits");
+  const [stripFilter, setStripFilter] = useState<ImageFilter>("all");
+  const stacks = useMemo(
+    () =>
+      stripFilter === "all"
+        ? editStacks(images, !ungrouped)
+        : editStacks(
+            images.filter((image) =>
+              stripFilter === "favorites"
+                ? favoriteIds.has(`image:${image.id}`)
+                : Boolean(image.sources?.init) === (stripFilter === "edits"),
+            ),
+            false,
+          ),
+    [favoriteIds, stripFilter, images, ungrouped],
+  );
+  const stripOrder = useMemo(() => stacks.map((stack) => stack.image.id), [stacks]);
+  const [picked, setPicked] = useState<StripSelection>(NO_SELECTION);
+  const pickedNow = kept(picked, stripOrder);
+  if (pickedNow !== picked) setPicked(pickedNow);
+  const promptBoundaries = useMemo(() => promptBoundaryIds(stacks.map((stack) => stack.image)), [stacks]);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
   const [pickedDuringRun, setPickedDuringRun] = useState(false);
@@ -3143,7 +3252,8 @@ export function ImagesPage({
     );
     for (const tile of root.querySelectorAll("[data-image-id]")) io.observe(tile);
     return () => io.disconnect();
-  }, [images, ensureThumb]);
+  }, [images, stripOrder, ensureThumb]);
+  useStripFill(stripRef, hasMore, stripOrder.length, images.length, loadMore);
 
   // The preview is what the user looks at, so the selected image is fetched whether or not its tile is on screen.
   useEffect(() => {
@@ -3188,25 +3298,6 @@ export function ImagesPage({
     setImages(next);
     setSelectedId((cur) => nextSelectedId(next, id, cur, at));
   }, []);
-
-  const handleDelete = useCallback(
-    async (id: string) => {
-      // Held for the whole round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await deleteGalleryImage(id);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to delete image");
-        return;
-      }
-      pendingGallery.current?.remove(id);
-      dropFromStrip(id, true);
-      pendingShelfMutations.current -= 1;
-    },
-    [dropFromStrip],
-  );
 
   const resyncWindow = useCallback(
     async (count: number, stillFresh?: () => boolean) => {
@@ -3349,7 +3440,14 @@ export function ImagesPage({
     (image: GalleryImage) => downloadImage(image, "png", srcById[image.id]),
     [srcById],
   );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId));
+  const moveStack = async (id: string, afterId: string | null) => {
+    const stack = stacks.find((item) => item.image.id === id);
+    if (!stack) return;
+    for (const [moved, after] of stackMoves(stack, afterId, images.map((image) => image.id))) {
+      await handleMove(moved, after);
+    }
+  };
+  const stripReorder = useStripReorder((id, afterId) => void moveStack(id, afterId));
   const imagesRef = useRef(images);
   imagesRef.current = images;
   useGalleryImageDropSource(
@@ -3359,21 +3457,53 @@ export function ImagesPage({
     }, []),
   );
 
-  const handleArchive = useCallback(
-    async (id: string) => {
+  const shelveImages = useCallback(
+    async (ids: readonly string[], failure: string) => {
+      // Held for the whole round trip: the server shortens the shelf while processing this.
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
-      try {
-        const archived = await setGalleryImageFlags(id, { archived: true });
+      const results = await Promise.allSettled(ids.map((id) => shelveGalleryImage(id)));
+      const gone = ids.filter((id, i) => {
+        const result = results[i];
+        if (result.status === "rejected") return false;
         // A concurrent refresh may already have removed the record from the strip.
-        pendingGallery.current?.remove(id, archived);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to archive image");
-        return;
-      }
-      dropFromStrip(id, false);
+        pendingGallery.current?.remove(id, result.value ?? undefined);
+        dropFromStrip(id, false);
+        return true;
+      });
       pendingShelfMutations.current -= 1;
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) toast.error(failed.reason instanceof Error ? failed.reason.message : failure);
+      return gone;
+    },
+    [dropFromStrip],
+  );
+  const deleteImages = useCallback(
+    async (ids: readonly string[]) => {
+      const gone = await shelveImages(ids, "Failed to delete image");
+      if (gone.length === 0) return;
+      offerUndoDelete(gone.length === 1 ? "Image deleted" : `${gone.length} images deleted`, {
+        undo: async () => {
+          await Promise.all(gone.map((id) => setGalleryImageFlags(id, { archived: false })));
+          for (const id of gone) pendingGallery.current?.restore(id);
+          pickImage(gone[0]);
+          refreshLoadedGallery();
+        },
+        commit: async (leaving) => {
+          await Promise.all(gone.map((id) => deleteGalleryImage(id, leaving)));
+          for (const id of gone) {
+            pendingGallery.current?.remove(id);
+            dropFromStrip(id, true);
+          }
+        },
+      });
+    },
+    [dropFromStrip, pickImage, refreshLoadedGallery, shelveImages],
+  );
+  const handleDelete = useCallback((id: string) => deleteImages([id]), [deleteImages]);
+  const archiveImages = useCallback(
+    async (ids: readonly string[]) => {
+      if ((await shelveImages(ids, "Failed to archive image")).length === 0) return;
       const toastId = toast(
         <button
           type="button"
@@ -3388,8 +3518,9 @@ export function ImagesPage({
         { closeButton: true },
       );
     },
-    [dropFromStrip],
+    [shelveImages],
   );
+  const handleArchive = useCallback((id: string) => archiveImages([id]), [archiveImages]);
 
   // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
@@ -4689,7 +4820,14 @@ export function ImagesPage({
   );
 
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string) => {
+    (dataUrl: string, galleryId?: string, upscale?: { prompt: string }) => {
+      if (upscale) {
+        setWorkflow("upscale");
+        if (upscale.prompt) setPromptFor("upscale", () => upscale.prompt);
+        handleInitChange(dataUrl, galleryId);
+        toast.success("Image added to Upscale. Pick a size and hit Generate.");
+        return;
+      }
       // FLUX.2 klein edits through Reference; without this fallback the source lands hidden on Create.
       const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
         ? "edit"
@@ -4714,11 +4852,11 @@ export function ImagesPage({
         });
       }
     },
-    [supported, setWorkflow, handleInitChange],
+    [supported, setWorkflow, setPromptFor, handleInitChange],
   );
   const editRequest = useRef(0);
   const editGalleryImage = useCallback(
-    async (image: GalleryImage) => {
+    async (image: GalleryImage, upscale = false) => {
       const claimed = ++editRequest.current;
       let dataUrl: string;
       try {
@@ -4732,10 +4870,24 @@ export function ImagesPage({
         }
         return;
       }
-      if (claimed === editRequest.current) applyEditSource(dataUrl, image.id);
+      if (claimed === editRequest.current) applyEditSource(dataUrl, image.id, upscale ? { prompt: image.prompt } : undefined);
     },
     [applyEditSource],
   );
+  const makeVideoFrom = async (image: GalleryImage) => {
+    const claimed = ++editRequest.current;
+    try {
+      const dataUrl = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE);
+      if (claimed !== editRequest.current) return;
+      useVideoStartHandoffStore.getState().offer({ dataUrl });
+      void navigateToChat({ to: "/video" });
+    } catch (error) {
+      if (claimed !== editRequest.current) return;
+      toast.error("Could not open the image", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  };
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
   const capabilitiesKnown = external
@@ -4773,17 +4925,62 @@ export function ImagesPage({
     ) : (
       emptyNote
     );
-  const editImageItem = (image: GalleryImage) => (
-    <EditImageMenuItem
-      onClick={() => void editGalleryImage(image)}
-    />
+  const tileOf = useCallback(
+    (id: string | null) =>
+      stacks.find((stack) => stack.versions.some((version) => version.id === id))?.image.id ?? null,
+    [stacks],
   );
+  const pressTile = (id: string, event: ReactMouseEvent<HTMLElement>) => {
+    // Safari does not focus a clicked button.
+    event.currentTarget.focus();
+    if (event.shiftKey) setPicked((now) => extended(now, id, stripOrder, tileOf(selected?.id ?? null)));
+    else if (picked.on || event.metaKey || event.ctrlKey) setPicked((now) => toggled(now, id));
+    else pickImage(id);
+  };
+  const stepImage = (from: string | null, delta: 1 | -1) => {
+    const next = neighbour(stripOrder, tileOf(from), delta);
+    if (!next) return null;
+    pickImage(next);
+    followTile(stripRef.current, next);
+    return next;
+  };
+  const stepViewer = (delta: 1 | -1) => {
+    const next = stepImage(viewerId, delta);
+    if (next) setViewerId(next);
+  };
+  const showInViewer = (id: string) => {
+    pickImage(id);
+    setViewerId(id);
+    followTile(stripRef.current, id);
+  };
+  const viewerThumbs = viewerId
+    ? stacks.map(({ image }) => ({
+        id: image.id,
+        label: image.prompt || t("library.viewer.untitledImage"),
+        src: thumbById[image.id] ?? srcById[image.id],
+        onSeen: () => void ensureThumb(image),
+      }))
+    : [];
+  const pickedImages = stacks.filter((stack) => picked.ids.has(stack.image.id)).flatMap((stack) => stack.versions);
+  const pickedAreFavorites = pickedImages.every((image) => isFavorite(`image:${image.id}`));
+  const [pickedBusy, setPickedBusy] = useState(false);
+  const { selecting: selectingAll, selectAll } = useSelectAll(picked.on, hasMore, images.length, loadMore, () =>
+    setPicked({ on: true, ids: new Set(stripOrder), anchor: null }),
+  );
+  const withPicked = async (run: (images: GalleryImage[]) => Promise<unknown>) => {
+    setPickedBusy(true);
+    try {
+      await run(pickedImages);
+    } finally {
+      setPickedBusy(false);
+    }
+  };
   // Tile actions are read only from event handlers, so new page closures never re-render a tile.
   const [stripTileActions] = useState(() => new StripTileActionsBox());
   useLayoutEffect(() => {
     stripTileActions.set({
       tileProps: stripReorder.tileProps,
-      select: pickImage,
+      press: pressTile,
       setMenuId: setTileMenuId,
       togglePin: (id, pinned) => void handleTogglePin(id, pinned),
       archive: (id) => void handleArchive(id),
@@ -4792,6 +4989,7 @@ export function ImagesPage({
       addToProject: addGalleryImageToProject,
       toggleFavorite,
       editImage: (image) => void editGalleryImage(image),
+      makeVideo: (image) => void makeVideoFrom(image),
     });
   });
   const { openCrop: openInpaintCrop, cropDialog: inpaintCropDialog } = useImageCrop(
@@ -6010,6 +6208,20 @@ export function ImagesPage({
         ? "localized"
         : null;
   const paintShown = painter !== null && stageView === "paint" && busy !== "generating";
+  useGalleryKeys(active && pageMode === "create" && !paintShown, stripRef, {
+    step: (delta) => void stepImage(selected?.id ?? null, delta),
+    remove: () => {
+      const ids = picked.on ? pickedImages.map((image) => image.id) : selected ? [selected.id] : [];
+      if (ids.length === 0) return;
+      const next = stripOrder.find((id, at) => at > stripOrder.indexOf(tileOf(ids[0]) ?? "") && !picked.ids.has(id));
+      void deleteImages(ids).then(() => next && followTile(stripRef.current, next, true));
+    },
+    escape: () => {
+      if (!picked.on) return false;
+      setPicked(NO_SELECTION);
+      return true;
+    },
+  });
   const openPainter = () => {
     setStageView("paint");
     requestAnimationFrame(() =>
@@ -6454,6 +6666,7 @@ export function ImagesPage({
     followingJob.current = null;
     localRun.current = true;
     setPickedDuringRun(false);
+    setStripFilter("all");
     setStageView("result");
     startedAt.current = performance.now();
     setBusy("generating");
@@ -8428,15 +8641,15 @@ export function ImagesPage({
             {busy === "generating" ? (
               <>
                 <Button
-                  className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
+                  className={MEDIA_STOP_BUTTON}
                   variant="outline"
                   onClick={handleCancelGenerate}
                 >
-                  <Spinner className="mr-2 size-4" />
+                  <Spinner className="size-4" />
                   {stopButtonLabel({ stopping, done: genDone, count })}
                 </Button>
                 {canQueue && compareRun === null && (
-                  <Button className="relative z-10 text-ui-13" onClick={handleQueue} disabled={!imagePresets.hydrated}>
+                  <Button className={MEDIA_ACTION_BUTTON} onClick={handleQueue} disabled={!imagePresets.hydrated}>
                     Queue
                   </Button>
                 )}
@@ -8444,42 +8657,17 @@ export function ImagesPage({
             ) : (
               <>
                 <Button variant="primary"
-                  className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+                  className={MEDIA_GO_BUTTON}
                   onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
                   disabled={generateButton.disabled}
                 >
                   {generateButton.label}
                 </Button>
-                {canVary && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
-                      <span className="relative z-10 inline-flex">
-                        <Button
-                          className="text-ui-13"
-                          variant="secondary"
-                          disabled={busy !== null || varyBlocked !== null}
-                          onClick={handleVary}
-                        >
-                          Vary
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {varyBlocked ?? (
-                        <>
-                          Restore the selected image&apos;s settings and re-run its seed with a new variation seed at
-                          strength {sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes
-                        </>
-                      )}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
                 {!external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
                   <Tooltip>
                     <TooltipTrigger asChild={true}>
                       <Button
-                        className="relative z-10 text-ui-13"
+                        className={MEDIA_ACTION_BUTTON}
                         variant="secondary"
                         disabled={busy !== null}
                         onClick={handleReapply}
@@ -8500,6 +8688,7 @@ export function ImagesPage({
         <div
           ref={previewDropRef}
           data-tour="images-preview"
+          data-gallery-pane=""
           className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
           onDragOver={onImportDragOver}
           onDrop={onImportDrop}
@@ -8516,8 +8705,17 @@ export function ImagesPage({
               if (file) void importSettingsFromFile(file);
             }}
           />
-          {viewerImage && viewerSrc && (
+          {viewerImage && (
             <MediaViewer
+              variant="lightbox"
+              itemKey={tileOf(viewerImage.id) ?? viewerImage.id}
+              gallery={{
+                items: viewerThumbs,
+                onMore: () => void loadMore(),
+                onPick: showInViewer,
+                onPrevious: neighbour(stripOrder, tileOf(viewerImage.id), -1) ? () => stepViewer(-1) : undefined,
+                onNext: neighbour(stripOrder, tileOf(viewerImage.id), 1) ? () => stepViewer(1) : undefined,
+              }}
               open={true}
               onOpenChange={(open) => !open && setViewerId(null)}
               title={viewerImage.prompt || t("library.viewer.untitledImage")}
@@ -8537,6 +8735,10 @@ export function ImagesPage({
                       "image",
                     ),
                 },
+                onEdit: () => {
+                  setViewerId(null);
+                  void editGalleryImage(viewerImage);
+                },
                 onDownload: () => void handleQuickDownload(viewerImage),
                 reveal: revealLabel
                   ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
@@ -8550,7 +8752,17 @@ export function ImagesPage({
                 },
               }}
             >
-              <img src={viewerSrc} alt={viewerImage.prompt} className="size-full object-contain" />
+              {(viewerSrc ?? thumbById[viewerImage.id]) ? (
+                <img
+                  src={viewerSrc ?? thumbById[viewerImage.id]}
+                  alt={viewerImage.prompt}
+                  className="size-full object-contain"
+                />
+              ) : (
+                <span className="flex size-full items-center justify-center">
+                  <Spinner className="size-6 text-muted-foreground" />
+                </span>
+              )}
             </MediaViewer>
           )}
           {painter && initImage && (
@@ -8613,7 +8825,8 @@ export function ImagesPage({
                   }}
                   className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                 />
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                <div className={cn("pointer-events-none absolute inset-x-4 bottom-4 flex justify-end @container", picked.on && "invisible")}>
+                <div className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
                   <Button
                     size="icon-sm"
                     variant="ghost"
@@ -8627,6 +8840,23 @@ export function ImagesPage({
                   >
                     <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
                   </Button>
+                  <StageAction icon={Edit03Icon} label="Edit" onClick={() => void editGalleryImage(selected)} />
+                  {isWorkflowEnabled("upscale", supported) && (
+                    <StageAction icon={ZoomInAreaIcon} label="Upscale" onClick={() => void editGalleryImage(selected, true)} />
+                  )}
+                  {canVary && (
+                    <StageAction
+                      icon={SparklesIcon}
+                      label="Vary"
+                      disabled={busy !== null || varyBlocked !== null}
+                      onClick={handleVary}
+                      hint={
+                        varyBlocked ??
+                        `Restore this image's settings and re-run its seed with a new variation seed at strength ${sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes`
+                      }
+                    />
+                  )}
+                  <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
                   <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
                   {comparable && (
                     <Button
@@ -8634,17 +8864,18 @@ export function ImagesPage({
                       variant="ghost"
                       className="gap-1.5 aria-pressed:bg-muted"
                       title="Hold to see the image this was made from"
+                      aria-label="Before"
                       {...compareProps}
                     >
                       <HugeiconsIcon icon={ViewIcon} strokeWidth={1.75} className="size-4" />
-                      Before
+                      <span className="hidden @[47rem]:inline">Before</span>
                     </Button>
                   )}
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild={true}>
-                      <Button size="sm" variant="ghost" className="gap-1.5">
+                      <Button size="sm" variant="ghost" className="gap-1.5" title="Download" aria-label="Download">
                         <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                        Download
+                        <span className="hidden @[47rem]:inline">Download</span>
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
@@ -8687,8 +8918,9 @@ export function ImagesPage({
                     onDelete={() => void handleDelete(selected.id)}
                     onDownload={() => void handleQuickDownload(selected)}
                     onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
-                    leadingItems={editImageItem(selected)}
+                    leadingItems={<MakeVideoMenuItem onClick={() => void makeVideoFrom(selected)} />}
                   />
+                </div>
                 </div>
               </>
             ) : selected ? (
@@ -8757,15 +8989,48 @@ export function ImagesPage({
             )}
           </div>
 
+          {picked.on && (
+            <StripSelectionBar
+              count={pickedImages.length}
+              allSelected={!hasMore && stripOrder.length > 0 && picked.ids.size === stripOrder.length}
+              allFavorite={pickedAreFavorites}
+              busy={pickedBusy}
+              selecting={selectingAll}
+              onSelectAll={selectAll}
+              onSelectNone={() => setPicked({ ...NO_SELECTION, on: true })}
+              onFavorite={() =>
+                void withPicked((all) => setFavorites(all.map((image) => `image:${image.id}`), !pickedAreFavorites))
+              }
+              onDownload={() =>
+                void withPicked(async (all) => {
+                  for (const image of all) await handleQuickDownload(image);
+                })
+              }
+              onArchive={() => void withPicked((all) => archiveImages(all.map((image) => image.id)))}
+              onDelete={() => void withPicked((all) => deleteImages(all.map((image) => image.id)))}
+              onClose={() => setPicked(NO_SELECTION)}
+            />
+          )}
           {(images.length > 0 || busy === "generating") && (
-            <div
-              ref={stripRef}
+            <StripFrame
+              stripRef={stripRef}
               {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] px-10 max-sm:px-5 py-3"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
-              }}
+              tiles={stacks.length + Number(hasMore) + Number(busy === "generating")}
+              onNearEnd={() => void loadMore()}
+              menu={
+                <StripMenu
+                  active={active}
+                  noun="images"
+                  filter={stripFilter}
+                  filters={IMAGE_FILTERS}
+                  onFilter={setStripFilter}
+                  stacked={!ungrouped}
+                  onStacked={(on) => setUngrouped(!on)}
+                  onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
+                  onOpenLibrary={() => void navigateToChat({ to: "/library", search: { show: "images" } })}
+                  onOpenArchive={() => useSettingsDialogStore.getState().openArchivedMedia("images")}
+                />
+              }
             >
               {busy === "generating" && (
                 <button
@@ -8774,7 +9039,7 @@ export function ImagesPage({
                   aria-label="Follow the running generation"
                   title="Follow the running generation"
                   onClick={() => setPickedDuringRun(false)}
-                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
+                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-md bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
                 >
                   {livePreviewShown ? (
                     <LivePreviewImage progress={genProgress} alt="" className="size-full object-cover" />
@@ -8783,25 +9048,32 @@ export function ImagesPage({
                   )}
                 </button>
               )}
-              {images.map((image) => (
+              {stacks.map(({ image, versions }) => (
                 <GalleryStripTile
                   key={image.id}
                   image={image}
                   src={thumbById[image.id] ?? srcById[image.id]}
-                  selected={!stagePreviewShown && image.id === selected?.id}
+                  selected={!stagePreviewShown && versions.some((version) => version.id === selected?.id)}
                   menuOpen={tileMenuId === image.id}
                   active={active}
                   favorite={isFavorite(`image:${image.id}`)}
                   dragging={stripReorder.draggingId === image.id}
                   cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
                   promptBoundary={promptBoundaries.has(image.id)}
+                  versions={versions.length}
+                  ticked={picked.on ? picked.ids.has(image.id) : null}
                   actions={stripTileActions}
                 />
               ))}
+              {stripFilter !== "all" && stacks.length === 0 && !hasMore && (
+                <p className="self-center pl-2 text-sm text-muted-foreground">
+                  {stripFilter === "favorites" ? "No favorites yet. Star an image from its menu." : "Nothing here yet."}
+                </p>
+              )}
               {hasMore && (
                 <SpinnerInView className="size-16 shrink-0" />
               )}
-            </div>
+            </StripFrame>
           )}
         </div>
 

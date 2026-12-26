@@ -374,7 +374,7 @@ function shouldShowProviderApiType(providerType: string): boolean {
 }
 
 const PROVIDERS_INTRO =
-  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image models also work in Images.";
+  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image or video models also work in Images and Video.";
 
 type FormCheck =
   | { state: "checking" }
@@ -3676,7 +3676,7 @@ export function ChatProvidersSettings({
               checked={connectionsEnabled}
               onCheckedChange={setConnectionsEnabled}
               aria-label="Enable model providers"
-              title="Turn model providers on or off in chat and Images. API access is managed separately."
+              title="Turn model providers on or off in chat, Images and Video. API access is managed separately."
             />
           </label>
         </div>

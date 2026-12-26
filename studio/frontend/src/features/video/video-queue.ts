@@ -9,6 +9,16 @@ export interface QueuedVideo {
   videoId: string;
   position: number | null;
   etaSeconds: number | null;
+  provider?: string;
+}
+
+function queuedVideo(job: VideoQueueJob): QueuedVideo {
+  return {
+    videoId: job.video_id,
+    position: job.queue_position,
+    etaSeconds: job.eta_seconds,
+    ...(job.provider ? { provider: job.provider } : {}),
+  };
 }
 
 export function queuedVideoLabel(position: number | null, etaSeconds: number | null): string {
@@ -30,10 +40,7 @@ export function queuedVideoNext(jobs: VideoQueueJob[], videoId: string): QueuedV
   if (!job) return { kind: "started" };
   if (job.status === "failed") return { kind: "failed", error: job.error };
   if (job.status === "cancelled") return { kind: "cancelled" };
-  return {
-    kind: "queued",
-    job: { videoId, position: job.queue_position, etaSeconds: job.eta_seconds },
-  };
+  return { kind: "queued", job: queuedVideo(job) };
 }
 
 export async function recoverVideoJob(
@@ -63,9 +70,7 @@ export function oldestQueuedVideo(jobs: VideoQueueJob[]): QueuedVideo | null {
     if (job.status !== "queued" && job.status !== "starting") continue;
     if (oldest === null || job.created_at < oldest.created_at) oldest = job;
   }
-  return oldest
-    ? { videoId: oldest.video_id, position: oldest.queue_position, etaSeconds: oldest.eta_seconds }
-    : null;
+  return oldest ? queuedVideo(oldest) : null;
 }
 
 /** A phase tagged with another job's id is stale, not our outcome. */

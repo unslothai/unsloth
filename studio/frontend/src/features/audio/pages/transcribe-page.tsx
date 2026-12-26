@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -60,10 +61,7 @@ import {
   type TranscriptProgress,
 } from "../transcript-stream";
 import {
-  AUDIO_ACTION_BUTTON,
-  AUDIO_GO_BUTTON,
   AUDIO_NOTE_SLOT,
-  AUDIO_STOP_BUTTON,
   BlockerNote,
   GenerateActions,
   type GenerateBlocker,
@@ -551,8 +549,7 @@ export function TranscribeFooter({
       <div className="flex items-center justify-center gap-2">
         <Button
           className={cn(
-            AUDIO_ACTION_BUTTON,
-            running ? AUDIO_STOP_BUTTON : AUDIO_GO_BUTTON,
+            running ? MEDIA_STOP_BUTTON : MEDIA_GO_BUTTON,
           )}
           onClick={running ? onStop : onTranscribe}
           disabled={running ? stopping : busy !== null || blocker !== null}
@@ -569,7 +566,7 @@ export function TranscribeFooter({
         >
           {running ? (
             <>
-              <HugeiconsIcon icon={StopIcon} className="mr-2 size-4" />
+              <HugeiconsIcon icon={StopIcon} className="size-4" />
               {stopping ? "Stopping…" : "Stop"}
             </>
           ) : busy === "loading" ? (

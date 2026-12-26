@@ -4,7 +4,9 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
+import { authFetch } from "@/features/auth";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -193,12 +195,26 @@ function SandboxMediaFigure({
   const { ref, state } = useSandboxImage<HTMLDivElement>(url, kind === "video" ? videoMimeForName(filename) : undefined);
   const t = useT();
   const loaded = state.status === "loaded" ? state.url : null;
-  const handleOpen = () => {
-    if (state.status !== "loaded") return;
-    // The blob, not its URL: that is revoked when this card unmounts.
-    const { blob } = state;
-    openImageViewer([{ key: url, title, fileName: filename, load: () => Promise.resolve(blob) }]);
-  };
+  const figure = useRef<HTMLElement>(null);
+  const images: ViewerImage[] =
+    kind !== "image" || state.status === "failed"
+      ? []
+      : [
+          {
+            key: url,
+            title,
+            fileName: filename,
+            load: async () => {
+              // The blob, not its URL: that is revoked when this card unmounts.
+              if (state.status === "loaded") return state.blob;
+              const response = await authFetch(url);
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              return response.blob();
+            },
+          },
+        ];
+  useSessionImages(figure, images);
+  const handleOpen = () => figure.current && openSessionImage(figure.current, images);
   const handleDownload = () => {
     if (!loaded) return;
     if (kind === "image") {
@@ -211,6 +227,7 @@ function SandboxMediaFigure({
   };
   return (
     <figure
+      ref={figure}
       data-chat-sandbox-path={url}
       className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
       style={{ width: INLINE_IMAGE_MAX_WIDTH, maxWidth: "100%" }}

@@ -63,9 +63,11 @@ def retire_account_roots(account: AccountContext):
         raise ValueError("The installation owner cannot be retired")
     active_generations.fence(account.account_id)
     active_generations.cancel_all(account.account_id)
+    from core.inference import hosted_video_jobs
     from core.inference.tool_tasks import stop_account
 
     stop_account(account.account_id)
+    cloud_active = hosted_video_jobs.stop_account(account.account_id)
     account_access.retire_resident_shares(account.account_id)
     from core.inference.external_provider import retire_account_clients
 
@@ -103,7 +105,7 @@ def retire_account_roots(account: AccountContext):
     from core.inference import video_restyle
 
     restyle_active = video_restyle.runner.retire(account.account_id)
-    if video_active or image_active or restyle_active:
+    if video_active or image_active or restyle_active or cloud_active:
         raise AccountRetirementError("Media generation is still active; retry deletion")
     from core.inference import video as video_module
     from core.inference.diffusion_engine_router import retire_load_for_account
@@ -238,9 +240,11 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             # Fence first, so a request registering after the sweep is cancelled too.
             active_generations.fence(account_id)
             active_generations.cancel_all(account_id)
+            from core.inference import hosted_video_jobs
             from core.inference.tool_tasks import stop_account
 
             stop_account(account_id)
+            hosted_video_jobs.stop_account(account_id, keep = True)
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)

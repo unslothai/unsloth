@@ -9,7 +9,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
@@ -76,6 +76,9 @@ class SdCppModelFiles:
     llm_vision: Optional[str] = None
     qwen2vl: Optional[str] = None
     tokenizer: Optional[str] = None
+    # Wan2.2 A14B: ``diffusion_model`` is then the low-noise expert.
+    high_noise_diffusion_model: Optional[str] = None
+    embeddings_connectors: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -132,6 +135,32 @@ class SdCppVideoGenParams:
     scheduler: Optional[str] = None
     # Uncompressed AVI (BGR24 + float PCM) so Studio's x264 / AAC export is the only lossy step.
     lossless_output: bool = False
+
+
+@dataclass(frozen = True)
+class SdCppClipParams:
+    prompt: str
+    width: int
+    height: int
+    num_frames: int
+    fps: int = 24
+    steps: Optional[int] = None
+    cfg_scale: float = 1.0
+    high_noise_cfg_scale: Optional[float] = None
+    moe_boundary: Optional[float] = None
+    negative_prompt: Optional[str] = None
+    seed: Optional[int] = None
+    flow_shift: Optional[float] = None
+    init_img: Optional[str] = None
+    end_img: Optional[str] = None
+    strength: Optional[float] = None
+    sigmas: tuple[float, ...] = ()
+    # LTX x2 latent upsampler file: ``width`` / ``height`` are then the first pass, half the clip's size.
+    hires_upscaler: Optional[str] = None
+    hires_sigmas: tuple[float, ...] = ()
+    sample_method: Optional[str] = "euler"
+    lossless_output: bool = False
+    preview_path: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -1466,6 +1495,60 @@ def build_sd_cpp_command(
 H3_SIZED_REF_IMAGE_ARGS = "ref_image_size=max"
 
 
+def _video_command_head(files: SdCppModelFiles, params: Any, binary: str) -> list[str]:
+    if params.width <= 0 or params.height <= 0 or params.num_frames <= 0:
+        raise ValueError("width, height, and num_frames must be positive")
+    return [binary, "--mode", "vid_gen", "--diffusion-model", str(files.diffusion_model)]
+
+
+def _given_flags(*pairs: tuple[str, Optional[str]]) -> list[str]:
+    return [part for flag, value in pairs if value for part in (flag, value)]
+
+
+def _video_sampling_args(params: Any) -> list[str]:
+    cmd = [
+        "--cfg-scale",
+        _fmt_float(params.cfg_scale),
+        "--width",
+        str(int(params.width)),
+        "--height",
+        str(int(params.height)),
+        "--rng",
+        "cpu",
+        "--fps",
+        str(int(params.fps)),
+        "--video-frames",
+        str(int(params.num_frames)),
+    ]
+    if params.steps is not None:
+        cmd += ["--steps", str(int(params.steps))]
+    if params.sample_method:
+        cmd += ["--sampling-method", str(params.sample_method)]
+    return cmd
+
+
+def _video_command_tail(
+    binary: str,
+    *,
+    output_path: str,
+    offload: Optional[list[str]],
+    threads: Optional[int],
+    verbose: bool,
+    extra_args: Optional[list[str]],
+) -> list[str]:
+    cmd = ["--output", output_path]
+    if threads is not None:
+        cmd += ["--threads", str(int(threads))]
+    offload = list(offload or [])
+    if offload:
+        cmd += with_module_flash_attn(offload, binary)
+    cmd += metal_placement_flags(offload)
+    cmd += mmap_flags(binary, extra_args, offload)
+    if verbose:
+        cmd.append("-v")
+    return cmd + list(extra_args or ())
+
+
 def build_sd_cpp_video_command(
     binary: str,
     files: SdCppModelFiles,
@@ -1485,25 +1568,7 @@ def build_sd_cpp_video_command(
         raise ValueError("MiniMax-H3 video generation requires its Qwen3-VL text encoder")
     if not (params.prompt or "").strip():
         raise ValueError("prompt is required")
-    if params.width <= 0 or params.height <= 0 or params.num_frames <= 0:
-        raise ValueError("width, height, and num_frames must be positive")
-
-    cmd = [
-        binary,
-        "--mode",
-        "vid_gen",
-        "--diffusion-model",
-        files.diffusion_model,
-        "--vae",
-        files.vae,
-    ]
-    if files.audio_vae:
-        cmd += ["--audio-vae", files.audio_vae]
-    cmd += ["--llm", files.llm]
-    if files.llm_vision:
-        cmd += ["--llm_vision", files.llm_vision]
-    if files.tokenizer:
-        cmd += ["--tokenizer", files.tokenizer]
+    cmd = _video_command_head(files, params, binary)
     if (params.init_img or params.end_img) and (
         params.ref_images or params.ref_videos or params.ref_audios
     ):
@@ -1512,42 +1577,22 @@ def build_sd_cpp_video_command(
             "different denoiser partitions."
         )
     _check_ref_video_audio_indices(params)
-    if params.init_img:
-        cmd += ["--init-img", params.init_img]
-    if params.end_img:
-        cmd += ["--end-img", params.end_img]
-    for ref in params.ref_images:
-        cmd += ["--ref-image", ref]
-    if params.ref_images:
-        cmd += ["--ref-image-args", H3_SIZED_REF_IMAGE_ARGS]
-    for ref in params.ref_videos:
-        cmd += ["--ref-video", ref]
-    for ref in params.ref_video_audios:
-        cmd += ["--ref-video-audio", ref]
-    for index in params.ref_video_audio_indices:
-        cmd += ["--ref-video-audio-index", str(int(index))]
-    for ref in params.ref_audios:
-        cmd += ["--ref-audio", ref]
-    cmd += [
-        "--prompt",
-        strip_lora_tags(params.prompt),
-        "--cfg-scale",
-        _fmt_float(params.cfg_scale),
-        "--width",
-        str(int(params.width)),
-        "--height",
-        str(int(params.height)),
-        "--rng",
-        "cpu",
-        "--fps",
-        str(int(params.fps)),
-        "--video-frames",
-        str(int(params.num_frames)),
-    ]
-    if params.steps is not None:
-        cmd += ["--steps", str(int(params.steps))]
-    if params.sample_method:
-        cmd += ["--sampling-method", str(params.sample_method)]
+    cmd += _given_flags(
+        ("--vae", files.vae),
+        ("--audio-vae", files.audio_vae),
+        ("--llm", files.llm),
+        ("--llm_vision", files.llm_vision),
+        ("--tokenizer", files.tokenizer),
+        ("--init-img", params.init_img),
+        ("--end-img", params.end_img),
+        *(("--ref-image", ref) for ref in params.ref_images),
+        ("--ref-image-args", H3_SIZED_REF_IMAGE_ARGS if params.ref_images else None),
+        *(("--ref-video", ref) for ref in params.ref_videos),
+        *(("--ref-video-audio", ref) for ref in params.ref_video_audios),
+        *(("--ref-video-audio-index", str(int(i))) for i in params.ref_video_audio_indices),
+        *(("--ref-audio", ref) for ref in params.ref_audios),
+    )
+    cmd += ["--prompt", strip_lora_tags(params.prompt), *_video_sampling_args(params)]
     if params.scheduler:
         cmd += ["--scheduler", str(params.scheduler)]
     if params.flow_shift is not None:
@@ -1558,19 +1603,159 @@ def build_sd_cpp_video_command(
         cmd += ["--seed", str(int(params.seed))]
     if params.lossless_output:
         cmd.append("--lossless-video")
-    cmd += ["--output", output_path]
-    if threads is not None:
-        cmd += ["--threads", str(int(threads))]
-    offload = list(offload or [])
-    if offload:
-        cmd += with_module_flash_attn(offload, binary)
-    cmd += metal_placement_flags(offload)
-    cmd += mmap_flags(binary, extra_args, offload)
-    if verbose:
-        cmd.append("-v")
-    if extra_args:
-        cmd += list(extra_args)
-    return cmd
+    return cmd + _video_command_tail(
+        binary,
+        output_path = output_path,
+        offload = offload,
+        threads = threads,
+        verbose = verbose,
+        extra_args = extra_args,
+    )
+
+
+def _sigma_list(sigmas: Sequence[float]) -> list[float]:
+    return [float(s) for s in (*sigmas, 0.0)]
+
+
+def _sigma_arg(sigmas: Sequence[float]) -> str:
+    return ",".join(repr(s) for s in _sigma_list(sigmas))
+
+
+def hires_upscaler_ref(path: str) -> tuple[str, str]:
+    folder, _, name = path.replace("\\", "/").rpartition("/")
+    return folder or ".", name.rpartition(".")[0] or name
+
+
+def _high_noise_cfg(params: SdCppClipParams) -> float:
+    return params.cfg_scale if params.high_noise_cfg_scale is None else params.high_noise_cfg_scale
+
+
+def _check_clip(params: SdCppClipParams) -> None:
+    if not (params.prompt or "").strip():
+        raise ValueError("prompt is required")
+    if params.width <= 0 or params.height <= 0 or params.num_frames <= 0:
+        raise ValueError("width, height, and num_frames must be positive")
+
+
+def build_sd_cpp_clip_command(
+    binary: str,
+    files: SdCppModelFiles,
+    params: SdCppClipParams,
+    *,
+    output_path: str,
+    offload: Optional[list[str]] = None,
+    threads: Optional[int] = None,
+    verbose: bool = False,
+    extra_args: Optional[list[str]] = None,
+) -> list[str]:
+    for value, what in (
+        (files.diffusion_model, "diffusion_model path"),
+        (files.vae, "video VAE"),
+        (files.t5xxl or files.llm, "text encoder"),
+    ):
+        if not value:
+            raise ValueError(f"{what} is required")
+    _check_clip(params)
+    cmd = _video_command_head(files, params, binary) + _given_flags(
+        ("--high-noise-diffusion-model", files.high_noise_diffusion_model),
+        ("--vae", files.vae),
+        ("--audio-vae", files.audio_vae),
+        ("--t5xxl", files.t5xxl),
+        ("--llm", files.llm),
+        ("--embeddings-connectors", files.embeddings_connectors),
+        ("--init-img", params.init_img),
+        ("--end-img", params.end_img),
+    )
+    cmd += ["--prompt", strip_lora_tags(params.prompt)]
+    if (params.negative_prompt or "").strip():
+        cmd += ["--negative-prompt", strip_lora_tags(params.negative_prompt)]
+    cmd += _video_sampling_args(params)
+    if files.high_noise_diffusion_model:
+        cmd += ["--high-noise-cfg-scale", _fmt_float(_high_noise_cfg(params))]
+        if params.sample_method:
+            cmd += ["--high-noise-sampling-method", str(params.sample_method)]
+        if params.moe_boundary is not None:
+            cmd += ["--moe-boundary", _fmt_float(params.moe_boundary)]
+    if params.flow_shift is not None:
+        cmd += ["--flow-shift", _fmt_float(params.flow_shift)]
+    if params.strength is not None and (params.init_img or params.end_img):
+        cmd += ["--strength", _fmt_float(params.strength)]
+    if params.sigmas:
+        cmd += ["--sigmas", _sigma_arg(params.sigmas)]
+    if params.hires_upscaler:
+        folder, name = hires_upscaler_ref(params.hires_upscaler)
+        cmd += ["--hires", "--hires-upscalers-dir", folder, "--hires-upscaler", name]
+        if params.hires_sigmas:
+            cmd += ["--hires-sigmas", _sigma_arg(params.hires_sigmas)]
+    if params.seed is not None:
+        cmd += ["--seed", str(int(params.seed))]
+    if params.lossless_output:
+        cmd.append("--lossless-video")
+    if params.preview_path:
+        cmd += ["--preview", "proj", "--preview-path", params.preview_path]
+    return cmd + _video_command_tail(
+        binary,
+        output_path = output_path,
+        offload = offload,
+        threads = threads,
+        verbose = verbose,
+        extra_args = extra_args,
+    )
+
+
+def build_clip_request(
+    files: SdCppModelFiles,
+    params: SdCppClipParams,
+    *,
+    init_image_b64: Optional[str] = None,
+    end_image_b64: Optional[str] = None,
+    preview: bool = False,
+) -> dict:
+    _check_clip(params)
+    sample: dict = {"guidance": {"txt_cfg": float(params.cfg_scale)}}
+    if params.steps is not None:
+        sample["sample_steps"] = int(params.steps)
+    if params.sample_method:
+        sample["sample_method"] = str(params.sample_method)
+    if params.flow_shift is not None:
+        sample["flow_shift"] = float(params.flow_shift)
+    if params.sigmas:
+        sample["custom_sigmas"] = _sigma_list(params.sigmas)
+    req: dict = {
+        "prompt": strip_lora_tags(params.prompt),
+        "width": int(params.width),
+        "height": int(params.height),
+        "video_frames": int(params.num_frames),
+        "fps": int(params.fps),
+        "sample_params": sample,
+        "output_format": LOSSLESS_SERVER_FORMAT,
+    }
+    if (params.negative_prompt or "").strip():
+        req["negative_prompt"] = strip_lora_tags(params.negative_prompt)
+    if files.high_noise_diffusion_model:
+        # -1 splits ``sample_steps`` at the boundary, as sd-cli does; the server's own default adds a full second pass.
+        high: dict = {"sample_steps": -1, "guidance": {"txt_cfg": float(_high_noise_cfg(params))}}
+        if params.sample_method:
+            high["sample_method"] = str(params.sample_method)
+        req["high_noise_sample_params"] = high
+        if params.moe_boundary is not None:
+            req["moe_boundary"] = float(params.moe_boundary)
+    if init_image_b64:
+        req["init_image"] = init_image_b64
+    if end_image_b64:
+        req["end_image"] = end_image_b64
+    if params.strength is not None and (init_image_b64 or end_image_b64):
+        req["strength"] = float(params.strength)
+    if params.hires_upscaler:
+        hires: dict = {"enabled": True, "upscaler": hires_upscaler_ref(params.hires_upscaler)[1]}
+        if params.hires_sigmas:
+            hires["custom_sigmas"] = _sigma_list(params.hires_sigmas)
+        req["hires"] = hires
+    if params.seed is not None:
+        req["seed"] = int(params.seed)
+    if preview:
+        req["preview"] = "proj"
+    return req
 
 
 def build_sd_cpp_upscale_command(
@@ -1634,8 +1819,10 @@ def build_sd_cpp_server_command(
 
     cmd: list[str] = [binary, "--diffusion-model", files.diffusion_model]
     for flag, value in (
+        ("--high-noise-diffusion-model", files.high_noise_diffusion_model),
+        ("--embeddings-connectors", files.embeddings_connectors),
         ("--vae", files.vae),
-        # Without it a resident H3 vid_gen server renders a silent clip.
+        # Without it a resident vid_gen server renders a silent clip.
         ("--audio-vae", files.audio_vae),
         ("--clip_l", files.clip_l),
         ("--clip_g", files.clip_g),
@@ -1809,7 +1996,7 @@ H3_DISTILLED_SAMPLE_METHOD = "euler"
 H3_SCHEDULER = "simple"
 # "0" keeps sd.cpp's lossy MJPG AVI.
 H3_LOSSLESS_ENV = "UNSLOTH_H3_SD_CPP_LOSSLESS"
-H3_LOSSLESS_SERVER_FORMAT = "avi_raw"
+LOSSLESS_SERVER_FORMAT = "avi_raw"
 
 
 def h3_sd_cpp_sampler(distilled: bool) -> tuple[str, str]:
@@ -1819,8 +2006,8 @@ def h3_sd_cpp_sampler(distilled: bool) -> tuple[str, str]:
 
 
 def h3_server_output_format(server_formats: Iterable[str]) -> str:
-    if h3_lossless_enabled() and H3_LOSSLESS_SERVER_FORMAT in tuple(server_formats or ()):
-        return H3_LOSSLESS_SERVER_FORMAT
+    if h3_lossless_enabled() and LOSSLESS_SERVER_FORMAT in tuple(server_formats or ()):
+        return LOSSLESS_SERVER_FORMAT
     return "avi"
 
 
@@ -1960,7 +2147,7 @@ def build_vid_gen_request(
         "video_frames": int(params.num_frames),
         "fps": int(params.fps),
         "sample_params": sample_params,
-        "output_format": H3_LOSSLESS_SERVER_FORMAT if params.lossless_output else "avi",
+        "output_format": LOSSLESS_SERVER_FORMAT if params.lossless_output else "avi",
         "output_compression": int(output_compression),
     }
     if params.seed is not None:

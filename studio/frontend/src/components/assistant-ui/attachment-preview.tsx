@@ -10,6 +10,7 @@ import {
 } from "@/components/assistant-ui/attachment-browser-open";
 import {
   AttachmentDocumentDialog,
+  AttachmentTrigger,
   AttachmentViewer,
 } from "@/components/assistant-ui/attachment-document-dialog";
 import {
@@ -20,7 +21,6 @@ import { AudioPlayer } from "@/components/assistant-ui/audio-player";
 import { CodeToggleIcon } from "@/components/assistant-ui/code-toggle-icon";
 import {
   type AttachmentVideoPart,
-  selectAttachmentSource,
 } from "@/components/assistant-ui/attachment-selection";
 import { keepsOriginal, sentFile, sentText } from "@/components/assistant-ui/sent-attachment-file";
 import {
@@ -28,7 +28,9 @@ import {
   useAttachmentSource,
 } from "@/components/assistant-ui/use-attachment-source";
 import { CodeSourceView } from "@/components/code-source-view";
-import { type MediaViewerActions, ScaleMenu } from "@/components/media-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
+import { ScaleMenu } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -41,18 +43,10 @@ import {
   readAttachmentText,
   truncateAttachmentPreviewText,
 } from "@/features/chat";
-import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
-import {
-  addLibraryItemToProject,
-  uploadLibraryFiles,
-  useLibraryFavorite,
-  useLibraryFavoritesStore,
-} from "@/features/library";
+import { uploadLibraryFiles } from "@/features/library";
 import { useT } from "@/i18n";
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { urlToBlob } from "@/lib/native-files";
-import { asPng } from "@/lib/copy-to-clipboard";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -63,6 +57,7 @@ import {
   isValidElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { PlayIcon } from "@/lib/play-icon";
@@ -90,147 +85,10 @@ const Zoomed: FC<{ scale: number; children: ReactNode }> = ({ scale, children })
   </div>
 );
 
-type ImageActions = Omit<MediaViewerActions, "primary" | "onDownload">;
-
-type GalleryImage = {
-  id: string;
-  name: string;
-  contentType: string | undefined;
-  file: File | undefined;
-  image: string | undefined;
-};
-
-type AttachmentState = Parameters<typeof selectAttachmentSource>[0]["attachment"] & { id: string };
-
-const galleryImagesOf = (attachments: readonly unknown[] | undefined): GalleryImage[] =>
-  (attachments ?? []).flatMap((attachment) => {
-    const state = attachment as AttachmentState;
-    const source = selectAttachmentSource({ attachment: state });
-    if (source.kind !== "image" || !(source.file || source.image)) return [];
-    return [
-      {
-        id: state.id,
-        name: source.name,
-        contentType: source.contentType,
-        file: source.file,
-        image: source.image,
-      },
-    ];
-  });
-
-const useObjectUrl = (file: File | undefined): string | undefined => {
-  const [url, setUrl] = useState<{ file: File; url: string } | null>(null);
-  useEffect(() => {
-    if (!file) return;
-    const next = URL.createObjectURL(file);
-    setUrl({ file, url: next });
-    return () => URL.revokeObjectURL(next);
-  }, [file]);
-  return file && url?.file === file ? url.url : undefined;
-};
-
-const loadGalleryImage = (image: GalleryImage): Promise<Blob> =>
-  image.file ? Promise.resolve(image.file) : urlToBlob(image.image ?? "");
-
-const copyImage = (image: GalleryImage, t: ReturnType<typeof useT>): void => {
-  if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-    toast.error(t("imageViewer.copyFailed"));
-    return;
-  }
-  // The item is made inside the click and resolves later: Safari refuses a write made after.
-  navigator.clipboard
-    .write([new ClipboardItem({ "image/png": loadGalleryImage(image).then(asPng) })])
-    .then(
-      () => toast.success(t("imageViewer.copied")),
-      () => toast.error(t("imageViewer.copyFailed")),
-    );
-};
-
-const ImageGalleryDialog: FC<
-  PropsWithChildren<{
-    owner: GalleryImage;
-    images: GalleryImage[];
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    shownId: string;
-    onShow: (id: string) => void;
-    redactFromReload: boolean;
-    actionsFor: (image: GalleryImage) => ImageActions;
-  }>
-> = ({ children, owner, images, open, onOpenChange, shownId, onShow, redactFromReload, actionsFor }) => {
-  const t = useT();
-  const [failedId, setFailedId] = useState<string | null>(null);
-  const index = images.findIndex((image) => image.id === shownId);
-  const current = images[index] ?? owner;
-  const objectUrl = useObjectUrl(open ? current.file : undefined);
-  const src = current.file ? objectUrl : current.image;
-  const failed = failedId === current.id;
-  const previous = index > 0 ? images[index - 1] : undefined;
-  const next = index >= 0 && index < images.length - 1 ? images[index + 1] : undefined;
-  return (
-    <AttachmentViewer
-      trigger={children}
-      open={open}
-      onOpenChange={onOpenChange}
-      source={current}
-      meta={attachmentViewerMeta(current, current.file?.size)}
-      media={!failed}
-      noun="image"
-      redactFromReload={redactFromReload}
-      load={() => loadGalleryImage(current)}
-      libraryActions={{
-        copy: { label: t("imageViewer.copy"), onClick: () => copyImage(current, t) },
-        ...actionsFor(current),
-      }}
-      variant="lightbox"
-      itemKey={current.id}
-      gallery={
-        images.length > 1
-          ? {
-              onPrevious: previous ? () => onShow(previous.id) : undefined,
-              onNext: next ? () => onShow(next.id) : undefined,
-            }
-          : undefined
-      }
-    >
-      {failed ? (
-        <p className="m-auto text-sm text-muted-foreground">{t("library.preview.cannotPreview")}</p>
-      ) : src ? (
-        <img
-          key={current.id}
-          src={src}
-          alt={current.name || "Image attachment"}
-          onError={() => setFailedId(current.id)}
-          className="size-full object-contain shadow-[0_1px_10px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_10px_rgba(0,0,0,0.3)]"
-        />
-      ) : (
-        <Spinner className="m-auto size-6" />
-      )}
-    </AttachmentViewer>
-  );
-};
-
-const useGalleryState = (ownerId: string) => {
-  const [open, setOpen] = useState(false);
-  const [shownId, setShownId] = useState(ownerId);
-  const onOpenChange = (next: boolean) => {
-    if (next) setShownId(ownerId);
-    setOpen(next);
-  };
-  return { open, onOpenChange, shownId, onShow: setShownId };
-};
-
-const neighbourOf = (images: GalleryImage[], id: string): GalleryImage | undefined => {
-  const index = images.findIndex((image) => image.id === id);
-  return images[index + 1] ?? images[index - 1];
-};
-
 // Reused so a second star or project action does not save the composer image twice.
 const savedComposerImages = new WeakMap<File, Promise<string>>();
 
-const saveComposerImage = (image: GalleryImage): Promise<string> => {
-  const file = image.file;
-  if (!file) return Promise.reject(new Error("This image has no file to save."));
+const saveComposerImage = (file: File): Promise<string> => {
   let saved = savedComposerImages.get(file);
   if (!saved) {
     saved = uploadLibraryFiles({ files: [file] }, null).then(([id]) => {
@@ -243,71 +101,46 @@ const saveComposerImage = (image: GalleryImage): Promise<string> => {
   return saved;
 };
 
-const ComposerImageDialog: FC<PropsWithChildren<{ source: AttachmentSource; src: string }>> = ({
+const SessionImage: FC<PropsWithChildren<{ image: ViewerImage }>> = ({ children, image }) => {
+  const ref = useRef<HTMLElement>(null);
+  useSessionImages(ref, [image]);
+  return (
+    <AttachmentTrigger ref={ref} onOpen={() => ref.current && openSessionImage(ref.current, [image])}>
+      {children}
+    </AttachmentTrigger>
+  );
+};
+
+const attachmentImage = ({ name, file }: AttachmentSource, src: string) => ({
+  title: name || "Image",
+  fileName: name || "attachment",
+  load: () => (file ? Promise.resolve<Blob>(file) : urlToBlob(src)),
+});
+
+const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: string }>> = ({
   children,
   source,
   src,
 }) => {
   const t = useT();
   const aui = useAui();
-  const attachmentId = useAuiState(({ attachment }) => attachment.id);
-  const attachments = useAuiState(({ composer }) => composer.attachments);
-  const images = useMemo(() => galleryImagesOf(attachments), [attachments]);
-  const owner = useMemo(
-    () => ({
-      id: attachmentId,
-      name: source.name,
-      contentType: source.contentType,
-      file: source.file,
-      image: src,
-    }),
-    [attachmentId, source.name, source.contentType, source.file, src],
-  );
-  const gallery = useGalleryState(attachmentId);
-  const shown = images.find((image) => image.id === gallery.shownId) ?? owner;
-  const [savedIds, setSavedIds] = useState<ReadonlyMap<File, string>>(new Map());
-  const savedId = shown.file ? (savedIds.get(shown.file) ?? null) : null;
-  const { favorite } = useLibraryFavorite(savedId, gallery.open);
-  const save = (image: GalleryImage) =>
-    saveComposerImage(image).then((id) => {
-      const file = image.file;
-      if (file) setSavedIds((current) => new Map(current).set(file, id));
-      return id;
-    });
+  const id = useAuiState(({ attachment }) => attachment.id);
+  const { file } = source;
   return (
-    <ImageGalleryDialog
-      owner={owner}
-      images={images}
-      redactFromReload={true}
-      {...gallery}
-      actionsFor={(image) => ({
-        favorite: image.id === shown.id && favorite,
-        onToggleFavorite: () =>
-          void save(image)
-            .then((id) =>
-              useLibraryFavoritesStore
-                .getState()
-                .setFavorite(id, !useLibraryFavoritesStore.getState().ids.has(id)),
-            )
-            .catch((error: unknown) =>
-              toast.error(t("library.toast.favoritesFailed"), {
-                description: error instanceof Error ? error.message : undefined,
-              }),
-            ),
-        onAddToProject: image.file
-          ? (projectId) => save(image).then((id) => addLibraryItemToProject(id, projectId))
-          : undefined,
-        deleteLabel: t("imageViewer.removeFromMessage"),
-        onDelete: () => {
-          const neighbour = neighbourOf(images, image.id);
-          if (image.id === attachmentId || !neighbour) gallery.onOpenChange(false);
-          else gallery.onShow(neighbour.id);
-          void aui.composer().attachment({ id: image.id }).remove();
+    <SessionImage
+      image={{
+        ...attachmentImage(source, src),
+        key: `composer:${id}`,
+        unsent: true,
+        libraryId: file ? () => saveComposerImage(file) : undefined,
+        remove: {
+          label: t("imageViewer.removeFromMessage"),
+          run: () => void aui.composer().attachment({ id }).remove(),
         },
-      })}
+      }}
     >
       {children}
-    </ImageGalleryDialog>
+    </SessionImage>
   );
 };
 
@@ -318,7 +151,7 @@ const attachmentItemId = (messageId: string, attachmentId: string): string =>
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   )}:${attachmentId}`;
 
-const SentImageDialog: FC<PropsWithChildren<{ source: AttachmentSource; src: string }>> = ({
+const SentImage: FC<PropsWithChildren<{ source: AttachmentSource; src: string }>> = ({
   children,
   source,
   src,
@@ -326,65 +159,26 @@ const SentImageDialog: FC<PropsWithChildren<{ source: AttachmentSource; src: str
   const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
   const attachmentId = useAuiState(({ attachment }) => attachment.id);
-  const attachments = useAuiState(({ message }) => message.attachments);
-  const images = useMemo(() => galleryImagesOf(attachments), [attachments]);
-  const owner = useMemo(
-    () => ({
-      id: attachmentId,
-      name: source.name,
-      contentType: source.contentType,
-      file: source.file,
-      image: src,
-    }),
-    [attachmentId, source.name, source.contentType, source.file, src],
-  );
-  const gallery = useGalleryState(attachmentId);
-  const [deleting, setDeleting] = useState<GalleryImage | null>(null);
-  const shown = images.find((image) => image.id === gallery.shownId) ?? owner;
-  const { favorite, toggleFavorite } = useLibraryFavorite(
-    attachmentItemId(messageId, shown.id),
-    gallery.open,
-  );
+  const itemId = attachmentItemId(messageId, attachmentId);
+  const image = attachmentImage(source, src);
   return (
-    <>
-      <ImageGalleryDialog
-        owner={owner}
-        images={images}
-        redactFromReload={false}
-        {...gallery}
-        actionsFor={(image) => ({
-          favorite,
-          onToggleFavorite: toggleFavorite,
-          onAddToProject: (projectId) =>
-            addLibraryItemToProject(attachmentItemId(messageId, image.id), projectId),
-          onDelete: () => setDeleting(image),
-        })}
-      >
-        {children}
-      </ImageGalleryDialog>
-      <ConfirmDestructiveDialog
-        open={deleting !== null}
-        title={t("library.dialog.deleteTitle", { name: deleting?.name || t("imageViewer.title") })}
-        description={t("library.dialog.deleteAttachment")}
-        confirmLabel={t("common.delete")}
-        onOpenChange={(next) => !next && setDeleting(null)}
-        onConfirm={() => {
-          const image = deleting;
-          setDeleting(null);
-          if (!image) return;
-          const neighbour = neighbourOf(images, image.id);
-          if (image.id === attachmentId || !neighbour) gallery.onOpenChange(false);
-          else gallery.onShow(neighbour.id);
-          import("@/features/library/store")
-            .then(({ removeLibraryItem }) => removeLibraryItem(attachmentItemId(messageId, image.id)))
-            .catch((error: unknown) =>
-              toast.error(t("library.toast.deleteFailed"), {
-                description: error instanceof Error ? error.message : undefined,
-              }),
-            );
-        }}
-      />
-    </>
+    <SessionImage
+      image={{
+        ...image,
+        key: itemId,
+        libraryId: itemId,
+        remove: {
+          confirm: {
+            title: t("library.dialog.deleteTitle", { name: image.title }),
+            description: t("library.dialog.deleteAttachment"),
+          },
+          run: () =>
+            import("@/features/library/store").then(({ removeLibraryItem }) => removeLibraryItem(itemId)),
+        },
+      }}
+    >
+      {children}
+    </SessionImage>
   );
 };
 
@@ -665,6 +459,7 @@ const AttachmentVideoDialog: FC<
       source={source}
       meta={attachmentViewerMeta(source, file?.size)}
       media={!failed}
+      variant="lightbox"
       noun="video"
       redactFromReload={redactFromReload}
       load={
@@ -710,13 +505,13 @@ const AttachmentPreviewBody: FC<PropsWithChildren<{ source: AttachmentSource; re
   if (source.kind === "image") {
     if (!source.src) return children;
     return redactFromReload ? (
-      <ComposerImageDialog source={source} src={source.src}>
+      <ComposerImage source={source} src={source.src}>
         {children}
-      </ComposerImageDialog>
+      </ComposerImage>
     ) : (
-      <SentImageDialog source={source} src={source.src}>
+      <SentImage source={source} src={source.src}>
         {children}
-      </SentImageDialog>
+      </SentImage>
     );
   }
 

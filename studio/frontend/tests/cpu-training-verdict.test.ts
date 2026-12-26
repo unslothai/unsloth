@@ -8,7 +8,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { trainsOnCpu, videoNavHint } = await import(
+const { trainsOnCpu } = await import(
   "../src/config/hardware-verdict.ts"
 );
 const { en } = await import("../src/i18n/locales/en.ts");
@@ -26,16 +26,6 @@ test("only a no_gpu verdict with cpu_training trains on the CPU", () => {
   ]) {
     assert.equal(trainsOnCpu(reason, true), false, String(reason));
   }
-});
-
-test("a GPU-less Chat only install keeps the Video row's GPU message", () => {
-  assert.equal(
-    videoNavHint(true, "no_torch", false, true),
-    "Video generation needs an NVIDIA or AMD GPU.",
-  );
-  // On a GPU host the full install adds video.
-  assert.equal(videoNavHint(true, "no_torch", false, false), undefined);
-  assert.equal(videoNavHint(false, "no_torch", false, true), undefined);
 });
 
 test("the health verdict carries cpu_training into the platform store", () => {

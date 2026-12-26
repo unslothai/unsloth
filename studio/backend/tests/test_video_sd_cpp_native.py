@@ -1,0 +1,811 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import stat
+import sys
+import threading
+import time
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("av")
+
+from core.inference import sd_cpp_args, torch_free, video as v, video_sd_cpp as native
+from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
+from core.inference.torch_free import TorchRequiredError
+from core.inference.video_families import detect_video_family
+
+WAN5B = ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf")
+WAN_MOE = (
+    "QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+)
+WAN21 = ("city96/Wan2.1-T2V-14B-gguf", "wan2.1-t2v-14b-Q2_K.gguf")
+LTX23 = ("unsloth/LTX-2.3-GGUF", "distilled/ltx-2.3-22b-distilled-Q4_K_M.gguf")
+LTX23_DEV = ("unsloth/LTX-2.3-GGUF", "ltx-2.3-22b-dev-Q4_K_M.gguf")
+LTX25 = ("unsloth/LTX-2.5-GGUF", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf")
+LTX25_DEV = ("unsloth/LTX-2.5-GGUF", "ltx-2.5-22b-dev-Q4_K_M.gguf")
+LTX23_VARIANT = ("embeddings_connectors", "vae", "audio_vae")
+REAL_HOST_DEVICE, REAL_ACCELERATOR = native.host_device, native._native_accelerator
+
+_FAKE_CLI = """#!{python}
+import json, os, sys, time
+args = sys.argv[1:]
+if "--help" in args:
+    print("--mode run mode, one of [img_gen, vid_gen]\\n  --high-noise-diffusion-model --embeddings-connectors")
+    print("  --audio-vae --moe-boundary --sigmas --hires-sigmas --lossless-video --diffusion-model")
+if "--help" in args or "--version" in args:
+    print("stable-diffusion.cpp version test"); raise SystemExit(0)
+with open({log!r}, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+opt = lambda name: args[args.index(name) + 1] if name in args else None
+mode = os.environ.get("FAKE_SD_CLI", "")
+if mode == "oom" and "--offload-to-cpu" not in args:
+    print("ggml_metal: error: out of memory"); raise SystemExit(1)
+if opt("--preview-path"):
+    with open(opt("--preview-path"), "wb") as f:
+        f.write(b"RIFF" + (4).to_bytes(4, "little") + b"WEBP")
+scale = 2 if "--hires" in args else 1
+w, h, frames = int(opt("--width")) * scale, int(opt("--height")) * scale, int(opt("--video-frames"))
+print("[INFO] generate_video %dx%dx%d" % (w, h, frames))
+print("\\r  |==>  | 1/%s - 1.50s/it\\033[K" % opt("--steps"), end = "", flush = True)
+time.sleep(30 if mode == "slow" else 0)
+import av, numpy as np
+with av.open(opt("--output"), "w") as out:
+    s = out.add_stream("rawvideo", rate = int(opt("--fps"))); s.width, s.height, s.pix_fmt = w, h, "bgr24"
+    a = out.add_stream("pcm_s16le", rate = 48000, layout = "stereo") if opt("--audio-vae") else None
+    for i in range(frames):
+        out.mux(s.encode(av.VideoFrame.from_ndarray(np.full((h, w, 3), i, np.uint8), format = "bgr24")))
+    out.mux(s.encode(None))
+    if a is not None:
+        sound = av.AudioFrame.from_ndarray(np.zeros((1, 9600), np.int16), format = "s16", layout = "stereo")
+        sound.sample_rate = 48000
+        out.mux(a.encode(sound)); out.mux(a.encode(None))
+"""
+
+_FAKE_SERVER = """#!{python}
+import base64, io, json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+args = sys.argv[1:]
+if "--help" in args or "--version" in args:
+    raise SystemExit(0)
+opt = lambda name: args[args.index(name) + 1] if name in args else None
+mode = os.environ.get("FAKE_SD_SERVER", "")
+def note(kind, value):
+    with open({log!r}, "a") as f:
+        f.write(json.dumps([kind, value, os.getpid()]) + "\\n")
+note("start", args)
+if mode == "oom" and "--offload-to-cpu" not in args:
+    print("ggml_metal: error: out of memory"); raise SystemExit(1)
+job = {{}}
+def clip(req):
+    import av, numpy as np
+    scale = 2 if req.get("hires", {{}}).get("enabled") else 1
+    w, h = req["width"] * scale, req["height"] * scale
+    out = io.BytesIO()
+    with av.open(out, "w", format = "avi") as box:
+        s = box.add_stream("rawvideo", rate = req["fps"]); s.width, s.height, s.pix_fmt = w, h, "bgr24"
+        for _ in range(req["video_frames"]):
+            box.mux(s.encode(av.VideoFrame.from_ndarray(np.full((h, w, 3), (60, 200, 30), np.uint8), format = "bgr24")))
+        box.mux(s.encode(None))
+    return base64.b64encode(out.getvalue()).decode()
+def run(req):
+    steps = req["sample_params"]["sample_steps"]
+    print("[INFO] generate_video %dx%dx%d" % (req["width"], req["height"], req["video_frames"]), flush = True)
+    print("  |==>  | 1/%d - 1.50s/it" % steps, flush = True)
+    job["preview"] = {{"pass": 0, "step": 1, "total_steps": steps, "b64_json": "UE5H"}}
+    if mode == "die":
+        time.sleep(0.2); os._exit(9)
+    until = time.time() + (30 if mode == "slow" else 0.3)
+    while time.time() < until and not job.get("cancel"):
+        time.sleep(0.02)
+    if job.get("cancel"):
+        job.update(status = "cancelled", error = {{"code": "cancelled", "message": ""}}); return
+    if mode == "fail":
+        job.update(status = "failed", error = {{"code": "generation_failed", "message": "bad latent"}}); return
+    print("sampling completed", flush = True)
+    job.update(status = "completed", result = {{"output_format": "avi_raw", "b64_json": clip(req)}})
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, body, code = 200):
+        data = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        if self.path == "/sdcpp/v1/capabilities":
+            sampling = {{}} if mode == "old" else {{"custom_sigmas": []}}
+            on = dict.fromkeys(("init_image", "end_image", "high_noise_sample_params"), True)
+            return self.out({{"features_by_mode": {{"vid_gen": on}}, "output_formats_by_mode": {{"vid_gen": ["avi", "avi_raw"]}},
+                "defaults_by_mode": {{"vid_gen": {{"hires": {{}}, "moe_boundary": 0.875, "strength": 0.75, "sample_params": sampling}}}}}})
+        self.out(job if "/jobs/" in self.path else {{"data": []}})
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.endswith("/cancel"):
+            job["cancel"] = True; return self.out(job)
+        req = json.loads(body); note("job", req); job.clear(); job.update(id = "j1", status = "generating")
+        threading.Thread(target = run, args = (req,), daemon = True).start(); self.out(job, 202)
+ThreadingHTTPServer(("127.0.0.1", int(opt("--listen-port"))), H).serve_forever()
+"""
+
+
+@pytest.fixture(autouse = True)
+def _no_torch(monkeypatch):
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    for module in (v, native):
+        monkeypatch.setattr(module, "torch_absent", lambda: True)
+    v._video_family_capabilities.cache_clear()
+    monkeypatch.setattr(native, "host_device", lambda: "mps")
+    monkeypatch.setattr(sd_cpp_args, "metal_placement_flags", lambda _offload: [])
+    monkeypatch.setattr(sd_cpp_args, "mmap_flags", lambda *_a, **_k: [])
+    yield
+    v._video_family_capabilities.cache_clear()
+
+
+def _fam(pick):
+    return v._detect_load_family(pick[0], pick[1], None)
+
+
+def _wait(check):
+    deadline = time.monotonic() + 30
+    while not check():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+LOW = WAN_MOE[1].replace("High", "Low")
+WAN21_VAE = {"t5xxl": "umt5-xxl-encoder-Q", "vae": "wan_2.1_vae.safetensors"}
+EXPERTS = {"diffusion_model": LOW, "high_noise_diffusion_model": WAN_MOE[1], **WAN21_VAE}
+
+
+@pytest.mark.parametrize(
+    "pick, companions",
+    [
+        (WAN5B, {"t5xxl": "umt5-xxl-encoder-Q8_0.gguf", "vae": "VAE/Wan2.2_VAE.safetensors"}),
+        (WAN21, WAN21_VAE),
+        (WAN_MOE, EXPERTS),
+        ((WAN_MOE[0], LOW), EXPERTS),
+        (LTX23, {"llm": "", **dict.fromkeys(LTX23_VARIANT, "-distilled_")}),
+        (LTX23_DEV, {"llm": "", **dict.fromkeys(LTX23_VARIANT, "-dev_")}),
+        (LTX25, {"llm": "", "vae": "", "audio_vae": "", "hires_upscaler": "x2"}),
+        (LTX25_DEV, {"llm": "", "vae": "", "audio_vae": ""}),
+    ],
+)
+def test_the_file_set_of_each_family(pick, companions):
+    listed = native.native_files(_fam(pick), *pick)
+    files = {f.role: f.filename for f in listed}
+    assert listed[0].filename == pick[1] and set(files) == {"diffusion_model", *companions}
+    assert all(name in files[role] for role, name in companions.items()), files
+
+
+@pytest.mark.parametrize("low", [LOW, LOW.replace("LowNoise/", "HighNoise/")])
+def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, low):
+    for name in (WAN_MOE[1], low):
+        (tmp_path / name).parent.mkdir(exist_ok = True)
+        (tmp_path / name).write_bytes(b"x")
+    files = native.native_files(_fam(WAN_MOE), str(tmp_path / WAN_MOE[1]), None)
+    found = {f.role: f.repo for f in files}
+    assert found["diffusion_model"] == str(tmp_path / low)
+    assert found["high_noise_diffusion_model"] == str(tmp_path / WAN_MOE[1])
+
+
+def test_a_local_folder_that_carries_a_companion_is_read_in_place(tmp_path):
+    for name in (WAN5B[1], "VAE/Wan2.2_VAE.safetensors"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok = True)
+        path.write_bytes(b"x")
+    files = native.native_files(_fam(WAN5B), str(tmp_path), WAN5B[1])
+    assert {f.role: f.repo for f in files} == {
+        "diffusion_model": str(tmp_path),
+        "vae": str(tmp_path),
+        "t5xxl": native._UMT5_REPO,
+    }
+
+
+def _hub(files):
+    def model_info(repo, **_):
+        sizes = {f.filename: 1000 + i for i, f in enumerate(files) if f.repo == repo}
+        siblings = [
+            SimpleNamespace(rfilename = n, size = size, lfs = None, blob_id = n)
+            for n, size in sizes.items()
+        ]
+        return SimpleNamespace(sha = "c0ffee", siblings = siblings)
+
+    return lambda **_: SimpleNamespace(model_info = model_info)
+
+
+def test_the_download_plan_lists_every_file_with_its_size(monkeypatch):
+    from core.inference.diffusion import DiffusionBackend
+
+    files = native.native_files(_fam(LTX23), *LTX23)
+    cached = files[1].filename
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_hub_file_is_loadable",
+        staticmethod(lambda _repo, name, *_a: name == cached),
+    )
+    monkeypatch.setattr("huggingface_hub.HfApi", _hub(files))
+    plan = v.VideoBackend().download_plan(LTX23[0], gguf_filename = LTX23[1])
+    listed = {name for entry in plan["entries"] for name in entry["files"]}
+    assert listed == {f.filename for f in files} - {cached}
+    assert plan["required_bytes"] > plan["total_bytes"] == sum(e["bytes"] for e in plan["entries"])
+    lead = next(e for e in plan["entries"] if e["checkpoint"])
+    assert (lead["repo_id"], lead["gguf_filename"]) == LTX23
+    monkeypatch.setattr("huggingface_hub.HfApi", _hub(()))
+    plan = v.VideoBackend().download_plan(WAN5B[0], gguf_filename = WAN5B[1])
+    assert plan["plan_failed"] is True and plan["entries"] == []
+
+
+def _argv(
+    pick,
+    frames = 33,
+    steps = 20,
+    guidance = 5.0,
+    guidance_2 = None,
+    **kw,
+):
+    fam = _fam(pick)
+    fields = {f.role: f"/m/{f.filename}" for f in native.native_files(fam, *pick)}
+    upscaler = fields.pop("hires_upscaler", None)
+    runtime = native.NativeVideoRuntime(
+        engine = None,
+        files = SdCppModelFiles(**fields),
+        offload_flags = (),
+        distilled = "distilled" in pick[1],
+        hires_upscaler = upscaler,
+    )
+    call = dict(prompt = "a cat", negative_prompt = None, width = 832, height = 480, fps = 16, seed = 7)
+    call |= dict(frames = frames, steps = steps, guidance = guidance, guidance_2 = guidance_2)
+    params, total = native.clip_params(
+        SimpleNamespace(family = fam, pipe = runtime),
+        **{**call, "flow_shift": fam.default_flow_shift, **kw},
+    )
+    cmd = build_sd_cpp_clip_command("sd-cli", runtime.files, params, output_path = "/o.avi")
+    return cmd, total
+
+
+def _opts(cmd, *flags):
+    return [cmd[cmd.index(flag) + 1] for flag in flags]
+
+
+def test_wan_commands():
+    cmd, total = _argv(WAN5B, prompt = "a cat<lora:/etc/x:1>", negative_prompt = "bad", init_img = "/f")
+    assert _opts(cmd, "--mode", "--prompt", "--negative-prompt") == ["vid_gen", "a cat", "bad"]
+    assert _opts(cmd, "--width", "--height", "--video-frames") == ["832", "480", "33"]
+    assert (
+        _opts(cmd, "--flow-shift", "--cfg-scale", "--init-img") == ["8", "5", "/f"] and total == 20
+    )
+    absent = {"--llm", "--audio-vae", "--end-img", "--strength", "--moe-boundary", "--hires"}
+    assert not absent & set(cmd)
+    cmd, total = _argv(WAN_MOE, guidance = 4.0, guidance_2 = 3.0)
+    low, high = _opts(cmd, "--diffusion-model", "--high-noise-diffusion-model")
+    assert "LowNoise" in low and "HighNoise" in high and total == 20
+    scales = ("--high-noise-cfg-scale", "--cfg-scale")
+    assert _opts(cmd, *scales, "--moe-boundary", "--flow-shift") == ["4", "3", "0.875", "5"]
+    assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
+
+
+def test_ltx_commands():
+    from core.inference.video_ltx2 import LTX23_DISTILLED_SIGMAS
+
+    size = dict(width = 1280, height = 704)
+    cmd, total = _argv(LTX23, steps = 8, guidance = 1.0, init_img = "/f.png", end_img = "/l.png")
+    connectors, audio, sigmas = _opts(cmd, "--embeddings-connectors", "--audio-vae", "--sigmas")
+    assert "distilled_embeddings_connectors" in connectors and "distilled_audio_vae" in audio
+    assert [float(s) for s in sigmas.split(",")] == [*LTX23_DISTILLED_SIGMAS, 0.0]
+    assert _opts(cmd, "--strength", "--end-img") == ["1", "/l.png"] and total == 8
+    assert "--flow-shift" not in cmd and "--hires" not in cmd
+    for pick, steps in ((LTX23, 12), (LTX23_DEV, 8), (LTX25_DEV, 30)):
+        cmd, total = _argv(pick, steps = steps, **size)
+        assert "--sigmas" not in cmd and "--hires" not in cmd and total == steps
+        assert _opts(cmd, "--width", "--height") == ["1280", "704"]
+    cmd, total = _argv(LTX25, steps = 8, guidance = 1.0, **size)
+    assert _opts(cmd, "--width", "--height") == ["640", "352"] and "--hires" in cmd
+    assert _opts(cmd, "--hires-upscalers-dir", "--hires-upscaler", "--hires-sigmas") == [
+        "/m/latent_upscale_models",
+        "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0",
+        "0.85,0.725,0.421875,0.0",
+    ]
+    assert total == 8 + 3
+
+
+TWO_EXPERTS = [
+    ("|==| 3/9 - 900.00MB/s", (None, None)),
+    ("|==| 1/2 - 1.00s/it", (None, None)),
+    ("[INFO] generate_video 832x480x33", ("denoise", None)),
+    ("|==| 2/2 - 1.00s/it", ("denoise", 2)),
+    ("[INFO] sampling(high noise) completed, taking 2.00s", ("denoise", 2)),
+    ("|==| 1/18 - 2.00it/s", ("denoise", 3)),
+    ("[INFO] sampling completed, taking 2.00s", ("decode", 20)),
+    ("|==| 1/40 - 1.00s/it", ("decode", 20)),
+]
+REFINE = [
+    ("[INFO] generate_video 640x352x121 -> latent upscale", ("denoise", None)),
+    ("|==| 8/8 - 1.00s/it", ("denoise", 8)),
+    ("[INFO] sampling completed, taking 2.00s", ("denoise", 8)),
+    ("|==| 1/3 - 1.00s/it", ("denoise", 9)),
+    ("[INFO] sampling(latent upscale) completed, taking 2.00s", ("decode", 11)),
+]
+
+
+@pytest.mark.parametrize("total, refine, lines", [(20, False, TWO_EXPERTS), (11, True, REFINE)])
+def test_progress_counts_every_pass_and_no_loading_bar(total, refine, lines):
+    seen = {}
+    parser = native.ClipProgress(total, seen.update, refine = refine)
+    for line, expected in lines:
+        parser.feed(line)
+        assert (seen.get("phase"), seen.get("step")) == expected, line
+
+
+@pytest.mark.parametrize(
+    "repo, filename, message",
+    [
+        ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", None, "Pick a GGUF version"),
+        ("Lightricks/LTX-2.3", "ltx-2.3-22b-distilled.safetensors", "Pick a GGUF"),
+        ("unsloth/LTX-2-GGUF", "ltx-2-19b-dev-Q4_K_M.gguf", "LTX-2.0 needs PyTorch"),
+    ],
+)
+def test_a_pick_that_needs_torch_is_refused_plainly(repo, filename, message):
+    with pytest.raises(TorchRequiredError, match = message):
+        v.VideoBackend().validate_load_request(repo, gguf_filename = filename)
+
+
+def test_with_torch_these_families_stay_on_the_pipelines(monkeypatch):
+    h3 = detect_video_family("minimax-h3")
+    assert native.native_family(h3, "gguf") is h3
+    monkeypatch.setattr(native, "torch_absent", lambda: False)
+    for pick in (WAN5B, WAN_MOE, LTX23, LTX25):
+        fam = detect_video_family(pick[0])
+        assert native.runs_natively(fam, "gguf") is False
+        assert native.native_family(fam, "gguf") is fam
+        native.refuse_without_torch(fam, "pipeline", pick[0])
+
+
+def test_an_old_user_supplied_build_is_refused_by_name(monkeypatch):
+    from core.inference import sd_cpp_backend, sd_cpp_engine
+
+    monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
+    monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: "/opt/sd-cli")
+    monkeypatch.setattr(sd_cpp_backend, "usable_or_recorded_failure", lambda b, *_a: b)
+    monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "version", lambda self: "v")
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda _b, flag: flag != "--audio-vae")
+    with pytest.raises(RuntimeError, match = "too old for ltx-2 .*--audio-vae"):
+        native._find_binary(_fam(LTX23), allow_install = False, card = None)
+    assert native._find_binary(_fam(WAN5B), allow_install = False, card = None) == "/opt/sd-cli"
+
+
+@pytest.fixture
+def engine(monkeypatch, tmp_path):
+    from core.inference import sd_cpp_backend
+    from utils import hf_xet_fallback
+
+    log = tmp_path / "argv.jsonl"
+    cli = tmp_path / "sd-cli"
+    cli.write_text(_FAKE_CLI.format(python = sys.executable, log = str(log)))
+    cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        pytest.skip("the stand-in CLI is a POSIX script")
+    monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
+    monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
+    monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)
+
+    def fetch(_repo, filename, *_a, **_k):
+        path = tmp_path / "models" / filename
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"GGUF")
+        return str(path)
+
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fetch)
+    monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *_a, **_k: None)
+    backend = v.VideoBackend()
+
+    def load(pick, **kw):
+        backend.begin_load(pick[0], gguf_filename = pick[1], **kw)
+        _wait(lambda: backend._loading is None or backend._loading.error)
+        return backend.status()
+
+    def argv():
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    yield SimpleNamespace(backend = backend, load = load, argv = argv, cli = cli)
+    backend.unload()
+
+
+def _png():
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (320, 180), (200, 30, 30)).save(out, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def test_status_after_a_native_load_is_truthful(engine):
+    status = engine.load(WAN5B, transformer_cache = "static", speed_mode = "max")
+    assert (status["engine"], status["device"], status["gguf_variant"]) == (
+        "sd_cpp",
+        "mps",
+        "Q4_K_M",
+    )
+    assert status["loaded"] and status["supports_first_frame"]
+    for refused in ("last_frame", "references", "video_continuation"):
+        assert status[f"supports_{refused}"] is False
+    for name in ("transformer_cache", "speed_mode"):
+        assert status["resolved"][name]["status"] == "unsupported"
+    with pytest.raises(RuntimeError, match = "could not be used"):
+        engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], transformer_quant = "int8")
+    assert "need PyTorch" in status["lora_refusal"]
+    with pytest.raises(ValueError, match = "need PyTorch"):
+        engine.backend.begin_load(LTX25[0], gguf_filename = LTX25[1], loras = [("style", 1.0)])
+    assert {WAN5B[0], native._UMT5_REPO} <= set(engine.backend.loaded_repo_ids())
+
+
+def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
+    engine.load(WAN5B)
+    clip = engine.backend.generate(prompt = "x", first_frame = _png(), num_frames = 5, steps = 3, seed = 11)
+    assert clip["mp4_bytes"][4:8] == b"ftyp" and "--init-img" in engine.argv()[-1]
+    assert (clip["width"], clip["height"], clip["num_frames"]) == (1280, 704, 5)
+    assert clip["has_audio"] is False and clip["seed"] == 11 and clip["applied_flow_shift"] == 8.0
+    engine.load(LTX25)
+    clip = engine.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
+    assert (clip["width"], clip["height"]) == (768, 512)
+    assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
+
+
+def test_the_picked_gpu_renders(engine, monkeypatch):
+    from core.inference import sd_cpp_backend
+
+    monkeypatch.setattr(native, "host_device", lambda: "cuda")
+    monkeypatch.setattr(sd_cpp_backend, "sd_cpp_device_listing", lambda _b: "CUDA0\ta\nCUDA1\tb")
+    monkeypatch.setattr(v, "resolve_selected_cuda_ordinal", lambda ids: ids[0])
+    engine.load(WAN5B, gpu_ids = [1])
+    engine.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 1)
+    sent = engine.argv()[-1]
+    assert sent[sent.index("--backend") + 1] == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
+
+
+def test_an_unsupported_input_is_refused_not_ignored(engine):
+    engine.load(WAN5B)
+    with pytest.raises(ValueError, match = "no last frame"):
+        engine.backend.generate(prompt = "x", first_frame = _png(), last_frame = _png())
+    with pytest.raises(ValueError, match = "takes no reference"):
+        engine.backend.generate(prompt = "x", reference_images = [_png()])
+    engine.load(LTX25)
+    with pytest.raises(ValueError, match = "no last frame"):
+        engine.backend.generate(prompt = "x", first_frame = _png(), last_frame = _png())
+    engine.load(WAN_MOE)
+    with pytest.raises(ValueError, match = "from the prompt alone"):
+        engine.backend.generate(prompt = "x", first_frame = _png())
+
+
+def test_stop_kills_the_running_render(engine, monkeypatch):
+    engine.load(WAN5B)
+    monkeypatch.setenv("FAKE_SD_CLI", "slow")
+    cancel, errors = threading.Event(), []
+
+    def run():
+        try:
+            engine.backend.generate(prompt = "x", num_frames = 5, steps = 3, cancel_event = cancel)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target = run)
+    worker.start()
+    _wait(lambda: engine.backend._gen.get("step") == 1)
+    progress = engine.backend.generate_progress()
+    assert progress["total_steps"] == 3 and progress["eta_seconds"] > 0
+    assert str(progress.get("preview", "")).startswith("data:image/webp;base64,")
+    cancel.set()
+    worker.join(timeout = 15)
+    assert not worker.is_alive() and errors == [v.VIDEO_CANCELLED_MSG]
+
+
+def test_an_out_of_memory_render_is_retried_once_with_the_weights_in_ram(engine, monkeypatch):
+    engine.load(WAN5B)
+    monkeypatch.setenv("FAKE_SD_CLI", "oom")
+    clip = engine.backend.generate(prompt = "x", width = 1280, height = 704, num_frames = 5, steps = 2)
+    first, second = engine.argv()[-2:]
+    assert "--offload-to-cpu" not in first
+    assert {"--offload-to-cpu", "--vae-tiling", "--temporal-tiling"} <= set(second)
+    assert "--vae-on-cpu" not in second
+    assert clip["offload_policy"] == "model"
+
+
+def test_a_replaced_engine_asks_for_a_reload(engine):
+    engine.load(WAN5B)
+    engine.cli.write_text(engine.cli.read_text() + "\n# another build\n")
+    with pytest.raises(RuntimeError, match = "Load the model again"):
+        engine.backend.generate(prompt = "x", num_frames = 5, steps = 1)
+
+
+def test_an_offline_load_names_the_missing_companion(engine, monkeypatch):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from utils import hf_xet_fallback
+
+    def missing(*_a, **_k):
+        raise LocalEntryNotFoundError("not cached")
+
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", missing)
+    engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], local_files_only = True)
+    _wait(lambda: getattr(engine.backend._loading, "error", None))
+    assert "not downloaded yet" in engine.backend._loading.error
+
+
+@pytest.fixture
+def served(engine, tmp_path, monkeypatch):
+    from core.inference import diffusion_memory
+    from utils import host_memory
+
+    # The memory of the PC that runs the tests must not decide them.
+    for module, reading in (
+        (host_memory, "usable_host_ram_mib"),
+        (diffusion_memory, "_available_system_memory_mib"),
+        (diffusion_memory, "_host_ram_capacity_mib"),
+    ):
+        monkeypatch.setattr(module, reading, lambda *_a, **_k: 65536)
+    log = tmp_path / "server.jsonl"
+    log.write_text("")
+    binary = tmp_path / "sd-server"
+    binary.write_text(_FAKE_SERVER.format(python = sys.executable, log = str(log)))
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+
+    def seen(kind):
+        return [e for e in map(json.loads, log.read_text().splitlines()) if e[0] == kind]
+
+    def cli_runs():
+        path = tmp_path / "argv.jsonl"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    yield SimpleNamespace(**vars(engine), seen = seen, cli_runs = cli_runs)
+
+
+def _running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _clip(engine, **kw):
+    call = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2, seed = 3)
+    return engine.backend.generate(**{**call, **kw})
+
+
+def test_a_second_clip_reuses_the_loaded_model_and_unload_ends_it(served):
+    served.load(WAN5B)
+    first = _clip(served, first_frame = _png())
+    second = _clip(served, seed = 4)
+    assert (first["num_frames"], first["fps"], first["seed"], second["seed"]) == (5, 24, 3, 4)
+    (start,), jobs = served.seen("start"), served.seen("job")
+    assert len(jobs) == 2 and served.cli_runs() == 0
+    assert base64.b64decode(jobs[0][1]["init_image"]).startswith(b"\x89PNG")
+    assert "init_image" not in jobs[1][1]
+    assert "--t5xxl" in start[1] and start[1][start[1].index("--rng") + 1] == "cpu"
+    served.backend.unload()
+    _wait(lambda: not _running(start[2]))
+
+
+def _request(
+    files,
+    init = None,
+    **params,
+):
+    call = dict(prompt = "a <lora:x:1>cat", width = 384, height = 256, num_frames = 9)
+    params = sd_cpp_args.SdCppClipParams(**call, **params)
+    return sd_cpp_args.build_clip_request(SdCppModelFiles(**files), params, init_image_b64 = init)
+
+
+def test_the_server_gets_what_the_command_line_says():
+    moe = {"diffusion_model": "/low", "high_noise_diffusion_model": "/high", "vae": "/v"}
+    scales = dict(cfg_scale = 3.0, high_noise_cfg_scale = 4.0, moe_boundary = 0.875)
+    req = _request(moe, steps = 20, negative_prompt = "blur", flow_shift = 12.0, **scales)
+    low, high = req["sample_params"], req["high_noise_sample_params"]
+    assert (req["prompt"], req["negative_prompt"]) == ("a cat", "blur")
+    assert (low["guidance"]["txt_cfg"], high["guidance"]["txt_cfg"]) == (3.0, 4.0)
+    assert (low["flow_shift"], req["moe_boundary"]) == (12.0, 0.875)
+    # Left out, sd-server renders its own default number of extra high-noise steps.
+    assert high["sample_steps"] == -1
+    hires = dict(hires_upscaler = "/m/up/x2-1.0.safetensors", hires_sigmas = (0.9,))
+    ltx = {"diffusion_model": "/d", "vae": "/v", "llm": "/l"}
+    req = _request(ltx, "AA", sigmas = (1.0, 0.5), strength = 1.0, **hires)
+    assert req["sample_params"]["custom_sigmas"] == [1.0, 0.5, 0.0] and req["strength"] == 1.0
+    assert req["hires"] == {"enabled": True, "upscaler": "x2-1.0", "custom_sigmas": [0.9, 0.0]}
+    assert "high_noise_sample_params" not in req
+
+
+def test_the_two_stage_clip_finds_its_upscaler_on_the_server(served):
+    served.load(LTX25)
+    clip = served.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
+    (start,), (job,) = served.seen("start"), served.seen("job")
+    assert (clip["width"], job[1]["width"], job[1]["height"]) == (768, 384, 256)
+    folder = start[1][len(start[1]) - 1 - start[1][::-1].index("--hires-upscalers-dir") + 1]
+    assert os.path.isfile(os.path.join(folder, job[1]["hires"]["upscaler"] + ".safetensors"))
+
+
+def test_stop_keeps_the_model_loaded(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "slow")
+    served.load(WAN5B)
+    cancel, errors = threading.Event(), []
+
+    def run():
+        try:
+            _clip(served, cancel_event = cancel)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target = run)
+    worker.start()
+    _wait(lambda: served.backend._gen.get("preview"))
+    assert served.backend.generate_progress()["step"] == 1
+    assert served.backend._gen["preview"] == "data:image/png;base64,UE5H"
+    cancel.set()
+    worker.join(timeout = 10)
+    assert errors == [v.VIDEO_CANCELLED_MSG]
+    (start,) = served.seen("start")
+    assert _running(start[2]) and served.backend.status()["loaded"]
+
+
+def test_an_engine_that_dies_mid_clip_is_replaced_by_the_command_line(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "die")
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5 and served.cli_runs() == 1
+    _clip(served)
+    (start,) = served.seen("start")
+    assert served.cli_runs() == 2 and not _running(start[2])
+
+
+def test_a_failed_clip_says_why_and_leaves_the_page_usable(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "fail")
+    served.load(WAN5B)
+    with pytest.raises(RuntimeError, match = "bad latent"):
+        _clip(served)
+    assert served.cli_runs() == 0
+    monkeypatch.setenv("FAKE_SD_SERVER", "")
+    assert _clip(served)["num_frames"] == 5
+    assert [_running(e[2]) for e in served.seen("start")] == [False, True]
+
+
+def test_an_engine_crash_on_the_command_line_names_the_cause(engine):
+    engine.load(WAN5B)
+    engine.cli.write_text(
+        f"#!{sys.executable}\nimport os, sys\nif '--help' not in sys.argv:\n  print('GGML_ASSERT: tensor too large', flush = True)\n  try:\n    import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0\n  except Exception:\n    pass\n  os.abort()\n"
+    )
+    state = engine.backend._state
+    rebuilt = replace(state.pipe, binary_identity = v._sd_cli_identity(str(engine.cli)))
+    engine.backend._state = replace(state, pipe = rebuilt)
+    with pytest.raises(RuntimeError, match = "tensor too large"):
+        _clip(engine)
+    assert (
+        engine.backend.generate_progress()["active"] is False and engine.backend.status()["loaded"]
+    )
+
+
+def test_a_server_short_of_memory_restarts_with_the_weights_in_ram_and_stays_so(
+    served, monkeypatch
+):
+    monkeypatch.setenv("FAKE_SD_SERVER", "oom")
+    served.load(WAN5B)
+    assert _clip(served)["offload_policy"] == "model" and _clip(served)["offload_policy"] == "model"
+    starts = [e[1] for e in served.seen("start")]
+    assert ["--offload-to-cpu" in a for a in starts] == [False, True] and served.cli_runs() == 0
+
+
+def test_a_server_that_would_ignore_a_setting_is_not_used(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "old")
+    served.load(LTX23)
+    served.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 9)
+    assert served.seen("job") == [] and served.cli_runs() == 1
+    _wait(lambda: not _running(served.seen("start")[0][2]))
+
+
+def test_another_model_that_needs_the_memory_ends_the_idle_server(served):
+    from core.inference.video_minimax_h3 import release_h3_native_servers
+
+    served.load(WAN5B)
+    _clip(served)
+    (start,) = served.seen("start")
+    assert release_h3_native_servers("images") >= 1
+    _wait(lambda: not _running(start[2]))
+    assert served.backend.status()["loaded"] and _clip(served)["num_frames"] == 5
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_native_clips_carry_the_colours_players_expect(served, monkeypatch, off):
+    import av
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_VIDEO_BT709", "0" if off else "1")
+    served.load(WAN5B)
+    with av.open(io.BytesIO(_clip(served)["mp4_bytes"])) as clip:
+        frame = next(clip.decode(video = 0))
+        space = int(clip.streams.video[0].codec_context.colorspace)
+    seen = (
+        frame.reformat(format = "rgb24", src_colorspace = "ITU709", dst_colorspace = "DEFAULT")
+        .to_ndarray()[32, 32]
+        .tolist()
+    )
+    right = all(abs(a - b) <= 4 for a, b in zip(seen, (30, 200, 60)))
+    assert (space == 1, right) == (not off, not off)
+
+
+NVIDIA = {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070"}
+RADEON = {"vendor": "amd", "name": "AMD Radeon RX 7800 XT"}
+ARC = {"vendor": "intel", "name": "Intel(R) Arc(TM) B580 Graphics"}
+UHD = {"vendor": "intel", "name": "Intel(R) UHD Graphics 770"}
+H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va_pruned-Q2_K.gguf")
+
+
+@pytest.fixture
+def h3_on(served, monkeypatch):
+    """Loads MiniMax-H3 on a made-up PC without PyTorch; ``asked`` lists the engine builds it wanted."""
+    from core.inference import diffusion_engine_router as router, sd_cpp_backend, sd_cpp_engine
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    asked = []
+
+    def ensure(*, accelerator, **_k):
+        asked.append(accelerator)
+        return str(served.cli)
+
+    cpu = DiffusionDeviceTarget("cpu", None, "cpu", None, False, False, False)
+    monkeypatch.setattr(v.VideoBackend, "_device_target", lambda *_a: cpu)
+    monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *_a, **_k: cpu)
+    for name, answer in (
+        ("ensure_h3_sd_cpp_binary", ensure),
+        ("sd_cpp_accelerator_device_verdict", lambda *_a: True),
+        ("sd_cpp_binary_vets_for_h3", lambda _b: True),
+        ("_installed_accelerator_of", lambda _b: asked[-1]),
+    ):
+        monkeypatch.setattr(sd_cpp_backend, name, answer)
+    monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    for name, answer in (
+        ("_nvidia_adapter_present", lambda: False),
+        ("_accessible_render_vendors", lambda vendors: set(vendors)),
+        ("_reachable_intel_arc_render_node", lambda: True),
+        ("_masked_vendors", set),
+        ("_hardware_vulkan_driver", lambda _v: True),
+        ("_vulkan_loader_loads", lambda: True),
+    ):
+        monkeypatch.setattr(router, name, answer)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+
+    def load(system, *cards):
+        machine = {"linux": "x86_64", "win32": "AMD64", "darwin": "arm64"}[system]
+        for module in (router, native):
+            monkeypatch.setattr(
+                module, "sys", SimpleNamespace(platform = system, modules = sys.modules)
+            )
+        monkeypatch.setattr(router, "platform", SimpleNamespace(machine = lambda: machine))
+        monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: system == "darwin")
+        monkeypatch.setattr(router, "_physical_inventory", lambda: {"devices": list(cards)})
+        monkeypatch.setattr(native, "host_device", REAL_HOST_DEVICE)
+        monkeypatch.setattr(native, "_native_accelerator", REAL_ACCELERATOR)
+        return served.load(H3)["device"], asked
+
+    return load
+
+
+@pytest.mark.parametrize(
+    "system, cards, device, build",
+    [
+        ("linux", [NVIDIA], "cuda", "cuda"),
+        ("win32", [NVIDIA], "cuda", "cuda"),
+        ("linux", [NVIDIA, RADEON], "cuda", "cuda"),
+        ("darwin", [], "mps", "auto"),
+        ("linux", [UHD], "cpu", "auto"),
+        ("win32", [], "cpu", "auto"),
+    ],
+)
+def test_minimax_h3_renders_on_the_card_without_pytorch(h3_on, system, cards, device, build):
+    assert h3_on(system, *cards) == (device, [build])
+
+
+def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
+    monkeypatch.setattr(native, "torch_absent", lambda: False)
+    target = SimpleNamespace(device = "cpu")
+    assert native.h3_target(target) is target

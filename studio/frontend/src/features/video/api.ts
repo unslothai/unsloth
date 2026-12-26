@@ -121,6 +121,9 @@ export interface VideoGenerateProgress {
   video?: GalleryVideo | null;
   error?: string | null;
   video_id?: string | null;
+  provider?: string | null;
+  // False: the provider goes on making, and charging for, a clip it has taken.
+  can_cancel?: boolean | null;
 }
 
 export interface VideoLoadProgress {
@@ -170,6 +173,7 @@ export interface VideoLoadRequest {
   gpu_ids?: number[];
   // Omit for the family default; "none" keeps dense bf16; a scheme the host can't run gets a 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
+  local_files_only?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
 }
@@ -186,6 +190,11 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
+  request_id?: string;
+  generator?: string;
+  connection_options?: Record<string, string>;
+  duration_s?: number;
+  aspect_ratio?: string;
   // Omitted means on.
   live_preview?: boolean;
   negative_prompt?: string;
@@ -222,14 +231,18 @@ export interface GalleryVideo {
   num_frames: number;
   fps: number;
   duration_s: number;
-  steps: number;
-  guidance: number;
-  seed: number;
+  steps: number | null;
+  guidance: number | null;
+  seed: number | null;
   has_audio: boolean;
   conditioning?: string | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   model?: string | null;
+  provider?: string | null;
+  generator?: string | null;
+  connection_options?: Record<string, string> | null;
+  aspect_ratio?: string | null;
   // Values that engaged at load, not the requested ones; absent on older sidecars.
   model_kind?: string | null;
   gguf_filename?: string | null;
@@ -263,7 +276,50 @@ export interface VideoQueueJob {
   created_at: number;
   source: "page" | "api" | "chat";
   error: string | null;
+  provider?: string | null;
 }
+
+export interface VideoCloudRunning {
+  video_id: string;
+  prompt: string;
+  created_at: number;
+  provider: string;
+  generator: string;
+}
+
+export interface ConnectedVideoChoice {
+  field: string;
+  label: string;
+  options: string[];
+  default: string;
+  hint: string;
+}
+
+export interface ConnectedVideoModel {
+  provider_id: string;
+  provider_name: string;
+  provider_type: string;
+  id: string;
+  label: string;
+  note: string;
+  durations: number[];
+  default_duration: number;
+  ratios: string[];
+  default_ratio: string;
+  choices: ConnectedVideoChoice[];
+  supports_first_frame: boolean;
+  supports_last_frame: boolean;
+  supports_negative_prompt: boolean;
+  supports_seed: boolean;
+  has_audio: boolean;
+  can_cancel?: boolean;
+  /** USD per second by "<resolution>|<on or off>", where the provider publishes it. */
+  second_prices?: Record<string, number>;
+}
+
+export type VideoFileSettings = Partial<
+  Omit<GalleryVideo, "id" | "url" | "pinned" | "archived" | "order_at" | "provider" | "generator">
+>;
 
 async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -334,20 +390,56 @@ export async function getVideoDownloadPlan(
 export async function generateVideo(
   body: VideoGenerateRequest,
 ): Promise<VideoGenerateResponse> {
-  return parseJson(
-    await authFetch("/api/inference/video/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
+  const response = await authFetch("/api/inference/video/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const unanswered = () =>
+    Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
+  // Answers of a proxy or tunnel in front of Studio, which may have taken the clip all the same.
+  if ([502, 504, 520, 522, 524].includes(response.status)) throw unanswered();
+  if (!response.ok) return parseJson(response);
+  // Taken, but the connection dropped before the answer was read.
+  return response.json().catch(() => {
+    throw unanswered();
+  });
+}
+
+export async function getVideoQueueState(
+  signal?: AbortSignal,
+): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[]; failedUnseen: VideoCloudRunning[] }> {
+  const body = await parseJson<{
+    jobs?: VideoQueueJob[];
+    running?: VideoCloudRunning[];
+    failed_unseen?: VideoCloudRunning[];
+  }>(
+    await authFetch("/api/inference/video/queue", { signal }),
   );
+  return { jobs: body.jobs ?? [], running: body.running ?? [], failedUnseen: body.failed_unseen ?? [] };
 }
 
 export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob[]> {
-  const body = await parseJson<{ jobs: VideoQueueJob[] }>(
-    await authFetch("/api/inference/video/queue", { signal }),
+  return (await getVideoQueueState(signal)).jobs;
+}
+
+export async function listConnectedVideoModels(
+  signal?: AbortSignal,
+): Promise<ConnectedVideoModel[]> {
+  const body = await parseJson<{ models: ConnectedVideoModel[] }>(
+    await authFetch("/api/inference/video/connected-models", { signal }),
   );
-  return body.jobs ?? [];
+  return body.models ?? [];
+}
+
+export async function readVideoSettings(
+  file: File,
+): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null }> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return parseJson(
+    await authFetch("/api/inference/video/read-settings", { method: "POST", body: form }),
+  );
 }
 
 export async function cancelVideoGeneration(videoId?: string): Promise<{ cancelled: boolean }> {
@@ -422,14 +514,9 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
-}
-
-export async function clearVideoGallery(): Promise<void> {
-  const res = await authFetch("/api/inference/video/gallery", { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
+export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+  if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
 export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {

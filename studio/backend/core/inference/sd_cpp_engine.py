@@ -37,6 +37,7 @@ from core.inference.sd_cpp_args import (
     SdCppGenParams,
     SdCppModelFiles,
     SdCppUpscaleParams,
+    SdCppClipParams,
     SdCppVideoGenParams,
     build_sd_cpp_command,
     build_sd_cpp_upscale_command,
@@ -736,7 +737,7 @@ class SdCppEngine:
     def generate_video(
         self,
         files: SdCppModelFiles,
-        params: SdCppVideoGenParams,
+        params: SdCppVideoGenParams | SdCppClipParams,
         *,
         output_path: str,
         offload: Optional[list[str]] = None,
@@ -747,8 +748,9 @@ class SdCppEngine:
         env: Optional[dict[str, str]] = None,
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        build_command: Optional[Callable[..., list[str]]] = None,
     ) -> Path:
-        cmd = build_sd_cpp_video_command(
+        cmd = (build_command or build_sd_cpp_video_command)(
             self._require_binary(),
             files,
             params,

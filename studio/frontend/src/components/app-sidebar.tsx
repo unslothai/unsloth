@@ -336,7 +336,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -1491,8 +1490,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1536,8 +1533,6 @@ export function AppSidebar() {
             ?
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
 
   useEffect(() => {
     if (detectionDeferred) return;
@@ -3558,10 +3553,6 @@ export function AppSidebar() {
       label: t("shell.navigation.video"),
       description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
-      pendingTooltip: t("shell.navigation.videoChecking"),
       onClick: () => {
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();

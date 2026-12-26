@@ -197,9 +197,10 @@ test("a pending preset without a rate resets to the family default, as it does w
 test("a rate picked or restored mid-load goes through the pending preset rate", () => {
   const page = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
   assert.match(page, /setPickedFps = useCallback\(\s*\(picked: number\) => \{\s*setPendingPresetFps\(null\);/);
-  assert.match(page, /if \(!statusKnown\) \{\s*setPendingPresetFps\(\{ fps: video\.fps \}\);/);
-  assert.match(page, /setPendingPresetFps\(\{ fps: video\.fps \}\);[^}]*setNumFrames\(video\.num_frames\);/);
-  assert.match(page, /disabled=\{recoveringVideo \|\| busy !== null \|\| !status\?\.loaded \|\| !statusKnown \|\| pendingPresetFps != null\}/);
+  assert.match(page, /if \(!statusKnown\) \{\s*setPendingPresetFps\(\{ fps: clipFps \}\);/);
+  assert.match(page, /setPendingPresetFps\(\{ fps: clipFps \}\);[^}]*setNumFrames\(clipFrames\);/);
+  assert.match(page, /disabled=\{recoveringVideo \|\| \(!hosted && busy !== null\) \|\| !readyToGenerate\}/);
+  assert.match(page, /readyToGenerate = hosted !== null \|\| \(status\?\.loaded === true && statusKnown && pendingPresetFps == null\)/);
   const edge = videoDurationOptions([1, 2, 3, 5], 24, 4, 1, 5, 149);
   assert.equal(keptNumFrames(edge, 121, 121 / 24, false), 121);
 });

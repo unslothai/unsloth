@@ -4,7 +4,8 @@
 "use client";
 
 import { useCharacterReplyText } from "@/features/characters";
-import { openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
 import {
@@ -298,8 +299,26 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
             : "png";
     return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
   };
+  const wrapper = useRef<HTMLSpanElement>(null);
+  const images: ViewerImage[] =
+    failedNow || !resolved
+      ? []
+      : [
+          {
+            key: file ?? resolved,
+            title: alt || "Image",
+            fileName: downloadName,
+            load: () =>
+              file !== null && sandbox.state.status === "loaded"
+                ? Promise.resolve(sandbox.state.blob)
+                : urlToBlob(resolved),
+            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
+          },
+        ];
+  useSessionImages(wrapper, images);
   return (
     <span
+      ref={wrapper}
       data-streamdown="image-wrapper"
       data-chat-sandbox-path={sandboxPath ?? undefined}
       className="group relative my-4 inline-block"
@@ -321,20 +340,8 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         className={`max-w-full cursor-zoom-in rounded-lg ${failedNow && !sized ? "hidden" : ""} ${className ?? ""}`}
         {...dom}
         onClick={(event) => {
-          if (failedNow || !resolved || event.currentTarget.closest("a")) return;
-          const title = alt || "Image";
-          openImageViewer([
-            {
-              key: resolved,
-              title,
-              fileName: downloadName,
-              load: () =>
-                file !== null && sandbox.state.status === "loaded"
-                  ? Promise.resolve(sandbox.state.blob)
-                  : urlToBlob(resolved),
-              fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
-            },
-          ]);
+          if (images.length === 0 || event.currentTarget.closest("a")) return;
+          openSessionImage(event.currentTarget, images);
         }}
       />
       {failedNow && (

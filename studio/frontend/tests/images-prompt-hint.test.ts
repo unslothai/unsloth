@@ -73,10 +73,11 @@ test("the Images prompt Field shows the loaded model's tip, but not for an exter
 
 test("the Video prompt Field shows the loaded model's tip", () => {
   const hint = promptFieldHint("features/video/video-page.tsx");
-  assert.equal(evaluate(hint, { status: { prompt_hint: TIP } }), TIP);
-  assert.equal(evaluate(hint, { status: { prompt_hint: null } }), undefined);
-  assert.equal(evaluate(hint, { status: { prompt_hint: "" } }), undefined);
-  assert.equal(evaluate(hint, { status: null }), undefined);
+  assert.equal(evaluate(hint, { hosted: null, status: { prompt_hint: TIP } }), TIP);
+  assert.equal(evaluate(hint, { hosted: { id: "veo" }, status: { prompt_hint: TIP } }), undefined);
+  assert.equal(evaluate(hint, { hosted: null, status: { prompt_hint: null } }), undefined);
+  assert.equal(evaluate(hint, { hosted: null, status: { prompt_hint: "" } }), undefined);
+  assert.equal(evaluate(hint, { hosted: null, status: null }), undefined);
 });
 
 test("both status types declare prompt_hint", () => {

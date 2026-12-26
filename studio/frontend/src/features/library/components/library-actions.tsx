@@ -17,6 +17,7 @@ import {
   ArrowTurnBackwardIcon,
   Download01Icon,
   Edit03Icon,
+  FlimSlateIcon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon, FolderAddIcon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
@@ -116,10 +117,16 @@ export const LibraryActionsMenu = memo(function LibraryActionsMenu({
           {t(item && isModelItem(item) ? "library.menu.chatWithModel" : "library.menu.chatAboutThis")}
         </DropdownMenuItem>
         {item && hasImagePreview(item) && (
-          <DropdownMenuItem onSelect={() => actions.editImage(item)}>
-            <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className={ICON} />
-            {t("library.menu.editImage")}
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuItem onSelect={() => actions.editImage(item)}>
+              <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className={ICON} />
+              {t("library.menu.editImage")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => actions.makeVideo(item)}>
+              <HugeiconsIcon icon={FlimSlateIcon} strokeWidth={1.75} className={ICON} />
+              {t("library.menu.makeVideo")}
+            </DropdownMenuItem>
+          </>
         )}
         {origin && (
           <DropdownMenuItem onSelect={origin.open}>

@@ -7,6 +7,8 @@ import {
   ArrowTurnBackwardIcon,
   Cancel01Icon,
   Download01Icon,
+  Edit03Icon,
+  FlimSlateIcon,
   ImageIcon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
@@ -36,10 +38,12 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
+import { MediaRail, type MediaRailItem } from "./media-rail";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
+  onEdit?: () => void;
   onDownload?: () => void;
   viewOriginal?: { label: string; onClick: () => void };
   reveal?: { label: string; onClick: () => void };
@@ -54,9 +58,12 @@ export interface MediaViewerActions {
 export interface MediaViewerGallery {
   onPrevious?: () => void;
   onNext?: () => void;
+  items?: readonly MediaRailItem[];
+  onPick?: (id: string) => void;
+  onMore?: () => void;
 }
 
-const MEDIA_ZOOMS = [0.25, 0.5, 0.75, 1, 1.25, 1.5] as const;
+const MEDIA_ZOOMS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5] as const;
 
 const MORE_ACTIONS: Record<MediaNoun, TranslationKey> = {
   image: "library.viewer.moreActionsImage",
@@ -71,7 +78,7 @@ function percent(scale: number, locale: string): string {
   );
 }
 
-const FLOATING =
+export const FLOATING =
   "bg-card shadow-[0_2px_10px_-2px_rgba(0,0,0,0.14)] hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_5%)] aria-expanded:bg-[color-mix(in_oklab,var(--card),var(--foreground)_5%)] dark:bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)] dark:shadow-none dark:hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_12%)] dark:aria-expanded:bg-[color-mix(in_oklab,var(--card),var(--foreground)_12%)]";
 
 export function ScaleMenu({
@@ -131,12 +138,18 @@ export function ScaleMenu({
   );
 }
 
-function lightboxInset(): MediaInset {
+function lightboxInset(rail: boolean): MediaInset {
   if (typeof window === "undefined") return { top: 0, right: 0, bottom: 0, left: 0 };
   const root = getComputedStyle(document.documentElement);
   const rem = (Number.parseFloat(root.fontSize) || 16) * (Number.parseFloat(root.getPropertyValue("--ui-space-scale")) || 1);
-  const side = window.innerWidth < 640 ? 12 : 7 * rem;
-  return { top: 6.5 * rem, right: side, bottom: 4.5 * rem, left: side };
+  const phone = window.innerWidth < 640;
+  const side = phone ? 12 : 7 * rem;
+  return {
+    top: 6.5 * rem,
+    right: side,
+    bottom: (phone && rail ? 6.5 : 4.5) * rem,
+    left: rail && !phone ? 10 * rem : side,
+  };
 }
 
 function GalleryArrow({
@@ -184,6 +197,7 @@ export function MediaViewer({
   variant = "card",
   gallery,
   itemKey,
+  closeOnPictureClick = false,
   children,
 }: {
   open: boolean;
@@ -202,6 +216,7 @@ export function MediaViewer({
   variant?: "card" | "lightbox";
   gallery?: MediaViewerGallery;
   itemKey?: string;
+  closeOnPictureClick?: boolean;
   children: ReactNode;
 }) {
   const t = useT();
@@ -218,7 +233,7 @@ export function MediaViewer({
     setShownKey(itemKey);
     setZoom("fit");
   }
-  const returnFocus = useRef<HTMLElement | null>(null);
+  const returnFocus = useRef<{ element: HTMLElement; ring: boolean } | null>(null);
   const project = useProjectSubmenu({ noun, onAddToProject: actions.onAddToProject });
   const lightbox = variant === "lightbox";
   const iconButton = lightbox
@@ -236,6 +251,17 @@ export function MediaViewer({
       actions.onDelete,
   );
 
+  const zoomKey = (key: string): boolean => {
+    if (fitScale === null) return false;
+    const scale = zoom === "fit" ? fitScale : zoom;
+    if (key === "0") setZoom("fit");
+    else if (key === "+" || key === "=") setZoom(MEDIA_ZOOMS.find((step) => step > scale + 0.001) ?? zoom);
+    else if (key === "-") setZoom([...MEDIA_ZOOMS].reverse().find((step) => step < scale - 0.001) ?? zoom);
+    else return false;
+    return true;
+  };
+  const rail = lightbox && gallery?.onPick && (gallery.items?.length ?? 0) > 1 ? gallery.items : undefined;
+
   const zoomMenu = media && fitScale !== null && (
     <ScaleMenu
       value={zoom}
@@ -244,6 +270,19 @@ export function MediaViewer({
       onChange={setZoom}
       floating={lightbox}
     />
+  );
+  const editButton = actions.onEdit && (
+    <button
+      type="button"
+      onClick={actions.onEdit}
+      className={cn(
+        "flex shrink-0 cursor-pointer items-center gap-2 rounded-full px-4 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+        lightbox ? cn("h-10", FLOATING) : "mr-1 h-9 bg-muted hover:bg-accent",
+      )}
+    >
+      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-4" />
+      <span className="max-sm:sr-only">{t("library.viewer.edit")}</span>
+    </button>
   );
   const controls = (
     <>
@@ -262,7 +301,7 @@ export function MediaViewer({
           }
         >
           <HugeiconsIcon icon={actions.primary.icon} strokeWidth={1.75} className="size-4" />
-          {actions.primary.label}
+          <span className={cn(lightbox && "max-sm:sr-only")}>{actions.primary.label}</span>
         </button>
       )}
       {actions.onDownload && (
@@ -342,6 +381,28 @@ export function MediaViewer({
     </>
   );
 
+  const galleryArrows =
+    gallery && (gallery.onPrevious || gallery.onNext) ? (
+              <>
+                {gallery.onPrevious ? (
+                  <GalleryArrow
+                    label={t("imageViewer.previous")}
+                    icon={ArrowLeft02Icon}
+                    onClick={gallery.onPrevious}
+                    className={rail ? "left-3 sm:left-23" : "left-3"}
+                  />
+                ) : null}
+                {gallery.onNext ? (
+                  <GalleryArrow
+                    label={t("imageViewer.next")}
+                    icon={ArrowRight02Icon}
+                    onClick={gallery.onNext}
+                    className="right-3"
+                  />
+                ) : null}
+              </>
+            ) : null;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -349,14 +410,16 @@ export function MediaViewer({
         data-reload-snapshot-sensitive={redactFromReload ? "" : undefined}
         onKeyDown={(event) => {
           onKeyDown?.(event);
-          if (event.defaultPrevented || !gallery) return;
+          if (event.defaultPrevented) return;
           // Not while typing, or inside a menu, which uses the arrows itself.
           const target = event.target as HTMLElement;
-          if (target.closest("input, textarea, [role=menu]")) return;
+          if (target.closest("input, textarea, video, [role=menu]")) return;
+          if (media && !event.metaKey && !event.ctrlKey && zoomKey(event.key)) event.preventDefault();
+          if (!gallery) return;
           const step =
-            event.key === "ArrowLeft"
+            event.key === "ArrowLeft" || (rail && event.key === "ArrowUp")
               ? gallery.onPrevious
-              : event.key === "ArrowRight"
+              : event.key === "ArrowRight" || (rail && event.key === "ArrowDown")
                 ? gallery.onNext
                 : undefined;
           if (!step) return;
@@ -365,7 +428,10 @@ export function MediaViewer({
         }}
         onOpenAutoFocus={(event) => {
           const active = document.activeElement;
-          returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          returnFocus.current =
+            active instanceof HTMLElement && active !== document.body
+              ? { element: active, ring: active.matches(":focus-visible") }
+              : null;
           if (focusDialog) {
             event.preventDefault();
             (event.currentTarget as HTMLElement).focus();
@@ -373,9 +439,10 @@ export function MediaViewer({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const target = returnFocus.current;
+          const opener = returnFocus.current;
           returnFocus.current = null;
-          if (target?.isConnected) target.focus({ preventScroll: true });
+          if (opener?.element.isConnected && document.activeElement === document.body)
+            opener.element.focus({ preventScroll: true, focusVisible: opener.ring } as FocusOptions);
         }}
         overlayClassName={
           lightbox
@@ -396,39 +463,34 @@ export function MediaViewer({
               className="absolute inset-0 flex"
               onClick={(event) => {
                 const target = event.target;
-                if (!(target instanceof HTMLImageElement || target instanceof HTMLVideoElement)) {
+                const picture = target instanceof HTMLImageElement || target instanceof HTMLVideoElement;
+                if (!picture || (closeOnPictureClick && zoom === "fit")) {
                   onOpenChange(false);
                 }
               }}
             >
               {media ? (
-                <MediaZoomStage zoom={zoom} onFitScale={setFitScale} inset={lightboxInset()}>
+                <MediaZoomStage
+                  zoom={zoom}
+                  onFitScale={setFitScale}
+                  inset={lightboxInset(rail !== undefined)}
+                >
                   {children}
                 </MediaZoomStage>
               ) : (
                 children
               )}
             </div>
-            {gallery && (gallery.onPrevious || gallery.onNext) ? (
-              <>
-                {gallery.onPrevious ? (
-                  <GalleryArrow
-                    label={t("imageViewer.previous")}
-                    icon={ArrowLeft02Icon}
-                    onClick={gallery.onPrevious}
-                    className="left-3"
-                  />
-                ) : null}
-                {gallery.onNext ? (
-                  <GalleryArrow
-                    label={t("imageViewer.next")}
-                    icon={ArrowRight02Icon}
-                    onClick={gallery.onNext}
-                    className="right-3"
-                  />
-                ) : null}
-              </>
-            ) : null}
+            {rail && gallery?.onPick && (
+              <MediaRail
+                label={t("imageViewer.thumbnails")}
+                items={rail}
+                current={itemKey}
+                onPick={gallery.onPick}
+                onMore={gallery.onMore}
+              />
+            )}
+            {galleryArrows}
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
               <div
                 className={cn(
@@ -438,11 +500,12 @@ export function MediaViewer({
                 )}
                 title={typeof meta === "string" && meta ? `${title}\n${meta}` : title}
               >
-                <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className="size-4.5 shrink-0" />
+                <HugeiconsIcon icon={noun === "video" ? FlimSlateIcon : ImageIcon} strokeWidth={1.75} className="size-4.5 shrink-0" />
                 <DialogTitle className="truncate text-sm font-medium">{title}</DialogTitle>
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
+                {editButton}
                 {extra}
                 {zoomMenu}
                 {controls}
@@ -458,11 +521,12 @@ export function MediaViewer({
                   {meta}
                 </DialogDescription>
               </div>
+              {editButton}
               {extra}
               {zoomMenu}
               {controls}
             </div>
-            <div className={cn("flex min-h-0 flex-1", !flush && (media ? "px-4 pb-4" : "px-6 pb-6"))}>
+            <div className={cn("relative flex min-h-0 flex-1", !flush && (media ? "px-4 pb-4" : "px-6 pb-6"))}>
               {media ? (
                 <MediaZoomStage zoom={zoom} onFitScale={setFitScale}>
                   {children}
@@ -470,6 +534,7 @@ export function MediaViewer({
               ) : (
                 children
               )}
+              {galleryArrows}
             </div>
           </>
         )}

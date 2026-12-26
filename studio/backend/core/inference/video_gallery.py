@@ -144,11 +144,38 @@ def forget_job(video_id: str) -> bool:
     return True
 
 
+def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> None:
+    import io
+    import shutil
+
+    from core.inference.video_metadata import tagged_header
+
+    with (
+        open(mp4, "rb") if isinstance(mp4, Path) else io.BytesIO(mp4) as src,
+        open(dest, "wb") as out,
+    ):
+        header = tagged_header(src, meta)
+        src.seek(0)
+        if header is not None:
+            start, end, moov = header
+            left = start
+            while left:
+                chunk = src.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise OSError("The clip ended early while it was copied.")
+                out.write(chunk)
+                left -= len(chunk)
+            out.write(moov)
+            src.seek(end)
+        shutil.copyfileobj(src, out, 1024 * 1024)
+
+
 def save(
-    mp4_bytes: bytes,
+    mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
     video_id: Optional[str] = None,
 ) -> dict[str, Any]:
+    """Persist an encoded MP4 (its bytes, or a file to copy) plus its recipe sidecar; return the record."""
     if video_id is None:
         video_id = uuid.uuid4().hex
     elif not _ID_RE.match(video_id):
@@ -159,7 +186,7 @@ def save(
     sidecar = directory / f"{video_id}.json"
     sidecar_tmp = directory / f".{video_id}.json.tmp"
     try:
-        mp4_tmp.write_bytes(mp4_bytes)
+        _write_mp4(mp4_tmp, mp4_bytes, meta)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
         os.replace(mp4_tmp, mp4_path)
         os.replace(sidecar_tmp, sidecar)

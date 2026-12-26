@@ -1454,8 +1454,12 @@ test("carries live form state, except what sensitive fields hide", () => {
     attachmentPreviewSource,
     /AttachmentPreviewDialog[\s\S]*?redactFromReload/,
   );
+  assert.match(attachmentPreviewSource, /const ComposerImage: FC[\s\S]*?unsent: true,/);
+  assert.match(
+    readSrc("components/image-viewer-dialog.tsx"),
+    /redactFromReload=\{images\.some\(\(item\) => item\.unsent\)\}/,
+  );
   for (const dialog of [
-    "ImageGalleryDialog",
     "AttachmentTextDialog",
     "AttachmentAudioDialog",
   ]) {

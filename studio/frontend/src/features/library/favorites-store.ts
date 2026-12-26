@@ -112,6 +112,21 @@ export const useLibraryFavoritesStore = create<FavoritesState>((set, get) => {
   };
 });
 
+export async function setFavorites(ids: readonly string[], favorite: boolean): Promise<void> {
+  const marks = ids.map((id) => useLibraryFavoritesStore.getState().mark(id, favorite));
+  const results = await Promise.allSettled(ids.map((id) => updateLibraryItem(id, { favorite })));
+  results.forEach((result, i) => {
+    marks[i].settle();
+    if (result.status === "rejected") marks[i].undo();
+  });
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) {
+    toast.error(translate("library.toast.favoritesFailed"), { description: errorMessage(failed.reason) });
+    return;
+  }
+  toast.success(translate(favorite ? "library.toast.addedToFavorites" : "library.toast.removedFromFavorites"));
+}
+
 // Images and Video load this without the Library, so drop it on sign-out here.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {

@@ -1436,7 +1436,7 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
     )
     for rel, catalog in (
         ("features/images/images-page.tsx", "currentMediaCatalog().image"),
-        ("features/video/video-page.tsx", "VIDEO_CATALOG"),
+        ("features/video/video-page.tsx", "currentMediaCatalog().video"),
     ):
         src = _read(rel)
         call = re.search(r"diffusionRoutePick\(\s*wanted,\s*(.*?),?\s*\);", src, re.S)
@@ -1855,7 +1855,8 @@ def test_staged_download_callbacks_only_answer_their_own_variant():
 def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
     src = _read("features/video/video-page.tsx")
     assert "new IntersectionObserver(" in src
-    assert "ref={stripRef}" in src
+    assert "stripRef={stripRef}" in src
+    assert "ref={stripRef}" in _read("components/gallery-strip-parts.tsx")
     tile = src[src.index("const VideoStripTile = memo(") :]
     assert "const id = video.id;" in tile and "data-clip-id={id}" in tile
     assert 'root.querySelectorAll("[data-clip-id]")' in src

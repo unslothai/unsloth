@@ -8391,6 +8391,12 @@ class VideoJobDeleteResponse(BaseModel):
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
 
+    local_files_only: bool = Field(
+        False,
+        description = "Load only local or cached model files. Stop if a required file is missing "
+        "instead of downloading it. Applies to this video load only.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -8637,6 +8643,36 @@ class VideoGenerateRequest(BaseModel):
     negative_prompt: Optional[str] = Field(
         None, description = "What to avoid (if the model supports it)"
     )
+    generator: Optional[str] = Field(
+        None,
+        max_length = 512,
+        description = "A saved connection's video model from GET /video/connected-models, as "
+        "external::<provider_id>::<model id>. The clip is then made there: no local model is "
+        "loaded, waited for or unloaded. Omit for the loaded model.",
+    )
+    request_id: Optional[str] = Field(
+        None,
+        min_length = 8,
+        max_length = 64,
+        description = "Made by the caller, one per clip. Sending the same request again with it, after a lost "
+        "answer, returns the clip it already started instead of starting (and paying for) another.",
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None,
+        description = "Settings of the connection's own model, as offered by "
+        "GET /video/connected-models (for example {'resolution': '1080p'}). Only read with generator.",
+    )
+    duration_s: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 600,
+        description = "Clip length in seconds, one of the model's durations. Only read with generator.",
+    )
+    aspect_ratio: Optional[str] = Field(
+        None,
+        max_length = 16,
+        description = "Clip shape, one of the model's ratios (for example 16:9). Only read with generator.",
+    )
     model: Optional[str] = Field(
         None,
         description = "Video model to generate on. Only read when media auto-switch is on, "
@@ -8831,8 +8867,10 @@ class GalleryVideo(BaseModel):
     num_frames: int = Field(..., description = "Number of frames")
     fps: int = Field(..., description = "Playback frame rate")
     duration_s: float = Field(..., description = "Clip duration in seconds")
-    steps: int = Field(..., description = "Denoising steps")
-    guidance: float = Field(..., description = "Guidance scale")
+    steps: Optional[int] = Field(
+        None, description = "Denoising steps; null when a connection's model does not say"
+    )
+    guidance: Optional[float] = Field(None, description = "Guidance scale; null as for steps")
     guidance_2: Optional[float] = Field(
         None, description = "Second-expert guidance scale (dual-expert families), if sent"
     )
@@ -8847,7 +8885,9 @@ class GalleryVideo(BaseModel):
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
     )
-    seed: int = Field(..., description = "Seed used")
+    seed: Optional[int] = Field(
+        None, description = "Seed used; null when a connection's model takes none"
+    )
     has_audio: bool = Field(False, description = "Whether the MP4 carries an audio track")
     conditioning: Optional[str] = Field(
         None,
@@ -8855,10 +8895,25 @@ class GalleryVideo(BaseModel):
         "(prompt only), i2va (first frame), l2va (last frame) or fl2va (both). Absent on "
         "clips saved before keyframes existed.",
     )
-    model: Optional[str] = Field(None, description = "Model repo id that produced it")
+    model: Optional[str] = Field(
+        None, description = "Model repo id that produced it, or a connection's model name"
+    )
+    provider: Optional[str] = Field(
+        None, description = "Name of the connection that made it; null for a local clip"
+    )
+    generator: Optional[str] = Field(
+        None, description = "The request's generator, for a clip a connection made"
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None, description = "The connection model's own settings used, for example its resolution"
+    )
+    aspect_ratio: Optional[str] = Field(
+        None, description = "Shape asked of a connection's model, for example 16:9"
+    )
     # All optional so old sidecars still list; the repo id alone omits the checkpoint and precision.
     model_kind: Optional[str] = Field(
-        None, description = "How the model was loaded: gguf, single_file or pipeline"
+        None,
+        description = "How the model was loaded: gguf, single_file or pipeline; connection for a cloud clip",
     )
     gguf_filename: Optional[str] = Field(
         None,
@@ -8934,10 +8989,29 @@ class VideoQueueJob(BaseModel):
     created_at: int
     source: Literal["page", "api", "chat"] = "page"
     error: Optional[str] = None
+    provider: Optional[str] = Field(
+        None, description = "The connection it waits for; null for a clip on this computer"
+    )
+
+
+class HostedVideoRunning(BaseModel):
+    video_id: str
+    prompt: str
+    created_at: int
+    provider: str
+    generator: str
 
 
 class VideoQueueResponse(BaseModel):
     jobs: list[VideoQueueJob] = Field(default_factory = list)
+    running: list[HostedVideoRunning] = Field(
+        default_factory = list,
+        description = "The caller's clips being made by a connection, which can run beside a local render",
+    )
+    failed_unseen: list[HostedVideoRunning] = Field(
+        default_factory = list,
+        description = "The caller's connection clips that failed and whose outcome nobody has read yet",
+    )
 
 
 class VideoGalleryListResponse(BaseModel):
@@ -8954,7 +9028,8 @@ class VideoGenerateProgressResponse(BaseModel):
     active: bool = Field(False, description = "Whether a generation is running")
     phase: Optional[str] = Field(
         None,
-        description = "Current phase: queued | encode | denoise | decode | export | completed | failed | null",
+        description = "Current phase: queued | encode | denoise | decode | export | completed | failed | null. "
+        "For a connection's clip: queued | submitting | rendering | downloading | saving | completed | failed",
     )
     step: int = Field(0, description = "Denoising steps completed so far")
     total: int = Field(0, description = "Total denoising steps for this run")
@@ -8974,6 +9049,51 @@ class VideoGenerateProgressResponse(BaseModel):
         None, description = "Client-safe failure detail when phase is 'failed'"
     )
     video_id: Optional[str] = Field(None, description = "The id of the clip this progress is for")
+    provider: Optional[str] = Field(
+        None,
+        description = "The connection making this clip; step and total are then its own percentage, "
+        "or 0 when it reports none",
+    )
+    can_cancel: Optional[bool] = Field(
+        None,
+        description = "False when the connection's provider goes on making, and charging for, a clip it has taken",
+    )
+
+
+class ConnectedVideoModel(BaseModel):
+    provider_id: str
+    provider_name: str
+    provider_type: str
+    id: str = Field(..., description = "Model id; the generator is external::<provider_id>::<id>")
+    label: str
+    note: str
+    durations: list[int] = Field(..., description = "Clip lengths offered, in seconds")
+    default_duration: int
+    ratios: list[str]
+    default_ratio: str
+    choices: list[ConnectedImageChoice] = Field(default_factory = list)
+    supports_first_frame: bool = False
+    supports_last_frame: bool = Field(
+        False, description = "An end frame is taken together with a start frame"
+    )
+    supports_negative_prompt: bool = False
+    supports_seed: bool = False
+    has_audio: bool = False
+    can_cancel: bool = Field(True, description = "The provider can stop a clip it has started")
+    second_prices: Dict[str, float] = Field(
+        default_factory = dict,
+        description = "USD per second of clip by '<resolution>|<on or off for sound>', where the provider "
+        "publishes it",
+    )
+
+
+class ConnectedVideoModelsResponse(BaseModel):
+    models: list[ConnectedVideoModel] = Field(default_factory = list)
+
+
+class VideoFileSettings(BaseModel):
+    settings: Optional[Dict[str, Any]] = None
+    source: Optional[Literal["unsloth", "comfyui"]] = None
 
 
 class VideoLoadProgressResponse(BaseModel):

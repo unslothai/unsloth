@@ -368,8 +368,10 @@ def load_refusal(
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
-    from . import video_gguf_lora
+    from . import video_gguf_lora, video_sd_cpp
 
+    if video_sd_cpp.runs_natively(fam, kind):
+        return f"LoRAs on {label} need PyTorch, which this install does not have."
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (

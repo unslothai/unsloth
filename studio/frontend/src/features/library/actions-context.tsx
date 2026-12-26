@@ -15,6 +15,7 @@ export interface LibraryActions {
   openFolder: (folderId: string) => void;
   chatAbout: (target: LibraryTarget) => void;
   editImage: (item: LibraryItem) => void;
+  makeVideo: (item: LibraryItem) => void;
   toggleFavorite: (item: LibraryItem) => void;
   download: (item: LibraryItem) => void;
   rename: (target: LibraryTarget) => void;
