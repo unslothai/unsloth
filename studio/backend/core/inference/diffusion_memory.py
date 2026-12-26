@@ -7735,7 +7735,8 @@ def release_resident_groups(
 
     def restore(strict: bool = False) -> None:
         """Re-pin; strict raises if a group stays streamed, since re-pin catches its failures."""
-        for module in released:
+        # the denoiser first: where the room has shrunk meanwhile, the encoder's groups are the ones that stay streamed
+        for module in reversed(released):
             _keep_groups_resident(
                 module,
                 module._unsloth_resident_room,

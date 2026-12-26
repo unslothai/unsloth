@@ -167,6 +167,43 @@ def test_the_load_pins_the_encoder_groups_beside_the_transformer(monkeypatch):
     assert kept == {"transformer": 3887, "text_encoder": 11267 - 1228 - 160 - 3072 - 3887}
 
 
+def test_a_card_that_filled_up_meanwhile_gets_the_transformer_back_first(monkeypatch):
+    def module(name):
+        group = types.SimpleNamespace(
+            _unsloth_resident = True, _unsloth_resident_bytes = 100 << 20, _unsloth_tied_groups = []
+        )
+        return types.SimpleNamespace(
+            name = name, groups = [group], _unsloth_resident_room = 100, _unsloth_resident_device = "cpu"
+        )
+
+    parts = {name: module(name) for name in ("text_encoder", "transformer")}
+    pipe = types.SimpleNamespace(**parts, components = parts)
+    free = [0]
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: m.groups)
+    monkeypatch.setattr(dm, "rebuild_dropped_host_copies", lambda groups: None)
+    monkeypatch.setattr(dm, "_release_group_range", lambda module, group: None)
+
+    def release(group):
+        group._unsloth_resident = False
+        free[0] += 100
+
+    def keep(module, room, device, logger = None, only = None, **kwargs):  # fmt: skip
+        if free[0] < 100:
+            return 0
+        free[0] -= 100
+        module.groups[0]._unsloth_resident = True
+        return 100
+
+    monkeypatch.setattr(dm, "_release_group", release)
+    monkeypatch.setattr(dm, "_keep_groups_resident", keep)
+    restore = dm.release_resident_groups(pipe, 200)
+    assert free == [200]
+    free[0] -= 50  # another program, while the large picture ran
+    restore()
+    assert parts["transformer"].groups[0]._unsloth_resident
+    assert not parts["text_encoder"].groups[0]._unsloth_resident
+
+
 @pytest.mark.parametrize(
     "repo, model, free, tier",
     [
