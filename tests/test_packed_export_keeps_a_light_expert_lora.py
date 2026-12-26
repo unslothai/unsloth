@@ -158,6 +158,29 @@ def test_a_stack_of_unknown_layout_is_left_out(tmp_path, monkeypatch):
     assert survival.write_lora_factors(model, str(tmp_path / "lora.safetensors")) == 2
 
 
+@pytest.mark.parametrize("layout", ["rank_major", "grouped_by_expert"])
+def test_the_factors_follow_the_layout_the_merge_reads(tmp_path, monkeypatch, layout):
+    monkeypatch.setenv("UNSLOTH_MOE_LORA_B_LAYOUT", layout)
+    model = _model("qwen3_moe")
+    config = peft.LoraConfig(
+        r = 4,
+        target_modules = ["q_proj"],
+        target_parameters = ["mlp.experts.down_proj"],
+        init_lora_weights = False,
+    )
+    model = peft.get_peft_model(model, config)
+    model(input_ids = torch.arange(8)[None])
+    wrapper = model.base_model.model.model.layers[0].mlp.experts
+    delta = wrapper.get_delta_weight("default").detach()
+    path = str(tmp_path / "lora.safetensors")
+    survival.write_lora_factors(model, path)
+    factors = safetensors.load_file(path)
+    for e, want in enumerate(delta):
+        name = f"model.layers.0.mlp.experts.{e}.down_proj"
+        got = factors[f"{name}.lora_B"] @ factors[f"{name}.lora_A"]
+        torch.testing.assert_close(got, want, rtol = 1e-3, atol = 1e-5)
+
+
 @pytest.mark.parametrize("fmt", ["mxfp8", "nvfp4"])
 def test_rounding_with_these_factors_keeps_the_lora(tmp_path, fmt):
     from unsloth.models import lora_rounding as rounding

@@ -149,12 +149,14 @@ _EXPERT_PROJECTIONS = {
 }
 
 
-def _expert_factors(name, module, A, B, scaling):
+def _expert_factors(name, module, adapter, A, B, scaling):
     """Yields (name, A, B) of every expert's own weight for a LoRA on a fused expert stack; nothing for other stacks."""
     projections = _EXPERT_PROJECTIONS.get(module.parameter_name)
     try:
         from unsloth_zoo.packed_experts import stack_rows_are_transposed
+        from unsloth_zoo.temporary_patches.moe_utils import moe_lora_b_layout_for_wrapper
 
+        rank_major = moe_lora_b_layout_for_wrapper(module, adapter) == "rank_major"
         role = "down" if module.parameter_name == "down_proj" else "gate_up"
         experts = module.get_base_layer()
         transposed = stack_rows_are_transposed(experts, module.parameter_name, role)
@@ -163,10 +165,14 @@ def _expert_factors(name, module, A, B, scaling):
     if not projections or not isinstance(transposed, bool):
         return
     # As PEFT's ParamWrapper.get_delta_weight: A is (experts, rank) x in, B is out x (rank, experts), and unless it swapped
-    # the two sides, the stack gets the transposed product.
+    # the two sides, the stack gets the transposed product. UNSLOTH_MOE_LORA_B_LAYOUT can make B out x (experts, rank).
     E = module.num_experts
     A = A.detach().float().reshape(E, -1, A.shape[-1])
-    B = (B.detach().float() * scaling).reshape(B.shape[0], -1, E).permute(2, 0, 1)
+    B = B.detach().float() * scaling
+    if rank_major:
+        B = B.reshape(B.shape[0], -1, E).permute(2, 0, 1)
+    else:
+        B = B.reshape(B.shape[0], E, -1).permute(1, 0, 2)
     if getattr(module, "_did_swap_in_out_features", False) == transposed:
         A, B = B.transpose(1, 2), A.transpose(1, 2)  # now B @ A is the weight as a Linear holds it
     rows = B.shape[1] // len(projections)
@@ -189,7 +195,7 @@ def write_lora_factors(model, path):
         name = name.removeprefix("base_model.model.")
         scaling = float(module.scaling[adapter])
         if getattr(module, "num_experts", 1) > 1 and hasattr(module, "parameter_name"):
-            for key, a, b in _expert_factors(name, module, A, B, scaling):
+            for key, a, b in _expert_factors(name, module, adapter, A, B, scaling):
                 tensors[f"{key}.lora_A"] = a.cpu().contiguous().clone()
                 tensors[f"{key}.lora_B"] = b.cpu().contiguous().clone()
             continue
