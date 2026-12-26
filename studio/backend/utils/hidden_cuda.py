@@ -5,5 +5,5 @@ import sys
 
 
 def hidden_cuda() -> str:
-    """Empty, but "-1" on Windows, where the driver reads empty as unset and the process gets the GPU; unsloth/_windows_empty_cuda_mask.py does the same."""
+    """ "-1" on Windows, whose driver reads empty as unset; same as unsloth/_windows_empty_cuda_mask.py."""
     return "-1" if sys.platform == "win32" else ""

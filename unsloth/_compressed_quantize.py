@@ -60,8 +60,7 @@ def compressed_ignore_patterns(config):
 
 
 def _ignored_layers(config, model, scheme):
-    """`compressed_ignore_patterns` and the layers whose rows do not divide into the groups of `scheme`, for which
-    llm-compressor would refuse the whole export: Muse Glimmer's 1176 pixels a patch."""
+    """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
 
     ignore = compressed_ignore_patterns(config)
@@ -70,6 +69,7 @@ def _ignored_layers(config, model, scheme):
         size = preset_name_to_scheme(scheme, ["Linear"]).weights.group_size
     except Exception:
         size = None
+    ignore += _shards().own_linears(model)
     odd = [
         name
         for name, module in model.named_modules()
@@ -96,6 +96,56 @@ GPT_OSS_WITH_SAMPLES = (
     "Unsloth: this format cannot be written for GPT-OSS under Transformers 5: the file would not load. Use "
     'save_method = "merged_16bit", or `save_pretrained_gguf`, which writes GPT-OSS\'s own 4-bit format.'
 )
+
+
+# Models Transformers lacks, or has only with images: (file in unsloth/models, function that registers the class).
+_OWN_MODELS = {
+    "deepseek_v41": ("deepseek_v41", "register_deepseek_v41"),
+    "deepseek_v41_text": ("deepseek_v41", "register_deepseek_v41"),
+    "glm5_next_text": ("gguf_packed_archs", "glm5_next_causal_lm"),
+    "longcat_flash_lsa": ("longcat_lsa", "register_longcat_lsa"),
+    "muse_glimmer_text": ("muse_glimmer", "muse_glimmer_causal_lm"),
+}
+
+
+def _register_own_model(folder):
+    """Registers a text model class that Unsloth brings; True if so. An empty package holds it: `import unsloth` patches."""
+    import importlib
+    import types
+
+    try:
+        with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
+            model_type = json.load(file).get("model_type")
+    except (OSError, ValueError):
+        return False
+    if model_type not in _OWN_MODELS:
+        return False
+    path = os.path.dirname(os.path.abspath(__file__))
+    for name, place in (("_unsloth_files", path), ("_unsloth_files.models", f"{path}/models")):
+        package = sys.modules.setdefault(name, types.ModuleType(name))
+        package.__path__ = [place]
+    module, register = _OWN_MODELS[model_type]
+    getattr(importlib.import_module(f"_unsloth_files.models.{module}"), register)()
+    return True
+
+
+def refuse_unloadable_experts(model, with_samples = True):
+    """`oneshot` writes one matrix per expert; where Transformers 5 only loads stacks, the experts would then be random."""
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5 or not hasattr(model, "named_modules"):
+        return
+    model_type = getattr(getattr(model, "config", None), "model_type", None)
+    if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
+        raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+    if _shards().experts_that_stay(model):
+        other = (
+            '"nvfp4a16" or "fp8", which leave the experts in 16 bits, or ' if with_samples else ""
+        )
+        raise RuntimeError(
+            f"Unsloth: this format cannot be written for {model_type} under Transformers 5: the experts in the file would "
+            f'not load. Use save_method = {other}"merged_16bit".'
+        )
 
 
 def _guard_fsspec_references():
@@ -307,8 +357,7 @@ def _pack_fp4_to_uint8(x):
 
 
 def _search_scales_in_pieces():
-    """On the CPU, search the scales of a weight in pieces that fit its caches, one per thread: same scales, faster. Only
-    where every candidate is tried: a search that stops early decides that for the whole weight. True if swapped in."""
+    """Searches CPU weight scales in per-thread pieces, only where all candidates are tried; True if swapped in."""
     import inspect
     from concurrent.futures import ThreadPoolExecutor
 
@@ -517,8 +566,7 @@ def _pack_when_saving():
 
 
 def _rounded_for_lora(name, module, factors, rounding):
-    """The weight of `module`, merged with the LoRA in the open file `factors`, on the grid of its scales so that the LoRA
-    survives; None where round to nearest keeps it."""
+    """The LoRA-merged weight on its scales' grid, so the LoRA survives; None where round to nearest keeps it."""
     weight, grid = module.weight, _grid(module, rounding)
     A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
     if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
@@ -686,7 +734,10 @@ def _export(args):
         auto_model, auto_proc = _VLMModel, AutoProcessor
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
+    if _register_own_model(args.model):
+        auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    empty = _empty_model(args, auto_model)
     if _export_from_files(args, auto_model):
         try:
             tokenizer = auto_proc.from_pretrained(
@@ -695,7 +746,9 @@ def _export(args):
         except Exception:
             tokenizer = None
     else:
-        tokenizer = _export_loaded(args, auto_model, auto_proc)
+        tokenizer = _export_loaded(args, auto_model, auto_proc, empty)
+    if empty is not None:
+        _refuse_lost_experts(empty, args.out)
     if tokenizer is not None:
         tokenizer.save_pretrained(args.out)
 
@@ -716,7 +769,41 @@ def _export(args):
     )
 
 
-def _export_loaded(args, auto_model, auto_proc):
+def _empty_model(args, auto_model):
+    import torch
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        return None
+    try:
+        config = transformers.AutoConfig.from_pretrained(
+            args.model, trust_remote_code = args.trust_remote_code
+        )
+        with torch.device("meta"):
+            model = auto_model.from_config(config, trust_remote_code = args.trust_remote_code)
+    except Exception:
+        return None
+    _shards().transforms(model)  # llm-compressor changes the table later
+    return model
+
+
+def _refuse_lost_experts(model, out):
+    lost = _shards().lost_experts(model, out)
+    if lost:
+        for path in _shards().model_files(out):
+            os.remove(path)
+        raise RuntimeError(
+            f"Unsloth: Transformers would not find {len(lost)} expert weights in this export, for example {lost[0]}, and "
+            'would fill them with random numbers. The files are deleted. Use save_method = "merged_16bit".'
+        )
+
+
+def _export_loaded(
+    args,
+    auto_model,
+    auto_proc,
+    empty = None,
+):
     """Export with llm-compressor's `oneshot`, which holds the whole model. Returns the tokenizer or processor."""
     import transformers
     from llmcompressor import oneshot
@@ -729,6 +816,8 @@ def _export_loaded(args, auto_model, auto_proc):
         model_type = None
     if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
         raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+    if empty is not None:
+        refuse_unloadable_experts(empty, args.needs_calibration)
     full = _no_room(args.model, args.scheme) if args.or_cpu else None
     if full:
         print(
@@ -837,6 +926,9 @@ def _export_loaded(args, auto_model, auto_proc):
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}
     model.save_pretrained(args.out, save_compressed = True, **save_kwargs)
+    if empty is not None:
+        _shards().names_of_the_source(empty, args.model, args.out)
+        _shards().complete_ignore(empty, args.model, args.out)
     if _has_mtp(getattr(model, "config", None)):
         print(
             "Unsloth: WARNING - this model has MTP / speculative-decoding tensors that are not "

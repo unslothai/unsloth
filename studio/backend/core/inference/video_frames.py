@@ -13,7 +13,6 @@ from typing import Any, Callable, Iterator, Optional
 _SLICE_BYTES = 64 << 20
 # Elements per finiteness slice; keeps the bool temporary at 16 MiB however long the clip.
 _FINITE_SLICE_ELEMS = 16 << 20
-# "0" turns off the in-render NaN / inf refusal; the encoder's check remains.
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
@@ -283,7 +282,7 @@ FINITE_DECODE_LAYER = "video_finite_decode"
 
 @contextlib.contextmanager
 def finite_video_decode(pipe: Any, attrs: "tuple[str, ...]" = ("vae",)) -> Iterator[None]:
-    """vae.decode raises NonFiniteFramesError on NaN / inf, before a pipeline clamp or uint8 conversion can hide it."""
+    """vae.decode raises on NaN / inf before a pipeline clamp or uint8 conversion can hide it."""
     if not nonfinite_check_enabled():
         yield
         return

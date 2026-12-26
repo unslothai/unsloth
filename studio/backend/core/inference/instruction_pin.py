@@ -88,7 +88,7 @@ def _text_of(message: dict) -> str:
         parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
-                # Studio's lines beside a tool's pictures hold file names, not the user's words.
+                # Image notes hold file names, not the user's words.
                 if not _is_image_turn_note(part["text"]):
                     parts.append(part["text"])
         return strip_current_date_update_note("\n".join(parts))
@@ -163,7 +163,6 @@ def pinned_instruction_ids(
     max_tokens: int = PIN_MAX_TOKENS,
     prompt_target: int | None = None,
 ) -> set[int]:
-    """Instructions over max_tokens are skipped whole."""
     if groups <= 0 or not messages:
         return set()
     ceiling = max_tokens

@@ -3467,7 +3467,10 @@ def _offline_quantize_to_fp8(
         elif device_map == "auto" and _one_real_cuda_card():
             # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
             load_kwargs["device_map"] = {"": torch.cuda.current_device()}
-        with sync_load_when_quantizing(qconfig, config), to_host as held:
+        from .onthefly_quant import no_expert_packing
+
+        # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
+        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
@@ -4585,9 +4588,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
     def _unsloth_lora_add(self, x):
-        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
-        term as delta."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
         from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
 
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)

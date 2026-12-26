@@ -121,7 +121,7 @@ test("no project scope is opened where RAG cannot run", () => {
     THREAD_DOCUMENTS_BAR,
     /const watchedProjectId = ragUnavailable \? null : \(threadProjectId \?\? null\);\s*const projectId =\s*ragEnabled && ragSource\.type === "kb" \? null : watchedProjectId;/,
   );
-  // A project is watched beside an active KB too: retrieval adds the project there (#9485).
+  // A project is watched beside a KB too: retrieval adds it there (#9485).
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /watchedProjectId \? \{ type: "project", projectId: watchedProjectId \} : null/,
@@ -160,8 +160,12 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, 1\)/);
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, -1\)/);
   assert.match(USE_RAG_DOCUMENTS, /workElsewhere > 0 \|\|/);
-  // Tied to the job, not the component: leaving the Sources tab does not stop the sync.
-  assert.match(USE_LINKED_FOLDERS, /watchProjectFolderJob\(scopeId, initial\.id\)/);
+  // Tied to the job, not the component: leaving Sources does not stop the sync.
+  // A job already seen with files left holds at once, not after another status read.
+  assert.match(
+    USE_LINKED_FOLDERS,
+    /watchProjectFolderJob\(scopeId, initial\.id, \{\s*background,\s*holdUntilRead: !initial\.background \|\| folderJobHasWorkLeft\(initial\),\s*\}\)/,
+  );
   assert.match(RAG_API, /noteProjectWork\(projectId, 1\)/);
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
@@ -397,7 +401,7 @@ test("dropping the scope clears the flags no request will", () => {
 test("a folder job drops the cached answer before the gate", () => {
   assert.match(
     RAG_API,
-    /announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, -1\);/,
+    /if \(!hold\) announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, hold \? 1 : -1\);/,
   );
 });
 
@@ -491,7 +495,7 @@ test("a failed reconciling refresh is retried before the gate drops", () => {
   assert.match(USE_RAG_DOCUMENTS, /if \(refreshSeq\.current !== requestId\) return true;/);
 });
 
-// The backend starts the job before answering, so the gate is taken before the request.
+// The backend starts the job before answering, so take the gate before the request.
 test("a folder mutation takes the gate before its request", () => {
   assert.match(
     USE_LINKED_FOLDERS,
@@ -517,23 +521,23 @@ test("a folder mutation takes the gate before its request", () => {
 test("a project composer picks up a folder sync already running", () => {
   assert.match(
     RAG_API,
-    /export async function reconcileProjectFolderJobs\(\s*projectId: string,\s*\): Promise<void>/,
+    /export async function reconcileProjectFolderJobs\(\s*projectId: string,[\s\S]{0,80}?\): Promise<void>/,
   );
   assert.match(
     RAG_API,
-    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId\);/,
+    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId, \{\s*background: Boolean\(folder\.lastSyncedAt\),\s*holdUntilRead: lookup\.holds,\s*\}\);/,
   );
   assert.match(
     RAG_API,
-    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) return;[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
+    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) \{\s*return quiet \? undefined : joinFolderLookup\(projectId\);[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
   );
   assert.match(RAG_API, /folderReconcileNotBefore\.delete\(projectId\);/);
 
   assert.match(USE_RAG_DOCUMENTS, /void reconcileProjectFolderJobs\(workScopeId\);/);
-  // The backend schedules auto-sync jobs on its own timer, so one mount-time look misses later ones.
+  // Backend auto-sync starts jobs on its own timer; one look at mount misses later ones.
   assert.match(
     USE_RAG_DOCUMENTS,
-    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
+    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId, \{ quiet: true \}\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
   );
   // The lookup takes a lease before its first await, so the listener must register first.
   assert.match(

@@ -92,7 +92,7 @@ def flux_t5_sequence_length(
         longest = max(t5_token_count(tokenizer, t) for t in texts)
     except Exception:  # noqa: BLE001 - an odd tokenizer only keeps the pipeline default
         return None
-    # Bucketed because each new length recompiles or recaptures CUDA graphs.
+    # Bucketed: each new length recompiles or recaptures CUDA graphs.
     return int(floor) if longest <= int(floor) else int(cap)
 
 

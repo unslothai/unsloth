@@ -4563,6 +4563,7 @@ class FastModel(FastBaseModel):
                         device_map = device_map,
                         variant = kwargs.get("variant"),
                         cache_dir = kwargs.get("cache_dir"),
+                        use_safetensors = kwargs.get("use_safetensors"),
                         code_revision = kwargs.get("code_revision"),
                     )
                 if (

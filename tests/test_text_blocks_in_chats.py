@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chat rows whose content is a list of text blocks, [{"type": "text", "text": ...}]: Llama 3 trained on the printed Python
-list, Qwen's own Qwen3 template on empty turns, and most other templates stopped."""
-
 import copy
 
 import pytest

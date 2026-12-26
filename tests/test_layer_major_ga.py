@@ -45,8 +45,7 @@ def ga(monkeypatch):
     assert mod.run_layer_major is engine.run_layer_major
     # Loading by path breaks a relative import; windows must not be sized against the host's GPU.
     monkeypatch.setattr(mod, "_usable_cuda_bytes", lambda device: 1 << 40)
-    # Patch transformers.Trainer itself, as Unsloth does; monkeypatch restores what was there. From the plain
-    # methods: on a Trainer that an earlier test patched, the patch takes its work as done and `mod` never runs.
+    # From plain methods: an already patched Trainer would skip `mod`.
     for name in ("__init__", "training_step", "get_batch_samples", "train"):
         plain = inspect.unwrap(getattr(transformers.Trainer, name))
         if plain.__name__ == "_unsloth_get_batch_samples":
