@@ -1697,8 +1697,8 @@ def default_video_generation_params(
     return fallback
 
 
-# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py); LTX-2.0 keeps 40 steps there too.
-LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4 here.
+LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 4.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full")

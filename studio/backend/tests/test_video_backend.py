@@ -1778,10 +1778,10 @@ def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
         base_repo = "Lightricks/LTX-2",
         family_override = "ltx-2",
     )
-    assert (status["defaults"]["steps"], status["defaults"]["guidance"]) == (30, 3.0)
+    assert (status["defaults"]["steps"], status["defaults"]["guidance"]) == (30, 4.0)
     backend.generate(prompt = "a fox in the snow", num_frames = 9)
     called = backend._state.pipe.last_kwargs
-    assert (called["num_inference_steps"], called["guidance_scale"]) == (30, 3.0)
+    assert (called["num_inference_steps"], called["guidance_scale"]) == (30, 4.0)
 
 
 def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):

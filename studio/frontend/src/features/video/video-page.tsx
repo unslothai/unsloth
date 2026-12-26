@@ -508,8 +508,8 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
         : id
     ).includes(d.match),
   );
-  // Lightricks' recipe for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
-  if (row?.match === "ltx" && minor === 3) return { steps: 30, guidance: 3 };
+  // Lightricks' 30 steps for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
+  if (row?.match === "ltx" && minor === 3) return { steps: 30, guidance: 4 };
   return row ?? DEFAULT_GEN;
 }
 
