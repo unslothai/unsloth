@@ -446,7 +446,11 @@ def _cut_messages(context: str) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _fit_conversation_context(context: str, limit: int) -> str:
+def _fit_conversation_context(
+    context: str,
+    limit: int,
+    room: int | None = None,
+) -> str:
     cut = _cut_messages(context)
     fitted = _trim_conversation(cut, min(limit, _MAX_CONTEXT_CHARS))
     if cut == context or limit <= _MAX_CONTEXT_CHARS:
@@ -457,7 +461,8 @@ def _fit_conversation_context(context: str, limit: int) -> str:
             turn["content"] = long["content"]
     whole = json.dumps(turns, ensure_ascii = False)
     # The rest of the prompt is counted in characters; dense scripts need more tokens for it.
-    return whole if _prompt_cost(whole) <= limit // 2 else fitted
+    most = limit // 2 if room is None else min(limit // 2, room)
+    return whole if _prompt_cost(whole) <= most else fitted
 
 
 def _trim_conversation(context: str, limit: int) -> str:
@@ -3667,6 +3672,22 @@ class ResearchSupervisor:
             report_scaffold_chars,
             _run_inference_request(run),
         )
+        beside_history = [
+            report_system,
+            language_prompt,
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            evidence_text,
+            synthesis_audit_json,
+            synthesis_state_json,
+        ]
+        report_room = None
+        if window is not None:
+            # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
+            beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
+            report_room = window - _prompt_cost(attachments_block) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
@@ -3677,6 +3698,7 @@ class ResearchSupervisor:
                 + len(synthesis_state_json),
                 _MAX_CONTEXT_PROMPT_COST,
             ),
+            report_room,
         )
         synthesis_messages = [
             {
