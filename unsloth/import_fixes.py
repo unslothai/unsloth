@@ -2480,7 +2480,7 @@ def _unmask_rows_attending_to_nothing(
     q_offset = None,
     kv_offset = 0,
 ):
-    """Opens only the query's own key in empty rows: opening every key would leak future tokens into the loss."""
+    """Open only an empty row's own key, as llama.py's _pad_queries_attend_self: every key would leak future tokens."""
     if mask is None or mask.is_floating_point() or mask.dim() < 2:
         return mask
     import torch

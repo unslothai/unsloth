@@ -2458,7 +2458,7 @@ def get_chat_template(
     tokenizer.chat_template = chat_template
 
 
-    # Return the processor with refreshed copies: vocab edits may have rebuilt the tokenizer and remapped eos.
+    # Refresh the copies models/vision.py put on the processor: vocab edits may have rebuilt the tokenizer and eos.
     if _processor is not None:
         # GGUF export unwraps the processor before it builds the Ollama Modelfile.
         tokenizer._ollama_modelfile = ollama_modelfile

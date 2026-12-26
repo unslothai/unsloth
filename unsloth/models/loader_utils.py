@@ -973,7 +973,7 @@ _SIZE_UNITS = (
 
 
 def _as_bytes(size):
-    """Reproduces accelerate's rules: a failed import here would silently drop the caller's memory cap."""
+    """Copy of accelerate's rules (test_the_local_size_parser_agrees_with_accelerate): a failed import would drop the cap."""
     if isinstance(size, bool):
         return None
     if isinstance(size, int):

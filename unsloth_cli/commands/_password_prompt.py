@@ -9,6 +9,7 @@ import os
 import sys
 from typing import Callable, TextIO
 
+# Keep in sync with MIN_PASSWORD_LENGTH in studio/backend/auth/storage.py, which models/auth.py enforces.
 MIN_PASSWORD_LENGTH = 8
 
 SUPPLIED_PASSWORD_ENV = "UNSLOTH_STUDIO_PASSWORD"
