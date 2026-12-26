@@ -110,6 +110,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
@@ -186,7 +187,6 @@ import {
   ggufCompactionRequestFields,
   localCompactionTrigger,
 } from "../utils/auto-compaction";
-import { sentTokens, withLongerFiles } from "../lib/side-chat";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
 import {
   chatAutoCompactPercent,
@@ -570,6 +570,7 @@ import {
   composeChatInstructions,
   EMPTY_AGENTS_MD,
 } from "../utils/agents-md";
+import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
   createOpenAIContainer,
   listOpenAIContainers,
@@ -775,7 +776,7 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   toolScope?: string;
   side?: {
-    context: () => { role: "user" | "assistant"; content: string }[];
+    context: () => SideChatMessage[];
     messages: () => readonly MessageWithFiles[];
     chat: () => string;
   };
@@ -5155,6 +5156,7 @@ export function createOpenAIStreamAdapter(
       // Side chats are marked temporary too, but their pictures stay in Images.
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
+      if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -5981,7 +5983,9 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
-      const lonePicture = firstLonePicture(survivingMessages, params.checkpoint);
+      const lonePicture = sideContext.some(({ pictures }) => pictures)
+        ? undefined
+        : firstLonePicture(survivingMessages, params.checkpoint);
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -6186,7 +6190,13 @@ export function createOpenAIStreamAdapter(
             (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled),
           mainChat: { threadId: threadOfChatKey(options.side.chat()), messages: mainMessages },
         });
-        outboundMessages = [...withLongerFiles(sideContext, mainMessages, tokens), ...outboundMessages];
+        const seesPictures = imageGateReason === null;
+        const history = withLongerFiles(sideContext, mainMessages, tokens, seesPictures);
+        const firstPictureLeads = /gemma-?4/i.test(params.checkpoint);
+        outboundMessages = [
+          ...sideChatTurns(history, seesPictures, firstPictureLeads),
+          ...outboundMessages,
+        ];
       }
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
@@ -9658,6 +9668,7 @@ export function createOpenAIStreamAdapter(
           ragEnabled ||
           projectRagEnabled ||
           messagesUsePrivateContent(messages) ||
+          sideContext.some(({ pictures }) => pictures) ||
           toolCallParts.some((part) => part.toolName === "search_knowledge_base");
         // This run's values: a chat switch must not make it read another chat's level.
         const toolCallsNeedApproval = confirmToolCalls && permissionMode === "ask";

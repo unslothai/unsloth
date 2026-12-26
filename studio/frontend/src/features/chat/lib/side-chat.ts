@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isMcpToolOnly } from "../api/mcp-image.ts";
 import { toolDetail } from "./activity.ts";
 
 type MessageLike = {
@@ -8,9 +9,17 @@ type MessageLike = {
   content: readonly unknown[];
   attachments?: readonly unknown[];
 };
-type ChatMessage = { role: "user" | "assistant"; content: string };
+type Picture = { name: string; url: string };
+export type SideChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  pictures?: Picture[];
+  /** its picture is the only file of the turn. */
+  lone?: boolean;
+};
 
 export const SIDE_CHAT_HISTORY_CHARS = 48_000;
+const MAX_PICTURES = 8;
 const MIN_PIECE_CHARS = 200;
 const MAX_TOOL_INPUT_CHARS = 500;
 const MAX_TOOL_OUTPUT_CHARS = 1_500;
@@ -55,10 +64,28 @@ function attachmentText(raw: unknown, max: number): string {
   return `(Attached file ${name}${body ? `:\n${body}` : ""})`;
 }
 
+function picturesIn(source: unknown): Picture[] {
+  const { name, content } = source as { name?: string; content?: unknown[] };
+  if (isMcpToolOnly(source)) return [];
+  return (content ?? []).flatMap((part) => {
+    const { type, image } = part as { type: string; image?: string };
+    return type === "image" && !isMcpToolOnly(part) && /^(?:data:|https?:)/i.test(image ?? "")
+      ? [{ name: name || "image", url: image as string }]
+      : [];
+  });
+}
+
+const pictureNames = (pictures: readonly Picture[]) =>
+  pictures.map(({ name }) => `(Attached file ${name})`);
+
+function picturesOf({ role, content, attachments = [] }: MessageLike): Picture[] {
+  return role === "user" ? [{ content }, ...attachments].flatMap(picturesIn) : [];
+}
+
 const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
 
 const filesText = ({ attachments = [] }: MessageLike, fileChars = MAX_ATTACHMENT_CHARS) =>
-  joined(attachments.map((file) => attachmentText(file, fileChars)));
+  joined(attachments.filter((file) => !picturesIn(file).length).map((file) => attachmentText(file, fileChars)));
 
 const typedText = ({ content }: MessageLike) =>
   joined(content.map((part) => textOf([part])[0] ?? toolText(part))).trimEnd();
@@ -71,8 +98,25 @@ function typedLeft(message: MessageLike, usual: string): string {
   const typed = typedText(message);
   if (usual.endsWith(typed)) return typed;
   if (usual.startsWith(files)) return usual.slice(files.length).trimStart();
-  // The typed text can have such a mark of its own, so the first one with only typed text behind it counts.
-  return usual.split(CUT).map((_, index, parts) => parts.slice(index + 1).join(CUT)).find((left) => typed.endsWith(left)) ?? "";
+  // The user's own cut marks may follow the one inserted by cutMiddle.
+  for (let at = usual.indexOf(CUT); at !== -1; at = usual.indexOf(CUT, at + CUT.length)) {
+    const suffix = usual.slice(at + CUT.length);
+    if (typed.endsWith(suffix)) return suffix;
+  }
+  return "";
+}
+
+function sideMessage(message: MessageLike, content: string): SideChatMessage {
+  const pictures = picturesOf(message);
+  const lone =
+    pictures.length === 1 &&
+    (message.attachments ?? []).every((attachment) => picturesIn(attachment).length > 0);
+  return {
+    role: message.role as SideChatMessage["role"],
+    content,
+    ...(pictures.length > 0 ? { pictures } : {}),
+    ...(lone ? { lone } : {}),
+  };
 }
 
 const speaks = ({ role }: MessageLike) =>
@@ -101,20 +145,21 @@ export function sentTokens(value: unknown): number {
 }
 
 export function withLongerFiles(
-  context: ChatMessage[],
+  context: SideChatMessage[],
   messages: readonly MessageLike[],
   tokens: number,
-): ChatMessage[] {
+  seesPictures = false,
+): SideChatMessage[] {
   if (tokens <= 0) return context;
   let best = context;
   let low = 0;
   const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
-  // No real text has over eight characters a token, and counting a huge file freezes the page.
-  let high = Math.min(longest, tokens * 8);
+  if (!longest) return context;
+  let high = Math.floor(Math.min(longest, tokens * 8));
   let chars = high;
   do {
     const history = sideChatHistory(messages, undefined, chars);
-    if (sentTokens(history) <= tokens) [best, low] = [history, chars];
+    if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
     else high = chars;
     chars = Math.floor((low + high) / 2);
   } while (high - low > 200);
@@ -126,8 +171,8 @@ export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
   fileChars?: number,
-): ChatMessage[] {
-  const kept: ChatMessage[] = [];
+): SideChatMessage[] {
+  const kept: SideChatMessage[] = [];
   const lengthened = (message: MessageLike, usual: string) =>
     // Shorter than that, a cut could lose text that is there now.
     fileChars && fileChars >= Math.min(usual.length, MAX_ATTACHMENT_CHARS) && message.attachments?.some((file) => !usual.includes(fileText(file)))
@@ -140,36 +185,67 @@ export function sideChatHistory(
     const message = messages[index];
     if (!speaks(message)) continue;
     const whole = cutMiddle(messageText(message), most);
-    if (!whole) continue;
-    const fits = whole.length <= left;
+    // Any picture may end up as its name.
+    const names = pictureNames(picturesOf(message)).join("\n\n").length;
+    if (!whole && !names) continue;
+    const fits = whole.length + names <= left;
     if (!fits && left < MIN_PIECE_CHARS) break;
-    const usual = cutMiddle(whole, left);
-    left -= usual.length;
+    const usual = cutMiddle(whole, Math.max(left - names, 0));
+    left -= usual.length + names;
     const text = lengthened(message, usual);
+    const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
-    if (next?.role === message.role)
-      next.content = `${text}\n\n${next.content}`;
-    else
-      kept.unshift({
-        role: message.role as ChatMessage["role"],
-        content: text,
-      });
+    if (next?.role === message.role) {
+      next.content = [text, next.content].filter(Boolean).join("\n\n");
+      if (turn.pictures) next.pictures = [...turn.pictures, ...(next.pictures ?? [])];
+      next.lone = false;
+    } else kept.unshift(turn);
     if (!fits) break;
   }
   if (kept[0]?.role === "assistant") {
     const asked = messages
       .slice(0, Math.max(index, 0) + 1)
       .reverse()
-      .find((message) => message.role === "user" && messageText(message));
+      .find(
+        (message) =>
+          message.role === "user" &&
+          (messageText(message) || picturesOf(message).length > 0),
+      );
     if (asked)
-      kept.unshift({
-        role: "user",
-        content: lengthened(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS)),
-      });
+      kept.unshift(sideMessage(asked, lengthened(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS))));
     else kept.shift();
   }
   return kept;
+}
+
+export function sideChatTurns(
+  history: readonly SideChatMessage[],
+  seesPictures: boolean,
+  firstPictureLeads = false,
+) {
+  let room = seesPictures ? MAX_PICTURES : 0;
+  const turns = [...history]
+    .reverse()
+    .map(({ role, content, pictures = [], lone }) => {
+      const named = pictures.slice(0, Math.max(0, pictures.length - room));
+      const shown = pictures.slice(named.length);
+      room -= shown.length;
+      const text = [...pictureNames(named), content]
+        .filter(Boolean)
+        .join("\n\n");
+      return { role, text, shown, lone };
+    })
+    .reverse();
+  const first = turns.find(({ shown }) => shown.length > 0);
+  return turns.map((turn) => {
+    const { role, text, shown, lone } = turn;
+    if (shown.length === 0) return { role, content: text };
+    const words = text ? [{ type: "text" as const, text }] : [];
+    const images = shown.map(({ url }) => ({ type: "image_url" as const, image_url: { url } }));
+    const leads = firstPictureLeads && lone && turn === first;
+    return { role, content: leads ? [...images, ...words] : [...words, ...images] };
+  });
 }
 
 type Repo = {

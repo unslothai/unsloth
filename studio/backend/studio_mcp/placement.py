@@ -53,7 +53,6 @@ def media_knobs(kind: str, **knobs: Optional[str]) -> dict[str, str]:
 
 
 def is_local(model: str) -> bool:
-    # A host path, or the ref:<digest> handle of a local model (API-key callers, checkpoint and export loads): whole, never repo:variant.
     return model_identity.is_local(model)
 
 
@@ -99,16 +98,13 @@ async def listed_gguf(caller: Caller, model: str, variant: Optional[str]) -> Opt
     if model_identity.is_audio_cpp(repo):
         return False
     if repo.startswith("ref:") and variant:
-        # A trained GGUF export's handle carries its quantization; any other ref: the listing decides.
         return True
     if repo.lower().endswith(".gguf"):
         return True
     listing = await _variants(caller, repo)
     if listing is None:
-        # Unsloth Studio could not list it (offline, say): the name is all there is to go on.
         return None
     listing = as_dict(listing)
-    # MLX precision folders come back from the same listing; they never run on llama-server.
     if listing.get("variant_format") == "mlx":
         return False
     return any(isinstance(row, dict) for row in listing.get("variants") or [])
@@ -127,7 +123,6 @@ async def require_cpu_gguf(
         return None
     gguf = await listed_gguf(caller, model, variant)
     if gguf is None and kind != "llm":
-        # A TTS still goes to the CPU; only llama-server needs its layers kept off the GPU too.
         gguf = is_gguf(model, variant)
     if not gguf and kind == "llm" and device == "cpu":
         raise ToolError(CPU_NEEDS_GGUF)
@@ -136,7 +131,6 @@ async def require_cpu_gguf(
     repo, variant = _split(model, variant)
     if gguf and variant and not is_local(repo):
         listing = await _variants(caller, repo)
-        # Only a listing that was read can say the variant is missing.
         if isinstance(listing, dict) and pick_variant(listing, variant) is None:
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     return gguf
@@ -153,16 +147,15 @@ def llm_fields(
 ) -> dict[str, Any]:
     """The /api/inference/load fields for the placement asked for; ``gguf`` says the load runs on llama-server."""
     fields: dict[str, Any] = {}
-    # audio_device is read by native and audio.cpp audio only; a chat GGUF sent it is refused.
+    # Only native and audio.cpp audio read audio_device; a chat GGUF refuses it.
     if kind != "llm" and device is not None:
         fields["audio_device"] = device
     if (device == "cpu" or (device in (None, "auto") and gpu_layers == 0)) and gguf:
-        # No layers, and no speculative drafter, which would put the GPU back to use.
+        # A drafter would put the GPU back to use.
         fields.update(gpu_memory_mode = "manual", gpu_layers = 0, speculative_type = "off")
     elif gpu_layers is not None:
         fields.update(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
     elif device == "gpu":
-        # Sent, so a saved CPU placement does not replace the GPU asked for.
         fields["gpu_memory_mode"] = "auto"
     if alongside is not None:
         fields["alongside"] = alongside
@@ -187,7 +180,6 @@ async def auto_alongside(
     if not cpu or alongside is not None:
         return alongside
     try:
-        # Bounded: a stalled read decides nothing rather than holding the load.
         status = await asyncio.wait_for(try_json(caller, STATUS), READ_S)
     except asyncio.TimeoutError:
         return None
@@ -200,13 +192,12 @@ def llm_placement(answer: Any, device: Optional[str]) -> Optional[Placement]:
     """The device a chat or audio load ended on, from the load answer."""
     answer = as_dict(answer)
     offloaded = integer(answer.get("offloaded_layers"))
-    # What the load reports beats what was asked for.
     if answer.get("audio_device_fallback") == "cpu":
         placed = "cpu"
     elif offloaded is not None:
         placed = "gpu" if offloaded > 0 else "cpu"
     else:
-        # An asked-for GPU is not proof: native audio runs on the CPU when there is no GPU.
+        # Native audio runs on CPU without a GPU, so asking for one proves nothing.
         placed = "cpu" if device == "cpu" else None
     return Placement(device = placed) if placed else None
 
@@ -283,8 +274,6 @@ async def refuse_partial_variant(
     if kind == "stt" or is_local(model) or model_identity.is_audio_cpp(model):
         return
     repo, variant = _split(model, variant)
-    # A chat model is a GGUF when the listing has rows, whatever it is called; an image or video
-    # load uses a GGUF file only for a named variant or a GGUF repo, as load_media does.
     if kind in MEDIA_PROGRESS and not is_gguf(repo, variant):
         return
     row = pick_variant(await _variants(caller, repo), variant)
@@ -292,11 +281,9 @@ async def refuse_partial_variant(
         return
     quant = opt_text(row.get("quant"))
     if kind in MEDIA_PROGRESS:
-        # An image or video load already downloading it (from the Images or Video page) is not refused.
         progress = await try_json(caller, MEDIA_PROGRESS[kind])
         if as_dict(progress).get("phase") not in (None, "ready", "error"):
             return
-    # A download Unsloth Studio manages is waited on before this, never refused.
     state = await try_json(
         caller, "/api/hub/download-status", params = {"repo_id": repo, "gguf_variant": quant}
     )
@@ -316,7 +303,6 @@ def _named(status: Any) -> Optional[str]:
 
 def residents(status: Any, image: Any, video: Any, stt: Any) -> list[SlotModel]:
     status = as_dict(status)
-    # Serving first (the primary leads), then models held in memory behind it.
     chat = dict.fromkeys([*strings(status.get("serving")), *strings(status.get("loaded"))])
     slots = [SlotModel(kind = "llm", model = name) for name in chat]
     for kind, payload in (("image", image), ("video", video)):
@@ -325,12 +311,10 @@ def residents(status: Any, image: Any, video: Any, stt: Any) -> list[SlotModel]:
     for state in as_dict(stt).values():
         if isinstance(state, dict) and opt_text(state.get("loaded_model")):
             slots.append(SlotModel(kind = "stt", model = state["loaded_model"]))
-    # Status repeats the active STT model at its top level for older clients: list each once.
     return list({(slot.kind, slot.model): slot for slot in slots}.values())
 
 
 def _cpu_primary(status: Any) -> bool:
-    # A primary that holds no VRAM gives up the GPU claim, so a media load leaves it alone.
     status = as_dict(status)
     manual = status.get("gpu_memory_mode") == "manual" and status.get("gpu_layers") == 0
     return manual or status.get("audio_device_fallback") == "cpu"
@@ -350,20 +334,17 @@ def predict(
     """(would_evict, would_evict_exact, would_refuse) for one load. Exact under Off; under When they fit and Always, or when the mode is unknown, an upper bound."""
     slot_kind = "llm" if kind in CHAT_KINDS else kind
     if kind == "stt":
-        # A speech-to-text load releases the other engines' models, unless one is transcribing.
         others = [
             s
             for s in slots
             if s.kind == "stt" and not model_identity.same_model(s.model, model, probe = True)
         ]
         return others, not others, False
-    # Local paths keep their case, as the loaders do (an existing relative one too); Hub ids do not.
     same_repo = [
         s
         for s in slots
         if s.kind == slot_kind and model_identity.same_repo(s.model, model, probe = True)
     ]
-    # Resident repo reloads (variant, context, device or build) predicted as new: upper bound.
     exact = not same_repo
     chat = [s for s in slots if s.kind == "llm"]
     media = [s for s in slots if s.kind in ("image", "video")]
@@ -374,31 +355,26 @@ def predict(
             if alongside is not None
             else (mode == "always" and device == "cpu" and bool(chat))
         )
-        # Off replaces the primary and unloads the idle kept models whatever alongside says. A model
-        # only held in memory (not serving) may stay, so with one the prediction is an upper bound.
+        # A held, non-serving model may stay: upper bound.
         if set(strings(as_dict(status).get("loaded"))) - set(
             strings(as_dict(status).get("serving"))
         ):
             exact = False
         off_set = chat + (media if gpu else [])
         upper = [] if joins and not gpu else off_set
-        # Always lets a load replace its own repo, as another file or setting of it.
         same, holders = same_repo, upper
         if joins:
-            # Joining keeps the chat models: only another owner (image, video) can refuse it.
             holders = [s for s in upper if s.kind != "llm"]
     else:
-        # Only another build of the same repo may replace the resident under Always; another model is refused.
+        # Under Always, only another build of the same repo may replace the resident; another model is refused.
         same = same_repo
         held = chat
         if chat and _cpu_primary(status):
             held, exact = chat[1:], False
         elif chat and as_dict(status).get("is_audio") is True:
-            # A native TTS primary on the CPU holds no VRAM, but status does not say where it runs.
             exact = False
         off_set = held + media
         upper = chat + media
-        # A chat model holding no VRAM gave up its GPU claim, so Always does not protect it.
         holders = off_set
     if mode == "off":
         return off_set, exact, False
@@ -406,12 +382,10 @@ def predict(
         return upper, False, False
     if mode == "always":
         return [], False, any(s not in same for s in holders)
-    # Unknown mode (an Unsloth Studio that does not report it): whatever either rule could unload.
     return upper + [s for s in off_set if s not in upper], False, False
 
 
 async def _bounded(caller: Caller, path: str) -> Any:
-    # A stalled read is an unreadable one: the plan then says it is an upper bound.
     try:
         return await asyncio.wait_for(try_json(caller, path), READ_S)
     except asyncio.TimeoutError:
@@ -440,9 +414,7 @@ async def plan_load(
     kv_cache_type: Optional[str] = None,
 ) -> PlanLoadResult:
     if hf_token:
-        # As in load_model: the listing reads it from the header, the plan routes from the body.
         caller = dataclasses.replace(caller, hf_token = hf_token)
-    # The same refusals load_model makes, so a plan is never shown for a load that cannot run.
     where = {
         "device": device,
         "alongside": alongside,
@@ -458,16 +430,13 @@ async def plan_load(
     repo, variant = _split(model, variant)
     rows: list[dict] = []
     row = listing = None
-    # Whether it is a GGUF repo is the listing's answer, not the repo's spelling.
     if kind != "stt" and not (is_local(repo) and repo.lower().endswith(".gguf")):
-        # A failed lookup stays None (unknown), not an empty listing.
         listing = await _variants(caller, repo)
         rows = [r for r in as_dict(listing).get("variants") or [] if isinstance(r, dict)]
         row = pick_variant(listing, variant)
         if variant and row is None and isinstance(listing, dict):
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     if device in (None, "auto") and gpu_layers is not None and kind in CHAT_KINDS:
-        # llama-server honours gpu_layers, so a GGUF load is placed by it: 0 keeps it off the GPU.
         if rows or repo.lower().endswith(".gguf"):
             device = "cpu" if gpu_layers == 0 else "gpu"
     download = est = None
@@ -492,15 +461,12 @@ async def plan_load(
             and opt_text(row.get("filename"))
         ):
             body.update(gguf_filename = row["filename"], model_kind = "gguf")
-        # The plan routes read the Hub token from the body, as the load routes do.
         if caller.hf_token:
             body["hf_token"] = caller.hf_token
-        # The plan load_model would read first, with the same knobs; its refusal is the load's.
         plan = as_dict(await post_plan(caller, MEDIA_PLAN[kind], body, knobs or {}))
         if opt_text(plan.get("incompatible_reason")):
             raise tool_error(plan["incompatible_reason"])
         download = integer(plan.get("total_bytes"))
-    # The estimate prices the default GPU placement, so a CPU load leaves it unknown.
     elif row is not None and row.get("downloaded") is True and device != "cpu":
         estimate = as_dict(
             await _post_json(
@@ -509,7 +475,6 @@ async def plan_load(
                 {
                     "model_path": repo,
                     "gguf_variant": opt_text(row.get("quant")),
-                    # Read from the body, like the plan routes.
                     **({"hf_token": caller.hf_token} if caller.hf_token else {}),
                     **({"cache_type_kv": kv_cache_type} if kv_cache_type else {}),
                     **(
@@ -531,20 +496,14 @@ async def plan_load(
         mode = mode,
         status = status,
         slots = slots,
-        # A local GGUF file is not listed, so whether a projector keeps it on the GPU is unknown.
         has_vision = listing is None or as_dict(listing).get("has_vision") is True,
     )
-    # Unloading another kind's model depends on the load reaching the GPU, which no setting
-    # guarantees: Unsloth Studio may run a load on the CPU (always, without a GPU) and leave the
-    # other slots alone, so such a prediction is an upper bound.
     slot_kind = "llm" if kind in CHAT_KINDS else kind
     unpinned = any(s.kind != slot_kind for s in would_evict)
     unlisted = kind in CHAT_KINDS and listing is None
     reads = (image, video, stt) if kind == "stt" else (status, image, video)
-    # A chat model still loading is not a resident yet, but may be one by the time this load runs.
     loading = bool(strings(as_dict(status).get("loading")))
     if unlisted or unpinned or loading or not all(isinstance(read, dict) for read in reads):
-        # A slot whose status could not be read may hold a model the load would unload.
         exact = False
     return PlanLoadResult(
         model = repo,

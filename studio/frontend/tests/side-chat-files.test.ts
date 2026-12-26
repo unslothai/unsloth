@@ -93,6 +93,23 @@ async function ask({ chat = withFile("lease.pdf", lease), state = {}, checkpoint
   return { text, asUsual: text === sideChatHistory(messages).map(({ content }) => content).join("\n") };
 }
 
+test("a main-chat photo shares the file budget only when sent, and keeps its pixels", async () => {
+  const chat = withFile("lease.pdf", lease);
+  const image = "data:image/png;base64," + "A".repeat(200_000);
+  const picture = { id: "p", type: "image", name: "view.png", content: [{ type: "image", image }] };
+  const document = { id: "lease", type: "document", name: "lease.pdf", content: [{ type: "text", text: lease }] };
+  const turn = { ...chat[0], attachments: [picture, document] };
+  for (const [vision, size, whole] of [[false, 32768, true], [true, 16384, false], [true, 65536, true]] as const) {
+    const { text } = await ask({
+      chat: [turn, chat[1]],
+      state: { loadedIsMultimodal: vision, loadedContextLength: size, models: [{ id: "local", isVision: vision }] },
+    });
+    assert.equal(text.includes(lease), whole);
+    assert.equal(text.includes("view.png"), !vision);
+    assert.equal(JSON.stringify(sent[0].messages).includes(image), vision);
+  }
+});
+
 test("a side chat sends the whole attached file when the model has room for it", async () => {
   for (const loadedContextLength of [16_384, 32_768, 65_536, 262_144])
     assert.ok((await ask({ state: { loadedContextLength } })).text.includes(lease), String(loadedContextLength));

@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel under any trainer's own loss and rollouts (DPO, KTO, ORPO, GRPO, RLOO, custom compute_loss).
-
-models/pp_env.py runs the causal LM loss through a torch schedule. Every other trainer computes its loss from the
-model's output, often of several forwards (policy, reference), and may generate in between. Here the last stage's
-rank, which holds lm_head, runs the trainer's unchanged training step, and the decoder it calls is the pipeline:
-
-- the other ranks of the pipeline serve: they wait for a message (over a gloo group, no GPU sync), run their layers
-  on the micro-batches it describes, and hand the hidden states on. The driver's decoder returns the final hidden
-  states of the whole batch, so the head, the fused losses and the metrics are the one-process code.
-- the hidden states enter the driver's autograd graph through one function. Its backward runs the stages backwards:
-  the last one first, each sending the gradient of what it received.
-- a batch is cut into micro-batches by rows, or a packed row between its documents: all forwards run before the
-  first backward (as GPipe), several stages working at once.
-- generate: Hugging Face's generate runs on the driver, every stage keeps the KV cache of its own layers.
-- at the end of the step the driver's loss and logged metrics go to every rank, whose Trainer loop goes on with the
-  clipping, the optimizer step and the checkpoints of models/pp_env.py."""
+"""Pipeline parallel for any trainer's loss and rollouts: the last stage drives, the other stages serve it."""
 
 from __future__ import annotations
 
@@ -43,13 +28,13 @@ _MIRRORED = (
     "_step",
     "_current_train_step_time",
 )
-# Decoder attributes its CausalLM forward sets for the decoder forward (llama.py), read by the first stage.
+# Decoder attributes its CausalLM forward sets (llama.py), read by the first stage.
 _DECODER_ATTRS = (
     "_has_no_labels",
     "_unsloth_keep_padding_mask",
     "_unsloth_allow_packed_overlength",
 )
-# Say where the documents of a packed row are, in other words than packed_seq_lengths.
+# Restate the document bounds that packed_seq_lengths already gives.
 _PACKED_AGAIN = (
     "cu_seq_lens_q",
     "cu_seq_lens_k",
@@ -59,8 +44,7 @@ _PACKED_AGAIN = (
     "cu_seqlens",
 )
 _WHOLE = ("cache_position",)  # one value for all rows
-# Every micro-batch launches every layer again (about 2 ms of processor time per layer and pass, more on older ones).
-# Below this many multiply-adds in one layer that costs more than the stages gain by overlapping.
+# Multiply-adds in one layer below which launching another micro-batch costs more than overlap gains.
 _PIECE_WORK = 4e10
 _DROPPED = ("return_dict", "output_attentions", "output_hidden_states", "causal_mask", "labels")
 
@@ -71,7 +55,6 @@ def _dist():
 
 
 def driver_of(model):
-    """The PipelineDriver of a model split under a trainer that needs one, else None."""
     if not isinstance(model, torch.nn.Module):
         return None
     from .pp_native import _model_chain
@@ -130,11 +113,7 @@ def _plain(value):
     return False
 
 
-# ------------------------------------------------------------------------------------ micro-batches
-
-
 def _split_sizes(total, parts):
-    """`total` rows in at most `parts` groups of equal size (the last may be smaller)."""
     size = -(-total // max(min(parts, total), 1))
     return [min(size, total - start) for start in range(0, total, size)]
 
@@ -182,8 +161,7 @@ def _tensors(kwargs):
 
 
 def plan_cuts(kwargs, rows, seq, parts):
-    """How a decoder call is cut into micro-batches: ("rows", sizes), ("documents", [(documents, tokens)]) for one
-    packed row, or None when an argument does not say how (the batch runs as one micro-batch)."""
+    """("rows", sizes), ("documents", [(documents, tokens)]) for one packed row, or None: do not cut."""
     try:
         listed = list(_tensors(kwargs))
         if rows > 1:
@@ -208,7 +186,7 @@ def plan_cuts(kwargs, rows, seq, parts):
 
 
 def _document_lengths(kwargs, seq):
-    """The documents of one packed row (their lengths sum to seq), else None."""
+    """The document lengths of one packed row (they sum to seq), else None."""
     if any(
         kwargs.get(k) is not None for k in ("attention_mask", "past_key_values", "prefix_seg_info")
     ):
@@ -229,7 +207,6 @@ def _document_lengths(kwargs, seq):
 
 
 def cut(kwargs, cuts, rows):
-    """The keyword arguments of every micro-batch (plan_cuts)."""
     if cuts is None:
         return [kwargs]
     kind, sizes = cuts
@@ -270,9 +247,6 @@ def _cut_rows(name, value, sizes, rows):
         cols = {k: _cut_rows(name, v, sizes, rows) for k, v in value.items()}
         return [{k: v[i] for k, v in cols.items()} for i in range(len(sizes))]
     return [value] * len(sizes)
-
-
-# ----------------------------------------------------------------------------------------- KV cache
 
 
 def _pipeline_cache_class():
@@ -333,17 +307,12 @@ _CACHE_CLASS = None
 
 
 class _LastHiddenState(tuple):
-    """`hidden_states` of a pipelined decoder: only the last one exists on the driver."""
-
     def __getitem__(self, index):
         if index != -1:
             raise IndexError(
                 "Unsloth: pipeline parallel keeps the hidden states of the last layer only (hidden_states[-1])."
             )
         return super().__getitem__(-1)
-
-
-# ------------------------------------------------------------------------------------------ autograd
 
 
 class _Record:
@@ -367,11 +336,8 @@ class _Pipeline(torch.autograd.Function):
         return (None, None) + (None,) * len(grads)
 
 
-# -------------------------------------------------------------------------------------------- driver
-
-
 class _StageInput:
-    """Stands where a stage after the first would embed the token: the hidden states of the stage before."""
+    """Replaces the embedding on a stage after the first: returns the hidden states of the stage before."""
 
     hidden = None
 
@@ -383,8 +349,6 @@ class _StageInput:
 
 
 class _StageView:
-    """A stage's layers with the parts of a model that a decode step and its CUDA graphs read."""
-
     def modules(self):
         for module in self.held:
             yield from module.modules()
@@ -395,8 +359,6 @@ class _StageView:
 
 
 class _StageGeneration(_decode_graphs.rl_generation):
-    """CUDA-graph decode on this thread, as inside the trainer's rollout on the driver."""
-
     __slots__ = ()
 
 
@@ -434,7 +396,7 @@ class PipelineDriver:
         self.fast_step = False  # every stage has the one-token step in this generate
         self.told_slow = False
         self.view = None
-        self.graphs = None  # the scope of a generate whose decode steps may be captured
+        self.graphs = None
         self.keeper = next(
             (
                 level.__dict__["_unsloth_auto_skip"]
@@ -452,8 +414,7 @@ class PipelineDriver:
             "fast_decode_steps": 0,
         }
         stage.__dict__["_unsloth_driver_stats"] = self.stats
-        # A gloo group per pipeline for the messages, and one over the drivers (the data parallel world the
-        # trainer's own code sees while it runs). Every rank creates all of them, in one order.
+        # Every rank must create all groups, in one order.
         world = [None] * dist.get_world_size()
         dist.all_gather_object(world, list(stage._global_ranks))
         pipelines = sorted({tuple(ranks) for ranks in world})
@@ -463,8 +424,7 @@ class PipelineDriver:
             if dist.get_rank() in ranks:
                 self.control = group
         self.driver_rank = stage._global_ranks[-1]
-        # Tensor parallel peers run one pipeline each over their shards of the same rows, and each of their drivers
-        # runs the trainer's step: a driver's world is the replicas with its own shard.
+        # Tensor parallel peers each run a driver: a driver's world is the replicas with its own shard.
         self.tp_group = None if stage.tp_mesh is None else stage.tp_mesh.get_group()
         shard = 0 if self.tp_group is None else dist.get_rank(self.tp_group)
         placed = [None] * dist.get_world_size()
@@ -482,13 +442,10 @@ class PipelineDriver:
         from .pp_native import _model_chain
         return _model_chain(self.model)
 
-    # ------------------------------------------------------------------------ messages and sessions
-
     def _tell(self, message):
         """The driver's message to its stages; a stage gets it as the return value."""
         if self.broken is not None:
-            # Trainers run a step again after an out of memory error, or go on with a fallback: the other stages still
-            # wait for the tensors of the pass that broke off, so both sides would wait forever.
+            # Trainers may retry after an out of memory error, but the other stages still wait for the broken pass.
             raise RuntimeError(
                 "Unsloth: pipeline parallel cannot go on: a forward or backward broke off on the last stage and the "
                 f"other stages still wait for its tensors. The error was: {self.broken}"
@@ -502,7 +459,6 @@ class PipelineDriver:
 
     @contextlib.contextmanager
     def _one_pass(self):
-        """The driver's part of one forward or backward over the stages: an error in it ends the run."""
         try:
             yield
         except BaseException as error:
@@ -534,8 +490,7 @@ class PipelineDriver:
         ]
 
     def _enter_world(self, default, numbering):
-        """The default process group, and every group's ranks counted in it, so that get_rank(group),
-        get_global_rank and a broadcast's source agree (the tensor parallel group of the last stage)."""
+        """Sets the default group and renumbers every group's ranks, so get_rank(group) and broadcast sources agree."""
         world = _dist().distributed_c10d._world
         world.default_pg = default
         for group, ranks in self._numbered:
@@ -543,8 +498,7 @@ class PipelineDriver:
 
     @contextlib.contextmanager
     def _as_one_process(self):
-        """The trainer's code on the driver sees one process per data parallel replica: accelerate's gathers, its
-        process count (loss scaling) and torch.distributed's default group leave the other stages out."""
+        """The trainer's code on the driver sees one process per data parallel replica (gathers, loss scaling)."""
         from accelerate.state import AcceleratorState, DistributedType, PartialState
 
         values = {
@@ -580,10 +534,9 @@ class PipelineDriver:
                 state.update(old)
 
     def run(self, call):
-        """Every rank: the driver runs `call()` (the trainer's own code), the others serve its model calls. All
-        return the driver's result."""
+        """Call on every rank: the driver runs `call()`, the others serve its model calls; all return its result."""
         if self.active:
-            return call()  # already inside a step
+            return call()
         trainer = self.trainer()
         if not self.is_driver:
             return self._serve(trainer)
@@ -638,8 +591,7 @@ class PipelineDriver:
                 self._drop(message["drop"])
                 self._decode_stage(message)
             elif op == "backward":
-                # Checkpointed layers run again in the backward: in the mode and adapters the driver has now, not
-                # in those of the last forward (a reference forward with the adapters off).
+                # Checkpointed layers run again in the backward: they need the driver's current mode and adapters.
                 self._set_state(message)
                 self._backward_stage(message["number"], None)
             elif op == "kv":
@@ -679,10 +631,7 @@ class PipelineDriver:
         if self.model.training != training:
             self.model.train(training)
 
-    # ------------------------------------------------------------------------------ forward
-
     def run_decoder(self, *args, **kwargs):
-        """The decoder's forward on the driver: the whole batch through all stages."""
         from ._cache_kwarg import CACHE_KWARG_NAMES
 
         if args:
@@ -740,7 +689,7 @@ class PipelineDriver:
             if done is not None:
                 return done
         grad = torch.is_grad_enabled()
-        # A decode step is far too small to cut: one pass through the stages.
+        # A decode step is far too small to cut.
         parts = 1 if use_cache else self._parts(rows * seq)
         # A cached sequence keeps the rows its prefill was cut into.
         if cache is not None and cache.length:
@@ -801,8 +750,7 @@ class PipelineDriver:
         )
 
     def _parts(self, tokens):
-        """Micro-batches of a forward with `tokens` tokens: UNSLOTH_PP_MICROBATCHES when set, else as many as the work
-        in one layer pays for, at most the stage's default. The best count grows with the square root of that work."""
+        """The best micro-batch count grows with the square root of the work in one layer."""
         most = self.stage.n_microbatches
         layout = getattr(self.stage, "env_layout", None)
         if layout is None or layout.microbatches:
@@ -840,8 +788,7 @@ class PipelineDriver:
         return taken
 
     def _embedded_ids(self, embeds):
-        """The token ids a wrapper embedded itself before it called the decoder (its embedding is a stand-in on
-        the driver, which remembers them)."""
+        """The token ids a wrapper embedded itself: the driver's stand-in embedding remembers them."""
         ids = self.parts.embed.__dict__.get("_last_ids")
         if embeds is None or ids is None or tuple(ids.shape) != tuple(embeds.shape[:2]):
             raise NotImplementedError(
@@ -888,8 +835,7 @@ class PipelineDriver:
         message,
         kwargs = None,
     ):
-        """This rank's layers over every micro-batch of the message. The driver returns the decoder's outputs and,
-        per micro-batch, the router logits of all stages (they go straight to the driver)."""
+        """The driver returns the decoder's outputs and, per micro-batch, the router logits of all stages."""
         device = self.stage.device
         rows, seq = message["shape"]
         kwargs = _to(message["kwargs"] if kwargs is None else kwargs, device)
@@ -911,7 +857,7 @@ class PipelineDriver:
             self._real_world(),
         ):
             if grad and self.keeper is not None:
-                # Here, not in a hook on the model's forward: the serving stages never call that one.
+                # Not in a hook on the model's forward: the serving stages never call that one.
                 shape = parts[0].get("input_ids").shape
                 self.keeper.pipeline_pass(len(parts), shape[0], shape)
             for index, part in enumerate(parts):
@@ -944,7 +890,6 @@ class PipelineDriver:
         return outputs, logits
 
     def _own_routers(self, found):
-        """This stage's router logits as float32 [tokens, experts], checked against its layers."""
         moe, stage = self.ctx.moe, self.stage
         want = sum(moe.routers.get(i, 0) for i in range(stage.start, stage.end))
         if len(found) != want:
@@ -955,7 +900,7 @@ class PipelineDriver:
         return [t.float().reshape(-1, moe.num_experts) for t in found]
 
     def _others_routers(self, tokens):
-        """On the driver: the router logits of the earlier stages' layers of one micro-batch, in layer order."""
+        """On the driver: the earlier stages' router logits of one micro-batch, in layer order."""
         moe, out = self.ctx.moe, []
         for rank, (start, end) in zip(self.stage._global_ranks[:-1], self.stage.bounds):
             for _ in range(sum(moe.routers.get(i, 0) for i in range(start, end))):
@@ -981,7 +926,6 @@ class PipelineDriver:
         return held[index]
 
     def _shapes(self, rows, seq, boundary):
-        """Shapes and dtypes of what crosses the stage boundary before layer `boundary`."""
         stage = self.stage
         if stage.carry is None:
             out = [((rows, seq, stage.hidden_size), stage.activation_dtype)]
@@ -1015,10 +959,7 @@ class PipelineDriver:
             out.append((dist.isend(tensor, dst = to, group = self.stage.group), tensor))
         return out
 
-    # ------------------------------------------------------------------------------ backward
-
     def backward(self, number, grads):
-        """Called by autograd on the driver: the backward of one forward through all stages."""
         self.stats["backwards"] += 1
         self._tell(
             {
@@ -1052,8 +993,7 @@ class PipelineDriver:
                         sent += returned
                         into += own
                 else:
-                    # The driver returns a micro-batch's router gradients before that of its hidden states: with
-                    # two stages both come from it, in this order.
+                    # The driver sends router gradients before hidden state ones: with two stages both come from it.
                     into = []
                     for out, source in [(o, self.driver_rank) for o in routers] + [
                         (o, self.next) for o in outputs
@@ -1071,8 +1011,6 @@ class PipelineDriver:
                     sent += self._send(back, self.previous)
             for work, _ in sent:
                 work.wait()
-
-    # ------------------------------------------------------------------------------ generate
 
     def _decode_step(self):
         """Unsloth's one-token step over a list of layers, or None: this model runs its whole forward for a token."""
@@ -1095,8 +1033,7 @@ class PipelineDriver:
         return self.decode_step or None
 
     def _agree_on_decode(self):
-        """Around one generate, on every stage: the one-token step runs on all stages or on none. A stage can have
-        swapped layers (offload_layers) where the others have none."""
+        """The one-token step must run on all stages or on none; layers may be swapped on some stages only."""
         dist = _dist()
         mine = (
             self._decode_step() is not None,
@@ -1161,8 +1098,6 @@ class PipelineDriver:
         return BaseModelOutputWithPast(last_hidden_state = hidden, past_key_values = cache)
 
     def _decode_stage(self, message):
-        """This stage's layers for one token, by the one-process decode step: it gets the hidden states of the stage
-        before where it would embed the token, and on the last stage alone the final norm."""
         dist, stage, device = _dist(), self.stage, self.stage.device
         table = message["table"].to(device, non_blocking = True)
         ids, positions = table[:, :1], table[:, 1:2]
@@ -1208,7 +1143,6 @@ class PipelineDriver:
         return hidden
 
     def _stage_view(self):
-        """This stage's part of the model as the one-process decode step (and its CUDA graphs) reads a model."""
         if self.view is None:
             from unsloth_zoo.hf_utils import dtype_from_config
             from unsloth_zoo.utils import _get_dtype
@@ -1243,21 +1177,20 @@ class PipelineDriver:
         return _generation_plan_len(self.parts.inner, args, kwargs) or 0
 
     def _tell_generation(self, on, plan_len):
-        # Finished caches go now: graphs stay through the training step only when nothing reads their buffers.
+        # Drop finished caches first: graphs stay through training only when nothing reads their buffers.
         drop = self._taken(self.dropped_records), self._taken(self.dropped_caches)
         self._tell({"op": "kv", "on": on, "plan_len": plan_len, "drop": drop})
         self._drop(drop)
         self._generation(on, plan_len)
 
     def _generation(self, on, plan_len):
-        """Around one generate, on every stage: captured decode steps and buffers sized for the whole call."""
         self._watch_kv(on)
         if on:
             self._agree_on_decode()
         if on and plan_len is not None:
             self.graphs = contextlib.ExitStack()
             self.graphs.enter_context(_StageGeneration())
-            # Keeps the padding on the GPU for the whole call. The driver's plan stays as it is.
+            # Keeps the padding on the GPU for the whole call.
             self.graphs.enter_context(_decode_graphs.plan_scope(_decode_graphs.call_plan()))
             _decode_graphs.start_generation(plan_len)
         elif not on and self.graphs is not None:
@@ -1293,7 +1226,6 @@ class PipelineDriver:
         return runs_fast_forward(self.parts.decoder, LlamaModel_fast_forward)
 
     def generate(self, *args, **kwargs):
-        """Hugging Face's generate on the driver over the pipelined decoder."""
         from transformers import GenerationMixin
 
         inner, model = self.parts.inner, self.model
@@ -1347,8 +1279,6 @@ def _hidden(out):
 
 
 class _StagePast:
-    """One micro-batch's keys and values of this stage's layers, in the form its decoder forward takes."""
-
     def __init__(
         self,
         driver,
@@ -1394,7 +1324,6 @@ class _StagePast:
         return self
 
     def advance_fast(self, owned):
-        """After one token by the decode step: `owned` is the keys and values of this stage's layers."""
         self.length += 1
         empty = torch.empty(0, 0, self.length, 0)
         held = iter(owned)
@@ -1404,8 +1333,7 @@ class _StagePast:
 
 
 def _causal_forward(forward, driver):
-    """Unsloth's CausalLM forward for generate: its own cached step runs the layers directly, so the cache is passed
-    to the pipelined decoder beside it and every step takes the full decoder path."""
+    """Passes the cache separately to the pipelined decoder: Unsloth's own cached step runs the layers directly."""
     pipeline_cache = _pipeline_cache_class()
 
     def _forward(
@@ -1448,9 +1376,6 @@ def _causal_forward(forward, driver):
     return _forward
 
 
-# -------------------------------------------------------------------------------------------- trainer
-
-
 def _driver_training_step(
     self,
     model,
@@ -1461,8 +1386,10 @@ def _driver_training_step(
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
     driver = stage.__dict__[_DRIVER]
+    from .int8_lora_stage import settle
     from .pp_env import _note_trained
 
+    settle(self, stage, inputs)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()
@@ -1486,7 +1413,7 @@ def _driver_prediction_step(self, model, inputs, prediction_loss_only, *args, **
 
 
 def install(trainer, stage):
-    """After Trainer.__init__ on every rank: this trainer's steps run through a PipelineDriver."""
+    """Call after Trainer.__init__ on every rank."""
     from .pp_native import _model_chain
 
     driver = PipelineDriver(stage, trainer)
@@ -1510,9 +1437,7 @@ def install(trainer, stage):
         ("prediction_step", _driver_prediction_step),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
-    # Trainer code that runs the model outside a step (DPO's reference log-probabilities of a whole dataset).
-    # Older TRL loops over the batches in get_train_dataloader and calls one of the per batch names; inside a step
-    # they run as they are.
+    # Trainer code that runs the model outside a step, such as DPO's reference log-probabilities.
     for name in (
         "_precompute_ref_logps",
         "compute_ref_log_probs",
