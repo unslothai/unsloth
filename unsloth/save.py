@@ -9997,10 +9997,7 @@ def unsloth_generic_save_pretrained_merged(
     `torch.float32` (or "float32") writes float32 safetensors without rounding the merged
     LoRA delta back to 16 bits; shards are streamed, so peak RAM stays about one tensor.
 
-    `safe_serialization` defaults to safetensors. `None` is stronger than the default `True`: on a host
-    with at most two physical CPUs the default downgrades to a pickle, since safetensors is
-    roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
-    asks for a pickle.
+    `safe_serialization` defaults to safetensors, and `None` means the same. `False` asks for a pickle.
     """
     _assert_export_target_is_not_base_with_lora_layers(self)
     # Inline, builtins only, like unsloth_generic_save's REAP guard, but before the compressed /
@@ -10171,10 +10168,7 @@ def unsloth_generic_push_to_hub_merged(
     `torch.float32` (or "float32") writes float32 safetensors without rounding the merged
     LoRA delta back to 16 bits; shards are streamed, so peak RAM stays about one tensor.
 
-    `safe_serialization` defaults to safetensors. `None` is stronger than the default `True`: on a host
-    with at most two physical CPUs the default downgrades to a pickle, since safetensors is
-    roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
-    asks for a pickle.
+    `safe_serialization` defaults to safetensors, and `None` means the same. `False` asks for a pickle.
     """
     _assert_export_target_is_not_base_with_lora_layers(self)
     # Inline, builtins only, like unsloth_generic_save's REAP guard, but before the compressed /
@@ -11096,6 +11090,14 @@ def _unsloth_save_compressed_tensors(
     # Only the main process installs deps, merges, quantizes and uploads, mirroring the non-PEFT save path; other ranks return at once rather than race on dirs or run pip installs.
     if not is_main_process:
         return None
+    if needs_calibration:
+        import transformers
+
+        from unsloth._compressed_quantize import GPT_OSS_WITH_SAMPLES, gpt_oss_needs_its_stacks
+
+        model_type = getattr(getattr(model, "config", None), "model_type", None)
+        if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
+            raise RuntimeError(GPT_OSS_WITH_SAMPLES)
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
     if _attached_mtp_head(model) is not None:
         # The quantizer reloads through transformers, which drops native MTP tensors.
