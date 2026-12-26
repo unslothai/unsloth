@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Max Memory Usage row against a stubbed estimate API; the row must hide when unavailable."""
-
 import json
 import re
 import sys
@@ -32,14 +30,14 @@ from _playwright_robust import (  # noqa: E402
 
 BASE = os.environ["BASE_URL"]
 NEW = os.environ.get("STUDIO_NEW_PW", "MemEst-NEW-2026!")
-# Attach mode: the model-config scene already rotated the bootstrap password on this server.
+# Attach mode: the model-config scene already rotated the bootstrap password.
 LOGIN_PW = os.environ.get("STUDIO_LOGIN_PW")
 LOGIN_USER = os.environ.get("STUDIO_LOGIN_USER", "unsloth")
 GGUF_REPO = os.environ.get("GGUF_REPO", "unsloth/gemma-3-270m-it-GGUF")
 GGUF_VARIANT = os.environ.get("GGUF_VARIANT", "UD-Q4_K_XL")
-# From GGUF_REPO: a family-name hint can match a non-GGUF sibling first, which has no memory row.
+# A family-name hint can match a non-GGUF sibling first, which has no memory row.
 MODEL_HINT = os.environ.get("STUDIO_MODEL_HINT") or GGUF_REPO.rsplit("/", 1)[-1]
-# Retyping the shown value fires no onChange or re-price, so pick a different value.
+# Retyping the shown value fires no re-price, so pick a different value.
 CTX_CANDIDATES = [
     int(part)
     for part in os.environ.get("STUDIO_CTX_CANDIDATES", "6144,5120,4096,3072,2048,1536").split(",")
@@ -54,7 +52,6 @@ STRICT = os.environ.get("STUDIO_UI_STRICT", "0") == "1"
 PLAYWRIGHT_BROWSER = os.environ.get("STUDIO_PLAYWRIGHT_BROWSER", "chromium").lower()
 PLAYWRIGHT_CHANNEL = os.environ.get("STUDIO_PLAYWRIGHT_CHANNEL") or None
 WALL_TIMEOUT_S = float(os.environ.get("STUDIO_UI_WALL_TIMEOUT_S", "600"))
-# The hook debounces at 250ms; this is the "never coming" bound.
 ESTIMATE_WAIT_MS = int(os.environ.get("STUDIO_UI_ESTIMATE_WAIT_MS", "20000"))
 STEP_BUDGET_S = step_budget_s(max(180.0, 4 * ESTIMATE_WAIT_MS / 1000 + 60))
 NO_STEP_CEILING = 0
@@ -62,7 +59,7 @@ NO_STEP_CEILING = 0
 TRANSCRIPT_NAME = "memory-estimate-exchanges.json"
 
 GIB = 1024**3
-# Quarter-GiB values are exact, so formatBytesGiB's toFixed(2) output is predictable.
+# Quarter-GiB values are exact, so toFixed(2) output is predictable.
 STUB_WEIGHTS_BYTES = int(3.25 * GIB)
 STUB_KV_BYTES = int(1.50 * GIB)
 STUB_COMPUTE_BYTES = int(0.75 * GIB)
@@ -73,7 +70,7 @@ STUB_GPU_LAYERS = 12
 
 
 def _gib(num_bytes: int) -> str:
-    """Mirrors formatBytesGiB in lib/memory/format.ts; its label is GiB, not GB, and is asserted."""
+    """Mirrors formatBytesGiB in lib/memory/format.ts."""
     return f"{num_bytes / GIB:.2f} GiB"
 
 
@@ -106,12 +103,10 @@ def soft_fail(m: str) -> None:
 
 
 def runtime_warn(m: str) -> None:
-    """Warn about a genuinely-optional check that STRICT does not gate."""
     info(f"WARN (runtime): {m}")
 
 
 def _count(loc) -> int:
-    """Returns 0 on no match; a raise is reported apart, since a closed page is not a missing selector."""
     try:
         return loc.count()
     except Exception as exc:
@@ -120,9 +115,7 @@ def _count(loc) -> int:
 
 
 def _login_token_via_api(base: str, user: str, pw: str) -> str:
-    """POST /api/auth/login -> access_token (attach-mode helper, stdlib only)."""
     import urllib.request
-
     req = urllib.request.Request(
         f"{base}/api/auth/login",
         data = json.dumps({"username": user, "password": pw}).encode(),
@@ -133,7 +126,6 @@ def _login_token_via_api(base: str, user: str, pw: str) -> str:
         return json.loads(r.read().decode())["access_token"]
 
 
-# The stubbed endpoint: `_mode` decides what the NEXT call answers; every call is recorded.
 _mode = ["available"]
 exchanges: list[dict] = []
 
@@ -161,7 +153,6 @@ UNAVAILABLE_BODY = {
 
 
 def _available_body(request_payload: dict) -> dict:
-    """Echoes n_ctx, cache dtype and slot count from the request, so the KV note proves a round trip."""
     raw_ctx = request_payload.get("n_ctx")
     n_ctx = int(raw_ctx) if isinstance(raw_ctx, (int, float)) and raw_ctx else 0
     raw_parallel = request_payload.get("n_parallel")
@@ -229,7 +220,6 @@ def _handle_estimate(route) -> None:
 
 
 def write_transcript() -> None:
-    """The recorded API exchange, in the artifact directory the sibling scenes use."""
     try:
         (ART / TRANSCRIPT_NAME).write_text(
             json.dumps(
@@ -429,7 +419,7 @@ with sync_playwright() as p:
             page.locator(TRIGGER).first.click()
             popover = page.locator(POPOVER).first
             popover.wait_for(state = "visible", timeout = 30_000)
-            # A loaded model opens the picker collapsed to its own row: no tabs, search or rows.
+            # A loaded model opens the picker collapsed to its own row.
             expand_collapsed_model_picker(popover)
         popover.wait_for(state = "visible", timeout = 30_000)
         return popover
@@ -442,7 +432,7 @@ with sync_playwright() as p:
             pass
 
     def reveal_on_device_row(popover, hint):
-        """Reveal the row unclicked; clicking a single-quant row closes the picker and gear."""
+        """Do not click: clicking a single-quant row closes the picker and gear."""
         od = page.get_by_role("tab", name = "On Device").first
         if _count(od):
             od.click()
@@ -495,8 +485,7 @@ with sync_playwright() as p:
         quant = None,
         timeout_ms = SOLE_QUANT_SETTLE_MS,
     ):
-        # The gear is a sibling of the row. Anchor the quant at the end, or F16 matches BF16.
-        # The header picker says "Inference settings", the composer picker "Run settings".
+        # Anchor the quant at the end, or F16 matches BF16.
         pattern = f"^(?:Inference|Run) settings for .*{re.escape(hint)}"
         if quant:
             pattern += f".* {re.escape(quant)}$"
@@ -508,7 +497,6 @@ with sync_playwright() as p:
         return gear
 
     def config_is_open(popover):
-        """Back is unique to the config page and always rendered inside the picker."""
         return _count(popover.get_by_role("button", name = "Back to model list")) > 0
 
     def open_config(popover, hint):
@@ -520,7 +508,7 @@ with sync_playwright() as p:
         if gear is None:
             gear = row_gear(popover, hint)
         if gear is None:
-            # Clicking a collapsed sole-quant row loads it and closes the picker, so reopen and retry.
+            # Clicking a collapsed sole-quant row loads it and closes the picker, so reopen.
             if select_on_device_row(popover, hint) is None:
                 diagnose("no-row-gear", f"Inference settings for ...{hint}")
                 return None
@@ -557,13 +545,11 @@ with sync_playwright() as p:
         loc = popover.locator(f'input[aria-label="{RUN_SETTINGS_CONTEXT_LABEL}"]').first
         return loc if _count(loc) else None
 
-    # Row helpers anchor on the toggle button: its parent is the header, aria-controls names the breakdown.
     ESTIMATE_LABEL = re.compile(r"Max Memory Usage", re.I)
-    # The picker keeps a hidden copy of the panel mounted, so take the first match actually on screen.
+    # The picker keeps a hidden copy of the panel mounted.
     _match_note: list[str] = []
 
     def _first_visible(loc, label: str):
-        """The first on-screen match of `loc`, or None. Never raises."""
         try:
             total = loc.count()
         except Exception:
@@ -581,7 +567,6 @@ with sync_playwright() as p:
         return None
 
     def estimate_button():
-        """Role lookup first, proving screen-reader reach; markup text is a fallback."""
         found = _first_visible(page.get_by_role("button", name = ESTIMATE_LABEL), "role=button")
         if found is not None:
             return found
@@ -590,7 +575,6 @@ with sync_playwright() as p:
     def estimate_visible() -> bool:
         return estimate_button() is not None
 
-    # After one miss, later waits answer at once instead of spending the same 20 s again.
     _row_never_rendered = [False]
 
     def wait_for_row(present: bool, timeout_ms: int = ESTIMATE_WAIT_MS) -> bool:
@@ -605,7 +589,6 @@ with sync_playwright() as p:
         return estimate_visible() == present
 
     def _readable(raw: str | None) -> str:
-        """Maps U+00A0 to plain spaces so each caption matches how it looks, not how it is encoded."""
         return (raw or "").replace(" ", " ").strip()
 
     def header_text() -> str:
@@ -642,7 +625,6 @@ with sync_playwright() as p:
         since: int,
         timeout_ms: int = ESTIMATE_WAIT_MS,
     ):
-        """Reads the recorded transcript, not expect_request, as gates check what was asked."""
         deadline = time.monotonic() + timeout_ms / 1000
         while time.monotonic() < deadline:
             for record in exchanges[since:]:
@@ -657,8 +639,6 @@ with sync_playwright() as p:
     _used_contexts: set[int] = set()
 
     def reprice(popover, label: str):
-        """Picks a Context Length different from the shown one; the panel does not re-price the same
-        value."""
         box = context_input(popover)
         if box is None:
             fail(f"{label}: the Context Length control is not in the run-settings panel")
@@ -728,7 +708,6 @@ with sync_playwright() as p:
         )
         return None, None
 
-    # 1. Open run-settings for the GGUF and prove the row is there (HARD).
     step("open run-settings for the GGUF target")
     popover = open_picker()
     shoot("02-picker-open")
@@ -754,7 +733,6 @@ with sync_playwright() as p:
     else:
         info("OK row: Max Memory Usage rendered for the GGUF target")
         if "role=button" not in _match_note:
-            # Found only by the structural locator: not reachable by role, hidden or misnamed; cause unproven.
             runtime_warn(
                 "the row was found only by markup, not by role=button: a screen "
                 "reader would not announce this toggle"
@@ -766,7 +744,6 @@ with sync_playwright() as p:
             "screen can be attributed to the estimate at all"
         )
 
-    # 2. The request carries the load settings and a changed control re-prices (HARD).
     step("the Context Length on screen reaches the estimate request")
     priced_ctx, priced = reprice(popover, "context reaches the request")
     if priced is not None:
@@ -797,7 +774,6 @@ with sync_playwright() as p:
                 f"may have collapsed onto a different variant"
             )
 
-    # 3. The stubbed numbers are on screen (HARD).
     step("the row displays the numbers the endpoint returned")
     if not wait_for_row(True):
         fail("the row is gone after the re-price, so its figures cannot be read")
@@ -862,7 +838,6 @@ with sync_playwright() as p:
                     )
                 else:
                     info(f"OK breakdown: {label} = {value}")
-            # The KV note is built from the response's context and cache dtype; the stub echoes the request.
             if priced is not None and priced_ctx is not None:
                 echoed = f"{priced_ctx:,} tokens"
                 if echoed not in detail:
@@ -882,7 +857,6 @@ with sync_playwright() as p:
                 info(f"OK breakdown: placement note {layers_note!r}")
         shoot("05-row-expanded")
 
-    # 4. An unavailable estimate hides the row (HARD).
     step("available:false hides the row")
     _mode[0] = "unavailable"
     _unavailable_ctx, unavailable_record = reprice(popover, "available:false hides the row")
@@ -900,7 +874,6 @@ with sync_playwright() as p:
         )
     shoot("06-unavailable")
 
-    # 5. Restoring the available response brings the row back (HARD).
     step("restoring an available estimate brings the row back")
     _mode[0] = "available"
     restored_ctx, restored = reprice(popover, "restoring brings the row back")
@@ -929,7 +902,7 @@ with sync_playwright() as p:
         )
     shoot("07-restored")
 
-    # 6. A 404 also hides it (HARD). Must be last: after one non-OK answer the panel never re-prices again.
+    # Must be last: after one non-OK answer the panel never re-prices again.
     step("HTTP 404 hides the row")
     _mode[0] = "http404"
     _not_found_ctx, not_found_record = reprice(popover, "404 hides the row")

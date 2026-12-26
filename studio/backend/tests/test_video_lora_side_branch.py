@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video LoRAs as an unmerged side branch: base weights untouched (bf16 or hosted int8 ConvRot codes), the
-forward is base(x) + (x A^T) B^T with the files' scales folded into B, stacked adapters sum, nothing half-attached."""
-
 from __future__ import annotations
 
 import pytest
@@ -83,7 +80,6 @@ def test_side_branch_forward_is_base_plus_low_rank(tmp_path, quantized):
         assert torch.allclose(got, want, atol = 2e-2, rtol = 2e-2), n
         assert layer.lora_A[video_lora.SIDE_BRANCH_ADAPTER].weight.dtype == torch.bfloat16
     if quantized:
-        # the hosted codes are never rewritten
         assert torch.equal(codes, net.transformer_blocks[0].attn.to_k.get_base_layer().weight.qdata)
     assert getattr(net, video_lora.LORAS_BAKED_ATTR) is True
 
@@ -133,7 +129,7 @@ def test_switch_is_h3_only_and_on_by_default(monkeypatch):
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
     assert video_lora.side_branch_enabled(H3Fam)
     assert not video_lora.side_branch_enabled(Wan)
-    # the hosted codes are never rewritten, so an unset precision keeps the hosted pick and int8 is no longer refused
+    # An unset precision keeps the hosted pick, since the side branch never rewrites its codes.
     assert video_lora.dense_transformer_quant(H3Fam, None, loras) is None
     assert video_lora.load_refusal(H3Fam, "pipeline", "int8", loras) is None
     monkeypatch.setenv(video_lora.SIDE_BRANCH_ENV, "0")
@@ -155,8 +151,7 @@ def test_side_branch_reaches_through_the_small_m_pad_wrapper(tmp_path):
 
 
 def test_hosted_fp8_is_refused_before_the_load(monkeypatch):
-    # On Ampere the hosted fp8 denoiser becomes stored-fp8 native layers (not nn.Linear), which the side branch
-    # cannot wrap, so the pick is refused up front instead of failing on every projection after the load.
+    # On Ampere hosted fp8 loads as native non-nn.Linear layers, which the side branch cannot wrap.
     class H3Fam:
         name, label, modular_workflow = "minimax-h3", "MiniMax-H3", "fl2va"
 
@@ -196,8 +191,7 @@ def test_side_branch_refuses_a_non_linear_layer(tmp_path):
     ],
 )
 def test_modulation_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
-    # The hosted int8 H3 denoiser is the pruned-modulation (curve) form: adaln_proj / norm_out take 8 inputs, not
-    # 2688, and the time embedder is replaced, so an adapter on those layers cannot ride on it.
+    # Hosted int8 H3 is pruned-modulation (adaln_proj/norm_out take 8 inputs, not 2688).
     class H3Fam:
         name, label, modular_workflow = "minimax-h3", "MiniMax-H3", "fl2va"
 
@@ -259,7 +253,6 @@ def _hub(
     *,
     offline = False,
 ):
-    """A Hub whose repos hold one LoRA each: ``{repo: file or exception}``; ``cached``: ``{repo: older file on disk}``."""
     import types
 
     import huggingface_hub
@@ -355,8 +348,6 @@ def _resolve_to(monkeypatch, path):
 
 
 def test_plan_pins_the_released_denoiser_for_a_modulation_lora(tmp_path, monkeypatch):
-    # Planned before the denoiser shards: an adaln_proj LoRA with precision unset must stage the released bf16
-    # shards, not the hosted int8 checkpoint the assembly would then abandon.
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
     seen = _resolve_to(monkeypatch, _modulation_file(tmp_path))
     loras = [("x", 1.0)]
@@ -376,7 +367,6 @@ def test_plan_keeps_the_int8_pick_for_an_attention_lora(tmp_path, monkeypatch):
 
 
 def test_plan_without_a_hub_answer_stages_the_released_denoiser(monkeypatch):
-    # Neither a header nor a cached copy: the targets are unknown, and the released denoiser takes them all.
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
     _hub(monkeypatch, {"me/style": ConnectionError("no route")})
     loras = [("me/style", 1.0)]
@@ -461,7 +451,6 @@ def test_plan_judges_the_file_on_the_hub_not_an_older_copy(tmp_path, monkeypatch
     _hub(monkeypatch, {"me/style": new}, cached = {"me/style": old})
     planned = video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None)
     assert planned == ("none" if now_modulates else None)
-    # No answer: the copy on disk is what the load takes too.
     _hub(monkeypatch, {"me/style": ConnectionError("no route")}, cached = {"me/style": old})
     planned = video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None)
     assert planned == (None if now_modulates else "none")
@@ -512,7 +501,6 @@ def test_repeated_plans_do_not_pile_up_readers_of_a_stalled_hub(monkeypatch):
         assert len(asked) == 2
     finally:
         release.set()
-    # The slots come back once the stalled readers end.
     assert video_lora._HUB_PLAN_READERS.acquire(timeout = 30)
     assert video_lora._HUB_PLAN_READERS.acquire(timeout = 30)
 
@@ -520,7 +508,6 @@ def test_repeated_plans_do_not_pile_up_readers_of_a_stalled_hub(monkeypatch):
 @pytest.mark.parametrize("quant", [None, "int8"])
 @pytest.mark.parametrize("kind", ["GatedRepoError", "RepositoryNotFoundError"])
 def test_plan_and_load_stop_at_a_lora_they_may_not_read(monkeypatch, kind, quant):
-    # Before the denoiser's download, which such a load could never use.
     from core.inference.diffusion_lora import LoraSelectionError
 
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
@@ -534,7 +521,7 @@ def test_plan_and_load_stop_at_a_lora_they_may_not_read(monkeypatch, kind, quant
 
 
 def test_a_load_keeps_the_denoiser_it_planned_with_its_loras(tmp_path, monkeypatch):
-    """The download already left the released shards out, so the load must not decide a second time."""
+    """The download already left the released shards out, so the load must not decide again."""
     pytest.importorskip("diffusers")
     from core.inference import video as video_mod
 

@@ -284,8 +284,7 @@ def test_compiled_step_has_no_setdefault_breaks(monkeypatch):
 
 
 def test_compiled_step_never_builds_the_reply_queue(monkeypatch):
-    # The overlap queue only serves the row-shard path, which a compiled step skips; Dynamo on torch 2.10 / 2.11
-    # fails fullgraph tracing its empty flush.
+    # Dynamo on torch 2.10/2.11 fails this flush.
     monkeypatch.delenv("UNSLOTH_MUON_FSDP2_OVERLAP", raising = False)
 
     class Refused(list):

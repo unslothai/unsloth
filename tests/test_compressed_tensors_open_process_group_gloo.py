@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An NVFP4 / FP8 checkpoint loads when a process group is already open, as it is under FSDP2: compressed-tensors >= 0.17
-then compresses each layer on one rank and broadcasts it, which stops on a model that is still on the meta device."""
+"""compressed-tensors >= 0.17 broadcasts under an open process group, which fails on meta tensors."""
 
 import json
 import os

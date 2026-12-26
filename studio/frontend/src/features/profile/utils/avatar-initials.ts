@@ -7,7 +7,6 @@ export function initialsFromName(name: string): string {
   return trimmed[0]!.toUpperCase();
 }
 
-/** Uses --control-accent so the avatar follows the palette and any custom accent. */
 export function avatarBgStyle(): { backgroundColor: string; color: string } {
   return {
     backgroundColor: "var(--control-accent, #17b88b)",

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""SDPA standing in for xformers inside a compiled block keeps cuDNN attention off.
-
-torch 2.13+ on SM100 picks cuDNN attention for plain causal SDPA, and cuDNN builds a new plan for
-every new sequence length: padded training batches of varying length stalled every step (Llama-3.2-1B
-LoRA on B200: 439 ms median step compiled vs 227 ms stock). xformers itself runs flash there.
-"""
+"""cuDNN SDPA (torch 2.13+, SM100) replans per new sequence length: stays off."""
 
 import pytest
 import torch
@@ -36,7 +31,7 @@ def test_rerouted_sdpa_disables_cudnn_only(monkeypatch):
     ad._rerouted_sdpa(q, q, q, is_causal = True)
     ad.scaled_dot_product_attention(q, q, q, is_causal = True)
     assert seen[0] == (False, True, True, True)
-    assert seen[1][0] == before  # the plain path is untouched
+    assert seen[1][0] == before
     assert torch.backends.cuda.cudnn_sdp_enabled() == before
 
 

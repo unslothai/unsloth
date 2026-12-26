@@ -1,28 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Composited-canvas tiled decode for VAEs that tile like diffusers' MiniMax-H3 VAEs (``_split_tiles`` lays the
-tiles, ``_blend`` ramps the overlaps, ``_stitch_tiles`` joins them, each tile is ``decoder(post_quant_conv(tile))``):
-the H3-Image ``_decode`` and the H3 video ``_decode_clip``.
-
-The stock stitch blends every tile with its RAW upper and left neighbours, so where four tiles meet the earlier blends
-are overwritten (a constant 0 / 1 / 2 / 3 grid reads 2.0 at an interior corner pixel that belongs to tile 0). Here
-every tile is added into one preallocated output with the separable stock ramps (same formula, same dtype as
-``_blend``): a normalised overlap-add. Outside the four-tile corners that is bit-identical to the stock stitch; in
-them it is the overlap-add the ramps describe.
-
-Levers, each with its own switch (``0`` turns it off):
-- canvas: ``UNSLOTH_DIFFUSION_VAE_CANVAS`` (off = the stock stitch);
-- tile batch: ``UNSLOTH_DIFFUSION_VAE_TILE_BATCH`` (several equal tiles per decoder call, sized from free VRAM;
-  ``N`` forces N);
-- tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
-  streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
-  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
-  Windows ROCm takes none unless forced);
-- half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
-  scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
-  in fp32 and keeps fp32 for the load).
-"""
+"""Tiled VAE decode as a normalised overlap-add; the stock MiniMax-H3 stitch is wrong where four tiles meet."""
 
 from __future__ import annotations
 
@@ -58,9 +37,9 @@ GRAPH_REPLICAS = (1, 2, 4)
 GRAPH_REPLICAS_ROCM = (1,)
 # A graph arm must beat eager by this fraction; between graph arms within it, fewer replicas win.
 GRAPH_MARGIN = 0.02
-# Timed decoder calls per race arm (at least one per replica); eager also gets one untimed warm-up call first.
+# Timed decoder calls per race arm (at least one per replica); eager also gets an untimed warm-up.
 GRAPH_RACE_CALLS = 3
-# Kept graph pools (one per replica, reserved between renders): at most this many bytes or this share of the card.
+# Kept graph pools stay reserved between renders: cap in bytes and as a share of the card.
 GRAPH_POOL_MAX_BYTES = 1 << 30
 GRAPH_POOL_MAX_FRACTION = 0.04
 
@@ -117,7 +96,7 @@ def _source_sha(fn: Any) -> Optional[str]:
 
 
 def stock_tiling(vae: Any) -> bool:
-    """Whether the VAE has stock MiniMax tiling; instance overrides and edited sources do not."""
+    """Instance overrides and edited sources do not count as stock tiling."""
     cls = type(vae)
     if not all(
         callable(getattr(cls, n, None)) for n in ("_split_tiles", "_blend", "_stitch_tiles")
@@ -131,8 +110,7 @@ def stock_tiling(vae: Any) -> bool:
 
 
 def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int) -> bool:
-    """The layout the canvas handles: latent-aligned tiles from 0 to ``total``, each next tile starting where the
-    previous one's trailing overlap begins and all overlaps positive."""
+    """Requires latent-aligned tiles covering 0 to total, each starting where the previous overlap begins."""
     n = len(starts)
     if n == 0 or len(lengths) != n or len(overlaps) != n - 1:
         return False
@@ -150,8 +128,7 @@ def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int)
 
 
 def axis_ramps(lengths: list, overlaps: list, dtype: Any, device: Any) -> list:
-    """Per-tile weights along one axis with the stock ``_blend`` ramps: the incoming tile ``p / E``, the outgoing
-    ``1 - p / E`` (computed exactly as ``_blend`` does, in the tile dtype), 1 elsewhere."""
+    """Stock _blend ramps in the tile dtype: incoming tile p / E, outgoing 1 - p / E, 1 elsewhere."""
     import torch
 
     out = []
@@ -233,7 +210,6 @@ class Canvas:
 
 
 def oracle_stitch(tiles: list, y: tuple, x: tuple) -> Any:
-    """Reference overlap-add of a full tile grid (tests, benches): ``Canvas`` over ``tiles[i][j]``."""
     first = tiles[0][0]
     ys, ylen, _ = y
     xs, xlen, _ = x
@@ -245,7 +221,6 @@ def oracle_stitch(tiles: list, y: tuple, x: tuple) -> Any:
 
 
 def layout(vae: Any, z: Any) -> Optional[tuple]:
-    """Per-axis tile splits and ratio in pixels for z; None if the canvas does not cover it."""
     ratio = int(vae.spatial_compression_ratio)
     height = z.shape[-2] * ratio
     width = z.shape[-1] * ratio
@@ -257,7 +232,7 @@ def layout(vae: Any, z: Any) -> Optional[tuple]:
 
 
 def _decoder_tile_bytes(vae: Any, tile: Any) -> int:
-    """Working set of one tile through a ViT decoder: the widest per-token activation (fp32) a few times over."""
+    """Estimated bytes for one ViT decoder tile: the widest per-token activation (fp32) a few times over."""
     decoder = getattr(vae, "decoder", None)
     blocks = getattr(decoder, "transformer_blocks", None)
     try:
@@ -298,7 +273,7 @@ def tile_batch_size(vae: Any, tile: Any, count: int) -> int:
         return 1
     per = _decoder_tile_bytes(vae, tile) * max(1, int(tile.shape[0]))
     fit = int(free * TILE_BATCH_FREE_FRACTION // max(1, per))
-    # The last size that fit stays while it still fits: a steady size keeps one race / recording per tile shape.
+    # Keep the last size while it fits: a steady size keeps one race / recording per tile shape.
     sizes = vae.__dict__.setdefault("_unsloth_canvas_batches", {})
     key = (tuple(tile.shape), count)
     kept = sizes.get(key)
@@ -334,7 +309,7 @@ class _Replica:
     __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
 
 
-# Live TileGraphs: their private pools stay reserved, so _graph_held_cache_bytes must not credit them as reusable.
+# Live graphs' private pools stay reserved: _graph_held_cache_bytes must not credit them as reusable.
 _LIVE_TILE_GRAPHS: "weakref.WeakSet" = weakref.WeakSet()
 
 
@@ -347,8 +322,7 @@ def _device_index(device: Any) -> Optional[int]:
 
 
 def tile_graph_pool_free_bytes(device: Optional[int] = None) -> int:
-    """Unused bytes in live tile-graph private pools on ``device`` (all when None); over-counts if segments are
-    unreadable, which only makes a guard stricter."""
+    """Over-counts if segments are unreadable, which only makes a guard stricter."""
     pools: set = set()
     recorded = 0
     for graphs in tuple(_LIVE_TILE_GRAPHS):
@@ -378,9 +352,7 @@ def tile_graph_pool_free_bytes(device: Optional[int] = None) -> int:
 
 
 class TileGraphs:
-    """CUDA graphs of ``fn`` at one input shape: replica ``r`` owns a stream, a private pool, its static input and
-    output. ``launch`` copies the group in and replays on the replica's stream; the caller's stream waits for it,
-    reads the output, then ``release`` lets the replica be reused."""
+    """Each replica owns a stream, pool and static input/output; call release after reading launch's output."""
 
     def __init__(self, fn: Any, shape: tuple, dtype: Any, device: Any) -> None:
         self.fn, self.shape, self.dtype, self.device = fn, tuple(shape), dtype, device
@@ -399,8 +371,7 @@ class TileGraphs:
         sample: Any,
         reference: Any = None,
     ) -> Optional[bool]:
-        """Capture replicas up to ``n``; each new one is replayed on ``sample`` and must equal ``reference``
-        (the eager output of the same input) bit for bit. None: refused for now, nothing recorded."""
+        """Each new replica must equal the eager reference bit for bit. None: refused for now, nothing recorded."""
         import torch
 
         from .diffusion_cuda_graph import (
@@ -429,7 +400,7 @@ class TileGraphs:
                     self.fn(static_in)
                 stream.synchronize()
                 graph = torch.cuda.CUDAGraph()
-                # A private pool per replica: replicas replay concurrently, so they must not share memory.
+                # Replicas replay concurrently, so they must not share a memory pool.
                 pool = torch.cuda.graph_pool_handle()
                 with torch.cuda.stream(stream), _capturing():
                     own_stream = stream if capture_stream_idle(stream) else None
@@ -461,13 +432,11 @@ class TileGraphs:
                         raise RuntimeError("graph replay differs from the eager decode")
                 self.replicas.append(rep)
             except CaptureRefused:
-                # Another thread is recording, or replica work did not drain: nothing recorded, retry later.
+                # Another thread is recording, or replica work did not drain: retry later.
                 return None
             except Exception as exc:  # noqa: BLE001 - the decode stays eager
                 if "already recording" not in str(exc):
-                    settle_after_failed_capture(
-                        self.device
-                    )  # before the eager decode, as GraphedForward
+                    settle_after_failed_capture(self.device)
                 self.failed = f"{type(exc).__name__}: {exc}"[:200]
                 self.drop()
                 return False
@@ -509,9 +478,7 @@ class TileGraphs:
 
 
 class _Race:
-    """In-place race of eager vs graph arms over real decoder calls, carried across decodes until decided. An arm is
-    timed per run of consecutive calls (replicas overlap, so one call's own interval undercounts them): run time over
-    run calls."""
+    """Arms are timed per run of consecutive calls: replicas overlap, so one call's interval undercounts."""
 
     def __init__(
         self,
@@ -539,7 +506,6 @@ class _Race:
         return self.calls[arm] + sum(1 for a, _s, _e in self.pending if a == arm)
 
     def skip(self, arm: int) -> None:
-        """An arm that cannot run (its pool would pass the cap): never picked."""
         self.calls[arm] = self.needed(arm)
         self.ms[arm] = float("inf")
 
@@ -547,7 +513,7 @@ class _Race:
         if self.decided is not None:
             return self.decided
         if self.forced:
-            # forced replicas: one eager call first gives the exactness reference, then the graphs
+            # Forced replicas: one eager call first gives the exactness reference.
             return self.arms[-1] if self.reference is not None else 0
         for a in self.arms:
             if self.counted(a) < self.needed(a):
@@ -555,7 +521,6 @@ class _Race:
         return 0
 
     def settle(self) -> None:
-        """Read the timed calls (one sync, at the end of a decode) and decide when every arm has its calls."""
         k = 0
         while k < len(self.pending):
             arm, start, _ = self.pending[k]
@@ -587,9 +552,7 @@ class _Race:
 
 
 def graph_pool_cap(device: Any) -> int:
-    """Bytes the kept tile graphs may hold: their private pools stay reserved between renders."""
     import torch
-
     try:
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:  # noqa: BLE001
@@ -598,7 +561,7 @@ def graph_pool_cap(device: Any) -> int:
 
 
 def _weights_print(vae: Any) -> tuple:
-    """Where the decoder's weights live (a recorded graph reads these addresses)."""
+    """A recorded graph reads these weight addresses."""
     return tuple(p.data_ptr() for p in vae.decoder.parameters()) + tuple(
         p.data_ptr() for p in vae.post_quant_conv.parameters()
     )
@@ -614,7 +577,7 @@ def _graph_arms(vae: Any, device: Any) -> tuple:
     forced = tile_graphs_setting()
     if forced == 0 or device.type != "cuda" or not vae.__dict__.get("_unsloth_canvas_graphs"):
         return ()
-    if cuda_graph_disabled():  # the global CUDA graph kill switches cover tile graphs too
+    if cuda_graph_disabled():
         return ()
     if forced is not None:
         return (1,) if _is_rocm() else (forced,)
@@ -628,9 +591,7 @@ def canvas_decode(
     z: Any,
     decode: Any = None,
 ) -> Optional[Any]:
-    """Tiled decode of ``z`` (4-D image or 5-D clip) into one canvas, or None when the layout is not covered
-    (the caller then runs its stock loop). ``decode`` maps a latent tile batch to pixels (default
-    ``decoder(post_quant_conv(.))``)."""
+    """Returns None when the layout is not covered; the caller must then run its stock loop."""
     import torch
 
     plan = layout(vae, z)
@@ -659,7 +620,7 @@ def canvas_decode(
                 races.clear()
             race = races[key] = _Race(arms, forced = tile_graphs_setting() is not None)
         for other in races.values():
-            # Graphs of one tile shape at a time: another shape's pools go (its decision stays; a return re-records).
+            # Keep graphs of one tile shape at a time; another shape keeps its decision and re-records on return.
             if other is not race and other.graphs is not None and other.graphs.replicas:
                 other.graphs.drop()
         prints = _weights_print(vae)
@@ -777,8 +738,7 @@ def canvas_decode(
 
 
 def half_decoder_ok(vae: Any) -> bool:
-    """A ViT decoder whose blocks keep norms, layer scales and the residual stream fp32 by their own casts (the
-    MiniMax decoders: ``norm1(h.float()).to(dtype of attn.to_q)``)."""
+    """Requires blocks that keep norms, layer scales and the residual stream fp32 by their own casts."""
     blocks = getattr(getattr(vae, "decoder", None), "transformer_blocks", None)
     if not blocks:
         return False
@@ -806,7 +766,6 @@ def set_decoder_dtype(vae: Any, dtype: Any) -> int:
 
 
 def _probe(out: Any) -> Optional[str]:
-    """``"nonfinite"`` / ``"flat"`` for an output the fp16 decoder may have broken, else None (one host sync)."""
     import torch
 
     flat = out.detach()
@@ -843,7 +802,7 @@ def _image_decode(self: Any, z: Any) -> Any:
     verdict = _probe(out)
     if verdict is None:
         return out
-    # Re-decode in the load dtype (fp32 weights from the fp16 ones; the overflow is in the activations).
+    # fp32 weights from the fp16 ones are fine: the overflow is in the activations.
     full = self.post_quant_conv.weight.dtype
     for r in (self.__dict__.pop("_unsloth_canvas_races", None) or {}).values():
         if r.graphs is not None:
@@ -852,7 +811,7 @@ def _image_decode(self: Any, z: Any) -> Any:
     self._unsloth_canvas_half = False
     again = _image_decode(self, z)
     if verdict == "flat" and _probe(again) == "flat":
-        # A flat image (a solid-colour prompt) decodes flat in fp32 too: fp16 was not the cause, so it stays.
+        # A solid-colour image decodes flat in fp32 too: fp16 was not the cause, so it stays.
         import torch
 
         set_decoder_dtype(self, torch.float16)
@@ -878,8 +837,7 @@ def install(
     half: bool = False,
     logger: Any = None,
 ) -> tuple:
-    """Route an image VAE's tiled ``_decode`` through the canvas; ``speed`` adds tile batching and the graph race
-    on CUDA, ``half`` the fp16 decoder (callers opt in per family). Idempotent; returns the engaged levers."""
+    """Idempotent; callers opt in to half per family. Returns the engaged levers."""
     import torch
 
     if vae is None or not stock_tiling(vae) or not callable(getattr(vae, "_decode", None)):
@@ -917,7 +875,7 @@ def install(
 
 
 def release_graphs(vae: Any) -> None:
-    """Drops the tile graphs and their pools on unload, so they do not outlive freed weights."""
+    """Call on unload, so graphs and their pools do not outlive freed weights."""
     for r in (vae.__dict__.pop("_unsloth_canvas_races", None) or {}).values():
         if r.graphs is not None:
             r.graphs.drop()

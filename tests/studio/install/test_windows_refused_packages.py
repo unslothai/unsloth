@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses grpcio, rapidfuzz and torch-c-dlpack-ext. Studio does not need them, so Windows does not
-install them."""
+"""Smart App Control refuses grpcio, rapidfuzz and torch-c-dlpack-ext on Windows."""
 
 import subprocess
 import sys
@@ -40,7 +39,6 @@ def test_windows_gets_tensorboard_without_grpcio():
 
 
 def test_an_old_protobuf_is_replaced():
-    """The log writer refuses to load with a protobuf outside the range tensorboard asks for."""
     line = next(
         line.split(" #", 1)[0]
         for line in (REQUIREMENTS / "extras.txt").read_text(encoding = "utf-8").splitlines()
