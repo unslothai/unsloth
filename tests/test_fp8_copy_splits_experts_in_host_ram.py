@@ -11,6 +11,12 @@ import torch
 from unsloth.models import loader_utils
 
 
+def _loaded(model, folder):
+    """Transformers notes on a loaded model what it has to undo when it saves."""
+    model.save_pretrained(folder)
+    return type(model).from_pretrained(folder, torch_dtype = torch.bfloat16)
+
+
 def _olmoe(hidden_size = 32):
     import transformers
 
@@ -32,7 +38,7 @@ def _olmoe(hidden_size = 32):
 def test_the_same_files_with_and_without_room(tmp_path):
     from safetensors.torch import load_file
 
-    model = _olmoe()
+    model = _loaded(_olmoe(), tmp_path / "source")
     size = sum(p.nbytes for p in model.parameters() if p.dim() == 3)
     before = {name: (p.data_ptr(), p.detach().clone()) for name, p in model.named_parameters()}
     model.save_pretrained(tmp_path / "card")
@@ -49,7 +55,7 @@ def test_the_same_files_with_and_without_room(tmp_path):
     assert any("experts.0." in k for k in card)
 
 
-def test_nothing_moves_without_expert_stacks_on_a_card():
+def test_nothing_moves_without_expert_stacks_on_a_card(tmp_path):
     import transformers
 
     config = transformers.LlamaConfig(
@@ -62,7 +68,25 @@ def test_nothing_moves_without_expert_stacks_on_a_card():
     )
     model = transformers.LlamaForCausalLM(config)
     assert not loader_utils._experts_split_in_host_ram(model, 0)
-    assert not loader_utils._experts_split_in_host_ram(_olmoe())  # nothing on a card
+    model = _loaded(_olmoe(), tmp_path / "source")
+    assert not loader_utils._experts_split_in_host_ram(model)  # nothing on a card
+
+
+def test_stacks_that_are_saved_as_they_are_stay(tmp_path):
+    import transformers
+
+    config = transformers.GraniteMoeConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        num_local_experts = 4,
+    )
+    model = _loaded(transformers.GraniteMoeForCausalLM(config), tmp_path / "source")
+    assert any(p.dim() == 3 for p in model.parameters())
+    assert not loader_utils._experts_split_in_host_ram(model, free = 0)
 
 
 def test_the_conversion_writes_the_moved_stacks(monkeypatch, tmp_path):

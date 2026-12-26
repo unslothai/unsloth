@@ -73,3 +73,12 @@ def test_a_model_without_a_tokenizer_still_says_so(source):
     with pytest.raises((OSError, ValueError, KeyError)):
         loader_utils._offline_quantize_to_fp8(str(source), "row")
     assert not list((source.parent / "copies").iterdir())
+
+
+def test_half_a_tokenizer_is_not_published(source):
+    _code_tokenizer(source)
+    (source / "tiktoken.model").unlink()
+    (source / "tokenizer-compat" / "tokenizer.json").unlink()
+    with pytest.raises((OSError, ValueError, KeyError)):
+        loader_utils._offline_quantize_to_fp8(str(source), "row")
+    assert not list((source.parent / "copies").iterdir())

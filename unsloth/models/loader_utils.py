@@ -3274,12 +3274,16 @@ def _fp8_copy_incomplete(folder):
 def _experts_split_in_host_ram(model, free = None):
     """Transformers 5 writes a 16-bit expert stack as its single experts again, a second copy of it. Moves the stacks to
     host RAM when the card has no room for that; the model is only saved after this. A state dict would be ignored."""
+    # Renames alone (Granite MoE), or none of this (Transformers 4), split nothing.
+    conversions = getattr(model, "_weight_conversions", None) or ()
+    if not any(getattr(x, "operations", None) for x in conversions):
+        return False
     stacks = [
         p
         for p in model.parameters()
         if type(p) is torch.nn.Parameter and p.dim() == 3 and p.device.type != "meta"
     ]
-    if not stacks or getattr(model, "_weight_conversions", None) == []:
+    if not stacks:
         return False
     if free is None:
         cards = {p.device for p in stacks if p.device.type == "cuda"}
@@ -3319,7 +3323,8 @@ def _copy_tokenizer_files(
     revision = None,
     token = None,
 ):
-    """Tokenizer and processor files of `source` as they are, so the copy loads its tokenizer the way the source does."""
+    """Tokenizer and processor files of `source` as they are, so the copy loads its tokenizer the way the source does.
+    Returns the number of vocabulary files: without one (half a download) the copy would never load."""
     import fnmatch
 
     if not os.path.isdir(source):
@@ -3336,7 +3341,9 @@ def _copy_tokenizer_files(
             if os.path.isfile(path) and any(fnmatch.fnmatch(name, x) for x in _TOKENIZER_FILES):
                 os.makedirs(os.path.join(folder, sub), exist_ok = True)
                 shutil.copyfile(path, os.path.join(folder, sub, name))
-                count += "tokenizer" in name
+                count += name.startswith(("tokenizer.", "vocab")) or name.endswith(
+                    (".model", ".tiktoken")
+                )
     return count
 
 
