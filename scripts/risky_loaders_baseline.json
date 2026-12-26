@@ -555,6 +555,14 @@
       "reason": "Only when the bundled model defaults YAML asks for it and is_trusted_org_repo confirms a first-party repo."
     },
     {
+      "file": "studio/backend/utils/cache_inventory.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "7196101efd9fe519",
+      "count": 1,
+      "reason": "Loads Unsloth's own installed _fp8_copies.py (standard library only), located via find_spec, to list and clear FP8 copies without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/core_capabilities.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
