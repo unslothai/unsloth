@@ -185,6 +185,97 @@ def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
     assert counters["stats"]["unique_graphs"] > before
 
 
+def _generate_and_count(model, rows = 2):
+    """Newly compiled graphs of one generate call."""
+    from torch._dynamo.utils import counters
+
+    ids, mask = _batch((9,) * rows)
+    before = counters["stats"]["unique_graphs"]
+    with torch.no_grad():
+        model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 2, do_sample = False)
+    return counters["stats"]["unique_graphs"] - before
+
+
+@pytest.fixture
+def one_compiled_norm(monkeypatch):
+    from torch._dynamo.utils import counters
+
+    monkeypatch.delenv("UNSLOTH_DSV41_COMPILE_PROMPT", raising = False)
+    torch._dynamo.reset()
+    counters.clear()
+    model = _model()
+    norm = model.model.layers[0].post_attention_layernorm
+    norm.forward = torch.compile(norm.forward, dynamic = True, backend = "eager")
+    return model
+
+
+def test_prompts_of_generate_compile_once_that_pays(one_compiled_norm, monkeypatch):
+    from torch._dynamo.utils import counters
+
+    from unsloth.models.deepseek_v41 import decode_cache
+
+    model = one_compiled_norm
+    monkeypatch.setattr(decode_cache, "_COMPILE_PROMPTS_AFTER", 2 * 9 * len(model.model.layers) * 2)
+    assert [_generate_and_count(model, rows = 1) for _ in range(5)] == [
+        0
+    ] * 5  # a chat never stops for it
+    assert [_generate_and_count(model) > 0 for _ in range(3)] == [False, False, True]
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", "0")
+    torch._dynamo.reset()
+    assert _generate_and_count(model) == 0
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "1")
+    ids, mask = _batch((9, 9))
+    before = counters["stats"]["unique_graphs"]
+    with torch.no_grad():  # the prompt alone: new tokens may compile here
+        model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 1, do_sample = False)
+    assert counters["stats"]["unique_graphs"] == before
+    monkeypatch.delenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS")
+    ids, mask = _batch((9, 9))
+    before = counters["stats"]["unique_graphs"]
+    with torch.no_grad():
+        model(input_ids = ids, attention_mask = mask)  # evaluation compiles
+    assert counters["stats"]["unique_graphs"] > before
+
+
+def test_every_prompt_compiles_when_asked(one_compiled_norm, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", "1")
+    assert _generate_and_count(one_compiled_norm, rows = 1) > 0
+
+
+@pytest.mark.parametrize("flag, lengths", [("auto", (9, 6)), ("auto", (9,)), ("0", (9, 6))])
+def test_a_prompt_that_does_not_fit_runs_compiled(monkeypatch, flag, lengths):
+    from torch._dynamo import eval_frame
+
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", flag)
+    model = _model()
+    ids, mask = _batch(lengths)
+    ask = dict(
+        input_ids = ids, attention_mask = mask, max_new_tokens = 5, min_new_tokens = 5, do_sample = False
+    )
+    with torch.no_grad():
+        want = model.generate(**ask)
+        last = model.model.layers[-1]
+        forward, seen = last.forward, []
+
+        def full_card(*args, **kwargs):
+            prompt = args[0].shape[1] > 1
+            seen.append(prompt)
+            if prompt and eval_frame._stance.stance == "force_eager":
+                raise torch.OutOfMemoryError("no room")
+            return forward(*args, **kwargs)
+
+        monkeypatch.setattr(last, "forward", full_card)
+        if flag == "0":
+            with pytest.raises(torch.OutOfMemoryError):
+                model.generate(**ask)
+            return
+        assert torch.equal(model.generate(**ask), want)
+        assert seen[:2] == [True, True]  # uncompiled, then compiled
+        seen.clear()
+        assert torch.equal(model.generate(**ask), want)
+        assert seen.count(True) == 1  # the next batch does not try uncompiled again
+
+
 def test_overlapping_steps_restore_the_compile_stance():
     from torch._dynamo import eval_frame
 

@@ -1205,8 +1205,8 @@ class TestEnsureRocmTorch:
             _detect_amd_gfx_codes = [gfx],
         )
         torch_call = str(mock_pip.call_args_list[0])
-        assert "gfx120X-all" in torch_call
-        assert "torch>=2.11.0,<2.12.0" in torch_call
+        assert "rocm/whl-multi-arch/" in torch_call
+        assert "torch[device-gfx1200,device-gfx1201]>=2.11.0,<2.12.0" in torch_call
 
     def test_rocm_714_rdna3_stays_on_generic_cap(self):
         mock_pip, _ = run_ensure_rocm_torch(
@@ -2006,8 +2006,8 @@ class TestGfx1102Rocm64Floor:
         "gfx, index",
         (
             ("gfx1102", "gfx110X-all"),
-            ("gfx1200", "gfx120X-all"),
-            ("gfx1201", "gfx120X-all"),
+            ("gfx1200", "rocm/whl-multi-arch/"),
+            ("gfx1201", "rocm/whl-multi-arch/"),
         ),
     )
     def test_debian_split_affected_gfx_leaves_the_kernel_less_generic_wheel(
@@ -2052,8 +2052,8 @@ class TestGfx1102Rocm64Floor:
             probe_stdout = _MARK + "2.8.0+rocm6.4|6.4.43482|\n",
         )
         torch_call = str(pip.call_args_list[0])
-        assert "gfx120X-all" in torch_call
-        assert "torch>=2.11.0,<2.12.0" in torch_call
+        assert "rocm/whl-multi-arch/" in torch_call
+        assert "torch[device-gfx1200,device-gfx1201]>=2.11.0,<2.12.0" in torch_call
 
     def test_rdna4_already_on_amd_arch_wheel_is_left_alone(self, monkeypatch):
         pip = self._ensure_for_gfx(

@@ -729,6 +729,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
         from utils.llama_cpp_freshness import (
             check_prebuilt_freshness,
             format_stale_warning,
+            format_withdrawn_warning,
         )
 
         _bin = LlamaCppBackend._find_llama_server_binary()
@@ -761,8 +762,12 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             )
             _log.warning(_msg)
             print(f"WARNING: {_msg}", flush = True)
-        if _freshness.get("stale"):
-            _msg = format_stale_warning(_freshness)
+        if _freshness.get("withdrawn") or _freshness.get("stale"):
+            _msg = (
+                format_withdrawn_warning(_freshness)
+                if _freshness.get("withdrawn")
+                else format_stale_warning(_freshness)
+            )
             _log.warning(_msg)
             print(f"WARNING: {_msg}", flush = True)
     except Exception as _probe_exc:

@@ -118,6 +118,8 @@ PROFILES = {
                 "version": "1.0.0",
                 "torch": "2.14.1",
                 "lock": "sglang-linux-cu130-torch214",
+                # SGLang's pillow<13 is for a Rust server Studio never starts; Pillow 12 has critical flaws.
+                "overrides": ("pillow",),
                 "omit": (
                     "outlines",
                     "outlines-core",

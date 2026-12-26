@@ -90,7 +90,8 @@ def test_legacy_merged_16bit_writes_merged_16bit_weights(nf4_lora, tmp_path):
         reference = model(ids).logits.float()
 
     out = tmp_path / "merged"
-    S.unsloth_save_model(model, None, str(out), save_method = "merged_16bit")
+    # None: also with two CPU cores or fewer, where the default writes pytorch_model.bin under transformers 4.
+    S.unsloth_save_model(model, None, str(out), save_method = "merged_16bit", safe_serialization = None)
 
     tensors = _saved(out)
     packed = [
