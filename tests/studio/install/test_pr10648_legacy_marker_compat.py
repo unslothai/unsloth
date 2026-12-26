@@ -824,3 +824,31 @@ def test_a_marker_written_today_is_still_read_by_every_released_unsloth(
     assert result.get("llama_install_tree_is_usable", True) is True
     assert result["whisper_matches"] is True
     assert result["node_matches"] is True
+
+
+@pytest.mark.parametrize("named", [None, "this", "another"])
+def test_a_release_the_user_named_is_recorded(tmp_path, monkeypatch, named):
+    llama_tag = json.loads(
+        (_current_llama_install(tmp_path / "first") / "UNSLOTH_PREBUILT_INFO.json").read_text()
+    )["release_tag"]
+    whisper_tag = _whisper_selection().release_tag
+    for env, tag in (
+        ("UNSLOTH_LLAMA_RELEASE_TAG", llama_tag),
+        ("UNSLOTH_WHISPER_RELEASE_TAG", whisper_tag),
+    ):
+        if named:
+            monkeypatch.setenv(env, tag if named == "this" else "b1")
+        else:
+            monkeypatch.delenv(env, raising = False)
+    llama_dir = _current_llama_install(tmp_path / "llama")
+    whisper_dir = _whisper_install(tmp_path / "whisper", marker_text = None)
+    WSP.write_prebuilt_metadata(whisper_dir, _whisper_selection())
+    llama = json.loads((llama_dir / "UNSLOTH_PREBUILT_INFO.json").read_text())
+    whisper = WSP.load_prebuilt_metadata(whisper_dir)
+    assert (
+        llama.get("release_pinned")
+        is whisper.get("release_pinned")
+        is (True if named == "this" else None)
+    )
+    # The field is not part of the fingerprint, so older installs stay valid.
+    assert _whisper_fast_path(whisper_dir) is True
