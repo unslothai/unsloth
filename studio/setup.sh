@@ -100,9 +100,12 @@ setup_fail() {
 
 # ── Helper: can the controlling terminal actually be opened for reading? ──
 # `test -r` passes in containers where open() fails with ENXIO; probe with a real open.
-# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process).
+# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process). Not this script's own
+# input: install.sh always gives it /dev/null, and says here whether its own input was that too.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "$_UNATTENDED" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _is_verbose() {
@@ -1011,6 +1014,15 @@ _cg_rel() {
     return 0
 }
 
+# "/../..": our group sits under names the namespace hides; take the cgroup.procs listing this shell.
+_cg_find() {
+    local _root=$1 _point=$2 _rel=${3%/} _found
+    [[ "$_root" =~ ^(/\.\.)+$ ]] || return 0
+    _found=$(grep -lxs "$$" "$_point"${_root//../*}"$_rel/cgroup.procs" | head -n 1) || true
+    _found=${_found%/cgroup.procs}
+    printf '%s' "${_found#"$_point"}"
+}
+
 # Every containing mount is inspected and the smallest allowance wins (nested rootless podman).
 _cg_pick_mounts() {
     local _rel=$1 _root _point _droot _any="" _firstroot="" _firstpoint=""
@@ -1059,6 +1071,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v2rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v2rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.current")
             for _name in memory.max memory.high; do
@@ -1074,6 +1087,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v1rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v1rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.usage_in_bytes")
             _limit=$(_cg_limit "$(_cg_read "$_dir/memory.limit_in_bytes")")
@@ -4409,6 +4423,8 @@ _LLAMA_CPP_NO_SPACE=false
 _LLAMA_KEEP_PREBUILT_ACTIVE=false
 _LLAMA_KEPT_GPU_PREBUILT=""
 _LLAMA_UPDATE_FAIL_REASON=""
+# Why the installer took no CUDA build although an NVIDIA card is present (Linux arm64).
+_LLAMA_NVIDIA_NOT_USED=""
 _LLAMA_CPU_ONLY_ON_GPU_HOST=false
 _LLAMA_FORCE_COMPILE="${UNSLOTH_LLAMA_FORCE_COMPILE:-0}"
 _REQUESTED_LLAMA_TAG="${UNSLOTH_LLAMA_TAG:-${_DEFAULT_LLAMA_TAG}}"
@@ -4805,7 +4821,10 @@ else
     fi
     set -e
 
+    _LLAMA_NVIDIA_NOT_USED="$(sed -n 's/^.*no CUDA prebuilt for the NVIDIA card: //p' "$_PREBUILT_LOG" | tail -n 1)"
     if [ "$_PREBUILT_STATUS" -eq 0 ]; then
+        # The CPU build of an earlier run was updated or kept.
+        [ -z "${_LLAMA_NVIDIA_NOT_USED:-}" ] || _LLAMA_CPU_ONLY_ON_GPU_HOST=true
         if grep -Fq "already matches" "$_PREBUILT_LOG"; then
             step "llama.cpp" "prebuilt up to date and validated"
         elif grep -Fq "keeping the existing complete install" "$_PREBUILT_LOG"; then
@@ -5483,6 +5502,7 @@ if [ "$_LLAMA_CPP_DEGRADED" = true ] \
     )
     if run_quiet_no_exit "arm64 CPU prebuilt" "${_ARM64_CPU_CMD[@]}"; then
         step "llama.cpp" "arm64 CPU prebuilt installed (GPU build unavailable)" "$C_WARN"
+        [ -z "${_LLAMA_NVIDIA_NOT_USED:-}" ] || substep "NVIDIA card not used: $_LLAMA_NVIDIA_NOT_USED" "$C_WARN"
         _LLAMA_CPP_DEGRADED=false
         if [ "$_setup_nvidia_physical" = true ] || [ "$_setup_amd_detected" = true ]; then
             _LLAMA_CPU_ONLY_ON_GPU_HOST=true
@@ -5637,7 +5657,9 @@ _print_llama_gpu_notes() {
     if [ -n "$_LLAMA_KEPT_GPU_PREBUILT" ]; then
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "llama.cpp" "update failed (${_LLAMA_UPDATE_FAIL_REASON:-the source fallback could only build for the CPU}); the installed $_LLAMA_KEPT_GPU_PREBUILT prebuilt was kept and the next update will retry"
     fi
-    if [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ]; then
+    if [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ] && [ -n "${_LLAMA_NVIDIA_NOT_USED:-}" ]; then
+        printf "  ${C_WARN}%-15s%s${C_RST}\n" "warning" "GGUF models run on the CPU, not on the NVIDIA card: $_LLAMA_NVIDIA_NOT_USED"
+    elif [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ]; then
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "warning" "GPU acceleration is unavailable: the prebuilt install failed and the source fallback could only build for the CPU (no GPU toolkit, or the GPU build failed above), so GGUF inference will run on the CPU"
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "" "fix the cause named above, then re-run this installer to restore the GPU"
     fi

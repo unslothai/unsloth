@@ -66,6 +66,12 @@ class _NeverStarts:
         return None
 
 
+def _replace_thread(monkeypatch, module, thread) -> None:
+    # Only what `module` sees: background work of an earlier test may start threads meanwhile.
+    seen = types.SimpleNamespace(**{**vars(threading), "Thread": thread})
+    monkeypatch.setattr(module, "threading", seen)
+
+
 def test_the_cached_path_does_not_look_like_a_redetect(monkeypatch):
     """get_device() on a warm process must not advance the generation counter:
     _refresh_static_models_if_stale() reads a change as a re-detection, so counting cache
@@ -222,11 +228,8 @@ def test_the_ranking_fetch_starts_no_thread_when_offline(monkeypatch, env):
         monkeypatch.setenv(key, value)
 
     started = []
-    monkeypatch.setattr(
-        orch.threading,
-        "Thread",
-        lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts(),
-        raising = True,
+    _replace_thread(
+        monkeypatch, orch, lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts()
     )
 
     instance = object.__new__(orch.InferenceOrchestrator)
@@ -244,11 +247,8 @@ def test_the_ranking_fetch_still_runs_when_online(monkeypatch):
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
 
     started = []
-    monkeypatch.setattr(
-        orch.threading,
-        "Thread",
-        lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts(),
-        raising = True,
+    _replace_thread(
+        monkeypatch, orch, lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts()
     )
 
     instance = object.__new__(orch.InferenceOrchestrator)

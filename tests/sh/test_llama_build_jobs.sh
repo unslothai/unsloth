@@ -51,7 +51,7 @@ assert_eq "junk override ignored" "7" "$(run_jobs 20 16384 "lots")"
 # is on the process's own path or an ancestor, so a root-only read sees "max".
 _CG_FILE=$(mktemp)
 for _fn in _cg_read _cg_limit _cg_dirs _cg_unesc_prog _cg_unesc _cg_mounts _cg_rel \
-           _cg_pick_mounts _cgroup_free_mb; do
+           _cg_find _cg_pick_mounts _cgroup_free_mb; do
     sed -n "/^${_fn}()/,/^}/p" "$SETUP_SH" >> "$_CG_FILE"
 done
 if [ ! -s "$_CG_FILE" ]; then
@@ -296,11 +296,28 @@ printf '%s\n' "74 30 0:64 /slice $_TMPD/esc/trail\\012 rw - cgroup2 cgroup2 rw" 
 assert_eq "a trailing newline is not eaten" "1024" \
     "$(run_cgroup "$_TMPD/esc" "$_TMPD/esctrail.proc" "$_TMPD/esctrail.mnt")"
 
+run_host_tree() {
+    bash -c '. "$1"; mkdir -p "$2/x.slice/ours$3"; echo $$ > "$2/x.slice/ours$3/cgroup.procs"
+        _cgroup_free_mb "$2" "$2.proc" "$2.mnt"' _ "$_CG_FILE" "$1" "$2"
+}
+mkdir -p "$_TMPD/host/x.slice/other" "$_TMPD/host/x.slice/ours"
+printf '1\n'          > "$_TMPD/host/x.slice/other/cgroup.procs"
+printf '1073741824\n' > "$_TMPD/host/x.slice/other/memory.max"
+printf '2147483648\n' > "$_TMPD/host/x.slice/ours/memory.max"
+printf '%s\n' "75 30 0:65 /../.. $_TMPD/host rw - cgroup2 cgroup2 rw" > "$_TMPD/host.mnt"
+printf '0::/\n'       > "$_TMPD/host.proc"
+assert_eq "host's tree: the limit of our own group" "2048" "$(run_host_tree "$_TMPD/host" "")"
+printf '0::/job\n'    > "$_TMPD/host.proc"
+assert_eq "host's tree: a group below ours" "2048" "$(run_host_tree "$_TMPD/host" "/job")"
+rm "$_TMPD/host/x.slice/ours/cgroup.procs" "$_TMPD/host/x.slice/ours/job/cgroup.procs"
+assert_eq "host's tree: not found is no limit" "" \
+    "$(run_cgroup "$_TMPD/host" "$_TMPD/host.proc" "$_TMPD/host.mnt")"
+
 # setup.sh runs `set -euo pipefail` and NCPU=$(_llama_build_jobs) is on the critical path,
 # so a non-zero helper aborts the install. These use the real options.
 _STRICT_FILE=$(mktemp)
 for _fn in _cg_read _cg_limit _cg_dirs _cg_unesc_prog _cg_unesc _cg_mounts \
-           _cg_rel _cg_pick_mounts _cgroup_free_mb _vm_stat_avail_mb _usable_ram_mb; do
+           _cg_rel _cg_find _cg_pick_mounts _cgroup_free_mb _vm_stat_avail_mb _usable_ram_mb; do
     sed -n "/^${_fn}()/,/^}/p" "$SETUP_SH" >> "$_STRICT_FILE"
 done
 sed -n '/^_LLAMA_BUILD_RESERVE_MB=/,/^_LLAMA_BUILD_MB_PER_JOB=/p' "$SETUP_SH" >> "$_STRICT_FILE"

@@ -34,3 +34,10 @@ test("the agent bar reads Stop, then Deny, Allow, Always allow", () => {
     order,
   );
 });
+
+test("Allow and Always allow wait until a script or a message was shown to its end", () => {
+  assert.match(BAR, /const unread = Boolean\(question && \(script \|\| question\.text\) && readId !== question\.id\);/);
+  assert.equal(BAR.match(/disabled=\{unread\}/g)?.length, 2);
+  // Not only on scroll: a text that fits after the panel widened can't be scrolled.
+  assert.match(BAR, /new ResizeObserver\(check\)/);
+});

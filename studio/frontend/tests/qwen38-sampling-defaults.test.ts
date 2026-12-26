@@ -33,7 +33,7 @@ test("Qwen3.8 reuses the Qwen3.6 sampling table in both modes", () => {
     );
 
     assert.deepEqual(qwen38, qwen36);
-    assert.equal(qwen38?.presencePenalty, 1.5);
+    assert.equal(qwen38?.presencePenalty, thinkingOn ? 0 : 1.5);
   }
 });
 
@@ -42,7 +42,7 @@ test("an Ollama Qwen3.5 MLX tag gets the table by its checkpoint", () => {
   assert.equal(resolveQwenThinkingParams(checkpoint, true)?.presencePenalty, 1.5);
 });
 
-test("the Qwen3.8 Think toggle puts 1.5 in the live chat settings", () => {
+test("the Qwen3.8 Think toggle puts the card sampling in the live chat settings", () => {
   for (const thinkingOn of [true, false]) {
     const store = useChatRuntimeStore.getState();
     useChatRuntimeStore.setState({
@@ -56,7 +56,8 @@ test("the Qwen3.8 Think toggle puts 1.5 in the live chat settings", () => {
 
     applyQwenThinkingParams(thinkingOn);
 
-    assert.equal(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+    assert.equal(useChatRuntimeStore.getState().params.temperature, thinkingOn ? 1 : 0.7);
+    assert.equal(useChatRuntimeStore.getState().params.presencePenalty, thinkingOn ? 0 : 1.5);
   }
 });
 
@@ -101,6 +102,16 @@ test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
         thinking ? 1 : 0.7, thinking ? 0.95 : 0.8,
         variant === "UD-IQ1_S" ? 0.01 : 0, thinking && variant === "UD-Q4_K_XL" ? 0 : 1.5,
       ]);
+    }
+  }
+});
+
+test("the table gives the same values as the backend's", () => {
+  const cases = new URL("../../backend/tests/fixtures/qwen_thinking_sampling.json", import.meta.url);
+  for (const { model, thinking, nonThinking } of JSON.parse(readFileSync(cases, "utf8"))) {
+    for (const [on, expected] of [[true, thinking], [false, nonThinking]]) {
+      const p = resolveQwenThinkingParams(model, on);
+      assert.deepEqual([p?.temperature, p?.topP, p?.topK, p?.minP, p?.presencePenalty ?? 0], expected, model);
     }
   }
 });

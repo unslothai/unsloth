@@ -32,6 +32,7 @@ const QUEUED_SETTING_KEYS = [
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
+  "pillsUnderResearch",
   "researchWebsitePolicy",
   "researchMcpSources",
   "researchModelTimeoutSeconds",
@@ -196,12 +197,6 @@ export function discardQueuedChatRunSettingsForThread(
       pendingSettings.splice(index, 1);
     }
   }
-}
-
-export function hasQueuedChatRunSettings(threadId?: string | null): boolean {
-  return Boolean(
-    threadId && pendingSettings.some((entry) => entry.threadIds.has(threadId)),
-  );
 }
 
 export function consumeQueuedChatRunSettings(

@@ -438,6 +438,24 @@ def test_auto_takes_the_hosted_int8_dit_where_unified_memory_refuses_bf16(monkey
     assert _planned_quant(monkeypatch, requested) == "int8"
 
 
+@pytest.mark.parametrize("int8_first", [False, True])  # Windows, Linux
+@pytest.mark.parametrize("held_gib", [0, 10])  # by other programs
+@pytest.mark.parametrize("largest", [False, True])
+def test_the_row_for_shared_memory_loads_int8_at_both_its_ends(
+    monkeypatch, int8_first, held_gib, largest
+):
+    from core.inference.media_fit_rows import _INT8_POOL_MAX, _LTX25, _RADEON_SHARED
+
+    monkeypatch.setattr(  # the hosted int8 text encoder, as after the load's own look at the Hub
+        "core.inference.diffusion_te_prequant.te_prequant_sources_confirmed", lambda _sources: True
+    )
+    pool = _RADEON_SHARED["gfx1151"][_LTX25]
+    if largest:
+        pool = 120 if int8_first else _INT8_POOL_MAX[_LTX25]
+    _unified_host(monkeypatch, free_gib = pool - held_gib, total_gib = pool, int8_first = int8_first)
+    assert _planned_quant(monkeypatch) == "int8"
+
+
 @pytest.mark.parametrize(
     "host, requested, speed_mode",
     [
@@ -840,6 +858,8 @@ def test_every_kept_chat_model_counts(monkeypatch, kind, held):
     monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: 11 * GIB)
     monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: "fit")
     target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert V._evictable_before_video_load_mib(target) == held * GIB
+    monkeypatch.setattr(model_slots, "stuck", [model_slots.slots.pop()])
     assert V._evictable_before_video_load_mib(target) == held * GIB
 
 

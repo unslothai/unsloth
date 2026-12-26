@@ -67,7 +67,7 @@ test("every folder surface shares one store and the hub API", async () => {
     readSrcAsync("features/chat/index.ts"),
   ]);
   for (const source of [pickers, dialog, chip]) {
-    assert.match(source, /useScanFolders\(/);
+    assert.match(source, /useScanFolder(?:s|List)\(/);
     assert.doesNotMatch(source, /\blistScanFolders\(/);
   }
   // The /api/models copy never bumped the inventory version, so the rest of the app went stale.

@@ -515,7 +515,7 @@ def h3_defer_resident_pin_enabled() -> bool:
 # Partial fits too (24 GB cards): only the blocks that stay streamed are pinned. Pinning all 20.4 GB first and releasing
 # the resident 12.5 GB after made the load the host-RAM peak of the whole run. "0" = pin every block up front.
 H3_DEFER_PARTIAL_PIN_ENV = "UNSLOTH_H3_DEFER_PARTIAL_PIN"
-# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip.
+# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip, unless the PC is short of RAM.
 H3_DEFER_PARTIAL_MIN_BYTES = 8_000_000_000
 # Pin-deferred blocks upload through diffusion_fast_load's bounded pinned ring (8 readers, exact bytes) instead of one
 # pageable copy per tensor. "0" = per-tensor copies.
@@ -535,11 +535,23 @@ def _on_rocm() -> bool:
     return is_rocm_torch(torch)
 
 
+def _defer_partial_min_bytes() -> int:
+    """On a small PC the up-front pin stops at its budget before the last blocks, which then stream unpinned."""
+    from .video_minimax_h3 import H3_RELEASED_SET_MIN_GB, h3_small_host
+
+    try:
+        small = h3_small_host()
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the up-front pin
+        small = False
+    least = H3_DEFER_PARTIAL_MIN_BYTES
+    return min(least, int(H3_RELEASED_SET_MIN_GB * 1e9)) if small else least
+
+
 def h3_deferred_prefix(
     top_bytes: int, block_bytes: list, budget_bytes: int
 ) -> Optional[tuple[int, int]]:
     """(blocks, bytes with the top-level group) a pin deferral covers within ``budget_bytes``: every block, or a
-    resident prefix of at least ``H3_DEFER_PARTIAL_MIN_BYTES``; None keeps the up-front pin."""
+    resident prefix of at least ``_defer_partial_min_bytes``; None keeps the up-front pin."""
     left = int(budget_bytes) - int(top_bytes)
     if left < 0 or not block_bytes:
         return None
@@ -549,7 +561,7 @@ def h3_deferred_prefix(
         n += 1
     held = sum(block_bytes[:n])
     if n < len(block_bytes) and (
-        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES or _on_rocm()
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < _defer_partial_min_bytes() or _on_rocm()
     ):
         return None
     return n, int(top_bytes) + held

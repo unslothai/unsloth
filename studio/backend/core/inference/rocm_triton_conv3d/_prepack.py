@@ -106,13 +106,6 @@ def clear_conv3d_weight_pack_caches() -> None:
     _PACK_CACHE_3D_WINOGRAD_HW.clear()
 
 
-def conv3d_weight_pack_cache_bytes() -> int:
-    return sum(
-        c.nbytes()
-        for c in (_PACK_CACHE_3D_GENERAL, _PACK_CACHE_3D_3X3X3, _PACK_CACHE_3D_WINOGRAD_HW)
-    )
-
-
 _WINOGRAD_F4X3_FILTER_MATRIX = (
     (1.0 / 4, 0.0, 0.0),
     (-1.0 / 6, -1.0 / 6, -1.0 / 6),

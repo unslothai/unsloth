@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderSession, sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -50,6 +51,11 @@ function subscribeToProjects(onStoreChange: () => void): () => void {
 
 function getProjectsSnapshot(): ProjectRecord[] {
   return cachedProjects;
+}
+
+export function projectFolder(projectId: string): { folder?: number; sessionId: string } {
+  const folder = cachedProjects.find(({ id }) => id === projectId)?.folder;
+  return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
 }
 
 function publishProjects(projects: ProjectRecord[]): void {
@@ -204,7 +210,7 @@ export async function deleteChatProject(
 }
 
 export async function moveChatItemToProject(
-  item: SidebarItem,
+  item: Pick<SidebarItem, "type" | "id">,
   projectId: string | null,
 ): Promise<void> {
   reportMovedFiles(await moveStoredChatItemToProject(item, projectId));

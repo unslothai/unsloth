@@ -20,6 +20,13 @@ from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
 
 
+def _needs_a_card_with_bf16():
+    if not torch.cuda.is_available() or not has_real_cuda():
+        pytest.skip("measures CUDA allocations")
+    if not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip("autocast in bf16 needs a card with bf16")
+
+
 def _packed_linear(
     rows,
     cols,
@@ -202,8 +209,7 @@ def _measure_in_recompute(layer, hidden, reuse):
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
 def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
     # A recompute of a packed GGUF layer keeps its decoded weights until its backward; a kept layer never does.
-    if not torch.cuda.is_available() or not has_real_cuda():
-        pytest.skip("measures CUDA allocations")
+    _needs_a_card_with_bf16()
     layer = _Layer(dtype).cuda()
     hidden = torch.randn(1, 64, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
     # One-time allocations (cuBLAS workspace) stay out of both measurements.
@@ -274,8 +280,7 @@ def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
 ):
     # Compiled, a decode inside the graph is saved for the backward either way, so only the zoo's fused linear may be
     # subtracted. Measuring must not recompile the layer.
-    if not torch.cuda.is_available() or not has_real_cuda():
-        pytest.skip("measures CUDA allocations")
+    _needs_a_card_with_bf16()
     from torch._dynamo.utils import counters
 
     _use_kernels(kernels, monkeypatch)
@@ -317,8 +322,7 @@ def test_a_compiled_layer_on_untraced_zoo_kernels_is_never_measured_below_what_i
     # UNSLOTH_GGUF_TRACED=0 (the default below torch 2.14) is read when the zoo is imported: a new process.
     if os.environ.get("UNSLOTH_GGUF_TRACED") == "0":
         pytest.skip("already the untraced run")
-    if not torch.cuda.is_available() or not has_real_cuda():
-        pytest.skip("measures CUDA allocations")
+    _needs_a_card_with_bf16()
     env = dict(os.environ, UNSLOTH_GGUF_TRACED = "0", UNSLOTH_GGUF_KERNELS = "zoo")
     result = subprocess.run(
         [

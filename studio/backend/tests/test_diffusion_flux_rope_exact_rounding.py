@@ -219,7 +219,8 @@ def test_interpreter_runs_the_plain_branch_bitwise():
         print("OK")
         """
     )
-    env = dict(os.environ, TRITON_INTERPRET = "1", PYTHONPATH = str(_BACKEND))
+    path = os.pathsep.join([str(_BACKEND), *sys.path])
+    env = dict(os.environ, TRITON_INTERPRET = "1", PYTHONPATH = path)
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output = True, text = True, env = env, cwd = str(_BACKEND)
     )

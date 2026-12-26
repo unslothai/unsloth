@@ -33,6 +33,7 @@ const empty = {
   spellcheck: null,
   translate: null,
   globalSystemPrompt: null,
+  characters: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -56,6 +57,9 @@ const { PLUS_MENU_LAYOUT, PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await impor
 );
 const { useGlobalSystemPromptStore } = await import(
   "../src/features/chat/stores/global-system-prompt-store.ts"
+);
+const { useCharacterPreferences } = await import(
+  "../src/features/characters/preferences-store.ts"
 );
 const { useMaterialStore } = await import(
   "../src/features/chat-background/material.ts"
@@ -83,6 +87,7 @@ function freshBrowser() {
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
   useGlobalSystemPromptStore.setState(useGlobalSystemPromptStore.getInitialState());
+  useCharacterPreferences.setState(useCharacterPreferences.getInitialState());
   setTimeFormat("system");
   store.clear();
 }
@@ -461,6 +466,26 @@ test("the global system prompt is saved to the account and follows it to another
     useGlobalSystemPromptStore.getState().systemPrompt,
     "Answer in British English.",
   );
+  assert.deepEqual(puts, []);
+});
+
+test("only the example dialogue choice of the character settings follows the account", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  let stop = startClientPreferencesSync();
+  await settle();
+  useCharacterPreferences.getState().set({ exampleDialogue: "never", cardShape: "square" });
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ characters: { exampleDialogue: "never" } }]);
+
+  freshBrowser();
+  account = { ...empty, saved: true, characters: { exampleDialogue: "never" } };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.equal(useCharacterPreferences.getState().exampleDialogue, "never");
+  assert.equal(useCharacterPreferences.getState().cardShape, "portrait");
   assert.deepEqual(puts, []);
 });
 

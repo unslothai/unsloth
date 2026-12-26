@@ -236,7 +236,7 @@ def _override_load_kwargs(*args, **kwargs) -> dict:
 def test_models_api_sends_token_via_header_not_query():
     """HF tokens go in hubTokenHeader, not a ?hf_token= query param that leaks into logs."""
     src = _read("features/training/api/models-api.ts")
-    assert src.count("hubTokenHeader(") >= 3
+    assert src.count("hubTokenHeader(") >= 2
     assert "hf_token=" not in src
     assert '"hf_token"' not in src and "'hf_token'" not in src
 

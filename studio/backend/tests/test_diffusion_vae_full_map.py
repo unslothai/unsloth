@@ -9,6 +9,8 @@ random VAEs."""
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -552,6 +554,52 @@ def test_a_peak_just_over_the_budget_keeps_main_s_tiles_and_says_so_once(monkeyp
     _decode(vae, z, tiled = True)
     assert vae._unsloth_vae_full_map_calls == 2
     assert len([m for lvl, m in log.lines if "decodes the whole map" in m]) == 1
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_a_small_ryzen_ai_pc_decodes_the_whole_map_when_it_fits_at_all(monkeypatch, limited):
+    """2048 px on a 32 GB PC: 4,682 MiB needed, 5,994 free. The tiles asked for 4.5 GiB in one piece and ran out."""
+    from core.inference import diffusion_vae_oom as oom
+    from core.inference import rocm_card_room
+
+    monkeypatch.delenv(FULL_MAP_ENV, raising = False)
+    monkeypatch.setattr(rocm_card_room, "_RAM_LIMITED", [1] if limited else [])
+    released = []
+    monkeypatch.setattr(oom, "_empty_cache", lambda *a: released.append(1))
+    vae = _flux2()
+    vt.install(vae)
+    assert oom.install(vae)
+    z = _latent()
+    need = strips.full_map_decode_mib(vae, z)
+    monkeypatch.setattr(vt, "_host_free_mib", lambda vae, z: (need * 5994 / 4682, 1.0))
+    _decode(vae, z, tiled = True)
+    assert vae.__dict__.get("_unsloth_vae_full_map_calls", 0) == int(limited)
+    assert bool(released) is limited  # before the decode
+    monkeypatch.setattr(vt, "_host_free_mib", lambda vae, z: (need - 1.0, 1.0))
+    _decode(vae, z, tiled = True)
+    assert vae.__dict__.get("_unsloth_vae_full_map_calls", 0) == int(limited)  # tiles
+
+    def full(vae, z):
+        raise torch.OutOfMemoryError("full")
+
+    tiles = _decode(vae, z, tiled = True)
+    monkeypatch.setattr(vt, "_host_free_mib", lambda vae, z: (need * 5994 / 4682, 1.0))
+    monkeypatch.setattr(strips, "full_map_decode", full)
+    assert torch.equal(_decode(vae, z, tiled = True), tiles)
+
+
+@pytest.mark.parametrize("frames, gives_back", [(None, True), (1, True), (9, False)])
+def test_only_a_picture_gives_the_cache_back_before_its_decode(monkeypatch, frames, gives_back):
+    from core.inference import diffusion_vae_oom as oom
+    from core.inference import rocm_card_room
+
+    monkeypatch.setattr(rocm_card_room, "_RAM_LIMITED", [1])
+    released = []
+    monkeypatch.setattr(oom, "_empty_cache", lambda *a: released.append(1))
+    vae = types.SimpleNamespace(_decode = lambda z: z, decode = lambda z: vae._decode(z))
+    assert oom.install(vae)
+    vae.decode(torch.zeros(1, 4, *([] if frames is None else [frames]), 2, 2))
+    assert bool(released) is gives_back
 
 
 def test_the_mid_block_attention_is_chunked_where_no_fused_kernel_takes_it(roomy, monkeypatch):

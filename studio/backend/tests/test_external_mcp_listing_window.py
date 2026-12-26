@@ -57,6 +57,9 @@ def _route(
             self._engine = SimpleNamespace(id = engine) if engine else None
             self._served_as = None
 
+        async def ask_ahead(self, model, **questions):
+            return None
+
         async def served_context_window(self, model):
             return served
 

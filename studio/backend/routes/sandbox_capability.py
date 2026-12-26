@@ -26,6 +26,9 @@ class SandboxCapabilityResponse(BaseModel):
     can_run_setup: bool = False
     setup_blocked: Optional[str] = None
     needs_consent: bool = False
+    # This PC's build; builtin_container_build is the first build with the sandbox.
+    windows_build: Optional[str] = None
+    builtin_container_build: Optional[str] = None
 
 
 def _setup_fields_for(request: Request, isolated: bool) -> dict:
@@ -37,6 +40,19 @@ def _setup_fields_for(request: Request, isolated: bool) -> dict:
         return {}
     fields["setup_reason"] = fields.pop("reason", None) or ""
     return fields
+
+
+def _windows_update() -> Optional[tuple[str, str]]:
+    from core.inference.sandbox_setup_plan import windows_builtin_container_update
+    try:
+        update = windows_builtin_container_update()
+        if update is None:
+            return None
+        from core.inference import mxc_policy
+
+        return None if mxc_policy.dacl_fallback_enabled() else update
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _refresh(force: bool) -> None:
@@ -92,4 +108,7 @@ async def sandbox_capability(
     short_reason = setup.pop("setup_reason", "")
     if short_reason and setup.get("manual_command"):
         capability["reason"] = short_reason
+    update = None if isolated else await asyncio.to_thread(_windows_update)
+    if update:
+        capability.update(windows_build = update[0], builtin_container_build = update[1])
     return SandboxCapabilityResponse(**capability, **setup)

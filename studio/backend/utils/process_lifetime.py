@@ -262,6 +262,12 @@ def _exit_when_creator_exits(parent) -> bool:
 def bind_current_process_to_parent_lifetime() -> None:
     """Bind the CURRENT process to its parent's death: PDEATHSIG on Linux, plus a sentinel watcher
     on every OS (the only binding on macOS and on Windows outside Studio's Job Object)."""
+    # unsloth_zoo's download child calls nothing else of Studio's before it fetches.
+    try:
+        from utils.subprocess_compat import survive_refused_windows_libraries
+        survive_refused_windows_libraries(("_windows_hub_refs",))
+    except Exception:
+        pass
     parent = None
     try:
         import multiprocessing

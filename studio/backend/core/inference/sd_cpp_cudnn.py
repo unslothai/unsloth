@@ -12,7 +12,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 from utils import binary_scan
+from utils.staging_dir import make_staging_dir
 
 logger = get_logger(__name__)
 
@@ -237,10 +237,6 @@ def _verified_library(directory: Path, runtime: CudnnRuntime) -> Optional[str]:
     if not lib.is_file() or not (directory / _NVRTC_RELPATH).is_file():
         return None
     return str(lib)
-
-
-def installed_library(runtime: CudnnRuntime, root: Optional[Path] = None) -> Optional[str]:
-    return _verified_library((root or managed_root()) / runtime.dirname, runtime)
 
 
 def _uv_executable() -> Optional[str]:
@@ -494,7 +490,7 @@ def _install_locked(
     config = _installer_config(uv)
     if not (config.get("mirror") or config.get("unprobed")) and not _reachable(_PYPI_PROBE_URL):
         return _Refused("pypi.org is not reachable")
-    staging = Path(tempfile.mkdtemp(prefix = ".staging-", dir = str(root)))
+    staging = make_staging_dir(root, ".staging-")
     try:
         before = _venv_snapshot()
         msg = f"Installing {', '.join(runtime.requirements())} for sd.cpp cuDNN attention"

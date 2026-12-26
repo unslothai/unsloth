@@ -37,7 +37,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi==0.1
+            torchaudio==0.1
             timm>=1.0
             numpy
             torchcodec>=0.1
@@ -58,7 +58,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            # torch-stoi is needed for audio
+            # torchaudio is needed for audio
             numpy
         """,
         )
@@ -73,7 +73,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi>=0.1.0
+            torchaudio>=0.1.0
             timm==1.2.3
         """,
         )
@@ -83,11 +83,10 @@ class TestFilterRequirements:
         assert non_blank == [], f"Expected empty, got: {non_blank}"
 
     def test_prefix_match_catches_extensions(self, tmp_path):
-        """Prefix matching catches torch-stoi-extra (correct for pip names)."""
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi-extra
+            torchaudio-extra
             numpy
         """,
         )
@@ -102,7 +101,7 @@ class TestFilterRequirements:
             tmp_path,
             """\
             Timm>=1.0
-            TORCH-STOI
+            TORCHAUDIO
             numpy
         """,
         )
@@ -146,7 +145,7 @@ class TestFilterRequirements:
             tmp_path,
             """\
             triton_kernels
-            torch-stoi
+            torchaudio
             timm
             numpy
         """,
@@ -160,12 +159,11 @@ class TestFilterRequirements:
         ], f"Expected only numpy after stacked filters, got: {non_blank}"
 
     def test_vcs_url_with_skip_package_name(self, tmp_path):
-        """VCS URLs like git+https://...torch-stoi should also be filtered (startswith matches)."""
         req = self._write_req(
             tmp_path,
             """\
             numpy
-            torch-stoi @ git+https://github.com/example/torch-stoi.git
+            torchaudio @ git+https://github.com/example/torchaudio.git
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -446,6 +444,14 @@ class TestInstallPythonStackSubprocessMock:
                 ips.install_python_stack()
 
         return [" ".join(str(c) for c in cmd) for cmd in captured_cmds]
+
+    def test_a_failed_launcher_swap_does_not_fail_the_install(self):
+        with (
+            mock.patch.object(ips, "_smart_app_control_state", return_value = 1),
+            mock.patch.object(ips, "_use_known_launchers", side_effect = TypeError) as swap,
+        ):
+            self._capture_install(no_torch = True, is_macos = False, is_windows = True)
+        swap.assert_called_once()
 
     def _cmds_contain_file(self, cmds: list[str], filename: str) -> bool:
         """Check if any captured command references the given filename."""

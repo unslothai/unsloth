@@ -23,6 +23,7 @@ export type SandboxCapability = {
   // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
+  windowsUpdate: { current: string; required: string } | null;
 };
 
 export type SandboxSetupState =
@@ -63,6 +64,10 @@ type ApiCapability = {
   setup_blocked?: string | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   needs_consent?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  windows_build?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  builtin_container_build?: string | null;
 };
 
 type ApiSetupJob = {
@@ -111,6 +116,10 @@ export function capabilityFromApi(body: ApiCapability): SandboxCapability {
       canRunSetup &&
       setupAction === "windows-setup" &&
       (body.needs_consent ?? false),
+    windowsUpdate:
+      body.windows_build && body.builtin_container_build
+        ? { current: body.windows_build, required: body.builtin_container_build }
+        : null,
   };
 }
 
@@ -182,6 +191,26 @@ export function loadSandboxCapability({
     });
   inFlight = request;
   return request;
+}
+
+export function watchSandboxCheck(
+  show: (checking: boolean) => void,
+  delayMs = 1000,
+): () => void {
+  let live = true;
+  let shown = false;
+  const timer = setTimeout(() => {
+    shown = true;
+    show(true);
+  }, delayMs);
+  const stop = () => {
+    if (!live) return;
+    live = false;
+    clearTimeout(timer);
+    if (shown) show(false);
+  };
+  void loadSandboxCapability().then(stop);
+  return stop;
 }
 
 const PENDING_RETRY_MS = 1500;

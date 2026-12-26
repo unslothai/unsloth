@@ -717,6 +717,11 @@ examples:
         )
         sys.exit(1)
 
+    # Run as a plain script: only this folder is on the path.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from utils.security.fsspec_reference import install as guard_fsspec_references
+
+    guard_fsspec_references()
     print(f"Loading {args.dataset!r} (split={args.split!r})...")
     try:
         ds = load_dataset(args.dataset, split = args.split, token = args.token)

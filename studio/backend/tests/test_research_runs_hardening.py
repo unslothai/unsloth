@@ -2353,6 +2353,33 @@ def test_prefill_progress_renews_the_first_output_budget(monkeypatch):
     assert _run_stream(supervisor, timeout_seconds = 5.0) == ("report", "", "stop", None)
 
 
+def test_a_long_prompt_gets_longer_to_the_first_output(monkeypatch):
+    monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
+
+    class _SlowReader:
+        status_code = 200
+
+        def raise_for_status(self):
+            return self
+
+        async def aclose(self):
+            return None
+
+        async def aiter_lines(self):
+            await asyncio.sleep(0.3)
+            yield 'data: {"choices":[{"delta":{"content":"report"}}]}'
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
+            yield "data: [DONE]"
+
+    _install_fake_client(monkeypatch, [_SlowReader()])
+    supervisor = _make_supervisor(_noop_check_active)
+    prompt = [{"role": "user", "content": "word " * 72_000}]
+
+    assert asyncio.run(
+        supervisor._stream_completion(_waiting_run(5.0), prompt, report_progress = False)
+    ) == ("report", "", "stop", None)
+
+
 def test_prefill_progress_marker_matches_the_inference_route():
     from routes import inference as inference_route
     assert inference_route._OPENAI_PREFILL_PROGRESS_SSE.startswith(

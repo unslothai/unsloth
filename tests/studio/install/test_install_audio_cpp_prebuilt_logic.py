@@ -1749,6 +1749,17 @@ def test_a_cuda_build_is_not_refused_for_a_missing_driver_it_gets_at_run_time(
         SMOKE(tmp_path / M.SERVER_NAME, backend = "cuda")
 
 
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_server_stopped_by_a_missing_libgomp_names_the_package(
+    monkeypatch, tmp_path, missing, named
+):
+    said = f"error while loading shared libraries: {missing}: cannot open shared object file"
+    monkeypatch.setattr(M.subprocess, "run", lambda *a, **k: _Ran(127, stderr = said))
+    with pytest.raises(RuntimeError, match = missing) as err:
+        SMOKE(tmp_path / M.SERVER_NAME, backend = "cpu")
+    assert str(err.value).endswith(M.core.LIBGOMP_INSTALL_HINT) == named
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason = "needs an executable shell script as the server"
 )

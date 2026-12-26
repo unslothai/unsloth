@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 import threading
 import time
 import types
@@ -164,6 +165,34 @@ def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(mon
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
     gemm.join_early_probe_prewarm(0)
     assert len(built) == 1 and len(seen) == 2
+
+
+def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monkeypatch, tmp_path):
+    """Loaded beside the first launches, bitsandbytes' library and those launches waited for each other for good."""
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    order = []
+    monkeypatch.setattr(gemm, "_test_order", order, raising = False)
+    (tmp_path / "bitsandbytes.py").write_text(
+        "import time\n"
+        "from core.inference import diffusion_int8_gemm as gemm\n"
+        "time.sleep(0.2)\n"
+        "gemm._test_order.append('library')\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
+        monkeypatch.delitem(sys.modules, name)
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    monkeypatch.setattr(rdna, "prepare", lambda *a: order.append("probe"))
+    monkeypatch.setattr(attention, "prebuild_check_kernels", lambda *a: order.append("builds"))
+    try:
+        assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+        gemm.join_early_probe_prewarm(0)
+    finally:
+        sys.modules.pop("bitsandbytes", None)
+    assert order[0] == "library" and sorted(order[1:]) == ["builds", "probe"]
 
 
 def test_the_join_waits_for_the_attention_builds(monkeypatch):

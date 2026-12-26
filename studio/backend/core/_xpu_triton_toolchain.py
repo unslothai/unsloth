@@ -10,10 +10,10 @@ import os
 import sys
 import shutil
 import logging
-import tempfile
 import subprocess
 from pathlib import Path
 
+from utils.staging_dir import make_staging_dir
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
 from ._msvc_env import _have_crt_headers
@@ -84,7 +84,7 @@ def _fetch_level_zero_sdk(dest: Path) -> None:
     if hashlib.sha256(blob).hexdigest() != _L0_SHA256:
         raise ValueError("Level Zero SDK archive does not match its pinned hash")
     dest.parent.mkdir(parents = True, exist_ok = True)
-    staging = Path(tempfile.mkdtemp(prefix = dest.name + ".", dir = dest.parent))
+    staging = make_staging_dir(dest.parent, dest.name + ".")
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             for member in archive.infolist():

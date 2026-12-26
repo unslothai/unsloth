@@ -3,10 +3,12 @@
 
 import { isExternalModelId } from "./external-providers.ts";
 import type { McpServerConfig } from "./api/mcp-servers-api";
-import type {
-  CatalogGroup,
-  LoadKind,
-} from "../model-picker/components/model-selector/model-catalog";
+import {
+  type CatalogGroup,
+  type LoadKind,
+  pinnedGroupsFor,
+} from "../model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
@@ -141,11 +143,10 @@ export function imageModelChoices(
   catalog: readonly CatalogGroup[],
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
+  host: HostClass = "unknown",
 ): ImageModelChoice[] {
-  const groups = [
-    ...catalog.filter((g) => g.pinToTop),
-    ...catalog.filter((g) => !g.pinToTop),
-  ];
+  const pinned = pinnedGroupsFor(catalog, host);
+  const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
     // Edit-only models need an input image a chat prompt never carries.

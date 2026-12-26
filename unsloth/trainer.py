@@ -18,7 +18,7 @@ import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Optional, List
-from functools import wraps
+from functools import partial, wraps
 
 import importlib
 import inspect
@@ -81,7 +81,7 @@ from unsloth.utils.packing import (
     set_relayout_min_rows,
     splits_rows_per_document,
 )
-from unsloth.utils.token_budget import install_token_budget
+from unsloth.utils.token_budget import install_token_budget, patch_length_grouped_samplers
 from unsloth_zoo.training_utils import (
     unsloth_train as _unsloth_train,
 )
@@ -104,6 +104,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+patch_length_grouped_samplers()
 
 
 class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
@@ -554,13 +556,6 @@ def _responses_only_masks_packed_rows() -> bool:
     return ok
 
 
-def _pipeline_parallel_env_requested() -> bool:
-    try:
-        return int(os.environ.get("UNSLOTH_PP_SIZE", "1").strip() or 1) > 1
-    except ValueError:
-        return False
-
-
 def _env_size_above_one(name) -> bool:
     try:
         return int(os.environ.get(name, "1").strip() or 1) > 1
@@ -952,26 +947,37 @@ _PROCESSOR_TEXT_PACKING_MODELS = (
 
 
 def _processor_text_only(
-    processing_class, data_collator, train_dataset, eval_dataset, model_config
+    processing_class,
+    data_collator,
+    train_dataset,
+    eval_dataset,
+    model_config,
+    model = None,
 ) -> bool:
-    """A processor on text-only rows tokenizes like its tokenizer, so packing is safe."""
+    """A processor on text-only rows tokenizes like its tokenizer, so packing is safe where the model keeps packed
+    documents apart: families verified to equal each document alone, and any other whose probe run says so."""
     if os.environ.get("UNSLOTH_PROCESSOR_TEXT_PACKING", "1").lower() in ("0", "false", "no", "off"):
-        return False
-    # Only families whose packed text rows are verified to equal each document alone.
-    if getattr(model_config, "model_type", None) not in _PROCESSOR_TEXT_PACKING_MODELS:
         return False
     # TRL < 1.10 refuses packing / padding-free for any processor; skip a doomed __init__.
     if Version(trl.__version__) < Version("1.10.0"):
         return False
     if data_collator is not None:
         return False
-    if getattr(
-        model_config, "model_type", None
-    ) not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS and _uses_multimodal_rope(model_config):
-        return False
     if getattr(processing_class, "tokenizer", None) is None:
         return False
-    return _is_text_only_dataset(train_dataset) and _is_text_only_eval_dataset(eval_dataset)
+    if not (_is_text_only_dataset(train_dataset) and _is_text_only_eval_dataset(eval_dataset)):
+        return False
+    model_type = getattr(model_config, "model_type", None)
+    if model_type in _PROCESSOR_TEXT_PACKING_MODELS and (
+        model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
+        or not _uses_multimodal_rope(model_config)
+    ):
+        return True
+    try:
+        return _packed_rows_verdict(model, model_config) in ("as_is", "text_prepended")
+    except Exception as error:
+        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
+        return False
 
 
 # TRL < 1.10 raises the first two for any processor; 1.10+ the last two when a sample holds images.
@@ -2226,7 +2232,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         eval_dataset = args[4] if len(args) >= 5 else kwargs.get("eval_dataset")
         is_processor = isinstance(processing_class, ProcessorMixin)
         processor_text_only = is_processor and _processor_text_only(
-            processing_class, data_collator, train_dataset, eval_dataset, model_config
+            processing_class, data_collator, train_dataset, eval_dataset, model_config, model
         )
         # Remote code (trust_remote_code + auto_map) loads its own DeepSeek-V4.1 classes, not the native port.
         remote_code_v41 = (
@@ -2315,20 +2321,29 @@ def _patch_sft_trainer_auto_packing(trl_module):
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
-        # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
-        is_pipeline_parallel_env = _pipeline_parallel_env_requested()
         # Auto-off only: an explicit packing / padding_free = True is left for the capability check to refuse.
         auto_off_cp_tp = (
             _tp_cp_env_requested(cp_size)
             and not getattr(config_arg, "packing", False)
             and getattr(config_arg, "padding_free", None) is not True
         )
+        pipeline_keeps_padding = False
+        if _env_size_above_one("UNSLOTH_PP_SIZE"):
+            from .parallel_capabilities import pipeline_packs_rows
+            pipeline_keeps_padding = not pipeline_packs_rows(
+                type(self),
+                model,
+                config_arg,
+                kwargs.get("peft_config"),
+                asked = bool(getattr(config_arg, "packing", False))
+                or getattr(config_arg, "padding_free", None) is True,
+            )
         blocked = (
             (data_collator is not None)
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
             or auto_off_cp_tp
+            or pipeline_keeps_padding
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
             or is_vision_dataset
@@ -2422,14 +2437,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
+            or pipeline_keeps_padding
             or boundary_blocker is not None
         ) and getattr(config_arg, "eval_packing", None):
             setattr(config_arg, "eval_packing", False)
 
         if blocked and (requested_pack or requested_padding_free):
             reason = "custom data collator"
-            if data_collator is None and is_processor:
+            if data_collator is None and is_processor and not processor_text_only:
                 reason = "processor-based model"
             elif is_auto_processor_vlm:
                 reason = "vision-language model with auto processor"
@@ -2452,8 +2467,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 reason = (
                     f"Ulysses context parallelism: {ulysses_packing_blocker} refuses packed batches"
                 )
-            elif is_pipeline_parallel_env:
-                reason = "pipeline parallel (UNSLOTH_PP_SIZE)"
+            elif pipeline_keeps_padding:
+                reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
                 reason = f"{boundary_blocker} mixes tokens across packed documents"
             elif forward_rejects_packing:
@@ -2839,13 +2854,19 @@ def _patch_trl_trainer():
     except Exception as exc:
         logger.warning(f"Unsloth: could not enable SFT auto-packing ({exc}).")
 
-    for x in trl_classes:
+    def _accept_old_arguments(x):
         try:
             exec(
                 f"trl.{x}Trainer.__init__ = _backwards_compatible_trainer(trl.{x}Trainer, trl.{x}Config)",
                 globals(),
             )
         except:
-            continue
+            pass
+
+    from .models._lazy_trainers import when_built
+
+    for x in trl_classes:
+        if not when_built(trl, f"{x}Trainer", partial(_accept_old_arguments, x)):
+            _accept_old_arguments(x)
 
     trl.__UNSLOTH_BACKWARDS_COMPATIBLE__ = True

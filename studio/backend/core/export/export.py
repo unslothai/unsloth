@@ -689,6 +689,33 @@ def _card_base_model(model) -> str:
     return getattr(getattr(model, "config", None), "_name_or_path", "unknown") or "unknown"
 
 
+def _own_staging(path):
+    """Cancel kills the worker before any cleanup can run, so the orchestrator sweeps this folder."""
+    try:
+        from core.export.reap import _register_staging
+        _register_staging(path)
+    except ImportError as exc:
+        logger.warning(f"Could not register an export's temporary folder: {exc}")
+
+
+@contextlib.contextmanager
+def _own_core_staging():
+    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
+    make = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        path = make(*args, **kwargs)
+        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+            _own_staging(path)
+        return path
+
+    tempfile.mkdtemp = mkdtemp
+    try:
+        yield
+    finally:
+        tempfile.mkdtemp = make
+
+
 def _staging_dir(export_parent):
     """Temp dir and export filesystem are not reliably roomy or writable; only the export dir must be."""
     roomiest = []
@@ -700,10 +727,23 @@ def _staging_dir(export_parent):
     roomiest.sort(key = lambda candidate: -candidate[0])
     for _, parent in roomiest:
         try:
-            return tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent)
+            staging = tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent)
+            break
         except OSError:
             continue
-    return tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+    else:
+        staging = tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+    _own_staging(staging.name)
+    return staging
+
+
+@contextlib.contextmanager
+def _upload_staging(export_parent):
+    """A folder to upload whole, so inside the staging folder: its owner marker must not go up too."""
+    with _staging_dir(export_parent) as staged:
+        folder = os.path.join(staged, "model")
+        os.mkdir(folder)
+        yield folder
 
 
 def _dir_is_fresh(directory):
@@ -962,9 +1002,7 @@ def _push_mlx_merged(
         if not output_is_fresh and not written:
             # Without a local save this is the only one.
             upload_dir = stack.enter_context(
-                _staging_dir(Path(output_path).parent)
-                if output_path
-                else tempfile.TemporaryDirectory()
+                _upload_staging(Path(output_path).parent if output_path else tempfile.gettempdir())
             )
             model.save_pretrained_merged(upload_dir, tokenizer, save_method = save_method)
             written = None
@@ -2145,9 +2183,7 @@ class ExportBackend:
                         )
                     ensure_dir(Path(save_directory).parent)
                 else:
-                    staged = stack.enter_context(
-                        tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
-                    )
+                    staged = stack.enter_context(_staging_dir(tempfile.gettempdir()))
                     save_directory = os.path.join(staged, "model")
                     final_dir = f"{save_directory}-torchao"
                 # Same steps and order as get_peft_model(qat_scheme = ...) in unsloth/models/llama.py.
@@ -2197,6 +2233,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_merged_model(
         self,
         save_directory: str,
@@ -2414,23 +2451,14 @@ class ExportBackend:
                     if destination.is_symlink():
                         raise ValueError("Compressed export destination cannot be a symbolic link")
                     try:
-                        from core.export.reap import _register_staging, sweep_reap_staging
-                    except ImportError as exc:
-                        logger.warning(f"Could not load REAP staging cleanup: {exc}")
-                        _register_staging = sweep_reap_staging = None
-                    if sweep_reap_staging is not None:
-                        sweep_reap_staging()
-                    try:
                         staging = tempfile.TemporaryDirectory(
                             prefix = ".unsloth-compressed-", dir = destination.parent
                         )
+                        _own_staging(staging.name)
                     except OSError:
                         if not destination.is_dir():
                             raise
                         staging = _staging_dir(destination.parent)
-                    # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
-                    if _register_staging is not None:
-                        _register_staging(staging.name)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
                         self.current_model.save_pretrained_merged(
@@ -2525,7 +2553,7 @@ class ExportBackend:
                                 is_compressed or is_torchao or save_dir_was_empty
                             ):
                                 upload_dir = stack.enter_context(
-                                    _staging_dir(Path(output_path).parent)
+                                    _upload_staging(Path(output_path).parent)
                                 )
                                 self.current_model.save_pretrained_merged(
                                     upload_dir,
@@ -2712,7 +2740,7 @@ class ExportBackend:
                         written = reused_writes.written() if reused_writes else None
                         if save_directory and not save_dir_was_empty and written is None:
                             upload_dir = stack.enter_context(
-                                _staging_dir(Path(save_directory).parent)
+                                _upload_staging(Path(save_directory).parent)
                             )
                             self.current_model.save_pretrained(upload_dir)
                             self.current_tokenizer.save_pretrained(upload_dir)
@@ -2848,6 +2876,7 @@ class ExportBackend:
 
                 # Keep all intermediates under an export-owned root.
                 model_tmp_root = tempfile.mkdtemp(prefix = "_tmp_model_", dir = abs_save_dir)
+                _own_staging(model_tmp_root)
                 model_tmp_path = Path(model_tmp_root)
                 _model_tmp = os.path.join(model_tmp_root, "model")
                 # Resolve before anything can raise; the cleanup below needs it too.
@@ -2958,6 +2987,9 @@ class ExportBackend:
                             if not _is_imatrix(p, imatrix_path)
                         )
                     if unrelocated:
+                        with contextlib.suppress(ImportError):
+                            from core.export.reap import _unregister_staging
+                            _unregister_staging(model_tmp_root)
                         logger.error(
                             "Kept GGUF files that could not be relocated: %s",
                             ", ".join(unrelocated),

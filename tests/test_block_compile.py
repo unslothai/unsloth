@@ -40,6 +40,12 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
 
 
+needs_compiled_blocks = pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 7),
+    reason = "torch 2.6 cannot trace a module that was loaded twice; blocks are compiled from torch 2.7 on",
+)
+
+
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
@@ -2490,7 +2496,10 @@ def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
     monkeypatch.setattr(M, "_band_kernel_checked", lambda q: True)
     import importlib
 
-    lh = importlib.import_module(M._LH_MODULE)
+    try:
+        lh = importlib.import_module(M._LH_MODULE)
+    except RuntimeError as error:
+        pytest.skip(str(error))
     q = torch.randn(1, 4, 48, 32, dtype = torch.bfloat16)
     kv = torch.randn(1, 2, 48, 32, dtype = torch.bfloat16)
     mask = torch.zeros(1, 1, 48, 48)
@@ -2637,6 +2646,56 @@ def test_checkpoint_recompute_keeps_the_no_grad_mode(monkeypatch):
     calls.clear()
     layer(x.requires_grad_())
     assert calls == [("split", True)]
+
+
+@pytest.mark.parametrize("world", [1, 2])
+def test_a_recompute_gets_inputs_of_the_layout_its_forward_had(world, monkeypatch):
+    """Offloaded checkpointing over several GPUs hands a slice back dense. Dynamo guards on strides, so the recompute
+    ran another graph than the forward (Gemma 4 E2B: CheckpointError, saved [128, 32], recomputed [2, 64, 4, 8])."""
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    strides = []
+
+    def fake_compile(fn, **kwargs):
+        def compiled(self, hidden_states, per_layer, *args, **kw):
+            if not M._IN_TRIAL[0]:
+                strides.append((torch._C._current_graph_task_id() != -1, per_layer.stride()))
+            return fn(self, hidden_states, per_layer, *args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(M, "_auto_world", lambda: world)
+
+    class SlicedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, per_layer):
+            return torch.sigmoid(self.proj(hidden_states) * per_layer)
+
+    M._wrap(SlicedDecoderLayer, {})
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+        layer = SlicedDecoderLayer()
+        x, table = (
+            torch.randn(2, 4, 8, requires_grad = True),
+            torch.randn(2, 4, 3, 8, requires_grad = True),
+        )
+
+    def dense(t):
+        return t.detach().clone(memory_format = torch.contiguous_format)
+
+    with torch.autograd.graph.saved_tensors_hooks(dense, lambda t: t):
+        out = checkpoint(layer, x, table[:, :, 1], use_reentrant = False)
+    kept = layer(x, table[:, :, 1])  # a layer whose activations are kept
+    out.square().sum().backward()
+    forward = (32, 8, 1) if world > 1 else (96, 24, 1)  # one GPU: the caller's own tensor, no copy
+    assert strides == [(False, forward)] * 2 + [(True, (32, 8, 1))]
+    torch.testing.assert_close(out, kept)
+    assert table.grad[:, :, 1].abs().sum() > 0 and not table.grad[:, :, 0].any()
 
 
 def test_failed_attempt_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
@@ -3591,6 +3650,7 @@ def test_causal_conv_adapter_keeps_dilation():
         torch._dynamo.reset()
 
 
+@needs_compiled_blocks
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])
 def test_causal_conv_adapter_takes_both_call_conventions(call):
     """transformers < 5.15 GatedDeltaNet calls self.causal_conv1d_fn(x = ..., weight = ..., ...): the adapter
@@ -3653,11 +3713,10 @@ def test_disable_unless_decode_keeps_original_traceable_on_old_torch(monkeypatch
         return fn
 
     monkeypatch.setattr(torch.compiler, "disable", old_disable)
-    monkeypatch.setattr(
-        zoo_utils,
-        "torch_compiler_disable_unless_decode",
-        zoo_utils.torch_compiler_disable_unless_decode,
-    )
+    current = zoo_utils.torch_compiler_disable_unless_decode
+    if getattr(current, "_unsloth_disable_copy", False):
+        current = current.__wrapped__
+    monkeypatch.setattr(zoo_utils, "torch_compiler_disable_unless_decode", current)
     F.fix_torch_compiler_disable_unless_decode()
     fixed = zoo_utils.torch_compiler_disable_unless_decode
     assert fixed._unsloth_disable_copy
@@ -4357,9 +4416,8 @@ def test_training_flex_options_keep_a_callers_backend(backend):
         "FORCE_USE_FLEX_ATTENTION": True,
     }
     flex = pytest.importorskip("torch.nn.attention.flex_attention")
-    if (
-        not hasattr(flex, "_apply_kernel_options")
-        or "BACKEND" not in getattr(flex, "FlexKernelOptions", {}).__annotations__
+    if not hasattr(flex, "_apply_kernel_options") or "BACKEND" not in getattr(
+        getattr(flex, "FlexKernelOptions", None), "__annotations__", {}
     ):
         return
     q = torch.randn(1, 1, 16, 16)
@@ -5169,6 +5227,7 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
     assert lmga._compiled_code(layers)
 
 
+@needs_compiled_blocks
 def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
     """A padded batch (both band flags False) must not split the dynamic length at the window."""
     M = _load()

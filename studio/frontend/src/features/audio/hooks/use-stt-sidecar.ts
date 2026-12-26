@@ -3,7 +3,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import {
-  fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineStatusFor,
@@ -98,8 +98,7 @@ export function useSttSidecar({
       const selectedRepo = selectedSttRepoRef.current;
       const selectedKey = selectedRepo ? sttSidecarKeyFor(selectedRepo) : null;
       const selectedEngine = selectedRepo ? sttEngineFor(selectedRepo) : null;
-      const stt = await fetchSttStatus(
-        undefined,
+      const stt = await fetchSttStatusLight(
         selectedEngine === "transformers"
           ? (selectedKey ?? undefined)
           : undefined,
@@ -220,7 +219,7 @@ export function useSttSidecar({
 
   /** Read residency fresh: the sidecar unloads itself after its idle keep-alive. */
   const readSttResidency = useCallback(async (engine: AudioSttEngine) => {
-    const stt = await fetchSttStatus();
+    const stt = await fetchSttStatusLight();
     return resolveSttResidency(stt, engine, false);
   }, []);
 
@@ -277,8 +276,7 @@ export function useSttSidecar({
           for (;;) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             if (!isCurrent()) return;
-            const stt = await fetchSttStatus(
-              undefined,
+            const stt = await fetchSttStatusLight(
               engine === "transformers" ? sidecarKey : undefined,
             );
             if (!isCurrent()) return;

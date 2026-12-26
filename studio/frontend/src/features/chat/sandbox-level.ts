@@ -4,6 +4,7 @@
 // Type-only imports keep this module loadable by the node tests.
 import type { SandboxCapability } from "./api/sandbox-capability";
 import type { PermissionMode, SandboxLevel } from "./stores/chat-runtime-store";
+import type { ProjectRecord } from "./types";
 
 export const SANDBOX_DOCS_URL =
   "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth";
@@ -14,6 +15,14 @@ export function osSandboxMissing(capability: SandboxCapability | null): boolean 
   if (capability.pythonOsIsolated && capability.terminalOsIsolated) return false;
   // Same as capabilityPending: the startup probe has not answered yet.
   return capability.backend !== "unknown";
+}
+
+/** A folder the user picked runs Python and Terminal outside the OS sandbox, whatever the level,
+ *  until its project keeps the sandbox on. */
+export function sandboxOffInFolder(
+  project: Pick<ProjectRecord, "workingFolder" | "sandboxWorkingFolder"> | undefined,
+): boolean {
+  return Boolean(project?.workingFolder) && !project?.sandboxWorkingFolder;
 }
 
 /** Switch on = High (OS sandboxing). Without an OS sandbox the calls run on software sandboxing,

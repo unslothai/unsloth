@@ -8,10 +8,11 @@ from __future__ import annotations
 import logging
 import os
 
-from . import config
-from .parsers import mupdf_serialized
+from . import config, pdf_worker
+from .parsers import fitting_dpi, mupdf_isolated
 
 logger = logging.getLogger(__name__)
+_MAX_OCR_SECONDS = 600
 _UNREADABLE_PAGES = "Could not read scanned PDF pages: "
 
 
@@ -41,20 +42,23 @@ def local_ocr_configured() -> bool:
     try:
         import pymupdf
         return os.path.isdir(pymupdf.get_tessdata())
-    except (ImportError, OSError, RuntimeError):
+    except Exception:  # noqa: BLE001
         return False
+
+
+def _warn_ocr_failed(what: str, exc: Exception) -> None:
+    logger.warning("%s: %s", what, exc, exc_info = local_ocr_configured())
 
 
 def _ocr_textpage(page):
     return page.get_textpage_ocr(
         language = os.environ.get("RAG_OCR_LANGUAGE", "eng"),
-        dpi = config.OCR_DPI,
+        dpi = fitting_dpi(page.rect, config.OCR_DPI),
         full = True,
         tessdata = os.environ.get("TESSDATA_PREFIX") or None,
     )
 
 
-@mupdf_serialized
 def ocr_pages(
     path: str,
     page_numbers,
@@ -62,29 +66,38 @@ def ocr_pages(
     until = None,
 ) -> dict[int, str]:
     """OCR the requested pages; ``until(number, out)`` returning True stops before that page."""
-    if not page_numbers:
-        return {}
-    import pymupdf
-
     out: dict[int, str] = {}
-    with pymupdf.open(path) as doc:
-        for number in page_numbers:
-            if until is not None and until(number, out):
-                break
-            try:
-                page = doc[number - 1]
-                textpage = _ocr_textpage(page)
-                text = page.get_text("text", textpage = textpage).strip()
-            except Exception:
-                # A missing engine/language pack affects every page, so stop.
-                logger.warning("Local PDF OCR failed on page %s", number, exc_info = True)
-                break
-            if text:
-                out[number] = text
+    left_out = 0
+    for number in page_numbers:
+        if left_out == 3 or (until is not None and until(number, out)):
+            break
+        try:
+            text = _ocr_page(path, number)
+        except pdf_worker.PdfStopped as exc:
+            logger.warning("left out: %s", exc)
+            left_out += 1
+            continue
+        if text is None:
+            break
+        if text:
+            out[number] = text
     return out
 
 
-@mupdf_serialized
+@mupdf_isolated(seconds = _MAX_OCR_SECONDS)
+def _ocr_page(path: str, number: int) -> str | None:
+    import pymupdf
+    try:
+        with pymupdf.open(path) as doc:
+            page = doc[number - 1]
+            return page.get_text("text", textpage = _ocr_textpage(page)).strip()
+    except Exception as exc:
+        # A missing engine/language pack affects every page, so ocr_pages stops.
+        _warn_ocr_failed(f"Local PDF OCR failed on page {number}", exc)
+        return None
+
+
+@mupdf_isolated(lambda path: ("", []), _MAX_OCR_SECONDS)
 def ocr_image_blocks(path: str) -> tuple[str, list[dict]]:
     """A one-page image's text as ``ocr_pages`` reads it, and its text blocks with ``box``
     ``[x0, y0, x1, y1]`` as fractions of the page."""
@@ -97,8 +110,8 @@ def ocr_image_blocks(path: str) -> tuple[str, list[dict]]:
             text = page.get_text("text", textpage = textpage).strip()
             found = page.get_text("dict", textpage = textpage).get("blocks", ())
             width, height = page.rect.width, page.rect.height
-    except Exception:
-        logger.warning("Local image OCR failed", exc_info = True)
+    except Exception as exc:
+        _warn_ocr_failed("Local image OCR failed", exc)
         return "", []
     blocks = []
     for block in found if width > 0 and height > 0 else ():

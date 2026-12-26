@@ -181,6 +181,20 @@ def test_a_stop_during_the_builds_decides_nothing(fake_card, monkeypatch):
     assert rdna.prepare() is True and order[-1][0] == "probe"
 
 
+def test_the_card_libraries_load_before_the_pool_starts(fake_card, monkeypatch):
+    order, build_one = [], rdna._build_one
+
+    def build(job, device):
+        order.append("build")
+        build_one(job, device)
+
+    monkeypatch.setattr(rdna, "load_card_libraries", lambda: order.append("library"))
+    monkeypatch.setattr(rdna, "_build_one", build)
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
+    assert rdna._build_probe_kernels(torch.device("cpu"))["built"]
+    assert order.count("library") == 1 and order[0] == "library"
+
+
 def test_builds_run_on_the_pool_threads(fake_card, monkeypatch):
     names = set()
     kern = rdna._kernels()

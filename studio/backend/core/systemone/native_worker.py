@@ -24,6 +24,8 @@ from typing import Any, Callable
 
 import httpx
 
+from utils import gpu_stop
+
 DEFAULT_CTX = 16384
 LOAD_TIMEOUT_S = 1800.0
 DECIDE_TIMEOUT_S = 300.0
@@ -548,10 +550,13 @@ class NativeClefAgent:
             client = self._client
             if client is None or not self.is_alive():
                 raise NativeError("The llama.cpp decision server is not running.")
+            pid = self._process.pid
+            gpu_stop.begin_work(pid)
             try:
                 response = client.post(
                     f"{self._base}/v1/systemone", json = body, headers = self._headers
                 )
+                gpu_stop.end_work(pid)
             except httpx.HTTPError as exc:
                 alive = "" if self.is_alive() else " and exited"
                 raise NativeError(
@@ -588,6 +593,7 @@ class NativeClefAgent:
                     process.wait(timeout = CLOSE_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        gpu_stop.wake_card_if_it_worked(process.pid)
         if process.poll() is not None:
             forget_pid(process.pid)
             self._remove_files(keep_log = crashed)

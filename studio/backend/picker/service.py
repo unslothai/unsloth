@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -385,6 +386,21 @@ def read_default_chat_template(
         from huggingface_hub import HfApi, hf_hub_download
 
         _api = HfApi(token = hf_token)
+        template_files = (
+            *_JINJA_TEMPLATE_PATHS,
+            *_TOKENIZER_CONFIG_PATHS,
+            *_PROCESSOR_TEMPLATE_PATHS,
+        )
+
+        @functools.cache
+        def _remote_sizes() -> dict:
+            # cache keeps no exception, so after a failed lookup the next file asks again.
+            return {
+                info.path: getattr(info, "size", None)
+                for info in _api.get_paths_info(
+                    resolved, list(template_files), repo_type = "model", token = hf_token
+                )
+            }
 
         def _this_file_is_cached(rel: str) -> bool:
             """Check THIS file at this revision, not the repo dir: a weights-only snapshot must not pass. Errors fail closed."""
@@ -411,14 +427,13 @@ def read_default_chat_template(
                 return False
             # Reuse the size lookup to skip absent or oversized files.
             try:
-                infos = _api.get_paths_info(resolved, [rel], repo_type = "model", token = hf_token)
+                remote = _remote_sizes()
             except Exception:
                 # Nothing cached to serve: let the Hub enforce its own access.
                 return True
-            matched = [info for info in infos if getattr(info, "path", None) == rel]
-            if not matched:
+            if rel not in remote:
                 return False
-            size = getattr(matched[0], "size", None)
+            size = remote[rel]
             return not (isinstance(size, int) and size > MAX_TEMPLATE_METADATA_BYTES)
 
         def _this_file_was_already_here(rel: str) -> bool:

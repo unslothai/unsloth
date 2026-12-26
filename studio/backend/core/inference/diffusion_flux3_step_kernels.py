@@ -312,6 +312,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
 
     from . import diffusion_int8_attention as i8
     from . import diffusion_int8_gemm as gemm
+    from . import diffusion_int8_lora_columns as columns
     from .diffusion_convrot_quant import convrot_act_quant
     from .diffusion_flux3_qk_rope import qk_norm_rope
 
@@ -328,7 +329,13 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         return None
     if torch.is_grad_enabled() and x.requires_grad:
         return None
-    attn, recs = block.attn, [_plain_rec(m, off = True) for m in _layers(block)]
+    attn, layers = block.attn, _layers(block)
+    shared = columns.group_of(layers[:4]) if columns.REC in layers[0].__dict__ else None
+    tail = columns.active_group(layers[4:5]) if columns.REC in layers[4].__dict__ else None
+    # columns that cannot serve this call: Q / K / V / MLP are views of wider weights, which these kernels cannot read
+    if shared is None and columns.REC in layers[0].__dict__:
+        return None
+    recs = [_plain_rec(m, off = g is None) for m, g in zip(layers, (shared,) * 4 + (tail, layers[5]))]
     if any(r is None for r in recs) or gemm._hooked(attn) or gemm._hooked(block.ff):
         return None
     proc = attn.processor
@@ -358,6 +365,13 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         if quant is None:
             return None
         codes, xs = quant
+    if shared is not None:
+        codes = columns.widen(codes, shared)
+        wq, wk, wv, wi = shared.wide
+        if merged:
+            merged = (shared.merged, merged[1])
+    if tail is not None:
+        wo = tail.wide[0]
     cos, sin = rope
     if "qkv" in active:
         y = _QKV_OP(
@@ -377,7 +391,8 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     h = i8.int8_attention_call(q, k, v, mode) if mode else i8.int8_attention_call(q, k, v)
     h = h.flatten(2, 3)
     if "gate" in active:
-        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True)
+        extra = {} if tail is None else {"columns": tail}
+        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True, **extra)
         if quant is None:
             return None
         ff = gemm._OP_HANDLE(quant[0], wo, quant[1], so, None)[None]
@@ -454,10 +469,14 @@ def installed(transformer: Any) -> bool:
     return any(REC in m.__dict__ for m in transformer.modules())
 
 
+def drop(block: Any) -> None:
+    block.__dict__.pop(REC, None)
+    block.__dict__.pop(REC_QKV, None)
+
+
 def uninstall(transformer: Any) -> None:
     for block in transformer.modules():
-        block.__dict__.pop(REC, None)
-        block.__dict__.pop(REC_QKV, None)
+        drop(block)
 
 
 _CHECKED: dict = {}

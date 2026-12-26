@@ -697,7 +697,12 @@ class MultiLoraLinear(nn.Module):
             raise ValueError("Need one rank and one alpha per adapter.")
         self.ranks = ranks
         out_features, in_features = base.out_features, base.in_features
-        device = base.weight.device
+        # A packed base's `weight` is on "meta" while offload_layers keeps its bytes in host RAM, and its blocks are in
+        # host RAM while a GGUF layer trains on int8 codes.
+        packed = base._parameters.get("weight_packed")
+        device = base.__dict__.get("_unsloth_gguf_packed_home")
+        if device is None:
+            device = (base.weight if packed is None else packed).device
         kw = dict(dtype = dtype, device = device)
         self.lora_A = nn.ParameterList(
             [nn.Parameter(torch.zeros(k, in_features, **kw)) for k in ranks]

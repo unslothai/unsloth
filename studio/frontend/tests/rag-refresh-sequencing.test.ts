@@ -772,6 +772,24 @@ test("a queued prompt waits on the knowledge base it was queued with", async () 
   assert.equal(await queued("kb-x"), false, "a knowledge base the server will not list is not waited on");
 });
 
+test("a queued prompt waits for the files its chat is still sent", async () => {
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: (id: string) => (id === "thread" ? 1 : 0),
+    listThreadDocuments: async () => [{ id: "doc", status: "completed" }],
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => null,
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const target = {
+    isIndexing: () => false,
+    getDocumentThreadId: () => "thread",
+    getQueueProjectId: () => null,
+    usesThreadDocuments: true,
+    knowledgeBaseId: null,
+  };
+  assert.equal(await probe({ target }), true, "the files on their way have no row yet");
+});
+
 // The bar reports the selected KB, which a prompt queued with another one will not retrieve from.
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {
   let chat: { ragEnabled: boolean; ragSource: { type: string; kbId?: string } } = {

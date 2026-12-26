@@ -39,6 +39,7 @@ CELLS = {
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "q38_16": "cuda-linux|qwen38_27b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q35_8": "cuda-linux|qwen35_9b_q4kxl|v08|g4|r64|pin_oi_lib",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -63,6 +64,7 @@ FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+ALLOC_PLANS = "GGML_ALLOC_PLANS"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
@@ -186,7 +188,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     # Same plan apart from the added env and the larger --fit-target.
     argv = list(plans["g12"]["argv"])
     at = argv.index("--fit-target") + 1
-    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("896", "512")
     argv[at] = "512"
     plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
@@ -227,6 +229,12 @@ def test_nucleus_reaches_single_gpu_cuda_launches_only(plans):
         assert _env(plans[key], NUCLEUS) == "1", key
     for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
         assert _env(plans[key], NUCLEUS) is None, key
+
+
+def test_kept_buffer_plans_reach_qwen35_9b_only(plans):
+    assert _env(plans["q35_8"], ALLOC_PLANS) == "1"
+    for key in set(plans) - {"q35_8"}:
+        assert _env(plans[key], ALLOC_PLANS) is None, key
 
 
 def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
@@ -353,6 +361,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
     assert _env(plans["q4_cpu"], "GGML_CPU_Q8_THREE") == "1"
     for key in ("q4", "q4_16", "q4_rocm16", "g_cpu", "g_cpu16", "ink_cpu", "g12_ot"):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
+
+
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):

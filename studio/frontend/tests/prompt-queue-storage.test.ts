@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-accept.ts";
 import { createPastedTextFile, isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
+import { projectPlaceOf, withProjectPlace } from "../src/features/chat/utils/project-files.ts";
 import type { QueuedPrompt } from "../src/features/chat/utils/queued-text-attachments.ts";
 
 type Listener = (event: { data: unknown }) => void;
@@ -68,6 +69,11 @@ const settled = async () => {
   }
 };
 const fileKeys = () => [...rows.keys()];
+const copySavedFiles = () => {
+  for (const row of rows.values() as Iterable<Row & { files: { file: File }[] }>) {
+    for (const saved of row.files) saved.file = new File([saved.file], saved.file.name, saved.file);
+  }
+};
 Object.assign(globalThis, { FakeDexie });
 registerHooks({
   resolve(specifier, context, next) {
@@ -123,6 +129,32 @@ test("reloads keep the queue, attached files included, and share repeat claims",
     assert.deepEqual([restored.name, restored.type, await restored.text()], ["notes.csv", "text/csv", "a,b"]);
     assert.deepEqual(Object.keys(store), []);
   }
+});
+
+test("an unsent project file keeps its place after a reload, and in a new worktree", async () => {
+  const place = { sessionId: "project-shop", file: "website/menu/index.html" };
+  const picked = (text: string) => withProjectPlace(new File([text], "index.html", { type: "text/html" }), place);
+  const small = picked("<p>hi</p>");
+  await readTextAttachmentOnce(small);
+  for (const file of [small, picked("unread, so it goes to the file store")]) {
+    const attachments = [{ id: "a", name: file.name }] as never;
+    (await openTab()).savePromptQueues(new Map([["chat", [{ id: "1", prompt: "change it", attachments, attachmentFiles: [file] }]]]));
+    await settled();
+    copySavedFiles();
+    channels.clear();
+    const [{ attachmentFiles }] = await restore(await openTab(), "chat");
+    assert.deepEqual(projectPlaceOf(attachmentFiles![0]), place);
+  }
+
+  const before = await draftFilesOf(901);
+  await before.keepDraftFiles("chat-draft:new", [small]);
+  copySavedFiles();
+  assert.deepEqual(projectPlaceOf((await (await draftFilesOf(902)).draftFiles("chat-draft:new"))[0]), place);
+  before.moveDraftFiles([small], "project-shop", "project-shop-fix");
+  await settled();
+  copySavedFiles();
+  const [moved] = await (await draftFilesOf(903)).draftFiles("chat-draft:new");
+  assert.deepEqual(projectPlaceOf(moved), { ...place, sessionId: "project-shop-fix" });
 });
 
 test("a file that is not UTF-8 comes back byte for byte after two reloads", async () => {

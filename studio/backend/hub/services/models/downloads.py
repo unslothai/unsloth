@@ -105,20 +105,12 @@ def _job_status(
 def _diffusion_load_in_flight(repo_id: str) -> bool:
     """Whether the Images or Video backend is currently STAGING *repo_id* (or its companion base repo) for a load. Both stage through the same HF cache as the download worker, so starting a download now would put two writers on the same blobs, the race the llama.cpp guard below prevents for chat. Best-effort: an unavailable backend reports not-in-flight, so a probe failure never blocks a legitimate download."""
     key = download_registry.normalize_repo_key(repo_id)
-    getters = []
-    try:
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-        getters.append(get_active_diffusion_engine)
-    except Exception:
-        pass
-    try:
-        from core.inference.video import get_video_backend
-        getters.append(get_video_backend)
-    except Exception:
-        pass
-    for get_backend in getters:
+    from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.media_keepwarm import engine_if_imported
+
+    for owner in (DIFFUSION, VIDEO):
         try:
-            backend = get_backend()
+            backend = engine_if_imported(owner)
             for lid in getattr(backend, "loading_repo_ids", tuple)():
                 if download_registry.normalize_repo_key(str(lid)) == key:
                     return True

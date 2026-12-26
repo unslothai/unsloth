@@ -218,6 +218,7 @@ test("originals stay in a backup whose chat history alone passes the longest str
         fileToBase64: async (file: File) => Buffer.from(await file.arrayBuffer()).toString("base64"),
       },
       "@/lib/base64-bytes": {},
+      "./utils/project-files": {},
     },
   );
   let downloaded: Blob | undefined;

@@ -745,6 +745,11 @@ class TestTheRecipesIgnoredModulesStay16Bit:
 class TestTorchaoStagingSharesTheRedirectDestination:
     """Torchao staging and the redirect target share /tmp; one too small for both is refused."""
 
+    @pytest.fixture(autouse = True)
+    def kaggle(self, monkeypatch):
+        """Only there the temporary merge is made in the temp folder."""
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
+
     @pytest.fixture
     def redirected(self, monkeypatch, tmp_path):
         """A redirect that always fires, onto a real directory the test owns."""
@@ -933,6 +938,8 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         staging.mkdir()
         # `tempfile.gettempdir()` caches its answer, so setting the env var alone is not enough.
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
+        # Elsewhere the merge is made beside the output.
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         free = {"staging": 0, "other": 1000 * GB}
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: self._STAGING)
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: (a[0], None))
@@ -998,7 +1005,7 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
-        assert 'tempfile.mkdtemp(prefix = "unsloth-torchao-")' in source
+        assert 'tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)' in source
         assert "save_pretrained_merged" in source or "merge" in source.lower()
 
 
@@ -1027,6 +1034,7 @@ class TestTheStagingWarningSurvivesAFreshDestination:
         staging = tmp_path / "tmp"
         staging.mkdir()
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
         monkeypatch.setenv("TMPDIR", str(staging))
 

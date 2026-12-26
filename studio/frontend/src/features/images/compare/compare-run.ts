@@ -95,10 +95,6 @@ export function gridTitles(plan: CompareGridPlan): string[] {
   return z.def.id === NOTHING ? [""] : z.labels;
 }
 
-export function completedCells(run: CompareRunState): number {
-  return run.results.filter(Boolean).length;
-}
-
 /** The value every sent cell agrees on for `key`, or none when an axis varies it or any two cells differ (a
  *  schedule a sampler fell back from, a per-cell random seed, a Seed axis). `{ value: undefined }` = every cell
  *  omitted it. Cells are compared through `same` (each cell's request is built afresh, so objects by content). */

@@ -355,7 +355,7 @@ def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypat
         orch = orchestrator_module.ExportOrchestrator()
         orch._proc = worker
         if stop == "cancel":
-            assert orch._terminate_worker() is True
+            assert orch.cancel_export() is True
         else:
             monkeypatch.setattr(orch, "_drain_queue", lambda: None)
             orch._cmd_queue = type("Q", (), {"put": lambda self, item: None})()

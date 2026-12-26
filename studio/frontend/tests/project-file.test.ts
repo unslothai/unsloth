@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { create } from "zustand";
+import { sandboxSessionIdFor } from "../src/components/assistant-ui/sandbox-files.ts";
 import type * as ProjectFile from "../src/features/chat/api/project-file.ts";
+import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("a project file holds Send until it is attached, and a failure is counted", async () => {
@@ -13,7 +15,8 @@ test("a project file holds Send until it is attached, and a failure is counted",
     zustand: { create },
     "./chat-api": { readProjectFile: async () => (read.fails ? Promise.reject(new Error("gone")) : new Blob(["x"])) },
     "@/features/library/file-name": { libraryFileType: () => "" },
-    "../utils/project-files": { splitProjectPath: (path: string) => ({ name: path }) },
+    "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
+    "../utils/project-files": projectFiles,
   });
   const of = (chat: string) => projectFilesOf(useProjectFilesLoading.getState(), chat);
   const failed = async (result: boolean | undefined) => {
@@ -28,4 +31,15 @@ test("a project file holds Send until it is attached, and a failure is counted",
   read.fails = true;
   assert.equal(await failed(true), 2);
   assert.equal(of("b").failed, 0);
+});
+
+test("an attached file is the picked one only from the same project", () => {
+  const at = (sessionId?: string) =>
+    projectFiles.withProjectPlace(new File(["x"], "a.txt"), sessionId ? { sessionId, file: "a.txt" } : undefined);
+  const held = at("project-p");
+  assert.deepEqual(
+    [at("project-p"), at("project-q"), at(), undefined].map((file) => projectFiles.isAttachedAs(held, file)),
+    [true, false, true, false],
+  );
+  assert.equal(projectFiles.isAttachedAs(at(), at("project-p")), false);
 });

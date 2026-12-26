@@ -33,7 +33,10 @@ def test_load_balancing_from_statistics_with_rows_is_unchanged():
     stats = _router_statistics(logits, num_experts, top_k, mask)
     counts, probs, rows = stats[:num_experts], stats[num_experts:-1], stats[-1]
     expected = torch.sum((counts / rows) * (probs / rows)) * num_experts
-    assert torch.equal(_load_balancing_from_statistics(stats, num_experts), expected)
+    # The mean share is taken out before the sum: the last bit may differ.
+    torch.testing.assert_close(
+        _load_balancing_from_statistics(stats, num_experts), expected, rtol = 1e-6, atol = 0
+    )
 
 
 @pytest.mark.parametrize("cp", [False, True], ids = ["no_cp", "cp_shard"])

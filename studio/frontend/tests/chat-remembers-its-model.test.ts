@@ -751,7 +751,7 @@ test("the conversation and research panel reserve only the chat header", () => {
   const fade = slice(page, "chat-header-fade", '"');
   assert.match(
     fade,
-    /top-\[calc\(var\(--studio-content-top-inset,0px\)\+var\(--studio-chat-header-height,48px\)\)\]/,
+    /top-\[var\(--studio-content-top-inset,0px\)\] z-20 h-\[calc\(var\(--studio-chat-header-height,48px\)\+/,
   );
   const style = slice(researchPanel, 'variant === "panel"', ": undefined");
   assert.match(

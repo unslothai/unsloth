@@ -52,20 +52,28 @@ export function videoLoraReloadNeeded(
   status: VideoStatus | null | undefined,
 ): boolean {
   if (!status?.loaded) return false;
-  // A held LoRA still slows the model at 0, so taking it out of the picker is a reload.
-  const picked = new Set((videoLoraSpecs(selection, true) ?? []).map((s) => s.id));
-  if (heldVideoLoraSpecs(status).some((s) => !picked.has(s.id))) return true;
+  // Where a held LoRA still slows the model at 0, taking it out of the picker is a reload.
+  const free = new Set([
+    ...(videoLoraSpecs(selection, true) ?? []).map((s) => s.id),
+    ...(status.switchable_loras ?? []),
+  ]);
+  if (heldVideoLoraSpecs(status).some((s) => !free.has(s.id))) return true;
   return specKey(videoLoraSpecs(selection)) !== specKey(bakedVideoLoraSpecs(status));
 }
 
-/** True when the backend can apply the picker to the loaded model: same LoRAs, other strengths. */
+/** True when the backend can apply the picker to the loaded model: the same LoRAs at other strengths, or some of its
+ * switchable ones, in their order. */
 export function videoLoraStrengthOnly(
   selection: readonly LoraSpecInput[],
   status: VideoStatus | null | undefined,
 ): boolean {
   if (!status?.lora_strength_in_place || !videoLoraReloadNeeded(selection, status)) return false;
-  const ids = (specs: readonly LoraSpecInput[]) => JSON.stringify(specs.map((s) => s.id));
-  return ids(videoLoraSpecs(selection, true) ?? []) === ids(heldVideoLoraSpecs(status));
+  const picked = (videoLoraSpecs(selection, true) ?? []).map((s) => s.id);
+  const held = heldVideoLoraSpecs(status).map((s) => s.id);
+  if (JSON.stringify(picked) === JSON.stringify(held)) return true;
+  const switchable = status.switchable_loras ?? [];
+  const kept = switchable.filter((id) => picked.includes(id));
+  return switchable.length > 0 && JSON.stringify(picked) === JSON.stringify(kept);
 }
 
 /** The load kinds that take LoRAs; a GGUF only where the backend says so (`lora_refusal`). */

@@ -19,7 +19,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from core.inference import tool_tasks  # noqa: E402
-from core.inference.tools import execute_tool  # noqa: E402
+from core.inference.tools import LaterRoom, execute_tool  # noqa: E402
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shell commands")
 
@@ -127,6 +127,18 @@ def test_long_call_moves_to_background_and_keeps_running(thread_id):
     )
     assert "finished after" in waited and "exit code 0" in waited
     assert waited.rstrip().endswith("finished")
+
+
+@posix_only
+@pytest.mark.parametrize("command, asked", [("echo hello", 0), ("sleep 3", 1)])
+def test_a_task_that_outlives_its_call_keeps_the_room_of_that_call(thread_id, command, asked):
+    calls = []
+    room = LaterRoom(2048, lambda: calls.append(1) or 4096)
+    result, _ = _run(
+        "terminal", {"command": command}, thread_id, timeout = 1, result_budget_tokens = room
+    )
+    # The chat goes on after this, and the room would be that of a later prompt.
+    assert len(calls) == asked, result
 
 
 @posix_only

@@ -21,8 +21,10 @@ _BLOCK_S = 0.4
 _HOP_S = 0.1
 _ABSOLUTE_GATE = -70.0
 _RELATIVE_GATE = 10.0
-# The K-weighting high-pass rings for well under a second; past this many seconds its impulse response is below float precision.
-_IR_SECONDS = 1.0
+# Past this many seconds the K-weighting impulse response sums to under 1e-24, below float64 precision.
+_IR_SECONDS = 0.25
+# Filter corners in cycles per sample; at 0.5 or more the filter is unstable.
+_CORNER_MAX = 0.49
 # Walks audio in _CHUNK-frame slices, so a long take never needs full-length float64 copies.
 _CHUNK = 1 << 18
 # 3+ identical full-scale samples reached or left by a jump no smooth peak makes; step capped at
@@ -129,7 +131,7 @@ def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
     stages = []
     # Stage 1: high shelf, +4 dB above about 1.7 kHz.
     f0, gain_db, q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
-    k = math.tan(math.pi * f0 / rate)
+    k = math.tan(math.pi * min(f0 / rate, _CORNER_MAX))
     vh = 10.0 ** (gain_db / 20.0)
     vb = vh**0.4996667741545416
     a0 = 1.0 + k / q + k * k
@@ -140,7 +142,7 @@ def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
     stages.append((b, a))
     # Stage 2: second-order high-pass at about 38 Hz.
     f0, q = 38.13547087602444, 0.5003270373238773
-    k = math.tan(math.pi * f0 / rate)
+    k = math.tan(math.pi * min(f0 / rate, _CORNER_MAX))
     a0 = 1.0 + k / q + k * k
     b = np.array([1.0, -2.0, 1.0])
     a = np.array([1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0])
@@ -173,11 +175,12 @@ def _fft_convolve(signal: np.ndarray, kernel: np.ndarray):
     """``signal`` (1-D) convolved with ``kernel`` by overlap-add, cut to the signal's length and
     yielded in order, one chunk at a time."""
     m = len(kernel)
-    size = 1 << int(math.ceil(math.log2(_CHUNK + m - 1)))
+    size = 1 << max(16, (2 * m - 1).bit_length())
+    hop = size - m + 1
     kernel_f = np.fft.rfft(kernel, size)
     tail = np.zeros(m - 1)
-    for start in range(0, len(signal), _CHUNK):
-        block = signal[start : start + _CHUNK].astype(np.float64)
+    for start in range(0, len(signal), hop):
+        block = signal[start : start + hop].astype(np.float64)
         piece = np.fft.irfft(np.fft.rfft(block, size) * kernel_f, size)[: len(block) + m - 1]
         piece[: m - 1] += tail
         yield piece[: len(block)]

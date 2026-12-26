@@ -6,6 +6,7 @@ import { DashboardSquare01Icon, GithubIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isCustomProviderType } from "./external-providers";
+import { createFontRepaint } from "./letter-tile-fonts";
 import { providerLogoPath } from "./provider-logo-path";
 import {
   CUSTOM_ICON_SHAPE_CLASS,
@@ -64,8 +65,13 @@ const liveTiles = new Map<HTMLCanvasElement, TileJob>();
 const queuedTiles = new Set<HTMLCanvasElement>();
 const paintedTiles = new WeakMap<HTMLCanvasElement, string>();
 let tileFlushQueued = false;
-let tileFontWait = false;
 let tileResizeObserver: ResizeObserver | null = null;
+
+const repaintAfterFonts = createFontRepaint(() => {
+  for (const canvas of liveTiles.keys()) {
+    queueTile(canvas, true);
+  }
+});
 
 function queueTile(canvas: HTMLCanvasElement, force = false) {
   if (force) {
@@ -91,8 +97,9 @@ function flushTiles() {
     // Layout size; a CSS scale on an ancestor only raises the backing resolution.
     const size = canvas.offsetWidth;
     const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
-    const font = `600 ${size * 0.54}px ${getComputedStyle(canvas).fontFamily}`;
-    return { canvas, job, size, dpr, font };
+    const family = getComputedStyle(canvas).fontFamily;
+    const font = `600 ${size * 0.54}px ${family}`;
+    return { canvas, job, size, dpr, family, font };
   });
   for (const plan of plans) {
     if (!plan) {
@@ -128,16 +135,12 @@ function flushTiles() {
     );
   }
   // Drawn before the font loads, the letter sat off centre: repaint every tile once it has.
-  const fonts = document.fonts;
-  if (fonts && fonts.status !== "loaded" && !tileFontWait) {
-    tileFontWait = true;
-    void fonts.ready.then(() => {
-      tileFontWait = false;
-      for (const canvas of liveTiles.keys()) {
-        queueTile(canvas, true);
-      }
-    });
-  }
+  repaintAfterFonts(
+    document.fonts,
+    plans.flatMap((plan) =>
+      plan ? [{ family: plan.family, letter: plan.job.letter }] : [],
+    ),
+  );
 }
 
 function observeTileSize(canvas: HTMLCanvasElement) {

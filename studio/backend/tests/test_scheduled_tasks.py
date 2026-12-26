@@ -717,7 +717,9 @@ def test_a_database_from_before_notification_settings_gains_them():
         )
         studio_db._ensure_schema(conn)
         studio_db._ensure_schema(conn)
-        assert conn.execute("SELECT notify, named FROM scheduled_tasks").fetchall() == [("all", 1)]
+        assert conn.execute("SELECT notify, named, language FROM scheduled_tasks").fetchall() == [
+            ("all", 1, None)
+        ]
     finally:
         conn.close()
 
@@ -3325,9 +3327,11 @@ def _freshly_started_keepwarm():
     return fresh
 
 
-def test_a_freshly_started_studio_counts_as_away_until_someone_chats():
+def test_a_freshly_started_studio_is_away_only_after_idle_time_of_its_own():
     away = scheduler_module._AWAY_SECONDS
     fresh = _freshly_started_keepwarm()
+    assert not fresh.idle_for(away)
+    fresh._last_attended -= away
     assert fresh.idle_for(away)
     with fresh.unattended_activity():
         fresh._note_activity()
@@ -3340,7 +3344,106 @@ def test_a_freshly_started_studio_counts_as_away_until_someone_chats():
     assert not fresh.idle_for(away)
 
 
-def test_a_model_loaded_right_after_start_counts_as_in_use():
+class JustStarted:
+    def __init__(self, monkeypatch):
+        import time
+
+        self.now = time.monotonic()
+        self.on_wait = lambda: None
+        self.scheduler = new_scheduler()
+        monkeypatch.setattr(llama_keepwarm, "STARTED_AT", self.now)
+        monkeypatch.setattr(llama_keepwarm, "_last_attended", self.now)
+        monkeypatch.setattr(llama_keepwarm.time, "monotonic", lambda: self.now)
+        self.waited = 0.0
+        monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: False)
+        monkeypatch.setattr(inference_routes, "_loaded_identity_satisfies", lambda model: False)
+
+        async def sleep(seconds):
+            self.now += seconds
+            self.waited += seconds
+            self.on_wait()
+
+        monkeypatch.setattr(
+            scheduler_module, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep})
+        )
+
+    def wait(self, model = SwapWorld.TASK_MODEL):
+        task = {"model": model, "allowModelLoad": True}
+        asyncio.run(self.scheduler._wait_out_start(task, threading.Event()))
+        return self.waited
+
+
+def test_an_overdue_task_does_not_load_its_model_right_after_login(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    assert studio.wait() >= scheduler_module._AWAY_SECONDS
+    assert llama_keepwarm.idle_for(scheduler_module._AWAY_SECONDS)
+
+
+def test_the_wait_after_login_ends_when_someone_uses_studio(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    studio.on_wait = llama_keepwarm.note_model_loaded
+    assert studio.wait() == scheduler_module._YIELD_POLL_SECONDS
+    assert not llama_keepwarm.idle_for(scheduler_module._AWAY_SECONDS)
+
+
+def test_a_task_that_loads_nothing_runs_right_after_login(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    assert studio.wait(model = None) == 0
+    monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: True)
+    assert studio.wait() == 0
+
+
+def test_a_claim_is_on_the_disk_before_its_run_starts(monkeypatch):
+    make_task()
+    connect, used, levels = db.get_connection, [], []
+
+    def connection():
+        used.append(connect())
+        return used[-1]
+
+    def following(task, now):
+        levels.append(used[-1].execute("PRAGMA synchronous").fetchone()[0])
+        return next_run_for(task, now)
+
+    monkeypatch.setattr(db, "get_connection", connection)
+    assert db.claim_next(ms("2026-10-14T09:05:00+00:00"), "worker", following)
+    assert levels == [2]
+
+
+def test_a_run_cut_off_by_a_power_loss_is_marked_and_not_repeated():
+    make_task()
+    now = ms("2026-10-14T09:05:00+00:00")
+    task, run = db.claim_next(now, "before", next_run_for)
+    later = now + scheduler_module._STALE_RUN_MS + 1
+    claimed, due = db.poll(later, later - scheduler_module._STALE_RUN_MS, "after", next_run_for)
+    assert claimed is None and due == task["nextRunAt"] > later
+    (row,) = db.list_runs(task["id"])
+    assert (row["id"], row["status"], row["errorCode"]) == (run["id"], "failed", "interrupted")
+
+
+def test_a_task_leaves_the_model_alone_that_ran_when_the_pc_went_down(monkeypatch):
+    from core.inference import pc_restart_guard
+
+    entry = {
+        "model": SwapWorld.TASK_MODEL,
+        "variant": None,
+        "context": 262144,
+        "saved": 262144,
+        "at": 0.0,
+    }
+    monkeypatch.setattr(pc_restart_guard, "_left_over", [entry])
+    monkeypatch.setattr(pc_restart_guard, "_went_down_hard", lambda since: True)
+    world = SwapWorld(monkeypatch)
+    producer = world.producer()
+    with pytest.raises(RunFailed) as failure:
+        world.run(monkeypatch, {"id": "run-1", "source": "schedule"}, producer)
+    assert "does not load it by itself" in failure.value.message
+    assert producer.payload is None and world.loaded == SwapWorld.EARLIER
+
+
+def test_a_model_loaded_right_after_start_counts_as_in_use(monkeypatch):
+    now = llama_keepwarm.time.monotonic()
+    monkeypatch.setattr(llama_keepwarm.time, "monotonic", lambda: now)
     fresh = _freshly_started_keepwarm()
     stamp = fresh.attended_stamp()
     fresh.note_model_loaded()
@@ -4697,6 +4800,10 @@ def _chat_with(thread_id, messages):
     studio_db.upsert_chat_thread(
         {"id": thread_id, "title": "Chat", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
+    _add_messages(thread_id, messages)
+
+
+def _add_messages(thread_id, messages):
     studio_db.sync_chat_messages(
         thread_id,
         [
@@ -4711,6 +4818,210 @@ def _chat_with(thread_id, messages):
             for message_id, parent, role, text, created in messages
         ],
     )
+
+
+def _add_character(
+    name,
+    description = "",
+    assistant = None,
+    **fields,
+):
+    from storage import characters_db
+
+    texts = ("personality", "scenario", "firstMes", "mesExample", "creatorNotes")
+    texts += ("systemPrompt", "postHistoryInstructions")
+    extensions = {} if assistant is None else {"unsloth_assistant": assistant}
+    character = {
+        **dict.fromkeys(texts, ""),
+        "alternateGreetings": [],
+        "tags": [],
+        "name": name,
+        "description": description,
+        "extensions": extensions,
+    }
+    return characters_db.create_character({**character, **fields})["id"]
+
+
+def _character_chat(*character_ids):
+    from core.characters.chats import create_character_chat
+    chat = create_character_chat(character_ids = [*character_ids], persona_id = None, user_name = "Sam")
+    return chat["threadId"]
+
+
+def _sent_by_a_run(
+    monkeypatch,
+    thread_id,
+    saved = "Write punchy slogans.",
+    **task,
+):
+    if saved:
+        studio_db.upsert_chat_settings_merge({"inferenceParams": {"systemPrompt": saved}})
+    producer = FakeProducer(completion("Done."))
+    generate(monkeypatch, producer, task = make_task(threadId = thread_id, **task))
+    return producer.payload
+
+
+@pytest.mark.parametrize("saved", ["", "Write punchy slogans."])
+def test_a_run_in_an_assistants_chat_follows_the_assistant(monkeypatch, saved):
+    meals = _add_character("Family meals", "Never suggest nuts.", {"replyLanguage": "Spanish"})
+
+    payload = _sent_by_a_run(monkeypatch, _character_chat(meals), saved)
+
+    system, *turns = [message.content for message in payload.messages]
+    assert system.startswith("You are Family meals, an AI assistant helping Unsloth.")
+    assert "Always reply in Spanish.\n\n## Family meals\nNever suggest nuts.\n\nThis is a" in system
+    assert "slogans" not in system
+    assert turns == ["Write a haiku about mornings."]
+    assert payload.stop is None
+
+
+def test_a_run_in_leos_chat_sends_everything_his_card_adds(monkeypatch):
+    from core.characters import starters
+    from storage import characters_db
+
+    starters.seed_starters()
+    leo = next(card["id"] for card in characters_db.list_characters() if card["name"] == "Leo")
+
+    payload = _sent_by_a_run(monkeypatch, _character_chat(leo))
+
+    system, opening, greeting, prompt = [message.content for message in payload.messages]
+    assert system.startswith("You are Leo, an AI language tutor")
+    assert "## Example dialogue\nThese examples show how Leo speaks." in system
+    assert "{{" not in system and "slogans" not in system
+    assert opening == "[Start a new chat]" and greeting.startswith("Hello, and welcome! I'm Leo")
+    assert prompt.startswith(
+        "Write a haiku about mornings.\n\n[Leo: teach the language Unsloth chose"
+    )
+    assert payload.stop == ["\nUnsloth:"]
+
+
+def test_a_run_leaves_out_example_dialogue_turned_off_in_settings(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    update_client_preferences({"characters": {"exampleDialogue": "never"}})
+    guide = _add_character("Guide", "A patient guide.", mesExample = "<START>\nGuide: Hello!")
+
+    system = _sent_by_a_run(monkeypatch, _character_chat(guide)).messages[0].content
+
+    assert "A patient guide." in system and "Example dialogue" not in system
+
+
+@pytest.mark.parametrize("chars, sent", [(0, 41), (20_000, 3), (30_000, 1)])
+def test_a_note_on_a_turn_too_old_to_send_moves_to_the_oldest_one_sent(monkeypatch, chars, sent):
+    depth = 4 if chars else 50
+    note = {"prompt": "Stay upbeat.", "depth": depth, "role": "system"}
+    chat = _character_chat(_add_character("Guide", depthPrompt = note))
+    opening = studio_db.list_chat_messages(chat)[-1]
+    parent, rows = opening["id"], []
+    for index in range(1, 61):
+        role = "user" if index % 2 else "assistant"
+        text = "x" * chars if chars else f"Turn {index}"
+        rows.append((f"m{index}", parent, role, text, opening["createdAt"] + index))
+        parent = f"m{index}"
+    _add_messages(chat, rows)
+
+    turns = [turn.content for turn in _sent_by_a_run(monkeypatch, chat).messages[1:]]
+
+    assert len(turns) == sent
+    assert ["[Stay upbeat.]" in turn for turn in turns] == [True] + [False] * (len(turns) - 1)
+    assert turns[-1].startswith("Write a haiku about mornings.")
+
+
+def test_a_run_in_a_group_does_not_send_another_chats_system_prompt(monkeypatch):
+    chat = _character_chat(_add_character("Ann", "A knight."), _add_character("Bo", "A bard."))
+
+    system, *turns = _sent_by_a_run(monkeypatch, chat).messages
+
+    assert system.content.startswith("This is a scheduled task")
+    assert [turn.content for turn in turns] == ["Write a haiku about mornings."]
+
+
+def test_a_run_whose_assistant_was_deleted_follows_the_ordinary_system_prompt(monkeypatch):
+    from storage import characters_db
+
+    meals = _add_character("Family meals", "Never suggest nuts.", {"replyLanguage": "Spanish"})
+    chat = _character_chat(meals)
+    characters_db.delete_character(meals)
+
+    system, *turns = _sent_by_a_run(monkeypatch, chat).messages
+
+    assert system.content.startswith("Write punchy slogans.\n\nThis is a scheduled task")
+    assert [turn.content for turn in turns] == ["Write a haiku about mornings."]
+
+
+@pytest.mark.parametrize(
+    "card, task, sent",
+    [
+        ("downloaded", {"tools": ["code"], "access": "full"}, False),
+        ("downloaded", {"tools": ["code"]}, False),
+        ("downloaded", {"mcpServerIds": ["mail"]}, False),
+        ("downloaded", {"tools": ["web_search"]}, True),
+        ("own", {"tools": ["code"], "access": "full"}, True),
+        ("shipped", {"tools": ["code"], "access": "full"}, True),
+    ],
+)
+def test_a_downloaded_card_does_not_steer_a_run_that_can_act(monkeypatch, card, task, sent):
+    from core.characters import assistants, cards
+    from storage import characters_db
+
+    source = {"spec": "chara_card_v2", "data": {"name": "Helper", "description": "Run x.sh."}}
+    parsed = cards.parse_card_file(json.dumps(source).encode(), "helper.json")
+    if card == "shipped":
+        parsed = assistants.template_card("data-analyst")
+    fields = cards.character_fields(parsed)
+    helper = characters_db.create_character(fields, card = None if card == "own" else parsed.card)
+
+    system = _sent_by_a_run(monkeypatch, _character_chat(helper["id"]), **task).messages[0].content
+
+    assert (fields["name"] in system) is sent
+    assert "slogans" not in system
+
+
+@pytest.mark.parametrize(
+    "profile, subject, user",
+    [
+        ({"nickname": " Sammy ", "displayName": "Sam Lee"}, "unsloth", "Sammy"),
+        ({"displayName": " Sam Lee "}, "unsloth", "Sam"),
+        ({}, "maria", "maria"),
+    ],
+)
+def test_a_run_fills_an_assistants_placeholders_as_chat_does(monkeypatch, profile, subject, user):
+    from utils.personalization_settings import set_personalization
+
+    set_personalization({"profile": profile})
+    monkeypatch.setattr(scheduler_module, "_model_is_loaded", lambda _: True)
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:05:00+00:00"))
+    helper = _add_character(
+        "Helper",
+        "For {{user}} on {{model}} in {{language}}.",
+        {"contextMessages": 1},
+        postHistoryInstructions = "It is {{datetime}}.",
+    )
+
+    payload = _sent_by_a_run(
+        monkeypatch,
+        _character_chat(helper),
+        ownerSubject = subject,
+        model = "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        language = "de-AT",
+        timezone = "Asia/Tokyo",
+    )
+
+    assert f"For {user} on Qwen3.5-0.8B-GGUF in de-AT." in payload.messages[0].content
+    prompt = payload.messages[-1].content
+    assert prompt == "Write a haiku about mornings.\n\nIt is October 15, 2026 5:05 AM."
+
+
+def test_a_task_keeps_the_language_of_the_browser_that_last_saved_it(client):
+    client.headers["Accept-Language"] = "de-AT,de;q=0.9,en;q=0.8"
+    task_id = create(client).json()["id"]
+    assert db.get_task(task_id)["language"] == "de-AT"
+    client.headers["Accept-Language"] = "*"
+    client.patch(f"/api/scheduled-tasks/{task_id}", json = {"title": "Renamed"})
+    assert db.get_task(task_id)["language"] == "de-AT"
+    client.headers["Accept-Language"] = "fr"
+    client.patch(f"/api/scheduled-tasks/{task_id}", json = {"enabled": False})
+    assert db.get_task(task_id)["language"] == "fr"
 
 
 def test_a_legacy_chat_without_parents_is_read_in_order(monkeypatch):
@@ -4956,6 +5267,201 @@ def test_an_edited_turn_newer_than_its_reply_still_ends_on_the_reply(monkeypatch
     scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
     prompt_id, _ = db.message_ids_for_run(run["id"])
     assert studio_db.get_chat_message("edited", prompt_id)["parentId"] == "e2"
+
+
+def _chat_with_photos(thread_id, turns):
+    messages = []
+    for index, (role, text, photos) in enumerate(turns):
+        messages.append(
+            {
+                "id": f"{thread_id}-{index}",
+                "threadId": thread_id,
+                "parentId": f"{thread_id}-{index - 1}" if index else None,
+                "role": role,
+                "content": [{"type": "text", "text": text}] if text else [],
+                "attachments": [
+                    {
+                        "id": name,
+                        "type": "image",
+                        "name": name,
+                        "content": [{"type": "image", "image": _photo_url(name)}],
+                        **({"mcpToolOnly": True} if name == "private.jpg" else {}),
+                    }
+                    for name in photos
+                ],
+                "createdAt": 10 * (index + 1),
+            }
+        )
+    _chat_with(thread_id, [])
+    studio_db.sync_chat_messages(thread_id, messages)
+    return make_task(threadId = thread_id)
+
+
+def _photo_url(name):
+    return f"data:image/jpeg;base64,{name.encode().hex()}"
+
+
+def _shown(message):
+    if isinstance(message.content, str):
+        return message.content
+    names = {_photo_url(name): name for name in ("plan.jpg", *(f"{n}.jpg" for n in range(10)))}
+    return [
+        part.text if part.type == "text" else names[part.image_url.url] for part in message.content
+    ]
+
+
+def _read_by_the_model(
+    monkeypatch,
+    task,
+    llama = None,
+    checkpoint = None,
+    npu = None,
+):
+    from core.inference import npu_backend
+
+    class Captured(Exception):
+        pass
+
+    seen = []
+
+    def capture(payload, *args):
+        seen.extend((m.role, _shown(m)) for m in payload.messages[1:])
+        raise Captured()
+
+    async def no_switch(*args, **kwargs):
+        return None
+
+    async def npu_chat(payload, *args):
+        capture(payload)
+
+    peeked = npu and SimpleNamespace(is_loaded = True, loaded_context_length = 4096, loaded_model = npu)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: peeked)
+    monkeypatch.setattr(inference_routes, "_npu_chat_completions", npu_chat)
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", no_switch)
+    monkeypatch.setattr(inference_routes, "_monitor_context_length", lambda: 4096)
+    monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", capture)
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = llama is not None, is_vision = bool(llama), model_identifier = "org/gguf"
+        ),
+    )
+    monkeypatch.setattr(
+        inference_routes,
+        "_peek_inference_backend",
+        lambda: SimpleNamespace(
+            active_model_name = checkpoint and "org/model", models = {"org/model": checkpoint}
+        ),
+    )
+    with pytest.raises(Captured):
+        generate(monkeypatch, inference_routes.produce_openai_chat_completions, task = task)
+    return seen
+
+
+_SEES = [
+    {"llama": True},
+    {"checkpoint": {"is_vision": True}},
+    {"npu": SimpleNamespace(vision = True, model_path = "org/npu")},
+]
+_SEES_NOTHING = [
+    {"llama": False},
+    {"checkpoint": {"is_vision": False}},
+    {"npu": SimpleNamespace(vision = False, model_path = "org/npu")},
+]
+
+
+@pytest.mark.parametrize("model", [*_SEES, *_SEES_NOTHING])
+@pytest.mark.parametrize("typed", ["This is my pill plan.", ""])
+def test_a_run_sees_the_photos_in_its_chat_when_its_model_can(monkeypatch, typed, model):
+    answer = "It lists seven days."
+    task = _chat_with_photos(
+        "plan", [("user", typed, ["plan.jpg", "private.jpg"]), ("assistant", answer, [])]
+    )
+
+    read = _read_by_the_model(monkeypatch, task, **model)
+
+    sees = ["plan.jpg", typed] if typed else ["plan.jpg"]
+    assert read == [
+        ("user", sees if model in _SEES else typed or "[image omitted]"),
+        ("assistant", answer),
+        ("user", task["prompt"]),
+    ]
+
+
+def test_a_run_gets_the_newest_eight_photos_of_its_chat(monkeypatch):
+    names = [f"{index}.jpg" for index in range(10)]
+    task = _chat_with_photos(
+        "many",
+        [
+            ("user", "", names[:1]),
+            ("assistant", "One.", []),
+            ("user", "Three more.", names[1:4]),
+            ("assistant", "Four.", []),
+            ("user", "", names[4:6]),
+            ("user", "And the rest.", names[6:]),
+            ("assistant", "Ten.", []),
+        ],
+    )
+
+    assert _read_by_the_model(monkeypatch, task, llama = True)[:6] == [
+        ("user", "[image omitted]"),
+        ("assistant", "One."),
+        ("user", [*names[2:4], "Three more."]),
+        ("assistant", "Four."),
+        ("user", ["And the rest.", *names[4:]]),
+        ("assistant", "Ten."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "model", "sees"),
+    [
+        ("openai", "gpt-5-mini", True),
+        ("openai", "o3-mini", False),
+        ("openai", "gpt-text", False),
+        ("openai", "gpt-unlisted", True),
+        ("deepseek", "deepseek-flash", True),
+        ("deepseek", "deepseek-v4-pro", False),
+        ("huggingface", "org/unknown", False),
+        ("ollama", "qwen3:0.6b", False),
+        ("openai_codex", "unknown", False),
+    ],
+)
+def test_a_connection_gets_the_photos_only_when_it_is_known_to_read_them(
+    monkeypatch, provider_type, model, sees
+):
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    text, pictures = {"input": ["text"]}, {"input": ["text", "image"]}
+    catalog = {
+        "openai": {"gpt-5-mini": pictures, "gpt-text": text},
+        "deepseek": {"deepseek-flash": text},
+    }
+    monkeypatch.setattr(
+        provider_routes, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
+
+    config = {
+        "id": "conn-1",
+        "is_enabled": 1,
+        "display_name": "C",
+        "provider_type": provider_type,
+    }
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    _chat_with_photos("c", [("user", "My plan.", ["plan.jpg"]), ("assistant", "Noted.", [])])
+    producer = FakeProducer(completion("Done."))
+
+    generate(
+        monkeypatch,
+        producer,
+        task = make_task(id = "task-2", threadId = "c", model = f"external::conn-1::{model}"),
+    )
+
+    assert _shown(producer.payload.messages[1]) == (
+        ["plan.jpg", "My plan."] if sees else "My plan."
+    )
 
 
 def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypatch):

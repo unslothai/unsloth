@@ -213,6 +213,19 @@ function unregisterPager(pager: SidebarPager) {
   }
 }
 
+/** Calls back once every sidebar list has answered and had a tick to draw; returns a cancel. */
+export function onSidebarRowsDrawn(callback: () => void): () => void {
+  let answered = false;
+  const timer = setInterval(() => {
+    const drawn = answered;
+    answered = [...livePagers].every((pager) => pager.getState().loaded);
+    if (!drawn || !answered) return;
+    clearInterval(timer);
+    callback();
+  }, 20);
+  return () => clearInterval(timer);
+}
+
 export interface SidebarRowSlot {
   query: SidebarRowQuery;
   initialLimit?: number;

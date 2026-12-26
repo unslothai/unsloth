@@ -28,6 +28,7 @@ test("a dropped project list can be retried across views without losing cached r
           if (!mounted) t.after(mount());
         },
       },
+      "@/components/assistant-ui/sandbox-files": {},
       "../api/chat-api": { CHAT_PROJECTS_UPDATED_EVENT: "projects", CHAT_HISTORY_UPDATED_EVENT: "history" },
       "../utils/chat-history-storage": {
         isExpectedBackgroundChatStorageError: (error: unknown) => error === failure,

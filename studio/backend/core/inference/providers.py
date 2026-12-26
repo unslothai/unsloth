@@ -44,6 +44,11 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "OpenAI",
         "api_key_url": "https://platform.openai.com/api-keys",
         "base_url": "https://api.openai.com/v1",
+        "model_capabilities": {
+            "gpt-3.5-turbo": {"vision": False},
+            "gpt-4": {"vision": False},
+            "o3-mini": {"vision": False},
+        },
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,

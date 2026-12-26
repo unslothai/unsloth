@@ -1120,6 +1120,8 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
         _unsloth_packed_experts = ()
         _unsloth_packed_linears = ()
         _unsloth_keep_packed = False
+        _unsloth_checkpoint_keys = ()
+        _unsloth_loading_model = None
         _unsloth_int4_packed = ()
         _unsloth_int4_leftover = ()
 
@@ -1138,6 +1140,8 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     dtype = getattr(model, "dtype", None) or torch.bfloat16
                 self._unsloth_ct_dtype = dtype
                 keys = _checkpoint_keys(kwargs.get("checkpoint_files"))
+                self._unsloth_checkpoint_keys = keys
+                self._unsloth_loading_model = model
                 self._unsloth_dtype_plan = packed_weight_dtype_plan(keys)
                 keep = (
                     plan_mxfp4_keep_packed(model, keys) if keep_mxfp4_experts_packed(plan) else None
@@ -1193,6 +1197,7 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     delattr(config, UNSLOTH_COMPRESSED_TENSORS_ATTR)
                 except AttributeError:
                     config.__dict__.pop(UNSLOTH_COMPRESSED_TENSORS_ATTR, None)
+            self._unsloth_loading_model = None
             # Load-only: save_pretrained would reverse them into packed names without metadata.
             drop_load_only_conversions(model)
             if getattr(self, "_unsloth_int4_packed", None):
@@ -1248,7 +1253,6 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     plan[key] = None
 
         def update_weight_conversions(self, weight_conversions, *args, **kwargs):
-            # transformers 5.21+ also passes the model.
             ct_config = self._unsloth_ct_config
             if ct_config is None:
                 return super().update_weight_conversions(weight_conversions, *args, **kwargs)
@@ -1260,6 +1264,13 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                 )
             dtype = self._unsloth_ct_dtype
             updated = []
+            # transformers before 5.21 does not pass the model.
+            model = self._unsloth_loading_model
+            if model is not None:
+                from .packed_expert_loader import expert_join_rules
+                weight_conversions = list(weight_conversions) + expert_join_rules(
+                    model, weight_conversions, self._unsloth_checkpoint_keys
+                )
             for conv in weight_conversions:
                 if isinstance(conv, WeightConverter) and any(
                     "experts" in p for p in conv.source_patterns

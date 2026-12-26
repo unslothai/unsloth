@@ -111,8 +111,6 @@ export interface FindElementLike {
   }): boolean;
 }
 
-export type FindNodeLike = FindTextNodeLike | FindElementLike;
-
 export interface TextSegment {
   node: FindTextNodeLike;
   start: number;

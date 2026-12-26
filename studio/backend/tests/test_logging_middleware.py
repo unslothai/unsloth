@@ -471,6 +471,24 @@ def test_the_runtime_status_polls_share_the_liveness_bucket(logs, monkeypatch):
     assert len(_paths_logged(logs)) == 1, _paths_logged(logs)
 
 
+def test_the_light_speech_poll_shares_the_liveness_bucket(logs, monkeypatch):
+    monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
+    monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 1000)
+
+    mw = LoggingMiddleware(_status_app(200))
+    for query in (b"", b"check_transformers=false"):
+        _run(mw(_http_scope("/api/inference/monitor"), _noop_receive, _drop))
+        scope = _http_scope("/api/inference/audio/stt/status")
+        scope["query_string"] = query
+        _run(mw(scope, _noop_receive, _drop))
+    assert len(_paths_logged(logs)) == 1, _paths_logged(logs)
+
+    scope = _http_scope("/api/inference/audio/stt/status")
+    scope["query_string"] = b"model=acme%2Fwhisper-custom&check_transformers=false"
+    _run(mw(scope, _noop_receive, _drop))
+    assert len(_paths_logged(logs)) == 2, _paths_logged(logs)
+
+
 def test_health_keeps_its_own_heartbeat(logs, monkeypatch):
     # Health keeps its own heartbeat; a slow successful /api/health must not be suppressed by a poll.
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)

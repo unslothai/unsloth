@@ -224,13 +224,6 @@ class PatchSpec:
         )
 
 
-@dataclass
-class PatchOutcome:
-    name: str
-    status: str  # engaged | declined | failed
-    reason: Optional[str] = None
-
-
 _LOCK = threading.RLock()
 _REGISTRY: list[PatchSpec] = []
 
@@ -346,12 +339,6 @@ def _safe_uninstall(spec: PatchSpec) -> None:
 def uninstall_group(group: str) -> None:
     """Restore every spec in ``group`` (idempotent, best effort, reverse registration order)."""
     for spec in reversed(specs(group = group)):
-        if spec.uninstall is not None:
-            _safe_uninstall(spec)
-
-
-def uninstall_stage(stage: str) -> None:
-    for spec in reversed(specs(stage)):
         if spec.uninstall is not None:
             _safe_uninstall(spec)
 
@@ -709,7 +696,11 @@ def _builtin_specs() -> list[PatchSpec]:
             moss_fp16_attn,
             moss_fp16_attn_uninstall,
             group = GROUP_FUSED_DIT,
-            classes = ("Krea2Transformer2DModel", "MOSSImageTransformer"),
+            classes = (
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImageTransformer2DModel",
+            ),
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FP16_ATTENTION",
         ),

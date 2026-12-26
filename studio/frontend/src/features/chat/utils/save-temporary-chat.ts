@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { useAui } from "@assistant-ui/react";
+import { notifyGalleryChanged } from "@/lib/gallery-flags";
 import { withSavedAttachmentOriginals } from "../attachment-originals";
 import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -16,6 +17,8 @@ export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise
     modelType: "base",
     messages: aui.thread().export().messages,
   });
+  // The save lists what the chat made, and these pages stay mounted.
+  for (const kind of ["images", "videos", "audio"] as const) notifyGalleryChanged(kind);
   if (aui.threadListItem().getState().remoteId !== threadId) return;
   // Patch the current thread rather than import the earlier export, which would undo later edits.
   const thread = aui.thread();

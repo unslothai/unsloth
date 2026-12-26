@@ -543,6 +543,7 @@ _REASONING_EFFORT_OPTION = typer.Option(
 _TEMPERATURE_OPTION = typer.Option(
     None,
     "--temperature",
+    "--temp",
     min = 0.0,
     max = 2.0,
     rich_help_panel = _PANEL_SAMPLING,

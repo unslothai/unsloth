@@ -34,6 +34,8 @@ from core.inference.sd_cpp_engine import (
     iter_sd_cpp_records,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
+from utils import gpu_stop
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
     adopt_pid,
@@ -198,6 +200,7 @@ class SdCppServer:
         # trust_env=False: loopback-only client must not route through HTTP(S)_PROXY.
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
         self._scratch_dir: Optional[str] = None
+        self.lora_copies = KeptLoraCopies()
         self._vid_gen_features: Optional[dict] = None
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
@@ -384,6 +387,8 @@ class SdCppServer:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     pass
+                # Nobody stops a server that exited by itself.
+                self.lora_copies.close()
 
             self._stdout_thread = threading.Thread(
                 target = _own_process, daemon = True, name = "sd-server-owner"
@@ -600,6 +605,7 @@ class SdCppServer:
         if self._scratch_dir:
             shutil.rmtree(self._scratch_dir, ignore_errors = True)
             self._scratch_dir = None
+        self.lora_copies.close()
 
     def _kill_locked(self) -> None:
         proc = self._process
@@ -620,6 +626,7 @@ class SdCppServer:
             logger.warning("error terminating sd-server: %s", exc)
         finally:
             forget_pid(pid)
+            gpu_stop.wake_card_if_it_worked(pid)
             self._process = None
             self.port = None
             if self._stdout_thread is not None:
@@ -717,6 +724,8 @@ class SdCppServer:
                 raise SdCppCancelled("sd-server generation was cancelled.")
             raise RuntimeError("sd-server is not running.")
 
+        pid = getattr(self._process, "pid", None)
+        gpu_stop.begin_work(pid)
         self._step_listener = on_step
         self.model_dropped = False
         job_mark = self._lines_seen
@@ -730,6 +739,8 @@ class SdCppServer:
                 )
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
                 raise RuntimeError(self._died_message(f"{kind} submit", exc)) from exc
+            if resp.status_code not in (200, 202):
+                gpu_stop.end_work(pid)
             if resp.status_code == 429:
                 raise RuntimeError("sd-server job queue is full (HTTP 429).")
             if resp.status_code not in (200, 202):
@@ -802,6 +813,8 @@ class SdCppServer:
                         f"sd-server job status returned an unexpected response type: {type(jd)}"
                     )
                 status = jd.get("status")
+                if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
+                    gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:
                     return decode(jd)
                 if status == _TERMINAL_FAIL:

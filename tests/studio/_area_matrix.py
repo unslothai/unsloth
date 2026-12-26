@@ -49,6 +49,7 @@ from urllib.parse import urlparse
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
 MODEL_TS = SRC / "features" / "chat-background" / "model.ts"
+EN_TS = SRC / "i18n" / "locales" / "en.ts"
 CUSTOM_TS = SRC / "features" / "settings" / "stores" / "appearance-custom-store.ts"
 SHORTCUTS_TS = SRC / "features" / "settings" / "lib" / "keyboard-shortcuts.ts"
 SETTINGS_STORE_TS = SRC / "features" / "settings" / "stores" / "settings-dialog-store.ts"
@@ -371,16 +372,26 @@ PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
 PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
 
 
-def pane_tab(name: str) -> dict:
+def surface_title(key: str) -> str:
+    surfaces = re.search(
+        r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
+    )
+    return json.loads(re.search(rf'^      {key}: (".*"),$', surfaces[1], re.M)[1])
+
+
+def pane_tab(key: str, *older: str) -> dict:
+    """`older`: titles of earlier builds, which long_thread_ab.py still compares against."""
+    names = [surface_title(key), *older]
+    tab = f"{PANE} [role=\"tab\"]:is({', '.join(f'[title={json.dumps(n)}]' for n in names)})"
     return {
         "setup": ("click", PANE_OPEN),
         "open": (
             "click",
-            f"js|[...document.querySelectorAll('section button')].find((b) => b.textContent.trim() === '{name}')",
+            f"js|[...document.querySelectorAll('section button')].find((b) => {json.dumps(names)}.includes(b.textContent.trim()))",
         ),
-        "ready": ("sel", f'{PANE} [role="tab"][title="{name}"]'),
+        "ready": ("sel", tab),
         "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
-        "gone": ("gone", f'{PANE} [role="tab"][title="{name}"]'),
+        "gone": ("gone", tab),
         "teardown": ("click", PANE_CLOSE),
         "covers": [],
     }
@@ -500,9 +511,9 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Steps"),
-    "pane_files": pane_tab("Files"),
-    "pane_side_chat": pane_tab("Side chat"),
+    "pane_activity": pane_tab("activity", "Steps"),
+    "pane_files": pane_tab("files"),
+    "pane_side_chat": pane_tab("side"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -1186,6 +1197,26 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+# Set by the app when its one-off syntax warm-up ends (PREWARM_DONE_MARK in grammar-prewarm.ts). That
+# warm-up pauses for a second or more between steps, which looks like rest to wait_quiet.
+WARM_UP_DONE = "unsloth:grammar-prewarm-done"
+
+
+def wait_warm_up(page) -> bool:
+    """Wait for the app's syntax warm-up to end; False if it has not at QUIET_LIMIT_MS."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        page.wait_for_function(
+            "(name) => performance.getEntriesByName(name).length > 0",
+            arg = WARM_UP_DONE,
+            timeout = QUIET_LIMIT_MS,
+        )
+    except PlaywrightTimeout:
+        return False
+    return True
+
+
 def wait_quiet(script_ms, wait) -> bool:
     """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
     last, calm = script_ms(), 0
@@ -1311,13 +1342,17 @@ class Page:
         self.cdp = browser.new_browser_cdp_session()
         metrics = self.ctx.new_cdp_session(page)
         metrics.send("Performance.enable")
-        self.quiet = wait_quiet(
-            lambda: next(
-                1000 * m["value"]
-                for m in metrics.send("Performance.getMetrics")["metrics"]
-                if m["name"] == "ScriptDuration"
-            ),
-            page.wait_for_timeout,
+        warm = wait_warm_up(page)
+        self.quiet = (
+            wait_quiet(
+                lambda: next(
+                    1000 * m["value"]
+                    for m in metrics.send("Performance.getMetrics")["metrics"]
+                    if m["name"] == "ScriptDuration"
+                ),
+                page.wait_for_timeout,
+            )
+            and warm
         )
         metrics.detach()
 

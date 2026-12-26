@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from pathlib import Path
@@ -35,6 +36,17 @@ RETIRED_STARTERS = {
 }
 # Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()
+
+
+@functools.cache
+def _shipped_cards() -> list[dict]:
+    paths = [STARTER_DIR / f"{starter}.json" for starter in STARTERS]
+    paths += [assistants.TEMPLATE_DIR / f"{template}.json" for template in assistants.TEMPLATES]
+    return [cards.parse_card_file(path.read_bytes(), path.name).card for path in paths]
+
+
+def is_downloaded(character: dict) -> bool:
+    return character["card"] is not None and character["card"] not in _shipped_cards()
 
 
 def seed_starters() -> None:

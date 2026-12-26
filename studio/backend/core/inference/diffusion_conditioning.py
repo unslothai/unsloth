@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -122,6 +123,33 @@ def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]
         from .diffusion_minimax_h3_image import H3_IMAGE_DEFAULT_SIZE
         return H3_IMAGE_DEFAULT_SIZE, H3_IMAGE_DEFAULT_SIZE
     return None
+
+
+# On a processor a 1024 px picture takes about 3.5 times as long as a 512 px one (FLUX.2 klein 4B, 4 steps, four server
+# CPUs: 212 to 885 s against 62 to 259 s), so a load that renders there starts at 512. Only families whose 512 px
+# pictures were looked at; "device" is where the loaded engine renders, so a card used through Vulkan keeps 1024.
+CPU_START_SIZE_ENV = "UNSLOTH_DIFFUSION_CPU_START_SIZE"
+_CPU_START_SIDE = 512
+_CPU_START_FAMILIES = frozenset(
+    {"flux.2-klein", "flux.3-klein", "minimax-h3-image", "qwen-image-2.1", "z-image"}
+)
+
+
+def cpu_start_size(family_name: Optional[str], device: Optional[str]) -> Optional[dict[str, int]]:
+    """The size text-to-image starts at when this load renders on the CPU, else None (``=0`` turns it off)."""
+    if device != "cpu" or family_name not in _CPU_START_FAMILIES:
+        return None
+    if (os.environ.get(CPU_START_SIZE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    return {"width": _CPU_START_SIDE, "height": _CPU_START_SIDE}
+
+
+def default_txt2img_size(status: dict) -> Optional[tuple[int, int]]:
+    """``omitted_txt2img_size`` for a loaded engine's status: its own start size wins over the family's."""
+    size = status.get("default_size")
+    if size:
+        return int(size["width"]), int(size["height"])
+    return omitted_txt2img_size(status.get("family"))
 
 
 def effective_reference_resolution(fam: Any, requested: Optional[int]) -> Optional[int]:

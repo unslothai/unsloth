@@ -6,6 +6,8 @@
 import asyncio
 import inspect
 import threading
+import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -21,7 +23,7 @@ import core.inference.orchestrator as orchestrator
 import routes.inference as inf
 from auth import policy
 from auth.authentication import get_current_subject
-from core.inference import gpu_arbiter
+from core.inference import gpu_arbiter, gpu_residency
 from core.inference.llama_cpp import GpuMemoryShortError
 from hub.services.models import deletion
 from models.inference import (
@@ -89,7 +91,24 @@ def backends(monkeypatch):
     monkeypatch.setattr(inf, "_raise_if_sidecar_swap_in_progress", lambda: None)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
+    monkeypatch.setattr(model_slots, "_claimed", [])
+    monkeypatch.setattr(model_slots, "_saving", [])
     return primary, extra
+
+
+@pytest.fixture
+def kept_saves(monkeypatch):
+    saves = []
+
+    def saver(account = None, _cancelled = None):
+        def save(slot):
+            mid = slot in model_slots.stuck and slot not in model_slots.slots and model_slots.busy()
+            saves.append((slot, account, mid and not slot.generations))
+
+        return save
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.kept_kv_saver", saver)
+    return saves
 
 
 def _routed(requested):
@@ -246,7 +265,7 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
-def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
+def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
     served = LoadRequest(model_path = "org/B-GGUF", gguf_variant = "Q8_0", alongside = True)
@@ -257,6 +276,21 @@ def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
     extra.refs -= 1
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
+
+
+def test_a_chat_load_saves_and_drops_the_kept_models_it_claimed(backends, kept_saves, monkeypatch):
+    _, extra = backends
+
+    def free_for(*args, **kwargs):
+        gpu_residency.kept_to_save.get().extend(model_slots.claim_to_save([extra]))
+        raise RuntimeError(f"failed; priced until its teardown: {model_slots.holds_vram()}")
+
+    monkeypatch.setattr("core.inference.gpu_residency.free_for", free_for)
+    with pytest.raises(RuntimeError, match = "teardown: True"):
+        asyncio.run(inf._free_for_chat(GpuMemoryShortError("short", gpu_indices = (0,)), []))
+    assert kept_saves == [(extra, inf.current_account_id(), True)] and not extra.llama.is_loaded
+    assert model_slots.stuck == model_slots._claimed == []
 
 
 def test_a_kept_model_with_no_gpu_layers_does_not_hold_the_gpu(backends):
@@ -302,7 +336,36 @@ def test_turning_the_setting_off_saves_first_and_unloads_after_the_reply(backend
     assert model_slots.slots == [] and model_slots.stuck == [extra] and model_slots.holds_vram()
 
 
-def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_a_kept_model_stays_when_the_load_evicting_it_is_cancelled_mid_save(
+    backends, monkeypatch, handoff
+):
+    from core.inference import chat_swap_kv
+
+    _, extra = backends
+    cancelled = threading.Event()
+
+    def save(_should_abort):
+        cancelled.set()
+        if handoff:
+            model_slots.unload_extra_models(strict = True)
+        return {"gguf": "b", "dir": "", "slots": []}
+
+    stashed = []
+    monkeypatch.setattr("core.inference.llama_keepwarm.stash_unload_kv", stashed.append)
+    monkeypatch.setattr(chat_swap_kv, "_keep_kv", lambda origin: True)
+    monkeypatch.setattr(chat_swap_kv, "_chat_saver", lambda: (("b", None, "b"), save))
+    saver = chat_swap_kv.kept_kv_saver(extra.account, cancelled.is_set)
+
+    dropped = model_slots.evict_these([extra], saver)
+
+    assert dropped == ([extra] if handoff else [])
+    assert model_slots.slots == ([] if handoff else [extra])
+    assert extra.llama.is_loaded is not handoff
+    assert stashed == model_slots.stuck == model_slots._saving == []
+
+
+def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch, kept_saves):
     primary, extra = backends
     _hold_chat_claim(monkeypatch)
     released, release = [], inf.release_chat_gpu_claim
@@ -311,6 +374,7 @@ def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
     assert response.status == "unloaded"
     assert primary.is_loaded and not extra.llama.is_loaded and model_slots.slots == []
     assert released == [False] and gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_a_failed_llama_unload_still_cleans_the_orchestrator(backends):
@@ -697,8 +761,9 @@ def _short_load_fakes(monkeypatch, errors):
     return seen
 
 
+@pytest.mark.parametrize("cancel", [False, True])
 def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_room(
-    backends, monkeypatch
+    backends, monkeypatch, cancel
 ):
     # B and C alone free 12 of the 14 GB D is short; with A they cover it.
     primary, extra = backends
@@ -708,10 +773,24 @@ def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_ro
     other = _slot("org/C-GGUF", last_used = 2.0)
     other.llama._planned_vram_mib = {0: 6000}
     model_slots.slots.append(other)
+    saves = []
+
+    async def save(*, mlx, counted, cancelled):
+        saves.append((mlx, counted, inf.routed_slot.get(), primary.is_loaded))
+        for attempt in list(inf._pending_load_attempts.values()) if cancel else ():
+            attempt.cancel_event.set()
+        assert cancelled() is cancel
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.save_chat_kv_before_unload", save)
     monkeypatch.setattr(inf, "_unload_primary", lambda: primary.unload_model())
     _short_load_fakes(monkeypatch, [GpuMemoryShortError("short", short_mib = 14000)])
     request = LoadRequest(model_path = "org/D-GGUF", alongside = True)
-    response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    with pytest.raises(HTTPException) if cancel else nullcontext():
+        response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    assert saves == [(False, False, None, True), (True, False, None, True)]
+    if cancel:
+        assert model_slots.slots == [extra, other] and primary.is_loaded
+        return
     assert response.evicted == ["org/B-GGUF", "org/C-GGUF", "org/A-GGUF"]
     assert model_slots.slots == [] and not extra.llama.is_active and not other.llama.is_active
     assert primary.model_identifier == "org/D-GGUF"
@@ -1909,10 +1988,17 @@ def test_a_managed_engine_load_never_lands_in_a_kept_slot(backends):
     assert _selected(kept.model_copy(update = {"alongside": True})) is None
 
 
-def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
+def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends, kept_saves):
     _, extra = backends
     generating = threading.Event()
     extra.generations.add(generating)
+
+    def reply():
+        generating.wait(10)
+        time.sleep(0.1)
+        extra.generations.discard(generating)
+
+    threading.Thread(target = reply, daemon = True).start()
     request = LoadRequest(model_path = "org/C", engine = "vllm")
     with pytest.raises(HTTPException) as excinfo:
         inf._gate_kept_models(request, cancel = False)
@@ -1922,13 +2008,14 @@ def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
     assert not generating.is_set() and model_slots.slots == [extra]
     asyncio.run(inf._retire_kept_models(forced))
     assert generating.is_set() and model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_kept_models_go_only_once_nothing_can_reject_a_managed_load():
     source = inspect.getsource(inf._load_model_impl)
     gate = source.index("_gate_kept_models(request, cancel = False)")
     primary_cancel = source.index("on_reload_confirmed(cancel = True)", gate)
-    retire = source.index("await _retire_kept_models(request)", primary_cancel)
+    retire = source.index("await _retire_kept_models(request, save_scope[", primary_cancel)
     assert source.index("_reject_unsupported_managed_kind(request, config)") < gate
     assert source.index("account_access.require_idle_other_accounts()") < gate < retire
 

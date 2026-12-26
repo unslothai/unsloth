@@ -9131,8 +9131,8 @@ def _tp_localize_bnb(optimizer):
         return
     raise RuntimeError(
         f"Unsloth: a tensor parallel model's parameters are DTensors, which this bitsandbytes optimizer "
-        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards. "
-        "Use optim = "
+        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW, Lion, AdEMAMix, "
+        "SGD, RMSprop and Adagrad step local shards. Use optim = "
         "'adamw_8bit' or 'adamw_torch'." + _env_hint()
     )
 
@@ -9835,6 +9835,35 @@ def _tp_load_best_model(self):
         self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
+def _load_regrouped_optimizer_state(trainer, optimizer, saved):
+    """_load_optimizer_local_state, after matching the saved parameter groups to a changed embedding split."""
+    from .fsdp2_native import _inner_optimizer, split_param_groups
+
+    inner = _inner_optimizer(optimizer)
+    if "packed_shapes" in saved:
+        saved = _tp_unpack_adam_shards(inner, saved)
+    groups = saved.get("param_groups", ())
+    # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
+    from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
+
+    torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
+    dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
+    if dense_reader and (
+        any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
+    ):
+        from .portable_resume import _adamw_4bit, _remap_embedding_bits
+        numels = _adamw_4bit().embedding_numels(trainer.model)
+        saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups, numels = numels)
+    if getattr(inner, "_embedding_numels", ()):
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        from .portable_resume import _remap_embedding_bits
+        if isinstance(inner, AdamW4bitFromTrainer):
+            saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups)
+    from .portable_resume import _prepare_packed_adam
+
+    _load_optimizer_local_state(optimizer, _prepare_packed_adam(trainer, inner, saved))
+
+
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     import os
 
@@ -9845,32 +9874,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     if payload is _PORTABLE:
         _load_portable_optimizer(self.model, self.optimizer, checkpoint, trainer = self)
     elif payload.get("optimizer") is not None:
-        from .fsdp2_native import _inner_optimizer, split_param_groups
-
-        saved = payload["optimizer"]
-        inner = _inner_optimizer(self.optimizer)
-        if "packed_shapes" in saved:
-            saved = _tp_unpack_adam_shards(inner, saved)
-        groups = saved.get("param_groups", ())
-        # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
-
-        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
-        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
-        if dense_reader and (
-            any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
-        ):
-            from .portable_resume import _adamw_4bit, _remap_embedding_bits
-            numels = _adamw_4bit().embedding_numels(self.model)
-            saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
-        if getattr(inner, "_embedding_numels", ()):
-            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-            from .portable_resume import _remap_embedding_bits
-            if isinstance(inner, AdamW4bitFromTrainer):
-                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
-        from .portable_resume import _prepare_packed_adam
-
-        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
+        _load_regrouped_optimizer_state(self, self.optimizer, payload["optimizer"])
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)

@@ -12,6 +12,8 @@ import sys
 
 import torch
 
+from ._missing_weights import no_missing_weight_check
+
 __all__ = [
     "bnb4_quantization",
     "is_linear4bit",
@@ -213,7 +215,8 @@ def _no_missing_key_init():
         PreTrainedModel._initialize_missing_keys = lambda self, *args, **kwargs: None
     transformers.logging.set_verbosity_error()
     try:
-        yield
+        with no_missing_weight_check():
+            yield
     finally:
         transformers.logging.set_verbosity(verbosity)
         if original is not None:

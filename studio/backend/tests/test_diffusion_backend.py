@@ -14647,6 +14647,44 @@ def test_rdna_prefetch_receives_resident_build_policy(
     assert seen == [True]
 
 
+def test_a_resident_rdna_build_leaves_its_layers_on_the_card(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_native_quant as nq
+    from core.inference import diffusion_rocm_compile as rc
+    from core.inference import rocm_bf16
+
+    diffusers = sys.modules["diffusers"]
+    diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.Krea2Transformer2DModel = _FakeTransformer
+    backend = DiffusionBackend()
+    _stub_rdna_w8a8_host(backend, monkeypatch)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *a: "gfx1151")
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda *a: True)
+    monkeypatch.setattr(rc, "rocm_block_compile_works", lambda *a: True)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", lambda *a, **kw: _FakePipe())
+    kept = []
+    recorded = dmod.quantize_transformer
+    # A stored build that turned out unusable: its room on the card is given back before the layers are built there.
+    room = [17]
+    monkeypatch.setattr(dmod.card_room_ahead, "drop", room.clear)
+
+    def _quantize(*args, **kwargs):
+        assert room == []
+        kept.append(nq._KEEP_BUILT.get())
+        return recorded(*args, **kwargs)
+
+    monkeypatch.setattr(dmod, "quantize_transformer", _quantize)
+    backend.load_pipeline(
+        "unsloth/Krea-2-Turbo",
+        model_kind = "pipeline",
+        _base_local_dir = str(tmp_path),
+        transformer_quant = "int8",
+    )
+    backend.unload()
+    assert kept == [True] and nq._KEEP_BUILT.get() is False
+
+
 def test_auto_on_rdna_kill_switch_keeps_bf16(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion_native_quant as nq
 

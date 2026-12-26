@@ -5,7 +5,7 @@
 
 import { Select as SelectPrimitive } from "radix-ui";
 import type * as React from "react";
-import { createContext, useContext, useState } from "react";
+import { createContext, memo, useContext, useState } from "react";
 
 import { MenuTickIcon } from "@/lib/tick-icon";
 import {
@@ -178,7 +178,8 @@ function SelectLabel({
   );
 }
 
-function SelectItem({
+// Radix keeps the items of a closed select mounted, and each render of one renders it twice.
+const SelectItem = memo(function SelectItem({
   className,
   children,
   ...props
@@ -204,7 +205,7 @@ function SelectItem({
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
   );
-}
+});
 
 function SelectSeparator({
   className,

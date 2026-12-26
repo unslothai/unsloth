@@ -128,6 +128,8 @@ def test_a_second_chat_model_kept_from_before_counts_once(pc, monkeypatch):
     freed = residency.media_load_frees_vram_mib()
     assert freed == {BIG: 16 * 1024 + residency._CUDA_CONTEXT_MIB}
     assert _picked() == BIG
+    monkeypatch.setattr(model_slots, "stuck", [slots.pop(0)])
+    assert residency.media_load_frees_vram_mib() == freed
 
 
 @pytest.mark.parametrize("card", [0, 1])

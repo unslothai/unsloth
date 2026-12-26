@@ -11,9 +11,10 @@ import os
 import secrets
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .base import BackendError
 
@@ -31,6 +32,7 @@ CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 1, 2, 4
 PERSIST_UNTIL_REVOKED = 2
 _CALL_TIMEOUT_S = 10.0
 _PROBE_TIMEOUT_S = 5.0
+_CANCEL_POLL_S = 0.25
 _PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 3, 4
 _dumpable_lock = threading.Lock()
 
@@ -150,8 +152,10 @@ class PortalSession:
         version: int,
         token_path: Optional[Path] = None,
         answer_timeout: float = 180.0,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> None:
         self._version = version
+        self._cancelled = cancelled
         self._token_path = token_path
         self._answer_timeout = answer_timeout
         self._conn: Any = None
@@ -217,14 +221,23 @@ class PortalSession:
         try:
             with self._conn.filter(rule) as queue:
                 self._call(interface, method, signature, body)
-                try:
-                    signal = self._conn.recv_until_filtered(queue, timeout = timeout)
-                except TimeoutError:
+                deadline = time.monotonic() + timeout
+                while True:
+                    wait = min(_CANCEL_POLL_S, max(0.0, deadline - time.monotonic()))
                     try:
-                        self._call(_REQUEST, "Close", "", (), path = path)
-                    except Exception:  # noqa: BLE001 - the request may be gone already
-                        pass
-                    raise
+                        signal = self._conn.recv_until_filtered(queue, timeout = wait)
+                        break
+                    except TimeoutError:
+                        stopped = self._cancelled()
+                        if not stopped and time.monotonic() < deadline:
+                            continue
+                        try:
+                            self._call(_REQUEST, "Close", "", (), path = path)
+                        except Exception:  # noqa: BLE001 - the request may be gone already
+                            pass
+                        if stopped:
+                            raise BackendError("it was stopped.") from None
+                        raise
         finally:
             try:
                 self._bus_call("RemoveMatch", rule)

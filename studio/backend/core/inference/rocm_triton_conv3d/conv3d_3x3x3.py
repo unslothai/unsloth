@@ -43,11 +43,6 @@ from ._config import get_conv_config, has_conv_config
 _SIZE_ARGS = ["N", "D", "H", "W_in", "OD", "P", "Q", "M_total"]
 
 
-def _get_config_ndhwc(shape_key = None, M = None):
-    name = "CONV3D-3X3X3-NDHWC" if has_conv_config("CONV3D-3X3X3-NDHWC") else "CONV-3X3-NHWC"
-    return get_conv_config(name, shape_key = shape_key, M = M)
-
-
 def _get_config_cblocked(shape_key = None, M = None):
     name = (
         "CONV3D-3X3X3-CBLOCKED" if has_conv_config("CONV3D-3X3X3-CBLOCKED") else "CONV-3X3-CBLOCKED"

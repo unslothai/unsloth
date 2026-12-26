@@ -301,13 +301,84 @@ def test_a_stopped_load_ends_the_step(pc, monkeypatch):
     assert W.make_room_for_load(60_000, "cuda:0", (), None, check = check) is None
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_minimax_h3_clip_load_makes_room_before_it_reads_weights(pc, monkeypatch, shared):
+    """The real load, up to its first weights: 32 against 44 s per step for as long as the model stays loaded."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion_prequant, host_pinning, video
+    from core.inference.diffusion_memory import DeviceMemory
+
+    class FirstWeights(Exception):
+        pass
+
+    def read(*_args, **_kwargs):
+        raise FirstWeights
+
+    pipe = types.SimpleNamespace(
+        get_component_spec = lambda name: types.SimpleNamespace(
+            pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3"
+        ),
+        update_components = lambda **kwargs: None,
+        load_components = read,
+    )
+    diffusers = types.SimpleNamespace(
+        ComponentsManager = object,
+        ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *a, **k: pipe),
+        MiniMaxH3Transformer3DModel = object,
+    )
+    # The PC of the measured clips: 76.8 GiB for the card, 111 GiB of RAM available, most of it cached files.
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 76_800, 78_600)
+    monkeypatch.setattr(video, "settled_snapshot_device_memory", lambda target: memory)
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: shared)
+    monkeypatch.setattr(
+        diffusion_prequant,
+        "resolve_prequant_source",
+        lambda *a, **k: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(diffusion_prequant, "load_prequantized_transformer", read)
+    pc.available = 113_000
+    pc.add("other/model", "other")
+    pc.add("unsloth/MiniMax-H3", "mine")
+    pc.add("unsloth/MiniMax-H3-FP8", "mine_too")
+    fam = video.detect_video_family("MiniMaxAI/MiniMax-H3")
+    with pytest.raises(FirstWeights):
+        video.VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = torch,
+            fam = fam,
+            repo_id = fam.base_repo,
+            base = fam.base_repo,
+            kind = "pipeline",
+            dtype = torch.bfloat16,
+            device = "cuda",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "int8",
+            text_encoder_quant = "int8",
+            target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
+            _base_fetch_repo = "unsloth/MiniMax-H3",
+        )
+    if not shared:
+        assert not pc.dropped and not pc.taken and pc.free == 100
+        return
+    assert pc.dropped == ["other"]
+    # The card's 58.6 GB of weights, times the step's factor.
+    assert pc.free == pc.taken[0] and 65_000 < pc.free < 75_000
+
+
 def test_every_image_load_asks_before_it_reads_weights():
     from core.inference import diffusion, diffusion_minimax_h3_image, video
 
     source = inspect.getsource(diffusion.DiffusionBackend.load_pipeline)
     assert source.index("make_room_for_load(") < source.index("start_load_prefetch(")
-    # Not for video: LTX-2.5 loads took 26 s longer and each clip only about 6 s less.
-    assert "make_room_for_load" not in inspect.getsource(video)
+    # Not for the other video models: LTX-2.5 loads took 26 s longer and each clip only about 6 s less.
+    assert "make_room_for_load" not in inspect.getsource(video.VideoBackend.load_pipeline)
+    # MiniMax-H3 video: again for the clip's own memory, once no file is left to read.
+    h3_video = inspect.getsource(video.VideoBackend._load_h3_modular_pipeline)
+    assert h3_video.index("_h3_place_whole_set(pipe, device, logger)") < h3_video.index(
+        "make_room()\n"
+    )
     h3 = inspect.getsource(diffusion_minimax_h3_image.load_minimax_h3_image_pipeline)
     assert h3.index("make_room_for_load(") < h3.index("load_h3_image_text_encoder(")
 

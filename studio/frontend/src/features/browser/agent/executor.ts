@@ -30,7 +30,7 @@ import {
   setActiveAction,
   useBrowserAgentStore,
 } from "./agent-store";
-import { type Gate, type Question, type SitePolicy, gateElement, gateNavigation, hostOfUrl, navigationBlocks, siteOfUrl } from "./gate";
+import { type Gate, type Question, type SitePolicy, gateElement, gateEnter, gateNavigation, hostOfUrl, navigationBlocks, siteOfUrl } from "./gate";
 import { type SiteRule, ruleFor, scriptRunsWithoutAsking, scriptSiteRule } from "./permissions";
 import { type AgentAnswer, type ElementInfo, pageAgentSource } from "./page-agent";
 import { type FileTabKind, MAX_EDIT_BYTES, applyFileEdit, numberedLines } from "./file-tab";
@@ -46,6 +46,7 @@ export type BrowserAction = {
   submit?: boolean;
   value?: string;
   direction?: "up" | "down";
+  within?: boolean;
   key?: string;
   x?: number;
   y?: number;
@@ -132,6 +133,7 @@ export function parseBrowserAction(value: unknown): BrowserAction | null {
     submit: raw.submit === true,
     value: str(raw.value, 512),
     direction: raw.direction === "up" ? "up" : "down",
+    within: raw.within === true,
     key: str(raw.key, 32),
     x: num(raw.x),
     y: num(raw.y),
@@ -172,6 +174,8 @@ type Session = {
   at: number;
   // A chat never saw another's screenshots: its x and y are CSS pixels until it takes one.
   pointScale: Map<string, ShotView & { scaleX: number; scaleY: number }>;
+  shown: Map<string, string>;
+  docs: Map<string, { doc: string; url: string }>;
   queue: Promise<void>;
   alwaysAllowed: Set<string>;
 };
@@ -191,6 +195,8 @@ function sessionFor(chat: string): Session {
       trail: [],
       at: -1,
       pointScale: new Map(),
+      shown: new Map(),
+      docs: new Map(),
       queue: Promise.resolve(),
       alwaysAllowed: new Set(),
     };
@@ -351,18 +357,36 @@ function showTab(tab: BrowserTab, context: Run): void {
   if (context.session.chat !== store.chat || browserPanelAvailable()) store.revealIn(context.session.chat, tab.id);
 }
 
+// Tabs whose load outlasted a full wait, by address: a further action there waits only a second.
+const stalledAt = new Map<string, string>();
+const STALLED_WAIT_MS = 1_000;
+
+const NOT_ARRIVED = "that site has not answered yet and the last page is still showing; try again later, or browser_navigate somewhere else.";
+
+/** A slow site's native view keeps the last page up under the new address: it may not be read or used as that site. */
+function behind(tab: BrowserTab, session: Session, doc: string | undefined): boolean {
+  const last = session.docs.get(tab.id);
+  return last !== undefined && last.url !== tabUrl(tab) && (!doc || doc === last.doc);
+}
+
 async function waitForLoad(tabId: string, signal?: AbortSignal): Promise<BrowserTab | null> {
   const started = Date.now();
   // A navigation marks the tab loading at once; a native one may report a beat later.
   await sleep(150);
-  while (Date.now() - started < LOAD_TIMEOUT_MS) {
+  while (true) {
     if (signal?.aborted) return null;
     const tab = findTab(tabId);
-    if (!tab) return null;
-    if (!tab.loading) return tab;
+    if (!tab || !tab.loading) {
+      stalledAt.delete(tabId);
+      return tab ?? null;
+    }
+    const again = stalledAt.get(tabId) === tabUrl(tab);
+    if (Date.now() - started >= (again ? STALLED_WAIT_MS : LOAD_TIMEOUT_MS)) {
+      stalledAt.set(tabId, tabUrl(tab));
+      return tab;
+    }
     await sleep(100);
   }
-  return findTab(tabId) ?? null;
 }
 
 // The page agent's own error messages (page-agent.ts). Errors reach the model outside the
@@ -379,8 +403,11 @@ const AGENT_ERRORS = [
   /^Enter does not send a form with several fields and no submit button; click the control that sends it\.$/,
   /^the form did not send: a field is empty or invalid; snapshot to see which\.$/,
   /^r\d{1,9} has no such option; snapshot it to see its options\.$/,
+  /^r\d{1,9} has that option, but it can't be chosen now\.$/,
+  /^r\d{1,9} has several options like that; snapshot it and give one option's whole text\.$/,
   /^r\d{1,9} is not a dropdown or checkbox; click it, then click the option\.$/,
   /^r\d{1,9} is no longer on the page; call browser_snapshot for fresh refs\.$/,
+  /^r\d{1,9} now shows something else than when you read it; call browser_snapshot and choose again\.$/,
   /^this page has too many elements to number; use browser_find\.$/,
   /^the page's own script failed during that action; take a fresh snapshot\.$/,
   /^that point is outside the visible page; take a screenshot to see what is there\.$/,
@@ -438,6 +465,7 @@ function checkedAnswer(value: unknown): AgentAnswer | null {
           formHasPassword: info.formHasPassword === true,
           formPasswordFilled: info.formPasswordFilled === true,
           submits: info.submits === true,
+          ...(typeof info.label === "string" ? { label: info.label.slice(0, 200) } : {}),
           ...(typeof info.option === "string" ? { option: info.option.slice(0, 200) } : {}),
           ...(typeof info.submitter === "string" ? { submitter: info.submitter.slice(0, 200) } : {}),
         }
@@ -571,8 +599,8 @@ async function untilFilled(tab: BrowserTab, since: number, signal?: AbortSignal)
 async function pass(gate: Gate, context: Run, remember = true, onAlways?: () => void): Promise<string | null> {
   if (gate.kind === "allow") return null;
   if (gate.kind === "block") return `Not done: ${gate.reason}.`;
-  const { ask, host, name, detail } = gate;
-  const allowed = await askInPanel({ ask, host, name, detail }, context, remember, Boolean(onAlways));
+  const { ask, host, name, detail, text, grant } = gate;
+  const allowed = await askInPanel({ ask, host, name, detail, ...(text ? { text } : {}), ...(grant === undefined ? {} : { grant }) }, context, remember, Boolean(onAlways));
   if (allowed === "always") onAlways?.();
   // Not gate.prompt: it quotes the page's label, and errors reach the model outside the fence.
   return allowed ? null : `The user declined ${DECLINED[ask]} on ${host || "this page"}. Do something else, or ask them.`;
@@ -605,8 +633,7 @@ function notifyOffScreenQuestion(chat: string): void {
 async function askInPanel(question: Question, context: Run, remember = true, offerAlways = false): Promise<Answer> {
   // As askUser does: a stopped action isn't answered, even by Always allow.
   if (context.signal?.aborted) return false;
-  // A click is asked about by its label, so Always allow covers that button, not every risky one.
-  const key = [question.ask, question.host, question.ask === "click" ? question.name : ""].join("\n");
+  const key = [question.ask, question.host, question.grant ?? (question.ask === "click" ? question.name : "")].join("\n");
   // A "__default" first turn resolves to whichever chat is on screen, which may not be its own.
   const keep = remember && question.ask !== "script" && Boolean(context.chat || (context.scope && context.scope !== "__default"));
   const granted = context.session.alwaysAllowed;
@@ -628,6 +655,7 @@ async function observe(
   note?: string,
   op: Record<string, unknown> = { op: "snapshot" },
   rereads = 2,
+  acted = false,
 ): Promise<Result> {
   const entry = currentEntry(tab);
   if (entry.kind === "file") return observeFile(tab, entry, context, note, op);
@@ -643,19 +671,27 @@ async function observe(
   if (!answer.ok) return { ok: false, error: answer.error ?? "the page could not be read." };
   const fresh = findTab(tab.id) ?? tab;
   // A page that moved during the read is one nobody checked: its words and links stay out.
-  if (fresh.loading || tabUrl(fresh) !== tabUrl(tab)) {
+  const stalled = fresh.loading && stalledAt.get(fresh.id) === tabUrl(fresh) && currentEntry(fresh) === entry;
+  if (stalled && behind(fresh, context.session, answer.doc)) return { ok: false, error: NOT_ARRIVED };
+  if ((fresh.loading && !stalled) || tabUrl(fresh) !== tabUrl(tab)) {
     // A router rewriting the address on the same entry and site (Google's results pages) is read again there.
     const rewrote = !fresh.loading && currentEntry(fresh) === entry && siteOfUrl(tabUrl(fresh)) === siteOfUrl(tabUrl(tab));
-    if (rereads > 0 && rewrote) return observe(fresh, context, note, op, rereads - 1);
+    if (rereads > 0 && rewrote) return observe(fresh, context, note, op, rereads - 1, acted);
     return { ok: false, error: "the page changed while it was being read; take a snapshot again." };
   }
   if (op.op === "snapshot" || op.op === "find") context.session.pageLinks = new Set(context.fullAccess === true ? [] : linkedPages(answer.links ?? []));
+  if (answer.doc) context.session.docs.set(tab.id, { doc: answer.doc, url: tabUrl(fresh) });
+  const view = op.op === "snapshot" && !op.ref && !op.fullPage ? `${tabUrl(fresh)}\n${answer.text}` : "";
+  const same = acted && view !== "" && context.session.shown.get(tab.id) === view;
+  if (view) context.session.shown.set(tab.id, view);
   return {
     ok: true,
     url: tabUrl(fresh),
     title: fresh.customTitle ?? fresh.title,
     text: answer.text,
-    note: [note, answer.note].filter(Boolean).join(" ") || undefined,
+    note:
+      [note, answer.note, same ? "The page reads the same as before, though the action may still have worked." : "", stalled ? "The page is still loading." : ""].filter(Boolean).join(" ") ||
+      undefined,
   };
 }
 
@@ -824,6 +860,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const front = owner ? null : frontTab(chat);
   if (front && currentEntry(front).kind === "file" && agentChat(chat).tabId !== front.id) moveRun(context, front.id);
   patchAgentChat(chat, { working: true, runKey: context.runKey, step: stepOf(action) });
+  if (LOADS.has(action.op)) stalledAt.delete(agentChat(chat).tabId ?? "");
 
   if (action.op === "navigate") return navigateTo(action.url ?? "", action, context);
   if (action.op === "open_file") return openWorkspaceFile(action, context);
@@ -838,7 +875,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     const target = fileTab(context);
     if (!target) return { ok: false, error: NO_FILE };
     useBrowserStore.getState().revealIn(chat, target.id);
-    return action.op === "read_file" ? readFile(target, action.startLine ?? 1) : editFile(target, action, signal);
+    return action.op === "read_file" ? readFile(target, action.startLine ?? 1, undefined, signal) : editFile(target, action, signal);
   }
 
   const shown = agentTab(context) ?? fileTab(context);
@@ -916,6 +953,10 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const ready = tab.loading ? await waitForLoad(tab.id, signal) : tab;
   if (!ready) return { ok: false, error: "the browser tab closed." };
   const here = tabUrl(ready);
+  if (ready.loading && currentEntry(ready).kind === "web") {
+    const { doc } = await pageCall(ready, { op: "status" });
+    if (behind(ready, session, doc)) return { ok: false, error: NOT_ARRIVED };
+  }
   const moved = await stillAllowed(ready, action, context);
   if (moved) return { ok: false, error: moved };
   const file = currentEntry(ready);
@@ -939,7 +980,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
       return observe(ready, context, undefined, { op: "find", query: action.query ?? "" });
     case "scroll": {
       const since = Date.now();
-      const moved = await pageCall(ready, { op: "scroll", direction: action.direction, ...(action.ref ? { ref: action.ref } : {}) });
+      const moved = await pageCall(ready, { op: "scroll", direction: action.direction, ...(action.ref ? { ref: action.ref, within: action.within === true } : {}) });
       if (!moved.ok) return { ok: false, error: moved.error };
       const after = await settle(ready.id, here, since, signal);
       if (!after) return { ok: false, error: "the browser tab closed." };
@@ -962,12 +1003,9 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const ref = action.ref ?? "";
   const point = action.op === "click" ? await pagePoint(ready, session, action.x, action.y) : null;
   if (typeof point === "string") return { ok: false, error: point };
-  const described = await pageCall(ready, {
-    op: "describe",
-    ref,
-    ...point,
-    ...(action.op === "select" ? { value: action.value ?? "" } : {}),
-  });
+  const describing = { op: "describe", ref, ...point, ...(action.op === "select" ? { value: action.value ?? "" } : {}) };
+  const describedAt = Date.now();
+  const described = await pageCall(ready, describing);
   if (!described.ok || !described.info) {
     return { ok: false, error: described.error ?? (point ? "nothing is at that point." : `${ref} could not be found.`) };
   }
@@ -976,7 +1014,8 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   if (action.op !== "press") nameStep(chat, action.op === "select" && info.option ? { ...info, name: info.option } : info);
   const gates: Gate[] = [];
   if (action.op === "click" || action.op === "type") gates.push(gateElement(action.op, gated, here, action.policy, permissions(context)));
-  const opaque = point ? opaqueGate(info, here, context) : null;
+  const activates = action.op === "press" && (action.key === "Enter" || action.key === "Space");
+  const opaque = action.op === "click" || activates ? opaqueGate(info, here, context) : null;
   if (opaque) gates.push(opaque);
   if (action.op === "select") {
     // The option the page will select: its value can differ from the label the user sees.
@@ -986,7 +1025,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     gates.push(gateElement("select", chosen, here, action.policy, permissions(context)));
   }
   // Enter or Space on a focused button or link is a click on it, so it asks what a click would.
-  const activates = action.op === "press" && (action.key === "Enter" || action.key === "Space");
   // The frame would follow a pressed link unchecked.
   if (context.inFile && activates && info.role === "link") return { ok: false, error: "click the link instead of pressing a key on it." };
   if (activates && !TEXT_ROLES.has(info.role)) gates.push(gateElement("click", gated, here, action.policy, permissions(context)));
@@ -1027,17 +1065,22 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     if (!info.submits) gates.push(gateElement("submit", info, here, action.policy, permissions(context)));
     if (formGate) gates.push(formGate);
   }
+  if (submits && !context.inFile && TEXT_ROLES.has(info.role) && !gates.some((gate) => gate.kind === "ask")) {
+    gates.push(gateEnter(info, here, permissions(context)));
+  }
+  // Typed only after the answer, and sent at once: without it the user would allow words they can't see.
+  const text = action.op === "type" && action.submit ? action.text : undefined;
   for (const gate of gates) {
-    const refused = await pass(gate, context);
+    const refused = await pass(gate.kind === "ask" ? { ...gate, text } : gate, context);
     if (refused) return { ok: false, error: refused };
   }
   if (signal?.aborted) return { ok: false, error: STOPPED };
   if (opaque) session.opaqueHosts.add(opaque.host);
-  // A point's control can be relabelled or rewired around the same leaf while the user decides.
-  if (point && gates.some((gate) => gate.kind === "ask")) {
-    if (!(await unchanged(ready, point, described.hit ?? "", JSON.stringify(info)))) {
-      return { ok: false, error: CHANGED_UNDER_POINT };
-    }
+  let sig = described.sig ?? "";
+  if (gates.some((gate) => gate.kind === "ask")) {
+    const again = await unchanged(ready, describing, described.hit ?? "", info, describedAt);
+    if (!again) return { ok: false, error: point ? CHANGED_UNDER_POINT : CHANGED_WHILE_ASKED };
+    sig = again.sig ?? "";
     if (signal?.aborted) return { ok: false, error: STOPPED };
   }
   if (formGate) admit(formAction, formGate, context);
@@ -1047,12 +1090,15 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   // Before the action goes out, after any question: a request its handler starts at once is the action's too.
   const since = Date.now();
   let note: string | undefined;
+  const framed = context.inFile === true || !useNativeBrowser.getState().enabled;
+  const tabsBefore = new Set(useBrowserStore.getState().tabs.map((tab) => tab.id));
   if (action.op === "click") {
     const clicked = await pageCall(ready, {
       op: "click",
       ref,
-      ...(point ? { ...point, expect: described.hit ?? "", sig: described.sig ?? "" } : {}),
-      directLinks: context.inFile === true || !useNativeBrowser.getState().enabled,
+      ...(point ? { ...point, expect: described.hit ?? "", sig } : {}),
+      directLinks: framed,
+      framed,
     });
     if (!clicked.ok) return { ok: false, error: clicked.error };
     if (clicked.navigate && context.inFile) return openFromFile(clicked.navigate, action, context);
@@ -1089,7 +1135,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
     if (action.submit === true) {
       if (signal?.aborted) return { ok: false, error: STOPPED };
-      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref });
+      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref, framed });
       if (!pressed.ok) return { ok: false, error: pressed.error };
       note = pressed.note;
     }
@@ -1098,7 +1144,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     if (!chosen.ok) return { ok: false, error: chosen.error };
     note = chosen.note;
   } else if (action.op === "press") {
-    const pressed = await pageCall(ready, { op: "press", key: action.key ?? "" });
+    const pressed = await pageCall(ready, { op: "press", key: action.key ?? "", framed });
     if (!pressed.ok) return { ok: false, error: pressed.error };
     note = pressed.note;
   } else {
@@ -1106,9 +1152,12 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   }
   const after = await settle(ready.id, here, since, signal);
   if (!after) return { ok: false, error: "the browser tab closed." };
+  const chatTabs = useBrowserStore.getState().tabs.filter((tab) => tab.chat === chat);
+  const opened = chatTabs.findIndex((tab) => !tabsBefore.has(tab.id));
+  if (opened >= 0) note = [note, `This opened tab ${opened + 1}; browser_tabs with tab ${opened + 1} switches to it.`].filter(Boolean).join(" ");
   const now = tabUrl(after);
   if (now && now !== here) return arrive(after, here, action, context, since, note);
-  return observe(after, context, note);
+  return observe(after, context, note, undefined, undefined, true);
 }
 
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
@@ -1133,6 +1182,7 @@ async function navigateTo(address: string, action: BrowserAction, context: Run):
   return arrive(tab, url, action, context, since);
 }
 
+const LOADS = new Set(["navigate", "back", "forward", "reload"]);
 const PANEL_FREE = new Set(["tabs", "read_file", "edit_file"]);
 const NO_FILE = "No file is open in the browser panel. browser_tabs lists the tabs.";
 const NO_PAGE_IN_FILE =
@@ -1237,14 +1287,14 @@ async function fileContent(tab: BrowserTab) {
   return { entry, blob, reader, kind, editable: reader.editable(entry, kind) };
 }
 
-async function readFile(tab: BrowserTab, start: number, note?: string): Promise<Result> {
+async function readFile(tab: BrowserTab, start: number, note?: string, signal?: AbortSignal): Promise<Result> {
   const file = await fileContent(tab);
   if (!file) return { ok: false, error: NO_FILE };
   const { entry, blob, reader, kind } = file;
   if (!file.editable && kind !== "document") return { ok: true, file: entry.name, note: [note, await fileHint(entry)].filter(Boolean).join(" ") };
   let read: { text: string; cut: boolean };
   try {
-    read = await reader.fileText(entry, blob, kind);
+    read = await reader.fileText(entry, blob, kind, signal);
   } catch {
     return { ok: false, error: "the file's text could not be read." };
   }
@@ -1255,13 +1305,13 @@ async function readFile(tab: BrowserTab, start: number, note?: string): Promise<
 
 const MAX_FOUND_LINES = 40;
 
-async function findInFile(tab: BrowserTab, query: string, note: string): Promise<Result> {
+async function findInFile(tab: BrowserTab, query: string, note: string, signal?: AbortSignal): Promise<Result> {
   const file = await fileContent(tab);
   if (!file) return { ok: false, error: NO_FILE };
   if (!file.editable && file.kind !== "document") return readFile(tab, 1, note);
   let text: string;
   try {
-    ({ text } = await file.reader.fileText(file.entry, file.blob, file.kind));
+    ({ text } = await file.reader.fileText(file.entry, file.blob, file.kind, signal));
   } catch {
     return { ok: false, error: "the file's text could not be read." };
   }
@@ -1305,7 +1355,7 @@ async function editFile(tab: BrowserTab, action: BrowserAction, signal?: AbortSi
 async function observeFile(tab: BrowserTab, entry: FileEntry, context: Run, note: string | undefined, op: Record<string, unknown>): Promise<Result> {
   if ((await kindOf(entry)) !== "preview") {
     const about = [note, "This tab shows a file, not a page."].filter(Boolean).join(" ");
-    return op.op === "find" ? findInFile(tab, String(op.query ?? ""), about) : readFile(tab, 1, about);
+    return op.op === "find" ? findInFile(tab, String(op.query ?? ""), about, context.signal) : readFile(tab, 1, about, context.signal);
   }
   if (!chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   showPreview(tab);
@@ -1456,6 +1506,7 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
   const infos: string[] = [];
   const docs: string[] = [];
   let asked = false;
+  const started = Date.now();
   for (const point of [from, end]) {
     const described = await pageCall(tab, { op: "describe", ref: "", ...point });
     if (!described.ok || !described.info) return { ok: false, error: described.error ?? "nothing is at that point." };
@@ -1472,7 +1523,11 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
     docs.push(described.doc ?? "");
   }
   if (signal?.aborted) return { ok: false, error: STOPPED };
-  if (asked && !(await unchanged(tab, from, hits[0], infos[0]))) return { ok: false, error: CHANGED_UNDER_POINT };
+  if (asked) {
+    const again = await unchanged(tab, { op: "describe", ref: "", ...from }, hits[0], JSON.parse(infos[0]) as ElementInfo, started);
+    if (!again) return { ok: false, error: CHANGED_UNDER_POINT };
+    sigs[0] = again.sig ?? "";
+  }
   // A handler can navigate mid-drag: the rest must not act on a page nobody gated.
   const doc = docs[0];
   const sameTab = () => {
@@ -1535,9 +1590,9 @@ function gateable(info: ElementInfo, context: Run): ElementInfo {
   return context.inFile ? { ...info, formAction: "" } : info;
 }
 
-/** An unlabelled point (a canvas) may be a Buy button nothing can read: ask once per site per chat. */
+/** An unlabelled point (a canvas) or icon button may be a Buy button nothing can read: ask once per site per chat. */
 function opaqueGate(info: ElementInfo, pageUrl: string, context: Run): (Gate & { kind: "ask" }) | null {
-  if (info.role !== "element" || info.name.trim() || info.href) return null;
+  if ((info.role !== "element" && info.role !== "button") || info.name.trim() || info.href) return null;
   const host = siteOfUrl(pageUrl);
   const rule = ruleFor(pageUrl, permissions(context)).rule;
   if (!host || context.session.opaqueHosts.has(host) || rule.actions === "allow" || rule.unlabelled === "allow") return null;
@@ -1546,9 +1601,33 @@ function opaqueGate(info: ElementInfo, pageUrl: string, context: Run): (Gate & {
 
 const CHANGED_UNDER_POINT = "the page changed under that point; take a screenshot to see it again.";
 
-async function unchanged(tab: BrowserTab, point: { x: number; y: number }, hit: string, info: string): Promise<boolean> {
-  const again = await pageCall(tab, { op: "describe", ref: "", ...point }).catch(() => null);
-  return Boolean(again?.ok && again.hit === hit && JSON.stringify(again.info) === info);
+const CHANGED_WHILE_ASKED = "the page changed while the user was asked, so nothing was done; take a snapshot and look again.";
+// Only a countdown on the button may tick while the user reads; an amount or a time running any other way is a change.
+const COUNTDOWN = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b|\b(\d{1,3}) ?(s|sec|secs|seconds?|min|mins|minutes?)\b/g;
+function sameOrTicking(before: string, now: string, elapsedMs: number): boolean {
+  if (before === now) return true;
+  const times = (text: string) =>
+    Array.from(text.matchAll(COUNTDOWN), ([, a, b, c, amount, unit]) =>
+      amount !== undefined
+        ? { left: Number(amount) * (unit.startsWith("m") ? 60 : 1), step: unit.startsWith("m") ? 60 : 1 }
+        : { left: c === undefined ? Number(a) * 60 + Number(b) : Number(a) * 3600 + Number(b) * 60 + Number(c), step: 1 },
+    );
+  if (before.replace(COUNTDOWN, "#") !== now.replace(COUNTDOWN, "#")) return false;
+  const [was, is] = [times(before), times(now)];
+  return was.length === is.length && was.every(({ left, step }, i) => left >= is[i].left && left - is[i].left <= elapsedMs / 1000 + step + 1);
+}
+async function unchanged(
+  tab: BrowserTab,
+  describing: Record<string, unknown>,
+  hit: string,
+  info: ElementInfo,
+  since: number,
+): Promise<AgentAnswer | null> {
+  const again = await pageCall(tab, describing).catch(() => null);
+  if (!again?.ok || !again.info || (again.hit ?? "") !== hit) return null;
+  const { name, ...rest } = again.info;
+  const { name: asked, ...before } = info;
+  return JSON.stringify(rest) === JSON.stringify(before) && sameOrTicking(asked, name, Date.now() - since) ? again : null;
 }
 
 const SCRIPT_WAIT_MS = 15_000;

@@ -1244,7 +1244,9 @@ def _tile_batch_size(z: Any) -> int:
         return int(env)
     try:
         from .diffusion_memory import user_budget_reserve_bytes
-        free, total = torch.cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
     except Exception:  # noqa: BLE001
         return 1

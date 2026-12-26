@@ -9,7 +9,7 @@ const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
 // Backend `_defuse_sentinels` indents these in the result but not the stream; normalize both.
-const SENTINEL_LINE = /^(__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
+const SENTINEL_LINE = /^(__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
 
 function defuseSentinels(text: string): string {
   return text.replace(SENTINEL_LINE, " $1");

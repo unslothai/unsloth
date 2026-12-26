@@ -147,6 +147,57 @@ def test_multi_gpu_stays_16bit(geforce, monkeypatch):
     assert "one CUDA device" in f8t.int8_lora_auto_reason(_model())
 
 
+@pytest.fixture
+def ddp(geforce, monkeypatch):
+    for key, value in (
+        ("WORLD_SIZE", "4"),
+        ("LOCAL_WORLD_SIZE", "4"),
+        ("LOCAL_RANK", "0"),
+        ("RANK", "0"),
+    ):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        f8t,
+        "_load_fp8_lora_kernels",
+        lambda: types.SimpleNamespace(
+            offload_supported = lambda ddp = False: ddp and geforce["offload"]
+        ),
+    )
+    return geforce
+
+
+def test_ddp_waits_for_the_first_step(ddp, capsys):
+    model = _model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_ddp == "pending"
+    assert "on every GPU or on none" in capsys.readouterr().out
+    assert f8t.enable_fp8_lora(model) == []
+    assert model._unsloth_fp8_lora_bases == ()
+
+
+def test_ddp_counts_the_masters_of_every_local_rank(ddp, monkeypatch):
+    monkeypatch.setattr(f8t, "_linear_master_bytes", lambda model, from_fp8 = False: 10 * GIB)
+    room = 40 * GIB + f8t._INT8_LORA_AUTO_HOST_MARGIN
+    monkeypatch.setattr(f8t, "_host_ram_available", lambda: room)
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    monkeypatch.setattr(f8t, "_host_ram_available", lambda: room - 1)
+    assert "free host RAM" in f8t.int8_lora_auto_reason(_model())
+
+
+@pytest.mark.parametrize(
+    "key", ["ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED", "UNSLOTH_FSDP2"]
+)
+def test_sharded_backends_stay_16bit(ddp, monkeypatch, key):
+    monkeypatch.setenv(key, "1")
+    assert f8t.int8_lora_auto_reason(_model()) == "multi-GPU run"
+
+
+def test_parallel_layouts_stay_16bit(ddp, monkeypatch):
+    monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: True)
+    assert f8t.int8_lora_auto_reason(_model()) == "multi-GPU run"
+
+
 @pytest.mark.parametrize("value", ["0", "false", "off", "no"])
 def test_kill_switch(geforce, value, monkeypatch):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", value)

@@ -14,6 +14,7 @@ import {
   replyNameOf,
   resumedPrefill,
   shapeReplayMessage,
+  systemText,
   type BuiltPrompt,
   type PromptCharacter,
 } from "./prompt/build";
@@ -35,6 +36,8 @@ export class CharacterChatUnavailableError extends Error {
 
 export interface CharacterRun {
   system: string;
+  /** Without "About you": Deep research writes web searches from its instructions. */
+  researchSystem: string;
   messages: ThreadMessage[];
   shape: <M extends { id: string }>(message: M) => M;
   sends: (messageId: string) => boolean;
@@ -269,6 +272,7 @@ export async function prepareCharacterRun(
   };
   return {
     system: built.system,
+    researchSystem: systemText(built.sections.filter((section) => section.source !== "persona")),
     messages: messages.filter((m) => !unsent.has(m.id)).map(shape),
     shape,
     sends: (messageId) => !unsent.has(messageId),

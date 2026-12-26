@@ -44,8 +44,8 @@ _ST_DTYPES = {
 
 
 _FP8_ROW_SCALE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
-# What one model may hold; fp8_row alone is loaded by transformers' own converter.
-_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"})
+# What one model may hold; fp8_row alone goes to transformers where it can join the experts.
+_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"}, {"fp8_row"})
 
 
 def packed_experts_enabled() -> bool:
@@ -102,6 +102,19 @@ def _scan(checkpoint_files) -> dict:
     return found
 
 
+def _expert_keys(checkpoint_files) -> list:
+    """The checkpoint's per-expert names, from the shard headers."""
+    from safetensors import safe_open
+
+    keys = []
+    for path in checkpoint_files or []:
+        if not str(path).endswith(".safetensors"):
+            return []
+        with safe_open(str(path), framework = "pt") as f:
+            keys.extend(key for key in f.keys() if _EXPERT_KEY.match(key))
+    return keys
+
+
 def _format_of(entries) -> Optional[str]:
     """nvfp4 (compressed-tensors), nvfp4_modelopt, mxfp8 or fp8_row (one scale per row) when every expert projection of
     the layer is packed alike, else None."""
@@ -154,6 +167,9 @@ def _match_prefix(module_name, prefixes):
     """Checkpoint prefix of an experts module (``a.b.experts`` vs ``x.a.b`` / ``a.b``), via the longest shared tail."""
     if not module_name.endswith(".experts"):
         return None
+    if "mtp" not in module_name.split("."):
+        # The checkpoint's prediction layers count from 0 again; a model without them must not see two candidates.
+        prefixes = [p for p in prefixes if "mtp" not in p.split(".")]
     for tail in _tails(module_name[: -len(".experts")]):
         hits = [p for p in prefixes if p == tail or p.endswith("." + tail)]
         if len(hits) == 1:
@@ -164,14 +180,21 @@ def _match_prefix(module_name, prefixes):
     return None
 
 
+_GATED = ("gate_up_proj", "down_proj")
+_UNGATED = ("up_proj", "down_proj")  # NemotronH: two stacks, no gate
+
+
+def _stacks_of(module):
+    """The names of a module's fused expert stacks, else None."""
+    params = module._parameters
+    for stacks in (_GATED, _UNGATED):
+        if all(params.get(s) is not None and params[s].dim() == 3 for s in stacks):
+            return stacks if stacks is _GATED or params.get("gate_proj") is None else None
+    return None
+
+
 def _fused_experts(model):
-    out = []
-    for name, module in model.named_modules():
-        params = module._parameters
-        gu, dn = params.get("gate_up_proj"), params.get("down_proj")
-        if gu is not None and dn is not None and gu.dim() == 3 and dn.dim() == 3:
-            out.append((name, module))
-    return out
+    return [(name, m) for name, m in model.named_modules() if _stacks_of(m) is not None]
 
 
 def _orientation(module):
@@ -221,12 +244,15 @@ def _plan(model, checkpoint_files):
             return None
         entries = scanned[prefix]
         fmt = _format_of(entries)
-        transposed = _orientation(module)
+        stacks = _stacks_of(module)
+        first = module._parameters[stacks[0]].shape
+        # The ungated forward indexes its stacks one expert at a time, F.linear layout.
+        transposed = _orientation(module) if stacks is _GATED else False
         if fmt is None or transposed is None:
             return None
-        gate_up = module._parameters["gate_up_proj"].shape
-        E, two_i, H = (gate_up[0], gate_up[2], gate_up[1]) if transposed else tuple(gate_up)
-        want_down = (E, two_i // 2, H) if transposed else (E, H, two_i // 2)
+        E, rows, H = (first[0], first[2], first[1]) if transposed else tuple(first)
+        width = rows // 2 if stacks is _GATED else rows
+        want_down = (E, width, H) if transposed else (E, H, width)
         if tuple(module._parameters["down_proj"].shape) != want_down:
             return None
         idxs = {idx for idx, _, _ in entries}
@@ -240,11 +266,13 @@ def _plan(model, checkpoint_files):
                 "entries": entries,
                 "fmt": fmt,
                 "transposed": transposed,
-                "plain": set(module._parameters) == {"gate_up_proj", "down_proj"},
+                "stacks": stacks,
+                "plain": set(module._parameters) == set(stacks),
             }
         )
     if (
-        len({item["prefix"] for item in plan}) != len(plan)
+        len({item["stacks"] for item in plan}) != 1
+        or len({item["prefix"] for item in plan}) != len(plan)
         or {item["fmt"] for item in plan} not in _MODEL_FORMATS
     ):
         return None
@@ -266,7 +294,7 @@ def _swap_in_placeholders(plan, model = None):
         # Under expert parallel loading the placeholders and the fill hold this rank's experts only.
         item["cut"] = _ep_cut(model, module) if model is not None else None
         originals = {}
-        for stack in ("gate_up_proj", "down_proj"):
+        for stack in item["stacks"]:
             param = module._parameters.pop(stack)
             originals[stack] = param
             E, N, K = param.shape
@@ -284,7 +312,7 @@ def _swap_in_placeholders(plan, model = None):
                 )
             module.__dict__[stack] = torch.empty(0, dtype = param.dtype, device = "meta")
         item["originals"] = originals
-        item["dtype"] = originals["gate_up_proj"].dtype
+        item["dtype"] = originals["down_proj"].dtype
 
 
 def _restore(plan, model = None):
@@ -387,13 +415,18 @@ class _Shards:
 def _fill(item, shards):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
-    keep = packed_experts_enabled() and (fmt != "fp8_row" or _runs_row_scaled_fp8())
+    # No packed kernel runs ungated experts yet: theirs are decoded to 16 bit.
+    keep = (
+        packed_experts_enabled()
+        and item["stacks"] is _GATED
+        and (fmt != "fp8_row" or _runs_row_scaled_fp8())
+    )
     transposed = bool(item.get("transposed"))
     cut = item.get("cut")
     lo = cut[0] if cut is not None else 0
     code_key = "weight_packed" if fmt == "nvfp4" else "weight"
     glob_key = "weight_global_scale" if fmt == "nvfp4" else "weight_scale_2"
-    for stack in ("gate_up_proj", "down_proj"):
+    for stack in item["stacks"]:
         projs = item["order"][stack]
         holders = {
             k: module._parameters.pop(f"{_PLACEHOLDER}{stack}_{k}")
@@ -550,6 +583,7 @@ def finalize_packed_experts(model) -> int:
         return 0
     if any("order" not in item for item in plan):
         _restore(plan, model)
+        _refuse_random_experts({item["fmt"] for item in plan})
         return 0
     model.__dict__.pop("_unsloth_packed_ignore_backup", None)
     shards = _Shards()
@@ -566,7 +600,9 @@ def finalize_packed_experts(model) -> int:
         "fp8_row": "FP8",
     }
     kind = " and ".join(names[fmt] for fmt in dict.fromkeys(item["fmt"] for item in plan))
-    if packed_experts_enabled():
+    if plan[0]["stacks"] is _UNGATED:
+        print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
+    elif packed_experts_enabled():
         print(
             f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed ({PACKED_EXPERTS_ENV}=0 dequantizes "
             "them to 16 bit)."
@@ -590,6 +626,37 @@ def _offloads(device_map, names) -> bool:
     return False
 
 
+class _ExpertsWouldBeRandom(RuntimeError):
+    pass
+
+
+def _refuse_random_experts(formats):
+    """transformers has no converter for ModelOpt's per-expert names: experts that are not read here would start from
+    random numbers, with nothing but a warning."""
+    if "nvfp4_modelopt" in formats:
+        raise _ExpertsWouldBeRandom(
+            "Unsloth: the routed experts of this ModelOpt NVFP4 checkpoint cannot be loaded into this model here; "
+            "they would be random. Keep the whole model on the GPU, or load a 16-bit or bitsandbytes 4-bit version."
+        )
+
+
+def _checkpoint_formats(checkpoint_files):
+    try:
+        return {_format_of(entries) for entries in _scan(checkpoint_files).values()}
+    except Exception:
+        return set()
+
+
+def _transformers_joins_experts(model, stack) -> bool:
+    """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
+    try:
+        from transformers.conversion_mapping import get_model_conversion_mapping
+        found = _converter_order(get_model_conversion_mapping(model), stack)
+    except Exception:
+        return True
+    return found is None or found[1] is not None
+
+
 def _before_loading(
     quantizer,
     model,
@@ -605,12 +672,25 @@ def _before_loading(
         or getattr(model, "_device_mesh", None) is not None
         or (getattr(model, "tp_size", None) or 1) > 1
     ):
-        return
-    plan = _plan(model, checkpoint_files)
+        plan = None
+    else:
+        plan = _plan(model, checkpoint_files)
     if not plan:
+        if _fused_experts(model):
+            _refuse_random_experts(_checkpoint_formats(checkpoint_files))
+        return
+    joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
+    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
         return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
+        _refuse_random_experts({item["fmt"] for item in plan})
+        if not joins:
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
+                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
+                "load the whole model on the CPU."
+            )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
             "keeping them packed."
@@ -622,7 +702,86 @@ def _before_loading(
     quantizer._unsloth_packed_expert_model = model
 
 
-_DEFAULT_ORDER = {"gate_up_proj": ("gate_proj", "up_proj"), "down_proj": ("down_proj",)}
+_DEFAULT_ORDER = {
+    "gate_up_proj": ("gate_proj", "up_proj"),
+    "up_proj": ("up_proj",),
+    "down_proj": ("down_proj",),
+}
+
+
+def _cast_to_the_stack():
+    """transformers decodes packed experts into the dtype of the file's scales; the stack wants its own."""
+    from transformers.core_model_loading import ConversionOps, _IdentityOp
+
+    class CastToTheStack(ConversionOps):
+        def convert(
+            self,
+            input_dict,
+            full_layer_name = None,
+            model = None,
+            **kwargs,
+        ):
+            try:
+                dtype = model.get_parameter(full_layer_name).dtype
+            except Exception:
+                return input_dict
+            if not dtype.is_floating_point or dtype == getattr(torch, "float8_e4m3fn", None):
+                return input_dict
+            return {
+                key: value.to(dtype) if isinstance(value, torch.Tensor) else value
+                for key, value in input_dict.items()
+            }
+
+        @property
+        def reverse_op(self):
+            return _IdentityOp()
+
+    return CastToTheStack()
+
+
+def expert_join_rules(model, conversions, keys) -> list:
+    """Converters that join per-expert weights into this model's stacks where transformers has none (Gemma 4). A
+    quantizer adds its own decompression to them, as it does to the rules transformers has."""
+    if not any(_EXPERT_KEY.match(key) for key in keys):
+        return []
+    experts = _fused_experts(model)
+    # transformers joins into F.linear stacks, one expert after another; other layouts are not guessed.
+    if not experts or any(_orientation(module) is not False for _, module in experts):
+        return []
+    from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+
+    rules = []
+    for stack, projs in _DEFAULT_ORDER.items():
+        if any(stack not in module._parameters for _, module in experts):
+            continue
+        found = _converter_order(conversions, stack)
+        if found is None or found[1] is not None:
+            continue
+        operations = [MergeModulelist(dim = 0)]
+        if len(projs) > 1:
+            operations.append(Concatenate(dim = 1))
+        operations.append(_cast_to_the_stack())
+        rules.append(
+            WeightConverter(
+                source_patterns = [f"experts.*.{proj}.weight" for proj in projs],
+                target_patterns = f"experts.{stack}",
+                operations = operations,
+            )
+        )
+    return rules
+
+
+def drop_expert_join_rules(model, rules) -> None:
+    """The rules only load: reversed by save_pretrained they would write per-expert names that no loader joins."""
+    conversions = getattr(model, "_weight_conversions", None)
+    if not rules or not conversions:
+        return
+    targets = {rule._original_target_patterns[0] for rule in rules}
+    model._weight_conversions = [
+        conv
+        for conv in conversions
+        if not targets.intersection(getattr(conv, "_original_target_patterns", None) or ())
+    ]
 
 
 def _filter_conversions(quantizer, conversions):
@@ -634,7 +793,7 @@ def _filter_conversions(quantizer, conversions):
     order = {}
     entries = plan[0]["entries"]
     known = {proj for _, proj, _ in entries}
-    for stack in ("gate_up_proj", "down_proj"):
+    for stack in plan[0]["stacks"]:
         result = _converter_order(kept, stack)
         if result is not None and result[1] is None:
             # No per-expert merge for this model: default to gate / up / down order if the checkpoint holds it.
@@ -642,13 +801,12 @@ def _filter_conversions(quantizer, conversions):
             plain = all(item.get("plain") for item in plan) and set(default) <= known
             result = (result[0], list(default) if plain else None)
         if result is None or result[1] is None:
-            _restore(plan, model)
-            model.__dict__.pop(_PLAN_ATTR, None)
-            return conversions
+            break
         kept, order[stack] = result
-    if not set(order["gate_up_proj"]) | set(order["down_proj"]) <= known:
+    if len(order) < 2 or not {proj for projs in order.values() for proj in projs} <= known:
         _restore(plan, model)
         model.__dict__.pop(_PLAN_ATTR, None)
+        _refuse_random_experts({item["fmt"] for item in plan})
         return conversions
     for item in plan:
         item["order"] = order
@@ -680,8 +838,12 @@ def install_packed_expert_loading() -> bool:
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
+        self._unsloth_expert_keys = _expert_keys(kwargs.get("checkpoint_files"))
+        self._unsloth_loading_model = model
         try:
             _before_loading(self, model, kwargs.get("checkpoint_files"), kwargs.get("device_map"))
+        except _ExpertsWouldBeRandom:
+            raise
         except Exception as exc:
             plan = model.__dict__.pop(_PLAN_ATTR, None)
             if plan:
@@ -692,11 +854,22 @@ def install_packed_expert_loading() -> bool:
         return result
 
     def update_weight_conversions(self, weight_conversions, *args, **kwargs):
-        out = update(self, weight_conversions, *args, **kwargs)
+        planned = getattr(self, "_unsloth_packed_expert_model", None)
+        # transformers before 5.21 does not pass the model.
+        model = getattr(self, "_unsloth_loading_model", None)
+        rules = []
+        if model is not None and not (planned is not None and planned.__dict__.get(_PLAN_ATTR)):
+            rules = expert_join_rules(
+                model, weight_conversions, getattr(self, "_unsloth_expert_keys", ())
+            )
+        self._unsloth_expert_rules = rules
+        out = update(self, list(weight_conversions) + rules, *args, **kwargs)
         return _filter_conversions(self, out)
 
     def _process_model_after_weight_loading(self, model, **kwargs):
         finalize_packed_experts(model)
+        drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
+        self._unsloth_loading_model = None
         return after(self, model, **kwargs)
 
     _process_model_before_weight_loading._unsloth_packed_experts = True
@@ -707,6 +880,9 @@ def install_packed_expert_loading() -> bool:
         _process_model_after_weight_loading
     )
     CompressedTensorsHfQuantizer.update_weight_conversions = update_weight_conversions
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()
     _INSTALLED = True
     return True
 

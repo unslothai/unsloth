@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { cjk } from "@/lib/cjk-emphasis";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { markdownPluginNeeds } from "@/lib/markdown-plugins";
 import { openLink } from "@/lib/open-link";
@@ -80,7 +81,7 @@ function MarkdownPreviewImpl({
   // Skip plugins with nothing to do or too costly on very long documents.
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
-    const next: MarkdownPlugins = {};
+    const next: MarkdownPlugins = { cjk };
     if (needs.code) next.code = codePlugin;
     if (dollars) next.math = dollarMath;
     else if (needs.math) next.math = math;

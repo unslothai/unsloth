@@ -9,6 +9,7 @@ from __future__ import annotations
 from core.training.account_jobs import account_is_retired, account_key, account_path
 from utils.account_context import account_thread, current_account
 import hashlib
+import json
 import logging
 import os
 import queue
@@ -17,7 +18,10 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
+from collections import Counter
 from collections.abc import Callable
+from contextlib import closing, contextmanager
 
 from core.rag import account_db as rag_db
 
@@ -29,6 +33,21 @@ logger = logging.getLogger(__name__)
 _jobs: dict[str, "queue.Queue"] = {}
 _workers: dict[str, threading.Thread] = {}
 _jobs_lock = threading.Lock()
+
+
+def _uploads_in_flight() -> int:
+    """An eighth of the open files allowed (256 on macOS): an upload holds up to three."""
+    try:
+        import resource
+    except ImportError:
+        return 128
+    allowed = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    return min(128, max(1, allowed // 8)) if allowed >= 0 else 128
+
+
+# Per destination, not global. Weak: a semaphore lives only while a worker holds or awaits it.
+_UPLOADS_IN_FLIGHT = _uploads_in_flight()
+_upload_slots: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
 
 _EMBED_BATCH = 64
 # Only waits while some document is still parsing.
@@ -138,6 +157,51 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
         raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
     _set_job(conn, job_id, status = "running", stage = stage, progress = progress)
     _emit(job_id, {"type": "progress", "stage": stage, "progress": progress})
+
+
+class _VisionTurns:
+    """Uploads wait here, not in the vision server's queue, where the wait would eat the request's timeout."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._running = 0
+        self._waiting: Counter = Counter()
+        self._last_turn: dict = {}
+
+    def _may_start(self, key) -> bool:
+        return self._running < captioner.vision_slots() and key == min(
+            self._waiting, key = lambda waiting: self._last_turn.get(waiting, 0)
+        )
+
+    @contextmanager
+    def turn(self, scope: str):
+        from . import folder_sync
+
+        # A linked folder runs few at once, and would hold its turn while it pauses for a chat.
+        if getattr(folder_sync._worker_state, "folder_id", None) is not None:
+            yield
+            return
+        key = account_key(scope)
+        with self._cond:
+            self._waiting[key] += 1
+            self._cond.wait_for(lambda: self._may_start(key))
+            self._waiting -= Counter([key])
+            self._last_turn[key] = max(self._last_turn.values(), default = 0) + 1
+            self._running += 1
+            self._cond.notify_all()
+        try:
+            if account_is_retired():
+                raise job_leases.JobLeaseLost("Account is retired")
+            yield
+        finally:
+            with self._cond:
+                self._running -= 1
+                if not self._waiting:
+                    self._last_turn.clear()
+                self._cond.notify_all()
+
+
+_vision_turns = _VisionTurns()
 
 
 def _abort_if_document_deleted(conn, job_id: str, document_id: str) -> bool:
@@ -381,6 +445,7 @@ def _ocr_scanned_pages(
     conn,
     job_id: str,
     ocr: bool | None = None,
+    scope: str = "",
 ) -> tuple[list, set[int]]:
     """OCRs near-empty PDF pages with a vision model; the per-upload ocr flag overrides OCR_SCANNED."""
     if not (config.OCR_SCANNED if ocr is None else ocr):
@@ -407,13 +472,14 @@ def _ocr_scanned_pages(
     _progress(conn, job_id, "ocr", 0.25)
     texts = {}
     if captioner.vision_endpoint() is not None:
-        page_pngs = parsers.render_pdf_pages(stored_path, scanned, dpi = config.OCR_DPI)
-        texts = captioner.ocr_pages(
-            page_pngs,
-            on_progress = lambda done, total: _progress(
-                conn, job_id, "ocr", 0.25 + 0.15 * done / total
-            ),
-        )
+        with _vision_turns.turn(scope):
+            page_pngs = parsers.render_pdf_pages(stored_path, scanned, dpi = config.OCR_DPI)
+            texts = captioner.ocr_pages(
+                page_pngs,
+                on_progress = lambda done, total: _progress(
+                    conn, job_id, "ocr", 0.25 + 0.15 * done / total
+                ),
+            )
     # Keep the existing vision pass, but allow scanned PDFs with text-only models too.
     local_pages = [
         p.page_number
@@ -600,7 +666,10 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
                     raise
                 raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
     if endpoint is not None:
-        described = [_described(item, endpoint) for item in items]
+        with _vision_turns.turn(scope):
+            # The model can have been switched during the wait.
+            endpoint = captioner.vision_endpoint() or endpoint
+            described = [_described(item, endpoint) for item in items]
         # The description is the only content indexed here: none at all fails the job so it can be retried.
         if items and described == [item.text for item in items]:
             raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
@@ -637,6 +706,8 @@ def _run(
     try:
         slot.acquire()
         conn = rag_db.get_connection()
+        # Hundreds of files share one write lock: on a busy disk, the default 5 s failed some.
+        conn.execute("PRAGMA busy_timeout = 60000")
         _progress(conn, job_id, "parsing", 0.1)
         if media.is_media(stored_path):
             expected.arrive()
@@ -675,7 +746,9 @@ def _run(
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
                 raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
         if is_pdf:
-            pages, ocred = _ocr_scanned_pages(pages, stored_path, conn, job_id, ocr = ocr)
+            pages, ocred = _ocr_scanned_pages(
+                pages, stored_path, conn, job_id, ocr = ocr, scope = scope
+            )
         # Skip all figure work (PDF rasterization included) without a vision model.
         if caption_on and is_pdf and captioner.vision_endpoint() is not None:
             _progress(conn, job_id, "captioning", 0.4)
@@ -718,15 +791,15 @@ def _run(
                         if len(indices) == image.tile_count:
                             complete_captions.add(number)
 
-                captions = captioner.merge_page_captions(
-                    captioner.caption_images(
+                with _vision_turns.turn(scope):
+                    captions = captioner.caption_images(
                         tiles,
                         on_caption = record_caption,
                         on_progress = lambda done, total: _progress(
                             conn, job_id, "captioning", 0.4 + 0.2 * done / total
                         ),
                     )
-                )
+                captions = captioner.merge_page_captions(captions)
                 pages = captioner.splice_captions(pages, captions)
                 ocred.update(complete_captions)
 
@@ -821,6 +894,11 @@ def _run(
         with _jobs_lock:
             _workers.pop(account_key(job_id), None)
         _emit(job_id, None)
+
+
+def _run_upload(slots: threading.Semaphore, *args) -> None:
+    with slots:
+        _run(*args)
 
 
 def start_ingestion(
@@ -1011,10 +1089,15 @@ def start_ingestion(
         if not background:
             _run(*args)
             return document_id, job_id
+        with _jobs_lock:
+            # An import has its own pool, so its documents cannot hold up the account's uploads.
+            slots = _upload_slots.setdefault(
+                stage_slots or account_key(scope), threading.Semaphore(_UPLOADS_IN_FLIGHT)
+            )
         worker = account_thread(
-            target = _run,
+            target = _run_upload,
             # Use effective_model, not model_name: a mid-job Settings change must not swap tokenizer or embedder.
-            args = args,
+            args = (slots, *args),
             daemon = True,
         )
         with _jobs_lock:
@@ -1116,11 +1199,17 @@ def _reap_finished_jobs() -> None:
             if (isinstance(key, str) and current_account().is_owner)
             or (isinstance(key, tuple) and key[0] == current_account().account_id)
         ]
-    for jid in job_ids:
-        row = get_job_status(jid)
-        if row is not None and row.get("status") in _TERMINAL_JOB_STATUSES:
-            with _jobs_lock:
-                _jobs.pop(account_key(jid), None)
+    if not job_ids:
+        return
+    with closing(rag_db.get_connection()) as conn:
+        finished = conn.execute(
+            "SELECT id FROM ingestion_jobs WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND status IN ('completed','failed','cancelled')",
+            (json.dumps(job_ids),),
+        ).fetchall()
+    with _jobs_lock:
+        for (jid,) in finished:
+            _jobs.pop(account_key(jid), None)
 
 
 def delete_terminal_job(job_id: str) -> bool:

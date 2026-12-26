@@ -350,7 +350,6 @@ def test_h3_block_auto_is_gated_to_the_evidenced_configuration():
         "auto_attention = _auto_request(attention_backend)",
         'hosted_int8 = transformer_quant_engaged == "int8"',
         "comfy_checkpoint = bool(comfy_checkpoint)",
-        "adapters = bool(baked_loras or lora_specs)",
     ):
         assert gate in auto, gate
 

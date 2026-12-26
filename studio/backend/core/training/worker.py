@@ -6152,11 +6152,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
 
 def _grpo_model_error(trainer, label: str = "GRPO") -> Optional[str]:
-    """GRPO and DPO / ORPO / KTO train text causal LMs; the probe has already classified the model."""
+    """GRPO and DPO / ORPO / KTO train text and vision models from text; the probe has already classified the run."""
     if getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False):
-        return f"{label} in Studio trains text-only models for now; this is a vision / multimodal model."
+        return f"{label} in Studio trains vision models on text only; this dataset has images or audio."
     if getattr(trainer, "_audio_type", None) or getattr(trainer, "is_audio", False):
-        return f"{label} in Studio trains text-only models for now; this is an audio model."
+        return f"{label} in Studio trains text and vision models; this is an audio model."
     if getattr(trainer, "diffusion_lm_profile", None):
         return f"{label} is not available for text-diffusion models."
     return None

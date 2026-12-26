@@ -128,6 +128,42 @@ def test_per_call_gates_run_stock(env):
     assert calls["producer"] == 0
 
 
+@pytest.mark.parametrize("mode", ["eager", "compiled"])
+def test_a_lora_that_is_off_keeps_the_fused_path(env, mode, monkeypatch):
+    torch, ffn, build, calls = env
+    pytest.importorskip("peft")
+    from core.inference import diffusion_int8_gemm as gemm
+    from core.inference import video_lora
+
+    # A new process: nothing has looked PEFT's forward up yet, and a trace cannot.
+    monkeypatch.setattr(gemm, "_PEFT_FWD", [None, False])
+    factors = {"ff.net.2": (torch.randn(4, 96), torch.randn(64, 4))}
+    monkeypatch.setattr(video_lora, "_side_branch_factors", lambda *_a, **_k: factors)
+    h = build()
+    x = _x(torch)
+    with torch.no_grad():
+        ref = h(x)
+        ffn.install(h)
+        down = h.ff.net[2]
+        assert video_lora.attach_side_branch_(h, []) == 1
+        assert h.ff.net[2].base_layer is down
+        run = h
+        if mode == "compiled":
+            torch._dynamo.reset()
+            run = torch.compile(h, backend = "eager")
+        with_lora = run(x)
+        # The LoRA needs the layer's own input, which the fused kernel never makes.
+        assert calls["producer"] == 0 and not torch.equal(with_lora, ref)
+        assert video_lora.skip_side_branch_(h, off = True)
+        assert torch.equal(run(x), ref)
+        fused = calls["producer"]
+        assert fused >= 1
+        assert video_lora.skip_side_branch_(h, off = False)
+        assert torch.equal(run(x), with_lora)
+    assert calls["producer"] == fused
+    torch._dynamo.reset()
+
+
 def test_h3_blocks_are_eligible(env):
     torch, ffn, _build, _calls = env
     h3 = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")

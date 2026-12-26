@@ -4,18 +4,10 @@
 import "@/i18n/en/surfaces";
 import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import type { LearnedMemory } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
-import { toast } from "@/lib/toast";
 import { Brain03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
-import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import {
-  loadChatMemory,
-  turnMemoryOffForChat,
-  turnMemoryOn,
-} from "./utils/chat-memory-switch";
+import { useChatMemorySwitch } from "./hooks/use-chat-memory-switch";
 
 export function MemoryMenuItem({
   threadId,
@@ -27,56 +19,17 @@ export function MemoryMenuItem({
   temporary?: boolean;
 }) {
   const t = useT();
-  const incognito = useChatRuntimeStore((state) => state.incognito) || temporary;
-  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
-  const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  useEffect(() => {
-    if (incognito) return;
-    let cancelled = false;
-    // Submenu mounts this on open, so each open re-reads the switch.
-    void loadChatMemory({ threadId, pairId }, projectId)
-      .then((result) => {
-        if (!cancelled) setMemory(result);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [threadId, pairId, projectId, incognito]);
-  const projectOff = memory?.project_mode === "off";
-  const on =
-    !incognito &&
-    !projectOff &&
-    Boolean(memory?.enabled && memory.thread_enabled);
-  const offHere = Boolean(memory?.enabled && !memory.thread_enabled);
-  const toggle = usePlusToggle();
-  const failed = (error: unknown) => {
-    toast.error(t("chatExtras.memoryMenu.changeFailed"), {
-      description: error instanceof Error ? error.message : String(error),
-    });
-  };
+  const { on, offHere, projectOff, incognito, disabled, toggle } = useChatMemorySwitch(
+    { threadId, pairId },
+    { temporary },
+  );
+  const keepOn = usePlusToggle();
   return (
     <DropdownMenuItem
-      disabled={incognito || !memory || projectOff}
+      disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
-        if (!memory || (on && toggle(on))) return;
-        const chat = { threadId, pairId };
-        if (on) {
-          void turnMemoryOffForChat(chat).catch(failed);
-          return;
-        }
-        void turnMemoryOn(chat, memory)
-          .then((undo) => {
-            if (!undo) return;
-            toast.success(t("chatExtras.memoryMenu.onEverywhere"), {
-              action: {
-                label: t("chatExtras.git.undo"),
-                onClick: () => void undo().catch(failed),
-              },
-            });
-          })
-          .catch(failed);
+        if (!(on && keepOn(on))) toggle();
       }}
     >
       <HugeiconsIcon icon={Brain03Icon} strokeWidth={2} />

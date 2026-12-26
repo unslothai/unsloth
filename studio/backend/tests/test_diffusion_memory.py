@@ -2585,6 +2585,8 @@ def test_the_pin_budget_leaves_the_reserve_free(monkeypatch):
 
     # the host's own memory limit must not reach the numbers below
     monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
+    # nor the commit headroom of a Windows host
+    monkeypatch.setattr(mem, "_windows_commit_headroom_mib", lambda: 1 << 30)
     monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(mem, "_system_memory_mib", lambda: (65_536, 30_000))
     monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 30_000)

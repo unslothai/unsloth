@@ -11,6 +11,7 @@ from pathlib import Path
 import stat
 import tarfile
 from types import SimpleNamespace
+import urllib.error
 
 import pytest
 
@@ -754,6 +755,7 @@ def test_a_forced_pin_is_never_second_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(
         installer.mxc_runtime, "probe_tier", lambda *_a, **_k: pytest.fail("probed a forced pin")
     )
+    monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
     assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
     assert installed == [installer.mxc_runtime.PRIMARY_PIN]
 
@@ -1066,6 +1068,7 @@ def test_prepare_host_reads_the_pin_beside_a_custom_install_dir(tmp_path, monkey
 
 _REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
 _PUBLIC = "https://registry.npmjs.org/"
+_SECOND = "https://registry.yarnpkg.com/"
 
 
 @pytest.fixture
@@ -1081,7 +1084,7 @@ def _tarball(registry, pin):
 def test_pin_url_defaults_to_the_public_npm_registry(no_registry_env):
     pin = installer.mxc_runtime.PRIMARY_PIN
     assert pin.url == _tarball(_PUBLIC, pin)
-    assert pin.urls == (pin.url,)
+    assert pin.urls == (pin.url, _tarball(_SECOND, pin))
 
 
 @pytest.mark.parametrize("name", _REGISTRY_ENVS)
@@ -1094,7 +1097,7 @@ def test_pin_url_honors_a_configured_npm_mirror(monkeypatch, no_registry_env, na
     pin = installer.mxc_runtime.PRIMARY_PIN
     mirror = _tarball("https://artifactory.example.com/api/npm/npm/", pin)
     assert pin.url == mirror
-    assert pin.urls == (mirror, _tarball(_PUBLIC, pin))
+    assert pin.urls == (mirror, _tarball(_PUBLIC, pin), _tarball(_SECOND, pin))
 
 
 def test_unsloth_npm_registry_takes_precedence(monkeypatch, no_registry_env):
@@ -1109,7 +1112,7 @@ def test_blank_or_public_registry_values_try_the_public_registry_once(
 ):
     monkeypatch.setenv("NPM_CONFIG_REGISTRY", value)
     pin = installer.mxc_runtime.PRIMARY_PIN
-    assert pin.urls == (_tarball(_PUBLIC, pin),)
+    assert pin.urls == (_tarball(_PUBLIC, pin), _tarball(_SECOND, pin))
 
 
 def _served_pin(payload):
@@ -1236,9 +1239,55 @@ def test_download_failures_never_echo_mirror_credentials(tmp_path, monkeypatch, 
     assert "https://registry.npmjs.org/: <urlopen error blocked>" in message
 
 
-def test_the_mirror_gets_a_short_timeout_only_while_a_fallback_remains(
+def test_a_failing_public_registry_is_followed_by_its_second_host_name(
     tmp_path, monkeypatch, no_registry_env
 ):
+    pin = _served_pin(b"archive")
+    requested = _fake_registry(
+        monkeypatch, {_PUBLIC: TimeoutError("timed out"), _SECOND: b"archive"}
+    )
+    installer._download_verified(tmp_path / "second.tgz", pin)
+    assert (tmp_path / "second.tgz").read_bytes() == b"archive"
+    assert requested == [_tarball(_PUBLIC, pin), _tarball(_SECOND, pin)]
+
+
+@pytest.mark.parametrize(
+    ("first", "tries"),
+    [
+        (ConnectionResetError("reset"), 2),
+        (b"arch", 2),
+        (urllib.error.HTTPError("u", 503, "busy", {}, None), 2),
+        (urllib.error.HTTPError("u", 404, "missing", {}, None), 1),
+        (TimeoutError("timed out"), 1),
+    ],
+)
+def test_only_a_passing_failure_is_tried_again(
+    tmp_path, monkeypatch, no_registry_env, first, tries
+):
+    pin = _served_pin(b"archive")
+    monkeypatch.setattr(installer.time, "sleep", lambda _seconds: None)
+    requested, replies = [], {}
+
+    def download(destination, url, _size, _timeout):
+        requested.append(url)
+        reply = b"archive" if replies.setdefault(url, 0) else first
+        replies[url] += 1
+        if isinstance(reply, Exception):
+            raise reply
+        destination.write_bytes(reply)
+
+    monkeypatch.setattr(installer, "_download", download)
+    if tries == 1:
+        with pytest.raises(installer.MxcInstallError):
+            installer._download_verified(tmp_path / "a.tgz", pin)
+        assert requested == list(pin.urls)
+        return
+    installer._download_verified(tmp_path / "a.tgz", pin)
+    assert (tmp_path / "a.tgz").read_bytes() == b"archive"
+    assert requested == [*pin.urls, pin.urls[0]]
+
+
+def test_only_a_mirror_gets_the_short_timeout(tmp_path, monkeypatch, no_registry_env):
     pin = _served_pin(b"archive")
     timeouts = []
     _fake_registry(monkeypatch, {_PUBLIC: b"archive"}, timeouts)
@@ -1251,11 +1300,11 @@ def test_the_mirror_gets_a_short_timeout_only_while_a_fallback_remains(
     )
     installer._download_verified(tmp_path / "fallback.tgz", pin)
     assert timeouts == [
-        installer._LAST_SOURCE_TIMEOUT_S,
+        installer._PUBLIC_TIMEOUT_S,
         installer._MIRROR_TIMEOUT_S,
-        installer._LAST_SOURCE_TIMEOUT_S,
+        installer._PUBLIC_TIMEOUT_S,
     ]
-    assert installer._MIRROR_TIMEOUT_S < installer._LAST_SOURCE_TIMEOUT_S
+    assert installer._MIRROR_TIMEOUT_S < installer._PUBLIC_TIMEOUT_S
 
 
 @pytest.mark.parametrize(
@@ -1278,3 +1327,262 @@ def test_a_wrong_sized_body_is_rejected_without_reading_it_all(
     assert destination.read_bytes() == b"archive"
     assert reply.served <= len(b"archive") + 1
     assert [url.startswith(_PUBLIC) for url in requested] == [False, True]
+
+
+def test_the_runtime_is_staged_in_a_folder_that_inherits_the_studio_permissions(
+    tmp_path, monkeypatch, official_release
+):
+    staged = []
+    real = installer.make_staging_dir
+    monkeypatch.setattr(
+        installer, "make_staging_dir", lambda *args: staged.append(real(*args)) or staged[-1]
+    )
+    assert installer.install_mxc_release(tmp_path / "rt" / "windows-x86_64")
+    assert len(staged) == 1 and staged[0].parent == (tmp_path / "rt").resolve()
+
+
+def test_a_runtime_this_account_cannot_read_is_replaced(tmp_path, monkeypatch, official_release):
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    locked = (install_dir / "wxc-exec.exe").resolve()
+    real, denied = Path.is_file, [True]
+
+    def is_file(self, *args, **kwargs):
+        if denied[0] and self == locked:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    with pytest.raises(installer.mxc_runtime.MxcRuntimeUnavailable, match = "unreadable"):
+        installer.mxc_runtime.selected_runtime(package_root = install_dir)
+    swap = installer.swap_into_place
+
+    def swapped(stage, target):
+        denied[0] = False  # the new folder inherits the Studio folder's permissions
+        swap(stage, target)
+
+    monkeypatch.setattr(installer, "swap_into_place", swapped)
+    assert installer.install_mxc_release(install_dir) is True
+    assert installer.mxc_runtime.selected_runtime(package_root = install_dir)
+
+
+@pytest.mark.parametrize(
+    ("elevated", "blocked", "rebuilt"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_an_elevated_rerun_shares_a_runtime_only_administrators_can_read(
+    tmp_path, monkeypatch, official_release, elevated, blocked, rebuilt
+):
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    before = {path.name: path.read_bytes() for path in install_dir.iterdir()}
+    monkeypatch.setattr(installer, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(installer, "_acl_blocks_inheritance", lambda _path: blocked)
+    monkeypatch.setattr(installer, "_download", lambda *_: pytest.fail("downloaded again"))
+    inode = install_dir.stat().st_ino
+    assert installer.install_mxc_release(install_dir) is rebuilt
+    assert (install_dir.stat().st_ino != inode) is rebuilt
+    assert {path.name: path.read_bytes() for path in install_dir.iterdir()} == before
+    assert [path.name for path in install_dir.parent.iterdir() if path.is_dir()] == [
+        install_dir.name
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows permissions")
+def test_the_installed_runtime_inherits_its_permissions(tmp_path, official_release):
+    import tempfile
+
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    assert not installer._acl_blocks_inheritance(install_dir)
+    # Positive control: mkdtemp folders block inheritance since Python 3.12.4.
+    assert installer._acl_blocks_inheritance(Path(tempfile.mkdtemp(dir = tmp_path)))
+
+
+def test_a_folder_only_administrators_can_read_gives_way_to_one_beside_it(
+    tmp_path, monkeypatch, official_release, capsys
+):
+    runtime = installer.mxc_runtime
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime, "_windows_release", lambda: (1, 29000, 1))
+    pin = runtime.target_pin()
+    monkeypatch.setattr(runtime, "selection", lambda: (pin, "test"))
+    first = tmp_path / "mxc-runtime" / "windows-x86_64"
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert runtime._installed_package_root() == first
+
+    real, closed = os.stat, [True]
+
+    def stat_(path, *args, **kwargs):
+        if closed[0] and Path(str(path)).parent == first:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(runtime.os, "stat", stat_)
+    monkeypatch.setattr(
+        installer,
+        "swap_into_place",
+        lambda stage, target, swap = installer.swap_into_place: (
+            pytest.fail("touched the closed folder") if target == first else swap(stage, target)
+        ),
+    )
+    spare = first.with_name("windows-x86_64-user")
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert "only administrators can read" in capsys.readouterr().out
+    assert runtime._installed_package_root() == spare
+    assert runtime.selected_runtime(pin = pin).path.parent == spare.resolve()
+
+    closed[0] = False
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert runtime._installed_package_root() == first and not spare.exists()
+
+
+@pytest.mark.parametrize("build", [19045, 20348, 22631])
+def test_a_windows_no_mxc_can_run_on_downloads_nothing(tmp_path, monkeypatch, capsys, build):
+    installed = _auto_primary(monkeypatch, tmp_path)
+    monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, build, 1))
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    assert installed == []
+    out = capsys.readouterr().out
+    assert "[mxc-prebuilt] skipped:" in out and "26100" in out
+    # setup.ps1 reads that line, and must not call it an installed runtime.
+    assert "\\[mxc-prebuilt\\] skipped:" in (_STUDIO / "setup.ps1").read_text(encoding = "utf-8")
+
+
+@pytest.mark.parametrize(("busy", "installs"), [(1, True), (4, True), (5, False)])
+def test_a_scanner_reading_the_new_files_only_delays_the_install(
+    tmp_path, monkeypatch, official_release, busy, installs
+):
+    waits, left, real = [], [busy], installer.swap_into_place
+
+    def swap(stage, install_dir):
+        if left[0]:
+            left[0] -= 1
+            raise installer.BusyInstallConflict("[WinError 32] being used by another process")
+        real(stage, install_dir)
+
+    monkeypatch.setattr(installer, "swap_into_place", swap)
+    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    install_dir = tmp_path / "rt"
+    if installs:
+        assert installer.install_mxc_release(install_dir)
+        assert installer._already_installed(install_dir, installer.mxc_runtime.target_pin())
+    else:
+        with pytest.raises(installer.BusyInstallConflict):
+            installer.install_mxc_release(install_dir)
+    assert waits == list(installer._BUSY_DELAYS_S[:busy]) and sum(waits) < 10
+
+
+def test_a_file_a_scanner_removed_is_never_reported_as_installed(
+    tmp_path, monkeypatch, official_release
+):
+    install_dir = tmp_path / "rt"
+    with pytest.raises(installer.mxc_runtime.MxcRuntimeUnavailable):
+        installer.install_mxc_release(
+            install_dir, qualify = lambda root: (root / "wxc-exec.exe").unlink()
+        )
+    assert not install_dir.exists()
+
+
+@pytest.mark.parametrize("busy", [1, 4])
+def test_a_probe_waits_for_a_scanner_and_then_gives_its_verdict(tmp_path, monkeypatch, busy):
+    left, waits = [busy], []
+
+    def probe(_root, pin = None):
+        if left[0]:
+            left[0] -= 1
+            raise installer.mxc_runtime.MxcRuntimeBusy("could not be locked for launch")
+        return "base-container"
+
+    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    _auto_primary(monkeypatch, tmp_path, probe = probe)
+    monkeypatch.setattr(
+        installer, "_already_installed", lambda *_: pytest.fail("kept the old runtime")
+    )
+    installer._require_builtin_container(tmp_path / "stage", install_dir = tmp_path / "rt")
+    assert len(waits) == busy
+
+
+def test_a_file_held_while_it_is_checked_only_delays_the_install(
+    tmp_path, monkeypatch, official_release
+):
+    real, left, waits = installer.mxc_runtime._sha256_file, [2], []
+
+    def sha256(path):
+        if path.name == "wxc-exec.exe" and left[0]:
+            left[0] -= 1
+            raise installer.mxc_runtime.MxcRuntimeBusy("held by another program")
+        return real(path)
+
+    monkeypatch.setattr(installer.mxc_runtime, "_sha256_file", sha256)
+    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    assert installer.install_mxc_release(tmp_path / "rt")
+    assert waits == list(installer._BUSY_DELAYS_S[:2])
+
+
+def _hold(monkeypatch, name, operation, times):
+    left, waits = [times], []
+
+    def refuse(path):
+        if Path(path).name == name and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "being used by another process", str(path))
+
+    real_open, real_tar, real_unlink = Path.open, tarfile.open, Path.unlink
+
+    def path_open(
+        self,
+        mode = "r",
+        *args,
+        **kwargs,
+    ):
+        if operation == "verify" and "r" in mode:
+            refuse(self)
+        return real_open(self, mode, *args, **kwargs)
+
+    def tar_open(path, *args, **kwargs):
+        if operation == "unpack":
+            refuse(path)
+        return real_tar(path, *args, **kwargs)
+
+    def unlink(self, missing_ok = False):
+        if operation == "delete":
+            refuse(self)
+        return real_unlink(self, missing_ok = missing_ok)
+
+    monkeypatch.setattr(Path, "open", path_open)
+    monkeypatch.setattr(installer.tarfile, "open", tar_open)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    return waits
+
+
+@pytest.mark.parametrize("operation", ["verify", "unpack", "delete"])
+@pytest.mark.parametrize("held", [2, 99])
+def test_a_scanner_reading_the_downloaded_archive_only_delays_the_install(
+    tmp_path, monkeypatch, capsys, official_release, operation, held
+):
+    monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
+    pin = installer.mxc_runtime.target_pin()
+    monkeypatch.setattr(installer.mxc_runtime, "selection", lambda: (pin, "test"))
+    monkeypatch.setattr(installer.mxc_runtime, "forced_pin", lambda: pin)
+    waits = _hold(monkeypatch, ".mxc-sdk.tgz", operation, held)
+    install_dir = tmp_path / "rt"
+    code = installer.main(["--install-dir", str(install_dir)])
+    if held == 2:
+        assert code == 0 and (install_dir / "wxc-exec.exe").is_file()
+        assert waits == list(installer._BUSY_DELAYS_S[:2])
+    else:
+        assert code == 3 and not install_dir.exists()
+        assert "virus scanner" in capsys.readouterr().err
+
+
+def test_an_installed_runtime_that_is_only_held_is_not_downloaded_again(
+    tmp_path, monkeypatch, official_release
+):
+    install_dir = tmp_path / "rt"
+    assert installer.install_mxc_release(install_dir)
+    monkeypatch.setattr(installer, "_download", lambda *_a: pytest.fail("downloaded again"))
+    waits = _hold(monkeypatch, "wxc-exec.exe", "verify", 2)
+    assert installer.install_mxc_release(install_dir) is False
+    assert waits == list(installer._BUSY_DELAYS_S[:2])

@@ -5,6 +5,7 @@
 """Launch the cached Blender MCP runtime over stdio without downloading."""
 
 import functools
+import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -42,6 +43,14 @@ def _alias_fastmcp() -> None:
         sys.modules["mcp.server.fastmcp"] = shim
 
 
+def _let_mcp_run_without_pywin32() -> None:
+    path = Path(__file__).resolve().parents[2] / "utils" / "mcp_without_pywin32.py"
+    spec = importlib.util.spec_from_file_location("mcp_without_pywin32", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.let_mcp_run_without_pywin32()
+
+
 def main() -> int:
     if sys.version_info < (3, 10):
         print("Blender MCP requires Python 3.10 or newer.", file = sys.stderr)
@@ -54,6 +63,7 @@ def main() -> int:
         print("Open Blender MCP in Unsloth and enable it to download the runtime.", file = sys.stderr)
         return 1
     sys.path.insert(0, str(runtime))
+    _let_mcp_run_without_pywin32()
     _alias_fastmcp()
     from blmcp import main as upstream_main
 

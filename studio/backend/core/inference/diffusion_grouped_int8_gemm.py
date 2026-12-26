@@ -20,7 +20,6 @@ _OFF = ("0", "off", "false", "no")
 _ON = ("1", "on", "true", "yes", "force")
 _LOCK = threading.Lock()
 _STATE: dict = {}
-_OP: dict = {}
 _CALLS = [0]
 # torch._int_mm's row floor; the caller's int8 path owns smaller batches
 _MIN_ROWS = 17
@@ -482,38 +481,3 @@ def grouped_mm_dequant(
         return None
     _CALLS[0] += 1
     return out
-
-
-def _mm_eager(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-    out = grouped_mm_dequant(xq, packed, s_rel, codebook, xs, ws, bias, bits, group)
-    if out is not None:
-        return out
-    from .diffusion_grouped_int8 import decode_int8
-
-    return reference(xq, decode_int8(packed, s_rel, codebook, group, bits), xs, ws, bias)
-
-
-def grouped_mm_op() -> Any:
-    """``torch.ops.unsloth_grouped_int8.mm_dequant``: opaque to the compiler (shape-only fake). Call ``fused_config``
-    for the card in eager first; inside a graph the op only reads that verdict."""
-    with _LOCK:
-        if "op" in _OP:
-            return _OP["op"]
-    import torch
-
-    @torch.library.custom_op(
-        "unsloth_grouped_int8::mm_dequant",
-        mutates_args = (),
-        schema = "(Tensor xq, Tensor packed, Tensor s_rel, Tensor? codebook, Tensor xs, Tensor ws, Tensor? bias, "
-        "int bits, int group) -> Tensor",
-    )
-    def mm_dequant(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-        return _mm_eager(xq, packed, s_rel, codebook, xs, ws, bias, bits, group)
-
-    @mm_dequant.register_fake
-    def _(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-        return xq.new_empty((xq.shape[0], packed.shape[0]), dtype = torch.bfloat16)
-
-    with _LOCK:
-        _OP.setdefault("op", mm_dequant)
-        return _OP["op"]

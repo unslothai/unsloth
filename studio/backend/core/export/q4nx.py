@@ -147,7 +147,13 @@ def staged_output(out_dir: Path):
 
     refuse_symlink()
     out_dir.parent.mkdir(parents = True, exist_ok = True)
-    staging = Path(tempfile.mkdtemp(prefix = f".{out_dir.name}-", dir = out_dir.parent))
+    from core.export.reap import _register_staging
+
+    owned = tempfile.mkdtemp(prefix = f".{out_dir.name}-", dir = out_dir.parent)
+    _register_staging(owned)
+    # A subfolder, so the owner marker is not published with the model.
+    staging = Path(owned) / "out"
+    staging.mkdir()
     try:
         yield staging
         out_dir.mkdir(exist_ok = True)
@@ -160,7 +166,7 @@ def staged_output(out_dir: Path):
         for path in staging.iterdir():
             os.replace(path, out_dir / path.name)
     finally:
-        shutil.rmtree(staging, ignore_errors = True)
+        shutil.rmtree(owned, ignore_errors = True)
 
 
 # The converter configures these by name alone, so they stay checked when FastFlowLM's table is unknown.

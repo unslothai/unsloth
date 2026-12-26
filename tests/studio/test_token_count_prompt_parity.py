@@ -119,6 +119,8 @@ const state: any = {
 };
 
 const useChatRuntimeStore: any = { getState: () => state };
+// Only a chat forked from a Compare has a Max Tokens of its own.
+const withChatMaxTokens = (chat: any) => chat;
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 const useCharactersStore: any = { getState: () => state.characters };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then

@@ -33,6 +33,8 @@ import json
 import logging
 import os
 
+from ._method_to_wrap import method_to_wrap
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["patch_async_grpo_resume"]
@@ -233,7 +235,7 @@ def _trl_has_resume_cursor(trainer_class):
 def patch_async_grpo_resume(trainer_class):
     """Wrap TRL's AsyncGRPOTrainer checkpoint / resume; a no-op on TRL without the resume cursor (< 1.19)."""
     names = ("_save_checkpoint", "_inner_training_loop", "get_train_dataloader")
-    methods = [getattr(trainer_class, name, None) for name in names]
+    methods = [method_to_wrap(trainer_class, name) for name in names]
     if not all(callable(m) for m in methods) or getattr(methods[0], "_unsloth_resume", False):
         return False
     if not _trl_has_resume_cursor(trainer_class):

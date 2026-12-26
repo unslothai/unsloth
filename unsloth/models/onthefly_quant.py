@@ -1580,6 +1580,12 @@ def _install_hooks():
     original = PreTrainedModel.__dict__.get("_load_pretrained_model")
     if original is None:
         return False
+    try:
+        # Inside the hook below, which replaces the weight names the check looks up.
+        from ._missing_weights import install_missing_weight_check
+        install_missing_weight_check()
+    except ImportError:
+        pass
     # transformers 5: staticmethod (model, state_dict, checkpoint_files, load_config); 4.5x: classmethod.
     is_classmethod = isinstance(original, classmethod)
     original_fn = (

@@ -456,7 +456,7 @@ def test_gemma4_generic_route_gates(monkeypatch):
     assert not cp._supports_context_parallel(model, "ring")
     assert _check(model) is None
     assert "sliding" in _check(model, "ring")
-    assert _check(model, allow_hybrids = False) is not None
+    assert _check(model, allow_hybrids = False) is None  # DPO and GRPO too
     attention = type(model.model.layers[0].self_attn)
     monkeypatch.setattr(attention, "forward", LlamaAttention_fast_forward)
     assert not cp._generic_hf_attention(model)

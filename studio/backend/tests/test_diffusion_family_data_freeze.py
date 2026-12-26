@@ -14,6 +14,7 @@ and the diff of ``tests/fixtures/diffusion_family_data_freeze.json`` is the revi
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import os
@@ -208,3 +209,14 @@ def test_family_data_resolves_identically(_clean_env):
     frozen = json.loads(FIXTURE.read_text(encoding = "utf-8"))
     for section in sorted(set(frozen) | set(snapshot)):
         assert snapshot.get(section) == frozen.get(section), section
+
+
+def test_preview_factors_keep_one_matrix_row_per_line():
+    from core.inference import diffusion_preview_factors as table
+
+    tree = ast.parse(Path(table.__file__).read_text(encoding = "utf-8"))
+    lists = [node for node in ast.walk(tree) if isinstance(node, ast.List)]
+    rows = [node for node in lists if not isinstance(node.elts[0], ast.List)]
+    assert len(rows) == sum(len(entry["weight"]) + 1 for entry in table.FACTORS.values())
+    split = [node.lineno for node in rows if node.lineno != node.end_lineno]
+    assert not split, f"rows split over lines {split[:5]}: keep the table inside `# fmt: off`"

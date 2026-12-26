@@ -19,21 +19,6 @@ export async function loadMultiModelEnabled(
   return Boolean((await res.json()).enabled);
 }
 
-export async function updateMultiModelEnabled(
-  enabled: boolean,
-  fallbackMessage: string,
-): Promise<boolean> {
-  const res = await authFetch("/api/settings/multi-model", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled }),
-  });
-  if (!res.ok) {
-    throw new Error(await readFastApiError(res, fallbackMessage));
-  }
-  return Boolean((await res.json()).enabled);
-}
-
 export const MULTI_MODEL_MODES = ["off", "fit", "always"] as const;
 export type MultiModelMode = (typeof MULTI_MODEL_MODES)[number];
 

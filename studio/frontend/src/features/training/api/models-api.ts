@@ -9,11 +9,6 @@ interface VisionCheckResponse {
   is_vision: boolean;
 }
 
-interface EmbeddingCheckResponse {
-  model_name: string;
-  is_embedding: boolean;
-}
-
 interface BackendTrainingDefaults {
   max_seq_length?: number;
   num_epochs?: number;
@@ -169,21 +164,6 @@ export async function checkVisionModel(
   }
   const data = (await response.json()) as VisionCheckResponse;
   return data.is_vision;
-}
-
-export async function checkEmbeddingModel(
-  modelName: string,
-  hfToken?: string | null,
-): Promise<boolean> {
-  const encoded = encodeURIComponent(modelName);
-  const response = await authFetch(`/api/models/check-embedding/${encoded}`, {
-    headers: hubTokenHeader(hfToken?.trim() || null),
-  });
-  if (!response.ok) {
-    return false;
-  }
-  const data = (await response.json()) as EmbeddingCheckResponse;
-  return data.is_embedding;
 }
 
 export async function getModelConfig(

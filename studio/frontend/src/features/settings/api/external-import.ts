@@ -52,6 +52,9 @@ export type ExternalImportResult = {
   warnings: string[];
   instructionsAdded: boolean;
   mcpServersAdded: number;
+  missingDocuments: string[];
+  /** Indexing job id to file name. */
+  indexingDocuments: Record<string, string>;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -75,6 +78,8 @@ type ImportResponse = {
   warnings: string[];
   instructions_added?: boolean;
   mcp_servers_added?: number;
+  missing_documents?: string[];
+  indexing_documents?: Record<string, string>;
 };
 
 function toResult(result: ImportResponse): ExternalImportResult {
@@ -85,6 +90,8 @@ function toResult(result: ImportResponse): ExternalImportResult {
     warnings: result.warnings,
     instructionsAdded: result.instructions_added ?? false,
     mcpServersAdded: result.mcp_servers_added ?? 0,
+    missingDocuments: result.missing_documents ?? [],
+    indexingDocuments: result.indexing_documents ?? {},
   };
 }
 

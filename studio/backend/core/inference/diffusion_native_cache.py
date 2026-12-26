@@ -42,6 +42,10 @@ def native_spec(
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme
 
     act = bool(act_int8) and scheme == NATIVE_INT8
+    text_input = {}
+    if act:
+        from .diffusion_int8_text_input import cache_key_parts
+        text_input = cache_key_parts(scheme, family)
     return {
         "layout": NATIVE_LAYOUT_VERSION,
         "scheme": scheme,
@@ -53,6 +57,7 @@ def native_spec(
             set(exclude_tokens_for_scheme(scheme, family, baked = True)) | {"lora_"}
         ),
         "require_bf16": True,
+        **text_input,
     }
 
 
@@ -783,6 +788,9 @@ def build_from_shards(
             exclude_name_tokens = exclude_tokens_for_scheme(scheme, family, baked = True) + ("lora_",),
             require_bf16 = True,
         )
+        if spec["act_int8"]:
+            from .diffusion_int8_text_input import without_float_inputs
+            filter_fn = without_float_inputs(filter_fn, scheme, family)
         quant = {name for name, mod in model.named_modules() if name and filter_fn(mod, name)}
         act_int8 = scheme == NATIVE_INT8 and bool(spec["act_int8"])
         rot_group = int(spec["rot_group"]) if act_int8 else 0
@@ -1056,7 +1064,7 @@ def read_for_load(
     )
     if path is None:
         return None
-    return load(
+    module = load(
         path,
         transformer_cls,
         str(source_base or base_repo),
@@ -1067,3 +1075,9 @@ def read_for_load(
         cancel_check = cancel_check,
         on_host_memory_error = on_host_memory_error,
     )
+    if module is not None and spec.get("act_int8"):
+        from .diffusion_int8_text_input import unpack_float_inputs
+
+        # entries written before a family kept this layer hold it in int8
+        unpack_float_inputs(module, spec["scheme"], getattr(fam, "name", fam), logger = logger)
+    return module

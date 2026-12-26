@@ -220,3 +220,31 @@ def test_failed_scan_replacement_preserves_searchable_original(
     assert store.get_document(rag_conn, old["id"])["status"] == "completed"
     text, _ = tool.whole_document_context(scope_thread_id = "t1", max_tokens = 6000)
     assert "quokka-17" in text
+
+
+@pytest.mark.parametrize("read", ["pages", "image"])
+@pytest.mark.parametrize("configured", [False, True])
+def test_ocr_failure_logs_a_traceback_only_with_tesseract_set_up(
+    tmp_path, monkeypatch, caplog, read, configured
+):
+    pdf = tmp_path / "scan.pdf"
+    scanned_pdf(pdf)
+
+    def recognize(page, **kwargs):
+        raise RuntimeError("No tessdata specified and Tesseract is not installed")
+
+    def tessdata(*args, **kwargs):
+        if configured:
+            return str(tmp_path)
+        raise RuntimeError("No tessdata specified and Tesseract is not installed")
+
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", recognize)
+    monkeypatch.setattr(pymupdf, "get_tessdata", tessdata)
+    with caplog.at_level("WARNING", logger = pdf_ocr.logger.name):
+        if read == "pages":
+            assert pdf_ocr.ocr_pages(str(pdf), [1]) == {}
+        else:
+            assert pdf_ocr.ocr_image_blocks(str(pdf)) == ("", [])
+    [record] = [r for r in caplog.records if r.name == pdf_ocr.logger.name]
+    assert "Tesseract is not installed" in record.getMessage()
+    assert bool(record.exc_info) is configured

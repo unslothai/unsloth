@@ -92,7 +92,3 @@ export function SettingsSection({
     </section>
   );
 }
-
-export function SettingsGroupDivider() {
-  return <div className="my-1 border-t border-border/60" />;
-}

@@ -113,7 +113,7 @@ def test_second_expert_call_is_idempotent(sm75):
         ),
         (types.SimpleNamespace(), _target()),
         (_wan(), _target(backend = "rocm")),
-        (_wan(), _target(device = "mps", backend = "mps")),
+        (types.SimpleNamespace(vae_force_fp32 = False), _target(device = "mps", backend = "mps")),
         (_wan(), _target(device = "cpu", backend = "cpu")),
         (_wan(), _target(device = "xpu", backend = "xpu")),
         (_wan(), types.SimpleNamespace(device = "cuda")),

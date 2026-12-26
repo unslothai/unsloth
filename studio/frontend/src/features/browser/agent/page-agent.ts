@@ -25,6 +25,8 @@ export type AgentCommand =
 export type ElementInfo = {
   role: string;
   name: string;
+  /** An editor without a label is named by what is written in it; this stays the same at every key. */
+  label?: string;
   tag: string;
   type: string;
   href: string;
@@ -129,8 +131,8 @@ export function installPageAgent(): PageAgent {
   const byRef = new Map<number, WeakRef<Element>>();
   let nextRef = 1;
   let lastMutation = performance.now();
-  let scrolls = 0;
-  addEventListener("scroll", () => scrolls++, { capture: true, passive: true });
+  let scrollCount = 0;
+  addEventListener("scroll", () => scrollCount++, { capture: true, passive: true });
   try {
     new MutationObserver((records) => {
       // The agent's cursor going in or out (or into a dialog) is not the page changing.
@@ -210,6 +212,11 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
+  const boxed = (el: Element): DOMRect => {
+    const own = el.getBoundingClientRect();
+    if (sized(own) || el.childElementCount === 0) return own;
+    return Array.from(el.querySelectorAll("*"), (child) => child.getBoundingClientRect()).find(sized) ?? own;
+  };
   // content-visibility skips no inline or display: contents box; their text is still drawn.
   const unrendered = (el: Element, style: CSSStyleDeclaration): boolean =>
     hidden(el, style) ||
@@ -222,8 +229,22 @@ export function installPageAgent(): PageAgent {
     node.assignedSlot ?? node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+  const boxOf = (el: Element): HTMLInputElement | null => {
+    const box = el instanceof HTMLLabelElement ? el.control : null;
+    if (!(box instanceof HTMLInputElement) || !(toggle(box) || box.type === "file")) return null;
+    if (box.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden") return null;
+    return el.querySelector("[role=checkbox], [role=radio], [role=switch]") ? null : box;
+  };
+  const clickable = (el: Element, style: CSSStyleDeclaration): boolean => {
+    if (el === document.body || el === document.documentElement || el instanceof HTMLLabelElement) return false;
+    if (el.hasAttribute("onclick")) return true;
+    const parent = drawnParent(el);
+    return style.cursor === "pointer" && (!parent || getComputedStyle(parent).cursor !== "pointer");
+  };
 
   const roleOf = (el: Element): string | null => {
+    const box = boxOf(el);
+    if (box) return roleOf(box);
     const explicit = el.getAttribute("role")?.trim().split(/\s+/)[0];
     if (explicit && ROLES.has(explicit)) return explicit;
     const tag = el.tagName.toLowerCase();
@@ -291,8 +312,10 @@ export function installPageAgent(): PageAgent {
       if (text.trim()) return clean(text, max);
     }
     const field = el as HTMLInputElement;
-    if (field.labels?.length) {
-      const text = Array.from(field.labels)
+    // field.labels searches the whole page: 8 s on a table of 8,000 buttons.
+    const labels = el.id || el.closest("label") ? field.labels : null;
+    if (labels?.length) {
+      const text = Array.from(labels)
         .map((label) => visibleText(label))
         .join(" ");
       if (text.trim()) return clean(text, max);
@@ -389,7 +412,24 @@ export function installPageAgent(): PageAgent {
     return { ok: true, ...view() };
   };
 
+  const LISTED_OPTIONS = 8;
+  const optionList = (options: string[], max: number, near: string[]): string => {
+    const wanted = near.length > 0 ? options.filter((option) => near.some((term) => option.toLowerCase().includes(term))) : [];
+    const ordered = [...new Set([...wanted, ...options])];
+    const listed: string[] = [];
+    let chars = 0;
+    for (const option of ordered) {
+      if (listed.length >= LISTED_OPTIONS && (max <= FIELD_CHARS || chars + option.length + 3 > max)) break;
+      listed.push(option);
+      chars += option.length + 3;
+    }
+    const more = ordered.length - listed.length;
+    return `options: ${listed.join(" | ")}${more > 0 ? ` (+${more} more; snapshot this ref to list them)` : ""}`;
+  };
+
   const stateOf = (el: Element, role: string, max = Infinity, near: string[] = []): string[] => {
+    const box = boxOf(el);
+    if (box) return stateOf(box, role, max, near);
     const parts: string[] = [];
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
@@ -399,15 +439,14 @@ export function installPageAgent(): PageAgent {
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
       }
+      else if (field.type === "range") parts.push(`value=${quoted(field.value)} from ${field.min || "0"} to ${field.max || "100"}`);
       else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(excerpt(field.value.trim(), max, near))}`);
     } else if (tag === "select") {
       const select = el as HTMLSelectElement;
       const chosen = select.selectedOptions[0];
       if (chosen) parts.push(`selected=${quoted(clean(chosen.text, 40))}`);
       const options = Array.from(select.options).map((option) => clean(option.text, 30));
-      if (options.length) {
-        parts.push(`options: ${options.slice(0, 8).join(" | ")}${options.length > 8 ? ` (+${options.length - 8} more)` : ""}`);
-      }
+      if (options.length) parts.push(optionList(options, max, near));
     } else if (role === "textbox" && (el as HTMLElement).isContentEditable) {
       const value = excerpt((el as HTMLElement).innerText.trim(), max, near);
       const secret = SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el));
@@ -428,8 +467,74 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
+  // Lists reuse rows for other records, so a ref is held to the words the model saw with it, not to live counters and clocks.
+  type Words = { role: string; name: string[]; row: string[]; twin: boolean };
+  const seen = new WeakMap<Element, Words>();
+  const WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]{2,}/gu;
+  const CLOCK = /^(just|now|ago|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|today|yesterday|\d{1,3}|\d{1,2}(s|m|h|d|am|pm))$/;
+  const ID = /\d/;
+  const wordsOf = (text: string): string[] => [...new Set(text.toLowerCase().match(WORD) ?? [])].filter((word) => !CLOCK.test(word));
+  const textUpTo = (el: Element, max: number): string | null => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let text = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      text += ` ${(node.nodeValue ?? "").trim()}`;
+      if (text.length > max) return null;
+    }
+    return text;
+  };
+  const wordsAt = (el: Element, role: string, called: string): Words => {
+    const name = wordsOf(called);
+    for (let up = drawnParent(el), hops = 0; up && up !== document.body && hops < 4; up = drawnParent(up), hops++) {
+      const text = textUpTo(up, 300);
+      if (text === null) break;
+      const row = wordsOf(text).filter((word) => !name.includes(word));
+      if (row.length > 0) return { role, name, row, twin: false };
+    }
+    return { role, name, row: [], twin: false };
+  };
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((word) => b.includes(word));
+  const kept = (before: string[], now: string[]) => before.filter((word) => now.includes(word)).length;
+  const FIELD_ROLES = new Set(["textbox", "searchbox", "password", "combobox", "slider", "spinbutton", "file-input"]);
+  // A row tells records apart only for a control that others on the page are named like ("Delete", "Delete").
+  let named = new Map<string, Words>();
+  const remember = (el: Element, role: string, called: string) => {
+    if (FIELD_ROLES.has(role)) return;
+    const words = wordsAt(el, role, called);
+    words.twin = seen.get(el)?.twin === true;
+    const key = `${role}\n${called}`;
+    const other = named.get(key);
+    if (other) other.twin = words.twin = true;
+    else named.set(key, words);
+    seen.set(el, words);
+  };
+  const movedAway = (el: Element, was: Words): boolean => {
+    const text = el.textContent;
+    return Array.from(document.querySelectorAll(el.tagName)).some(
+      (node) => node !== el && node.textContent === text && same(wordsAt(node, was.role, nameOf(node, Infinity)).row, was.row),
+    );
+  };
+  const replaced = (el: Element, was: Words): boolean => {
+    const now = wordsAt(el, was.role, nameOf(el, Infinity));
+    // A button's name is its few words; a link's or card's is page text, with badges and counts.
+    const text = was.name.length > 5 || was.role === "link" || was.role === "clickable" || was.role === "text" || was.role === "image";
+    if (text ? 2 * kept(was.name, now.name) < was.name.length : !same(was.name, now.name)) return true;
+    if (!was.twin || was.row.length === 0 || same(was.row, now.row)) return false;
+    if (kept(was.row, now.row) === 0 || was.row.some((word) => ID.test(word) && !now.row.includes(word))) return true;
+    return movedAway(el, was);
+  };
+  const target = (ref: string): Element => {
+    const el = lookup(ref);
+    const was = seen.get(el);
+    if (was && replaced(el, was)) {
+      throw new AgentError(`${ref} now shows something else than when you read it; call browser_snapshot and choose again.`);
+    }
+    return el;
+  };
+
   const elementLine = (el: Element, role: string, max?: number, near?: string[]): string => {
     const name = nameOf(el);
+    remember(el, role, name.endsWith("…") ? nameOf(el, Infinity) : name);
     return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role, max, near)].filter(Boolean).join(" ");
   };
 
@@ -466,11 +571,13 @@ export function installPageAgent(): PageAgent {
     }
     return false;
   };
-  const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
+  const read = (root: Element, wholePage: boolean, budget: number, skip?: Element, from?: Element): { text: string; links: string[]; cut: boolean; cutAt?: Element } => {
     const lines: string[] = [];
     const links: string[] = [];
     let used = 0;
     let cut = false;
+    let cutAt: Element | undefined;
+    let started = !from;
     let buffer = "";
     let bufferShown = false;
     let bufferKeepsLines = false;
@@ -492,6 +599,7 @@ export function installPageAgent(): PageAgent {
     let inHeading = false;
     let row: string[] | null = null;
     let cell: string[] | null = null;
+    let rowRef = "";
     type Carry = { col: number; rows: number; text: string };
     const carries = new Map<Element, Carry[]>();
     let carried: Carry[] = [];
@@ -574,11 +682,13 @@ export function installPageAgent(): PageAgent {
       if (group) carries.set(group, [...age(carried), ...fresh]);
       const cells = row;
       const shown = rowShown;
+      const prefix = rowRef;
       row = cell = null;
+      rowRef = "";
       carried = fresh = [];
       rowShown = false;
       if (!cells || !shown) return;
-      const line = cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
+      const line = prefix + cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
       const room = budget - used - 1;
       if (line.length <= room) push(line);
       else {
@@ -587,7 +697,13 @@ export function installPageAgent(): PageAgent {
       }
     };
     const walk = (el: Element) => {
-      if (cut) return;
+      visit(el);
+      if (cut || overflow) cutAt ??= el;
+    };
+    const visit = (el: Element) => {
+      if (cut || el === skip) return;
+      if (el === from) started = true;
+      if (!started && !lineage(from ?? null).includes(el)) return;
       const tag = el.tagName.toLowerCase();
       if (SKIP.has(tag)) return;
       const style = getComputedStyle(el);
@@ -595,13 +711,13 @@ export function installPageAgent(): PageAgent {
         if (!row && style.display !== "none" && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
         return;
       }
-      const rect = el.getBoundingClientRect();
-      const shown = wholePage || onScreen(rect);
       const role = roleOf(el);
+      const rect = role ? boxed(el) : el.getBoundingClientRect();
+      const shown = wholePage || onScreen(rect);
       if (role) {
         if (sized(rect) || role === "checkbox" || role === "radio") {
           flush();
-          if (shown) {
+          if (shown && started) {
             const left = budget - used - 1;
             // A field scrolls inside its box: its whole value would crowd out the controls drawn after it.
             const room = el === root ? left : Math.min(left, FIELD_CHARS);
@@ -644,12 +760,17 @@ export function installPageAgent(): PageAgent {
             }));
         if (!more && (role !== "combobox" || field)) return;
       }
+      const refHere = () => {
+        elementLine(el, "clickable");
+        return `[${refOf(el)}] `;
+      };
+      const handled = !role && shown && !inPre && sized(rect) && clickable(el, style);
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
         if (shown && sized(rect)) {
-          const label = tag === "img" ? clean(el.getAttribute("alt"), 80) : "";
+          const label = clean(tag === "img" ? el.getAttribute("alt") : tag === "iframe" ? el.getAttribute("title") : "", 80);
           if (tag !== "img" || label) {
             flush();
-            push(`${tag === "img" ? "image" : tag}${label ? ` ${quoted(label)}` : ""}`);
+            push(`${handled && label ? refHere() : ""}${tag === "img" ? "image" : tag}${label ? ` ${quoted(label)}` : ""}`);
           }
         }
         return;
@@ -658,7 +779,8 @@ export function installPageAgent(): PageAgent {
       if (heading) {
         flush();
         const text = clean(visibleText(el), 200);
-        if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${text}`);
+        const line = !handled || el.querySelector(CONTROL) ? text : nameOf(el) === text ? elementLine(el, "clickable") : refHere() + text;
+        if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${line}`);
         // Its links and buttons still get refs; its words are already out.
         inHeading = true;
         for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) if (!hiddenWithin(child, el)) walk(child);
@@ -679,8 +801,15 @@ export function installPageAgent(): PageAgent {
           "table, pre, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote, p ~ p, [role=table], [role=grid], [role=treegrid], [role=row], [role=heading], [role=list]",
         );
       const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
+      const alone = handled && !opensRow && !el.querySelector(CONTROL) && textUpTo(el, 200) !== null ? nameOf(el) : "";
+      if (alone && !opensCell) {
+        flush();
+        push(elementLine(el, "clickable"));
+        if (alone === clean(visibleText(el), Infinity)) return;
+      }
       if (opensRow) {
         flush();
+        rowRef = handled && nameOf(el) ? refHere() : "";
         row = [];
         carried = (el.parentElement && carries.get(el.parentElement)) ?? [];
         fresh = [];
@@ -719,6 +848,7 @@ export function installPageAgent(): PageAgent {
           return;
         }
         if (node.nodeType === Node.TEXT_NODE) {
+          if (!started) continue;
           const raw = node.nodeValue ?? "";
           const value = wholePage || rect.top >= 0 || !shown || !raw.trim() ? raw : onScreenPart(node as Text, keepsLines);
           if (unreadable) add(" ");
@@ -740,53 +870,108 @@ export function installPageAgent(): PageAgent {
         flush();
         const text = cell.join(" ");
         cell = null;
-        addCell(text);
+        addCell(alone && text ? refHere() + text : text);
       } else if (opensRow) endRow(el.parentElement);
     };
     walk(root);
     endRow();
     if (overflow) cut = true;
-    return { text: lines.join("\n"), links, cut };
+    return { text: lines.join("\n"), links, cut, cutAt };
   };
 
   const scroller = (): Element => document.scrollingElement ?? document.documentElement;
 
+  const scrolls = (node: Element): boolean => {
+    const overflow = getComputedStyle(node).overflowY;
+    return (overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight + 1;
+  };
+  const panelAround = (from: Element | null): Element | null => {
+    for (let node = from; node && node !== document.body && node !== scroller(); node = drawnParent(node)) if (scrolls(node)) return node;
+    return null;
+  };
+  const scrolled = (): Element => {
+    const page = scroller();
+    const panel = panelAround(deepAt(window.innerWidth / 2, window.innerHeight / 2));
+    const dialog = panel ? openDialog() : null;
+    if (panel && dialog && (dialog.contains(panel) || panel.contains(dialog))) return panel;
+    return page.scrollHeight > page.clientHeight + 1 ? page : (panel ?? page);
+  };
+
   const position = (): string => {
     const page = scroller();
     const height = Math.max(page.scrollHeight, document.body?.scrollHeight ?? 0);
-    if (height <= window.innerHeight + 4) return "";
+    if (height <= window.innerHeight + 4) {
+      const panel = scrolled();
+      if (panel === page || panel.scrollHeight <= panel.clientHeight + 4) return "";
+      const from = Math.round(panel.scrollTop);
+      return `Showing ${from}-${from + panel.clientHeight}px of ${panel.scrollHeight}px of the panel; scroll for more.`;
+    }
     const top = Math.round(page.scrollTop || window.scrollY);
     const bottom = Math.min(height, top + window.innerHeight);
     return `Showing ${top}-${bottom}px of ${height}px; scroll for more.`;
   };
+  const drawn = (el: Element): boolean => {
+    const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
+    if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+    return el.getClientRects().length > 0 && !hidden(el, getComputedStyle(el));
+  };
+  const openDialog = (): Element | null =>
+    Array.from(document.querySelectorAll("dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]")).filter(drawn).pop() ?? null;
 
+  // Where the last view was cut, so scrolling down goes there and not past what was never shown.
+  let leftOff: WeakRef<Element> | null = null;
+  let resume: WeakRef<Element> | null = null;
   const snapshot = (fullPage: boolean, ref?: string): Record<string, unknown> => {
+    named = new Map();
     const root = ref ? lookup(ref) : (document.body ?? document.documentElement);
-    const { text, links, cut } = read(root, fullPage || Boolean(ref), fullPage || ref ? PAGE_CHARS : VIEW_CHARS);
+    const limit = fullPage || ref ? PAGE_CHARS : VIEW_CHARS;
+    const from = ref || fullPage ? undefined : resume?.deref();
+    resume = null;
+    let { text, links, cut, cutAt } = read(root, fullPage || Boolean(ref), limit, undefined, from?.isConnected ? from : undefined);
+    const dialog = openDialog();
+    if (cut && dialog && !ref && !from) {
+      const front = read(dialog, fullPage, limit);
+      if (front.text) {
+        const rest = read(root, fullPage, Math.max(0, limit - front.text.length), dialog);
+        text = `${front.text}\n\nBehind the dialog:\n${rest.text}`;
+        links = [...front.links, ...rest.links].slice(0, MAX_LINKS);
+        cut = front.cut || rest.cut;
+        cutAt = front.cut ? front.cutAt : rest.cutAt;
+      }
+    }
+    if (!ref && !fullPage) leftOff = cut && cutAt && cutAt !== from ? new WeakRef(cutAt) : null;
     const header = !ref && !fullPage ? position() : "";
     const tail = cut ? "\n… (more below: use browser_scroll, browser_find, or a snapshot ref)" : "";
-    const dialog = document.querySelector("dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]");
-    const notes = [header, dialog ? "A dialog is open." : ""].filter(Boolean).join(" ");
-    return { ok: true, text: `${notes ? `${notes}\n` : ""}${text || "(nothing readable here)"}${tail}`, links };
+    const notes = [header, from ? "Continued from where the last view was cut." : "", dialog ? "A dialog is open." : ""].filter(Boolean).join(" ");
+    return { ok: true, text: `${notes ? `${notes}\n` : ""}${text || "(nothing readable here)"}${tail}`, links, doc: refOf(document.documentElement) };
   };
 
   const find = (query: string): Record<string, unknown> => {
+    named = new Map();
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hits: string[] = [];
     const links: string[] = [];
     // The snapshot's rules too, so hidden text can't reach the model through a search instead.
     const visible = (el: Element) => {
-      if (el.closest("[hidden]") || !sized(el.getBoundingClientRect())) return false;
-      for (let node: Element | null = el; node; node = node.parentElement) if (ariaHidden(node)) return false;
+      if (!sized(el.getBoundingClientRect())) return false;
+      for (let node: Element | null = el; node; node = parentOf(node)) if ((node as HTMLElement).hidden === true || ariaHidden(node)) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
       if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
       if (check && !check.call(el, { checkVisibilityCSS: true })) return false;
-      for (let node: Element | null = el; node; node = node.parentElement) {
+      for (let node: Element | null = el; node; node = parentOf(node)) {
         if (hidden(node, getComputedStyle(node))) return false;
       }
       return true;
     };
-    const all = Array.from(document.querySelectorAll("body *")).slice(0, 30000);
+    const all: Element[] = [];
+    const gather = (root: Element | ShadowRoot) => {
+      for (const el of Array.from(root.querySelectorAll("*"))) {
+        if (all.length >= 30000) return;
+        all.push(el);
+        if (el.shadowRoot) gather(el.shadowRoot);
+      }
+    };
+    if (document.body) gather(document.body);
     for (const el of all) {
       if (hits.length >= 20) break;
       const tag = el.tagName.toLowerCase();
@@ -812,6 +997,7 @@ export function installPageAgent(): PageAgent {
         const href = (el as HTMLAnchorElement).href;
         if (role === "link" && href) links.push(href);
       } else {
+        remember(el, "text", nameOf(el, Infinity));
         hits.push(`[${refOf(el)}] text ${quoted(clean(haystack, 160))}${where}`);
       }
     }
@@ -924,7 +1110,6 @@ export function installPageAgent(): PageAgent {
           const open = document.querySelectorAll(selector);
           if (open.length > 0) top = open[open.length - 1];
         } catch {
-          // Unknown selector.
         }
       }
       return top && !/^(video|img|canvas|iframe|input|textarea|select)$/i.test(top.tagName) ? top : document.documentElement;
@@ -1008,15 +1193,24 @@ export function installPageAgent(): PageAgent {
     return sized(rect) ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
   };
 
-  const elementAt = ({ x, y }: Point): Element => {
-    const outside = "that point is outside the visible page; take a screenshot to see what is there.";
-    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) throw new AgentError(outside);
+  const deepAt = (x: number, y: number): Element | null => {
     let el = document.elementFromPoint(x, y);
     while (el?.shadowRoot) {
       const inner = el.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
+    return el;
+  };
+  const focused = (): Element | null => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  };
+  const elementAt = ({ x, y }: Point): Element => {
+    const outside = "that point is outside the visible page; take a screenshot to see what is there.";
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) throw new AgentError(outside);
+    const el = deepAt(x, y);
     if (!el) throw new AgentError(outside);
     if (el instanceof HTMLIFrameElement || el.tagName.toLowerCase() === "frame") {
       throw new AgentError("that point is inside an embedded frame, which the browser tools can't reach.");
@@ -1025,7 +1219,7 @@ export function installPageAgent(): PageAgent {
   };
 
   const describe = (ref: string, value?: unknown, point?: Point | null): Record<string, unknown> => {
-    const found = point ? elementAt(point) : ref ? lookup(ref) : (document.activeElement ?? document.body);
+    const found = point ? elementAt(point) : ref ? target(ref) : (focused() ?? document.body);
     // A click on text inside a button or label reaches that control (a label being its field or
     // button), which may submit; a point or a ref can land on text inside one, so gate the control.
     const control = point || ref ? (lineage(found).find((node) => roleOf(node) !== null) ?? found) : found;
@@ -1034,7 +1228,7 @@ export function installPageAgent(): PageAgent {
     const field = el as HTMLInputElement;
     const form = (field.form ?? el.closest("form")) as HTMLFormElement | null;
     // Through shadow roots, as linkOut finds it, so the link is gated before a native click follows it.
-    const anchor = lineage(el).find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute("href")) ?? null;
+    const anchor = linkOf(el);
     const tag = el.tagName.toLowerCase();
     const type = (field.type || "").toLowerCase();
     const submits = Boolean(form) && isSubmitter(el);
@@ -1049,9 +1243,13 @@ export function installPageAgent(): PageAgent {
     const passwords = Array.from(form?.elements ?? []).filter(
       (node): node is HTMLInputElement => (node as HTMLInputElement).type === "password",
     );
+    const unlabelled = (el as HTMLElement).isContentEditable && roleOf(el) === "textbox" && !el.getAttribute("aria-label") && !el.getAttribute("aria-labelledby");
     const info = {
       role: roleOf(el) ?? (anchor ? "link" : "element"),
       name: nameOf(el) || nameOf(anchor ?? el),
+      ...(unlabelled
+        ? { label: clean(el.getAttribute("aria-placeholder") || el.getAttribute("data-placeholder") || el.getAttribute("title")) }
+        : {}),
       tag,
       type,
       href: anchor?.href ?? "",
@@ -1083,13 +1281,14 @@ export function installPageAgent(): PageAgent {
   };
 
   const covering = (el: Element): Element | null => {
-    const rect = el.getBoundingClientRect();
-    const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (!top || top === el || el.contains(top) || top.contains(el)) return null;
+    const rect = boxed(el);
+    const top = deepAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const above = lineage(el);
+    if (!top || above.includes(top) || lineage(top).includes(el)) return null;
     if ((top as HTMLLabelElement).control === el) return null;
     // Only an overlay counts: a styled box over a real checkbox is how many sites draw them.
-    for (let node: Element | null = top; node && node !== document.body; node = node.parentElement) {
-      if (node.contains(el)) return null;
+    for (const node of lineage(top)) {
+      if (node === document.body || above.includes(node)) return null;
       const position = getComputedStyle(node).position;
       if (position === "fixed" || position === "sticky") return node;
     }
@@ -1097,7 +1296,7 @@ export function installPageAgent(): PageAgent {
   };
 
   const mouse = (el: Element, type: string, at?: Point, buttons = 0, relatedTarget: Element | null = null): boolean => {
-    const rect = el.getBoundingClientRect();
+    const rect = boxed(el);
     const init = {
       bubbles: !/(enter|leave)$/.test(type),
       cancelable: true,
@@ -1115,8 +1314,40 @@ export function installPageAgent(): PageAgent {
     return el.dispatchEvent(event);
   };
 
+  const linkOf = (el: Element): HTMLAnchorElement | null =>
+    lineage(el).find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute("href")) ?? null;
+  const INNER = "button, input, select, textarea, summary, [role=button], [role=checkbox], [role=switch]";
+  /** A button inside a link: the link is followed only if its handler lets it be, and is disarmed late so the page's handlers see it whole. */
+  const linkAfter = (el: Element, act: () => void): string | null => {
+    const anchor = linkOf(el);
+    const href = anchor?.getAttribute("href");
+    if (!anchor || href == null) return null;
+    const full = anchor.href;
+    let click: Event | null = null;
+    const disarm = () => anchor.removeAttribute("href");
+    const first = (event: Event) => {
+      click = event;
+      for (const stop of ["stopPropagation", "stopImmediatePropagation"] as const) {
+        const own = event[stop].bind(event);
+        event[stop] = () => {
+          own();
+          disarm();
+        };
+      }
+    };
+    window.addEventListener("click", first, true);
+    window.addEventListener("click", disarm);
+    try {
+      act();
+    } finally {
+      window.removeEventListener("click", first, true);
+      window.removeEventListener("click", disarm);
+      anchor.setAttribute("href", href);
+    }
+    return click && !(click as Event).defaultPrevented ? full : null;
+  };
   const linkOut = (el: Element, directLinks: boolean): string | null => {
-    const anchor = lineage(el).find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute("href"));
+    const anchor = linkOf(el);
     const href = anchor?.href ?? "";
     if (!anchor || !/^https?:/i.test(href)) return null;
     const target = new URL(href);
@@ -1178,16 +1409,19 @@ export function installPageAgent(): PageAgent {
     // As a real click: a disabled control takes none, and a dispatched one would still reach its listeners.
     if (el.closest(":disabled")) return { ok: false, error: `${refOf(el)} is disabled or read-only.` };
     const navigate = linkOut(el, directLinks);
-    if (navigate) return { ok: true, navigate };
-    pressAt(el, at, expect, sig);
-    mouse(el, "pointerup", at);
-    mouse(el, "mouseup", at);
-    mouse(el, "click", at);
+    const press = () => {
+      pressAt(el, at, expect, sig);
+      mouse(el, "pointerup", at);
+      mouse(el, "mouseup", at);
+      mouse(el, "click", at);
+    };
+    if (navigate) return followed(el, navigate, press);
+    press();
     return { ok: true };
   };
 
   const locate = (ref: string, scroll: boolean): Record<string, unknown> => {
-    const el = lookup(ref);
+    const el = target(ref);
     const centre = () => {
       const rect = el.getBoundingClientRect();
       return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -1340,8 +1574,18 @@ export function installPageAgent(): PageAgent {
     return { ok: true, text: entry.text };
   };
 
+  const followed = (el: Element, navigate: string, press: () => void): Record<string, unknown> => {
+    const inner = lineage(el).slice(0, lineage(el).indexOf(linkOf(el) as Element)).some((node) => node.matches(INNER));
+    if (!inner) return { ok: true, navigate };
+    const after = linkAfter(el, press);
+    return { ok: true, ...(after ? { navigate: after } : {}) };
+  };
+
   const click = (ref: string, directLinks: boolean): Record<string, unknown> => {
-    const el = lookup(ref);
+    const el = target(ref);
+    if ((boxOf(el) ?? el.closest("button, input, select, textarea") ?? el).matches(":disabled")) {
+      return { ok: false, error: `${ref} is disabled or read-only.` };
+    }
     el.scrollIntoView({ block: "center", inline: "center" });
     const over = covering(el);
     if (over) {
@@ -1349,15 +1593,18 @@ export function installPageAgent(): PageAgent {
       return { ok: false, error: `${ref} is covered by an overlay; snapshot to find its close button, or scroll first.` };
     }
     const navigate = linkOut(el, directLinks);
-    if (navigate) return { ok: true, navigate };
-    mouse(el, "pointerover");
-    mouse(el, "pointerdown");
-    mouse(el, "mousedown");
-    (el as HTMLElement).focus?.({ preventScroll: true });
-    mouse(el, "pointerup");
-    mouse(el, "mouseup");
-    if (el instanceof HTMLElement) el.click();
-    else mouse(el, "click");
+    const press = () => {
+      mouse(el, "pointerover");
+      mouse(el, "pointerdown");
+      mouse(el, "mousedown");
+      (el as HTMLElement).focus?.({ preventScroll: true });
+      mouse(el, "pointerup");
+      mouse(el, "mouseup");
+      if (el instanceof HTMLElement) el.click();
+      else mouse(el, "click");
+    };
+    if (navigate) return followed(el, navigate, press);
+    press();
     return { ok: true };
   };
 
@@ -1446,7 +1693,8 @@ export function installPageAgent(): PageAgent {
         : otherwise;
 
   const press = (name: string, on?: Element): Record<string, unknown> => {
-    const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
+    const held = focused();
+    const active = on ?? (held && held !== document.body ? held : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
@@ -1455,6 +1703,18 @@ export function installPageAgent(): PageAgent {
       proceed = key(target, name);
     });
     if (!proceed || seen.has("submit") || seen.has("click")) return sentOr(seen, { ok: true });
+    if (name === "Escape") {
+      // A synthetic Escape closes no <dialog>; as the browser does it, the page can still refuse.
+      const modal = openDialog();
+      let blocks = false;
+      try {
+        blocks = modal instanceof HTMLDialogElement && modal.matches(":modal");
+      } catch {
+        // Unknown selector.
+      }
+      if (blocks && modal instanceof HTMLDialogElement && modal.dispatchEvent(new Event("cancel", { cancelable: true }))) modal.close();
+      return { ok: true };
+    }
     const tag = target.tagName.toLowerCase();
     if (name === "Enter") {
       const field = target as HTMLInputElement;
@@ -1495,7 +1755,11 @@ export function installPageAgent(): PageAgent {
       // A selection goes either way; otherwise one character before (Backspace) or after (Delete).
       const [from, to] = start !== end ? [start, end] : name === "Backspace" ? [Math.max(0, start - 1), end] : [start, Math.min(field.value.length, end + 1)];
       setValue(field, field.value.slice(0, from) + field.value.slice(to));
-      field.setSelectionRange?.(from, from);
+      try {
+        field.setSelectionRange?.(from, from);
+      } catch {
+        // Number and email fields have no caret to place; the character is gone all the same.
+      }
     } else if ((name === "Backspace" || name === "Delete") && (target as HTMLElement).isContentEditable) {
       const backward = name === "Backspace";
       edit(target, backward ? "deleteContentBackward" : "deleteContentForward", null, () => document.execCommand(backward ? "delete" : "forwardDelete"));
@@ -1540,7 +1804,9 @@ export function installPageAgent(): PageAgent {
     if ((tag === "textarea" || tag === "input") && (field.matches(":disabled") || field.readOnly)) {
       return { ok: false, error: `${ref} is disabled or read-only.` };
     }
-    if (tag === "textarea" || (tag === "input" && TEXT_INPUTS.has(field.type.toLowerCase()))) {
+    const slider = tag === "input" && field.type.toLowerCase() === "range";
+    if (slider && !Number.isFinite(Number.parseFloat(text))) return { ok: false, error: `${ref} takes a value like a number such as 42.` };
+    if (slider || tag === "textarea" || (tag === "input" && TEXT_INPUTS.has(field.type.toLowerCase()))) {
       // A date or time field drops a value it can't parse: tried on a detached field of the same
       // type first, so a bad value never blanks the page's field or fires its change handlers.
       // A number field drops text too, which would read as "typed" with the field left empty.
@@ -1583,30 +1849,56 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
-  const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
-    const wanted = value.trim().toLowerCase();
+  const blocked = (option: HTMLOptionElement) => option.matches(":disabled");
+  const isOption = (option: HTMLOptionElement, wanted: string) =>
+    clean(option.text, Infinity).toLowerCase() === wanted || option.value.toLowerCase() === wanted;
+  const optionsLike = (select: HTMLSelectElement, value: string): HTMLOptionElement[] => {
+    const wanted = clean(value, Infinity).toLowerCase();
     // An empty value would match the first option by inclusion.
-    if (!wanted) return undefined;
-    return (
-      Array.from(select.options).find(
-        (candidate) => candidate.text.trim().toLowerCase() === wanted || candidate.value.toLowerCase() === wanted,
-      ) ?? Array.from(select.options).find((candidate) => candidate.text.toLowerCase().includes(wanted))
-    );
+    if (!wanted) return [];
+    const options = Array.from(select.options).filter((option) => !blocked(option));
+    const text = (option: HTMLOptionElement) => clean(option.text, Infinity).toLowerCase();
+    const exact = options.find((option) => isOption(option, wanted));
+    if (exact) return [exact];
+    if (Array.from(select.options).some((option) => isOption(option, wanted))) return [];
+    // From the start of a word, so "US" is not Australia; Chinese, Japanese and Thai have no such starts.
+    const spaced = !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(wanted);
+    const like = options.filter((option) => {
+      const words = text(option);
+      for (let at = words.indexOf(wanted); at >= 0; at = words.indexOf(wanted, at + 1)) {
+        if (!spaced || !/[\p{L}\p{N}]$/u.test(words.slice(0, at))) return true;
+      }
+      return false;
+    });
+    const first = like.filter((option) => text(option).startsWith(wanted));
+    return first.length === 1 ? first : like;
+  };
+  const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
+    const like = optionsLike(select, value);
+    return like.length === 1 ? like[0] : undefined;
   };
 
   const choose = (ref: string, value: string): Record<string, unknown> => {
-    const el = lookup(ref);
+    const el = target(ref);
     if (el instanceof HTMLSelectElement) {
       // :disabled, not .disabled: a disabled fieldset disables what is inside it.
       if (el.matches(":disabled")) return { ok: false, error: `${ref} is disabled or read-only.` };
       const option = findOption(el, value);
+      if (!option && optionsLike(el, value).length > 1) {
+        return { ok: false, error: `${ref} has several options like that; snapshot it and give one option's whole text.` };
+      }
+      if (!option && value.trim() && Array.from(el.options).some((o) => blocked(o) && isOption(o, clean(value, Infinity).toLowerCase()))) {
+        return { ok: false, error: `${ref} has that option, but it can't be chosen now.` };
+      }
       if (!option) return { ok: false, error: `${ref} has no such option; snapshot it to see its options.` };
-      el.value = option.value;
+      // Not el.value: a list of several choices keeps the ones already made.
+      option.selected = true;
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
       return { ok: true, note: `Selected ${quoted(clean(option.text, 60))}.` };
     }
     const role = roleOf(el);
+    const field = boxOf(el) ?? el;
     if (role === "checkbox" || role === "radio" || role === "switch") {
       const wanted = clean(value, Infinity).toLowerCase();
       const onWords = ["true", "on", "yes", "checked", "1", "check"];
@@ -1617,13 +1909,13 @@ export function installPageAgent(): PageAgent {
         const label = nameOf(el, Infinity);
         on = Boolean(wanted) && (
           wanted === label.toLowerCase() || wanted === clean(label).toLowerCase() ||
-          (el instanceof HTMLInputElement && wanted === clean(el.value, Infinity).toLowerCase())
+          (field instanceof HTMLInputElement && wanted === clean(field.value, Infinity).toLowerCase())
         );
         if (!on) {
           return { ok: false, error: `${ref} is a ${role}; value must be "true", "false" or its own label. Pick the ref of the option to choose.` };
         }
       }
-      const current = toggle(el) ? (el as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true";
+      const current = toggle(field) ? (field as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true";
       if (current && !on && role === "radio") {
         return { ok: false, error: `${ref} is a radio button; select another option in its group instead.` };
       }
@@ -1632,28 +1924,54 @@ export function installPageAgent(): PageAgent {
     }
     return { ok: false, error: `${ref} is not a dropdown or checkbox; click it, then click the option.` };
   };
-
-  const scrollPage = (direction: string, ref?: string): Record<string, unknown> => {
-    if (ref) {
-      lookup(ref).scrollIntoView({ block: "center" });
+  const scrollPage = (direction: string, ref: string | undefined, within: boolean): Record<string, unknown> => {
+    const el = ref ? lookup(ref) : null;
+    const panel = el && within && onScreen(el.getBoundingClientRect()) && !clipped(el, el.getBoundingClientRect()) ? panelAround(el) : null;
+    if (el && !panel) {
+      el.scrollIntoView({ block: "center" });
       return { ok: true };
     }
     const sign = direction === "up" ? -1 : 1;
-    let target: Element = scroller();
-    if (target.scrollHeight <= target.clientHeight + 1) {
-      // The page itself doesn't scroll; an app usually scrolls a panel under the middle of the screen.
-      for (let node = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2); node; node = node.parentElement) {
-        const overflow = getComputedStyle(node).overflowY;
-        if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight + 1) {
-          target = node;
-          break;
-        }
-      }
-    }
+    const target = panel ?? scrolled();
     const before = target.scrollTop;
-    target.scrollBy(0, sign * Math.max(200, target.clientHeight * 0.85));
+    let step = Math.max(200, target.clientHeight * 0.85);
+    const next = leftOff?.deref();
+    if (sign > 0 && next?.isConnected && !panel) {
+      const top = next.getBoundingClientRect().top - (target === scroller() ? 0 : target.getBoundingClientRect().top);
+      if (top > 40 && top < step) step = top - 8;
+    }
+    leftOff = null;
+    target.scrollBy(0, sign * step);
+    if (target.scrollTop === before && sign > 0 && next?.isConnected) {
+      resume = new WeakRef(next);
+      return { ok: true };
+    }
     if (target.scrollTop === before) return { ok: true, note: `Already at the ${direction === "up" ? "top" : "bottom"}.` };
     return { ok: true };
+  };
+  // A framed page's sandbox drops alert() and answers confirm() no, silently; the model is told. Native views show the real dialog.
+  const answering = (command: Record<string, unknown>, act: () => Record<string, unknown>): Record<string, unknown> => {
+    if (command.framed !== true) return act();
+    const own = { alert: window.alert, confirm: window.confirm };
+    const said: string[] = [];
+    const asked: string[] = [];
+    window.alert = (message?: unknown) => void said.push(clean(String(message ?? ""), 200));
+    window.confirm = (message?: string) => {
+      asked.push(clean(String(message ?? ""), 200));
+      return false;
+    };
+    try {
+      const answer = act();
+      const notes = [
+        asked.length > 0 ? "" : answer.note,
+        ...said.slice(0, 3).map((words) => `The page said: ${quoted(words)}.`),
+        ...asked.slice(0, 3).map((words) => `The page asked to confirm ${quoted(words)}. This panel can't, so it took that as no: ask the user to do this step in their own browser.`),
+      ].filter(Boolean);
+      return { ...answer, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
+    } finally {
+      window.alert = own.alert;
+      window.confirm = own.confirm;
+    }
   };
 
   const dispatch = (command: Record<string, unknown>): Record<string, unknown> => {
@@ -1689,8 +2007,10 @@ export function installPageAgent(): PageAgent {
           return describe(ref, command.value, pointIn(command));
         case "click": {
           const at = pointIn(command);
-          return inOwnTab(() =>
-            at ? clickAt(at, command.directLinks === true, command.expect, command.sig) : click(ref, command.directLinks === true),
+          return answering(command, () =>
+            inOwnTab(() =>
+              at ? clickAt(at, command.directLinks === true, command.expect, command.sig) : click(ref, command.directLinks === true),
+            ),
           );
         }
         case "locate":
@@ -1711,9 +2031,9 @@ export function installPageAgent(): PageAgent {
         case "select":
           return inOwnTab(() => choose(ref, String(command.value ?? "")));
         case "scroll":
-          return scrollPage(String(command.direction ?? "down"), ref || undefined);
+          return scrollPage(String(command.direction ?? "down"), ref || undefined, command.within === true);
         case "press":
-          return inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined));
+          return answering(command, () => inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined)));
         case "mask":
           return mask(command.on === true);
         default:
@@ -1754,7 +2074,7 @@ export function installPageAgent(): PageAgent {
       height: window.innerHeight,
       scrollX: Math.round(window.scrollX),
       scrollY: Math.round(window.scrollY),
-      scrolls,
+      scrolls: scrollCount,
       doc: refOf(document.documentElement),
     };
   }

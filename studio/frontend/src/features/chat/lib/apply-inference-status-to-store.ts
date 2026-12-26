@@ -25,6 +25,7 @@ import {
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
 import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
+import { recommendedSampling } from "./sampling-memory";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
 import {
@@ -54,7 +55,7 @@ import {
   type LoadModelResponse,
   isMultimodalResponse,
 } from "../types/api";
-import type { ChatModelRow } from "../types/runtime";
+import { type ChatModelRow, DEFAULT_INFERENCE_PARAMS } from "../types/runtime";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { sameGpuSelection } from "@/hooks/gpu-selection";
@@ -116,6 +117,7 @@ export function loadedModelState(resp: LoadModelResponse) {
   const tensorParallel = resp.tensor_parallel ?? false;
   const disableVision = resp.disable_vision ?? false;
   return {
+    loadedSampling: recommendedSampling(resp.inference, DEFAULT_INFERENCE_PARAMS),
     ...loadedContextFields(resp),
     supportsReasoning: resp.supports_reasoning ?? false,
     reasoningAlwaysOn: resp.reasoning_always_on ?? false,
@@ -575,6 +577,9 @@ export function applyActiveModelStatusToStore(
           ? pinnedThinking
           : useChatRuntimeStore.getState().reasoningEnabled
       : true,
+    ...(status.inference && {
+      loadedSampling: recommendedSampling(status.inference, DEFAULT_INFERENCE_PARAMS),
+    }),
     ...loadedContextFields(status),
     ...(status.is_gguf
       ? {}

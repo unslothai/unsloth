@@ -24,16 +24,21 @@ INSTALL_PY = STUDIO_DIR / "install_python_stack.py"
 
 DATA_COLLATORS = DATASETS_DIR / "data_collators.py"
 CHAT_TEMPLATES = DATASETS_DIR / "chat_templates.py"
-FORMAT_DETECTION = DATASETS_DIR / "format_detection.py"
-MODEL_MAPPINGS = DATASETS_DIR / "model_mappings.py"
-VLM_PROCESSING = DATASETS_DIR / "vlm_processing.py"
-ITERABLE = DATASETS_DIR / "iterable.py"
-CELLS = DATASETS_DIR / "cells.py"
 HARDWARE_PY = HARDWARE_DIR / "hardware.py"
 
 STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
 sys.path.insert(0, str(STUDIO_DIR))
+
+# Relative imports resolve under a fake 'shipped' package; stubs in sys.modules shadow the real files.
+_AS_PACKAGE = f"""
+__package__ = "shipped"
+sys.modules["shipped"] = types.ModuleType("shipped")
+sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
+for _name in ("format_detection", "model_mappings", "iterable"):
+    if _name in sys.modules:
+        sys.modules["shipped." + _name] = sys.modules[_name]
+"""
 
 
 def _venv_python(venv_dir: Path) -> Path:
@@ -189,13 +194,11 @@ class TestBeforeAfterImportChain:
             mm.MODEL_TO_TEMPLATE_MAPPER = {{}}
             sys.modules['model_mappings'] = mm
             source = open({str(before_file)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
             exec(source)
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE chat_templates.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_data_collators_crashes(self, no_torch_venv, sandbox_dir):
         """BEFORE: data_collators.py with top-level 'import torch' crashes."""
@@ -214,7 +217,7 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE data_collators.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_full_import_chain_crashes(self, no_torch_venv, sandbox_dir):
         """BEFORE: full utils/datasets/ package with top-level torch imports crashes."""
@@ -224,9 +227,8 @@ class TestBeforeAfterImportChain:
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        shutil.copy2(FORMAT_DETECTION, pkg_dir / "format_detection.py")
-        shutil.copy2(MODEL_MAPPINGS, pkg_dir / "model_mappings.py")
-        shutil.copy2(VLM_PROCESSING, pkg_dir / "vlm_processing.py")
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         dc_source = DATA_COLLATORS.read_text(encoding = "utf-8")
         (pkg_dir / "data_collators.py").write_text(
@@ -256,7 +258,7 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE full import chain should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_after_chat_templates_imports(self, no_torch_venv):
         """AFTER: PR branch chat_templates.py imports fine without torch."""
@@ -275,13 +277,7 @@ class TestBeforeAfterImportChain:
             it.is_streaming_dataset = lambda *a, **k: False
             sys.modules['iterable'] = it
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            # cells.py is stdlib-only, so the exec sites import the real module
-            # rather than another stub: the suite checks what actually ships.
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
             exec(source)
             print("OK")
         """)
@@ -315,17 +311,8 @@ class TestBeforeAfterImportChain:
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        for src in [
-            FORMAT_DETECTION,
-            MODEL_MAPPINGS,
-            VLM_PROCESSING,
-            DATA_COLLATORS,
-            CHAT_TEMPLATES,
-            ITERABLE,
-            CELLS,
-        ]:
-            if src.exists():
-                shutil.copy2(src, pkg_dir / src.name)
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         (pkg_dir / "__init__.py").write_text(
             textwrap.dedent("""\
@@ -431,11 +418,8 @@ class TestDataclassInstantiation:
             sys.modules['iterable'] = it
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
             assert 'Instruction' in ns['DEFAULT_ALPACA_TEMPLATE']
             print("OK")
@@ -548,11 +532,8 @@ class TestEdgeCasesBrokenTorch:
 
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
 
             # Import succeeds -- this is the fix

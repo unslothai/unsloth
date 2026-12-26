@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Optional
 
 # The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
@@ -18,6 +20,8 @@ from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
 
 logger = get_logger(__name__)
+
+_REPO_ID_RE = re.compile(r"\w[\w.-]{0,99}/\w[\w.-]{0,99}")
 
 # the image family whose pipeline loads a separate encoder repo its own directory cannot hold
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
@@ -215,7 +219,34 @@ def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def plan_gpu_ordinal() -> Optional[int]:
+def _pick_card_rule(
+    owner: Optional[str],
+    pick: Optional[MediaModelPick],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    if pick is None:
+        return {}
+    from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
+
+    try:
+        pick = normalized_pick(pick)
+        if not auto_cuda_ranking_possible():
+            return {}
+        if owner == VIDEO:
+            from core.inference.video import _detect_load_family
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None, pick.model_id)
+        else:
+            fam = detected_image_family(pick)
+    except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
+        return {}
+    if settings:
+        pick = SimpleNamespace(**vars(pick), **settings)
+    return card_rule(pick, fam) if fam is not None else {}
+
+
+def plan_gpu_ordinal(
+    owner: Optional[str] = None, pick: Optional[MediaModelPick] = None
+) -> Optional[int]:
     """The card the load route ranks for itself, since automatic precision can differ per card."""
     pinned, ordinal = planned_gpu_ordinal()
     if pinned:
@@ -224,32 +255,67 @@ def plan_gpu_ordinal() -> Optional[int]:
     from core.inference.diffusion_memory import upcoming_load_budget
 
     with upcoming_load_budget():
-        return auto_cuda_ordinal_for_load()
+        return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ordinal() -> Optional[int]:
-    """The one ordinal a catalog refresh plans every pick against, ranked once unless the cards are identical.
-
-    Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh plans against the current device as it always did instead of re-ranking per pick.
-    """
+def catalog_gpu_ranker(
+    settings: Optional[dict[str, Any]] = None,
+) -> Callable[[str, Optional[MediaModelPick]], Optional[int]]:
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
     pinned, ordinal = planned_gpu_ordinal()
-    if pinned:
-        return ordinal
-    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.diffusion_device import (
+        auto_cuda_ordinal_for_load,
+        auto_cuda_ranking_possible,
+    )
+    from core.inference.diffusion_memory import upcoming_load_budget
 
-    if not auto_cuda_ranking_possible():
-        return None
+    if pinned or not auto_cuda_ranking_possible():
+        return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
         # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
-            return None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks once, like mixed cards
+            return lambda _owner, _pick: None
+    except Exception:  # noqa: BLE001
         pass
-    return plan_gpu_ordinal()
+    ranked: dict[tuple, Optional[int]] = {}
+
+    def rank(owner: str, pick: Optional[MediaModelPick]) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick, settings)
+        key = tuple(sorted(rule.items()))
+        if key not in ranked:
+            with upcoming_load_budget():
+                # Quiet: a list asks about many models and loads none.
+                ranked[key] = auto_cuda_ordinal_for_load(**rule, quiet = True)
+        return ranked[key]
+
+    return rank
+
+
+def load_cards(
+    owner: str,
+    models: list[str],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict:
+    """Automatic-load card, as ``/api/system`` numbers it: ``card`` for unknown size, ``cards`` for rows elsewhere."""
+    from core.inference.diffusion_device import physical_gpu_id_for_ordinal
+    from utils.hardware import hardware as hw
+
+    if hw.IS_ROCM or not hw._cuda_order_matches_smi():
+        return {"card": None, "cards": {}}
+    rank = catalog_gpu_ranker(settings)
+    card = physical_gpu_id_for_ordinal(rank(owner, None) or 0)
+    cards: dict[str, int] = {}
+    for repo in models if card is not None else ():
+        if not _REPO_ID_RE.fullmatch(repo):
+            continue
+        file = f"{repo.split('/')[-1]}-Q4_K_M.gguf" if repo.lower().endswith("-gguf") else None
+        index = physical_gpu_id_for_ordinal(rank(owner, MediaModelPick(repo, repo, file)) or 0)
+        if index is not None and index != card:
+            cards[repo] = index
+    return {"card": card, "cards": cards}
 
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
@@ -501,7 +567,7 @@ def missing_download_bytes(
         if local_pipeline:
             return 0
     try:
-        ordinal = plan_gpu_ordinal()
+        ordinal = plan_gpu_ordinal(owner, pick)
         plans = [
             planner.download_plan(
                 target.model_path,
@@ -546,5 +612,6 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
-    "catalog_gpu_ordinal",
+    "catalog_gpu_ranker",
+    "load_cards",
 ]

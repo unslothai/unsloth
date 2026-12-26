@@ -93,6 +93,16 @@ function currentDatabase() {
 	}
 	return database;
 }
+/** WebKit drops a stored picture's bytes when its row is written again, so there the app holds its own copy. */
+async function ownCopy(stored: unknown): Promise<Blob | null> {
+	if (!(stored instanceof Blob)) return null;
+	const agent = typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
+	if (!/AppleWebKit/.test(agent) || /Chrom(e|ium)\//.test(agent)) return stored;
+	return stored.arrayBuffer().then(
+		(bytes) => new Blob([bytes], { type: stored.type }),
+		() => stored,
+	);
+}
 export function hydrateBackground(): Promise<void> {
 	const db = currentDatabase();
 	if (!hydration) {
@@ -100,12 +110,10 @@ export function hydrateBackground(): Promise<void> {
 		hydration = db
 			.table("backgrounds")
 			.get("current")
-			.then((row) => {
+			.then(async (row) => {
+				const blob = await ownCopy(row?.value?.blob);
 				if (ticket !== revision) return;
-				committed =
-					row?.value?.blob instanceof Blob
-						? { ...sanitizeAdjustments(row.value), blob: row.value.blob }
-						: null;
+				committed = blob ? { ...sanitizeAdjustments(row.value), blob } : null;
 				committedSha =
 					committed && typeof row?.sha256 === "string" ? row.sha256 : null;
 				useBackgroundStore.setState({ value: committed, ready: true });

@@ -94,11 +94,15 @@ function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   });
 }
 
+function nameOf(id: string): string {
+  return npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
+}
+
 export async function cancelNpuDownload(id: string): Promise<void> {
   try {
     await cancelNpuModelDownload(id);
   } catch (error) {
-    toast.error(`Could not cancel ${id}`, {
+    toast.error(`Could not cancel ${nameOf(id)}`, {
       description: error instanceof Error ? error.message : String(error),
     });
   }
@@ -164,9 +168,7 @@ export function followNpuDownload(
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
-      const name =
-        npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
-      toast.error(`Could not download ${name}`, { description });
+      toast.error(`Could not download ${nameOf(id)}`, { description });
       return false;
     };
     let stalledReconnects = 0;

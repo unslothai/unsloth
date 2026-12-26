@@ -19,12 +19,6 @@ let inFlight: Promise<void> | null = null;
 /** 404 means no fraction ever; without this an older backend is retried per card. */
 let routeAbsent = false;
 
-export function __resetVramBudgetFractionCache(): void {
-  cachedFraction = null;
-  inFlight = null;
-  routeAbsent = false;
-}
-
 function ensureLoaded(): Promise<void> {
   if (cachedFraction !== null || routeAbsent) return Promise.resolve();
   if (inFlight) return inFlight;

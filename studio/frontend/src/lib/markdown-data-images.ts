@@ -10,6 +10,7 @@
 import type { Element, Root, RootContent } from "hast";
 import type { Pluggable, Plugin } from "unified";
 import { defaultRehypePlugins } from "streamdown";
+import { rehypeContentPosition } from "./rehype-content-position.ts";
 
 interface SanitizeSchema {
   tagNames?: string[];
@@ -194,6 +195,7 @@ function literalTagPipeline(
     ],
     ...beforeHarden,
     harden,
+    rehypeContentPosition,
   ];
 }
 

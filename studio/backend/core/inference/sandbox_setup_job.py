@@ -111,7 +111,12 @@ def _invalidate() -> None:
 
 
 def pkexec_script(steps) -> str:
-    return "set -e\n" + "\n".join(shlex.join(list(step)) for step in steps) + "\n"
+    lines = [
+        shlex.join(list(step))
+        + (" || true" if sandbox_setup_plan.refreshes_package_lists(step) else "")
+        for step in steps
+    ]
+    return "set -e\n" + "\n".join(lines) + "\n"
 
 
 def _commands(
@@ -184,7 +189,10 @@ def _outcome(job: SetupJob, argv: list[str], code: int | None, lines: list[str])
         and "--prepare-host" not in argv
         and code == _RUNTIME_IN_USE
     ):
-        job.note = "A running Python or Terminal call is using the runtime; try again once it ends."
+        job.note = (
+            "A running Python or Terminal call, or a virus scanner, is using the files; "
+            "try again in a minute."
+        )
     return "failed"
 
 
@@ -207,6 +215,12 @@ def _run(
         if "--prepare-host" in argv:
             job.steps = _prepared_steps(lines)
         state = _outcome(job, argv, code, lines)
+        if (
+            state != "succeeded"
+            and not job.note
+            and sandbox_setup_plan.refreshes_package_lists(argv)
+        ):
+            state = "succeeded"
         if state != "succeeded":
             break
     job.output_tail = list(tail)

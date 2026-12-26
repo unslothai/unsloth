@@ -364,9 +364,9 @@ class TestAHostedOptionalIsActuallyInstalled:
         return calls
 
     def test_a_hosted_optional_is_installed(self, ips, monkeypatch):
-        calls = self._calls(ips, monkeypatch, {"hf-transfer": "0.1.9"})
+        calls = self._calls(ips, monkeypatch, {"sqlite-vec": "0.1.9"})
         assert len(calls) == 1, calls
-        assert "hf-transfer==0.1.9" in calls[0], "a bare name installs whatever is hosted"
+        assert "sqlite-vec==0.1.9" in calls[0], "a bare name installs whatever is hosted"
         assert "--no-deps" in calls[0], "resolving here could walk torch off the CUDA build"
 
     def test_nothing_is_installed_without_a_hosted_wheel(self, ips, monkeypatch):
@@ -383,7 +383,7 @@ class TestAHostedOptionalIsActuallyInstalled:
 
     def test_a_failed_optional_does_not_fail_the_install(self, ips, monkeypatch):
         """It is an optional feature: off is where it already was."""
-        self._calls(ips, monkeypatch, {"hf-transfer": "0.1.9"}, install_ok = False)
+        self._calls(ips, monkeypatch, {"sqlite-vec": "0.1.9"}, install_ok = False)
 
     def test_a_wheel_below_the_declared_floor_is_not_installed(self, ips, wheelhouse):
         """xformers>=0.0.22.post7 is what pyproject.toml asks for; 0.0.20 satisfies nobody."""

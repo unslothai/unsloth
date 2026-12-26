@@ -201,7 +201,7 @@ test("the page queues on submit, cancels by id and resumes the queue on mount", 
   assert.match(page, /startGenPoll\(accepted\.video_id \?\? null\);/);
   assert.match(page, /const queued = oldestQueuedVideo\(await getQueue\(\)\);/);
   assert.match(page, /if \(next\.kind === "started"\) \{\s*startGenPoll\(job\.videoId\);/);
-  assert.match(page, /queuedVideoLabel\(queuedVideo\.position, queuedVideo\.etaSeconds\)/);
+  assert.match(page, /queuedVideoLabel\(queued\.position, queued\.etaSeconds\)[\s\S]*<GenerateProgressStatus\s+progress=\{genProgress\}\s+queued=\{queuedVideo\}/);
 });
 
 test("Generate waits for tab recovery, and stale probes cannot change the current view", () => {

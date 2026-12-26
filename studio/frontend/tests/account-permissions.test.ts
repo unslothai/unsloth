@@ -4,6 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { openingTag } from "./helpers/tsx-ast.ts";
+import ts from "./helpers/typescript.mjs";
 import {
   loadWithStubs,
   stubJsxRuntime,
@@ -22,6 +25,7 @@ function permissionUi(
   loginMode = "multi",
   capability: Capability = null,
   sandboxLevel = "high",
+  project: Record<string, unknown> | null = null,
 ) {
   const accountSession = loadWithStubs<{
     useFullAccessAllowed: () => boolean;
@@ -124,6 +128,10 @@ function permissionUi(
       "@/components/ui/alert-dialog": { AlertDialog: "AlertDialog" },
       "@/components/ui/button": { Button: "Button" },
       "@/components/ui/switch": { Switch: "Switch" },
+      "./chat-project-scope": { useChatProjectScope: () => (project ? "p1" : null) },
+      "./hooks/use-chat-projects": {
+        useChatProjects: () => ({ projects: project ? [{ id: "p1", ...project }] : [] }),
+      },
       "./sandbox-level": loadWithStubs(
         new URL("../src/features/chat/sandbox-level.ts", import.meta.url),
         {},
@@ -278,6 +286,59 @@ for (const [name, capability, level, mode, active, disabled] of [
     assert.equal(picker.level("high").props.disabled, disabled);
   });
 }
+
+for (const [name, project, off] of [
+  ["no project", null, false],
+  ["Unsloth's own folder", { workingFolder: null }, false],
+  ["a picked folder", { workingFolder: "/work/app", sandboxWorkingFolder: false }, true],
+  ["a picked folder that keeps the sandbox", { workingFolder: "/work/app", sandboxWorkingFolder: true }, false],
+] as const) {
+  test(`the High level says where it is off: ${name}`, () => {
+    const ui = permissionUi(true, "auto", "single", OS_SANDBOX, "high", project);
+    const picker = sandboxPicker(ui);
+    const text = `settings.sandbox.${off ? "levelHighFolderShort" : "levelHighShort"}`;
+    const described = (row: StubElement) => {
+      const [column] = row.props.children as [StubElement];
+      return (column.props.children as StubElement[])[1].props.children;
+    };
+    assert.equal(described(picker.level("high")), text);
+    assert.equal(described(picker.level("low")), "settings.sandbox.levelLowShort");
+    // What a screen reader reads on the closed menu.
+    assert.equal((picker.chip.props.children as StubElement[])[3].props.children, text);
+    assert.equal(picker.active, "high"); // the setting itself does not change
+  });
+}
+
+test("the permission menus outside the chat runtime get the chat's project too", () => {
+  const path = "features/chat/chat-page.tsx";
+  const page = ts.createSourceFile(path, readSrc(path), ts.ScriptTarget.Latest, true);
+  const tagName = (node: ts.Node) => openingTag(node)?.tagName.getText(page);
+  const attribute = (node: ts.Node, name: string) =>
+    openingTag(node)
+      ?.attributes.properties.find((entry) => entry.name?.getText(page) === name)
+      ?.getText(page);
+  const scopeOf = (node: ts.Node): string | undefined => {
+    for (let at = node.parent; at; at = at.parent) {
+      if (tagName(at) === "ChatProjectScopeContext.Provider") return attribute(at, "value");
+    }
+  };
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (tagName(node) === "ChatSettingsPanel") found.push(`run settings ${scopeOf(node)}`);
+    if (ts.isJsxExpression(node) && node.expression?.getText(page) === "composer") {
+      found.push(`compare composer ${scopeOf(node)}`);
+    }
+    if (tagName(node) === "CompareShell") found.push(`compare ${attribute(node, "projectId")}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(page);
+  assert.deepEqual(found, [
+    "compare composer value={projectId ?? null}",
+    "compare projectId={projectId}",
+    "compare projectId={projectId}",
+    "run settings value={view.projectId ?? null}",
+  ]);
+});
 
 test("under Full access, Disabled is ticked and picking it or a locked level changes nothing", async () => {
   const ui = permissionUi(true, "full", "single", OS_SANDBOX, "high");

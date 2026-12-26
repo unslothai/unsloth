@@ -28,7 +28,12 @@ CONSTRAINTS = SINGLE_ENV / "constraints.txt"
 DARWIN_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64.txt"
 
 # uv never installs FROM these, so they are exempt; overrides can still silently widen the pair.
-NON_INSTALLING = {"constraints.txt", "overrides-darwin-arm64.txt", "overrides.txt"}
+NON_INSTALLING = {
+    "constraints.txt",
+    "overrides-darwin-arm64.txt",
+    "overrides-win32.txt",
+    "overrides.txt",
+}
 
 # Keyed by version so a pin bump fails here until the new window is confirmed.
 DECLARED_TOKENIZERS_WINDOW = {

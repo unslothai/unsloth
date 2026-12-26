@@ -9,6 +9,7 @@ No torch / transformers import at module level: the MLX branch of `unsloth/__ini
 import functools
 import importlib.util
 import os
+import sys
 
 __all__ = [
     "is_gguf_path",
@@ -193,6 +194,17 @@ def refuse_gguf_fast_inference(model_name, gguf_file, fast_inference):
     )
 
 
+def _gpu_loader_utils():
+    """loader_utils if the GPU loader is in use, else None. Never imported here: the CPU loader works without Triton."""
+    module = sys.modules.get("unsloth.models.loader_utils")
+    return module if hasattr(module, "_share_transformers_model_info") else None
+
+
+def _known_repo_files(repo_id, revision, token):
+    utils = _gpu_loader_utils()
+    return None if utils is None else utils._load_repo_files(repo_id, revision, token)
+
+
 def has_tokenizer_files(
     model_name,
     revision = None,
@@ -215,7 +227,11 @@ def has_tokenizer_files(
     if not offline:
         try:
             from huggingface_hub import HfApi
-            files = set(HfApi().list_repo_files(model_name, revision = revision, token = token))
+
+            files = _known_repo_files(model_name, revision, token)
+            if files is None:
+                files = HfApi().list_repo_files(model_name, revision = revision, token = token)
+            files = set(files)
             return any(n.replace(os.sep, "/") in files for n in names)
         except Exception:
             pass
@@ -269,6 +285,14 @@ def _adapter_config(
     try:
         if not local:
             from huggingface_hub import hf_hub_download
+
+            utils = _gpu_loader_utils()
+            if utils is not None:
+                revision = utils._confirmed_revision(
+                    model_name, revision, token, local_files_only, cache_dir
+                )
+                if utils._cached_as_missing(model_name, filename, revision, cache_dir):
+                    return None, local
             path = hf_hub_download(
                 model_name,
                 filename,
@@ -411,7 +435,9 @@ def gguf_only_base_hint(
                 files += [os.path.relpath(os.path.join(root, f), folder) for f in names]
         else:
             from huggingface_hub import HfApi
-            files = HfApi().list_repo_files(base, token = token, revision = base_revision)
+            files = _known_repo_files(base, base_revision, token)
+            if files is None:
+                files = HfApi().list_repo_files(base, token = token, revision = base_revision)
     except Exception:
         return None
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
@@ -506,6 +532,8 @@ def _gguf_tokenizer_scope(
             gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
         )
         scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+        # Both transformers readers and the overrides above ask for the metadata: parse it once, arrays whole.
+        scope.enter_context(gguf_packed._gguf_metadata_memo())
     except Exception:
         pass
     return scope

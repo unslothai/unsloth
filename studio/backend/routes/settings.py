@@ -1648,6 +1648,7 @@ def update_hugging_face_cache(
 @_owner_settings_router.get("/caches", response_model = CacheInventoryResponse)
 async def get_caches(
     refresh: bool = False,
+    group: Optional[Literal["packages", "compile", "models"]] = None,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> CacheInventoryResponse:
@@ -1658,11 +1659,14 @@ async def get_caches(
     It is the interactive button, and a walk of a large hub or triton cache is
     seconds of stat calls in the shared executor with no memo in front of it, so
     only a UI session may ask for one. A plain read stays open to an API key.
+
+    ``group`` narrows ``refresh`` to one group of caches: after a model or
+    dataset changed, only ``models`` can have a new size.
     """
     if refresh:
         require_ui_session(via_api_key)
     # Cold walks of a large hub or triton cache take seconds, so this runs off the event loop.
-    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh)
+    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh, group = group)
     return CacheInventoryResponse(**inventory)
 
 
@@ -5938,6 +5942,12 @@ class GlobalSystemPromptPayload(BaseModel):
     systemVariables: Optional[str] = None
 
 
+class CharacterPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    exampleDialogue: Optional[Literal["always", "never"]] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5948,6 +5958,7 @@ class ClientPreferencesPayload(BaseModel):
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
     globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+    characters: Optional[CharacterPrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):

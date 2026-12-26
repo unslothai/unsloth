@@ -103,11 +103,11 @@ test("a ChatGPT export keeps the branch the user last saw, with its tool calls",
 const marker = (kind: string, ...fields: unknown[]) =>
   `\ue200${[kind, ...fields.map((field) => (typeof field === "string" ? field : JSON.stringify(field)))].join("\ue202")}\ue201`;
 
-const chatGPTAnswer = (text: string) => {
+const chatGPTAnswer = (text: string, content_references?: unknown[]) => {
   const record = serviceExportToRecord({
     title: "Trip",
     current_node: "a",
-    mapping: { a: node("a", null, { author: { role: "assistant" }, content: { content_type: "text", parts: [text] } }) },
+    mapping: { a: node("a", null, { author: { role: "assistant" }, metadata: { content_references }, content: { content_type: "text", parts: [text] } }) },
   });
   const [{ content }] = record?.messages as [{ content: { text: string }[] }];
   return content[0].text;
@@ -180,6 +180,69 @@ test("ChatGPT markers with nothing to show, or that cannot be read, are still le
     marker("memcite"),
   ];
   assert.equal(chatGPTAnswer(`Before${dropped.join("")} after.`), "Before after.");
+});
+
+// The first ref belongs to the item, the next ones to its supporting websites.
+const cited = (...pages: [string, string][]) => ({
+  type: "grouped_webpages",
+  items: [
+    {
+      url: pages[0][1],
+      supporting_websites: pages.slice(1).map(([, url]) => ({ url })),
+      refs: pages.map(([page]) => {
+        const [, turn, ref_type, index] = /^turn(\d+)([a-z]+)(\d+)$/.exec(page) as RegExpExecArray;
+        return { turn_index: Number(turn), ref_type, ref_index: Number(index) };
+      }),
+    },
+  ],
+});
+const cite = (...pages: string[]) => marker("cite", ...pages);
+const corner = "[corner.example](<https://www.corner.example/prices>)";
+const paper = "[b.example](<https://b.example/a_(b)%7Cc>)";
+const sources = [
+  cited(["turn0search1", "https://www.corner.example/prices"], ["turn0news19", "https://b.example/a_(b)|c"]),
+  cited(["turn1view0", "https://b.example/a_(b)|c"]),
+  cited(["turn0search7", "javascript:alert(1)"]),
+];
+
+test("a ChatGPT web answer keeps its links where it cited them", () => {
+  assert.equal(chatGPTAnswer(`Done. ${cite("turn0search1", "turn0news19")}`, sources), `Done. (${corner}, ${paper})`);
+  assert.equal(
+    chatGPTAnswer(`It costs 12 euros ${cite("turn0search1")}, today.${cite("turn1view0L4-L9")}\nBye.`, sources),
+    `It costs 12 euros (${corner}), today. (${paper})\nBye.`,
+  );
+  assert.equal(chatGPTAnswer(`Done ${cite("turn9search9")}here.`, sources), "Done here.");
+  assert.equal(chatGPTAnswer(`Done ${cite("turn0search7")}here.`, sources), "Done here.");
+  assert.equal(
+    chatGPTAnswer(`- Cafe ($$) ${cite("turn0search1")}\n- Bistro ($$) ${cite("turn0news19")}`, sources),
+    `- Cafe ($$) (${corner})\n- Bistro ($$) (${paper})`,
+  );
+});
+
+test("a ChatGPT link never lands inside code or another link", () => {
+  const answer = (text: string) => chatGPTAnswer(text, sources);
+  const mark = cite("turn0search1");
+  assert.equal(answer(`$$\nx = 2\n$$ ${mark}\nDone.`), `$$\nx = 2\n$$ \n\n(${corner})\nDone.`);
+  assert.equal(answer(`\`\`\`bash\nnpm i ${mark}\n\`\`\`\nDone.`), `\`\`\`bash\nnpm i \n\`\`\`\n\n(${corner})\nDone.`);
+  assert.equal(
+    answer(`1. Run:\n   ~~~\n   npm i\n   ~~~ ${mark}\n2. Then:\n   ~~~\n   npm t${cite("turn1view0")}\n   ~~~\n3. Done.`),
+    `1. Run:\n   ~~~\n   npm i\n   ~~~\n   (${corner})\n2. Then:\n   ~~~\n   npm t\n   ~~~\n   \n   (${paper})\n3. Done.`,
+  );
+  assert.equal(answer(`Run \`npm i${mark}\` now.`), `Run \`npm i\` (${corner}) now.`);
+  assert.equal(answer(`See [the docs${mark}](https://c.example) first.`), `See [the docs](https://c.example) (${corner}) first.`);
+  assert.equal(answer(`So:\n\`\`\`bash\nnpm i ${mark}`), "So:\n```bash\nnpm i");
+});
+
+test("a ChatGPT answer links a page once in a paragraph or table row", () => {
+  const [shop, both] = [cite("turn0search1"), cite("turn0search1", "turn0news19")];
+  assert.equal(
+    chatGPTAnswer(`- One ${shop}\n- Two ${shop}\n- Three ${both}\n\nAgain. ${shop} ${shop}`, sources),
+    `- One (${corner})\n- Two \n- Three (${paper})\n\nAgain. (${corner})`,
+  );
+  assert.equal(
+    chatGPTAnswer(`| Shop | Source |\n|---|---|\n| A | ${shop} |\n| B | ${shop} |\n| C | 12 | ${shop}`, sources),
+    `| Shop | Source |\n|---|---|\n| A | (${corner}) |\n| B | (${corner}) |\n| C | 12 (${corner}) |`,
+  );
 });
 
 test("a ChatGPT tool call keeps its arguments when a link in them has markdown in its name", () => {

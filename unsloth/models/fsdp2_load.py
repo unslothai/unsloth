@@ -819,11 +819,17 @@ def fsdp2_sharded_load_requested():
         "on",
     ):
         return False
+    if _expert_parallel_load():
+        return False
     try:
         from .fsdp2_native import native_fsdp2_requested
         return bool(native_fsdp2_requested())
     except Exception:
         return False
+
+
+def _expert_parallel_load():
+    return os.environ.get("UNSLOTH_EP_SIZE", "").strip() not in ("", "0", "1")
 
 
 def _auto_sharded_load():
@@ -835,6 +841,8 @@ def _auto_sharded_load():
         "no",
         "off",
     ):
+        return False
+    if _expert_parallel_load():
         return False
     try:
         from .fsdp2_native import native_fsdp2_requested

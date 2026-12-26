@@ -1032,3 +1032,12 @@ def test_a_link_swapped_in_after_the_checks_is_not_read(workspace, monkeypatch, 
     else:
         assert b"secret" not in __import__("base64").b64decode(request["data"])
         pytest.fail("a swapped link was opened")
+
+
+def test_a_direction_given_with_a_ref_scrolls_around_it():
+    def request(arguments):
+        return browser_agent._validated_request("browser_scroll", arguments, None)
+
+    assert request({"ref": "r3"})["within"] is False
+    assert request({"ref": "r3", "direction": "down"})["within"] is True
+    assert "within" not in request({"direction": "down"})

@@ -7,6 +7,7 @@ import {
   announceProjectSourcesUpdated,
   getJob,
   invalidateProjectSources,
+  isRagClientError,
   uploadProjectDocument,
 } from "./rag-api";
 
@@ -85,6 +86,29 @@ export async function watchIngestion(
     announceProjectSourcesUpdated(projectId);
     return;
   }
+}
+
+async function finishedJob(jobId: string): Promise<IndexJob | null> {
+  for (;;) {
+    try {
+      const job = await getJob(jobId);
+      if (terminalJobStatus(job.status)) return job;
+    } catch (error) {
+      if (isRagClientError(error)) return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, INGEST_POLL_MS));
+  }
+}
+
+export async function failedIngestions(
+  filenames: Record<string, string>,
+): Promise<string[]> {
+  const failed: string[] = [];
+  for (const [jobId, filename] of Object.entries(filenames)) {
+    const job = await finishedJob(jobId);
+    if (job?.status === "failed") failed.push(`${filename}: ${job.error}`);
+  }
+  return failed;
 }
 
 export async function saveMarkdownAsProjectSource(

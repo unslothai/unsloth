@@ -25,7 +25,7 @@ The contract now, for every workflow that runs on pushes to main:
   2. ``cancel-in-progress`` is false on main, so a run that has started always finishes
      (it is the one saving the main-branch caches, among other things).
   3. The event is in the group, so a nightly or a dispatch on main is never replaced by a
-     push, and the reverse.
+     push, and the reverse. ONE_SLOT_FOR_EVERY_EVENT names the exceptions.
   4. On a pull request two pushes share a group, so the newer push supersedes the older.
 
 Per-commit groups remain only where named below, with the reason.
@@ -44,6 +44,10 @@ QUOTA_BOUND = frozenset({"kaggle-t4-notebook-ci.yml", "kaggle-t4-studio-gpu-ci.y
 
 # Per-commit main groups need a reason here; empty since codeql.yml stopped running on main.
 PER_COMMIT_ALLOWED = frozenset()
+
+# Its runs must finish in order (GitHub keeps the snapshot submitted last), and each one builds the
+# tips of main and pip whatever started it, so a push that replaces a pending nightly does its work.
+ONE_SLOT_FOR_EVERY_EVENT = frozenset({"dependency-snapshot.yml"})
 
 # Main-run claims are false for shared-group workflows: the next push replaces a PENDING run.
 CLAIMS_PROTECTION = re.compile(
@@ -197,6 +201,8 @@ def test_a_push_never_replaces_a_nightly_or_a_dispatch_on_main():
     """The event is in the group, so runs of different kinds on main keep their own slot."""
     offenders = {}
     for name, document in _coalescing().items():
+        if name in ONE_SLOT_FOR_EVERY_EVENT:
+            continue
         triggers = document.get(True) or document.get("on") or {}
         group = _group(document)
         push = _render(group, ref = MAIN, sha = "a" * 40, event_name = "push")
@@ -210,6 +216,37 @@ def test_a_push_never_replaces_a_nightly_or_a_dispatch_on_main():
         f"{offenders} share the push group on main with another trigger, so a merge burst "
         f"replaces a pending nightly or dispatch. Put ${{{{ github.event_name }}}} in the group."
     )
+
+
+# GitHub reads `a || b && c` as `a || (b && c)`, so in this repo such an `if` is true for every event.
+ALWAYS_HERE = "github.repository == 'unslothai/unsloth' || "
+
+
+def _reads_the_event(document: dict) -> list[str]:
+    """What makes a run's work depend on its trigger: the event's ref, commit, name or payload."""
+    found = []
+    parts = [{"env": document.get("env")}]
+    for job in document["jobs"].values():
+        always = str(job.get("if", "")).startswith(ALWAYS_HERE)
+        parts.append({key: value for key, value in job.items() if not (key == "if" and always)})
+        for step in job["steps"]:
+            if "actions/checkout@" in step.get("uses", "") and not step.get("with", {}).get("ref"):
+                found.append("a checkout without ref")
+    return found + re.findall(
+        r"\bgithub\.(?:event(?!\.repository\b)[\w.]*|(?:sha|ref|ref_name|head_ref)\b)"
+        r"|\binputs\.\w+|\bGITHUB_(?:EVENT|SHA|REF)\w*",
+        yaml.safe_dump(parts, width = 10_000),
+    )
+
+
+def test_a_workflow_with_one_slot_does_the_same_work_for_every_event():
+    """Otherwise the run that replaces a nightly or a dispatch would not do its work."""
+    documents = _documents()
+    for name in ONE_SLOT_FOR_EVERY_EVENT:
+        assert not _reads_the_event(documents[name]), (
+            f"{name} no longer does the same work for every trigger: {_reads_the_event(documents[name])}. "
+            f"Take it out of ONE_SLOT_FOR_EVERY_EVENT and put github.event_name in its group."
+        )
 
 
 def test_the_per_commit_allowance_still_names_workflows_that_exist():

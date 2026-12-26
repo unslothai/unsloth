@@ -17,7 +17,7 @@ const textOnly = (el: HTMLElement) =>
 
 // Beside the pinned strip the panel's glass is the strip's, so its lens reads the strip.
 const STRIP_PANEL =
-  'html[data-glass][data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready]:not(.webkit-legacy-compositor) aside[data-slot="chat-settings-panel"]';
+  'html[data-glass][data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready]:not(.webkit-legacy-compositor) aside[data-chat-settings-layout="docked"]';
 const glassSource = (host: HTMLElement): HTMLElement =>
   (host.matches(STRIP_PANEL) &&
     document.querySelector<HTMLElement>('[data-slot="sidebar-container"][data-windows-glass-frame]')) ||

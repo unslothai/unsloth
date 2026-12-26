@@ -8,10 +8,40 @@ from __future__ import annotations
 
 import secrets
 import threading
+from collections import OrderedDict
 from typing import Any, Optional
 
 _lock = threading.Lock()
 _pending: dict[str, dict] = {}
+_MAX_CHATS = 256
+_points: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+
+
+def _chat_points(account_id: str, session_id: Optional[str]) -> dict:
+    key = (account_id or "", session_id or "")
+    found = _points.setdefault(key, {"grid": False, "shot": None})
+    _points.move_to_end(key)
+    while len(_points) > _MAX_CHATS:
+        _points.popitem(last = False)
+    return found
+
+
+def set_point_grid(account_id: str, session_id: Optional[str], grid: bool) -> None:
+    with _lock:
+        _chat_points(account_id, session_id)["grid"] = grid
+
+
+def note_screenshot(
+    account_id: str, session_id: Optional[str], size: Optional[tuple[int, int]]
+) -> None:
+    with _lock:
+        _chat_points(account_id, session_id)["shot"] = size
+
+
+def points_of(account_id: str, session_id: Optional[str]) -> tuple[bool, Optional[tuple[int, int]]]:
+    with _lock:
+        found = _chat_points(account_id, session_id)
+        return found["grid"], found["shot"]
 
 
 def new_action_id() -> str:

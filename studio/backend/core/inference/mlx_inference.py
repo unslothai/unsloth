@@ -27,6 +27,7 @@ from core.inference.lfm3_speech import (
 )
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode, id_before as _id_before
+from core.inference.model_ids import hf_cache_repo_id
 from core.inference.native_tool_tokens import (
     NativeToolTokenDecoder,
     closes_an_open_envelope,
@@ -890,6 +891,7 @@ class VLMPromptSnapshotStore:
         # Unlinked entries whose rows a hand-down already copied.
         self._handed_down = set()
         self.nbytes = 0
+        self._newest_key = None
         # One request's boundary and replay.
         self._held = VLMPromptSnapshotStore(math.inf, 2, holds = False) if holds else None
 
@@ -966,6 +968,7 @@ class VLMPromptSnapshotStore:
         lineage = False,
     ):
         """Only a ``lineage`` its session owns uses the eviction rules; other stores keep LRU."""
+        self._newest_key = key
         compact_sliding_windows(entries)
         nbytes = cache_entries_nbytes(entries)
         if nbytes > self._max_bytes:
@@ -1154,23 +1157,27 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         """The newest turn's longest boundary snapshot, then its replay."""
         newest = next(reversed(self._entries), None)
-        if newest is None:
+        held = self.held_entries(self._newest_key) if include_held else []
+        key = self._newest_key if held else newest and newest[0]
+        if key is None:
             return []
-        key = newest[0]
-        replay = self._replays.get(key)
-        boundaries = [i for i in self._entries if i[0] == key and not self._is_replay(i)]
+        found = [
+            (i[1], self._entries[i][0], self._is_replay(i)) for i in self._entries if i[0] == key
+        ]
+        found += held
+        # A replay no longer than a held boundary is an older turn's.
+        top = max((len(f[0]) for f in held if not f[2]), default = 0)
+        replays = (f for f in found if f[2] and len(f[0]) > top)
+        replay = max(replays, key = lambda f: len(f[0]), default = None)
+        boundaries = [f for f in found if not f[2]]
         # _touch keeps the longest last, but after an edit that can be an older base the replay's
         # turn no longer extends: prefer the longest one it does.
-        fits = [i for i in boundaries if replay is not None and replay[1][: len(i[1])] == i[1]]
-        boundary = max(fits, key = lambda i: len(i[1])) if fits else next(reversed(boundaries), None)
-        return [
-            (item[0], list(item[1]), self._entries[item][0], self._is_replay(item))
-            for item in (boundary, replay)
-            if item is not None
-        ]
+        fits = [f for f in boundaries if replay is not None and replay[0][: len(f[0])] == f[0]]
+        boundary = max(fits, key = lambda f: len(f[0])) if fits else next(reversed(boundaries), None)
+        return [(key, list(f[0]), f[1], f[2]) for f in (boundary, replay) if f is not None]
 
     def clear(self):
         self._entries.clear()
@@ -3313,9 +3320,11 @@ def _build_generation_stats(
     finish_reason = None,
     drafts = None,
     stop_sequence = None,
+    decode_steps = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
-    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
+    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts.
+    ``gen_tps`` is mlx's, all tokens over the time after the first; ``decode_steps`` are those really in it."""
     prompt_n = int(prompt_n or 0)
     gen_n = int(gen_n or 0)
     cached_n = int(cached_n or 0)
@@ -3323,6 +3332,8 @@ def _build_generation_stats(
     gen_tps = float(gen_tps or 0.0)
     prompt_ms = (prompt_n / prompt_tps * 1000.0) if prompt_tps > 0 else 0.0
     predicted_ms = (gen_n / gen_tps * 1000.0) if gen_tps > 0 else 0.0
+    if decode_steps is None:
+        decode_steps = max(gen_n - 1, 0)
     total_prompt_n = prompt_n + cached_n
     return {
         "usage": {
@@ -3339,8 +3350,10 @@ def _build_generation_stats(
             "prompt_per_second": prompt_tps,
             "predicted_n": gen_n,
             "predicted_ms": predicted_ms,
-            "predicted_per_token_ms": (predicted_ms / gen_n) if gen_n > 0 else 0.0,
-            "predicted_per_second": gen_tps,
+            "predicted_per_token_ms": (predicted_ms / decode_steps) if decode_steps > 0 else 0.0,
+            "predicted_per_second": (decode_steps / predicted_ms * 1000.0)
+            if predicted_ms > 0
+            else 0.0,
             "cache_n": cached_n,
             **({} if drafts is None else {"draft_n": drafts[0], "draft_n_accepted": drafts[1]}),
         },
@@ -4845,13 +4858,13 @@ class _MLXPromptCacheHistory:
             return
         self._lru.insert_cache(key, tokens, cache)
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         self.settle_lent()
         if self._newest is None:
             return []
         key, tokens = self._newest
         held = self._oversized
-        if held is not None and held[0] == key and held[1] == tokens:
+        if include_held and held is not None and held[0] == key and held[1] == tokens:
             return [(key, tokens, held[2], False)]
         try:
             # The trie's own entry: fetch_nearest_cache would deep-copy it.
@@ -6888,6 +6901,10 @@ class MLXInferenceBackend:
                 files.append((str(path), st.st_size, st.st_mtime_ns))
         return tuple(files)
 
+    def _cache_model_name(self):
+        """/load names a cached model by repo id, a /v1 switch by snapshot path: same weights, same KV."""
+        return hf_cache_repo_id(self.active_model_name) or self.active_model_name
+
     def _resume_fingerprint(self):
         """What a restore must match: the weights this load read and every KV-affecting setting."""
         import mlx.core as mx
@@ -6899,13 +6916,12 @@ class MLXInferenceBackend:
         for module in ("mlx_lm", "mlx_vlm"):
             versions.append(getattr(sys.modules.get(module), "__version__", None))
         return (
-            self.active_model_name,
+            self._cache_model_name(),
             files,
             tuple(versions),
             self._is_vlm,
             self._kv_quant_bits(),
             bool(getattr(self, "_turboquant", False)),
-            self._kv_cache_window,
             bool(self._int8_prefill.get("active")),
             bool(self._ane_prefill.get("active")),
             bool(self._fast_verify.get("active")),
@@ -6930,16 +6946,20 @@ class MLXInferenceBackend:
         if not self._generation_lock.acquire(blocking = False):
             return None
         try:
-            kept = [
-                (store_name, store.resume_entries() if store is not None else ())
-                for store_name, store in self._resume_stores()
-            ]
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
-            total = sum(cache_entries_nbytes(item[2]) for _, items in kept for item in items)
-            if total > _resume_save_max_bytes() or shutil.disk_usage(directory).free < total + (
-                1 << 30
-            ):
-                logger.debug("MLX prompt cache: %d bytes do not fit the save budget", total)
+            free = shutil.disk_usage(directory).free
+            fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
+            for held, replays in ((True, True), (True, False), (False, True), (False, False)):
+                kept = [
+                    (name, [] if store is None else store.resume_entries(include_held = held))
+                    for name, store in self._resume_stores()
+                ]
+                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
+                if any(items for _, items in kept) and fits(total):
+                    break
+            else:
+                logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
             slots = []
             for store_name, items in kept:
@@ -6947,16 +6967,31 @@ class MLXInferenceBackend:
                     filename = f"{store_name}-{index}.safetensors"
                     save_resume_cache(os.path.join(directory, filename), key, tokens, entries)
                     slots.append({"filename": filename, "store": store_name, "replay": replay})
-            if not slots:
-                return None
             return {
                 "engine": "mlx",
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
+                "window": self._kv_cache_window,
                 "slots": slots,
             }
         finally:
             self._generation_lock.release()
+
+    def _rewindow(self, entries):
+        own = _make_kv_entries(self._model, self._is_vlm, max_kv_size = self._kv_cache_window)
+        if [type(entry) for entry in entries] != [type(entry) for entry in own]:
+            return False
+        for entry, fresh in zip(entries, own):
+            size = getattr(fresh, "max_size", None)
+            if size == getattr(entry, "max_size", None):
+                continue
+            rows = entry.offset
+            if rows > entry.max_size or rows >= size:
+                return False
+            # Without the spare rows, which a smaller window would keep instead of real ones.
+            entry.keys, entry.values = entry.keys[..., :rows, :], entry.values[..., :rows, :]
+            entry.max_size = size
+        return True
 
     def restore_prompt_cache_for_resume(self, manifest):
         """Restores a manifest saved under this exact load; the entry count."""
@@ -6967,7 +7002,15 @@ class MLXInferenceBackend:
             return 0
         restored = 0
         with self._generation_lock:
+            # A store ever written to is newer than the save, even with its newest entry gone.
+            text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
+            used = {
+                "text": text is not None and text._newest is not None,
+                "vlm": vlm is not None and vlm._newest_key is not None,
+            }
             for slot in manifest.get("slots") or ():
+                if used.get(slot.get("store")):
+                    continue
                 if slot.get("store") == "text":
                     store = self._prompt_cache()
                 elif slot.get("store") == "vlm":
@@ -6979,10 +7022,12 @@ class MLXInferenceBackend:
                 key, tokens, entries = load_resume_cache(
                     os.path.join(manifest["dir"], slot["filename"])
                 )
+                if manifest["window"] != self._kv_cache_window and not self._rewindow(entries):
+                    continue
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
-                    store.store(key, tokens, entries, replay = bool(slot.get("replay")))
+                    store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
         return restored
 
@@ -7131,7 +7176,7 @@ class MLXInferenceBackend:
         language_model = getattr(self._model, "language_model", self._model)
         window = self._kv_cache_window
         # Base-vs-LoRA compare must not serve one side's KV to the other.
-        key = f"{self.active_model_name}|{adapter_state!r}"
+        key = f"{self._cache_model_name()}|{adapter_state!r}"
         if images:
             key += f"|{self._vlm_image_digest(images)}"
         if audios:
@@ -7234,7 +7279,7 @@ class MLXInferenceBackend:
             tokens = list(prompt) if isinstance(prompt, list) else self._encode_prompt(prompt)
             if not tokens:
                 return prompt, None, None, None, 0
-            key = f"{self.active_model_name}|{adapter_state!r}"
+            key = f"{self._cache_model_name()}|{adapter_state!r}"
             cache, rest = history.fetch(self._model, key, tokens, lend = lend)
         except Exception as exc:
             logger.debug("MLX prompt cache lookup failed: %s", exc)
@@ -10752,6 +10797,10 @@ class MLXInferenceBackend:
                             drafts = None
                             if draft is None
                             else (draft.draft_n, draft.draft_n_accepted),
+                            # Diffusion writes its first token inside the timed part too.
+                            decode_steps = getattr(final_response, "generation_tokens", 0)
+                            if _vlm_generation_is_diffusion(self._model)
+                            else None,
                         )
                         if token_logprobs is not None:
                             self.last_generation_stats["token_logprobs"] = token_logprobs
@@ -11538,6 +11587,7 @@ class MLXInferenceBackend:
             sum(r.generation_tokens for r in results),
             _overall_rate((r.generation_tokens, r.generation_tps) for r in results),
             finish_reason = "length" if cut else result.finish_reason,
+            decode_steps = sum(max(r.generation_tokens - 1, 0) for r in results),
         )
         return (None, None) if cancelled else (result, wav)
 

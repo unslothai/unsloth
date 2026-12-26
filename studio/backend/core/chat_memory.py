@@ -91,6 +91,18 @@ def read(project_id = None):
         conn.close()
 
 
+def copy_project(source_id, project_id):
+    conn = _connection()
+    try:
+        conn.execute(
+            "INSERT INTO learned_memory SELECT ?, ?, 1, entries FROM learned_memory WHERE scope=?",
+            ("project:" + project_id, project_id, "project:" + source_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def size(entries):
     return sum(
         len((key + ": " + entry["value"] + "\n").encode("utf-8")) for key, entry in entries.items()

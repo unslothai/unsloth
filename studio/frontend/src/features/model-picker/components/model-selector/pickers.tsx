@@ -15,6 +15,7 @@ import {
 import { repinExportedGgufAfterDelete } from "./repin-exported-gguf";
 import { loadPickerGgufVariants } from "./gguf-discovery";
 import { firstIndexByKey } from "./option-index";
+import { sameRowProps } from "./same-row-props";
 
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
@@ -98,7 +99,7 @@ import {
   addScanFolderToStore,
   folderDisplayName,
   removeScanFolderFromStore,
-  useScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
 import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
@@ -119,6 +120,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -128,7 +130,8 @@ import {
   useModelMemory,
 } from "@/hooks/use-model-memory";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
-import { fetchSystemInfo } from "@/hooks/use-system";
+import type { MediaListCards } from "@/hooks/use-media-load-cards";
+import { probeMediaCapabilities } from "@/hooks/use-system";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -140,6 +143,7 @@ import {
   ggufVariantLookupTableBytes,
   requiredGgufMemoryGb,
 } from "@/lib/gguf-fit";
+import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import { formatGiB } from "@/lib/memory/format";
 import { extractParamLabel } from "@/lib/model-size";
 import { toast } from "@/lib/toast";
@@ -239,6 +243,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
 import {
@@ -1127,6 +1132,7 @@ function artifactBudget(gpu: {
   systemRamAvailableGb: number;
   denseQuantSchemes?: readonly string[];
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: DeviceBudget["extraOffloadFitTiers"];
   loadDeviceSharesHostMemory?: boolean;
 }): DeviceBudget & { hostPooledMemory?: boolean } {
@@ -1137,6 +1143,7 @@ function artifactBudget(gpu: {
     // Judges a pre-quantised row by that checkpoint's size, not the bf16 shards it replaces.
     denseQuantSchemes: gpu.denseQuantSchemes,
     quantisedStreaming: gpu.quantisedStreaming,
+    mediaCapabilitiesPending: gpu.mediaCapabilitiesPending,
     extraOffloadFitTiers: gpu.extraOffloadFitTiers,
   };
 }
@@ -1261,35 +1268,7 @@ function ConnectedGroupHeading({
   );
 }
 
-export function ModelRow({
-  label,
-  meta,
-  selected,
-  loaded = false,
-  onClick,
-  companionTable = false,
-  vramStatus,
-  vramEst,
-  vramBudget,
-  offloadRamGb,
-  gpuGb,
-  tooltipText,
-  hubUrl,
-  optionProps,
-  onArrowDownIntoChildren,
-  capabilities,
-  hideOwner,
-  downloaded,
-  partial,
-  partialResumable,
-  showVision,
-  quantChip,
-  tags,
-  alignMeta,
-  showSize,
-  memory,
-  className,
-}: {
+interface ModelRowProps {
   label: string;
   meta?: string | null;
   selected?: boolean;
@@ -1327,7 +1306,37 @@ export function ModelRow({
   showSize?: boolean;
   memory?: ModelMemorySource;
   className?: string;
-}) {
+}
+
+const ModelRowView = memo(function ModelRowView({
+  label,
+  meta,
+  selected,
+  loaded = false,
+  onClick,
+  companionTable = false,
+  vramStatus,
+  vramEst,
+  vramBudget,
+  offloadRamGb,
+  gpuGb,
+  tooltipText,
+  hubUrl,
+  optionProps,
+  onArrowDownIntoChildren,
+  capabilities,
+  hideOwner,
+  downloaded,
+  partial,
+  partialResumable,
+  showVision,
+  quantChip,
+  tags,
+  alignMeta,
+  showSize,
+  memory,
+  className,
+}: ModelRowProps) {
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
@@ -1703,6 +1712,31 @@ export function ModelRow({
     );
   }
   return content;
+}, sameRowProps);
+
+/** A list draws its rows again several times while it opens and on every key of a search. A row whose
+ *  data is unchanged keeps its drawing, and its handlers still reach the latest props. */
+export function ModelRow(props: ModelRowProps) {
+  const [latest] = useState(() => new LatestBox<ModelRowProps>());
+  useLayoutEffect(() => {
+    latest.set(props);
+  });
+  const [handlers] = useState(() => ({
+    onClick: () => latest.get().onClick(),
+    onArrowDownIntoChildren: () => latest.get().onArrowDownIntoChildren?.() ?? false,
+    onFocus: () => latest.get().optionProps?.onFocus(),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) =>
+      latest.get().optionProps?.onKeyDown(event),
+  }));
+  const { onClick, onArrowDownIntoChildren, onFocus, onKeyDown } = handlers;
+  return (
+    <ModelRowView
+      {...props}
+      onClick={onClick}
+      onArrowDownIntoChildren={onArrowDownIntoChildren}
+      optionProps={props.optionProps && { ...props.optionProps, onFocus, onKeyDown }}
+    />
+  );
 }
 
 interface DeviceRowActions {
@@ -1743,6 +1777,7 @@ interface DeviceRowExpanderProps {
   hostPooledMemory: boolean;
   gpuCount: number | undefined;
   gpuGb: number | undefined;
+  mediaGpuGb: (id: string) => number | undefined;
   systemRamGb: number | undefined;
   budgetKnown: boolean;
   /** Never wrap: the expander refetches companion sizes when this changes identity. */
@@ -1998,7 +2033,7 @@ function renderDeviceGgufExpander({
       parentOptionKey={optionKey}
       onNavigatePastStart={callbacks.onNavigatePastStart}
       onNavigatePastEnd={callbacks.onNavigatePastEnd}
-      gpuGb={expander.gpuGb}
+      gpuGb={expander.mediaGpuGb(c.repo_id) ?? expander.gpuGb}
       systemRamGb={expander.systemRamGb}
       budgetKnown={expander.budgetKnown}
       variantActions={{
@@ -2530,7 +2565,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
           parentOptionKey={optionKey}
           onNavigatePastStart={callbacks.onNavigatePastStart}
           onNavigatePastEnd={callbacks.onNavigatePastEnd}
-          gpuGb={expander.gpuGb}
+          gpuGb={expander.mediaGpuGb(m.id) ?? expander.gpuGb}
           systemRamGb={expander.systemRamGb}
           budgetKnown={expander.budgetKnown}
         />
@@ -3926,6 +3961,7 @@ export function HubModelPicker({
   catalog,
   communityModelPolicy = "none",
   opaqueKind,
+  mediaCards,
   npu,
   rowFilter,
   moreModels,
@@ -3966,6 +4002,7 @@ export function HubModelPicker({
   /** Also surface community models for `task`; opt-in for runtimes that load any publisher. */
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
+  mediaCards?: MediaListCards;
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
   /** A second Recommended group under its own ListLabel; rows reuse the recommended renderer. */
@@ -3986,9 +4023,15 @@ export function HubModelPicker({
     return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
   }, [task]);
   const gpuInfo = useGpuInfo();
+  const loadCards = mediaCards?.answer ?? null;
+  const mediaCard = cardForRow(loadCards);
   const gpu = useMemo(
-    () => (diffusionLoad ? withMediaLoadRam(gpuInfo) : gpuInfo),
-    [diffusionLoad, gpuInfo],
+    () => (diffusionLoad ? withMediaLoadRam(gpuOnCard(gpuInfo, mediaCard)) : gpuInfo),
+    [diffusionLoad, gpuInfo, mediaCard],
+  );
+  const gpuFor = useCallback(
+    (id: string) => loadScopedGpu(gpuOnCard(gpu, cardForRow(loadCards, id)), Boolean(task)),
+    [gpu, loadCards, task],
   );
   const inferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
@@ -4017,7 +4060,10 @@ export function HubModelPicker({
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
-    if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
+    if (!open || !diffusionLoad) return;
+    const closed = new AbortController();
+    void probeMediaCapabilities(closed.signal);
+    return () => closed.abort();
   }, [open, diffusionLoad]);
   // Run settings is the chat load form, which the Images and Video pages never read.
   const onConfigure = diffusionLoad ? undefined : onConfigureProp;
@@ -4350,6 +4396,26 @@ export function HubModelPicker({
     refreshInventory,
     refreshInventoryIfOlderThan,
   } = pickerInventory;
+  const askCards = mediaCards?.ask;
+  useEffect(() => {
+    askCards?.(
+      [
+        ...results,
+        ...recommendedSearch.results,
+        ...communityQuerySearch.results,
+        ...communityBrowse.results,
+        ...[...cachedGguf, ...cachedModels].map((row) => ({ id: row.repo_id })),
+      ].map((row) => row.id),
+    );
+  }, [
+    askCards,
+    results,
+    recommendedSearch.results,
+    communityQuerySearch.results,
+    communityBrowse.results,
+    cachedGguf,
+    cachedModels,
+  ]);
   const cachedReadyAtMount = useRef(cachedReady);
   const lmStudioModels = useMemo(
     () =>
@@ -4415,7 +4481,7 @@ export function HubModelPicker({
     setUpdateConflictKey(null);
   }, [updateConflictKey]);
 
-  const { folders: scanFolders } = useScanFolders();
+  const scanFolders = useScanFolderList();
   const [folderInput, setFolderInput] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -4539,7 +4605,9 @@ export function HubModelPicker({
 
   useEffect(() => {
     listRecommendedFolders()
-      .then(setRecommendedFolders)
+      .then((next) =>
+        setRecommendedFolders((prev) => (prev.join("\n") === next.join("\n") ? prev : next)),
+      )
       .catch(() => {});
   }, []);
 
@@ -4618,8 +4686,9 @@ export function HubModelPicker({
   );
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
-  const hostClass = useHostClass();
-  const denseQuantSchemes = useDenseQuantSchemes();
+  const hostClass = useHostClass(mediaCard);
+  const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
+  const slowRows = useSlowMediaRows(mediaCard);
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4785,14 +4854,22 @@ export function HubModelPicker({
   const hubRowsShowSize =
     formatFilter === "mlx" || formatFilter === "safetensors";
 
-  const curatedRow = useCallback(
-    (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
-        name: id,
-        tags: [] as string[],
-      },
-    [catalog, hostClass, denseQuantSchemes],
-  );
+  // Asked several times per row and render; the label only changes with these.
+  const curatedRow = useMemo(() => {
+    const labels = new Map<string, { name: string; tags: string[] }>();
+    return (id: string) => {
+      let label = labels.get(id);
+      if (!label) {
+        label = (catalog &&
+          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
+          name: id,
+          tags: [],
+        };
+        labels.set(id, label);
+      }
+      return label;
+    };
+  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */
   const curatedOfferable = useCallback(
@@ -4904,10 +4981,9 @@ export function HubModelPicker({
     // Members are not filtered here (see recommendedIds): that dropped them from Hub search too.
     const deviceFiltered = fitOnDeviceOnly;
     const taskScoped = Boolean(task);
-    const rowGpu = loadScopedGpu(gpu, taskScoped);
     const rowInferenceGpu = loadScopedGpu(inferenceGpu, taskScoped);
-    const pipelineBudget = artifactBudget(rowGpu);
     const fits = (r: HfModelResult) => {
+      const rowGpu = gpuFor(r.id);
       const source = diffusionLoad || !r.isGguf ? rowGpu : rowInferenceGpu;
       return (
         // Downloaded models show regardless of fit.
@@ -4915,7 +4991,7 @@ export function HubModelPicker({
         runsCheckpointQuant(r) ||
         // The catalog's own verdict where it has one, so this list and the OOM badge cannot disagree:
         // hfModelFitsDevice counts RAM toward a load that never leaves the card.
-        (catalogFit(r.id, pipelineBudget)?.fits ??
+        (catalogFit(r.id, artifactBudget(rowGpu))?.fits ??
           hfModelFitsDevice(r, source, {
             budgetFraction,
             audioCppCardGb: audioCardGb,
@@ -4928,6 +5004,7 @@ export function HubModelPicker({
           }))
       );
     };
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
     const unslothRows = orderRecommendedRows({
       seeds: catalogSeedRows,
       results: recommendedSearch.results,
@@ -4937,11 +5014,9 @@ export function HubModelPicker({
       familyOf: catalog
         ? (id) => groupForRepoId(id, catalog)?.canonicalId.toLowerCase()
         : undefined,
-      pinnedFamilies: catalog
-        ?.filter((g) => g.pinToTop)
-        .map((g) => g.canonicalId.toLowerCase()),
-      pinnedTogether: catalog
-        ?.filter((g) => g.pinToTop && g.pinRowsTogether)
+      pinnedFamilies: pinned?.map((g) => g.canonicalId.toLowerCase()),
+      pinnedTogether: pinned
+        ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
     });
@@ -4973,6 +5048,7 @@ export function HubModelPicker({
     isMac,
     isTaskRuntimeSupported,
     gpu,
+    gpuFor,
     inferenceGpu,
     audioCardGb,
     isChatSupported,
@@ -5094,12 +5170,6 @@ export function HubModelPicker({
       return diffusionLoad ? mediaGgufPickerStatus(fit) : fit;
     };
     // A curated pipeline uses one GPU, offloading to host RAM when needed; inferenceGpu is the GGUF backend's inventory.
-    const rowGpu = loadScopedGpu(gpu, Boolean(task));
-    const pipelineBudget = artifactBudget(rowGpu);
-    // Use the inventory of the runtime that places the row: Vulkan may see cards torch cannot.
-    const rowInferenceGpu = diffusionLoad
-      ? rowGpu
-      : loadScopedGpu(inferenceGpu, Boolean(task));
     // Fold in community rows, or they render with no size or VRAM chip.
     for (const r of [
       ...recommendedSearch.results,
@@ -5108,6 +5178,11 @@ export function HubModelPicker({
       ...moreRows,
     ]) {
       if (map.has(r.id)) continue;
+      const rowGpu = gpuFor(r.id);
+      // Use the inventory of the runtime that places the row: Vulkan may see cards torch cannot.
+      const rowInferenceGpu = diffusionLoad
+        ? rowGpu
+        : loadScopedGpu(inferenceGpu, Boolean(task));
       const isG = isKnownGgufRepo(r.id);
       const ggufParams = r.totalParams ?? paramsFromId(r.id);
       const meta = isG
@@ -5165,7 +5240,7 @@ export function HubModelPicker({
         });
         continue;
       }
-      const curatedFit = catalogFit(r.id, pipelineBudget);
+      const curatedFit = catalogFit(r.id, artifactBudget(rowGpu));
       if (curatedFit !== undefined) {
         map.set(r.id, {
           meta,
@@ -5179,7 +5254,7 @@ export function HubModelPicker({
       const est = r.totalParams
         ? estimateLoadingVram(r.totalParams, "qlora")
         : 0;
-      map.set(r.id, { meta, status: checkpointFit(est, gpu, !task), est });
+      map.set(r.id, { meta, status: checkpointFit(est, diffusionLoad ? rowGpu : gpu, !task), est });
     }
     return map;
   }, [
@@ -5194,6 +5269,7 @@ export function HubModelPicker({
     task,
     isKnownGgufRepo,
     gpu,
+    gpuFor,
     inferenceGpu,
     audioCardGb,
     loadFreesResident,
@@ -5459,6 +5535,10 @@ export function HubModelPicker({
     info.available
       ? loadScopedGpu(info, Boolean(task)).memoryTotalGb
       : undefined;
+  const mediaGpuGb = useCallback(
+    (id: string) => (diffusionLoad && gpu.available ? gpuFor(id).memoryTotalGb : undefined),
+    [diffusionLoad, gpu.available, gpuFor],
+  );
   // Images / Video place through torch even on a Vulkan llama.cpp build.
   const expanderBudgetGpu = diffusionLoad ? gpu : inferenceGpu;
   const expanderGpuGb = expanderGpuGbFrom(expanderBudgetGpu);
@@ -6275,7 +6355,7 @@ export function HubModelPicker({
       curatedSizeBytes?: number;
       quantMethod?: string;
     }) =>
-      catalogFit(row.id, artifactBudget(loadScopedGpu(gpu, Boolean(task))))?.fits ??
+      catalogFit(row.id, artifactBudget(gpuFor(row.id)))?.fits ??
       searchRowFitsDevice(
         {
           ...row,
@@ -6290,7 +6370,7 @@ export function HubModelPicker({
           curatedSizeBytes: catalog
             ? curatedSizeBytesFor(row.id, catalog)
             : undefined,
-          gpu,
+          gpu: gpuFor(row.id),
           inferenceGpu,
           taskScoped: Boolean(task),
           // taskScoped picks the single-device budget; this picks the diffusion rule (Images and Video only).
@@ -6305,6 +6385,7 @@ export function HubModelPicker({
       diffusionLoad,
       catalogFit,
       gpu,
+      gpuFor,
       inferenceGpu,
       isKnownGgufRepo,
       recommendedParamCountById,
@@ -6817,13 +6898,14 @@ export function HubModelPicker({
       const detail = r.totalParams ? formatCompact(r.totalParams) : null;
       if (r.totalParams) {
         const est = estimateLoadingVram(r.totalParams, "qlora");
-        map.set(r.id, { est, status: checkpointFit(est, gpu, !task), detail });
+        const rowGpu = diffusionLoad ? gpuFor(r.id) : gpu;
+        map.set(r.id, { est, status: checkpointFit(est, rowGpu, !task), detail });
       } else {
         map.set(r.id, { est: 0, status: null, detail });
       }
     }
     return map;
-  }, [results, gpu, task]);
+  }, [results, gpu, gpuFor, diffusionLoad, task]);
 
   const recommendedVramMap = useMemo(() => {
     const map = new Map<
@@ -6836,12 +6918,12 @@ export function HubModelPicker({
         ramGb?: number;
       }
     >();
-    const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
     for (const id of filteredRecommendedIds) {
       if (isKnownGgufRepo(id)) continue;
+      const rowGpu = gpuFor(id);
       const totalParams = recommendedParamCountById.get(id) ?? paramsFromId(id);
       // Searching must not change a row's device verdict.
-      const curatedFit = catalogFit(id, pipelineBudget);
+      const curatedFit = catalogFit(id, artifactBudget(rowGpu));
       if (catalog && curatedFit !== undefined) {
         const params = totalParams ?? curatedTotalParamsFor(id, catalog);
         map.set(id, {
@@ -6856,7 +6938,8 @@ export function HubModelPicker({
       if (totalParams) {
         const est = estimateLoadingVram(totalParams, "qlora");
         const detail = formatCompact(totalParams);
-        map.set(id, { est, status: checkpointFit(est, gpu, !task), detail });
+        const estGpu = diffusionLoad ? rowGpu : gpu;
+        map.set(id, { est, status: checkpointFit(est, estGpu, !task), detail });
       }
     }
     return map;
@@ -7248,6 +7331,7 @@ export function HubModelPicker({
       hostPooledMemory,
       gpuCount: expanderGpuCount,
       gpuGb: expanderGpuGb,
+      mediaGpuGb,
       systemRamGb: expanderRamGb || undefined,
       budgetKnown: expanderBudgetKnown,
       resolveDownloadFootprint,
@@ -7259,6 +7343,7 @@ export function HubModelPicker({
       hostPooledMemory,
       expanderGpuCount,
       expanderGpuGb,
+      mediaGpuGb,
       expanderRamGb,
       expanderBudgetKnown,
       resolveDownloadFootprint,
@@ -7416,7 +7501,7 @@ export function HubModelPicker({
             parentOptionKey={optionKey}
             onNavigatePastStart={() => hubModelList.focusOption(optionKey)}
             onNavigatePastEnd={() => hubModelList.moveFocus(optionKey, "next")}
-            gpuGb={expanderGpuGb}
+            gpuGb={mediaGpuGb(entry.id) ?? expanderGpuGb}
             systemRamGb={expanderRamGb || undefined}
             budgetKnown={expanderBudgetGpu.budgetKnown}
             variantActions={{
@@ -7632,7 +7717,7 @@ export function HubModelPicker({
                     ),
                   }
             }
-            gpuGb={expanderGpuGb}
+            gpuGb={mediaGpuGb(entry.repoId) ?? expanderGpuGb}
             alignMeta="device"
             selected={isSelected}
             loaded={isLoaded}
@@ -7725,7 +7810,7 @@ export function HubModelPicker({
         loaded={rowState.loaded || isKeptLoaded(c.repo_id)}
         pinned={pinnedSet.has(pinKey(c.repo_id, sole.variant.quant))}
         ejectable={ejectsKept && isKeptLoaded(c.repo_id)}
-        gpuGb={expanderGpuGb}
+        gpuGb={mediaGpuGb(c.repo_id) ?? expanderGpuGb}
         loadedQuants={loadedQuantsFor(c.repo_id)}
         expanderOpen={isGgufExpanded(c.repo_id)}
         updateDisabled={loadedModelId === c.repo_id}
@@ -8890,7 +8975,7 @@ export function HubModelPicker({
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
                                 offloadRamGb={info?.ramGb}
-                                gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
+                                gpuGb={mediaGpuGb(id) ?? (isG ? expanderGpuGb : expanderSystemGpuGb)}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
                                     ? () => focusFirstChildOption(optionKey)
@@ -8918,7 +9003,7 @@ export function HubModelPicker({
                                 onNavigatePastEnd={() =>
                                   hubModelList.moveFocus(optionKey, "next")
                                 }
-                                gpuGb={expanderGpuGb}
+                                gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
@@ -9024,9 +9109,10 @@ export function HubModelPicker({
                                 isKnownGgufRepo(id) ? undefined : vram?.ramGb
                               }
                               gpuGb={
-                                isKnownGgufRepo(id)
+                                mediaGpuGb(id) ??
+                                (isKnownGgufRepo(id)
                                   ? expanderGpuGb
-                                  : expanderSystemGpuGb
+                                  : expanderSystemGpuGb)
                               }
                               onArrowDownIntoChildren={
                                 expandedGguf === id
@@ -9059,7 +9145,7 @@ export function HubModelPicker({
                               onNavigatePastEnd={() =>
                                 hubModelList.moveFocus(optionKey, "next")
                               }
-                              gpuGb={expanderGpuGb}
+                              gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
                               systemRamGb={expanderRamGb || undefined}
                               budgetKnown={expanderBudgetGpu.budgetKnown}
                               variantActions={{
@@ -9169,9 +9255,10 @@ export function HubModelPicker({
                                 }
                                 vramEst={isSearchGguf ? undefined : vram?.est}
                                 gpuGb={
-                                  isSearchGguf
+                                  mediaGpuGb(id) ??
+                                  (isSearchGguf
                                     ? expanderGpuGb
-                                    : expanderSystemGpuGb
+                                    : expanderSystemGpuGb)
                                 }
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -9204,7 +9291,7 @@ export function HubModelPicker({
                                 onNavigatePastEnd={() =>
                                   hubModelList.moveFocus(optionKey, "next")
                                 }
-                                gpuGb={expanderGpuGb}
+                                gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{

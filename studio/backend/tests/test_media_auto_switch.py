@@ -835,7 +835,7 @@ def test_the_load_runs_on_the_card_the_locality_check_planned(
         dd, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
     )
     ranks = itertools.chain([1, 1], itertools.repeat(0))
-    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda: next(ranks))
+    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda **_rule: next(ranks))
     monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: True)
     planned: list = []
     backend.download_plan = lambda model_path, **kw: planned.append(kw["gpu_ordinal"]) or {
@@ -956,7 +956,7 @@ def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
             return {"total_bytes": 0, "entries": []}
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
 
     assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [("model.safetensors", "single_file")]

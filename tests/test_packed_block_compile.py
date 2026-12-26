@@ -374,3 +374,30 @@ def test_prepared_attention_runs_efficient_varlen_in_one_graph_without_flash(mon
             torch.testing.assert_close(a.float(), b, atol = 3e-2, rtol = 3e-2)
     assert len(graphs) == 1
     assert any("packed_efficient_varlen" in c for c in calls), calls
+
+
+@pytest.mark.parametrize("backend, switch, shards", [
+    (None, None, 1),
+    ("ulysses", None, 2),
+    ("ulysses", "0", 0),
+    ("ring", None, 0),
+])  # fmt: skip
+def test_packed_blocks_under_context_parallel(monkeypatch, backend, switch, shards):
+    """Ulysses hands a compiled block whole rows and a share of the heads; ring attention keeps the blocks eager."""
+    import types
+
+    from unsloth.utils import attention_dispatch as ad
+
+    manager = None if backend is None else types.SimpleNamespace(backend = backend, size = 2)
+    monkeypatch.setattr(ad, "get_cp_manager", lambda: manager)
+    monkeypatch.delenv("UNSLOTH_CP_PACKED_BLOCK_COMPILE", raising = False)
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_CP_PACKED_BLOCK_COMPILE", switch)
+    assert ad._packed_block_shards() == shards
+    if shards == 0:
+        return
+    config = types.SimpleNamespace(
+        num_attention_heads = 8, num_key_value_heads = 4, hidden_size = 64, sliding_window = None
+    )
+    attention = types.SimpleNamespace(config = config, head_dim = 8)
+    assert ad._packed_attention_dims(attention, config) == (8, 8 // shards, 4 // shards, None)

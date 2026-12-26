@@ -18,6 +18,7 @@ from _node_harness import (
     run_harness,
     slice_between,
     source_path,
+    store_defaults,
 )
 
 PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
@@ -185,6 +186,7 @@ function isChatThreadDeleted(threadId: string): boolean {
 }
 
 const state: any = {
+__STORE_DEFAULTS__
   activeThreadId: null,
   activeThreadEpoch: 0,
   contextUsage: null,
@@ -560,7 +562,10 @@ def _rendered_effects(effects: list[tuple[list[str], str]]) -> str:
 
 
 def _harness_source() -> str:
-    prelude = HARNESS_PRELUDE.replace("__SET_ACTIVE_THREAD_ID__", _set_active_thread_id_reducer())
+    reducers = _set_active_thread_id_reducer()
+    prelude = HARNESS_PRELUDE.replace("__SET_ACTIVE_THREAD_ID__", reducers).replace(
+        "__STORE_DEFAULTS__", store_defaults(read(STORE), reducers)
+    )
     render = (
         HARNESS_RENDER.replace("__PENDING_SWITCH_CAP__", _pending_switch_cap())
         .replace("__REF_INITIAL_VALUE__", _provider_ref_initial_value())
