@@ -27,6 +27,7 @@ import {
   isGeminiCustomOpenAICompatBase,
 } from "../provider-capabilities";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
+import { detailsModelId } from "../model-switch";
 import { revisionOf } from "./saved-context-usage";
 import type { MessageRecord, ThreadRecord } from "../types";
 import type {
@@ -289,14 +290,14 @@ export async function buildExternalRoutingFields(
 
 export function answeringCheckpoint(custom: unknown): string {
   const meta = (custom ?? {}) as {
-    responseDetails?: { modelId?: unknown };
+    responseDetails?: Record<string, unknown>;
     researchRun?: {
       status?: unknown;
       config?: { inferenceRequest?: Record<string, unknown> };
     };
   };
-  const stamped = meta.responseDetails?.modelId;
-  if (typeof stamped === "string" && stamped) return stamped;
+  const stamped = detailsModelId(meta.responseDetails);
+  if (stamped) return stamped;
 
   const run = meta.researchRun;
   if (run?.status !== "completed") return "";
@@ -325,14 +326,6 @@ export function titleCheckpoint(
     : "";
 }
 
-/** A stopped or failed reply has no responseDetails; text in it still proves its model was reached. */
-function repliedWith(message: MessageRecord): string {
-  const answered = answeringCheckpoint(message.metadata);
-  if (answered) return answered;
-  const stamp = message.metadata?.modelStamp as { modelId?: unknown } | undefined;
-  return typeof stamp?.modelId === "string" && textOf(message) ? stamp.modelId : "";
-}
-
 export interface TitleSource {
   checkpoint: string;
   turns: readonly MessageRecord[];
@@ -343,7 +336,7 @@ export function refreshTitleSources(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
 ): TitleSource[] {
-  const replies = branch.map((m) => (m.role === "assistant" ? repliedWith(m) : ""));
+  const replies = branch.map((m) => (m.role === "assistant" ? answeringCheckpoint(m.metadata) : ""));
   const checkpoint = replies.filter(Boolean).at(-1) ?? "";
   const local = titleCheckpoint("", activeCheckpoint);
   const sources = local ? [{ checkpoint: local, turns: branch }] : [];

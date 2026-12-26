@@ -180,8 +180,11 @@ const user = (index: number, metadata?: object) =>
   ({ ...message(index, "user", text(`question ${index}`)), metadata }) as MessageRecord;
 const answered = (index: number, modelId: string, extra?: object) =>
   ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId }, ...extra } }) as MessageRecord;
-const stopped = (index: number, modelId: string, content = text("Par")) =>
-  ({ ...message(index, "assistant", content), metadata: { modelStamp: { modelId } } }) as MessageRecord;
+const recovered = (index: number, providerId = "prov-1") =>
+  ({
+    ...message(index, "assistant", text("Par")),
+    metadata: { incomplete: { reason: "cancelled" }, responseDetails: { modelId: "qwen-think", providerId } },
+  }) as MessageRecord;
 const sources = (branch: MessageRecord[], active: string) =>
   refreshTitleSources(branch, active).map(({ checkpoint, turns }) => [
     checkpoint,
@@ -206,8 +209,8 @@ test("one stopped, failed, edited or other-model turn does not cost the chat its
   const mixed = [user(2), answered(3, EXTERNAL)];
   for (const [between, turns] of [
     [message(1, "assistant", []), "m2 m3"],
-    [stopped(1, EXTERNAL), "m0 m1 m2 m3"],
-    [stopped(1, EXTERNAL, []), "m2 m3"],
+    [recovered(1), "m0 m1 m2 m3"],
+    [recovered(1, "prov-2"), "m2 m3"],
     [answered(1, LOCAL), "m2 m3"],
     [answered(1, OTHER), "m2 m3"],
     [answered(1, buildExternalModelId("prov-1", "qwen-large")), "m0 m1 m2 m3"],
@@ -215,7 +218,7 @@ test("one stopped, failed, edited or other-model turn does not cost the chat its
   ] as Array<[MessageRecord, string]>) {
     assert.deepEqual(sources([user(0), between, ...mixed], EXTERNAL), [[EXTERNAL, turns]]);
   }
-  assert.deepEqual(sources([user(0), stopped(1, EXTERNAL)], EXTERNAL), [[EXTERNAL, "m0 m1"]]);
+  assert.deepEqual(sources([user(0), recovered(1)], EXTERNAL), [[EXTERNAL, "m0 m1"]]);
 });
 
 test("a connection is only shown turns it already had", () => {
