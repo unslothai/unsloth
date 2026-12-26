@@ -3,11 +3,9 @@
 
 import { useLayoutEffect, useState } from "react";
 
-// Up to here a drag still changes the page 10 times a second, so an ordinary computer keeps its live preview.
 export const LIVE_COST_MS = 100;
 export const REST_MS = 100;
 
-/** Hands a drag's values to the page: at each frame while that is cheap, else when the drag pauses. */
 export function createPacedCommit() {
   let pending: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,7 +49,6 @@ export function createPacedCommit() {
       if (!drawing && cost <= LIVE_COST_MS) draw();
       else timer = setTimeout(draw, REST_MS);
     },
-    /** The drag is over: its last value goes out now, and the next drag measures anew. */
     end() {
       flush();
       drag += 1;

@@ -13,7 +13,6 @@ export function useSliderDraft(
     preview = false,
     stored = value,
   }: {
-    /** Also commits during the drag, as often as the page can show it. */
     preview?: boolean;
     /** What the owner holds, when `value` stands in for an unset one. */
     stored?: number | null;

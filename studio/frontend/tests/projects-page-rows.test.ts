@@ -307,7 +307,6 @@ test("project folders stay reachable in an empty project, and a menu-made folder
 });
 
 test("typing a chat or folder name redraws the dialog, not every open chat row", () => {
-  // The typed text is state of DialogDraft; the page only holds the name a dialog opens with.
   const page = PAGE.slice(PAGE.indexOf("export function ProjectsPage("));
   assert.equal(page.match(/<DialogDraft /g)?.length, 2);
   assert.equal(page.match(/onChange=\{\(e\) => setDraft\(e\.target\.value\)\}/g)?.length, 2);

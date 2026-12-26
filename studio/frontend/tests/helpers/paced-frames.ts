@@ -3,13 +3,11 @@
 
 import type { TestContext } from "node:test";
 
-/** The window and document of the page, on which a test fires "pagehide" or "visibilitychange". */
 export const page = new EventTarget();
 for (const name of ["window", "document"]) {
   Object.defineProperty(globalThis, name, { value: page, configurable: true, writable: true });
 }
 
-/** A clock, timers and animation frames the test moves by hand. */
 export function stubFrames(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let clock = 0;
@@ -37,7 +35,6 @@ export function stubFrames(t: TestContext) {
   };
   return {
     wait,
-    /** Draws the next frame, which blocks the page for `ms`. */
     paint(ms: number) {
       const due = frames;
       frames = [];

@@ -93,7 +93,6 @@ export function ColorPickerSwatch({
     }
   }, [open, value]);
 
-  // Each colour restyles the whole page, so a drag moves its own thumb and paces the page.
   const paced = usePacedCommit();
 
   const emit = (next: Hsv) => {

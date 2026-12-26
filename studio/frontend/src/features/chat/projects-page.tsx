@@ -203,13 +203,11 @@ function buildProjectChatEntries(
   return entries;
 }
 
-/** Holds a dialog's typed text, so a letter redraws the dialog and not every open chat row. */
 function DialogDraft({
   owner,
   initial,
   children,
 }: {
-  /** What the dialog edits; null while it closes, when the text stays. */
   owner: object | null;
   initial: string;
   children: (draft: string, setDraft: (draft: string) => void) => ReactNode;

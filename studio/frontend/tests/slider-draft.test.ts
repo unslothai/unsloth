@@ -413,7 +413,6 @@ test("an unset value shown at its stand-in is stored once the user picks it", ()
   const held = mountDraft(12, undefined, { stored: null });
   held.render().sliderProps.onPointerDown(FINGER);
   held.render().sliderProps.onValueChange([30]);
-  // The stand-in is the theme's own strength, so a theme switch moves it during the drag.
   held.setOwned(14);
   held.render().sliderProps.onValueChange([14]);
   held.render().sliderProps.onLostPointerCapture(FINGER);
