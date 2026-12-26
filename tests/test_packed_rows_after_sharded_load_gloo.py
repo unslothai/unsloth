@@ -20,7 +20,7 @@ _RANK = r"""
 import json, os, sys
 from pathlib import Path
 
-out, root, kind, own = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+out, root, kind, own = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 import unsloth
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
 import tokenizers, torch, torch.distributed as dist, transformers, trl
@@ -72,7 +72,12 @@ if len(sys.argv) > 5:  # what the generated DPOTrainer asks
     (out / f"{rank}.json").write_text(json.dumps(dict(sharded = sharded, allowed = allowed)))
     sys.exit(0)
 rows = [dict(input_ids = [1] + [(7 * i + 3 * j) % 120 + 4 for j in range(11)]) for i in range(64)]
-kwargs = dict(optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None)) if own else {}
+kwargs = {}
+if own == "optimizer":
+    kwargs["optimizers"] = (torch.optim.SGD(model.parameters(), lr = 0.1), None)
+elif own == "lora":
+    import peft
+    kwargs["peft_config"] = peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM")
 error = None
 try:
     trainer = trl.SFTTrainer(
@@ -99,7 +104,12 @@ if error is None:
 """
 
 
-def _run(tmp_path, kind, own, *more):
+def _run(
+    tmp_path,
+    kind,
+    own = "nothing",
+    *more,
+):
     from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
 
@@ -123,7 +133,7 @@ def _run(tmp_path, kind, own, *more):
     logs = [open(tmp_path / f"{rank}.log", "w+") for rank in range(2)]
     procs = [
         subprocess.Popen(
-            rank_command(str(script), str(tmp_path), str(_ROOT), kind, "1" if own else "0", *more),
+            rank_command(str(script), str(tmp_path), str(_ROOT), kind, own, *more),
             env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
             stdout = logs[rank],
             stderr = subprocess.STDOUT,
@@ -149,7 +159,7 @@ def _run(tmp_path, kind, own, *more):
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 @pytest.mark.parametrize("kind", ["tp", "ep"])
 def test_full_finetuning_keeps_packing(tmp_path, kind):
-    results, text = _run(tmp_path, kind, own = False)
+    results, text = _run(tmp_path, kind)
     for result in results:
         assert result["error"] is None, result["error"]
         assert result["sharded"] and result["split"], result
@@ -161,14 +171,25 @@ def test_full_finetuning_keeps_packing(tmp_path, kind):
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
     # It holds the weights as loaded: after a silent early split it would train nothing.
-    results, text = _run(tmp_path, "tp", own = True)
+    results, text = _run(tmp_path, "tp", "optimizer")
     for result in results:
         assert result["error"] is not None and "optimizer" in result["error"], (result, text)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_a_check_that_cannot_run_does_not_blame_the_model(tmp_path):
+    # The trainer attaches the LoRA before the split, so nothing can run this model yet: padded rows, and the reason.
+    results, text = _run(tmp_path, "tp", "lora")
+    for result in results:
+        assert result["error"] is None and result["packing"] is False, (result, text)
+        assert result["split"] and len(result["losses"]) == 2, result
+    assert "packing=True ignored (the check for mixed rows could not run: RuntimeError" in text
+    assert "mixes tokens" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_dpo_keeps_padding_free(tmp_path):
-    results, text = _run(tmp_path, "tp", False, "dpo")
+    results, text = _run(tmp_path, "tp", "nothing", "dpo")
     assert results == [dict(sharded = True, allowed = True)] * 2, (results, text)
     rl = (_ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
     assert "_dpo_padding_free_allowed(model, locals())" in rl

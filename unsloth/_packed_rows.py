@@ -193,6 +193,12 @@ def _split_before_check(model, arguments):
     split_before_forward(model, {**arguments, **(arguments.get("kwargs") or {})})
 
 
+def _check_failed(error):
+    """An error of the check says nothing about the model: rows stay padded, and the message gives this reason."""
+    text = " ".join(str(error).split())
+    return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
+
+
 def _dpo_padding_free_allowed(model, arguments = None):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
@@ -205,11 +211,9 @@ def _dpo_padding_free_allowed(model, arguments = None):
         mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
             model, getattr(base, "config", None), packed_lengths = False
         ) in ("mixes", "text_prepended")
+        reason = f"{type(base).__name__} mixes tokens across packed documents" if mixes else None
     except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-        mixes = True
-    if mixes:
-        logger.warning(
-            f"Unsloth: padding_free=True ignored ({type(base).__name__} mixes tokens across packed documents)."
-        )
-    return not mixes
+        reason = _check_failed(error)
+    if reason is not None:
+        logger.warning(f"Unsloth: padding_free=True ignored ({reason}).")
+    return reason is None
