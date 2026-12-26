@@ -25692,6 +25692,9 @@ def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str
                 program = "?" if quoted else text
                 if program in ("source", ".", "eval"):
                     return ""
+            elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
+                # Exits with 1 for an unreadable pid file too.
+                unsure = True
         elif kind != "op":
             continue
         elif text in ("(", ")", "<<", "<<-", "&"):

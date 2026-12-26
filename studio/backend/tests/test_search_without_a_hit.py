@@ -54,6 +54,7 @@ def _run(command, folder):
         ("cat a.txt | \\\n  grep nine", f"{NONE}."),
         ("cat a.txt |\n  grep nine", f"{NONE}."),
         ("grep nine a.txt > out.txt 2>&1", f"{NONE}."),
+        ("pgrep -f 'no[-]such-program-F'", f"{NONE}."),
         ("grep nine <<< one", f"{NONE}."),
         ("for f in a.txt b.txt; do cat $f; done | grep nine", f"{NONE}."),
     ],
@@ -108,6 +109,8 @@ def test_the_answer_no_is_no_failure(command, expected, folder):
         "echo 'set -o pipefail' > s; . ./s; false | grep one a.txt",
         "false; \\\nset -o pipefail; false | grep one a.txt",
         "grep one $((1/0))",
+        "pgrep -F missing",
+        "pgrep --pidfile=missing 2>/dev/null",
     ],
 )
 def test_what_may_be_a_failure_stays_one(command, folder):
