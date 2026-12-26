@@ -487,6 +487,12 @@ def test_every_line_of_a_formula_runs_left_to_right():
             '<ul dir="rtl"><li><span dir="auto">שלום <span class="formula">$a!\nb + אב = -c!$</span></span></li></ul>',
             ["$a!םולש\u2022", "b+בא=-c!$"],
         ),
+        (
+            '<p dir="auto">\u062f\u0648\u0631 (\u0632\u0631) $12</p>',
+            ["12$(\ufead\ufeaf)\ufead\ufeed\ufea9"],
+        ),
+        ('<p dir="auto">Hi (\u0632\u0631) $12</p>', ["Hi(\ufead\ufeaf)$12"]),
+        ('<p dir="auto">\u062f\u0648\u0631 <code>x</code> 5%</p>', ["%5x\ufead\ufeed\ufea9"]),
         ('<p dir="auto">Run (שלום) + 1 {אב}!</p>', ["Run(םולש)+{בא}1!"]),
     ],
 )
