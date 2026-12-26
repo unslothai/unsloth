@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Base and candidate on same runners (transcript, .lnk, launchers, reinstall writes); zero diffs
-# pass; VOID (unmeasured) has own exit code; self-tests run first
-# (tests/python/test_installer_differential_comparer.py); opt-in by label, dispatch, weekly; cannot
-# judge third-party AV or real 5.1 console.
+# VOID means unmeasured, never a pass, and has its own exit code.
 
 name: "Windows: installer differential (base vs head)"
 
@@ -30,7 +27,6 @@ on:
       - 'studio/nvidia_probe.py'
       - 'studio/node_prebuilt_pins.json'
   schedule:
-    # Weekly, so the lane is known to work before it judges a change.
     - cron: '17 5 * * 1'
 
 permissions:
@@ -83,8 +79,7 @@ jobs:
             fi
             exit 0
           fi
-          # Opt in by label only. Quotes are part of the match so `installer-differential-skip`
-          # does not fire.
+          # The quotes are part of the match so `installer-differential-skip` does not fire.
           if echo "$LABELS" | grep -q '"installer-differential"'; then
             echo "wanted=1" >> "$GITHUB_OUTPUT"
           else
@@ -121,7 +116,6 @@ jobs:
             default_tip="$(git rev-parse --verify --quiet FETCH_HEAD || git rev-parse --verify --quiet "origin/$DEFAULT_BRANCH" || true)"
             base="$(git merge-base "$default_tip" "$head" 2>/dev/null || true)"
             if [ -n "$default_tip" ] && [ "$head" = "$default_tip" ]; then
-              # At default tip: compare with previous commit; other ancestor cases are VOID.
               echo "head is the tip of $DEFAULT_BRANCH, so this compares it against the previous commit on that branch"
               base="$(git rev-parse HEAD~1)"
             elif [ -z "$base" ]; then
@@ -156,7 +150,6 @@ jobs:
         if: steps.gate.outputs.wanted == '1'
         run: |
           set -euo pipefail
-          # Self-test before spending two installs.
           python .github/scripts/compare_installer_evidence.py --self-test
 
   measure:
@@ -221,8 +214,7 @@ jobs:
           UNSLOTH_CI_SOURCE_OVERLAY: ${{ github.workspace }}
         run: |
           $ErrorActionPreference = 'Continue'
-          # No UNSLOTH_STUDIO_HOME: its 'env' redirect mode skips creating .lnk shortcuts, so the
-          # shortcut comparison would compare nothing.
+          # UNSLOTH_STUDIO_HOME is unset: its 'env' redirect mode skips creating .lnk shortcuts.
           $out = Join-Path $env:RUNNER_TEMP 'evidence'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $transcript = Join-Path $out 'transcript.txt'

@@ -24,7 +24,7 @@ export const SEARCH_ENGINES: Record<SearchEngineId, { label: string; searchUrl: 
 
 const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 const HOST_LIKE = /^(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|xn--[a-z\d-]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
-// Names with these extensions are searches, not hosts; .py, .md and .rs are omitted as real TLDs.
+// These extensions mean search, not host; omits real TLDs .py, .md, .rs.
 const FILE_NAME = /^[^/?#:]+\.(?:cpp|jsx?|tsx?|jsonl?|html?|css|txt|csv|ya?ml|toml|ipynb|gguf|safetensors|bin|pdf|png|jpe?g)$/i;
 const IPV4_LIKE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?$/;
 const IPV6_LIKE = /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i;
@@ -42,7 +42,7 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
 
 export function unwrapRedirect(url: string): string {
   const target = redirectTarget(url);
-  // The target is page-supplied; follow only web URLs.
+  // Page-supplied target: web URLs only.
   return target && isWebUrl(target) ? target : url;
 }
 
@@ -53,12 +53,12 @@ function redirectTarget(url: string): string | null {
     if ((host === "duckduckgo.com" || host.endsWith(".duckduckgo.com")) && parsed.pathname === "/l/") {
       return parsed.searchParams.get("uddg");
     }
-    // This Google host check must agree with core/inference/browser_agent.py.
+    // Google host check must match core/inference/browser_agent.py.
     if (/^google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host) && parsed.pathname === "/url") {
       return parsed.searchParams.get("q") ?? parsed.searchParams.get("url");
     }
   } catch {
-    // Not a URL; the fetch reports it.
+    // Not a URL; fetch reports it.
   }
   return null;
 }
@@ -72,7 +72,7 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
-/** IP literals only: DNS names never earn a grant. */
+/** DNS names never earn a grant. */
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);
@@ -124,7 +124,7 @@ export function hostOf(url: string): string {
 
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-// Shows the punycode host and drops credentials, so neither can pass for another site.
+// Punycode host, no credentials: stops site spoofing.
 export function displayAddress(address: string, full: boolean): string {
   if (!/^https?:\/\//i.test(address)) return address;
   let shown: string;

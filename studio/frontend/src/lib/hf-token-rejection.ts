@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Stores fingerprints, not tokens. Keep dependency-free so hub-fetch runs under bare node. */
+/** Stores fingerprints, not tokens. Keep dependency-free so hub-fetch runs on bare node. */
 
 export type HfTokenRejectionEvent = "rejected" | "cleared";
 
@@ -13,7 +13,6 @@ export const HF_TOKEN_REJECTION_RECHECK_MS = 10 * 60 * 1000;
 const refusals = new Map<string | null, { fingerprint: string; at: number }>();
 let version = 0;
 const listeners = new Set<Listener>();
-// A refusal older than a newer success is ignored.
 let successes = 0;
 const lastSuccess = new Map<string | null, number>();
 let lastSuccessEverywhere = 0;

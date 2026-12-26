@@ -75,6 +75,35 @@ def _reasoning_of_the_last_answer(template):
     return template[: cut.start()] + kept + template[cut.end() :]
 
 
+# TRL's assistant_only_loss templates keep reasoning inside an answer, but not the separate field.
+_TRL_R1_ADDS_REASONING = (
+    "{%- if message['reasoning_content'] and '</think>' not in content %}"
+    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}{%- endif %}"
+)
+_TRL_R1_ANSWERS = (
+    ("{%- set content = message['content'] %}", "{%- if content.startswith('<think>\\n') %}"),
+    (
+        "{%- set ns.is_tool = false -%}{%- else %}",
+        "{%- generation %}{{content + '<｜end▁of▁sentence｜>'}}",
+    ),
+)
+_TRL_DEEPSCALER_ANSWER = "{%- else %}{{'<｜Assistant｜>'}}{%- generation %}{{message['content'] +"
+
+
+def _reasoning_field_of_trl_r1(template):
+    for before, after in _TRL_R1_ANSWERS:
+        template = template.replace(before + after, before + _TRL_R1_ADDS_REASONING + after)
+    # DeepSeek V3 has this answer but no reasoning: skip it.
+    if "is_first_sp" in template:
+        return template
+    return template.replace(
+        _TRL_DEEPSCALER_ANSWER,
+        "{%- else %}{{'<｜Assistant｜>'}}{%- set content = message['content'] %}"
+        + _TRL_R1_ADDS_REASONING
+        + "{%- generation %}{{content +",
+    )
+
+
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
 # (text, repair): Apertus, Reka Flash 3, LLaVA 1.5.
 _ENDS_THE_LAST_ANSWER = (
@@ -105,6 +134,7 @@ _ENDS_THE_LAST_ANSWER = (
 def repaired_chat_template(template):
     """Also those only a training row needs."""
     template = _reasoning_of_the_last_answer(repaired_prompt_template(template))
+    template = _reasoning_field_of_trl_r1(template)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
             template = template.replace(text, repaired)

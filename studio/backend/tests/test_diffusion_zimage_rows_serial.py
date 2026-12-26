@@ -98,6 +98,19 @@ def test_two_card_zimage_keeps_the_batched_call(monkeypatch):
         mg._CFG_ROUTERS.pop(pipe, None)
 
 
+def test_an_encoder_parked_on_the_other_card_still_renders_rows_alone():
+    # measured on two RTX 3060: four pictures 37.4 s in one call, 27.3 s one per call on a single card
+    pipe = _Pipe()
+    mg._PLACEMENTS[pipe] = {"moved": ["text_encoder"], mg._PARKED_KEY: True}
+    try:
+        assert _rows_alone(SERIAL, pipe)
+        mg._CFG_ROUTERS[pipe] = object()
+        assert not _rows_alone(SERIAL, pipe)
+    finally:
+        mg._CFG_ROUTERS.pop(pipe, None)
+        mg._PLACEMENTS.pop(pipe, None)
+
+
 def test_one_card_zimage_with_the_cfg_split_armed_renders_rows_alone(monkeypatch):
     # "zimage_cfg_split: armed" is logged on one-card loads too.
     monkeypatch.setattr(D, "zimage_cfg_split_status", lambda p: {"armed": True}, raising = False)

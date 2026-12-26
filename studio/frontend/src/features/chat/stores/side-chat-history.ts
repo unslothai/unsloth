@@ -101,7 +101,7 @@ const channel =
 (channel as { unref?: () => void } | null)?.unref?.();
 
 const inDatabase = new Map<string, SideChatSession>();
-// Deleted here, not yet in the database; messages are read first, for Undo.
+// Deleted here, not yet in the database; messages read first, for Undo.
 const undoable = new Map<string, { session: SideChatSession }>();
 let connected = false;
 let leaving = false;
@@ -163,7 +163,7 @@ const isWhole = ({ repo }: SideChatSession) =>
     ({ message }) => typeof message === "string",
   );
 
-// Photos overflow localStorage, so messages the database has are stored as ids.
+// Photos overflow localStorage: messages in the database are stored as ids.
 function withoutSaved(session: SideChatSession): SideChatSession {
   const repo = session.repo as Repo | undefined;
   const there = inDatabase.get(session.id)?.repo as Repo | undefined;
@@ -220,7 +220,7 @@ function keepLocally(): void {
       keptLocally = null;
     }
   } catch {
-    // Storage full: these last this page, and the next save tries again.
+    // Storage full: these last this page; next save retries.
   }
 }
 
@@ -232,7 +232,7 @@ function newestFirst(sessions: SideChatSession[]): SideChatSession[] {
 }
 
 function receive(given: SideChatSession[]): void {
-  // Showing an older version would let its next save replace the one still waiting.
+  // Showing an older version lets its next save replace the waiting one.
   const newer = new Set(waitingIds());
   const sessions = given.filter(
     (session) => !newer.has(session.id) || inDatabase.get(session.id) !== session,
@@ -243,7 +243,7 @@ function receive(given: SideChatSession[]): void {
 
 function receiveSaved(rows: SideChatSession[], ids: string[]): void {
   const given = new Set(ids);
-  // The next save applies deletions made while rows were read.
+  // Next save applies deletions made during row reads.
   const deleted = new Set(deletedSideChats());
   const others = useSideChatHistory
     .getState()
@@ -311,12 +311,12 @@ async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
 
 const change = <T>(run: () => Promise<T>) =>
   database.transaction("rw", database.sessions, database.repos, () => {
-    // Check inside: a write that waited for the switch would recreate the database.
+    // Check inside: a write awaiting the switch would recreate the database.
     if (accountSwitched()) throw new Error("Another account signed in.");
     return run();
   });
 
-// False when another window saved a newer version, which stays.
+// False if another window saved a newer version; it stays.
 const put = (session: SideChatSession) =>
   change(async () => {
     const there = await database.sessions.get(session.id);
@@ -375,7 +375,7 @@ async function save(): Promise<void> {
     }
     changed.push(...gone);
   } catch {
-    // Tried again with the next save.
+    // Next save retries.
   }
   for (const session of unsavedSideChats()) {
     try {
@@ -385,7 +385,7 @@ async function save(): Promise<void> {
       if (saved) changed.push(id);
       else receiveSaved(await readSaved([id]), [id]);
     } catch {
-      // Storage full: these last this page, and the next save tries again.
+      // Storage full: these last this page; next save retries.
     }
   }
   if (changed.length > 0) channel?.postMessage(changed);
@@ -408,7 +408,7 @@ async function load(): Promise<void> {
     );
     connected = true;
   } catch {
-    // No database here: side chats stay in localStorage.
+    // No database: side chats stay in localStorage.
   }
   await receiveLocal(connected);
   clearInterval(late);
@@ -438,7 +438,7 @@ if (channel)
       if (connected) receiveSaved(await readSaved(data), data);
     });
 
-// A stale list would erase another window's side chats.
+// A stale list would erase other windows' side chats.
 globalThis.addEventListener?.("storage", (event) => {
   const { sessions, ready } = useSideChatHistory.getState();
   if (event.key !== HISTORY_KEY || !ready) return;
@@ -458,7 +458,7 @@ globalThis.addEventListener?.("storage", (event) => {
   });
 });
 
-// Closing the page can cut a database write short.
+// Page close can cut a database write short.
 globalThis.addEventListener?.("pagehide", () => {
   leaving = true;
   if (connected) keepLocally();

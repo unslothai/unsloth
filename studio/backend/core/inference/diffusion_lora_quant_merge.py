@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 MERGE_ENV = "UNSLOTH_DIFFUSION_LORA_QUANT_MERGE"
 _MERGED_ATTR = "_unsloth_lora_quant_merged"
 _HOST_RESERVE = 8 << 30
@@ -296,6 +298,7 @@ def _apply(
             for index, entry in enumerate(layers):
                 if only is not None and index not in only:
                     continue
+                raise_if_load_stopped()
                 module = entry.module
                 kind = _weight_kind(module.weight)
                 live = [t for t in entry.terms if weights.get(t.adapter, 0.0)]
@@ -444,7 +447,6 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
 
 
 def set_weights(pipe: Any, weights: dict) -> bool:
-    """Re-merges at new weights (an omitted name is 0) in place; False when nothing was merged."""
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return False

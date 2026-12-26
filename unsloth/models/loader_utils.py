@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
+from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -3116,12 +3117,22 @@ def _quantized_from(source, original):
         )
 
 
+_16BIT_ORIGINALS = {
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit-fp8ngram": "unsloth/Qwen4-35B-A3B",
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",
+}
+
+
 def get_16bit_model_name(model_name, snapshot = None):
     """Hub id of the 16-bit weights, else the name; `snapshot` is the folder in use, verified in place of the repo."""
     name = get_model_name(model_name, load_in_4bit = False)
-    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+    if not isinstance(name, str) or os.path.isdir(name):
         return name
-    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    original = _16BIT_ORIGINALS.get(name.lower())
+    if original is None:
+        if not name.lower().startswith("unsloth/"):
+            return name
+        original = _PREQUANTIZED_SUFFIX.sub("", name)
     if original == name:
         return name
     try:
@@ -3162,14 +3173,7 @@ def _refuse_unless_private(path, what):
 
 def _private_fp8_cache_dir():
     """Per-user 0700 root: in a shared /tmp another account could pre-create an artifact that we would load."""
-    if hasattr(os, "getuid"):
-        directory = os.path.join(tempfile.gettempdir(), "unsloth-fp8-%d" % os.getuid())
-    else:
-        # No owner check on Windows and TEMP can be shared; LocalAppData is ACL'd to this account.
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(
-            os.path.expanduser("~"), "AppData", "Local"
-        )
-        directory = os.path.join(base, "unsloth", "fp8-cache")
+    directory = _fp8_copies.cache_path()
     os.makedirs(directory, mode = 0o700, exist_ok = True)
     if hasattr(os, "getuid"):
         info = os.lstat(directory)
@@ -3183,34 +3187,78 @@ def _private_fp8_cache_dir():
     return directory
 
 
-def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
-    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """The model without weights, or None for remote code that cannot be resolved (from_pretrained reports why)."""
     from ._meta_init import init_empty_weights_no_alloc
     from ._utils import resolve_remote_code_model_class
-
-    try:
-        from transformers.quantizers.base import get_keys_to_not_convert
-    except ImportError:
-        from transformers.integrations import get_keys_to_not_convert
 
     # from_config cannot take a token or revision for remote code.
     is_remote, remote_class = resolve_remote_code_model_class(
         auto_model, config, model_name, trust_remote_code, **hub_kwargs
     )
     if is_remote and remote_class is None:
-        return None  # from_pretrained reports why
+        return None
     with init_empty_weights_no_alloc():
-        model = (
+        return (
             remote_class._from_config(config)
             if is_remote
             else auto_model.from_config(config, trust_remote_code = trust_remote_code)
         )
+
+
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    model = _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs)
+    if model is None:
+        return None
     odd = [
         name
         for name, module in model.named_modules()
         if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
     ]
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
+def _one_real_cuda_card():
+    try:
+        return (
+            DEVICE_TYPE_TORCH == "cuda"
+            and torch.cuda.device_count() == 1
+            and torch.cuda.mem_get_info()[1] > 0
+            and torch.zeros(1, device = "cuda").is_cuda
+        )
+    except Exception:
+        return False
+
+
+def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
+    """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
+    from ._utils import block_swap_takes_torchao
+
+    if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
+        return None
+    if not block_swap_takes_torchao():
+        return None
+    if isinstance(device_map, dict):
+        cards = [device_map[""]]
+    else:
+        cards = range(torch.cuda.device_count())
+    try:
+        model = _fp8_meta_model(*model_args, **hub_kwargs)
+        if model is None:
+            return None
+        need = sum(2 * p.numel() for p in model.parameters())
+    except Exception:
+        return None  # from_pretrained reports what is wrong with the model
+    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    if sum(free.values()) >= 1.15 * need:
+        return None
+    return max(free, key = free.get)
 
 
 def _fp8_copy_incomplete(folder):
@@ -3231,6 +3279,80 @@ def _fp8_copy_incomplete(folder):
             except (OSError, ValueError):
                 return True  # another rank is removing the same incomplete copy, or the index is cut off
     return True
+
+
+def _experts_split_in_host_ram(model, free = None):
+    """Moves the stacks to host RAM if the card lacks room for split copies. Call before save: a state dict is ignored."""
+    # Renames alone (Granite MoE), or none of this (Transformers 4), split nothing.
+    conversions = getattr(model, "_weight_conversions", None) or ()
+    if not any(getattr(x, "operations", None) for x in conversions):
+        return False
+    stacks = [
+        p
+        for p in model.parameters()
+        if type(p) is torch.nn.Parameter and p.dim() == 3 and p.device.type != "meta"
+    ]
+    if not stacks:
+        return False
+    if free is None:
+        cards = {p.device for p in stacks if p.device.type == "cuda"}
+        if not cards:
+            return False
+        free = min(
+            torch.cuda.mem_get_info(card)[0]
+            + torch.cuda.memory_reserved(card)
+            - torch.cuda.memory_allocated(card)
+            for card in cards
+        )
+    if free >= 1.1 * sum(p.nbytes for p in stacks):
+        return False
+    for p in stacks:
+        p.data = p.detach().to("cpu", copy = True)
+    return True
+
+
+_TOKENIZER_FILES = (
+    "tokenizer*",
+    "*.model",
+    "*.tiktoken",
+    "vocab*",
+    "merges.txt",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "*processor_config.json",
+    "*.jinja",
+    "chat_template.json",
+    "*.py",
+)
+
+
+def _copy_tokenizer_files(
+    source,
+    folder,
+    revision = None,
+    token = None,
+):
+    """Copies tokenizer files as they are. Returns the vocabulary-file count; zero means the copy would never load."""
+    import fnmatch
+
+    if not os.path.isdir(source):
+        from huggingface_hub import snapshot_download
+        source = snapshot_download(
+            source, revision = revision, token = token, allow_patterns = list(_TOKENIZER_FILES)
+        )
+    count = 0
+    # Qwen4 keeps a tokenizer that needs no code in tokenizer-compat/.
+    for sub in ("", "tokenizer-compat", "additional_chat_templates"):
+        here = os.path.join(source, sub)
+        for name in sorted(os.listdir(here)) if os.path.isdir(here) else ():
+            path = os.path.join(here, name)
+            if os.path.isfile(path) and any(fnmatch.fnmatch(name, x) for x in _TOKENIZER_FILES):
+                os.makedirs(os.path.join(folder, sub), exist_ok = True)
+                shutil.copyfile(path, os.path.join(folder, sub, name))
+                count += name.startswith(("tokenizer.", "vocab")) or name.endswith(
+                    (".model", ".tiktoken")
+                )
+    return count
 
 
 def _offline_quantize_to_fp8(
@@ -3283,10 +3405,10 @@ def _offline_quantize_to_fp8(
         # Own folder: earlier copies kept the whole model's weight names and do not load.
         temp_dir = os.path.join(temp_dir, "text")
         os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
-    cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
+    name_prefix = cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode + "-"
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + _fp8_source_digest(source, revision, token)
+    cache_name += _fp8_source_digest(source, revision, token)
     if revision is not None:
         # Sanitizing is lossy, so a digest of the raw ref keeps two refs from sharing an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3301,7 +3423,8 @@ def _offline_quantize_to_fp8(
 
     if _fp8_copy_incomplete(new_model_name):
         shutil.rmtree(new_model_name, ignore_errors = True)
-    if not os.path.isdir(new_model_name):
+    converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
+    if converted:
         from ._utils import _apply_text_only_key_mapping
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
@@ -3332,7 +3455,32 @@ def _offline_quantize_to_fp8(
             **({"modules_to_not_convert": skips} if skips else {}),
         )
         load_kwargs["quantization_config"] = qconfig
-        with sync_load_when_quantizing(qconfig, config):
+        card = _fp8_convert_in_host_ram(
+            device_map,
+            auto_model,
+            config,
+            model_name,
+            trust_remote_code,
+            revision = revision,
+            token = token,
+        )
+        to_host = contextlib.nullcontext()
+        if card is not None:
+            from ._utils import load_layers_to_host
+
+            print(
+                "Unsloth: this GPU has no room for the whole conversion, so converted layers wait in host RAM"
+            )
+            load_kwargs["device_map"] = {"": card}
+            text = config.get_text_config()
+            to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
+        elif device_map == "auto" and _one_real_cuda_card():
+            # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
+            load_kwargs["device_map"] = {"": torch.cuda.current_device()}
+        from .onthefly_quant import no_expert_packing
+
+        # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
+        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
@@ -3340,12 +3488,23 @@ def _offline_quantize_to_fp8(
                 token = token,
                 **load_kwargs,
             )
-        tokenizer = auto_processor.from_pretrained(
-            model_name,
-            revision = revision,
-            token = token,
-            trust_remote_code = trust_remote_code,
-        )
+        if held is not None and held.disk:
+            raise RuntimeError(
+                "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
+                "Close other programs, or load a repository that is already in FP8."
+            )
+        tokenizer = no_tokenizer = None
+        try:
+            tokenizer = auto_processor.from_pretrained(
+                model_name,
+                revision = revision,
+                token = token,
+                trust_remote_code = trust_remote_code,
+            )
+        except Exception as error:
+            no_tokenizer = (
+                error  # Qwen4: the tokenizer needs repo code that the model load does not.
+            )
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
@@ -3358,25 +3517,29 @@ def _offline_quantize_to_fp8(
             if hasattr(model, "should_save_on_this_rank"):
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
+            _experts_split_in_host_ram(model)
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
                 gc.collect()
-            tokenizer.save_pretrained(partial)
+            if tokenizer is not None:
+                tokenizer.save_pretrained(partial)
+            elif not _copy_tokenizer_files(model_name, partial, revision, token):
+                raise no_tokenizer
             if _fp8_copy_incomplete(partial):
                 raise RuntimeError(
                     f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "
                     "Check the free disk space there and load the model again."
                 )
-            try:
-                os.rename(partial, new_model_name)
-            except OSError:
-                if not os.path.isdir(new_model_name):
-                    raise
+            _fp8_copies.publish(partial, new_model_name)
         finally:
             shutil.rmtree(partial, ignore_errors = True)
     _record_fp8_source(new_model_name, source, revision)
+    if converted:
+        _fp8_copies.hold(new_model_name)
+        for old in _fp8_copies.remove_replaced(new_model_name, name_prefix):
+            print(f"Unsloth: Removed {old}, an fp8 copy of older weights of this model")
     return new_model_name
 
 
@@ -4435,9 +4598,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
     def _unsloth_lora_add(self, x):
-        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
-        term as delta."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
         from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
 
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)

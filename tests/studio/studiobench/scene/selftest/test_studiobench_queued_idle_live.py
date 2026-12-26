@@ -231,7 +231,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         pytest.skip(f"the shipped composer is not in this checkout: {_THREAD_TSX}")
     src = _THREAD_TSX.read_text(encoding = "utf-8")
     names = re.findall(r"aria-label=\{([^{}]*\bfollowUpLabel)\}", src)
-    # The idle button turns into a plain Send while the queue holds its prompts for the user (#24923).
+    # Idle Queue becomes plain Send while the queue holds prompts for the user (#24923).
     assert sorted(names) == ["followUpLabel", IDLE_QUEUE_LABEL], (
         f"ComposerRightControls names its Queue buttons {names}, not one while running and one "
         "while idle; re-read which of them can appear on an idle thread"
@@ -257,7 +257,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         "PromptQueueStack no longer names itself, so dom.promptQueue() matches nothing and the "
         "queued-idle interval is indistinguishable again"
     )
-    # dom.js matches this name by a hard-coded English prefix, so catalog and selector must agree.
+    # dom.js hard-codes this name's English prefix, so catalog and selector must agree.
     region_label = _en_string("regionLabel")
     prefix = re.search(r'\[aria-label\^="([^"]*)"\]', _DOM_JS.read_text(encoding = "utf-8"))
     assert prefix, "dom.js no longer selects the queue surface by an aria-label prefix"

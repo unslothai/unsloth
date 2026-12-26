@@ -1319,24 +1319,25 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    _step_normalizers = None
+
     def get_batch_samples(self, epoch_iterator, num_batches, device):
         batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
         world = self.accelerator.num_processes
         if not getattr(self.args, "average_tokens_across_devices", True):
             world = 1
-        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
-            return batches, num_items
-        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
-        count = torch.zeros((), dtype = torch.long, device = device)
-        for batch in batches:
-            if batch.get("ordinal") is not None:
-                count = count + batch["ordinal"].to(device).sum()
-        if world > 1:
-            count = self.accelerator.gather(count.reshape(1)).sum()
-        normalizer = count.clamp_min(1) / (len(batches) * world)
-        return [
-            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
-        ], num_items
+        self._step_normalizers = None
+        if batches and (len(batches) > 1 or world > 1):
+            counts = torch.zeros(2, dtype = torch.long, device = device)
+            for batch in batches:
+                counts[0] += len(batch["target"])
+                if batch.get("ordinal") is not None:
+                    counts[1] += batch["ordinal"].to(device).sum()
+            if world > 1:
+                counts = self.accelerator.gather(counts[None]).sum(0)
+            # Trainer and DDP each average, so cancel both (#21279).
+            self._step_normalizers = counts.clamp_min(1) / (len(batches) * world)
+        return batches, num_items
 
     def compute_loss(
         self,
@@ -1347,7 +1348,10 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
-        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
+        share, ordinal_normalizer = 1.0, None
+        if model.training and self._step_normalizers is not None:
+            share = len(target) / self._step_normalizers[0]
+            ordinal_normalizer = self._step_normalizers[1] * share
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1370,6 +1374,7 @@ class DecisionTrainer(Trainer):
             log_p = torch.log_softmax(logits.float().masked_fill(~mask, -1e4), -1)
             kl = (log_ref.exp() * (log_ref - log_p) * mask).sum(-1).mean()
             loss = loss + self.kl_weight * kl
+        loss = loss * share
         return (loss, {"loss": loss, "logits": logits}) if return_outputs else loss
 
     def create_optimizer(self, model = None):

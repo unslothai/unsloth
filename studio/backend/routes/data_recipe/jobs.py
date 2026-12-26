@@ -52,6 +52,7 @@ from core.data_recipe.huggingface import (
     RecipeDatasetPublishError,
     publish_recipe_dataset,
 )
+from core.data_recipe.imported_commands import require_approved_commands
 from core.data_recipe.jobs import get_job_manager
 from core.data_recipe.service import (
     recipe_has_stdio_mcp,
@@ -596,6 +597,7 @@ def create_job(
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if recipe_has_stdio_mcp(recipe):
         require_ui_session_for_local_commands(via_api_key)
+        require_approved_commands(recipe.get("mcp_providers"))
     require_ui_session_for_host_env_credentials(recipe, via_api_key)
 
     packages.require()

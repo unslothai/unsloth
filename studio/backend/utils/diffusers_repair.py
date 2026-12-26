@@ -19,14 +19,14 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_DIFFUSERS_AUTOREPAIR"
 _STUDIO_DIR = Path(__file__).resolve().parents[2]
 _INSTALLER = _STUDIO_DIR / "install_python_stack.py"
 _MAIN_PIN = _STUDIO_DIR / "backend" / "requirements" / "diffusers-main.txt"
-# Must fit inside the desktop app's 300 s start deadline, plus the later app import.
+# With app import, must fit desktop app's 300 s start limit.
 _REPAIR_TIMEOUT_S = 120
 _INSTALL_MIN_TIMEOUT_S = 30
 _INSTALLED, _NOTHING_TO_DO = 0, 1
-# Mirrors the installer's DIFFUSERS_MAIN_MIN_PYTHON.
+# Mirrors installer's DIFFUSERS_MAIN_MIN_PYTHON.
 _MAIN_MIN_PYTHON = (3, 11)
 
-# Unattended, so secrets and index redirects stay out; Windows names are needed to start.
+# Unattended: no secrets or index redirects; startup needs the Windows names.
 _ENV_ALLOWLIST = frozenset(
     {
         "PATH",
@@ -133,7 +133,7 @@ def _diffusers_is_an_index_install() -> bool:
         payload = {}
     if not isinstance(payload, dict):
         return True
-    # dir_info is a local or editable checkout: the user's, not ours to replace.
+    # dir_info: a user's local or editable checkout, not ours to replace.
     return not ("vcs_info" in payload or "archive_info" in payload or "dir_info" in payload)
 
 
@@ -145,7 +145,7 @@ def _repair_env() -> dict[str, str]:
         uv = _uv_executable()
     except Exception:  # noqa: BLE001 - without uv the installer falls back to pip
         uv = None
-    # A GUI launch has a minimal PATH, and the installer looks uv up there.
+    # GUI launches get a minimal PATH, where the installer looks up uv.
     if uv:
         env["PATH"] = os.pathsep.join(filter(None, (str(Path(uv).parent), env.get("PATH"))))
     return env
@@ -161,11 +161,11 @@ def _peer_holds_pass() -> bool:
 
 
 class PeerInstallInProgress(RuntimeError):
-    """A peer still holds the install lock at timeout, so importing packages is unsafe."""
+    """A peer still holds the install lock at timeout: imports are unsafe."""
 
 
 class InstallInterrupted(RuntimeError):
-    """Our own install was stopped at its deadline, so the environment may be half replaced."""
+    """Our install was stopped at its deadline: environment may be half replaced."""
 
 
 PEER_INSTALL_MESSAGE = (
@@ -248,7 +248,7 @@ def _run_repair(
             logger.warning("diffusers self-heal could not start the installer: %s", exc)
             return False
         if code is None:
-            # The prefetch takes no lock, so a peer may have started replacing packages.
+            # Prefetch takes no lock: a peer may be replacing packages.
             if _peer_holds_pass():
                 logger.warning("diffusers self-heal timed out while a peer's dependency pass ran")
                 raise PeerInstallInProgress(PEER_INSTALL_MESSAGE)
@@ -268,11 +268,11 @@ def _run_repair(
         logger.warning("diffusers self-heal could not start the installer: %s", exc)
         return False
     if code is None:
-        # A remaining lock is a peer's: abort without changing its manifest.
+        # Remaining lock is a peer's: abort, don't change its manifest.
         if _peer_holds_pass():
             logger.warning("diffusers self-heal timed out behind a peer's dependency pass")
             raise PeerInstallInProgress(PEER_INSTALL_MESSAGE)
-        # Possibly stopped mid-replace, so importing is unsafe; not recorded as failed to retry.
+        # May be half replaced: unsafe to import; not marked failed, so retries.
         logger.warning("diffusers self-heal install stopped after %.0fs", budget)
         raise InstallInterrupted(INTERRUPTED_MESSAGE)
     if code == _INSTALLED:

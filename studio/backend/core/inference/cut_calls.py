@@ -143,7 +143,7 @@ def _from_line(text: str, limit: int) -> str:
 
 
 def _outline(text: str, limit: int) -> str:
-    """Outlines block openers; without the folded line counts, a model takes blocks as empty and rewrites them."""
+    """Outlines block openers; without folded line counts, a model takes blocks as empty and rewrites them."""
     lines = text.split("\n")
     levels: dict[tuple[int, bool], list[int]] = {}
     below = first = 0
@@ -241,7 +241,6 @@ def open_call(
     size = limit - len(opening)
     shown = _as_written(raw, size, values)
     if shown and len(shown) > limit:
-        # The format spells some characters with more than one.
         body = _last_string(raw + _CUT_HERE)[: -len(_CUT_HERE)]
         size = size * len(_in_short(body, size, outlined)) // (len(shown) - len(opening))
         shown = _as_written(raw, size, values)
@@ -266,7 +265,6 @@ def before_the_outline(raw: str, shown: int) -> str:
 
 
 def without_the_copy(calls: list[dict], shown: int) -> Optional[tuple[int, str]]:
-    """shown: how much of the first call was written before."""
     for at, call in enumerate(calls):
         raw = call["function"]["arguments"]
         own = before_the_outline(raw, 0 if at else shown)
@@ -374,7 +372,7 @@ def _lacks(value, schema) -> list[str]:
 
 
 def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, bool]]:
-    """Returns (restarted text kept once, whether whole), or None if too much is missing or it is no valid program."""
+    """Returns (restarted text kept once, whether whole), or None if too much is missing or it's no valid program."""
     value = _parsed(call["function"]["arguments"] + _CUT_HERE)
     *others, text = _strings(value) or [""]
     once = _before_a_new_start(text[: -len(_CUT_HERE)]) if text.endswith(_CUT_HERE) else None

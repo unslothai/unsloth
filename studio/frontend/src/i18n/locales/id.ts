@@ -3307,6 +3307,7 @@ export const id = {
         moreModels: "Model lainnya",
         pinMoreModels: "Sematkan model lainnya",
         defaultTag: "Default",
+        multilingualTag: "Multibahasa · Lebih akurat",
         localModel: "Model lokal",
         switched: "Model embedding diatur ke {model}",
         switchedNeedsDownload: "{model} belum diunduh",
@@ -3326,6 +3327,19 @@ export const id = {
         deviceGpu: "GPU",
         deviceLocked: "Diatur oleh {name}.",
         deviceSaveError: "Tidak dapat mengubah perangkat embedding",
+        rerank: {
+          label: "Urutkan ulang hasil",
+          description:
+            "Model kecil kedua menaruh hasil terbaik di urutan teratas sebelum dibaca chat.",
+          hint:
+            "Paling membantu saat file Anda tidak berbahasa Inggris atau banyak bagian yang isinya hampir sama. Menambah sekitar satu detik per pertanyaan di GPU dan sekitar 10 detik di CPU. Model dimuat saat Anda mencari dokumen dan dilepas setelah beberapa menit tidak dipakai.",
+          downloadSize: "Mengunduh {size} saat diaktifkan",
+          downloading: "Mengunduh: {done} dari {total}",
+          unfinished: "Unduhan tidak selesai.",
+          retry: "Coba lagi",
+          loadError: "Tidak dapat memuat setelan pengurutan ulang",
+          saveError: "Tidak dapat menyimpan setelan pengurutan ulang",
+        },
       },
       storage: {
         sectionTitle: "Penyimpanan",
@@ -4090,6 +4104,7 @@ export const id = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
             mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
+            unslothFp8: "Model yang dikonversi ke FP8",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
@@ -10167,6 +10182,13 @@ export const id = {
     failed: "Instalasi tidak selesai. Detailnya ada di log server.",
     retry: "Coba lagi",
     notInstalled: "Paket Data Recipes belum terinstal.",
+  },
+  recipeCommand: {
+    title: "Jalankan perintah resep ini?",
+    body: "Resep ini diimpor dan memulai server MCP lokal: perintah di bawah berjalan di komputer yang menjalankan Unsloth, di luar sandbox. Jalankan hanya jika Anda memercayai asal resep ini.",
+    env: "Variabel lingkungan: {names}",
+    run: "Jalankan",
+    refused: "Perintah dari resep yang diimpor tidak disetujui.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",

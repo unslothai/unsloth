@@ -15,7 +15,7 @@ def _shutdown_quiet_h11_protocol() -> Union[type, None]:
     except Exception:
         return None
 
-    # No reply is possible; avoids spurious 400s on //127.0.0.1:
+    # Cannot reply; avoids spurious 400s on //127.0.0.1:
     terminal_states = (h11.MUST_CLOSE, h11.CLOSED, h11.ERROR)
 
     class _ShutdownQuietH11Protocol(H11Protocol):  # type: ignore[misc, valid-type]

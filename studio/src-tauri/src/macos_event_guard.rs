@@ -1,4 +1,4 @@
-//! tao's sendEvent: aborts on ObjC exceptions; catch them in AppKit's sendEvent: (fix: tauri-apps/tao#1354).
+//! tao's sendEvent: aborts on ObjC exceptions; guard AppKit's (tauri-apps/tao#1354).
 
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
@@ -18,7 +18,7 @@ const GUARDED_CLASSES: [&CStr; 2] = [c"NSApplication", c"NSWindow"];
 static APPKIT_SEND_EVENT: [OnceLock<SendEvent>; 2] = [OnceLock::new(), OnceLock::new()];
 static CAUGHT_EXCEPTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Main thread only, before the event loop starts.
+/// Main thread only, before the event loop.
 pub fn install() {
     install_guard::<0>();
     install_guard::<1>();
@@ -83,7 +83,7 @@ unsafe fn report(to_app: bool, exception: Option<Retained<Exception>>) {
     if !to_app {
         return;
     }
-    // msg_send! panics on nil in debug, and a panic here aborts.
+    // msg_send! panics on nil in debug, which aborts here.
     let app: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSApplication), sharedApplication] };
     if let Some(app) = app {
