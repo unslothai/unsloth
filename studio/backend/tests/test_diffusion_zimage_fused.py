@@ -379,8 +379,19 @@ def test_shared_qkv_and_w1_w3_match_stock(monkeypatch, compiled):
     assert not getattr(zmod.FeedForward.__dict__["forward"], zf._FF_MARK, False)
 
 
-@pytest.mark.parametrize("compiled, rotations", [(False, 6), (True, 4)])
-def test_a_radeon_block_rotates_each_input_once(monkeypatch, compiled, rotations):
+@pytest.mark.parametrize(
+    "case, compiled, rotations",
+    [
+        ("plain", False, 6),
+        ("plain", True, 4),
+        ("lora", False, 6),
+        ("lora", True, 4),
+        ("streamed", False, 7),
+        ("streamed", True, 7),
+        ("unrotated", True, 7),
+    ],
+)
+def test_a_radeon_block_rotates_each_input_once(monkeypatch, case, compiled, rotations):
     from core.inference import diffusion_native_quant as nq
     from core.inference import diffusion_native_w8a8_rdna as rdna
 
@@ -402,7 +413,8 @@ def test_a_radeon_block_rotates_each_input_once(monkeypatch, compiled, rotations
     attn, ff = blk.attention, blk.feed_forward
 
     def native(lin):
-        layer = cls(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+        rot_group = 0 if case == "unrotated" else 256
+        layer = cls(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = rot_group)
         layer._rdna = True
         return layer
 
@@ -410,6 +422,16 @@ def test_a_radeon_block_rotates_each_input_once(monkeypatch, compiled, rotations
         setattr(parent, name, native(getattr(parent, name)))
     for name in ("w1", "w2", "w3"):
         setattr(ff, name, native(getattr(ff, name)))
+    if case == "lora":
+        peft = pytest.importorskip("peft")
+        from core.inference.diffusion_lora_files import _native_layers_as_linears
+
+        cfg = peft.LoraConfig(target_modules = ["to_q", "to_v", "w1"], init_lora_weights = False)
+        with _native_layers_as_linears(blk):
+            peft.inject_adapter_in_model(cfg, blk)
+    if case == "streamed":
+        attn.to_v.register_forward_pre_hook(lambda module, args: None)
+        ff.w3.register_forward_pre_hook(lambda module, args: None)
     x, adaln = torch.randn(1, seq, dim), torch.randn(1, 256)
     ang = torch.rand(1, seq, dim // 12) * 6.28
     freqs = torch.polar(torch.ones_like(ang), ang).to(torch.complex64)
@@ -418,7 +440,6 @@ def test_a_radeon_block_rotates_each_input_once(monkeypatch, compiled, rotations
         ref = blk(*args)
         assert counted["rotq"] == 7
         assert zf._patch_class() and zf._patch_ff()
-        assert zf._shared_count(blk, zmod.ZSingleStreamAttnProcessor) == zf._ff_count(blk) == 1
         run = torch.compile(blk, backend = "eager", fullgraph = True) if compiled else blk
         run(*args)
         counted["rotq"] = 0
