@@ -2571,12 +2571,12 @@ def release_load_budget_fraction(owner: str) -> None:
         _LOAD_BUDGET_FRACTIONS.pop(owner, None)
 
 
-def _user_budget_reserve_mib(base: Optional[int]) -> int:
+def _user_budget_reserve_mib(base: Optional[int], fraction: Optional[float] = None) -> int:
     if not base or int(base) <= 0:
         return 0
     try:
         from utils.vram_budget_settings import VRAM_FRACTION_DEFAULT
-        fraction = _vram_budget_fraction()
+        fraction = _vram_budget_fraction() if fraction is None else fraction
     except Exception:  # noqa: BLE001 - settings are a convenience; a load must never fail on them
         return 0
     if not fraction < VRAM_FRACTION_DEFAULT:
