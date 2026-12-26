@@ -122,8 +122,8 @@ _SECRET_NAME = rf"{_KEY_START}(?P<key>{_SECRET_KEYS})\b"
 # Preserve adjacent keys so the credential rule can still mask the entire value.
 _FIELD_END = re.compile(
     r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?\\*"""
-    r"""("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}])|['"]?(?="""
-    rf"""\)*[,;|][^@]*?{_SECRET_NAME}\\*['"]?[:=]))""",
+    r"""("(?=\)*[^\w)@])|'(?=\)*[,;|]['"][\w.-]+['"][:=]|[\]}])|['"]?(?="""
+    rf"""\)*[,;|][^@]*?(?:{_SECRET_NAME}|\bcookie)\\*['"]?[:=]))""",
     re.IGNORECASE,
 )
 

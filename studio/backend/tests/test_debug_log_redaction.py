@@ -56,6 +56,7 @@ SECRETS = [
     ("GET http://dan:123')private42@gpu.local:8000/v1", "private42"),
     ("GET http://dan:123',part=hidden42@gpu.local:8000/v1", "hidden42"),
     ("Client error for url 'http://alice:123',hidden42@host/v1'", "hidden42"),
+    ("Client error for url 'http://u:123','rest42@host/v1'", "rest42"),
     ("GET http://alice:123,secret=hunter2@host/v1", "alice:123"),
     ("""GET "http://alice',role=admin:s3cret42@127.0.0.1/v1" """, "s3cret42"),
     ("password: hunter2hunter2", "hunter2hunter2"),

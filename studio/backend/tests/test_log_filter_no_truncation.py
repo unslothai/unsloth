@@ -129,6 +129,11 @@ class TestNativePathLeaseRedactionStillWorks:
             assert _redact_record(_run({"event": quoted})["event"].encode()) == (
                 f'url=http://<redacted>@host,"{key}":"<redacted>"'
             )
+        for key in ("cookie", "set-cookie"):
+            line = f"url=http://u:p@host,{key}=session=front@remaining123"
+            assert _redact_record(_run({"event": line})["event"].encode()) == (
+                f"url=http://<redacted>@host,{key}=<redacted>"
+            )
         for sep in (",", ";", "|", ",model=demo,"):
             bare = f"url=http://user:password@host{sep}api_key=front@remaining123"
             masked = f"url=http://<redacted>@host{sep}api_key=<redacted>"
