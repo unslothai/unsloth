@@ -37,7 +37,6 @@ def _clear_pending():
 
 
 def _build_app() -> FastAPI:
-    """Minimal app mirroring the real stream/confirm wiring."""
     app = FastAPI()
 
     def agentic_gen(session_id, cancel_event):
@@ -93,8 +92,6 @@ def _free_port() -> int:
 
 
 class _Server:
-    """Run a uvicorn server in a background thread for the test's lifetime."""
-
     def __init__(self, app):
         self.port = _free_port()
         config = uvicorn.Config(app, host = "127.0.0.1", port = self.port, log_level = "warning")
@@ -120,7 +117,6 @@ class _Server:
 
 
 async def _gate_is_blocking(approval_id) -> None:
-    """Waits until the stream thread parks on this approval's slot, which exists before tool_start."""
     for _ in range(400):
         with tool_approvals._lock:
             slot = tool_approvals._pending.get(approval_id)
@@ -184,7 +180,6 @@ def test_deny_resumes_stream_with_rejection_result():
 
 
 def test_tool_start_precedes_the_block_and_carries_approval_id():
-    # tool_start comes first so the buttons render before the backend pauses.
     events, _ = _run("sess-order", "allow")
     assert events[0]["type"] == "tool_start"
     assert events[0]["awaiting_confirmation"] is True

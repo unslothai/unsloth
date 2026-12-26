@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fails a test that reads an area it is not listed under. Nightly only: xdist order decides which test fills a shared cache first."""
+"""Nightly only: xdist order decides which test fills a shared cache first."""
 
 import importlib.util
 import os
@@ -26,7 +26,7 @@ def area_of(path: str) -> str | None:
     if not path.startswith(root):
         return None
     path = path[len(root) :].replace(os.sep, "/")
-    # __pycache__/<name>.cpython-313.pyc stands for <name>.py in the same folder.
+    # A __pycache__ .pyc stands for its .py in the same folder.
     path = re.sub(r"__pycache__/([^/.]+)\.[^/]*$", r"\1.py", path)
     if path.startswith(plan.EVERY_FILE) or path in LOADED_BY_THE_BACKEND:
         return None

@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Qwen-Image-2.1 edit at 16 GiB that the activation guard finds short parks the idle VAE through the denoise
-instead of hooking the resident transformer.
-
-Repro: on a 16 GiB card the guard refused the edit by about 480 MiB, so the transformer took offload hooks and streamed
-that much. The hooks made the next text-to-image recompile diffusers' hook wrapper, and on a cold home the guard also
-freed that render's CUDA graph memory, whose re-record then ran out of memory: 2.1-2.4x slower text-to-image after
-the first edit. The 645 MiB VAE does nothing between the reference encode and the decode."""
-
 from __future__ import annotations
 
 import ast
@@ -28,8 +20,6 @@ TOTAL = 16376
 
 
 class _Vae(torch.nn.Module):
-    """Encode and decode that fail if their weights are not on the device they compute on."""
-
     def __init__(self):
         super().__init__()
         self.conv = torch.nn.Conv2d(3, 4, 3, padding = 1)
@@ -106,7 +96,6 @@ def test_prepare_latents_parks_and_decode_returns_first():
     out = vae.decode(z)
     assert not _parked(vae)
     assert torch.equal(out, ref)
-    # the storage layout survives the round trip (channels_last conv weight)
     assert vae.conv.weight.stride() == (27, 1, 9, 3)
     restore()
     for owner, attr in ((pipe, "prepare_latents"), (vae, "encode"), (vae, "decode")):
@@ -120,11 +109,9 @@ def test_a_later_chunk_encodes_on_the_card_and_restore_returns_the_vae():
     restore = vp.arm(pipe, vae, "cpu")
     pipe.prepare_latents(x)
     assert _parked(vae)
-    # a second chunk's prepare_latents brings the VAE back before its encode, then parks again
     pipe.prepare_latents(x)
     assert [e[0] for e in vae.events] == ["encode", "encode"]
     assert _parked(vae)
-    # a cancelled render never decodes: the restore still brings the VAE back
     restore()
     assert not _parked(vae)
     assert "decode" not in vae.__dict__ and "prepare_latents" not in pipe.__dict__
@@ -148,7 +135,6 @@ def test_a_failed_return_stays_pending_and_the_next_request_finishes_it(monkeypa
         return real(*a, **k)
 
     monkeypatch.setattr(torch, "empty_strided", oom_once)
-    # a cancelled render's cleanup hits an OOM while returning the VAE
     with pytest.raises(torch.OutOfMemoryError):
         restore()
     assert _parked(vae), "the tensor that failed is still pending, not dropped"
@@ -160,8 +146,7 @@ def test_a_failed_return_stays_pending_and_the_next_request_finishes_it(monkeypa
 
 
 def test_park_leaves_the_reference_latent_cache_key_alone():
-    """The reference cache keys on encode overrides and scalar ``_unsloth_*`` attributes: a key that moved per edit
-    made every edit re-encode its reference (0.17 vs 0.02 s on L4)."""
+    """A cache key that moves per edit would re-encode the reference every edit."""
     from core.inference import diffusion_reference_cache as rc
 
     vae = _Vae()
@@ -205,18 +190,16 @@ def test_credit_admits_an_edit_the_guard_refuses_by_less_than_the_vae():
     assert vp.credit_fits(kwargs, 645)
     assert not vp.credit_fits(kwargs, 300)
     assert not vp.credit_fits(_guard_kwargs(need - 900), 645)
-    # the credited reading is capped at the card's total
     assert vp.credited_memory(kwargs["device_memory"], 10**6).free_mib == TOTAL
 
 
 def test_channels_last_weights_are_parkable_and_shared_storage_is_not():
-    """The Qwen-Image-2.1 VAE's conv weights are not contiguous; a dense tensor in any memory format parks."""
     vae = _Vae()
     assert not vae.conv.weight.is_contiguous()
     want = sum(t.numel() * t.element_size() for t in [*vae.parameters(), *vae.buffers()])
     assert vp._parkable_bytes(vae, "cpu") == want
     assert vp._parkable_bytes(vae, "meta") == 0
-    vae.register_buffer("alias", vae.shift.view(2, 2))  # a second tensor over the buffer's storage
+    vae.register_buffer("alias", vae.shift.view(2, 2))  # aliases the buffer's storage
     assert vp._parkable_bytes(vae, "cpu") == 0
 
 
@@ -267,8 +250,6 @@ def test_credit_is_zero_when_the_guard_still_refuses(monkeypatch):
 
 
 def test_generate_guard_parks_before_hooking_and_restores_in_finally():
-    """The reference branch tries the park before the hook, the guard reading carries the credit, and the
-    finally brings the VAE back."""
     src = pathlib.Path(diffusion.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     gen = next(
@@ -286,7 +267,7 @@ def test_generate_guard_parks_before_hooking_and_restores_in_finally():
     )
     finals = [n for n in ast.walk(gen) if isinstance(n, ast.Try) and n.finalbody]
     assert any("restore_vae_park()" in ast.unparse(f.finalbody) for f in finals)
-    # every request (text-to-image included) finishes a failed return before anything prices or runs
+    # Every request must finish a failed return before anything prices or runs.
     pending = body.index("vae_park.finish_pending(")
     assert pending < body.index("_edit_vae_park_credit(") and pending < body.index(
         "_compile_shape_dims("
@@ -294,7 +275,7 @@ def test_generate_guard_parks_before_hooking_and_restores_in_finally():
 
 
 def test_a_refused_pinned_allocation_parks_in_pageable_memory(monkeypatch):
-    # recheck #20221: the guard credits the VAE before the first pinned allocation; a refused pin must not abort
+    # #20221: the VAE is credited before the first pinned alloc; a refused pin must not abort.
     vae = _Vae()
     pipe = _Pipe(vae)
     x = torch.randn(1, 3, 8, 8)
@@ -332,7 +313,6 @@ def test_a_failed_host_copy_leaves_the_vae_on_the_card_and_the_edit_runs(monkeyp
         return real(*a, **k)
 
     monkeypatch.setattr(torch, "empty_strided", no_host)
-    # no host room is found at arm, before the guard keeps the credit: nothing is armed, the edit is priced unparked
     assert vp.arm(pipe, vae, "cpu") is None
     z = pipe.prepare_latents(x)
     assert not _parked(vae)

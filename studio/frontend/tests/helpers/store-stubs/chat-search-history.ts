@@ -53,7 +53,6 @@ export function configureChatSearchHistoryStub(options: {
   threads?: unknown[];
   messagesByThread?: Map<string, unknown[]>;
   batchFails?: boolean;
-  // A batch holding any of these threads fails.
   batchFailures?: Set<string>;
   messageReadsFail?: boolean;
   messageReadFailures?: Set<string>;
@@ -77,5 +76,5 @@ export function chatSearchBatchRequests(): {
 }
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth-chat-history-updated";
-// Must match the real chat-api constant: the cross-tab listener keys off it.
+// Must match the real chat-api constant.
 export const CHAT_HISTORY_REVISION_KEY = "unsloth_chat_history_revision";

@@ -13,7 +13,6 @@ import {
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 
-/** Whether picking a model of this type would train it with Offload layers: Auto. */
 export function useAutoOffload(): (model: ModelTypeCapabilityFlags) => boolean {
   const system = useSystemInfo();
   const config = useTrainingConfigStore(

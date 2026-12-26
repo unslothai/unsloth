@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A black-holed address family must cost one stagger, not one timeout per address.
-
-100::/64 is the RFC 6666 discard prefix; on a host with no IPv6 route it is refused
-outright, so ordering cases script the socket instead.
-"""
+"""A black-holed address family must cost one stagger, not one timeout per address."""
 
 from __future__ import annotations
 
@@ -131,8 +127,7 @@ def test_the_whole_walk_costs_one_timeout_plus_staggers_not_one_timeout_each(mon
 
 
 def test_a_reachable_address_late_in_the_list_is_still_dialled(monkeypatch):
-    """Every attempt keeps the whole timeout, so a live address opened past
-    ``timeout / delay`` staggers is still dialled, as the stdlib would."""
+    """Each attempt keeps the whole timeout, so a late live address is still dialled."""
     monkeypatch.setenv(he._DELAY_ENV, "0.05")
     good = "127.0.0.1"
     dialled = []
@@ -209,7 +204,6 @@ def test_a_single_address_resolves_once_and_keeps_the_callers_timeout(listener, 
 
 
 def test_a_refused_port_still_raises_immediately(monkeypatch):
-    """Racing must not turn a fast, definite failure into a wait for the deadline."""
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -224,7 +218,7 @@ def test_a_refused_port_still_raises_immediately(monkeypatch):
         he.happy_eyeballs_connection(("refused.invalid", 1), 30)
     elapsed = time.monotonic() - start
 
-    # Windows retries a reset SYN for ~2s; the stdlib pays that per address too.
+    # Windows retries a reset SYN for ~2s, per address.
     assert elapsed < 10.0, f"a refused connect waited {elapsed:.1f}s instead of failing"
     assert excinfo.value.errno in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL)
 
@@ -310,7 +304,6 @@ def test_a_deadline_reached_with_attempts_in_flight_raises_a_timeout(monkeypatch
 
 
 def _mixed_list_connector(monkeypatch, order):
-    """What the connector raises for "hole" (never answers) and "refused" in *order*."""
     monkeypatch.setenv(he._DELAY_ENV, "0.05")
     addr = {"hole": ("192.0.2.1", 443), "refused": ("127.0.0.1", 1)}
 

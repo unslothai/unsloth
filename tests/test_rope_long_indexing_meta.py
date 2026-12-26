@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""RoPE launch constexprs via meta tensors + a launch stub: no device, so CPU-only runners collect it."""
-
 import pytest
 import torch
 

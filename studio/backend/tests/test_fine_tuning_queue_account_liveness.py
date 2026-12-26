@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A queued /v1/fine_tuning job outlives its request: it must not start for a disabled or
-deleted account."""
-
 import asyncio
 
 import pytest

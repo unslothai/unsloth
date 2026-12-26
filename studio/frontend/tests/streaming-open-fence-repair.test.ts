@@ -21,7 +21,7 @@ function fenceBody(lines: number): string {
   return body;
 }
 
-// Comfortably past OPEN_FENCE_REPAIR_WINDOW, so the cut cannot land inside it.
+// Past OPEN_FENCE_REPAIR_WINDOW, so the cut cannot land inside it.
 const OVERLONG_BLANK_LINE = 6_000;
 
 const tailOf = (cache: IncrementalMarkdownCache): string =>
@@ -36,7 +36,7 @@ function assertRepairMatches(text: string, chunk = 192): void {
   for (let end = chunk; end < text.length; end += chunk) {
     ends.push(end);
   }
-  // Fed exactly: some divergences only show on a tail ending on a specific character.
+  // Some divergences only show on a tail ending on a specific character.
   ends.push(text.length);
   for (const end of ends) {
     const render = cache.update(text.slice(0, end));

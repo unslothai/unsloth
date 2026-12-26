@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# install.sh writes the WSL shortcut script under the Windows %TEMP% because a WSL UNC path is
-# a remote script that RemoteSigned refuses. Runs the real block with cmd.exe/wslpath stubbed.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +15,6 @@ BLOCK=$(awk '
 
 echo "=== test_wsl_shortcut_script_location ==="
 
-# Extraction failure is a FAIL, not an early exit, so the static half still runs.
 HAVE_BLOCK=1
 if ! printf '%s' "$BLOCK" | grep -q '_css_ps1_tmp=\$(mktemp'; then
     HAVE_BLOCK=0
@@ -33,7 +30,7 @@ WINTEMP=$(mktemp -d)
 cleanup() { rm -rf "$STUBS" "$WINTEMP"; }
 trap cleanup EXIT
 
-# Input-sensitive: only the exact $1 maps to $2, so a misparsed path shows up.
+# Only the exact input maps, so a misparsed path shows up.
 make_wslpath_stub() {
     cat > "$STUBS/wslpath" <<STUB
 #!/bin/sh
@@ -43,7 +40,6 @@ STUB
     chmod +x "$STUBS/wslpath"
 }
 
-# $1 is what `echo %TEMP%` prints; $2, if given, is an AutoRun banner printed unless /d is passed.
 make_cmd_stub() {
     cat > "$STUBS/cmd.exe" <<STUB
 #!/bin/sh
@@ -78,7 +74,7 @@ case "$SCRIPT" in
     "$WINTEMP"/unsloth-shortcut-*.ps1) ok "script lives under the Windows temp" ;;
     *) bad "script is not under the Windows temp: $SCRIPT" ;;
 esac
-# Not a /tmp prefix check (broke when TMPDIR=/tmp): exactly one mktemp, in the Windows temp.
+# Not a /tmp prefix check (broke when TMPDIR=/tmp).
 ALLOC=$(printf '%s' "$BLOCK" | grep -c 'mktemp' || true)
 if [ "$ALLOC" -eq 1 ]; then
     ok "exactly one mktemp in the block, so there is no second path to fall back to"
@@ -89,13 +85,11 @@ assert_contains "the script is allocated inside the resolved Windows temp" \
     "$(printf '%s' "$BLOCK" | grep 'mktemp')" '$_css_win_temp/'
 rm -f "$WINTEMP"/unsloth-shortcut-*.ps1
 
-# No cmd.exe: allocate nothing, and never fall back to a WSL path.
 rm -f "$STUBS/cmd.exe"
 OUT=$(run_block)
 assert_eq "no interop: %TEMP% unresolved" "" "$(printf '%s' "$OUT" | sed -n 1p)"
 assert_eq "no interop: no script allocated, so no UNC fallback" "" "$(printf '%s' "$OUT" | sed -n 2p)"
 
-# Unset %TEMP% echoes back unexpanded.
 make_cmd_stub '%TEMP%'
 OUT=$(run_block)
 assert_eq "unexpanded %TEMP% is rejected" "" "$(printf '%s' "$OUT" | sed -n 1p)"
@@ -106,7 +100,6 @@ make_wslpath_stub 'C:\Users\ci\AppData\Local\Temp' "$WINTEMP/definitely-absent"
 OUT=$(run_block)
 assert_eq "a %TEMP% that is not a directory is rejected" "" "$(printf '%s' "$OUT" | sed -n 1p)"
 
-# cmd AutoRun (Clink, corporate images) prints before output unless /d is passed.
 make_cmd_stub 'C:\Users\ci\AppData\Local\Temp' 'clink v1.6.20 is available.'
 OUT=$(run_block)
 assert_eq "an AutoRun banner does not corrupt %TEMP%" "$WINTEMP" "$(printf '%s' "$OUT" | sed -n 1p)"
@@ -135,11 +128,11 @@ LAUNCH=$(grep -n 'powershell.exe -NoProfile -ExecutionPolicy .* -File "\$_css_ps
 assert_contains "the shortcut launch uses RemoteSigned" "$LAUNCH" "-ExecutionPolicy RemoteSigned"
 assert_not_contains "the shortcut launch does not relax the policy" "$LAUNCH" "-ExecutionPolicy Bypass"
 
-# Anywhere in the file: a classifier matches the token whether or not the line runs.
+# A classifier matches the token whether or not the line runs.
 POLICY_HITS=$(grep -c -- '-ExecutionPolicy Bypass' "$INSTALL_SH" || true)
 assert_eq "install.sh relaxes the execution policy nowhere" "0" "$POLICY_HITS"
 
-# No Add-Type: it runs csc.exe on PowerShell 5.1. SHChangeNotify goes through Python ctypes.
+# No Add-Type: it runs csc.exe on PowerShell 5.1.
 ADDTYPE_HITS=$(grep -c '^[[:space:]]*Add-Type' "$INSTALL_SH" || true)
 assert_eq "install.sh compiles no C#" "0" "$ADDTYPE_HITS"
 assert_not_contains "install.sh emits no P/Invoke stub" "$(cat "$INSTALL_SH")" "DefinePInvoke""Method"
@@ -150,7 +143,6 @@ BODY=$(cat "$INSTALL_SH")
 assert_contains "per-item SHCNE_UPDATEITEM refresh kept" "$BODY" "f(0x2000,0x1005,p,None)"
 assert_contains "global SHCNE_ASSOCCHANGED refresh kept" "$BODY" "f(0x8000000,0x1000,None,None)"
 
-# Reproduces cmd's order: expand %VAR%, then parse metacharacters. & is legal in account names.
 make_parsing_cmd_stub() {
     cat > "$STUBS/cmd.exe" <<STUB
 #!/bin/sh
@@ -206,7 +198,6 @@ OUT=$(run_block)
 assert_eq "trailing blanks are trimmed after the quotes come off" "$WINTEMP" "$(printf '%s' "$OUT" | sed -n 1p)"
 rm -f "$WINTEMP"/unsloth-shortcut-*.ps1
 
-# %TEMP% on a share is a remote script location. $1 = %TEMP%, $2 = %LOCALAPPDATA%.
 make_three_var_cmd_stub() {
     cat > "$STUBS/cmd.exe" <<STUB
 #!/bin/sh
@@ -219,7 +210,6 @@ STUB
     make_wslpath_stub "$2\\Temp" "$WINTEMP"
 }
 
-# %TEMP% on a UNC share must fall back to the local %LOCALAPPDATA%\Temp.
 make_three_var_cmd_stub '\\fileserver.corp.example.com\profiles$\ci\Temp' 'C:\Users\ci\AppData\Local'
 OUT=$(run_block)
 assert_eq "a UNC %TEMP% falls through to a local directory" "$WINTEMP" "$(printf '%s' "$OUT" | sed -n 1p)"
@@ -232,7 +222,6 @@ OUT=$(run_block)
 assert_eq "an IP-literal UNC %TEMP% also falls through" "$WINTEMP" "$(printf '%s' "$OUT" | sed -n 1p)"
 rm -f "$WINTEMP"/unsloth-shortcut-*.ps1
 
-# A mapped drive is the same remote zone. $1 = %TEMP%, $2 = %LOCALAPPDATA%, $3 = `net use` output.
 make_mapped_drive_stub() {
     cat > "$STUBS/cmd.exe" <<STUB
 #!/bin/sh
@@ -272,25 +261,23 @@ OUT=$(run_block)
 assert_eq "an unmapped local %TEMP% is still accepted" "$WINTEMP" "$(printf '%s' "$OUT" | sed -n 1p)"
 rm -f "$WINTEMP"/unsloth-shortcut-*.ps1
 
-# [automount] enabled=false: interop works, no Windows drive; shortcut needs stdin-fed launch.
 BODY_ALL=$(cat "$INSTALL_SH")
 assert_contains "the generated script is captured once, not written straight to a file" \
     "$BODY_ALL" '_css_ps1_body=$(cat << WSLPS1_EOF'
 assert_contains "there is a stdin launch for when no Windows directory is reachable" \
     "$BODY_ALL" 'powershell.exe -NoProfile -Command -'
-# Execution policy applies to -File, not -Command, so this path needs no relaxation.
+# Execution policy applies to -File, not -Command.
 STDIN_LINE=$(printf '%s' "$BODY_ALL" | grep -- 'powershell.exe -NoProfile -Command -')
 case "$STDIN_LINE" in
     *ExecutionPolicy*) bad "the stdin launch carries an execution policy flag it does not need: $STDIN_LINE" ;;
     *) ok "the stdin launch relaxes no execution policy" ;;
 esac
-# Fed from our pipe, never the installer's stdin, which in a piped install is the download.
 case "$STDIN_LINE" in
     *printf*"|"*powershell.exe*) ok "the stdin launch is fed from its own pipe" ;;
     *) bad "the stdin launch does not pipe the body in: $STDIN_LINE" ;;
 esac
 
-# Must be the last thing the file does: `bad` returns success, so later failures would exit 0.
+# Must be last: `bad` returns success, so later failures would exit 0.
 echo ""
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

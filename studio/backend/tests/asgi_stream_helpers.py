@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wait for SSE frames; if the driving task failed first, raise its exception, not a bare timeout."""
-
 from __future__ import annotations
 
 import asyncio
@@ -15,13 +13,12 @@ async def wait_for_frame(
     timeout: float = 20.0,
     what: str = "the expected SSE frame",
 ) -> None:
-    """The timeout is a deadlock backstop only: a timeout means the event never happened, not slow."""
     waiter = asyncio.ensure_future(event.wait())
     try:
         done, _ = await asyncio.wait(
             {waiter, task}, timeout = timeout, return_when = asyncio.FIRST_COMPLETED
         )
-        # Check the task first: a send() that sets the event then raises would otherwise be swallowed.
+        # Check the task first, or a raise after set() is lost.
         if task in done:
             exc = task.exception()
             if exc is not None:
