@@ -117,13 +117,16 @@ if python3 -I "${STUDIO_HOME}/src/studio/backend/utils/docker_data.py" "$STUDIO_
     printf '  %s\n' "${_y}WARNING: accounts, chats, projects and trained models are lost when this container is removed.${_r}"
     printf '  %s\n' "${_y}Settings > About shows how to copy them out. For a new container, add -v unsloth-studio:${STUDIO_HOME}${_r}"
 fi
-mapfile -t models < <({ cd "${STUDIO_HOME}/src/studio/backend" && timeout 20 "${STUDIO_HOME}/unsloth_studio/bin/python" -m utils.docker_data; } 2>/dev/null)
-if [[ -n "${models[*]:-}" ]]; then
+if models="$(
+    exec 2>/dev/null
+    cd "${STUDIO_HOME}/src/studio/backend" &&
+        timeout 20 "${STUDIO_HOME}/unsloth_studio/bin/python" -m utils.docker_data
+)" && [[ -n "$models" ]]; then
     volumes=""
-    for volume in "${models[@]}"; do
+    while IFS= read -r volume; do
         [[ "$volume" == *[!A-Za-z0-9_.:/-]* ]] && volume="\"${volume}\""
         volumes+=" -v ${volume}"
-    done
+    done <<< "$models"
     printf '  %s\n' "${_y}WARNING: downloaded models are lost when this container is removed.${_r}"
     printf '  %s\n' "${_y}For a new container, add${volumes} (it starts empty)${_r}"
 fi

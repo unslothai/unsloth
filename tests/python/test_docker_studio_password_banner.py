@@ -351,10 +351,16 @@ def test_the_summary_ends_when_the_models_check_hangs(tmp_path: Path):
     (tmp_path / "src/studio/backend").mkdir(parents = True)
     (tmp_path / "unsloth_studio").mkdir()
     _stub(tmp_path / "unsloth_studio/bin", "python", "echo unsloth-models:/models\n")
-    # coreutils answers 124 once the time is up.
-    _stub(tmp_path / "stub-bin", "timeout", "exit 124\n")
+    _stub(
+        tmp_path / "stub-bin",
+        "timeout",
+        'echo "$*" > "$UNSLOTH_STUDIO_HOME/probe"\nprintf "unsloth-models:/partial"\nexit 124\n',
+    )
     res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
     assert res.returncode == 0, res.stderr
+    assert (
+        (tmp_path / "probe").read_text(encoding = "utf-8").strip().endswith(" -m utils.docker_data")
+    )
     assert "WARNING" not in res.stdout
     assert res.stdout.rstrip().endswith("=" * 72)
 
