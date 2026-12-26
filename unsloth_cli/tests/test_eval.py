@@ -1645,6 +1645,16 @@ def _write_lora_header(
     )
 
 
+@pytest.mark.parametrize("size", [2**64 - 1, 100_000_001, None])
+def test_adapter_header_rejects_invalid_declared_size(tmp_path, size):
+    # A non-empty JSON object also catches a truncated but parseable header.
+    raw = b'{"base_model.model.q_proj.lora_A.weight": {}}'
+    if size is None:
+        size = len(raw) + 1
+    (tmp_path / "adapter_model.safetensors").write_bytes(size.to_bytes(8, "little") + raw)
+    assert evalmod._adapter_module_names(str(tmp_path)) == []
+
+
 _ATTN = [f"model.layers.{i}.self_attn.{p}" for i in range(2) for p in ("q_proj", "v_proj")]
 
 
