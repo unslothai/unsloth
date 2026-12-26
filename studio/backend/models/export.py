@@ -441,6 +441,7 @@ class ConvertQ4NXRequest(BaseModel):
         "its config.json and tokenizer files.",
     )
     hf_token: Optional[str] = Field(None, description = "Hugging Face token for gated repos")
+    _resolve_the_handles = field_validator("gguf_path", "base_model")(resolve_inventory_handle)
 
 
 class ExportDiffusionLoRARequest(BaseModel):

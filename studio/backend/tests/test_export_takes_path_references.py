@@ -6,7 +6,11 @@
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+import routes.models as model_routes
+from auth.authentication import get_current_subject
 from hub.utils.host_paths import cache_reference
 from models.export import ExportGGUFRequest, ExportMergedModelRequest
 
@@ -106,3 +110,71 @@ def test_any_other_name_arrives_as_written(monkeypatch, tmp_path, name):
         "/api/export/load-checkpoint", json = {"checkpoint_path": name}
     )
     assert backend.load_checkpoint.call_args.kwargs["checkpoint_path"] == name
+
+
+@pytest.mark.parametrize("kind", ["merged", "base", "gguf", "lora"])
+def test_a_failed_export_of_a_tied_checkpoint_names_the_reference(monkeypatch, run_folder, kind):
+    backend, reference = _backend(run_folder), cache_reference(run_folder)
+    method = {
+        "merged": "export_merged_model",
+        "base": "export_base_model",
+        "gguf": "export_gguf",
+        "lora": "export_lora_adapter",
+    }[kind]
+    getattr(backend, method).return_value = (False, f"No tokenizer in {run_folder}", None)
+    response = _client(monkeypatch, backend).post(
+        f"/api/export/export/{kind}",
+        json = {"save_directory": "out", "expected_checkpoint": reference},
+    )
+    assert response.status_code == 400, response.text
+    assert getattr(backend, method).call_args.kwargs["expected_checkpoint"] == str(run_folder)
+    assert reference in response.text and "my-run" not in response.text
+
+
+@pytest.mark.parametrize("sizable", [True, False])
+def test_the_size_estimate_takes_it_too(monkeypatch, run_folder, sizable):
+    sized = []
+
+    def estimate(model, _token):
+        sized.append(model)
+        return 200, 100, "safetensors"
+
+    monkeypatch.setattr(model_routes, "_is_sizable_local_path", lambda _path: sizable)
+    monkeypatch.setattr(model_routes, "_export_size_cached", estimate)
+    app = FastAPI()
+    app.include_router(model_routes.router, prefix = "/api/models")
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    reference = cache_reference(run_folder)
+    response = TestClient(app).get("/api/models/export-size", params = {"model": reference})
+    assert response.status_code == 200, response.text
+    assert sized == ([str(run_folder)] if sizable else [])
+    assert response.json()["model"] == reference
+    assert response.json()["fp16_bytes"] == (200 if sizable else None)
+
+
+def test_the_q4nx_conversion_takes_it_for_the_gguf_and_the_base_model(monkeypatch, run_folder):
+    from core.export import q4nx
+    from utils import q4nx_export_gate
+
+    gguf = run_folder / "model.gguf"
+    gguf.write_bytes(b"GGUF")
+    seen = []
+
+    def convert(source, base_model, _out, token):
+        seen.append((str(source), base_model))
+        raise ValueError(f"Cannot read {source}")
+
+    monkeypatch.setattr(q4nx_export_gate, "q4nx_export_allowed", lambda: True)
+    monkeypatch.setattr(q4nx, "require_converter_deps", lambda: None)
+    monkeypatch.setattr(q4nx, "convert_existing_gguf", convert)
+    response = _client(monkeypatch).post(
+        "/api/export/convert/q4nx",
+        json = {
+            "save_directory": "out",
+            "gguf_path": cache_reference(gguf),
+            "base_model": cache_reference(run_folder),
+        },
+    )
+    assert seen == [(str(gguf), str(run_folder))]
+    assert response.status_code == 400
+    assert cache_reference(gguf) in response.text and "my-run" not in response.text

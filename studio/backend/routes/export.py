@@ -592,7 +592,7 @@ async def export_merged_model(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
@@ -659,7 +659,7 @@ async def export_base_model(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
@@ -725,7 +725,7 @@ async def export_gguf(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         if request.npu_q4nx and output_path:
             from core.inference.npu_local_models import EXPORT_SUBFOLDER, hidden_in_exports
@@ -808,7 +808,9 @@ async def convert_q4nx(
         output_path = await asyncio.to_thread(run)
     except Exception as e:
         logger.error(f"Q4NX conversion failed: {e}", exc_info = True)
-        raise HTTPException(status_code = 400, detail = f"Q4NX conversion failed: {e}")
+        raise HTTPException(
+            status_code = 400, detail = restore_inventory_handles(f"Q4NX conversion failed: {e}")
+        )
     from core.inference.npu_local_models import hidden_in_exports
 
     if hidden_in_exports(Path(output_path)):
@@ -897,7 +899,7 @@ async def export_lora_adapter(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
