@@ -7,6 +7,8 @@ failed quantization."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 import types
 
 import pytest
@@ -71,6 +73,22 @@ class _MiniPipe:
         return self
 
 
+def _cancel(backend, threads: list) -> None:
+    """Cancel from another thread, as a request does: unload() waits until the load has left its step."""
+    token = backend._load_token
+    threads.append(threading.Thread(target = backend.unload, daemon = True))
+    threads[-1].start()
+    end = time.monotonic() + 20
+    while backend._load_token == token and time.monotonic() < end:
+        time.sleep(0.001)
+
+
+def _cancel_finished(threads: list) -> None:
+    for thread in threads:
+        thread.join(20)
+        assert not thread.is_alive(), "unload() still waits for the load"
+
+
 def _write_local_pipeline(root) -> None:
     (root / "transformer").mkdir(parents = True, exist_ok = True)
     (root / "model_index.json").write_text(
@@ -130,7 +148,7 @@ def _prepare_backend_load(monkeypatch, tmp_path, denoiser: nn.Module):
 
 @pytest.mark.parametrize("cancel_at", ["rotate", "quantize"])
 def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, tmp_path, cancel_at):
-    """Cancel via backend.unload() during DiffusionBackend.load_pipeline stops ConvRot / quantize_ after 2 Linears."""
+    """Cancel during DiffusionBackend.load_pipeline stops ConvRot / quantize_ after 2 Linears."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_convrot as convrot
     from core.inference import diffusion_transformer_quant as tq
@@ -143,6 +161,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
         monkeypatch.setattr(mod, "fp16_card_native_scheme", lambda *a, **k: None)
         monkeypatch.setattr(mod, "select_transformer_quant_scheme", lambda *a, **k: "int8")
 
+    threads: list = []
     rotated_count = [0]
     quantized_count = [0]
     real_rotate_weight = convrot.rotate_convrot_weight_
@@ -151,7 +170,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
         rotated_count[0] += 1
         real_rotate_weight(module, group_size)
         if cancel_at == "rotate" and rotated_count[0] == 2:
-            backend.unload()
+            _cancel(backend, threads)
 
     def fake_quantize_(
         model,
@@ -163,7 +182,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
                 quantized_count[0] += 1
                 mod._unsloth_test_quantized = True
                 if cancel_at == "quantize" and quantized_count[0] == 2:
-                    backend.unload()
+                    _cancel(backend, threads)
 
     import torchao.quantization as ao_q
 
@@ -186,6 +205,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
             local_files_only = True,
             _load_token = token,
         )
+    _cancel_finished(threads)
 
     if cancel_at == "rotate":
         assert rotated_count[0] == 2, f"rotated {rotated_count[0]}/12 Linears after Cancel"
@@ -196,7 +216,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
 
 
 def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkeypatch, tmp_path):
-    """Cancel via backend.unload() during native W8A8 denoiser quantization stops at Linear 2 and closes _HostLinearMover."""
+    """Cancel during native W8A8 denoiser quantization stops at Linear 2 and closes _HostLinearMover."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_native_quant as nq
     from core.inference import diffusion_transformer_quant as tq
@@ -210,6 +230,7 @@ def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkey
     monkeypatch.setattr(tq, "native_int8_act", lambda *a, **k: True)
     monkeypatch.setattr(dmod, "rdna_w8a8_host_quant_device", lambda *a, **k: torch.device("cpu"))
 
+    threads: list = []
     built_count = [0]
     closed_count = [0]
     real_cls = nq.native_linear_class()
@@ -219,7 +240,7 @@ def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkey
         built_count[0] += 1
         out = real_cls(linear, *args, **kwargs)
         if built_count[0] == 2:
-            backend.unload()
+            _cancel(backend, threads)
         return out
 
     def counted_close(self, logger = None):
@@ -239,6 +260,7 @@ def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkey
             local_files_only = True,
             _load_token = token,
         )
+    _cancel_finished(threads)
 
     assert built_count[0] == 2, f"built {built_count[0]}/12 native Linears after Cancel"
     assert closed_count[0] == 1, "expected _HostLinearMover.close() to run on Cancel"
