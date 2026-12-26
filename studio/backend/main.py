@@ -1100,14 +1100,6 @@ async def lifespan(app: FastAPI):
         _lifespan_log.warning("--models-dir registration failed at startup: %s", exc)
 
     try:
-        # Resume memory capture and dreaming that a restart interrupted, for
-        # active accounts whose settings ask for it. Never creates a database.
-        from core.memory.dreaming import resume_accounts
-        resume_accounts()
-    except Exception as exc:
-        _lifespan_log.warning("memory worker resume failed at startup: %s", exc)
-
-    try:
         from core.inference.chat_generation_runs import start_lease_sweeper
         start_lease_sweeper(app)
     except Exception as exc:
@@ -1280,11 +1272,6 @@ async def lifespan(app: FastAPI):
         stop_auto_sync()
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
-    try:
-        from core.memory.dreaming import stop_all as _stop_memory_workers
-        _stop_memory_workers()
-    except Exception as exc:
-        _lifespan_log.warning("memory workers failed to stop at shutdown: %s", exc)
 
     for _task_name in ("idle_unload_task", "external_import_sync_task"):
         _idle_task = getattr(app.state, _task_name, None)

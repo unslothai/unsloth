@@ -85,21 +85,21 @@ def seed_memory_profile(account) -> dict[str, str]:
 
 
 FACTORIES = {
-    "routes.settings:DELETE:/memory/records/{record_id}": Factory(
+    "routes.memory:DELETE:/memory/records/{record_id}": Factory(
         "memory-record", query = {"profile": "default", "revision": "1"}
     ),
-    "routes.settings:POST:/memory/records/{record_id}/action": Factory(
+    "routes.memory:POST:/memory/records/{record_id}/action": Factory(
         "memory-record",
         {"action": "pin", "revision": 1},
         fragment = SENTINEL,
         query = {"profile": "default"},
     ),
-    "routes.settings:POST:/memory/conflicts/{conflict_id}/resolve": Factory(
+    "routes.memory:POST:/memory/conflicts/{conflict_id}/resolve": Factory(
         "memory-conflict", query = {"accept": "false", "profile": "default"}
     ),
     # A profile id is a per-account namespace: each account may own a profile
     # with the same id, so a non-owner request succeeds in its own database.
-    "routes.settings:PUT:/memory/profiles/{profile_id}": Factory(
+    "routes.memory:PUT:/memory/profiles/{profile_id}": Factory(
         "memory-profile",
         query = {"name": "Matrix profile edited"},
         owner = (200,),

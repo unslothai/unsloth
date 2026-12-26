@@ -294,14 +294,42 @@ def test_m03_capture_requires_auto_capture_and_keeps_its_profile(db):
 # M04: workers start at boot for enabled accounts and stop at shutdown.
 
 
-def test_m04_lifespan_and_account_hooks_are_wired():
+def test_m04_the_app_lifespan_starts_and_stops_the_workers(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.settings import router
+
+    calls = []
+
+    def resume():
+        calls.append("resume")
+        raise RuntimeError("a memory failure must not stop the boot")
+
+    @asynccontextmanager
+    async def app_lifespan(_app):
+        calls.append("boot")
+        yield
+        calls.append("shutdown")
+
+    monkeypatch.setattr(dreaming, "resume_accounts", resume)
+    monkeypatch.setattr(dreaming, "stop_all", lambda: calls.append("stop"))
+    app = FastAPI(lifespan = app_lifespan)
+    app.include_router(router, prefix = "/api/settings")
+    with TestClient(app):
+        assert calls == ["boot", "resume"]
+    assert calls == ["boot", "resume", "stop", "shutdown"]
+
+
+def test_m04_account_hooks_are_wired():
     from pathlib import Path
 
     backend = Path(__file__).resolve().parents[1]
     main = (backend / "main.py").read_text(encoding = "utf-8")
     accounts = (backend / "routes" / "accounts.py").read_text(encoding = "utf-8")
     jobs = (backend / "core" / "training" / "account_jobs.py").read_text(encoding = "utf-8")
-    assert "resume_accounts()" in main and "_stop_memory_workers()" in main
+    assert "app.include_router(settings_router" in main
     assert "resume_account(account_id)" in accounts and "stop_memory_worker(account_id)" in accounts
     assert "retire_account_memory(account.account_id)" in jobs
 
@@ -431,7 +459,7 @@ def test_m06_validity_window_applies_to_every_read_path(db):
 
 def test_m02_manager_mutations_target_the_displayed_profile(db):
     from fastapi import HTTPException
-    from routes import settings as routes
+    from routes import memory as routes
 
     conn = _conn(db)
     store.upsert_profile(conn, "work", "Work")

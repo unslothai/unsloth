@@ -971,13 +971,13 @@ def test_read_only_thread_binding_blocks_writes(db):
 
 
 def test_memory_manager_route_returns_scoped_records(db):
-    from routes import settings as settings_routes
+    from routes import memory as memory_routes
 
     conn = _conn(db)
     store.add(conn, scope = "personal", fact = "User prefers dark mode.", key = "theme")
     store.add(conn, scope = "project", project_id = "p", fact = "Project uses Rust.", key = "stack")
     conn.commit()
-    payload = settings_routes.get_memory_records(
+    payload = memory_routes.get_memory_records(
         project_id = "p",
         thread_id = None,
         profile = None,
@@ -1012,7 +1012,7 @@ def test_profiles_and_thread_binding_are_backend_owned(db):
 
 def test_routes_reject_editing_another_profiles_record(db):
     from fastapi import HTTPException
-    from routes import settings as routes
+    from routes import memory as routes
 
     conn = _conn(db)
     record, _ = store.add(
@@ -1053,7 +1053,7 @@ def test_routes_reject_editing_another_profiles_record(db):
 
 
 def test_conflicts_are_scoped_to_the_active_profile(db):
-    from routes import settings as routes
+    from routes import memory as routes
 
     conn = _conn(db)
     store.add(
@@ -1087,7 +1087,7 @@ def test_conflicts_are_scoped_to_the_active_profile(db):
 
 def test_read_only_thread_binding_blocks_manager_writes(db):
     from fastapi import HTTPException
-    from routes import settings as routes
+    from routes import memory as routes
 
     conn = _conn(db)
     store.bind_profile(
@@ -1112,7 +1112,7 @@ def test_read_only_thread_binding_blocks_manager_writes(db):
 
 
 def test_clear_scope_only_removes_the_active_profile(db):
-    from routes import settings as routes
+    from routes import memory as routes
 
     conn = _conn(db)
     store.add(conn, scope = "personal", fact = "Default fact.", key = "a")
@@ -1308,7 +1308,7 @@ def test_query_compatibility_does_not_swallow_an_internal_type_error(monkeypatch
 
 def test_editing_a_legacy_key_drops_the_old_fact(db):
     from core import chat_memory
-    from routes.settings import MemoryRecordPatch, put_memory_record
+    from routes.memory import MemoryRecordPatch, put_memory_record
 
     chat_memory.update(None, "editor", "You prefer Vim.", 0)
     conn = _conn(db)
@@ -1358,7 +1358,7 @@ def test_dreaming_removes_expired_facts_from_legacy_memory(db):
 def test_legacy_mirror_respects_the_configured_cap(db, monkeypatch, cap):
     monkeypatch.setenv("UNSLOTH_STUDIO_MEMORY_MAX_BYTES", str(cap))
     from core import chat_memory
-    from routes.settings import MemoryRecordPatch, put_memory_record
+    from routes.memory import MemoryRecordPatch, put_memory_record
 
     chat_memory.update(None, "padding_a", "a" * 975, 0)
     chat_memory.update(None, "padding_b", "b" * 975, 1)
