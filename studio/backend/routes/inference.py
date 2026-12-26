@@ -60616,7 +60616,6 @@ async def diffusion_status(
 
 @studio_router.get("/images/loaded-loras")
 async def loaded_image_loras(current_subject: str = Depends(get_current_subject)):
-    """The installed LoRA adapters the loaded image model can apply without a download or a reload."""
     offers = await asyncio.to_thread(_loaded_image_loras)
     return {
         "loras": [
