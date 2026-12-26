@@ -132,6 +132,7 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
+from core.inference.port_owner import listener_is_ours
 from core.inference.stream_errors import (
     DEGENERATE_OUTPUT_MESSAGE,
     DEGENERATE_OUTPUT_MESSAGE_NO_RESET,
@@ -1395,9 +1396,6 @@ _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANS
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
 _STDOUT_HEAD_MAX = 5000
-_LOOPBACK_REACHABLE_BIND_IPS = frozenset(
-    {"127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"}
-)
 
 
 def _socket_owner_is_always_named() -> bool:
@@ -15948,6 +15946,7 @@ class _PromptFreeFloor(NamedTuple):
     graph_reserve_mib: Optional[int] = None
     # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
+    no_drafter: bool = False
     pinned: bool = False
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
@@ -15972,6 +15971,8 @@ def _prompt_free_floor_launch(
         return False
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
+        return False
+    if row.no_drafter and _args_run_a_draft_context(cmd, env):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -16171,6 +16172,20 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
             env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
             or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
         )
+    )
+
+
+def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
+    model, draft = (
+        os.path.basename(_last_flag_value(cmd, flags) or "").lower()
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    return (
+        "ud-q4_k_xl" in model
+        and "q8_0" in draft
+        and _x86_64_linux()
+        and _nemochonk_draft_head_plan(cmd, env)
     )
 
 
@@ -16800,6 +16815,24 @@ _PROMPT_FREE_FLOORS = (
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+    # Qwen3.6 kept 100 to 180 MiB. 320 instead of 256 costs 0.4% of writing on 12 GB.
+    *(
+        _PromptFreeFloor(
+            frozenset({_QWEN35_MOE_ARCH}),
+            "qwen3.6-35b-a3b-ud-q4_k_xl",
+            free,
+            room,
+            room,
+            no_drafter = True,
+            fit_target = 384 + room,
+        )
+        for free, room in (
+            (_KV_LEND_FREE_MIB_10, 320),
+            ((10 * 1024, 11648), 320),  # q8_0 K/V up to here, f16 above
+            ((11648, 15 * 1024), 256),  # measured at 11,916 and 15,053
+            (_KV_LEND_FREE_MIB_16, 320),
+        )
+    ),
 )
 
 
@@ -16828,7 +16861,8 @@ def _prompt_free_floor_argv(
     return None
 
 
-# Untimed on RTX 30 with MTP, and never on Windows. The switch below turns all of these off.
+# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
@@ -16843,15 +16877,9 @@ _MOE_CACHE_IDS_IN_PLACE_ENV = "LLAMA_MOE_CACHE_IDS_IN_PLACE"
 _CUDA_CACHE_ASSIGN_QUICK_ENV = "GGML_CUDA_CACHE_ASSIGN_QUICK"
 
 
-def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_dflash(
-        cmd, env
-    )
-
-
 def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _qwen4_step_kernels_dflash(cmd, env) or (
-        _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
+    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and (
+        _extra_args_requests_dflash(cmd, env) or _extra_args_requests_mtp(cmd, env)
     )
 
 
@@ -16872,10 +16900,9 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# Timed only on these cards (89 = RTX 40, 86 = RTX 30). Any quant: llama.cpp skips what it cannot join.
+# Faster only on these cards (89 = RTX 40). Any quant: llama.cpp skips what it cannot join.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
-    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
     (
         frozenset({89}),
         (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
@@ -17074,6 +17101,16 @@ _PIN_OPT_INS = (
         when = _nemochonk_draft_head_plan,
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # Windows was not measured, so the gate excludes it.
+    _PinOptIn(
+        "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
+        "UNSLOTH_NEMOCHONK_MTP_SHARE_OUTPUT",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",),
+        when = _nemochonk_output_matrix_shared,
         free_mib = (28 * 1024, 33 * 1024),
     ),
     _PinOptIn(
@@ -36547,92 +36584,12 @@ class LlamaCppBackend:
         bind_host = None,
     ) -> bool:
         """False when the /health port is demonstrably foreign: another local user could take it and receive prompts."""
-        pid = getattr(process, "pid", None)
-        if not isinstance(pid, int) or not isinstance(port, int):
-            return True
-        # A child that already exited cannot be the server that answered.
-        poll = getattr(process, "poll", None)
-        if callable(poll) and poll() is not None:
-            return False
-        try:
-            import psutil
-            from core.inference.sd_cpp_server import _has_ancestor
-        except Exception:  # noqa: BLE001 -- optional dependency
-            return True
-        try:
-            root = psutil.Process(pid)
-            tree = [root, *root.children(recursive = True)]
-        except psutil.NoSuchProcess:
-            return False
-        except Exception:  # noqa: BLE001 -- access denied / platform quirk
-            return True
-
-        windows = _socket_owner_is_always_named()
-        bind_ips = set(_LOOPBACK_REACHABLE_BIND_IPS)
-        if bind_host:
-            try:
-                bind_ips.update(a[4][0] for a in socket.getaddrinfo(bind_host, port))
-            except OSError:
-                pass
-
-        def _listens(conn) -> bool:
-            laddr = getattr(conn, "laddr", None)
-            if not (
-                bool(laddr)
-                and getattr(laddr, "port", None) == port
-                and getattr(laddr, "ip", None) in bind_ips
-            ):
-                return False
-            if conn.status == psutil.CONN_LISTEN:
-                return True
-            # Windows can report the live listener as NONE: a TCP socket with no peer still is one.
-            return (
-                windows
-                and conn.status == psutil.CONN_NONE
-                and not getattr(conn, "raddr", None)
-                and getattr(conn, "type", socket.SOCK_STREAM) == socket.SOCK_STREAM
-            )
-
-        tree_readable = True
-        for member in tree:
-            try:
-                read = getattr(member, "net_connections", None) or member.connections
-                if any(_listens(c) for c in read(kind = "inet")):
-                    return True
-            except psutil.NoSuchProcess:
-                continue
-            except Exception:  # noqa: BLE001 -- access denied / platform quirk
-                tree_readable = False
-        tree_pids = {m.pid for m in tree}
-        foreign = None
-        try:
-            # Scan every listener: a foreign one listed before ours must not refuse our start.
-            for conn in psutil.net_connections(kind = "inet"):
-                # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
-                if not _listens(conn) or conn.pid is None or (windows and conn.pid == 0):
-                    continue
-                if conn.pid in tree_pids or _has_ancestor(conn.pid, pid):
-                    return True
-                foreign = conn.pid
-        except Exception as exc:  # noqa: BLE001 -- permissions / platform quirks
-            logger.debug("llama-server port ownership check unavailable: %s", exc)
-        if foreign is not None:
-            logger.error(
-                "llama-server port %s is held by pid %s, not our child %s; refusing to use it",
-                port,
-                foreign,
-                pid,
-            )
-            return False
-        if tree_readable and not windows:
-            logger.error(
-                "llama-server port %s answered /health but our child %s is not listening on it; "
-                "refusing to use it",
-                port,
-                pid,
-            )
-            return False
-        return True
+        ours, why = listener_is_ours(
+            process, port, bind_host, windows = _socket_owner_is_always_named()
+        )
+        if why:
+            logger.error("llama-server %s; refusing to use it", why)
+        return ours
 
     def _note_load_stage(self, pid: int, line: str) -> bool:
         """Tracks "fit", "placed", then "weights"; a weight-load line inside the fit search is a probe's."""
