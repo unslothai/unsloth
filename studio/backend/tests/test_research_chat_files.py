@@ -88,7 +88,7 @@ def _write(
 ):
     path = chats.folder(session) / name
     path.parent.mkdir(parents = True, exist_ok = True)
-    path.write_text(text)
+    path.write_bytes(text.encode("utf-8"))
 
 
 def test_a_file_chat_made_reaches_the_report_but_not_web_queries(chats, monkeypatch):
