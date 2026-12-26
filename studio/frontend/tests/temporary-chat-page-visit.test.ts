@@ -300,16 +300,21 @@ test("Back finds a temporary chat again when its address came after its thread",
 });
 
 test("a first message that arrives late does not take the address of the chat opened since", async () => {
-  const chats = chatThreads();
-  await chats.go({ new: "a" });
-  const left = await chats.send();
-  await chats.go({ thread: "older" });
-  await chats.go({ new: "b" });
-  const open = await chats.send();
-  assert.notEqual(open, left);
-  await chats.late(left);
-  await chats.go({ thread: "older" });
-  assert.equal(await chats.go({ new: "b" }), open);
+  for (const addresses of [["b"], ["b", "c"]]) {
+    for (const lateFirst of [false, true]) {
+      const chats = chatThreads();
+      await chats.go({ new: "a" });
+      const left = await chats.send();
+      await chats.go({ thread: "older" });
+      for (const nonce of addresses) await chats.go({ new: nonce });
+      if (lateFirst) await chats.late(left);
+      const open = await chats.send();
+      assert.notEqual(open, left);
+      if (!lateFirst) await chats.late(left);
+      await chats.go({ thread: "older" });
+      assert.equal(await chats.go({ new: addresses.at(-1) }), open);
+    }
+  }
 });
 
 test("a page that loads after Chat was left does not go back to it", () => {

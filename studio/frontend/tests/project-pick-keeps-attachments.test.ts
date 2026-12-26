@@ -41,7 +41,7 @@ function chat(search: Search, detached = false) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const aui = {
     composer: () => ({ clearAttachments: async () => void (files = 0) }),
-    threads: () => ({ switchToNewThread: async () => undefined }),
+    threads: () => ({ getState: () => threads, switchToNewThread: async () => undefined }),
   };
   const Switch = new Function(
     "useAui",
