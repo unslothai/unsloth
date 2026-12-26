@@ -12809,6 +12809,31 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
             _sessions_free.notify_all()
 
 
+def remove_tool_outputs(session_id: str) -> bool:
+    """For a temporary chat that is gone: True once nothing Studio saved for it on its own is left."""
+    if _spill_scope(session_id, None) is None:
+        return True
+    with _active_sessions_lock:
+        if _active_sessions.get(_session_key(session_id), 0) > 0:
+            return False
+    workdir = resolve_sandbox_workdir(session_id)
+    if not _owned_by_session(workdir, session_id):
+        return True
+    root = os.path.join(workdir, _SPILL_DIR)
+    with _spill_lock(root):
+        identity, owned = _spill_record(root)
+        if identity is not None and identity == _spill_identity(root):
+            for path in _spill_files(root, root, owned):
+                _unlink_verified_spill(root, path, owned)
+            if _spill_files(root, root, owned):
+                return False
+            with contextlib.suppress(OSError):
+                os.rmdir(root)
+                _forget_spill_record(_spill_record_path(root))
+    remove_session_sandbox(session_id)
+    return True
+
+
 def session_sandbox_has_files(session_id: str) -> bool:
     if not session_id:
         return False

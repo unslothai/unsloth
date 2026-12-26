@@ -191,6 +191,7 @@ import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime
 import { useCharactersStore } from "@/features/characters/store";
 import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
+import { endLeftTemporaryChats, endTemporaryChat, keepTemporaryChat } from "./utils/temporary-chat-end";
 import { takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
@@ -2169,6 +2170,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    keepTemporaryChat(threadId);
     saveTemporaryChatSettings(threadId);
     if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
@@ -3603,6 +3605,8 @@ function ThreadNewChatSwitch({
       recorded && recordedRemoteId && !isChatThreadDeleted(recordedRemoteId),
     );
     if (!returningToOwnChat) {
+      // Until here the Back button still opened it.
+      endTemporaryChat(switchState.nonceThread?.threadId ?? aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
@@ -4793,6 +4797,7 @@ export function ChatRuntimeProvider({
   }, [modelType, onInitialHistoryReady, pairId, signalReady]);
 
   const aui = useAui({});
+  useEffect(endLeftTemporaryChats, []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       newThreadSwitchStateRef.current.hasSwitched = true;

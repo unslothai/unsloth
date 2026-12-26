@@ -44,7 +44,7 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context, via_api_key_context
+from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
@@ -1295,6 +1295,30 @@ async def delete_threads(
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+class TemporaryChatsEnded(BaseModel):
+    ids: list[str] = Field(max_length = 1000)
+
+
+@router.post("/temporary/ended")
+def end_temporary_chats(
+    payload: TemporaryChatsEnded, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list[str]]:
+    """Removes what Studio saved for chats that are gone; the page asks again for the ``kept`` ones."""
+    from core.inference.tool_tasks import thread_tasks
+    from core.inference.tools import remove_tool_outputs
+    from state.active_generations import active_thread_ids
+
+    busy = set(active_thread_ids(current_account_id()))
+    kept = []
+    for thread_id in dict.fromkeys(payload.ids):
+        if get_chat_thread(thread_id) is not None:
+            continue
+        running = thread_id in busy or any(not t.done.is_set() for t in thread_tasks(thread_id))
+        if running or not remove_tool_outputs(thread_id):
+            kept.append(thread_id)
+    return {"kept": kept}
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:
