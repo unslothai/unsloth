@@ -1255,7 +1255,7 @@ def _vmm_wake(tensor):
     return False if V is None else V.wake(tensor)
 
 
-def _sleep_buffers(model):
+def _sleep_buffers(model, modules = None):
     """Unmaps the pages of every VMM KV cache the kept graphs read (addresses stay). False, sleeping none, if
     a caller still views one of them."""
     V = _vmm_module()
@@ -1263,7 +1263,7 @@ def _sleep_buffers(model):
         return True
     caches = [
         bufs[0]
-        for module in walk_modules(model)
+        for module in modules or walk_modules(model)
         for bufs in (module.__dict__.get("_unsloth_graph_buffers") or {}).values()
         if V.buffer_of(bufs[0]) is not None
     ]
@@ -1363,10 +1363,10 @@ def invalidate(model):
     BUFFER_EPOCH += 1
 
 
-def release(model):
+def release(model, modules = None):
     global BUFFER_EPOCH
     found = False
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         d = module.__dict__
         d.pop(HELD, None)
         d.pop(KEEP_CASTS, None)
@@ -1392,22 +1392,25 @@ def release(model):
 def release_for_training(model, force = False):
     """Frees KV memory for training; graphs stay if keep_for_training() allows (unless force), but
     the eager decode buffers always go; returns whether graphs were released"""
-    keep = not force and keep_for_training(model)
+    modules = walk_modules(
+        model
+    )  # one list for all questions below: for_training() asks them in every GRPO step
+    keep = not force and keep_for_training(model, modules)
     if not keep:
         steps = _optimizer_steps()
-        for state in _all_states(model):
+        for state in _all_states(model, modules):
             # The next training step runs without the decode memory: its peak is what auto mode weighs.
             state.released_at = steps
-        release(model)
-    for module in walk_modules(model):
+        release(model, modules)
+    for module in modules:
         d = module.__dict__
         if "paged_attention" in d:
             # Buffers live in the store; the training forward sees the module as after a release (same compiled block).
             for name in _BUFFER_NAMES:
                 d.pop(name, None)
-    if keep and not _sleep_buffers(model):
+    if keep and not _sleep_buffers(model, modules):
         # A caller still views a VMM cache (e.g. returned past_key_values): release as before.
-        release(model)
+        release(model, modules)
         keep = False
     model.__dict__[KEEP_CASTS] = keep
     return not keep
@@ -1443,8 +1446,8 @@ def _optimizer_steps():
     return K._OPTIMIZER_STEPS
 
 
-def _all_states(model):
-    for module in model.modules():
+def _all_states(model, modules = None):
+    for module in modules or walk_modules(model):
         d = module.__dict__
         for name in ("_unsloth_decode_graphs", "_unsloth_generic_decode_graphs"):
             state = d.get(name)
@@ -1452,7 +1455,7 @@ def _all_states(model):
                 yield state
 
 
-def _held(model):
+def _held(model, modules = None):
     """(bytes, device) of what kept graphs address: graph decode buffers and kept StaticCaches."""
     total, device, seen = 0, None, set()
 
@@ -1465,7 +1468,7 @@ def _held(model):
                 total += t.untyped_storage().nbytes()
                 device = t.device
 
-    for module in walk_modules(model):
+    for module in modules or walk_modules(model):
         d = module.__dict__
         for bufs in (d.get("_unsloth_graph_buffers") or {}).values():
             for t in bufs:
@@ -1481,21 +1484,23 @@ def _held(model):
     return total, device
 
 
-def keep_for_training(model):
+def keep_for_training(model, modules = None):
     """Whether captured decode graphs (and the buffers they read) may stay through the next training step."""
     mode = os.environ.get("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", "auto")
-    if mode == "0" or not any(getattr(state, "graphs", None) for state in _all_states(model)):
+    if mode == "0":
+        return False
+    modules = modules or walk_modules(model)
+    if not any(getattr(state, "graphs", None) for state in _all_states(model, modules)):
         return False
     try:
-        held, device = _held(model)
+        held, device = _held(model, modules)
         if device is None:
             return False
         if mode == "1":
             KEEP_DECISIONS["kept"] += 1
             return True
         if not any(
-            getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None)
-            for m in walk_modules(model)
+            getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None) for m in modules
         ):
             # FastModel graphs: keeping the StaticCache through the step costs memory, re-capturing costs nothing measurable.
             KEEP_DECISIONS["released"] += 1
@@ -1505,7 +1510,7 @@ def keep_for_training(model):
             KEEP_DECISIONS["kept"] += 1
             return True
         steps = _optimizer_steps()
-        released = [getattr(state, "released_at", None) for state in _all_states(model)]
+        released = [getattr(state, "released_at", None) for state in _all_states(model, modules)]
         if steps is None or not any(r is not None and steps > r for r in released):
             KEEP_DECISIONS["released"] += 1
             return False

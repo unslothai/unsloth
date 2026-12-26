@@ -83,7 +83,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
     monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8", raising = False)
     # The stand-in models have no fused LoRA modules: auto counts every LoRA base as a fused-kernel caller.
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: None)
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
         gp.GgufInt8PackedState,
@@ -121,7 +121,9 @@ def test_block_swapped_layers_are_skipped(monkeypatch, fake):
     from unsloth.models import float8_training
 
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
-    monkeypatch.setattr(float8_training, "_block_swapped_modules", lambda model: {id(bases[1])})
+    monkeypatch.setattr(
+        float8_training, "_block_swapped_modules", lambda model, modules = None: {id(bases[1])}
+    )
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
     assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
@@ -581,7 +583,7 @@ def test_auto_on_a100_reads_the_config_through_wrappers(monkeypatch):
 def test_lora_bases_outside_the_fused_kernels_are_prepared(monkeypatch, fake):
     # FastModel's PEFT forward, bias = "all" or dropout call the base layer itself: it runs int8 there too.
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 2
     assert all(type(b.mxfp4_quant_state()) is gp.GgufInt8PackedState for b in bases)
@@ -612,7 +614,7 @@ def test_auto_keeps_bases_outside_the_fused_kernels_packed(monkeypatch, fake):
     # Auto: only the fused-kernel bases; =1 also runs the others through forward.
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
     model = nn.ModuleList([_Lora(b) for b in bases])
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     _auto(monkeypatch, (8, 9), 1 << 40)
     assert gp.prepare_gguf_int8(model) == 1
     assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
@@ -628,7 +630,7 @@ def test_switch_to_auto_drops_bases_outside_the_fused_kernels(monkeypatch, fake)
     model = nn.ModuleList([_Lora(b) for b in bases])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(model) == 2  # =1
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     _auto(monkeypatch, (8, 9), 1 << 40)
     gp.prepare_gguf_int8(model)
     assert bases[0].__dict__["_unsloth_gguf_int8_ok"] is True
@@ -659,7 +661,7 @@ def test_switch_to_auto_frees_every_code_before_restoring_blocks(monkeypatch, fa
     model = nn.ModuleList([_Lora(b) for b in bases])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(model) == 3
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     _auto(monkeypatch, (8, 9), 1 << 40)
     seen = []
     restore = gp._restore_gguf_packed
@@ -678,7 +680,7 @@ def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fak
     model = nn.ModuleList([_Lora(b) for b in bases])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(model) == 2
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     _auto(monkeypatch, (8, 9), 1 << 40)
 
     def oom(base):
@@ -721,7 +723,7 @@ def test_fsdp_stays_off_for_bases_outside_the_fused_kernels(monkeypatch, fake, p
     model = nn.ModuleList([_Lora(b) for b in bases])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     assert gp.prepare_gguf_int8(model) == 1
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: set())
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: set())
     if path == "fsdp1":
         llama._decline_fused_lora_for_fsdp(model, reason = "test")
     else:
@@ -735,7 +737,7 @@ def test_fsdp_keeps_codes_only_under_the_fused_kernels(monkeypatch, fake):
     for b in bases:
         b.mxfp4_quant_state()._codes()
     model = nn.ModuleList([_Lora(b) for b in bases])
-    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model, modules = None: {id(bases[0])})
     gp.drop_gguf_int8_outside_fused(model)
     assert "_unsloth_gguf_int8_codes" in bases[0].__dict__
     assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False

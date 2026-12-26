@@ -23,7 +23,7 @@ def G(monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.delenv(ENV, raising = False)
     # Measured step ran without the graphs and plenty is free: auto would keep FastLanguageModel graphs.
-    monkeypatch.setattr(module, "_held", lambda model: (GB, torch.device("cuda", 0)))
+    monkeypatch.setattr(module, "_held", lambda model, modules = None: (GB, torch.device("cuda", 0)))
     monkeypatch.setattr(module, "_optimizer_steps", lambda: 1)
     monkeypatch.setattr(module, "_allocator", lambda device: (2 * GB, 0, 3 * GB))
     monkeypatch.setattr(module, "_free_bytes", lambda device: 40 * GB)

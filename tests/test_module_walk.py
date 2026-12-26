@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""walk_modules(): the same list as model.modules() after every way a module tree can change, and no walk when it did not."""
+"""walk_modules() lists what model.modules() lists, and a switch between generation and training visits every module
+a fixed number of times: a GRPO step makes two of them, on a small model such walks were 5% of the step."""
 
-import copy
-import gc
 import types
-import weakref
 
 import pytest
 import torch
 from torch import nn
 
 import unsloth  # noqa: F401
-from unsloth import _module_walk
 from unsloth._module_walk import walk_modules
+
+
+# for_inference() + for_training() of a LoRA model.
+MOST_WALKS = 100
 
 
 class Block(nn.Module):
@@ -37,39 +38,24 @@ def same(model):
 
 
 CHANGES = {
+    "none": lambda m: None,
     "setattr": lambda m: setattr(m.layers[1], "proj", nn.Linear(4, 4)),
     "wrap": lambda m: setattr(m.layers[2], "proj", nn.Sequential(m.layers[2].proj)),
-    "child of a leaf": lambda m: m.head.add_module("extra", nn.Identity()),
     "delattr": lambda m: delattr(m.layers[0], "act"),
-    "dict write": lambda m: m.layers[1]._modules.__setitem__("proj", nn.Identity()),
-    "dict pop": lambda m: m._modules.pop("tied"),
     "set to None": lambda m: m._modules.__setitem__("head", None),
-    "new dict": lambda m: m.layers[0].__dict__.__setitem__("_modules", {"only": nn.Identity()}),
+    "shared later": lambda m: m.layers[2].add_module("again", m.layers[0].act),
+    "cycle": lambda m: m.layers[2].add_module("root", m),
+    "plain dict": lambda m: m.layers[0].__dict__.__setitem__("_modules", {"only": nn.Identity()}),
     "append": lambda m: m.layers.append(Block()),
-    "reorder": lambda m: m._modules.update(layers = m._modules.pop("layers")),
 }
 
 
 @pytest.mark.parametrize("name", CHANGES)
-def test_changed_trees_are_walked_again(name):
+def test_the_order_of_modules(name):
     model = Net()
-    assert same(model) and same(model)
+    assert same(model)
     CHANGES[name](model)
-    assert same(model) and same(model)
-
-
-def test_an_unchanged_tree_is_not_walked_again(monkeypatch):
-    model = Net()
-    walk_modules(model)
-    calls = []
-    original = nn.Module.named_modules
-    monkeypatch.setattr(
-        nn.Module, "named_modules", lambda self, *a, **k: calls.append(1) or original(self, *a, **k)
-    )
-    first = walk_modules(model)
-    assert not calls
-    first.clear()  # the caller's own list
-    assert len(walk_modules(model)) == len(list(original(model)))
+    assert same(model)
 
 
 def test_own_traversals_are_kept():
@@ -87,21 +73,56 @@ def test_own_traversals_are_kept():
     model = Net()
     model.head = Own(4, 4)
     assert hidden in walk_modules(model) and same(model)
-    assert id(model) not in _module_walk._WALKS
 
 
-def test_no_module_is_kept_alive_and_copies_are_separate():
-    model = Net()
-    walk_modules(model)
-    other = copy.deepcopy(model)
-    assert same(other) and not set(map(id, walk_modules(other))) & set(map(id, walk_modules(model)))
-    ref = weakref.ref(model)
-    del model
-    gc.collect()
-    assert ref() is None
-    for _ in range(20):
-        assert same(Net())
-    assert len(_module_walk._WALKS) <= _module_walk._KEPT
+class Counted(dict):
+    """The children of one module: each walk through the model, of any kind, reads them once."""
+
+    reads = 0
+
+    def _read(self, values):
+        type(self).reads += 1
+        return values
+
+    def values(self):
+        return self._read(super().values())
+
+    def items(self):
+        return self._read(super().items())
+
+
+def test_a_switch_visits_each_module_a_fixed_number_of_times():
+    peft = pytest.importorskip("peft")
+    transformers = pytest.importorskip("transformers")
+    from unsloth import FastLanguageModel
+
+    config = transformers.LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = peft.get_peft_model(
+        transformers.LlamaForCausalLM(config), peft.LoraConfig(target_modules = ["q_proj", "v_proj"])
+    )
+    layer = model.base_model.model.model.layers[0].self_attn
+    layer.__dict__["_modules"] = Counted(layer._modules)
+
+    def switch():
+        Counted.reads = 0
+        FastLanguageModel.for_inference(model)
+        FastLanguageModel.for_training(model)
+        return Counted.reads
+
+    switch()
+    reads = switch()
+    print("walks per for_inference + for_training:", reads)
+    assert 0 < reads <= MOST_WALKS, (
+        f"for_inference + for_training walked the model {reads} times, at most {MOST_WALKS} before. Every GRPO step "
+        "pays for them: reuse one list from walk_modules() for several questions."
+    )
 
 
 def test_accelerate_finds_compiled_regions_as_before():

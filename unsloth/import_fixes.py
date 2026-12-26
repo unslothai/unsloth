@@ -12030,8 +12030,8 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
 
 
 def fix_accelerate_compiled_region_walks():
-    """accelerate's `unwrap_model` looks for a torch.compile wrapper in every module, 10 times per GRPO step. Same
-    answer from walk_modules(), which recurses only when the model changed."""
+    """accelerate's `unwrap_model` looks for a torch.compile wrapper in every module, 10 times per GRPO step: the same
+    answer from the faster walk_modules()."""
     if importlib.util.find_spec("accelerate") is None:
         return False
     try:

@@ -1284,7 +1284,7 @@ def _gguf_int8_auto_margin(device):
     return max(4 << 30, _gguf_int8_capped_total(device) // 4)
 
 
-def _gguf_int8_fused_bases(model):
+def _gguf_int8_fused_bases(model, modules = None):
     """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: the
     other LoRA bases (FastModel's PEFT forward, e.g. Gemma 4) gained less and lost more accuracy when measured."""
     try:
@@ -1292,7 +1292,7 @@ def _gguf_int8_fused_bases(model):
     except Exception:
         return None
     groups = []
-    for module in walk_modules(model):
+    for module in modules or walk_modules(model):
         if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
             groups.append((module, ("q_proj", "k_proj", "v_proj")))
         if getattr(module, "apply_o", None) is _llama.apply_lora_o:
@@ -1720,18 +1720,19 @@ def prepare_gguf_int8(model):
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
+    modules = walk_modules(model)
     try:
         from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model)
+        swapped = _block_swapped_modules(model, modules)
     except Exception:
         swapped = set()
     bases = []
     returned = []
     marked = False
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
-    fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    fused = _gguf_int8_fused_bases(model, modules) if auto or fsdp else None
     unforced = []
-    for module in walk_modules(model):
+    for module in modules:
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
