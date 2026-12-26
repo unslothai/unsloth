@@ -663,12 +663,7 @@ def _loaded_context_length(inference: dict[str, Any] | None = None) -> int | Non
 
 
 def _estimate_prompt_tokens(messages: list[dict]) -> int:
-<<<<<<< HEAD
-    """Conservative token estimate for clamping max_tokens; same chars-per-token heuristic as synthesis."""
     chars = pictures = 0
-=======
-    chars = 0
->>>>>>> upstream/main
     for message in messages:
         content = message.get("content")
         if isinstance(content, str):
@@ -1941,12 +1936,8 @@ class ResearchSupervisor:
         run: dict,
         max_seconds: float | None = None,
     ) -> bool:
-<<<<<<< HEAD
-        """Waits up to the model timeout for a reload, so a resumed run survives its model being gone."""
         from core.inference import model_slots
 
-=======
->>>>>>> upstream/main
         loop = asyncio.get_running_loop()
         # Split the model budget across waits, or the outer wall clock fires first and buries the refusal.
         budget = _model_wait_budget(run)

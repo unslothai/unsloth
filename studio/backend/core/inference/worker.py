@@ -1542,11 +1542,7 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
 
 
 def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
-<<<<<<< HEAD
-    """Tokens one screenshot or photo of (width, height) costs; no ``tokens`` when unsupported."""
-=======
     """The reply has no ``tokens`` when unsupported."""
->>>>>>> upstream/main
     reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
     try:
         if _backend_declares(backend, "computer_use"):
