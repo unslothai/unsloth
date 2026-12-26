@@ -733,7 +733,7 @@ def uncompiled():
     return block_compile.graphs_quiet(stock = True)
 
 
-# Their own flex or flash attention under the name "eager"; training takes another path of it than evaluation.
+# Own attention under the name "eager"; training takes a different path than evaluation.
 _OWN_ATTENTION_MODEL_TYPES = ("gpt_oss",)
 # Uncompiled flex attention holds rows x rows scores per head, so longer rows are not scored uncompiled.
 _UNCOMPILED_ROW_MAX_TOKENS = 2048
@@ -767,7 +767,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
-        # Short rows keep the tokens x tokens scores small; the noise rules below need 64 scored tokens.
+        # Short rows keep dense scores small; the noise rules below need 64 scored tokens.
         scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
         taken = 2
         while taken < len(keep) and sum(targets[i] for i in scored_first[:taken]) < 64:
@@ -818,7 +818,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
             noise(model, together, alone, scored)
             for noise in (_unsloth_seq_packing_moe_noise, _unsloth_seq_packing_shape_noise)
         )
-        # The compiled check that follows also tests whether the texts see each other.
+        # Agreeing rows do not prove no leak; the compiled check that follows does.
         or _unsloth_seq_packing_rows_agree(together, alone, scored)
     ):
         return 0.0
@@ -831,7 +831,7 @@ def packed_texts_stay_apart(
     lengths,
     autocast = None,
 ) -> bool:
-    """Whether texts see only their own tokens, read from exact-zero gradients, since MoE rounding moves scores."""
+    """Whether texts see only their own tokens, from exact-zero gradients (MoE rounding moves scores)."""
     if len(lengths) < 2 or (
         torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
     ):
@@ -1004,7 +1004,7 @@ def _flash_takes_window(config, device, dtype) -> bool:
     if not torch.backends.cuda.flash_sdp_enabled():
         return False
     if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
-        # Measured faster only in bfloat16 on NVIDIA cards with flash attention; ROCm recompiles for each length.
+        # Measured faster only in bfloat16 on NVIDIA with flash attention; ROCm recompiles per length.
         return (
             device.type == "cuda"
             and torch.version.hip is None

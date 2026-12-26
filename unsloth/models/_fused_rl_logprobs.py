@@ -614,7 +614,7 @@ def _rloo_verify(unwrapped, layout, packed, reference, cmask, input_ids):
             f"[Unsloth] RLOO seq-packing verify: T={total} maxseg={longest} packed-vs-padded max|d|={diff:.4f}",
             flush = True,
         )
-    # The last rule runs a forward; logits of the whole vocabulary could run out of memory.
+    # Hidden states avoid full-vocabulary logits, which could run out of memory.
     with hidden_states_forward():
         accepted = (
             diff < 7e-1

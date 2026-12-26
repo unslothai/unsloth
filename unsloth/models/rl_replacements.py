@@ -2488,7 +2488,7 @@ def _unsloth_seq_packing_rounding(
     cmask,
     autocast = None,
 ):
-    """Rounding, not a leak: bf16 MoE moves single tokens several nats (gpt-oss-20b: 6.9 packed against alone)."""
+    """Rounding, not a leak: bf16 MoE moved one token 6.9 nats packed against alone (gpt-oss-20b)."""
     import os
 
     if os.environ.get("UNSLOTH_GRPO_PACKING_ROUNDING", "1").strip().lower() in (
