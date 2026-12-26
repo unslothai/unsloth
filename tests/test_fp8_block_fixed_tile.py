@@ -152,6 +152,10 @@ def test_the_descriptor_kernel_and_its_tile(
     assert F8._fp8_tma_tile(CUDA) == tile
 
 
+@pytest.mark.skipif(
+    getattr(F8.triton, "__name__", "").startswith("unsloth_zoo.stubs"),
+    reason = "needs the installed Triton (a stub stands in for it here)",
+)
 def test_a_launch_covers_every_row_with_the_smaller_tile(card, monkeypatch):
     card((12, 0))
     seen = []
