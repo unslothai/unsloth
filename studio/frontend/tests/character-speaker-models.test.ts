@@ -332,6 +332,33 @@ test("a speaker's own model keeps what its status says about hearing and replayi
   assert.equal(row?.chatAudio, true);
 });
 
+test("a 1:1 chat's composer names the model that answers, not the chat's pick", () => {
+  const cloudA = buildExternalModelId("conn-1", "mistral-large");
+  const cloudB = buildExternalModelId("conn-2", "gpt");
+  const { ownAnsweringModel } = loadWithStubs<typeof import("../src/features/characters/answering-model.ts")>(
+    new URL("../src/features/characters/answering-model.ts", import.meta.url),
+    {
+      "@/features/chat/utils/chat-title": {
+        resolveExternalRouting: (id: string) => ({ kind: id === cloudA ? "external" : "unavailable" }),
+      },
+      "./prompt/round": {},
+      "./speaker-model": speakerModel,
+      "./store": {},
+    },
+  );
+  const answers = (model: { id: string; variant?: string } | null, chatCheckpoint: string, preferredModel?: string) =>
+    ownAnsweringModel({ model, assistant: { emoji: "", starters: [], preferredModel } }, { ...context(), chatCheckpoint });
+
+  for (const chat of [QWEN, cloudB, ""]) assert.deepEqual(answers({ id: cloudA }, chat), { id: cloudA });
+  assert.equal(answers({ id: cloudA }, cloudA), null);
+  assert.equal(answers({ id: cloudB }, QWEN), null);
+  assert.equal(answers(null, cloudB), null);
+  for (const variant of ["Q8_0", "Q4_K_M"]) {
+    assert.deepEqual(answers({ id: GEMMA, variant }, cloudB), { id: GEMMA, variant });
+  }
+  assert.equal(answers(null, cloudB, "org/not-loaded"), null);
+});
+
 test("a chat whose character has its own model leaves the attachment check to the send", async () => {
   const cast = {
     own: { id: "own", model: { id: "org/hears" }, assistant: null },

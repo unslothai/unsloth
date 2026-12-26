@@ -6,25 +6,35 @@ import type { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-st
 import { castOf } from "./prompt/round";
 import { routeSpeakerModel, speakerModelOf } from "./speaker-model";
 import { useCharactersStore } from "./store";
+import type { Character, CharacterModel } from "./types";
 
 type ChatRuntime = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   "activeThreadId" | "activeGgufVariant" | "loadedModels" | "params"
 >;
 
+/** The character's own model when its next turn runs on it, null when the chat's model answers. */
+export function ownAnsweringModel(
+  character: Pick<Character, "model" | "assistant">,
+  chat: Omit<Parameters<typeof routeSpeakerModel>[1], "externalAvailable">,
+): CharacterModel | null {
+  const own = speakerModelOf(character);
+  if (!own) return null;
+  const { kind } = routeSpeakerModel(own.model, {
+    ...chat,
+    externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
+  });
+  return kind === "local" || kind === "external" || (kind === "load" && !own.preferred) ? own.model : null;
+}
+
 export function characterModelAnswers(runtime: ChatRuntime): boolean {
   const { scenes, characters } = useCharactersStore.getState();
   const scene = runtime.activeThreadId ? scenes[runtime.activeThreadId] : null;
   if (!scene) return false;
-  return castOf(scene, characters).some((character) => {
-    const own = speakerModelOf(character);
-    if (!own) return false;
-    const { kind } = routeSpeakerModel(own.model, {
-      chatCheckpoint: runtime.params.checkpoint,
-      chatVariant: runtime.activeGgufVariant ?? null,
-      loadedModels: runtime.loadedModels,
-      externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
-    });
-    return kind === "local" || kind === "external" || (kind === "load" && !own.preferred);
-  });
+  const chat = {
+    chatCheckpoint: runtime.params.checkpoint,
+    chatVariant: runtime.activeGgufVariant ?? null,
+    loadedModels: runtime.loadedModels,
+  };
+  return castOf(scene, characters).some((character) => ownAnsweringModel(character, chat) !== null);
 }
