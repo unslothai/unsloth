@@ -2168,6 +2168,7 @@ async def get_gguf_variants_answer(
     answered_from: list[Optional[str]] = [None]
     # A repo id naming a directory is answered by it alone, or a GGUF-less dir evicts it.
     answered_locally = [False]
+    beside_folder = [False]
     # Read by the route before its own cache walk, which this listing does not cover.
     cache_authorized = [True]
     variant_context_sources: dict[str, str] = {}
@@ -2466,7 +2467,7 @@ async def get_gguf_variants_answer(
             probe = Path(local_id).expanduser()
             # Same rule as the loader: a cancelled `hf download --local-dir <repo id>` folder is not the model.
             if is_local_path(repo_id) or (
-                probe.exists() and not is_unfinished_hf_local_dir(repo_id)
+                probe.exists() and not is_unfinished_hf_local_dir(repo_id) and not beside_folder[0]
             ):
                 local_target = probe
         except OSError:
@@ -3260,7 +3261,7 @@ async def get_gguf_variants_answer(
 
     def _compute_with_cleanables() -> VariantsAnswer:
         # Returned with the answer: coalesced callers must all see the copy it answered from.
-        response = _compute_response()
+        response = _compute_with_folder()
         if cache_authorized[0]:
             response = _with_remembered_engram(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
@@ -3433,6 +3434,47 @@ async def get_gguf_variants_answer(
             return response
         return _mark_empty_dir_cleanables(
             repo_id, response, _repo_cache_dir_for_request(repo_id, local_path)
+        )
+
+    def _compute_with_folder() -> GgufVariantsResponse:
+        """An `hf download` folder of this name answers for the sizes it holds, the repo for the others."""
+        from hub.services.models.catalog_classification import _gguf_path_task
+        from hub.utils.gguf_sources import CHAT_GGUF_TASKS
+        from utils.models.model_config import is_hf_gguf_folder
+
+        # The media pages open such a folder by its name themselves.
+        if not is_hf_gguf_folder(repo_id) or (
+            _gguf_path_task(repo_id, (repo_id,)) not in CHAT_GGUF_TASKS
+        ):
+            return _compute_response()
+        # A row pinned to a cached copy loads from that copy only.
+        beside_folder[0] = bool(local_path and cached_repo_ref_for_path(local_path))
+        folder = _compute_response()
+        if not answered_locally[0] or (local_path and local_path != repo_id):
+            return folder
+        contexts = dict(variant_context_sources)
+        beside_folder[0], answered_locally[0], answered_from[0] = True, False, None
+        try:
+            repo = _compute_response()
+        except Exception:
+            repo = GgufVariantsResponse(repo_id = repo_id, variants = [])
+        rows = {v.quant.lower(): v for v in repo.variants}
+        held = {v.quant.lower(): v for v in folder.variants if v.downloaded}
+        if rows.keys() <= held.keys():
+            answered_locally[0], answered_from[0] = True, repo_id
+            variant_context_sources.clear()
+            variant_context_sources.update(contexts)
+            return folder
+        for key, v in held.items():
+            variant_context_sources[key] = str(Path(repo_id).absolute() / v.filename)
+        rows.update(held)
+        ready = [v for v in rows.values() if v.downloaded and not v.partial]
+        return repo.model_copy(
+            update = {
+                "variants": list(rows.values()),
+                "has_vision": repo.has_vision or folder.has_vision,
+                "default_variant": _default_variant_key(ready or list(rows.values()), repo_id),
+            }
         )
 
     from utils.hf_cache_settings import configured_cache_key
