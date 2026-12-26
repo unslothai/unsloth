@@ -2371,6 +2371,10 @@ def _replica_over_planned_split(
     return fallback, []
 
 
+# True / False: the speed layer was set up for a denoiser cut across cards / whole on the primary. Unset: not previewed.
+SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
+
+
 def _whole_denoiser_plan(
     pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
 ) -> Optional[Any]:
@@ -2527,7 +2531,12 @@ def refine_plan_for_multigpu(
     single = plan
     # memory another process holds on the primary was not in the one-card plan's price
     held = int((card_reserve_mib or {}).get(primary, 0) or 0)
-    whole = _whole_denoiser_plan(pipe, plan, sizes) if held <= 0 else None
+    set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
+    whole = (
+        _whole_denoiser_plan(pipe, plan, sizes)
+        if held <= 0 and set_up_for_cut is not True
+        else None
+    )
     if whole is not None:
         plan = whole
     mode = getattr(plan, "requested_mode", None)
@@ -2617,12 +2626,14 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
-        if (
-            whole is not None
-            and not layer_force
+        if not layer_force and (
+            set_up_for_cut is False
+            or whole is not None
             and (_cut_refuses_edits(pipe) or not _cut_reaches_a_faster_card(selection))
         ):
             stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
+            if whole is None:
+                stays = f"the speed layer was set up for the denoiser on cuda:{primary} alone"
             rejected.append(PlacementCandidate("layer_split", stays))
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", stays)

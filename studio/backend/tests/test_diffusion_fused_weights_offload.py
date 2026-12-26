@@ -317,3 +317,36 @@ def test_a_model_set_up_for_a_cut_that_stays_whole_streams_out_between_pictures(
     assert torch.equal(first, second)
     if name in ("z-image", "qwen-image-2.1", "moss-image"):
         assert waiting  # the family joins weights where nothing holds them
+
+
+def test_the_int8_swap_leaves_a_linear_with_its_own_offload_hook_alone(monkeypatch):
+    """Two RTX 3060: a swapped top-level Linear lost its onload, and the first 2048 px picture met a CPU weight."""
+    from core.inference import diffusion_convrot_quant as crq
+    from core.inference import diffusion_int8_cutlass as cut
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)])
+    model.embed = torch.nn.Sequential(
+        torch.nn.Linear(8, 8)
+    )  # hooked itself, like Z-Image's cap_embedder
+    _offload(model)
+    embed = model.embed[0]
+    assert "_diffusers_hook" in embed.__dict__
+    model.layers[0] = torch.nn.Sequential(torch.nn.Linear(8, 8))  # a Linear inside a hooked block
+    asked = []
+    monkeypatch.setattr(cut, "paired_rows", lambda _i: 0)
+    monkeypatch.setattr(cut, "set_paired_rows", lambda _i, _t: 0)
+    monkeypatch.setattr(gemm, "_split_cards", lambda _t: ())
+    monkeypatch.setattr(
+        gemm, "_eligible", lambda m: ("v2", None, 0, m) if type(m) is torch.nn.Linear else None
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i = 0: (8, 6))
+    monkeypatch.setattr(gemm, "_sm100_route", lambda *a: False)
+    monkeypatch.setattr(gemm, "_prewarm_probes", lambda *a: None)
+    monkeypatch.setattr(gemm, "device_config", lambda _i: {"on": True})
+    monkeypatch.setattr(crq, "rotquant_device_config", lambda _i: None)
+    monkeypatch.setattr(gemm, "_card_dtypes_ok", lambda m, _r, _f: asked.append(m) and False)
+    monkeypatch.setattr(gemm, "_op", lambda: None)
+    gemm._swap_on(model, None, 0)
+    assert model.layers[0][0] in asked and embed not in asked

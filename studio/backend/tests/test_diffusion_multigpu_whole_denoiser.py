@@ -81,6 +81,7 @@ def _place(
     seen = None,
     model = torch.nn.Linear,
     peak = 3072,
+    set_up_for_cut = None,
 ):
     """(one-card plan, two-card plan, decision) of an INT8 load with a measured ``peak`` in MiB."""
     Host(cards).install(monkeypatch)
@@ -94,6 +95,8 @@ def _place(
     pipe = _Pipe()
     pipe.transformer = model(2, 2, dtype = torch.bfloat16)
     pipe.components = {"transformer": pipe.transformer}
+    if set_up_for_cut is not None:
+        pipe.__dict__[mg.SET_UP_FOR_CUT_ATTR] = set_up_for_cut
     memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", cards[0].free_mib, cards[0].total_mib)
     encoders = sizes["text_encoder"][0]
     other = sizes["vae"][0]
@@ -285,3 +288,43 @@ def test_a_radeon_pair_takes_the_same_rule(monkeypatch):
     monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
     one, two, decision = _place(monkeypatch, cards, policy = dm.OFFLOAD_STREAMING)
     _assert_whole_with_parked_encoder(one, two, decision)
+
+
+def test_the_placement_keeps_to_what_the_speed_layer_was_set_up_for(monkeypatch):
+    _, cut, _ = _place(monkeypatch, _pair(12288), set_up_for_cut = True)
+    assert cut.layer_split is not None
+    # a LoRA or a larger learned peak took the room meanwhile: streamed on one card, never cut
+    _, whole, decision = _place(monkeypatch, _pair(12288), resident = 4000, set_up_for_cut = False)
+    assert whole.layer_split is None and decision.chosen == "offload"
+    assert any("set up for" in r.reason for r in decision.rejected)
+
+
+@pytest.mark.parametrize(
+    "placed, setup, noted",
+    [
+        (dict(layer_split = object()), True, True),
+        (dict(layer_split = None, offload_policy = "group"), False, False),
+        # the encoders on the other card, the denoiser resident: set up like a cut, as before
+        (dict(layer_split = None, offload_policy = "none"), True, None),
+    ],
+    ids = ["cut", "whole", "resident"],
+)
+def test_the_speed_layer_is_set_up_for_the_measured_placement(monkeypatch, placed, setup, noted):
+    import types
+
+    from core.inference import diffusion as diff
+
+    flat = types.SimpleNamespace(offload_policy = "group", name = "flat")
+    measured = types.SimpleNamespace(offload_policy = "group", name = "measured")
+    answers = {
+        "flat": types.SimpleNamespace(layer_split = object(), offload_policy = "none"),
+        "measured": types.SimpleNamespace(**{"offload_policy": "none", **placed}),
+    }
+    monkeypatch.setattr(diff, "_note_measured_seeds", lambda *a: None)
+    monkeypatch.setattr(diff, "refine_plan_from_loaded_weights", lambda *a, **k: measured)
+    monkeypatch.setattr(diff, "refine_plan_for_multigpu", lambda _p, plan, _l: answers[plan.name])
+    pipe = _Pipe()
+    pipe.__dict__[mg.SET_UP_FOR_CUT_ATTR] = "stale"
+    fam = types.SimpleNamespace(name = "z-image")
+    got = diff._cut_expected(pipe, flat, fam, None, diff._SplitPreviewRefine(), "default")
+    assert got is setup and pipe.__dict__.get(mg.SET_UP_FOR_CUT_ATTR) is noted
