@@ -410,6 +410,38 @@ def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
     assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
 
 
+def _look_ups(messages):
+    ids = [call["id"] for m in messages for call in m.get("tool_calls") or ()]
+    return [i for i in ids if i.startswith("conv_recall_")]
+
+
+@pytest.mark.parametrize("calls", [CALLS, CALLS - 3])
+def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
+    chat = chat()
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Give me a recipe for pea soup. " * 8)
+    chat.say("Correction: the allotment key now hangs beside the compost lid.")
+    sent, _ = chat.say("Read all files.", calls = calls)
+    found = _look_ups(chat.payloads[-1]["messages"])
+    assert found
+    # The second asks for what was said before the run: Studio looks it up behind the question.
+    for text in (
+        "Make a commit.",
+        "Where does the allotment key hang?",
+        "Thanks.",
+        "Tell me again where the allotment key hangs.",
+        "Bye.",
+    ):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert not report["checkpoint_started"]
+        assert sent[0][: len(before) + 1] == [*before, ("user", text, [])]
+        now = _look_ups(chat.payloads[-1]["messages"])
+        assert now[: len(found)] == found and len(set(now)) == len(now)
+        found = now
+    assert [i for i in found if "later" in i]
+
+
 def test_after_a_restart_the_chat_compacts_as_before(chat):
     chat = chat()
     _, report = chat.say("Read all files.", calls = CALLS)

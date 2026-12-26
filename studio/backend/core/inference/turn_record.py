@@ -1241,8 +1241,8 @@ class TurnRecord:
         """A template that drops earlier thoughts would have the server read the whole run again."""
         return self._extends(any(message.get("reasoning_content") for message in run))
 
-    def goes_on(self, messages: list[dict]) -> Optional[list[dict]]:
-        """The prompt a finished run was sent with, and what was said since; None when that is not in the cache."""
+    def _run(self, messages: list[dict]) -> Optional[tuple[_Sent, int, list[dict]]]:
+        """How the finished run was sent, where its request stands and what is left of it; None when not in the cache."""
         with _SENT_LOCK:
             sent = _SENT.get(self._chat)
         if sent is None:
@@ -1257,8 +1257,18 @@ class TurnRecord:
         else:
             return None
         run = rows_after_cut(messages[asked + 1 :], sent.cut)
-        if run is None or not self._stays(run):
+        return (sent, asked, run) if run and self._stays(run) else None
+
+    def request_of_run(self, messages: list[dict]) -> Optional[int]:
+        found = self._run(messages)
+        return found and found[1]
+
+    def goes_on(self, messages: list[dict]) -> Optional[list[dict]]:
+        """The prompt a finished run was sent with, and what was said since."""
+        found = self._run(messages)
+        if found is None:
             return None
+        sent, asked, run = found
         self.exchanges = sent.exchanges
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)

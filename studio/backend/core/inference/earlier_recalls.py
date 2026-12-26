@@ -69,7 +69,9 @@ class EarlierRecalls:
         thread_id: Optional[str],
         messages: Sequence[dict],
         model: Optional[str] = None,
+        sent_at: Optional[int] = None,
     ):
+        """``sent_at``: the request of a run whose prompt goes on as sent, with its look-ups."""
         self.model = model
         self.states = branch_states(thread_id, messages)
         self.left, self.turns = recorded(self.states)
@@ -83,7 +85,7 @@ class EarlierRecalls:
             ids = _card_ids(message)
             if ids and self.left.keys() >= set(ids):
                 continue
-            if ids and last < index < newest:
+            if ids and last < index < newest and last != sent_at:
                 self.held.append((before, message))
             else:
                 self.messages.append(message)
