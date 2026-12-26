@@ -3073,7 +3073,8 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
         for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        if tag != match.group(1)
+        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
+        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
     )
 
 

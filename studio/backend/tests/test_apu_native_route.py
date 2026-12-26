@@ -165,6 +165,22 @@ def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):
         assert names() == ["Qwen3-4B-BF16.gguf"] * 2
 
 
+def test_a_16_gb_windows_pc_never_falls_back_to_the_cached_bf16_encoder(ryzen):
+    from core.inference.diffusion_families import sd_cpp_text_encoder_cached_alternatives as others
+    from core.inference.diffusion_families import sd_cpp_text_encoders_for
+
+    def cached():
+        repo, name, kind = sd_cpp_text_encoders_for(detect_family(KLEIN[0]), KLEIN[0], KLEIN[1])[0][
+            :3
+        ]
+        return others(repo, name, kind)
+
+    ryzen(16, windows = True)
+    assert cached() == ("Qwen3-4B-Q8_0.gguf",)
+    ryzen(32, windows = True)
+    assert cached() == ("Qwen3-4B-Q8_0.gguf", "Qwen3-4B-Q4_K_M.gguf")
+
+
 def test_a_failed_engine_download_is_named_instead_of_pytorchs_refusal(ryzen, monkeypatch):
     ryzen(16)
 
