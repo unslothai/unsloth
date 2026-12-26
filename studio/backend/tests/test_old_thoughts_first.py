@@ -392,3 +392,29 @@ def test_a_model_that_shows_no_earlier_thought_is_not_counted_for_them():
         assert not shows(refuses + reads_none, None) and shows(refuses + drops, None)
     assert shows(switch, True, True) and not shows(switch, False, True, True)
     assert shows(switch, None, True, True) and not shows(switch, None, True)
+
+
+def test_a_cut_that_falls_inside_a_turn_leaves_out_what_stands_before_it(monkeypatch):
+    """The user wrote what an earlier answer said, so the saved cut is found at that answer."""
+    from storage import studio_db
+
+    calls = [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+    chat = [SYSTEM]
+    for n in range(6):
+        user, answer = _turn(n)
+        step = {**answer, "content": "", "tool_calls": calls}
+        chat += [user, step, {"role": "tool", "tool_call_id": "c", "content": "r"}, answer]
+    chat.append({"role": "user", "content": "question 6"})
+    chat[13]["content"] = chat[4]["content"] = "Yes."
+    saved = {"fits": True, "checkpoint": True, "boundary_messages": 0}
+    saved |= {"boundary_thoughts": 12, "boundary_thoughts_anchor": "Yes."}
+    text = lambda m: [{"type": "text", "text": m["content"]}]
+    rows = [{"id": str(i), "role": m["role"], "content": text(m)} for i, m in enumerate(chat[1:])]
+    rows[-2]["metadata"] = {"contextTruncation": saved}
+    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda _: True)
+    monkeypatch.setattr(studio_db, "list_chat_messages", lambda _: rows)
+    recap = {}
+    llama_cpp._sticky_compaction_details("t", chat, recap = recap)
+    assert recap["sticky_thoughts"] == 3
+    fitted, _ = _fit(chat, 2 * _window(chat), **recap)
+    assert [bool(m.get("reasoning_content")) for m in fitted[1:5]] == [False, False, False, True]
