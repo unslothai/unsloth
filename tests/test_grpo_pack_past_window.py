@@ -299,6 +299,7 @@ def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
     fault, packing_module, monkeypatch
 ):
     """Its attention takes another path in training than in evaluation, and GRPO runs both."""
+    monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     model = _tiny("gpt_oss", impl = "eager")
     attention = model.model.layers[0].self_attn
     forward = attention.forward
@@ -345,6 +346,7 @@ def _mixes_documents(attention, when):
 
 
 def test_gpt_oss_with_an_older_unsloth_zoo_is_not_packed(packing_module, monkeypatch):
+    monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     model = _tiny("gpt_oss", impl = "eager").train()
     for layer in model.model.layers:
         monkeypatch.setattr(
@@ -359,6 +361,7 @@ def test_gpt_oss_with_an_older_unsloth_zoo_is_not_packed(packing_module, monkeyp
 def test_gpt_oss_that_mixes_documents_only_in_training_keeps_long_rows_padded(
     packing_module, monkeypatch
 ):
+    monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     model = _tiny("gpt_oss", impl = "eager").train()
     for layer in model.model.layers:
         monkeypatch.setattr(
