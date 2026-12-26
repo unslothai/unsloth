@@ -36,6 +36,7 @@ export function ChartsSection({
   evalLossHistory,
   rlHistory,
 }: ChartsSectionProps): ReactElement | null {
+  // One memo per history, so a step redraws only the charts it changes.
   const lossSeries = useMemo(
     () => lossHistory.map((point) => ({ step: point.step, loss: point.value })),
     [lossHistory],
