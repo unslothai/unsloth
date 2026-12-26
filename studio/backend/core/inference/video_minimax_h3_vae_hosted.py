@@ -85,7 +85,7 @@ def h3_hosted_vae_source(
     *,
     local_files_only: bool = False,
 ) -> Optional[tuple[str, str]]:
-    """(repo, filename) of the hosted VAE, only for its source release, else None; never a second download."""
+    """(repo, filename) of the hosted VAE, only for its source release; never a second download."""
     from .diffusion_families import canonical_base
     from .video_minimax_h3 import H3_VIDEO_VAE, h3_component_source
 
@@ -115,7 +115,6 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
             continue
         parts = [tensor]
         if ".attn.to_qkv." in key:
-            # rows are q, k, v per head
             rows = tensor.chunk(3 * heads, dim = 0)
             for i, name in enumerate(("to_q", "to_k", "to_v")):
                 out[key.replace("to_qkv", name)] = list(rows[i::3])
@@ -130,7 +129,7 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
 
 
 def _join(parts: list, dtype: Any) -> Any:
-    """Stacks parts along dim 0 through a small float32 buffer: torch has no fast fp16 to bf16 path."""
+    """Stacks along dim 0 via a small float32 buffer: torch has no fast fp16 to bf16 path."""
     import torch
 
     out = torch.empty((sum(len(p) for p in parts), *parts[0].shape[1:]), dtype = dtype)

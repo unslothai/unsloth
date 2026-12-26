@@ -36,7 +36,7 @@ DECODE_FAILURE_ALLOWANCE = 4
 # An unbounded MIME type could hide megabytes from the byte budgets.
 MAX_MCP_IMAGE_MIME_CHARS = 256
 MAX_IMAGE_EDGE = 1024
-# These tools' images are sent as taken: the model reads x and y off them, so they must not be resized.
+# The model reads x and y off these images, so they must not be resized.
 AS_TAKEN_TOOLS = frozenset({"computer"})
 _AS_TAKEN = "as_taken"
 # A small PNG can hold tens of gigapixels.
@@ -58,7 +58,7 @@ def stepped_keep(
 
 
 def is_image_tool(name: str) -> bool:
-    # "Read" (Claude Code) and "read" (Pi) are file readers, replayed by the frontend only for imported chats.
+    # "Read" (Claude Code) and "read" (Pi) are file readers, replayed only for imported chats.
     return name in (
         "view_image",
         "browser_screenshot",
@@ -409,7 +409,7 @@ def _alpha_source(image):
         image = image.point(lambda v: v * (1.0 / 257), mode = "L")
         # A 16-bit tRNS key would match the wrong 8-bit samples.
         image.info.pop("transparency", None)
-    # "transparency" also marks a see-through colour in L and RGB PNGs (tRNS), not only in P.
+    # L and RGB PNGs can also carry transparency (tRNS).
     if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
         return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
@@ -496,7 +496,6 @@ def _normalized_png_data_url(data: str, as_taken: bool = False) -> str | None:
             logger.debug("MCP image is %dx%d, past the pixel budget", width, height)
             return None
         if not as_taken:
-            # Only JPEG decodes straight to a smaller raster.
             image.draft("RGB", (MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
         image.load()
         from PIL import ImageOps
@@ -720,7 +719,7 @@ def trim_image_url_turns(
     only: "list | None" = None,
     step: int = 1,
 ) -> None:
-    """If `only` is given, just those parts count toward the cap, not the caller's own attachments."""
+    """With `only`, the caller's own attachments do not count toward the cap."""
     if only is not None:
         # The context fitter may have evicted turns.
         present = {id(part) for part in _all_image_url_parts(conversation)}
@@ -731,7 +730,7 @@ def trim_image_url_turns(
         return
     _drop_oldest_image_parts(conversation, excess, "image_url", only = only)
     if only is not None:
-        # Remove trimmed parts from `only`, or the next call counts absent parts and cuts too much.
+        # Prune `only`, or the next call counts absent parts and cuts too much.
         still_present = {id(part) for part in _all_image_url_parts(conversation)}
         only[:] = [part for part in only if id(part) in still_present]
 
@@ -816,7 +815,7 @@ def append_placeholder_turn(
 
 
 def _without_replay_parts(content: list) -> list:
-    """Strips replayed images and their note: a non-GGUF message takes one image, so the attachment displaces them."""
+    """A non-GGUF message takes one image, so the attachment displaces replayed ones."""
     return [
         part
         for part in content
@@ -918,7 +917,7 @@ def is_synthetic_image_turn(message) -> bool:
 
 
 def prepare_image_turn_boundaries(messages: list, template: str | None) -> list:
-    """Balances inserted image turns, since Ministral's template alternation check skips tool turns."""
+    """Balances inserted image turns, as Ministral's template alternation check skips tool turns."""
     if not isinstance(template, str) or (
         "conversation roles must alternate user and assistant roles except for tool calls and results."
         not in template
@@ -1017,7 +1016,7 @@ def _field(message, key):
 
 
 def resolve_tool_names(messages: Sequence) -> dict:
-    """Pairs each result with the nearest unmatched earlier call of its id, as ids like call_0 repeat."""
+    """Ids like call_0 repeat, so pair with the nearest unmatched earlier call."""
     open_calls: dict = {}
     names: dict = {}
     for index, message in enumerate(messages or ()):
@@ -1039,7 +1038,7 @@ def resolve_tool_names(messages: Sequence) -> dict:
 
 
 def _returned_count(images: Sequence[dict]) -> int:
-    """Returned count, kept on the first entry when an upstream bound shortens the array."""
+    """The first entry keeps the count when an upstream bound shortens the array."""
     first = images[0] if images else None
     stated = first.get("returned") if isinstance(first, dict) else None
     if isinstance(stated, int) and stated >= len(images):
@@ -1084,7 +1083,7 @@ def _promote(
     pending: list[list[dict]] = []
     returned_totals: list[int] = []
     payloads: list[str] = []
-    # The exact part objects promotion creates, so the cap spares a caller's own attachments.
+    # Promotion's own part objects, so the cap spares a caller's attachments.
     promoted: list[dict] = []
 
     def flush(into: "dict | None" = None) -> "dict | None":
@@ -1096,7 +1095,6 @@ def _promote(
         lead = DETACHED_IMAGE_TURN_TEXT if interrupted[0] or len(pending) > 1 else IMAGE_TURN_TEXT
         interrupted[0] = False
         if local:
-            # the caller's attachment takes the single image slot on its turn.
             if into is not None and any(
                 id(part) in caller_payloads for part in image_marker_parts([into])
             ):

@@ -134,7 +134,7 @@ def _open_shards(
 
 
 def _empty_weights():
-    """With accelerate, parameters build on meta while buffers such as rotary inv_freq stay real; else plain build."""
+    """With accelerate, parameters build on meta; buffers such as rotary inv_freq stay real."""
     try:
         from accelerate import init_empty_weights
     except Exception:  # noqa: BLE001 -- no accelerate: build materialised, the assign below still replaces it
@@ -396,7 +396,6 @@ def load_ideogram4_text_encoder(
                 state_dict[key] = raw[key].to(dtype)
 
     check_cancelled()
-    # Meta parameters avoid a second full copy of the widened tensors.
     default_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)
     try:

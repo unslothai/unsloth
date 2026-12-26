@@ -26,7 +26,7 @@ _owner: Optional[str] = None
 _owner_epoch = 0
 _owner_account: Optional[str] = None
 _prior_account: Optional[str] = None
-# Resident to the physical GPU ids it uses (None = unknown, treat as every GPU).
+# Resident to its physical GPU ids (None = unknown, treat as every GPU).
 _residents: dict[str, Optional[frozenset[int]]] = {}
 _accounts: dict[str, tuple[Optional[str], Optional[str]]] = {}
 # What each image or video resident was admitted with under When they fit / Always (MediaNeed).
@@ -141,7 +141,6 @@ def _evict_chat() -> None:
         raise RuntimeError(
             "The inference engine did not stop; GPU ownership cannot be transferred."
         )
-    # The driver reclaims killed VRAM asynchronously.
     llama._wait_for_vram_settle(since_kill = time.monotonic())
     from hub.services.models.account_access import clear_resident
 
@@ -345,7 +344,7 @@ def _chat_occupied() -> bool:
 
 
 def _media_occupied(owner: str) -> bool:
-    """An unreadable image or video model counts as loaded, so Always never evicts it blind."""
+    """An unreadable image or video model counts as loaded, so Always never evicts it."""
     try:
         return _media_status(owner) is not None or _media_loading(owner)
     except Exception:  # noqa: BLE001
@@ -395,7 +394,7 @@ def refuse_replacing_media(
         if policy == "always":
             raise refusal_for(slots, KIND_LABELS[owner])
         return slots
-    # The in-flight load's own repo comes first; the rest are companions.
+    # loading[0] is the load's own repo; the rest are companions.
     if policy == "always" and loading and names.isdisjoint(aliases(loading[0])):
         raise refusal_for([], KIND_LABELS[owner])
     return []
@@ -404,7 +403,7 @@ def refuse_replacing_media(
 def guarded_media_begin(
     owner: str, policy: str, requested: Iterable[Optional[str]], begin: Callable[[], Any]
 ) -> Callable[[], Any]:
-    """Under Always, re-checks under _lock against a concurrent load; off/fit return begin unchanged."""
+    """Under Always, re-checks under _lock against a concurrent load."""
     if policy != "always":
         return begin
     names = tuple(requested)
@@ -488,7 +487,6 @@ def policy_kwargs(policy: str) -> dict[str, str]:
 
 
 def physical_gpu_ids(visible: Optional[Iterable[int]]) -> Optional[frozenset[int]]:
-    """CUDA_VISIBLE_DEVICES=2,3 makes ordinal 0 GPU 2."""
     if visible is None:
         return None
     ordinals = [int(i) for i in visible]
@@ -799,7 +797,6 @@ def would_evict(
         if chat_gpus is not None and target is not None and not set(chat_gpus) & set(target):
             return False
     if policy == "always":
-        # Always refuses the load, except over a claim whose load failed and holds nothing.
         try:
             from core.inference.gpu_residency import _claim_holds_anything
             return not _claim_holds_anything(CHAT)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Run Qwen-VL `patch_embed.proj` as F.linear: avoids slow_conv3d on torch 2.9.x and MIOpen failures on ROCm."""
+"""F.linear for Qwen-VL patch_embed avoids slow_conv3d on torch 2.9.x and MIOpen failures on ROCm."""
 
 from __future__ import annotations
 
@@ -109,7 +109,6 @@ def _is_cuda(x: Any) -> bool:
 
 
 def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
-    """CUDA: matching half / bf16. ROCm: also fp32, including fp32 pixels on a half / bf16 weight."""
     import torch
 
     half = (torch.bfloat16, torch.float16)
@@ -205,7 +204,7 @@ def install_patch_embed_linear(
             if "forward" not in conv.__dict__:
                 conv.forward = types.MethodType(_linear_patch_conv, conv)
             elif _hook_wraps_conv3d_forward(conv) and "_conv_forward" not in conv.__dict__:
-                # An offload hook owns ``forward``: swapping ``_conv_forward`` lets its onload run first.
+                # An offload hook owns ``forward``: swapping ``_conv_forward`` keeps its onload first.
                 conv._conv_forward = types.MethodType(_linear_conv_forward, conv)
             else:
                 continue

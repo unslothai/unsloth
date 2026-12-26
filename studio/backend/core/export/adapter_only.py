@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads a LoRA onto a base model that has no weights, for an export that writes only the adapter."""
-
 import contextlib
 import copy
 import json
@@ -15,9 +13,7 @@ _ADAPTER_TENSORS = (".lora_A.weight", ".lora_B.weight")
 
 
 def base_weights_unused(checkpoint_path) -> bool:
-    """True for a local plain LoRA: float32 lora_A / lora_B tensors alone, which the export writes as they are.
-    Residual inits (PiSSA, LoftQ), DoRA, trained tokens or modules, a changed vocabulary and an MTP head read or
-    save base weights."""
+    """True for a local plain LoRA (float32 lora_A/B only): exporting it needs no base weights."""
     from safetensors import safe_open
 
     folder = str(checkpoint_path)
@@ -48,8 +44,7 @@ def base_weights_unused(checkpoint_path) -> bool:
 
 
 def export_reads_base(model) -> bool:
-    """True when PEFT also saves the base embeddings (a LoRA on them, or their size changed), or when a GGUF LoRA
-    multiplies Gemma 4's per-expert scales into the experts' LoRA."""
+    """True when PEFT also saves base embeddings, or a GGUF LoRA needs Gemma 4's per-expert scales."""
     from peft.utils.save_and_load import get_peft_model_state_dict
 
     names = list(get_peft_model_state_dict(model))
@@ -65,8 +60,7 @@ def _is_expanded(tensor) -> bool:
 
 
 class _KeepExpanded(TorchDispatchMode):
-    """A cast, move or copy of an expanded zero stays one, where torch would write it out in full. Zeroing a part of it,
-    as Unsloth does with the padding row, changes nothing, where torch would refuse."""
+    """Keeps an expanded zero expanded through casts and copies, and ignores zeroing part of it (padding row)."""
 
     def __torch_dispatch__(
         self,
@@ -90,15 +84,13 @@ class _KeepExpanded(TorchDispatchMode):
 
 @contextlib.contextmanager
 def base_without_weights():
-    """Inside, transformers builds a model from its config and no weights are downloaded or read. Every parameter is
-    one zero expanded to its shape: it takes no memory, whatever dtype or device it moves to. torch may refuse to write to it.
-    Only for the export worker's own process: it replaces transformers' loader."""
+    """Builds models without weights; replaces transformers' loader, so only for the export worker's process."""
     from accelerate import init_empty_weights
     from transformers import PreTrainedModel
     from unsloth_zoo import hf_xet_fallback
 
     load = PreTrainedModel.__dict__["from_pretrained"]
-    # Unsloth fetches a Hub base's files with this first, and raises when they lack the weights.
+    # Unsloth fetches a Hub base with this first and raises if it lacks weights.
     download = hf_xet_fallback.snapshot_download_with_xet_fallback
 
     def build(
@@ -143,9 +135,7 @@ def base_without_weights():
 
 
 def base_is_out_of_reach(error) -> bool:
-    """The Hub has no such base, or not for this token: loading its weights would only ask again."""
-    from huggingface_hub.errors import RepositoryNotFoundError  # GatedRepoError is one too
-
+    from huggingface_hub.errors import RepositoryNotFoundError
     while error is not None:
         if isinstance(error, RepositoryNotFoundError):
             return True

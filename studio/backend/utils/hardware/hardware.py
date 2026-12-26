@@ -3969,7 +3969,7 @@ def _rocm_windows_adapter_memory_bytes(
 
 
 def windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
-    """What every process holds on an AMD GPU that its driver hides. Without card_bytes: the only AMD adapter, by Total Committed (which still counts idle models Windows moved out of Dedicated). With card_bytes: the discrete card of about that size, by Dedicated Usage (its Total Committed counts page-locked RAM). None unless exactly one adapter matches and it reads."""
+    """All processes' AMD GPU bytes: Committed, or with card_bytes that card's Dedicated; None unless one matches."""
     records = _windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}
     luids = [
         luid
@@ -4021,7 +4021,7 @@ def _windows_modified_ram_bytes() -> Optional[int]:
 
 
 def windows_amd_idle_bytes(*, in_ram: bool = False) -> int:
-    """What the only AMD GPU has committed but not in use: idle models that Windows moved out. ``in_ram``: at most what still waits in RAM for the page file, which is free again once the model is used. 0 when unreadable."""
+    """Idle committed bytes on the only AMD GPU; in_ram: at most those still in RAM. 0 if unreadable."""
     committed = windows_amd_others_bytes()
     if not committed:
         return 0

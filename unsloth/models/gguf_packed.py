@@ -675,6 +675,7 @@ class _GGUFLinearFunction(torch.autograd.Function):
         keeps = False,
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
+        ctx.bias_rows = bias is not None and bias.dim() == 2
         keep_weight = not keeps and (keep_weight or _reuse_torch_checkpoint_weight(x))
         with torch.no_grad():
             if not keep_weight and (keeps or inverse is None or _gguf_route(packed)):
@@ -697,7 +698,9 @@ class _GGUFLinearFunction(torch.autograd.Function):
                         grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
         if ctx.needs_input_grad[2]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = grad_output
+            if not ctx.bias_rows:
+                grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None, None
 
 
@@ -817,10 +820,29 @@ class UnslothGGUFLinear(nn.Linear):
             y = self._int8_forward(x, bias)
             if y is not None:
                 return y
+        if "_unsloth_gguf_packed_home" not in self.__dict__:
+            y = _token_in_one_launch(self, x, bias)
+            if y is not None:
+                return y
+        return self._packed_forward(x, bias)
+
+    def _unsloth_lora_add(self, x):
+        """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+        if not self.training or x.shape[-1] != self.in_features:
+            return None  # outside training the packed kernels for few rows take no delta
+        if _gguf_int8_wanted(self):
+            state = self.mxfp4_quant_state()
+            if isinstance(state, GgufInt8PackedState) and state._int8(x):
+                wq, ws = state._codes()
+                return lambda delta: _GGUFInt8LinearFunction.apply(x, wq, ws, delta)
+        if self.weight_packed.device != x.device:
+            return None  # blocks in host RAM next to int8 codes
+        return lambda delta: self._packed_forward(x, delta)
+
+    def _packed_forward(self, x, bias):
+        """x @ W.T + bias on the blocks. `bias` is the layer's [N], or for x [M, K] one row per row of x."""
+        dtype = x.dtype
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
-        y = None if offloaded else _token_in_one_launch(self, x, bias)
-        if y is not None:
-            return y
         packed = self.weight_packed
         if offloaded:
             # Blocks are in host RAM: use a device copy, which backward keeps.
@@ -2069,21 +2091,35 @@ def _no_storage(t):
 
 
 class _GGUFInt8LinearFunction(torch.autograd.Function):
-    """Frozen GGUF base on its int8 codes, x [M, K]: int8 forward and input gradient, no weight gradient."""
+    """Frozen GGUF base on its int8 codes, x [M, K]; `delta` [M, N], a LoRA term, is added before the only rounding."""
 
     @staticmethod
-    def forward(ctx, x, wq, ws):
+    def forward(
+        ctx,
+        x,
+        wq,
+        ws,
+        delta = None,
+    ):
         ctx.save_for_backward(wq, ws)
-        return _int8_kernels().int8_lora_fwd(x, wq, ws)
+        return _int8_kernels().int8_lora_fwd(x, wq, ws, delta)
 
     @staticmethod
     def backward(ctx, dy):
         wq, ws = ctx.saved_tensors
         i8 = _int8_kernels()
+        grad_delta = dy if len(ctx.needs_input_grad) > 3 else None
+        if not ctx.needs_input_grad[0]:
+            return None, None, None, grad_delta
         if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
             # A batched grad (is_grads_batched) has no storage for raw pointers.
-            return dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True), None, None
-        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
+            return (
+                dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True),
+                None,
+                None,
+                grad_delta,
+            )
+        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None, grad_delta
 
 
 class GgufInt8PackedState(GgufPackedState):

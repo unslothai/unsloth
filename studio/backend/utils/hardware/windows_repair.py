@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows: whether to repair an install onto the managed PyTorch. Torch-free, so /api/system may poll it."""
+"""Windows: whether to repair onto managed PyTorch; torch-free so /api/system may poll."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Callable, Optional
 # Oldest torch supporting RTX 50-series.
 WINDOWS_MANAGED_TORCH_FLOOR = (2, 13)
 _SM120 = 12
-# install.ps1 uses cu130 only with a CUDA 13.0 driver.
+# install.ps1 uses cu130 only on CUDA 13.0 drivers.
 _MANAGED_ROUTE_DRIVER_CUDA = (13, 0)
 
 
@@ -65,7 +65,6 @@ def _driver_cuda_version() -> Optional[tuple[int, int]]:
 
 
 def _repair_python_minor(environ = os.environ) -> str:
-    """UNSLOTH_TORCH_UPGRADE=1 does not keep the existing venv's Python minor."""
     match = re.match(r"\s*(3\.\d+)", environ.get("UNSLOTH_PYTHON") or "")
     return match.group(1) if match else "3.13"
 
@@ -162,11 +161,10 @@ def windows_repair_recommendation(
     managed_route_host: Callable[[], bool] = _managed_route_host,
     driver_cuda_version: Callable[[], Optional[tuple[int, int]]] = _driver_cuda_version,
 ) -> Optional[dict]:
-    """xFormers is never a reason to repair: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
+    """Never repair for xFormers: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
     if platform != "win32":
         return None
     torch_version = dist_version("torch")
-    # A CPU wheel is a different repair.
     if not torch_version or "+cu" not in torch_version:
         return None
     if not any(int(cap[0]) >= _SM120 for cap in capabilities().values()):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""uv splits -c/--override paths on whitespace, so give it a space-free path."""
+"""Space-free paths for uv, which splits -c/--override paths on whitespace."""
 
 from __future__ import annotations
 

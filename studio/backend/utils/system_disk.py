@@ -91,7 +91,7 @@ def expire_models_disk_reading() -> None:
 
 
 def cached_models_disk_usage() -> Optional[dict]:
-    """A hung NFS/SMB statvfs blocks, so probe off-thread."""
+    """Probe off-thread: NFS/SMB statvfs can hang."""
     key = _cache_key()
     with _lock:
         at, reading = _readings.get(key, (None, None))
