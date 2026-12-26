@@ -113,8 +113,12 @@ class TestNativePathLeaseRedactionStillWorks:
 
         from utils.debug_log_export import _redact_record
 
-        url = 'http://user:s3"cret@127.0.0.1:8000/v1'
-        assert _redact_record(url.encode()) == "http://<redacted>@127.0.0.1:8000/v1"
+        expected = "http://<redacted>@127.0.0.1:8000/v1"
+        for password in ('s3"cret', '1234"!hidden42', '1234",hidden42'):
+            url = f"http://user:{password}@127.0.0.1:8000/v1"
+            assert _run({"event": url})["event"] == expected
+            assert _redact_record(url.encode()) == expected
+            assert json.loads(_redact_record(json.dumps(url).encode())) == expected
         error = "Client error for url 'https://user:s3',cret@host/v1'"
         assert (
             _run({"event": error})["event"] == "Client error for url 'https://<redacted>@host/v1'"
@@ -145,7 +149,7 @@ class TestNativePathLeaseRedactionStillWorks:
                 json.loads(record)["event"]
                 == f"Failed for 'http://<redacted>@host'{sep}api_key='<redacted>'"
             )
-        for address in ("'http://host'", "URL('http://host:8000')", f"'{url}'"):
+        for address in ("'http://host'", "URL('http://host:8000')", "'http://user:s3\"cret@host'"):
             line = f"Client(url={address},api_key='front@remaining123')"
             filtered = _run({"event": line})["event"]
             assert 's3"cret' not in filtered

@@ -12,7 +12,7 @@ REDACTED = "<redacted>"
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"(?!\[)[^/\s:@?#]*:(?!\d*[?#])[^/\s@]+"
 _URL_LOGIN = re.compile(
-    rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)([^/\s?#@,;|'"\\}}\]]*)"""
+    rf"""((?:(?<!\\)\\*['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)([^/\s?#@,;|'"\\}}\]]*)"""
 )
 
 
@@ -23,8 +23,9 @@ def _mask_login(
     password_only: bool = True,
 ) -> str:
     prefix, value, tail = match.groups()
-    quote = prefix[0] if prefix != "://" else '"'
-    field = next((m for m in _FIELD_END.finditer(value) if not m[1] or m[1] == quote), None)
+    # Inside JSON, a password's escaped quote cannot close its enclosing string.
+    opener = prefix if prefix != "://" else '"'
+    field = next((m for m in _FIELD_END.finditer(value) if opener.startswith(m[1])), None)
     # Bare host:port,key=value@text can also be a single login. Mask both readings.
     if field and not field[1] and not field.start() and ":" in field[0]:
         return prefix + REDACTED
@@ -121,8 +122,9 @@ _SECRET_NAME = rf"{_KEY_START}(?P<key>{_SECRET_KEYS})\b"
 # An apostrophe and comma can belong to a password (RFC 3986, 3.2.1).
 # Preserve adjacent keys so the credential rule can still mask the entire value.
 _FIELD_END = re.compile(
-    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?\\*"""
-    r"""("(?=\)*[^\w)@])|'(?=\)*[,;|]['"][\w.-]+['"][:=]|[\]}])|['"]?(?="""
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?"""
+    r"""(\\*"(?=[\]}]|,(?:\\*"|[\[{]|[^@",]+[,\]]))"""
+    r"""|'(?=\)*[,;|]['"][\w.-]+['"][:=]|[\]}])|(?:\\*['"])?(?="""
     rf"""\)*[,;|][^@]*?(?:{_SECRET_NAME}|\bcookie)\\*['"]?[:=]))""",
     re.IGNORECASE,
 )
