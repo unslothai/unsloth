@@ -187,7 +187,8 @@ def _first_strong(node) -> str | None:
     return None
 
 
-_MARK = {"ltr": "\u200e", "rtl": "\u200f"}
+_MARK = {"ltr": "\u200e", "rtl": "\u200f", "arabic": "\u061c"}
+_LETTER = {"L": "ltr", "R": "rtl", "AL": "arabic"}
 _EMBED = {"ltr": "\u202a", "rtl": "\u202b"}
 
 
@@ -200,7 +201,7 @@ class _Run:
     direction: str = ""
     letter: str = ""
     written: bool = False
-    after_bracket: bool = False
+    after_mark: bool = False
     runs: list[_Run] = field(default_factory = list)
 
 
@@ -253,6 +254,8 @@ def _isolate(body, block, side: str) -> None:
     def leave():
         scope = scopes.pop()
         _resolve(scope)
+        if scopes:
+            scopes[-1].after_mark = True
         return scope
 
     # Embeddings end with their line; text on the next one opens them again.
@@ -271,21 +274,26 @@ def _isolate(body, block, side: str) -> None:
             if char in "()[]{}":
                 marked.append(_Run(char = char, offset = offset))
                 scope.runs.append(marked[-1])
-                scope.after_bracket = True
+                scope.after_mark = True
                 continue
-            if kind in ("L", "R", "AL"):
-                scope.letter = "ltr" if kind == "L" else "rtl"
-                scope.after_bracket = False
+            if kind in _LETTER:
+                scope.letter = _LETTER[kind]
+                scope.after_mark = False
             elif kind not in ("EN", "AN"):
                 continue
-            elif scope.after_bracket:
-                # A number goes with the last letter, not with the marks around the bracket.
+            elif kind == "EN" and scope.after_mark:
+                # A number goes with the last letter, not with the marks of a bracket or an isolate.
                 start = offset
-                while start and unicodedata.bidirectional(node.text[start - 1]) == "ET":
+                # A sign joins its number, except after an Arabic letter.
+                while (
+                    scope.letter != "arabic"
+                    and start
+                    and unicodedata.bidirectional(node.text[start - 1]) == "ET"
+                ):
                     start -= 1
                 marked.append(_Run(side = scope.letter, offset = start))
-                scope.after_bracket = False
-            side = "rtl" if kind == "AN" else scope.letter
+                scope.after_mark = False
+            side = "ltr" if kind != "AN" and scope.letter == "ltr" else "rtl"
             if not scope.runs or scope.runs[-1].side != side:
                 scope.runs.append(_Run(side = side))
         texts.append((node, opened, marked))
