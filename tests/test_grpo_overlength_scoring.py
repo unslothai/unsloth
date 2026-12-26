@@ -80,6 +80,7 @@ def _scored_length(model):
         ("GRPOTrainer", "compute_loss"),
         ("GRPOTrainer", "_get_per_token_logps_and_entropies"),
         ("RLOOTrainer", "_get_per_token_logps_and_entropies"),
+        ("OnlineDPOTrainer", "_forward"),
     ],
 )
 def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, method_name):
@@ -91,7 +92,12 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, met
         seen.append(_scored_length(model))
         raise _Scored
 
-    class _Probe(getattr(trl, trainer_name)):
+    if trainer_name == "OnlineDPOTrainer":
+        from trl.experimental.online_dpo import OnlineDPOTrainer as trainer_class
+    else:
+        trainer_class = getattr(trl, trainer_name)
+
+    class _Probe(trainer_class):
         __getattr__ = score_and_stop
 
     class _Inputs(dict):
@@ -104,6 +110,9 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, met
     with pytest.raises(_Scored):
         if method_name == "compute_loss":
             trainer.compute_loss(model, _Inputs())
+        elif method_name == "_forward":
+            ids = torch.ones(2, 1, dtype = torch.long)
+            trainer._forward(model, ids, ids, ids, ids)
         else:
             trainer._get_per_token_logps_and_entropies(model, None, None, 1)
 
