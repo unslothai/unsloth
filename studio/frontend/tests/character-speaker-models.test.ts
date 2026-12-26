@@ -409,11 +409,12 @@ test("a new assistant chat says whether the answering model needs Search to open
     "./store": { useCharactersStore },
   });
   let checkpoint = "";
+  let modelId = "";
   const sent: boolean[] = [];
   const known: Record<string, unknown> = {
     "@/features/chat/external-providers": externalProviders,
     "@/features/chat/stores/chat-runtime-store": {
-      useChatRuntimeStore: { getState: () => ({ params: { checkpoint }, activeGgufVariant: null, loadedModels: [] }) },
+      useChatRuntimeStore: { getState: () => ({ params: { checkpoint }, activeGgufVariant: null, loadedModels: [], newChatModel: { modelId, ggufVariant: null } }) },
     },
     "@/features/chat/provider-capabilities": { providerSupportsBuiltinWebFetch },
     "@/features/chat/stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({ providers }) } },
@@ -428,15 +429,18 @@ test("a new assistant chat says whether the answering model needs Search to open
     new URL("../src/features/characters/actions.ts", import.meta.url),
     new Proxy(known, { has: () => true, get: (_t, name: string) => known[name] ?? new Proxy({}, { get: () => () => ({}) }) }),
   );
-  const needsSearch = async (selected: string) => {
-    checkpoint = selected;
+  const needsSearch = async (newChatModel: string, openChatModel: string) => {
+    modelId = newChatModel;
+    checkpoint = openChatModel;
     sent.length = 0;
     for (const id of Object.keys(cast)) await startCharacterChat([id]);
     return Object.fromEntries(Object.keys(cast).map((id, i) => [id, sent[i]]));
   };
-  // "" while the default model is still loading.
-  for (const selected of ["", QWEN, ...others]) {
-    assert.deepEqual(await needsSearch(selected), { plain: true, ownClaude: false, ownOllama: true, ownGone: true, ownLocal: true, hint: true });
+  // The open chat can be a saved one on another model; "" while the default model is still loading.
+  for (const open of ["", QWEN, claude, ...others]) {
+    for (const selected of ["", QWEN, ...others]) {
+      assert.deepEqual(await needsSearch(selected, open), { plain: true, ownClaude: false, ownOllama: true, ownGone: true, ownLocal: true, hint: true });
+    }
+    assert.deepEqual(await needsSearch(claude, open), { plain: false, ownClaude: false, ownOllama: true, ownGone: false, ownLocal: true, hint: false });
   }
-  assert.deepEqual(await needsSearch(claude), { plain: false, ownClaude: false, ownOllama: true, ownGone: false, ownLocal: true, hint: false });
 });

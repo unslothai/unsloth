@@ -62,7 +62,10 @@ async function characterChatInput(characterIds: string[]) {
   // The selected model's levels: the server only knows what it has loaded, not a connection.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
-  const connection = parseExternalModelId(ownAnsweringModel(cast[0], runtime) ?? runtime.params.checkpoint);
+  // Not the selected model: that can still be the one of the saved chat being left.
+  const { modelId, ggufVariant } = runtime.newChatModel;
+  const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
+  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat) ?? modelId);
   const provider = useExternalProvidersStore.getState().providers.find(({ id }) => id === connection?.providerId);
   return {
     characterIds,
