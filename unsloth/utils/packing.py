@@ -767,6 +767,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
+        # Short rows keep the tokens x tokens scores small; the noise rules below need 64 scored tokens.
         scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
         taken = 2
         while taken < len(keep) and sum(targets[i] for i in scored_first[:taken]) < 64:
