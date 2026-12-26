@@ -2195,7 +2195,7 @@ def int8_lora_from_env(
                 f"Unsloth: {name}: this FP8 checkpoint does not stay FP8: LoRA's frozen base trains in int8 "
                 f"(rotated, int32 accumulation), measured faster than FP8 ({_INT8_LORA_AUTO_FP8_MEASURED}) and "
                 f"than bfloat16 ({_INT8_LORA_AUTO_MEASURED}). A 16-bit copy of its layers, about "
-                f"{_linear_master_bytes(model, True) / 2**30:.1f} GB, waits in host RAM. "
+                f"{_linear_master_bytes(model, True) / 2**30:.1f} GB, waits in host RAM and moves to the GPU after training. "
                 "UNSLOTH_LORA_BASE_INT8=0 with use_exact_model_name = True keeps FP8."
             )
         else:
