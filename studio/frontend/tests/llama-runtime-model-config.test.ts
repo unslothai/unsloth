@@ -165,3 +165,31 @@ test("portable links never export or apply a machine-local runtime identifier", 
     );
   }
 });
+
+test("a named validation revision must match the selected profile before load", async () => {
+  const { validatedLlamaRuntimeRevision } = await import(
+    "../src/features/chat/lib/load-request.ts"
+  );
+  const request = { llama_runtime_id: profile };
+  assert.equal(
+    validatedLlamaRuntimeRevision(request, {
+      llama_runtime_id: profile,
+      llama_runtime_revision: "b".repeat(64),
+    }),
+    "b".repeat(64),
+  );
+  assert.throws(() =>
+    validatedLlamaRuntimeRevision(request, {
+      llama_runtime_id: "default",
+      llama_runtime_revision: "b".repeat(64),
+    }),
+  );
+  assert.throws(() =>
+    validatedLlamaRuntimeRevision(request, { llama_runtime_id: profile }),
+  );
+  assert.equal(validatedLlamaRuntimeRevision({}, {}), undefined);
+  assert.equal(
+    validatedLlamaRuntimeRevision({ llama_runtime_id: "default" }, {}),
+    undefined,
+  );
+});

@@ -33,7 +33,7 @@ import {
   modelVisibleMessage,
   toolOnlyImages,
 } from "./mcp-image";
-import { llamaServerLoadFields } from "../lib/load-request";
+import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
 import {
   clearedServerTuningState,
   committedMlxServerTuningState,
@@ -4165,6 +4165,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       throw error;
     });
     options?.abortSignal?.throwIfAborted();
+    request.expected_llama_runtime_revision = validatedLlamaRuntimeRevision(request, validation);
     // Background auto-load never runs custom code or unsafe files; those need explicit consent.
     if (
       validation.requires_trust_remote_code ||
@@ -4396,7 +4397,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Remembered pass-through args: nothing is resident at startup to inherit them from.
       ...llamaServerLoadFields(
         { ...config, llamaExtraArgs: resolvedExtraArgs },
-        { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx },
+        { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx, engine: config.engine },
       ),
       // GGUF-only. A remembered manual DiffusionGemma split (0 especially) must not be refused as a
       // full-GGUF occupant.

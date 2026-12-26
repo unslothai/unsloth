@@ -16,7 +16,7 @@ import {
 import { useChatArtifactsStore } from "./artifacts/store";
 import { MemoryMenuItem } from "./memory-menu-item";
 import { offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
-import { llamaServerLoadFields } from "./lib/load-request";
+import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "./lib/load-request";
 import {
   clearedServerTuningState,
   committedMlxServerTuningState,
@@ -1866,6 +1866,7 @@ export function SharedComposer({
           effectiveCustomContextLength,
           effectiveMaxSeqLength,
         );
+        let paneRuntimeRevision: string | undefined;
         // Build lazily: the engine offer can replace paneEngineFields before revalidation.
         const panePayload = (): LoadModelRequest => ({
           model_path: sel.id,
@@ -1893,7 +1894,7 @@ export function SharedComposer({
           tensor_parallel: effectiveTensorParallel,
           disable_vision: effectiveDisableVision,
           n_parallel: ownConfig.nParallel ?? null,
-          ...llamaServerLoadFields(ownConfig, {
+          ...llamaServerLoadFields({ ...ownConfig, expectedLlamaRuntimeRevision: paneRuntimeRevision }, {
             isGguf: targetIsGguf,
             isDiffusion: resolvedIsDiffusion === true,
             isMlx: targetIsMlx,
@@ -1915,6 +1916,7 @@ export function SharedComposer({
           signal: compareSignal,
         });
         throwIfCompareCancelled(compareSignal);
+        paneRuntimeRevision = validatedLlamaRuntimeRevision(panePayload(), validation);
         // Same offer as the primary picker: the default engine cannot run it (#8861).
         const engineOffer =
           paneEngine === "auto" ? validation.managed_engine_offer : null;

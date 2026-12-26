@@ -19,7 +19,7 @@ import {
 } from "../lib/cache-miss-download";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { shouldRestorePreviousModel } from "../lib/restore-previous-model";
-import { llamaServerLoadFields } from "../lib/load-request";
+import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
 import {
   type ServerTuningValues,
   clearedServerTuningState,
@@ -2506,6 +2506,7 @@ export function useChatModelRuntime() {
             );
             const effectiveChatTemplateOverride =
               loadChatTemplateOverride?.trim() ? loadChatTemplateOverride : null;
+            let loadRuntimeRevision: string | undefined;
             // Build lazily: validation, the engine offer and consent update these values.
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPathForEngine(
@@ -2545,6 +2546,8 @@ export function useChatModelRuntime() {
                   nBatch: loadNBatch,
                   nUbatch: loadNUbatch,
                   llamaExtraArgs: loadLlamaExtraArgs,
+                  llamaRuntimeId: pendingLoadConfig?.llamaRuntimeId,
+                  expectedLlamaRuntimeRevision: loadRuntimeRevision,
                   ...loadServerTuning,
                 },
                 {
@@ -2568,6 +2571,7 @@ export function useChatModelRuntime() {
               ...loadRequest(),
               nativePathLease: validateNativePathLease,
             });
+            loadRuntimeRevision = validatedLlamaRuntimeRevision(loadRequest(), validation);
             isLora = validation.is_lora ?? isLora;
             // validateModel cannot be aborted, so stop here if a replacement superseded this load.
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");

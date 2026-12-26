@@ -22,6 +22,7 @@ import {
   type StagedDims,
 } from "../model-config/staged-dims-cache";
 import { type RunSettingsNaming, RunSettingsPicker } from "./saved-run-settings-row";
+import { LlamaRuntimeChoice } from "./llama-runtime-choice";
 import {
   adoptRememberedRunSettings,
   deleteSavedRunSettings,
@@ -5042,6 +5043,9 @@ export function ModelConfigPage({
         )}
         {target.isGguf && !audioRuntimeGguf && (
           <>
+            {!resolvedIsDiffusion && (config.engine ?? "auto") === "auto" && !target.meta.audioType ? (
+              <LlamaRuntimeChoice value={config.llamaRuntimeId} onChange={(llamaRuntimeId) => update({ llamaRuntimeId })} rowClass={ROW_CLASS} labelClass={LABEL_CLASS} disabled={budgetSettling} />
+            ) : null}
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
               // Only a loaded model's fitted context is known; before a load Auto has no number yet

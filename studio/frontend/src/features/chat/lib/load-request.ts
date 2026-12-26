@@ -71,6 +71,23 @@ export function llamaServerLoadFields(
   };
 }
 
+/** Preserve the selected named bundle between validation and the actual launch. */
+export function validatedLlamaRuntimeRevision(
+  request: { llama_runtime_id?: string; expected_llama_runtime_revision?: string },
+  validation: { llama_runtime_id?: string | null; llama_runtime_revision?: string | null },
+): string | undefined {
+  const selected = request.llama_runtime_id;
+  if (!selected || selected === "default") {
+    return undefined;
+  }
+  const revision = validation.llama_runtime_revision;
+  if (validation.llama_runtime_id !== selected || !revision || !/^[0-9a-f]{64}$/.test(revision)
+    || (request.expected_llama_runtime_revision && request.expected_llama_runtime_revision !== revision)) {
+    throw new Error("Selected llama.cpp runtime changed or is unavailable. Reopen Run Settings and try again.");
+  }
+  return revision;
+}
+
 export function wireLoadRequest(
   payload: LoadModelRequest,
   hfToken: string | null,
