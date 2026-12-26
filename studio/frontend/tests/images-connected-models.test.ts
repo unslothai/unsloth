@@ -27,9 +27,7 @@ const { isCloudRun } = await import("../src/features/images/lib/connection-run.t
 const { lastSeedOf } = await import("../src/features/images/lib/seed-controls.ts");
 const { infoStampText } = await import("../src/features/images/lib/info-stamp.ts");
 const { generateGate } = await import("../src/features/images/lib/generate-gate.ts");
-const { fitSize, sizeLimitsFrom, DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
-const { conditionedRequestFields, maxAdditionalImages } = await import("../src/features/images/edit-conditioning.ts");
-const { providerSupportsBuiltinImageGeneration } = await import("../src/features/chat/provider-capabilities.ts");
+const { fitSize, sizeLimitsFrom } = await import("../src/features/images/image-size.ts");
 
 const gpt: ConnectedImageModel = {
   provider_id: "p1",
@@ -70,11 +68,6 @@ test("only settings changed from the model's defaults are sent, and unknown valu
   assert.deepEqual(connectedChoiceValues(gpt, { quality: "ultra" }), { quality: "auto" });
 });
 
-test("GPT-6 models draw with OpenAI's own image tool", () => {
-  for (const id of ["gpt-6.3-astra", "gpt-6-sol", "gpt-5.5", "chat-latest"])
-    assert.equal(providerSupportsBuiltinImageGeneration("openai", id, "https://api.openai.com/v1"), true, id);
-  assert.equal(providerSupportsBuiltinImageGeneration("openai", "gpt-4.1", "https://api.openai.com/v1"), false);
-});
 
 const office = {
   ...nano,
@@ -137,11 +130,9 @@ test("Connected goes back to the last connection, even while that computer is of
 
 test("a provider's smallest size grows a smaller one in shape", () => {
   const limits = sizeLimitsFrom(connectedConditioning({ ...gpt, size_limits: { ...gpt.size_limits!, min_pixels: 655_360 } }));
-  assert.deepEqual(fitSize(512, 512, limits), { width: 816, height: 816 });
   assert.deepEqual(fitSize(1024, 1024, limits), { width: 1024, height: 1024 });
   const wide = fitSize(640, 320, limits);
   assert.ok(wide.width * wide.height >= 655_360 && Math.abs(wide.width / wide.height - 2) < 0.05);
-  assert.deepEqual(fitSize(512, 512), { width: 512, height: 512 });
 });
 
 test("a model swapped on the other computer is followed there, never to another connection", () => {

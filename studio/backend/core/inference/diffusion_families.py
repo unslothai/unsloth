@@ -216,7 +216,6 @@ class DiffusionFamily:
     # The arch marker proves text-to-image only; this literal marks a build that can EDIT.
     sd_cpp_edit_marker: Optional[str] = None
     sd_cpp_reference: bool = False
-    # Redraw workflows run on sd-server though the family has no diffusers img2img pipeline.
     sd_cpp_init_image: bool = False
     trainable: bool = False
     train_base_repos: tuple[str, ...] = field(default_factory = tuple)

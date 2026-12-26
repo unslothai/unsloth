@@ -62,7 +62,6 @@ export function connectionForRestore(
   models: readonly ConnectedImageModel[],
   image: { model?: string | null; provider_id?: string | null },
   current: string | null | undefined,
-  /** A file can come from another install, whose connection ids mean nothing here. */
   fromFile = false,
 ): ConnectedImageModel | null {
   const offering = models.filter((m) => m.id === image.model);
@@ -100,7 +99,6 @@ export function connectedChoiceValues(
   );
 }
 
-/** Sent only when set away from the defaults, so a new default on the server applies. */
 export function connectionOptionsField(
   model: ConnectedImageModel | null,
   kept: Readonly<Record<string, string>>,

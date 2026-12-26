@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image models a saved OpenAI or Google Gemini connection can run."""
-
 from __future__ import annotations
 
 import base64
@@ -201,7 +199,6 @@ def find(
 
 
 def is_gpt_image(model: str) -> bool:
-    """GPT image models refuse ``response_format`` on every route that serves them, a custom connection included."""
     return model.strip().lower().rpartition("/")[2].startswith(("gpt-image", "chatgpt-image"))
 
 
@@ -236,7 +233,6 @@ def gpt_size(width: int, height: int) -> str:
         )
 
     w, h = sides(pixels)
-    # Rounding to 16 px can cross a pixel bound or 3:1; step the area until all three hold.
     for _ in range(64):
         if w * h < _GPT_MIN_PIXELS or w * h > _GPT_MAX_PIXELS:
             pixels *= 1.01 if w * h < _GPT_MIN_PIXELS else 0.99
@@ -249,7 +245,6 @@ def gpt_size(width: int, height: int) -> str:
 
 
 def edit_size(spec: HostedImageModel, images: list[bytes]) -> Optional[tuple[int, int]]:
-    """The first picture's size. OpenAI picks a shape of its own when none is sent; Gemini keeps the picture's."""
     if spec.api != "openai" or not images:
         return None
     import io
@@ -315,7 +310,6 @@ def gemini_image(payload: Any) -> str:
                 continue
             blob = part.get("inlineData") or part.get("inline_data")
             if isinstance(blob, dict) and blob.get("data"):
-                # The last picture is the finished one.
                 found = str(blob["data"])
             elif part.get("text"):
                 said.append(str(part["text"]))

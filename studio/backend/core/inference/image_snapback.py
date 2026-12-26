@@ -10,7 +10,6 @@ from typing import Any
 CHANGE_THRESHOLD = 15.0
 BLUR = 8.0
 FEATHER = 60
-# Past what rounding a size to 16 px explains, the edit reframed the picture and nothing lines up to restore.
 MAX_ASPECT_DRIFT = 0.02
 
 
@@ -28,13 +27,11 @@ def _blurred(plane: Any, sigma: float) -> Any:
     for _ in range(2):
         padded = np.pad(plane, ((radius, radius), (0, 0)), mode = "symmetric")
         rows = plane.shape[0]
-        # One axis at a time, transposed in between.
         plane = sum(tap * padded[i : i + rows] for i, tap in enumerate(taps)).T
     return np.ascontiguousarray(plane)
 
 
 def _distance(changed: Any, limit: int) -> Any:
-    """Exact pixel distance to the nearest changed pixel, capped just above ``limit``."""
     import numpy as np
 
     far = np.float32(limit + 1)
@@ -84,7 +81,6 @@ def _to_rgb(lab: Any) -> Any:
 
 
 def apply(output: Any, reference: Any) -> Any:
-    """``output`` itself when there is nothing to restore, or no telling what was asked for."""
     import numpy as np
     from PIL import Image
 
@@ -96,7 +92,6 @@ def apply(output: Any, reference: Any) -> Any:
     out = np.asarray(output, np.float32)
     ref = np.asarray(reference, np.float32)
     changed = _blurred(np.abs(out - ref).mean(-1), BLUR) >= CHANGE_THRESHOLD
-    # No clear change: a faint or tiny edit looks like drift, and restoring would undo it.
     if changed.all() or not changed.any():
         return output
     distance = _distance(changed, FEATHER)
