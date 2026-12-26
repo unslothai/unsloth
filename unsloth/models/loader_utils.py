@@ -7163,6 +7163,9 @@ def _get_fp8_mode_and_check_settings(
             "Use `pip install --upgrade --force-reinstall torchao`"
         )
     _allow_torchao_perblock_safetensors()
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()  # else save_pretrained of the loaded model stops on transformers 5
 
     if fp8_mode == "row" and load_in_fp8 is True and DEVICE_TYPE_TORCH != "xpu":
         # torchao's per-row GEMM is torch's row-wise _scaled_mm, which the Windows wheels do not ship; the
