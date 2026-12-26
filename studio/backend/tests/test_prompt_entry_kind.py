@@ -39,3 +39,17 @@ def test_a_database_from_before_gains_the_columns():
     studio_db._ensure_schema(conn)
     row = conn.execute("SELECT * FROM prompt_entries").fetchone()
     assert (row["text"], row["kind"], row["item_id"]) == ("a harbour", None, None)
+
+
+def test_a_column_that_another_server_adds_first_does_not_fail_the_start(monkeypatch):
+    real, calls = studio_db._ensure_schema, []
+
+    def beaten_once(conn):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("duplicate column name: kind")
+        real(conn)
+
+    monkeypatch.setattr(studio_db, "_ensure_schema", beaten_once)
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    assert studio_db.list_prompt_entries() == [] and len(calls) == 2

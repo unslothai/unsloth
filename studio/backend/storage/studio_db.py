@@ -1782,7 +1782,14 @@ def get_connection(
             schema_path = db_path.resolve()
             if schema_path not in _schema_ready:
                 try:
-                    _ensure_schema(conn)
+                    try:
+                        _ensure_schema(conn)
+                    except sqlite3.OperationalError as exc:
+                        # Another server that starts on this home now added the same column or trigger.
+                        if not re.search("duplicate column|already exists", str(exc)):
+                            raise
+                        conn.rollback()
+                        _ensure_schema(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
