@@ -80,6 +80,8 @@ LATENT = {
 }
 WIDE_NORM = {name: {} for name in ("olmo2", "olmo3", "olmoe", "flex_olmo", "minimax_m2")}
 FAMILIES = {**SINKS, **LATENT, **WIDE_NORM}
+# The others are refused there: experts styled "local", or a forward that reshapes by the global width.
+ON_TRANSFORMERS_4 = ("deepseek_v2", "olmo2", "olmo3", "flex_olmo")
 
 
 def _model_class(family):
@@ -212,15 +214,15 @@ def _run(families, mode):
         ]
 
 
-@pytest.mark.skipif(
-    int(importlib.metadata.version("transformers").split(".")[0]) < 5,
-    reason = "transformers 4.x plans keep the experts whole ('local') and reshape by the global width: refused",
-)
 @pytest.mark.parametrize("mode", ["lora", "full"])
 @pytest.mark.parametrize("group", ["sinks", "latent", "wide_norm"])
 def test_attention_layouts_under_tp2_match_one_process(group, mode):
     wanted = {"sinks": SINKS, "latent": LATENT, "wide_norm": WIDE_NORM}[group]
     families = [f for f in wanted if _model_class(f) is not None]
+    if int(importlib.metadata.version("transformers").split(".")[0]) < 5:
+        families = [f for f in families if f in ON_TRANSFORMERS_4]
+        if not families:
+            pytest.skip("transformers 4.x plans for these families are refused")
     assert families, "this transformers has none of the families"
     results = _run(families, mode)
     if "skip" in results[0]:
