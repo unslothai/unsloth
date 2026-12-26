@@ -30,7 +30,6 @@ def _train(model):
 
 
 def _trl_reference(model):
-    """What TRL's trainers do in __init__."""
     model.add_adapter("ref", model.peft_config["default"])
     for name, param in model.named_parameters():
         if ".default." in name:
@@ -63,7 +62,7 @@ def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
         assert [n for n, p in model.named_parameters() if p.requires_grad] == trainable
         _train(model)
         now, ref = _outputs(model)
-        assert not torch.equal(now, ref)  # the reference stays frozen
+        assert not torch.equal(now, ref)
     after = dict(model.named_parameters())
     assert all(torch.equal(after[n], p) for n, p in base.items())
 

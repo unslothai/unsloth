@@ -294,8 +294,7 @@ def _rewrites_base(init):
 
 
 def guard_copied_adapter_init():
-    """Zero-init a copied-config adapter (TRL "ref") so its init does not rewrite the base again, and let the next
-    trainer on the same model replace the "ref" copy of the last one, which PEFT refuses as already existing."""
+    """Init a copied config without rewriting the base; a new "ref" replaces the last copy (PEFT refuses duplicates)."""
     try:
         from peft import PeftModel
     except ImportError:
