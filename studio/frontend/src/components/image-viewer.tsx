@@ -74,11 +74,12 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
   },
   add: (key, image) => {
     const { images, index, open } = get();
-    const at = images.findIndex((other) => other.key === key);
+    // An edit names the gallery picture it started from, which can be listed under another key.
+    const at = images.findIndex((other) => other.key === key || other.galleryId === key);
     if (!open || at < 0) return;
     const show = at === index;
     set({
-      images: [...images.slice(0, at + 1), { ...image, madeFrom: key }, ...images.slice(at + 1)],
+      images: [...images.slice(0, at + 1), { ...image, madeFrom: images[at].key }, ...images.slice(at + 1)],
       index: show ? at + 1 : at < index ? index + 1 : index,
     });
   },

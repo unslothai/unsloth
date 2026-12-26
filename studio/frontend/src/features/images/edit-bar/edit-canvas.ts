@@ -12,6 +12,7 @@ import {
   cutFlat,
   cutKey,
   isLoop,
+  keepClear,
   linesUp,
   patchIn,
 } from "./edit-geometry";
@@ -155,7 +156,7 @@ export function erasedFrom(
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
 ): HTMLCanvasElement {
-  const [canvas, ctx] = copyOf(picture);
+  const canvas = onWhite(picture);
   const made = blankCanvas(picture.width, picture.height);
   const madeCtx = context(made);
   madeCtx.imageSmoothingQuality = "high";
@@ -164,7 +165,8 @@ export function erasedFrom(
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
   if (!patchIn(own.data, pixels(made).data, cover, ring)) return edited;
-  ctx.putImageData(own, 0, 0);
+  keepClear(own.data, pixelsOf(picture), cover);
+  context(canvas).putImageData(own, 0, 0);
   return canvas;
 }
 
