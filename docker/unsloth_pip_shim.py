@@ -335,6 +335,7 @@ def _local_project_name(token):
 
 
 def _marker_is_false(token):
+    """True when the PEP 508 marker fails here; False on a parse error or without packaging."""
     try:
         from packaging.requirements import Requirement
         req = Requirement(token)
@@ -871,6 +872,7 @@ def _base_venv_root():
 
 
 def _relocated_under_root(root, path):
+    """pip keeps the whole absolute path beneath --root, so `--root /` yields `path` itself."""
     _drive, rest = os.path.splitdrive(path)
     return os.path.join(root, rest.lstrip(os.sep))
 

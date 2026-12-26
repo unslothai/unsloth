@@ -23,6 +23,7 @@ import sys
 
 _INTRO_PREFIX = "to run this, press"
 
+# Baked tqdm widgets render stuck on "Loading widget...".
 _WIDGET_VIEW_MIME = "application/vnd.jupyter.widget-view+json"
 
 
@@ -217,6 +218,7 @@ def _sha256(path):
 
 
 def _clean_marker(state_path):
+    """The key covers the state and these rules, so a change to either rechecks."""
     key = hashlib.sha256(_read(state_path) + b"\0" + _read(__file__)).hexdigest()
     return os.path.join(os.path.dirname(state_path), ".unsloth_sync_clean"), key.encode()
 

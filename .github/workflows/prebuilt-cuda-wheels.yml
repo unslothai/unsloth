@@ -199,6 +199,7 @@ jobs:
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '600'
+          # sbsa is NVIDIA's repository for server-class aarch64, not Jetson.
           CUDA_REPO_ARCH: ${{ matrix.platform == 'linux_aarch64' && 'sbsa' || 'x86_64' }}
         run: |
           set -euo pipefail
@@ -501,6 +502,7 @@ jobs:
   build:
     name: ${{ matrix.label }}
     needs: [plan, warm]
+    # Run even if warm was skipped or failed; compile any cache misses here.
     if: ${{ !cancelled() && needs.plan.outputs.count != '0' }}
     # Keep the Linux glibc floor at 2.35; pip does not check it for linux_x86_64 wheels.
     runs-on: ${{ matrix.runner }}
@@ -918,6 +920,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py targets-gate --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" "dist/${WHEEL_NAME}"
 
+      # A wrong-torch wheel dies with undefined symbol: _ZN3c104impl3cow21materialize_cow_storageERNS_11StorageImplE
       - name: Smoke test the wheel in a fresh venv
         env:
           WHEEL_NAME: ${{ matrix.wheel_name }}
@@ -1214,6 +1217,7 @@ jobs:
   sign:
     name: Sign and attest
     needs: [plan, build, sign-windows, pure, pure-windows]
+    # Extension-free wheel is skipped unless mamba-ssm is built; then both its jobs must pass.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success'
       && (needs.sign-windows.result == 'success' || !contains(needs.plan.outputs.matrix, 'win_'))

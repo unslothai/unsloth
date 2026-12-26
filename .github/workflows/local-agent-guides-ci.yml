@@ -14,6 +14,7 @@ on:
   push:
     branches: [main]
     paths:
+      # Import closure of `unsloth run` plus the recipe files.
       - 'unsloth_cli/*'
       - 'unsloth_cli/commands/*.py'
       - 'studio/backend/routes/inference.py'
@@ -54,6 +55,7 @@ on:
       - 'studio/backend/models/**'
       - 'install.sh'
       - '.github/workflows/local-agent-guides-ci.yml'
+      # install.sh --local runs studio/setup.sh and these installer modules.
       - 'studio/setup.sh'
       - 'studio/install_*.py'
       - 'studio/prebuilt_core.py'
@@ -63,6 +65,7 @@ on:
       - 'studio/backend/requirements/**'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/install-unsloth-local/action.yml'
+      # install-unsloth-local uses the frontend dist and uv cache action pairs below.
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
@@ -386,6 +389,7 @@ jobs:
             redacted-configs/
           retention-days: 7
 
+  # Slow, so weekly + dispatch only.
   file-edit:
     name: file-edit (${{ matrix.agent }})
     # Not run on main pushes: `connection` already seeds the identical cache key.

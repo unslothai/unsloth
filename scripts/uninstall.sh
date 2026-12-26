@@ -790,6 +790,7 @@ _unsloth_uninstall_main() {
     if { [ -e "$HOME/.unsloth/studio" ] || [ -L "$HOME/.unsloth/studio" ]; } \
        && ! _is_studio_root "$HOME/.unsloth/studio" managed; then
         echo "  refusing to remove non-Unsloth path: $HOME/.unsloth/studio" >&2
+        # A studio.db in our default path is chat history.
         if [ -f "$HOME/.unsloth/studio/studio.db" ]; then
             _set_marker "$_DB_KEPT_FLAG"
         fi
@@ -868,6 +869,7 @@ _unsloth_uninstall_main() {
             if [ -x "$_lsr" ]; then
                 "$_lsr" -u "$HOME/Applications/Unsloth Studio.app" 2>/dev/null || true
             fi
+            # While the packaged app is installed, do not reset its WebView data.
             _bid="ai.unsloth.studio"
             _bid_owner=$(_bundle_id_owner "$_bid")
             if [ -n "$_bid_owner" ]; then

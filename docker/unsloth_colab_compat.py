@@ -38,6 +38,7 @@ def colab_cell_magic_fix(lines):
                 name = name[0] if name else ""
                 if name in _SAFE_CELL_MAGICS:
                     return [line] + skipped + lines[i + 1 :]
+                # A content magic would render the moved comment.
                 return lines
             return lines
         return lines

@@ -242,6 +242,7 @@ jobs:
       - name: Prime HF_HOME with the GGUF
         id: prime-hf
         timeout-minutes: 15
+        # Also on the silent restore-failure mode above.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' && (steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success') }}
         env:
           # Withheld on PR: this step runs checked-out PR code.

@@ -1,3 +1,4 @@
+# sync-allow-scripts-pins depends on autofix_prs.
 ci:
   autofix_prs: true
   autoupdate_schedule: monthly

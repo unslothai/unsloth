@@ -364,6 +364,7 @@ for check in "$@"; do
         fail "macho requested but $root does not exist"
       else
         # Also check base Python (-L: venv symlink) and uv, maybe outside $root (#11327): Rosetta 2 hides x86_64 ones.
+        # Depth 4 covers <root>/unsloth_studio, .venv_t5_* and <root>/studio/unsloth_studio without walking site-packages via lib64.
         base_py="$(find -L "$root" -maxdepth 4 -type f -path '*/bin/python' 2>/dev/null)"
         _macho_targets() {
           find "$root" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) 2>/dev/null

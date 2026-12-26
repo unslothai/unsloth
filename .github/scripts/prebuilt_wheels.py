@@ -45,6 +45,7 @@ CUDA_TAG = "13"
 
 CUDA_TOOLKIT = "13.0"
 
+# torch 2.7+ is cxx11 ABI only; the tag stays to match upstream filenames.
 CXX11_ABI = "TRUE"
 
 # Device code is most of every wheel. Upstream flash-attn 2.8.1 compressed all of it; the commit
@@ -120,6 +121,8 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
+    # Torch 2.14 and 2.15 only: cu134 (CUDA 13.4) is the first toolkit with a Windows ARM64 nvcc.
+    # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
         "runner": "windows-11-arm",
@@ -150,15 +153,17 @@ WIN_ARM64_CUDA_REDIST = {
 }
 
 _PLATFORM_DEFAULTS = {
-    "torches": None,
-    "packages": None,
-    "extra_pythons": None,
+    "torches": None,  # every TORCH_VERSIONS entry
+    "packages": None,  # every SPECS entry
+    "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
+    # Their .cu sources include no Python header, so one interpreter's warm slices serve all of them.
     "shared_device_code": (),
-    "extra_torch_packages": None,
+    "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
     "torch_local": "",
-    "torch_locals": None,
+    "torch_locals": None,  # torch version -> local tag, over `torch_local`
     "torch_index_args": "--index-url https://download.pytorch.org/whl/cu130",
 }
+# Emulated x64 Python on ARM must not make an x64 wheel named arm64.
 _PY_PLATFORM = {
     "linux_x86_64": "linux-x86_64",
     "win_amd64": "win-amd64",
@@ -210,6 +215,7 @@ SPECS = {
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
+        # Shards keep the build under GitHub's 6-hour job limit.
         "shards": 8,
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
@@ -245,6 +251,7 @@ SPECS = {
         "patch": "cxx20",
         "build_timeout": "180m",
         "import_names": ["mamba_ssm", "selective_scan_cuda"],
+        # The cap catches flags or a trim that never reached nvcc.
         "max_extension_mb": 130,
     },
 }
@@ -273,6 +280,8 @@ ALLOWED_TORCH = tuple(
     )
 )
 
+# cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
+# torch has a cu130 wheel for it, but nothing here is tested on 3.14; only flash-attn on win_arm64 takes it.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
 
 
@@ -343,6 +352,7 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 
 
 def _build_env(spec: dict, platform: str) -> str:
+    """FORCE_CXX11_ABI follows the platform's `abi`, so the wheel name flash-attn writes agrees with the one the build asserts."""
     abi = PLATFORMS[platform]["abi"]
     pairs = []
     for key, value in spec["env"].items():
@@ -560,6 +570,7 @@ def parse_wheel_name(name: str) -> dict | None:
     return {
         "package": package,
         "dist": dist,
+        # Use the file's version: a leftover older asset differs from SPECS.
         "version": version,
         "torch": torch_part,
         "cuda": CUDA_TAG,

@@ -14,6 +14,7 @@ on:
       - '!tests/studio/install/**'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
+      # tests/conftest.py loads it.
       - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'install.sh'

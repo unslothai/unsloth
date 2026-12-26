@@ -8,6 +8,7 @@ name: Startup profile
 on:
   pull_request:
     paths:
+      # main.py imports the whole backend tree at module scope.
       - 'studio/backend/**'
       - '!studio/backend/tests/**'
       # The launch phase spawns `unsloth studio --api-only`.

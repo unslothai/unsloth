@@ -153,6 +153,7 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
 
 
 def _gone(exc: BaseException) -> bool:
+    """True when the kernel is gone, perhaps deleted by another collector; that is not an infra failure."""
     text = f"{exc}".lower()
     return any(m in text for m in GONE_MARKERS)
 

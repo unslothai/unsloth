@@ -132,6 +132,7 @@ demote_apt_mirror() {
     && echo "apt mirror ${first} moved last for the retry"
 }
 
+# timeout signals only sudo, so an orphaned apt-get keeps the dpkg lock.
 stop_orphaned_apt() {
   sudo pkill -TERM -x apt-get > /dev/null 2>&1 || true
   sudo pkill -TERM -x apt > /dev/null 2>&1 || true

@@ -44,12 +44,17 @@ class Leg:
         "unsloth",
         "unsloth_zoo",
     )
+    # Measured peak_reserved_gb on a T4; the driver uses it to decide card sharing.
     vram_gb: float = 1.0
+    # Pure-Python pins, installed --no-deps in a dir prepended to PYTHONPATH; can't replace torch/triton/bitsandbytes.
     overlay: tuple[str, ...] = ()
+    # FlashInfer cannot link on Kaggle (no libcuda.so stub).
     uninstall: tuple[str, ...] = ()
     reference: str = ""
     env: dict = field(default_factory = dict)
+    # False for legs replacing torch: image NVIDIA packages would make it unimportable.
     system_site_packages: bool = True
+    # DEVICE_COUNT > 1 code paths only run when every card is visible.
     all_cards: bool = False
 
 
@@ -89,15 +94,19 @@ LEGS: dict[str, Leg] = {
         vram_gb = 0.7,
         name = "canary",
         summary = "the same SFT run on the newest permitted library set",
+        # One resolution with zoo present so pip respects zoo's constraints.
         install = BASE_INSTALL + ((("--upgrade", ZOO) + CANARY_UPGRADES),),
         entry = "run_t4_smoke.py",
         files = SMOKE_FILES,
+        # No reference: different library sets do not share one fp16 trajectory.
         reference = "",
     ),
     "latest_compile": Leg(
+        # Lower values let the scheduler co-tenant this leg and OOM.
         vram_gb = 12.8,
         name = "Latest_compile",
         summary = "gemma-4-E2B-it SFT on the newest transformers and trl, against plain TRL",
+        # With deps: --no-deps overshoots transformers' tokenizers and safetensors floors.
         install = BASE_INSTALL + ((("--upgrade", "transformers", "trl")),),
         entry = "run_t4_smoke.py",
         files = SMOKE_FILES,
@@ -107,6 +116,7 @@ LEGS: dict[str, Leg] = {
             "--max-steps",
             "10",
             "--compare-naive-trl",
+            # The plain arm OOMs at load on a T4; training OOMs still fail.
             "--control-oom-is-ok",
         ),
         reference = "",
@@ -150,6 +160,7 @@ LEGS: dict[str, Leg] = {
         args = (
             "--model",
             "unsloth/Qwen3-0.6B",
+            # At 10 steps the model does not learn to stop after the canary.
             "--max-steps",
             "20",
             "--export-gguf",
@@ -157,6 +168,7 @@ LEGS: dict[str, Leg] = {
         reference = "",
     ),
     "multi_gpu": Leg(
+        # Small on purpose: this leg reserves its share on every card.
         vram_gb = 1.2,
         name = "Multi_GPU",
         summary = "Qwen3-0.6B with BOTH T4s visible: unsloth's DEVICE_COUNT > 1 bindings",
@@ -185,6 +197,7 @@ LEGS: dict[str, Leg] = {
         # No triton_kernels: load_in_4bit redirects to `unsloth/gpt-oss-20b-unsloth-bnb-4bit`, so MXFP4 is never reached.
         install = BASE_INSTALL,
         entry = "run_gptoss_t4.py",
+        # gguf_export.py is imported lazily, so declare it.
         files = COMMON_FILES + ("run_gptoss_t4.py", "gguf_export.py"),
         args = (
             "--max-steps",
@@ -408,6 +421,7 @@ KERNELS: tuple[tuple[str, ...], ...] = (
 # Must match the repos legs load after redirects.
 PREFETCH_REPOS: tuple[str, ...] = (
     "unsloth/Qwen3.5-2B",
+    # Both names, because FLOAT_TO_INT_MAPPER redirects at load time.
     "unsloth/Qwen3-0.6B",
     "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
     "unsloth/Qwen2.5-0.5B-Instruct",

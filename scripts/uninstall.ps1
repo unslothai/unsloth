@@ -258,6 +258,7 @@ Environment:
                         continue
                     }
                 } elseif (-not $isPrimary) {
+                    # No recorded owner in another profile is unknown, not abandoned.
                     _Substep "no recorded owner in another profile, left alone: $($entry.FullName)" "Yellow"
                     $preserved += $entry.FullName
                     continue
@@ -807,6 +808,7 @@ Environment:
     $defaultSdCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "stable-diffusion.cpp" } else { $null }
     $defaultCache = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome ".cache" } else { $null }
     $defaultNode = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "node" } else { $null }
+    # An interrupted build leaves .staging behind, which blocks pruning ~/.unsloth.
     $defaultStaging = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome ".staging" } else { $null }
     $defaultWhisperCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "whisper.cpp" } else { $null }
     $defaultAudioCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "audio.cpp" } else { $null }
@@ -934,6 +936,7 @@ Environment:
             continue
         }
         _RemoveRootRecordingDb $r
+        # Require our marker, since an upstream clone has the same name.
         $customSdCpp = Join-Path (Split-Path -LiteralPath $r) "stable-diffusion.cpp"
         if (_IsUnsafeRoot $customSdCpp) {
             _Substep "refusing to remove unsafe path: $customSdCpp" "Yellow"
