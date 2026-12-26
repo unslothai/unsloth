@@ -16846,7 +16846,7 @@ def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """With DFlash or MTP drafts, where a step checks up to four tokens at once."""
+    """With DFlash or MTP drafts. No weight type matters; llama.cpp joins fewer kernels in steps over four tokens."""
     return _qwen4_step_kernels_dflash(cmd, env) or (
         _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
     )
