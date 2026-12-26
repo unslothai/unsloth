@@ -147,10 +147,20 @@ def test_merge_needs_cache_purge(monkeypatch):
     assert S._merge_needs_cache_purge(object(), "dest", "spill") is False
 
 
-def test_a_merge_leaves_the_files_of_other_runs_alone(nf4_lora, tmp_path):
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_merge_leaves_the_files_of_other_runs_alone(nf4_lora, tmp_path, monkeypatch, shared):
     scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    (scratch / "model.layers.0.self_attn.q_proj.weight.pt").write_bytes(b"another run")
+    if shared:
+        scratch.mkdir()
+        (scratch / "model.layers.0.self_attn.q_proj.weight.pt").write_bytes(b"another run")
+    made_in = []
+    make = S.tempfile.TemporaryDirectory
+
+    def record(*args, **kwargs):
+        made_in.append(kwargs.get("dir"))
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(S.tempfile, "TemporaryDirectory", record)
     S.unsloth_save_model(
         nf4_lora,
         None,
@@ -158,5 +168,10 @@ def test_a_merge_leaves_the_files_of_other_runs_alone(nf4_lora, tmp_path):
         save_method = "merged_16bit",
         temporary_location = str(scratch),
     )
-    assert [p.name for p in scratch.iterdir()] == ["model.layers.0.self_attn.q_proj.weight.pt"]
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name != "base") == ["merged", "scratch"]
+    assert str(scratch) in made_in
+    left = sorted(p.name for p in tmp_path.iterdir() if p.name != "base")
+    if shared:
+        assert [p.name for p in scratch.iterdir()] == ["model.layers.0.self_attn.q_proj.weight.pt"]
+        assert left == ["merged", "scratch"]
+    else:
+        assert left == ["merged"]

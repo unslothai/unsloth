@@ -13,7 +13,7 @@
 from unsloth_zoo.utils import Version
 from importlib.metadata import version as importlib_version
 from unsloth_zoo.hf_utils import dtype_from_config, HAS_TORCH_DTYPE
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from unsloth_zoo.llama_cpp import (
     convert_to_gguf,
     quantize_gguf,
@@ -2233,12 +2233,10 @@ def unsloth_save_model(
     if IS_KAGGLE_ENVIRONMENT:
         temporary_location = os.path.join(KAGGLE_TMP, temporary_location)
 
-    # A folder of this save alone: it is deleted at the end, and other runs may use the common one now.
-    parent, prefix = os.path.split(os.path.abspath(temporary_location))
-    os.makedirs(parent, exist_ok = True)
-    scratch = tempfile.TemporaryDirectory(
-        prefix = prefix + "_", dir = parent, ignore_cleanup_errors = True
-    )
+    # Other runs may use this folder now, so the save deletes only its own inside. Not beside it: it may be a mount.
+    scratch_parent = os.path.abspath(temporary_location)
+    os.makedirs(scratch_parent, exist_ok = True)
+    scratch = tempfile.TemporaryDirectory(dir = scratch_parent, ignore_cleanup_errors = True)
     temporary_location = scratch.name
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
@@ -2496,6 +2494,8 @@ def unsloth_save_model(
     gc.collect()
 
     scratch.cleanup()
+    with suppress(OSError):  # not empty: another run uses it
+        os.rmdir(scratch_parent)
 
     _collect_garbage(before = clean_gpu_cache)
     return save_directory, username
