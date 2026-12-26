@@ -157,3 +157,163 @@ def test_the_other_models_keep_their_weights_under_hooks_too(monkeypatch, name, 
         monkeypatch.setattr(cond, "_offloaded", lambda _m: "layers.0 is group offloaded")
     mod.install_modules(root)
     assert joined() is not hooked
+
+
+def _ids(n, start = 0):
+    ids = torch.zeros(n, 4)
+    ids[:, 1] = torch.arange(start, start + n)
+    return ids
+
+
+def _family(name):
+    """(tiny denoiser of the real class, inputs of one call)."""
+    diffusers = pytest.importorskip("diffusers")
+    torch.manual_seed(0)
+    t = torch.tensor([0.5])
+    if name == "z-image":
+        model = diffusers.ZImageTransformer2DModel(
+            in_channels = 16,
+            dim = 96,
+            n_layers = 2,
+            n_refiner_layers = 1,
+            n_heads = 2,
+            n_kv_heads = 2,
+            cap_feat_dim = 16,
+            axes_dims = [16, 16, 16],
+            axes_lens = [512, 64, 64],
+        )
+        return model, dict(x = [torch.randn(16, 1, 8, 8)], t = t, cap_feats = [torch.randn(5, 16)])
+    if name == "qwen-image-2.1":
+        model = diffusers.QwenImage21Transformer2DModel(
+            in_channels = 16,
+            out_channels = 16,
+            num_layers = 2,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            context_in_dim = 32,
+            mlp_ratio = 2,
+            axes_dims_rope = (4, 6, 6),
+        )
+        return model, dict(
+            hidden_states = torch.randn(1, 16, 16),
+            encoder_hidden_states = torch.randn(1, 5, 32),
+            timestep = t,
+            img_shapes = [[(1, 4, 4)]],
+            # one slot per 2x2 group of latents after the prompt
+            img_mask = torch.tensor([[False] * 5 + [True] * 4]),
+        )
+    if name == "moss-image":
+        from core.inference.diffusion_moss_image import MOSSImageTransformer
+        model = MOSSImageTransformer(dim = 256, ffn_dim = 512, num_heads = 2, num_layers = 2, text_dim = 64)
+        return model, dict(
+            hidden_states = torch.randn(1, 128, 4, 4),
+            timestep = torch.tensor([500.0]),
+            encoder_hidden_states = torch.randn(1, 7, 64),
+        )
+    if name == "krea-2":
+        model = diffusers.Krea2Transformer2DModel(
+            in_channels = 16,
+            num_layers = 2,
+            attention_head_dim = 16,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            intermediate_size = 128,
+            timestep_embed_dim = 16,
+            text_hidden_dim = 24,
+            num_text_layers = 2,
+            text_num_attention_heads = 3,
+            text_num_key_value_heads = 3,
+            text_intermediate_size = 16,
+            num_layerwise_text_blocks = 1,
+            num_refiner_text_blocks = 1,
+            axes_dims_rope = (4, 6, 6),
+        )
+        return model, dict(
+            hidden_states = torch.randn(1, 16, 16),
+            encoder_hidden_states = torch.randn(1, 5, 2, 24),
+            timestep = t,
+            position_ids = _ids(21)[:, :3],
+        )
+    size = dict(
+        num_layers = 1,
+        num_single_layers = 2,
+        num_attention_heads = 2,
+        attention_head_dim = 32,
+        axes_dims_rope = (8, 8, 8, 8),
+    )
+    tokens = dict(timestep = t, img_ids = _ids(16), txt_ids = _ids(5))
+    if name == "flux.3-klein":
+        model = diffusers.Flux3Transformer2DModel(
+            in_channels = 16, cond_in_channels = 16, joint_attention_dim = 32, **size
+        )
+        return model, dict(
+            tokens,
+            hidden_states = torch.randn(1, 16, 16),
+            encoder_hidden_states = torch.randn(1, 5, 32),
+        )
+    width = {"flux.2-klein-4b": 48, "flux.2-klein-9b": 80}[name]
+    model = diffusers.Flux2Transformer2DModel(
+        in_channels = 16, joint_attention_dim = width, guidance_embeds = False, **size
+    )
+    return model, dict(
+        tokens,
+        hidden_states = torch.randn(1, 16, 16),
+        encoder_hidden_states = torch.randn(1, 5, width),
+    )
+
+
+FAMILIES = (
+    "z-image",
+    "qwen-image-2.1",
+    "moss-image",
+    "flux.2-klein-4b",
+    "flux.2-klein-9b",
+    "flux.3-klein",
+    "krea-2",
+)
+
+
+@pytest.mark.parametrize("quant", ["int8", "16 bit"])
+@pytest.mark.parametrize("name", FAMILIES)
+def test_a_model_set_up_for_a_cut_that_stays_whole_streams_out_between_pictures(
+    monkeypatch, caplog, name, quant
+):
+    """The speed layer runs before the placement: it expected a cut, the placement kept the denoiser whole."""
+    from core.inference import diffusion_qwenimage21_dense_fused as dense
+    from core.inference import diffusion_speed as speed
+
+    model, inputs = _family(name)
+    model = model.eval()
+    if quant == "int8":
+        _int8(model)
+    cuda = torch.device("cuda", 0)
+    on_card = []
+    monkeypatch.setattr(i8f, "resident_cuda_cards", lambda _m: (0,) if on_card else ())
+    monkeypatch.setattr(i8f, "resident_cuda_device", lambda _m: cuda if on_card else None)
+    monkeypatch.setattr(dense, "_resident_device", lambda _m: cuda if on_card else None)
+    expects_a_cut = dict(offload_active = False, denoiser_offloaded = False)
+    speed._install_compile_patches("pre_int8", model, None, **expects_a_cut)
+    i8f.install(model, None, offload_active = False)
+    speed._install_compile_patches("pre_compile", model, None, **expects_a_cut)
+    waiting = set(model.__dict__.get("_unsloth_first_call_hooks", {}))
+
+    groups = _offload(model)
+    on_card.append(True)
+    held = {id(t) for g in groups for t in g.cpu_param_dict}
+    top = {id(t) for t in model.parameters()}
+    pipe = types.SimpleNamespace(components = {"transformer": model}, transformer = model)
+    with torch.no_grad(), caplog.at_level(logging.WARNING):
+        first = model(**inputs, return_dict = False)[0]
+        assert not model.__dict__.get("_unsloth_first_call_hooks"), waiting
+        assert {id(t) for t in model.parameters()} == top and held
+        restore = dm.release_resident_groups(pipe, 10_000, logging.getLogger("test"))
+        assert restore is not None and not any(g._unsloth_resident for g in groups)
+        restore()
+    assert "failed" not in caplog.text
+    first = first if torch.is_tensor(first) else first[0]
+    with torch.no_grad():
+        second = model(**inputs, return_dict = False)[0]
+    second = second if torch.is_tensor(second) else second[0]
+    assert torch.equal(first, second)
+    if name in ("z-image", "qwen-image-2.1", "moss-image"):
+        assert waiting  # the family joins weights where nothing holds them
