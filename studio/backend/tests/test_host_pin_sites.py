@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every place that page-locks host memory asks host_pinning_allowed. Reads source only, so it runs without diffusers."""
-
 from __future__ import annotations
 
 import ast
@@ -11,7 +9,6 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-# Sites with no gate of their own, each reached only through one that asks host_pinning_allowed.
 _REACHED_THROUGH_A_GATE = {
     ("core/inference/diffusion_fast_load.py", "_ring_copy"): "fast_upload",
     (
@@ -126,7 +123,6 @@ _REACHED_THROUGH_A_GATE = {
 
 
 def _parsed(paths, *names):
-    """(path, tree) of the files that hold one of the names: parsing all of core/ takes seconds."""
     for path in sorted(paths):
         text = path.read_text(encoding = "utf-8")
         if any(name in text for name in names):
@@ -173,7 +169,6 @@ def test_every_pinning_site_asks_the_integrated_gpu_predicate_or_is_reached_thro
 
 
 def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
-    # _background_pin_one has no gate of its own: it must stay behind _GroupPinner._run.
     tree = ast.parse((BACKEND / "core/inference/diffusion_memory.py").read_text(encoding = "utf-8"))
     users = []
 
@@ -252,11 +247,8 @@ def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
 def test_only_deviceless_sites_ask_the_predicate_without_a_device():
     # Every other site knows its onload target; asking the current device there misclassifies mixed hosts.
     allowed = {
-        # probes and keys the current device by contract
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
-        # asked while planning, before the load has picked its device object
         ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
-        # runs on the loading thread, which _device_target already pinned to the load's card
         ("core/inference/video.py", "_video_offload_vram_floor_mib"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
