@@ -407,7 +407,6 @@ def _nvidia_smi_executable() -> str:
 
 
 def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """Finds nvidia-smi off PATH too; no console window, no native-path secret."""
     return gpu_query.run_nvidia_smi(
         [_nvidia_smi_executable(), *args],
         capture_output = True,
@@ -422,7 +421,6 @@ def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedPr
 
 
 def query_rows(fields: str, timeout: float = 5) -> Optional[list[list[str]]]:
-    """Unitless ``--query-gpu`` cells per card; None when nvidia-smi does not answer."""
     try:
         result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = timeout)
         if result.returncode != 0:
@@ -432,7 +430,6 @@ def query_rows(fields: str, timeout: float = 5) -> Optional[list[list[str]]]:
             for line in result.stdout.strip().splitlines()
         ]
     except Exception as e:
-        # Absent is normal on non-NVIDIA hosts; a hung or refused one is not.
         log = logger.debug if isinstance(e, FileNotFoundError) else logger.warning
         log("nvidia-smi query of %s failed: %s", fields, e)
         return None

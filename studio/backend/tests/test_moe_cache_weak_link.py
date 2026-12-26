@@ -43,7 +43,6 @@ def test_cpu_experts_beat_the_cache_only_on_a_weak_link_with_many_threads(
         ("0, 4, 16, 16\n", pytest.approx(31.504)),
         ("0, 3, 16, 8\n1, 4, 16, 16\n", pytest.approx(31.504)),
         ("0, [N/A], [N/A], [N/A]\n", None),
-        # A device without a readable link does not hide the card that has one.
         ("0, 3, 16, 8\n1, [N/A], [N/A], [N/A]\n", pytest.approx(7.88)),
     ],
 )

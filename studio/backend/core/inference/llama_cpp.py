@@ -26749,7 +26749,6 @@ class LlamaCppBackend:
 
     @classmethod
     def _nvidia_host_link(cls) -> Optional[float]:
-        """Fastest readable link (GB/s)."""
         return max(cls._nvidia_host_links().values(), default = None)
 
     @staticmethod
@@ -29657,7 +29656,6 @@ class LlamaCppBackend:
         try:
             from utils.hardware import nvidia
 
-            # Never a cached reading. A hung CLI answers None so the MIG-aware NVML branch runs.
             # uuid in the same call resolves a whole-GPU uuid mask without CUDA_DEVICE_ORDER.
             smi_rows = nvidia.query_rows("index,memory.free,memory.total,uuid", timeout = 10)
             if smi_rows is not None:

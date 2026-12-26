@@ -57,7 +57,6 @@ def test_formats_follow_the_least_capable_card(monkeypatch, stdout, expected):
 def test_capabilities_skip_a_device_without_one(monkeypatch):
     _smi(monkeypatch, "0, 12.1\n1, [N/A]\n")
     assert nvidia.get_compute_capabilities() == {0: (12, 1)}
-    # Any other unreadable row still makes the whole host unknown.
     _smi(monkeypatch, "0, 12.1\n1, garbage\n")
     assert nvidia.get_compute_capabilities() == {}
 

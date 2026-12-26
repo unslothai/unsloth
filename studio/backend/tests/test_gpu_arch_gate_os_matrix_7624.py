@@ -137,7 +137,6 @@ def _apply_os(
     monkeypatch.setattr(hw.sys, "platform", platform_name)
     monkeypatch.setattr(hw.platform, "system", lambda: system_name)
     monkeypatch.setattr(hw, "IS_ROCM", is_rocm)
-    # shutil.which needs a real Windows once sys.platform says win32.
     monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
     if platform_name == "linux" and not hasattr(os, "uname"):
         uname = types.SimpleNamespace(machine = "x86_64", release = "6.8.0")

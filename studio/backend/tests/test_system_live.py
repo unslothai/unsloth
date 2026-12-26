@@ -111,11 +111,10 @@ def test_software_versions_are_cached(monkeypatch):
     ("header", "driver", "cuda"),
     [
         ("Driver Version: 576.88   CUDA Version: 12.9", "576.88", "12.9"),
-        # Newer drivers rename both labels, and some print only the CUDA one under its new name.
         ("KMD Version: 616.56        CUDA UMD Version: 13.4", "616.56", "13.4"),
         ("Driver Version: 610.47   CUDA UMD Version: 13.3", "610.47", "13.3"),
         ("no version here", None, None),
-        (None, None, None),  # no nvidia-smi
+        (None, None, None),
     ],
 )
 def test_software_versions_read_every_driver_header(monkeypatch, header, driver, cuda):

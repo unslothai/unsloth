@@ -84,7 +84,6 @@ def test_wsl_nvidia_smi_off_path_answers_the_gguf_load_queries(monkeypatch):
         "_installed_llama_cuda_sms",
         staticmethod(lambda _binary: frozenset({75, 86, 89})),
     )
-    # RTX 4090 beside a GTX 1060 the installed build has no code for.
     gpus = [(0, 20000, 24564), (1, 5000, 6144)]
     assert LlamaCppBackend._cuda_sm_gate_keep("llama-server", gpus) == gpus[:1]
     assert LlamaCppBackend._nvidia_host_links() == pytest.approx({0: 31.504, 1: 7.88})
