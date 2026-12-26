@@ -852,7 +852,6 @@ def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda: [{"id": "__LOCALID_bulk111"}])
     monkeypatch.setattr(chat_history, "clear_chat_history", lambda **_kwargs: ([], [], []))
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
 
     import asyncio
 
@@ -4451,7 +4450,6 @@ def test_a_project_delete_cancels_the_research_it_removed():
 
     route = inspect.getsource(chat_history.delete_project)
     assert '_cancel_research_runs(request, list(project.get("activeResearchRunIds")' in route
-    assert "_cancel_active_research(request, member_ids)" not in route
 
 
 def test_the_wait_covers_the_session_a_project_tool_runs_as():

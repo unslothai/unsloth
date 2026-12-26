@@ -182,6 +182,13 @@ class GgufVariantsResponse(BaseModel):
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
     )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
+    )
     loadable_variants: Optional[List[str]] = Field(
         None,
         description = (
@@ -212,6 +219,12 @@ class GgufVariantsResponse(BaseModel):
         description = (
             "Whether this server's llama.cpp loads a standalone Engram table (--ple); "
             "None when the repo publishes none or the build could not be probed"
+        ),
+    )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
         ),
     )
 

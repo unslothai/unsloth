@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which quantized weights cannot do."""
+"""Quantized weights cannot do `self.dt_proj.weight @ x` (Mamba, Jamba)."""
 
 import importlib
 

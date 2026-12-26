@@ -12,6 +12,13 @@ import weakref
 
 import torch
 
+try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
 
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
 ENABLED = None
@@ -632,7 +639,7 @@ def _shape_key(bsz, prompt, max_len):
 def _kept_buffers(model, key, rows):
     """(any buffers kept, bytes of a kept cache for `key` with >= rows)"""
     kept, reused = False, 0
-    for m in model.modules():
+    for m in walk_modules(model):
         store = m.__dict__.get("_unsloth_graph_buffers")
         if not store:
             continue
@@ -836,7 +843,7 @@ def keep_only(model, bsz = None):
     if bsz is None:
         return False
     dropped = False
-    for module in model.modules():
+    for module in walk_modules(model):
         store = module.__dict__.get("_unsloth_graph_buffers")
         if store:
             for key in [k for k in store if k[0] != bsz]:
@@ -1181,14 +1188,14 @@ def _vmm_wake(tensor):
     return False if V is None else V.wake(tensor)
 
 
-def _sleep_buffers(model):
+def _sleep_buffers(model, modules = None):
     """Unmaps kept VMM KV caches (addresses stay); False, sleeping none, if a caller still views one."""
     V = _vmm_module()
     if V is None:
         return True
     caches = [
         bufs[0]
-        for module in model.modules()
+        for module in modules or walk_modules(model)
         for bufs in (module.__dict__.get("_unsloth_graph_buffers") or {}).values()
         if V.buffer_of(bufs[0]) is not None
     ]
@@ -1287,10 +1294,10 @@ def invalidate(model):
     BUFFER_EPOCH += 1
 
 
-def release(model):
+def release(model, modules = None):
     global BUFFER_EPOCH
     found = False
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         d = module.__dict__
         d.pop(HELD, None)
         d.pop(KEEP_CASTS, None)
@@ -1315,22 +1322,23 @@ def release(model):
 
 def release_for_training(model, force = False):
     """Frees KV memory for training; returns whether graphs were released."""
-    keep = not force and keep_for_training(model)
+    modules = walk_modules(model)
+    keep = not force and keep_for_training(model, modules)
     if not keep:
         steps = _optimizer_steps()
-        for state in _all_states(model):
+        for state in _all_states(model, modules):
             # The next training step runs without the decode memory: its peak is what auto mode weighs.
             state.released_at = steps
-        release(model)
-    for module in model.modules():
+        release(model, modules)
+    for module in modules:
         d = module.__dict__
         if "paged_attention" in d:
             # The kept buffers live in the store; the training forward sees the module as after a release.
             for name in _BUFFER_NAMES:
                 d.pop(name, None)
-    if keep and not _sleep_buffers(model):
+    if keep and not _sleep_buffers(model, modules):
         # A caller still views a VMM cache, e.g. returned past_key_values.
-        release(model)
+        release(model, modules)
         keep = False
     model.__dict__[KEEP_CASTS] = keep
     return not keep
@@ -1345,10 +1353,10 @@ KEEP_DECISIONS = {"kept": 0, "released": 0}
 KEEP_RESIDUAL_FRACTION = float(os.environ.get("UNSLOTH_DECODE_GRAPHS_KEEP_RESIDUAL", "0.01"))
 
 
-def _sleepable(model):
+def _sleepable(model, modules = None):
     return any(
         _vmm_buffer(bufs[0]) is not None
-        for module in model.modules()
+        for module in modules or walk_modules(model)
         for bufs in (module.__dict__.get("_unsloth_graph_buffers") or {}).values()
     )
 
@@ -1365,8 +1373,8 @@ def _optimizer_steps():
     return K._OPTIMIZER_STEPS
 
 
-def _all_states(model):
-    for module in model.modules():
+def _all_states(model, modules = None):
+    for module in modules or walk_modules(model):
         d = module.__dict__
         for name in ("_unsloth_decode_graphs", "_unsloth_generic_decode_graphs"):
             state = d.get(name)
@@ -1374,7 +1382,7 @@ def _all_states(model):
                 yield state
 
 
-def _held(model):
+def _held(model, modules = None):
     """(bytes, device) of what kept graphs address."""
     total, device, seen = 0, None, set()
 
@@ -1387,7 +1395,7 @@ def _held(model):
                 total += t.untyped_storage().nbytes()
                 device = t.device
 
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         d = module.__dict__
         for bufs in (d.get("_unsloth_graph_buffers") or {}).values():
             for t in bufs:
@@ -1403,30 +1411,32 @@ def _held(model):
     return total, device
 
 
-def keep_for_training(model):
+def keep_for_training(model, modules = None):
     mode = os.environ.get("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", "auto")
-    if mode == "0" or not any(getattr(state, "graphs", None) for state in _all_states(model)):
+    if mode == "0":
+        return False
+    modules = modules or walk_modules(model)
+    if not any(getattr(state, "graphs", None) for state in _all_states(model, modules)):
         return False
     try:
-        held, device = _held(model)
+        held, device = _held(model, modules)
         if device is None:
             return False
         if mode == "1":
             KEEP_DECISIONS["kept"] += 1
             return True
         if not any(
-            getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None)
-            for m in model.modules()
+            getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None) for m in modules
         ):
             # FastModel graphs: keeping the StaticCache through the step costs memory, re-capturing is cheap.
             KEEP_DECISIONS["released"] += 1
             return False
-        if _sleepable(model) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
+        if _sleepable(model, modules) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
             # The KV caches sleep, so what stays resident is small.
             KEEP_DECISIONS["kept"] += 1
             return True
         steps = _optimizer_steps()
-        released = [getattr(state, "released_at", None) for state in _all_states(model)]
+        released = [getattr(state, "released_at", None) for state in _all_states(model, modules)]
         if steps is None or not any(r is not None and steps > r for r in released):
             KEEP_DECISIONS["released"] += 1
             return False
@@ -1446,22 +1456,31 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
-def _held_tensors(value, depth = 3):
+_NO_TENSORS = frozenset((type(None), bool, int, float, str, torch.dtype, torch.device, torch.Size))
+
+
+def _held_idents(value, depth, found):
     if isinstance(value, torch.Tensor):
-        yield value
-    elif isinstance(value, (list, tuple)):
-        for item in value if depth else ():
-            yield from _held_tensors(item, depth - 1)
-    elif depth and not isinstance(value, (type, torch.nn.Module)):
+        found.append(_ident(value))
+        return
+    if not depth:
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if type(item) not in _NO_TENSORS:
+                _held_idents(item, depth - 1, found)
+    elif not isinstance(value, (type, torch.nn.Module)):
         for name, item in getattr(value, "__dict__", {}).items():
             # Underscored: our own launch plans and keys, rebuilt without the weight moving.
-            if not name.startswith("_"):
-                yield from _held_tensors(item, depth - 1)
+            if type(item) not in _NO_TENSORS and not name.startswith("_"):
+                _held_idents(item, depth - 1, found)
 
 
 def _quant_ident(state):
     """A rebuilt weight (a tensor parallel replica) can reuse its old address while its quant state moves."""
-    return tuple(_ident(t) for t in _held_tensors(state)) or id(state)
+    found = []
+    _held_idents(state, 3, found)
+    return tuple(found) or id(state)
 
 
 def _host_embedding(model):
@@ -1585,7 +1604,7 @@ def _int8_decode_masters(model, K):
 
 def _adapter_state(model):
     items = []
-    for module in model.modules():
+    for module in walk_modules(model):
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):
             try:
                 active = (
