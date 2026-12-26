@@ -468,7 +468,7 @@ export function useIntentAwareAutoScroll(): {
         const distanceNow = distanceFromBottom();
         const scrollHeight = el.scrollHeight;
 
-        // Resizes can clamp scrollTop and fake direction; they must not flip intent.
+        // Resize clamping of scrollTop must not flip intent.
         if (sizeChanged) {
           upwardAccumulator = 0;
         } else if (delta > 0) {

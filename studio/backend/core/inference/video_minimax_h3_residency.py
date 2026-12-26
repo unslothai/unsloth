@@ -546,8 +546,6 @@ def h3_initial_fit_budget(deferred: Optional[int], whole: bool, read: Any) -> in
 
 
 class _HostCopies:
-    """Module-shaped view that ``fast_upload`` collects its sources from."""
-
     def __init__(self, tensors: list) -> None:
         self._tensors = tensors
 
@@ -794,7 +792,6 @@ class H3Residency:
         # a compaction that could not fit every slab retries at the next re-fit
         self.compacted_bytes = 0
         self.compact_pending = False
-        # video_minimax_h3_te.H3TeDeviceShare
         self.te_share: Any = None
         self.stop_check: Any = None
 
@@ -975,7 +972,7 @@ def _is_original_forward(fn: Any, module: Any) -> bool:
 
 
 def compile_blocks_below_offload_hooks(transformer: Any, logger: Any = None) -> int:
-    """Compile each block's forward, not _call_impl, keeping hook state out of guards; ..._BELOW_HOOKS=0 opts out."""
+    """Compile each block's forward, not _call_impl, keeping hook state out of guards."""
     if str(os.environ.get(H3_COMPILE_BELOW_HOOKS_ENV, "")).strip().lower() in (
         "0",
         "off",
@@ -1021,7 +1018,7 @@ H3_TOP_GROUP_PIN_ENV = "UNSLOTH_H3_TOP_GROUP_PIN"
 
 
 def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
-    """diffusers' unstreamed top group uploads from pageable memory each forward; UNSLOTH_H3_TOP_GROUP_PIN=0 keeps it."""
+    """diffusers' unstreamed top group uploads from pageable memory each forward."""
     if str(os.environ.get(H3_TOP_GROUP_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
         return False
     from .video_minimax_h3_te import h3_te_pin_allowed
@@ -1450,7 +1447,7 @@ def install_h3_stream_prefetch(
     device: Any,
     logger: Any = None,
 ) -> int:
-    """Run after the top-level pin, before the residency fit; returns groups covered. ..._STREAM_PREFETCH=0 is off."""
+    """Run after the top-level pin, before the residency fit; returns groups covered."""
     if str(os.environ.get(H3_STREAM_PREFETCH_ENV, "")).strip().lower() in (
         "0",
         "off",

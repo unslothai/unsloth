@@ -44,7 +44,6 @@ export function RagDocumentTrigger({
         MAX_DOCUMENT_PREVIEW_BYTES,
       );
       if (!file) {
-        // Too big to view: still offer opening outside.
         offerRagDocumentOutside(documentId, filename);
         throw new Error(`Couldn't preview ${filename}`);
       }

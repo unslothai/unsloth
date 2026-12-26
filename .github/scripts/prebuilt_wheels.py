@@ -199,7 +199,7 @@ TRITON_WINDOWS = {
 }
 WINDOWS_SMOKE_EXCLUDE = ("triton", "tilelang", "apache-tvm-ffi", "quack-kernels")
 
-# flash-attn 2.8.4 has no upstream tag; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
+# flash-attn 2.8.4 is untagged; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
 SPECS = {
     "flash-attn": {
         "dist": "flash_attn",
@@ -207,7 +207,7 @@ SPECS = {
         "repo": "Dao-AILab/flash-attention",
         "ref": "edb5c76ee329b18ed95d1f7ea9aa522a1331ab7d",
         "submodules": True,
-        # nvcc 13 OOMs above one job on a 16 GB hosted runner.
+        # nvcc 13 OOMs above one job on a 16 GB runner.
         "max_jobs": "1",
         "nvcc_threads": "2",
         "env": {
@@ -352,13 +352,7 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 
 
 def _build_env(spec: dict, platform: str) -> str:
-    """The package's NAME=VALUE pairs for one platform.
-
-    Per platform: flash-attn's FORCE_CXX11_ABI, which makes its setup.py set
-    torch._C._GLIBCXX_USE_CXX11_ABI before it builds and names the wheel. It follows the platform's
-    `abi`, so the name it writes always agrees with the one the build asserts. Today that is TRUE on
-    both platforms, which on a torch already reporting True is a no-op.
-    """
+    """FORCE_CXX11_ABI follows the platform's `abi`, so the wheel name flash-attn writes agrees with the one the build asserts."""
     abi = PLATFORMS[platform]["abi"]
     pairs = []
     for key, value in spec["env"].items():
@@ -541,7 +535,6 @@ def check_pure_wheel(wheel: str) -> list[str]:
 
 
 def warm_matrix(include: list[dict]) -> list[dict]:
-    """One warm job per (cell, shard); cells sharing device code warm only under warm_python_tag."""
     return [
         {
             **cell,

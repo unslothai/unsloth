@@ -65,7 +65,6 @@ COMMON_FILES = (
     "phase_timers.py",
 )
 
-# unsloth resolves its own dependencies, so pyproject.toml is tested.
 BASE_INSTALL = ((ZOO,), (UNSLOTH,), ("bitsandbytes",))
 
 PACKAGE_UNDER_TEST = UNSLOTH.split("@", 1)[0].strip()
@@ -122,7 +121,6 @@ LEGS: dict[str, Leg] = {
         ),
         reference = "",
     ),
-    # Not wired; see UNWIRED.
     "vision_fla_compile": Leg(
         vram_gb = 2.84,
         name = "Vision_FLA_compile",
@@ -208,7 +206,6 @@ LEGS: dict[str, Leg] = {
             "1024",
         ),
     ),
-    # Not wired; see UNWIRED.
     "grpo": Leg(
         vram_gb = 13.8,
         name = "grpo",
@@ -246,7 +243,7 @@ LEGS: dict[str, Leg] = {
             "UNSLOTH_VLLM_STANDBY": "1",
             "VLLM_ATTENTION_BACKEND": "TRITON_ATTN",
             "VLLM_USE_FLASHINFER_SAMPLER": "0",
-            # unsloth_zoo's patch_vllm overwrites the two settings above unless this is set.
+            # Without it unsloth_zoo's patch_vllm overwrites the two settings above.
             "UNSLOTH_VLLM_NO_FLASHINFER": "1",
         },
         uninstall = ("flashinfer-python", "flashinfer-cubin", "flashinfer-jit-cache"),
@@ -421,7 +418,7 @@ KERNELS: tuple[tuple[str, ...], ...] = (
 )
 
 
-# Must match what legs LOAD after redirects, not the declared names.
+# Must match the repos legs load after redirects.
 PREFETCH_REPOS: tuple[str, ...] = (
     "unsloth/Qwen3.5-2B",
     # Both names, because FLOAT_TO_INT_MAPPER redirects at load time.

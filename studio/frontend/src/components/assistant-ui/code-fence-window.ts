@@ -47,7 +47,6 @@ export const selectLineWindow = (geometry: WindowGeometry): LineWindow | null =>
   const visible = visibleRange(geometry);
   const linesPerViewport = Math.ceil(viewportHeight / lineHeight);
 
-  // Visible range, or every scroll moves it.
   const slack = Math.ceil(linesPerViewport * HYSTERESIS_VIEWPORTS);
   const previous = geometry.previous;
   if (

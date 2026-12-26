@@ -99,7 +99,6 @@ def estimate_message_tokens_with_priced_images(
 
 
 def image_dimensions(part: dict) -> Optional[tuple[int, int]]:
-    # Responses' input_image carries the URL string directly.
     image = part.get("image_url")
     url = image.get("url") if isinstance(image, dict) else image
     if not isinstance(url, str) or not url.startswith("data:"):
@@ -184,7 +183,6 @@ _DENSE_RUN_RE = re.compile(r"\S{%d,}" % _DENSE_RUN_CHARS)
 def estimate_messages_tokens_conservative(
     messages: list[dict], *, dense_ascii: bool = False
 ) -> int:
-    """``dense_ascii`` charges all ASCII at the dense-run rate."""
     total = 0
     for message in messages:
         try:
@@ -290,7 +288,6 @@ def truncate_oldest_messages(
     min_dropped: int = 0,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> tuple[list[dict], int]:
-    """``min_dropped`` evicts past the fit, so a boundary can be re-applied."""
     if not messages or (keep_ratio >= 1.0 and min_dropped <= 0):
         return messages, 0
 
@@ -369,7 +366,7 @@ def truncate_oldest_messages(
 def messages_without_unpriced_media(
     messages: list[dict], priced: frozenset = frozenset()
 ) -> list[dict]:
-    """Lower bound without media except ``priced`` parts, which the caller counts; the request still sends all media."""
+    """Lower bound without media but ``priced`` parts (caller counts them); the request still sends all media."""
     stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
@@ -417,7 +414,7 @@ def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> 
 def local_fit_limits(
     window: int, max_tokens: Optional[int], percent: Optional[int]
 ) -> tuple[int, Optional[int]]:
-    """Keeps the real window when only the reply reserve moves the trigger: refusal wording reads it."""
+    """Keeps the real window where possible: refusal wording reads it."""
     if not percent or window <= 1:
         return window, max_tokens
     target = prompt_trigger(window, percent)
@@ -447,7 +444,6 @@ def retrieval_budget(
     return room
 
 
-# Headroom for the tokenizer disagreeing with the character-based estimate.
 _TOOL_RESULT_BUDGET_BUFFER = 0.99
 
 _RESULT_NOTICE_RESERVE = 128
@@ -473,7 +469,7 @@ def turn_is_servable(
     *,
     buffer: float = _TOOL_RESULT_BUDGET_BUFFER,
 ) -> bool:
-    """`tool_result_budget` clamps at zero, which hides that even an empty result does not fit."""
+    """`tool_result_budget` clamps at zero, which hides that even an empty result cannot fit."""
     if context_length <= 1:
         return True
     return prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) <= context_length
@@ -579,7 +575,6 @@ def _compacted_arguments(
     return compacted if len(compacted) < len(arguments) else None
 
 
-# A leaf shorter than its own receipt costs room to elide.
 _REFUSED_LEAF_FLOOR = 110
 _REFUSED_PHRASE = (
     "of arguments you sent, elided; this call was refused before it ran and nothing was written"
@@ -592,7 +587,6 @@ _COMPLETED_NEUTRAL_PHRASE = (
 )
 _FILE_WRITING_TOOLS = frozenset({"edit_file"})
 
-# Bracketed = leaf receipt, bare = `_unsloth_compacted` receipt.
 _RECEIPT_PHRASES = "|".join(
     re.escape(phrase).replace(r"\{where\}", rf"(?: to [^\n]{{1,{_RECEIPT_PATH_MAX_CHARS}}})?")
     for phrase in (_REFUSED_PHRASE, _COMPLETED_PHRASE, _COMPLETED_NEUTRAL_PHRASE)
@@ -625,7 +619,6 @@ def compaction_receipt_field(
     return None
 
 
-# A failed reply must not be worded as a write.
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` replaces even an `Error: ...` with these stubs.
@@ -664,7 +657,6 @@ def ends_of_own_text(message: dict) -> dict:
     for key, mark in (("reasoning_content", ""), ("content", "[… omitted …]\n")):
         if not isinstance(message.get(key), str):
             continue
-        # A thought written into the answer stays closed.
         *thought, text = message[key].rsplit("</think>", 1)
         if len(text) > 2 * _THOUGHT_END_CHARS:
             end = text[-_THOUGHT_END_CHARS:]
@@ -881,7 +873,7 @@ def compact_newest_tool_arguments(
         return _with_receipts(messages, calls[len(calls) - count :])
 
     def accepted(count: int) -> Optional[bool]:
-        """None when the recount raised: a failing tokenizer would fail every later probe too."""
+        """None when the recount raised: later probes would fail too."""
         try:
             return bool(fits(newest(count)[0]))
         except Exception:
@@ -891,7 +883,7 @@ def compact_newest_tool_arguments(
     verdict = accepted(estimate) if estimate < len(calls) else False
     if verdict:
         return newest(estimate)
-    # `enough` is always verified or every call, so a raising recount can stop here.
+    # `enough` is verified or every call, so a raising recount can stop here.
     short, enough = estimate, len(calls)
     while verdict is not None and enough - short > 1:
         middle = (short + enough) // 2
@@ -998,7 +990,7 @@ def turn_diagnosis(
     irreducible_tokens: int,
     fitted: Optional[list[dict]] = None,
 ) -> dict[str, Any]:
-    """latest_turn_exact False means the two counts use different units and must not be compared."""
+    """latest_turn_exact False: the two counts use different units; do not compare them."""
     if not messages:
         return {
             "latest_turn_tokens": 0,
@@ -1048,7 +1040,7 @@ def _counted_overflow(
     estimate_message: Callable[[dict], int],
     protected_message_ids: Optional[set[int]] = None,
 ) -> Optional[tuple[list[dict], int, int]]:
-    """Older turns only add tokens, so this proves overflow without rendering the whole history (#21257)."""
+    """Older turns only add tokens, so this proves overflow without a full render (#21257)."""
     if target <= 0:
         return None
     total = sum(estimate_message(m) for m in messages)
@@ -1134,7 +1126,7 @@ def fit_rolling_context(
             ),
         )
 
-    # A saved boundary is branch-specific, so a chat that fits must not be evicted by it.
+    # A saved boundary is branch-specific: it must not evict a chat that fits.
     if sticky_dropped > 0 and initial_tokens > prompt_target:
         candidate, dropped = truncate_oldest_messages(
             fitted,
@@ -1261,10 +1253,9 @@ _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
-# The browser parsers' header (runtime-provider.tsx): their text has no closing tag.
+# The browser parsers' header (runtime-provider.tsx): no closing tag.
 _LABELLED_TEXT_RE = re.compile(r"\[[A-Z]+: [^\n]*\]\n")
 _TRAILING_NOTES_RE = re.compile(r"(?:\n{1,2}\[[^\n]*\])*")
-# Room for the fit's own additions (carried block, recall).
 _ATTACHMENT_FIT_MARGIN = 0.125
 # No tokenizer packs more characters into one token, so a longer body cannot fit.
 _MAX_CHARS_PER_TOKEN = 16
@@ -1286,7 +1277,7 @@ def _sandbox_attachment_notes(text: str):
 
 
 def _attachment_spans(text: str):
-    # A file quoting the note is text: an attachment needs content after it (#16913).
+    # A file may quote the note: an attachment needs content after it (#16913).
     notes, openers, fences = [], [], []
     for note in _sandbox_attachment_notes(text):
         fences.append(note.start())
@@ -1294,7 +1285,7 @@ def _attachment_spans(text: str):
         if opened or _LABELLED_TEXT_RE.match(text, note.end()):
             notes.append(note)
             openers.append(opened)
-    # Wrappers pair like brackets, so a quoted attachment nests; an unclosed one runs to the next note.
+    # Wrappers pair like brackets; an unclosed one runs to the next note.
     pending = [i for i, opened in enumerate(openers) if opened]
     ends, open_by_tag, nxt = {}, {}, 0
     tags = {openers[i].group("tag") for i in pending}
@@ -1320,7 +1311,7 @@ def _attachment_spans(text: str):
             yield note, "", body, "", ""
             continue
         closing = f"\n</{opened.group('tag')}>"
-        # A later note-shaped line fences the search, so a stray close tag after it stays in the tail.
+        # A later note-shaped line fences the search for the close tag.
         fence = bisect.bisect_left(fences, extent)
         limit = fences[fence] if fence < len(fences) else len(text)
         close = text.rfind(closing, opened.end(), min(limit, note.end() + len(body))) - note.end()
@@ -1387,7 +1378,6 @@ def _split_named_lines(text: str) -> tuple[str, str]:
     while (end := text.rfind(closing)) >= 0:
         end += len(closing)
         start = text.rfind("\n<attachment_lines name=", 0, end)
-        # Only Studio's own bracketed notes (mcp_image.note_attached_image) may follow.
         if start < 0 or not _TRAILING_NOTES_RE.fullmatch(text, end):
             break
         text, named = text[:start] + text[end:], text[start:end] + named

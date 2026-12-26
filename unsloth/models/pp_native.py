@@ -1082,8 +1082,7 @@ def _load_balancing_from_statistics(stats, num_experts):
 
 
 class _CarriedRouterAux:
-    """One step's router aux loss over the whole batch, which is not the sum of the micro-batch losses. GPipe only:
-    every forward must run before any backward, which needs the whole-batch statistics."""
+    """Whole-batch router aux loss, not the micro-batch sum; GPipe only: all forwards must precede any backward."""
 
     def __init__(self, n_microbatches, real_microbatches, num_experts):
         self.m = int(n_microbatches)
@@ -1842,8 +1841,7 @@ def _tower_trainables(model, parts):
 
 
 class _PPLayerTableSlice(nn.Module):
-    """This rank's layers' columns of embed_tokens_per_layer; lookups zero-fill the other layers. Rows keep the dtype
-    the table itself returns: forced float32 upcasts before the scale, as one GPU does."""
+    """This rank's embed_tokens_per_layer columns, others zero-filled; rows keep the table's own dtype."""
 
     def __init__(self, source, owned, layers, width):
         super().__init__()
@@ -2104,8 +2102,7 @@ _WIRE_DTYPE_KEYS = itertools.count()
 
 
 class _WireDtypes:
-    """Carried dtypes before the wire cast, so the next stage can cast back: float32 input fails on 16-bit weights.
-    Published before the send and read after the receive, so they are always there."""
+    """Dtypes before the wire cast, published before send and read after receive so the next stage can cast back."""
 
     def __init__(self, group_ranks):
         import torch.distributed as dist
@@ -2137,8 +2134,7 @@ class _WireDtypes:
         return dtypes
 
 
-# Last-stage loss: "fused" = chunked lm_head + CE, "logits" = full logits, "own" = the model's own forward;
-# UNSLOTH_PP_FUSED_CE=0 turns "fused" off.
+# Last-stage loss: fused (chunked lm_head + CE; UNSLOTH_PP_FUSED_CE=0 disables), logits, or own forward.
 PP_FUSED_CE_STATS = {"fused": 0, "logits": 0, "own": 0}
 
 
@@ -2187,8 +2183,7 @@ def _fused_stage_loss(
     num_items_in_batch,
     loss_scaler = None,
 ):
-    """Fused CE computes gradients in the forward, at loss_scaler's scale, which the backward divides out again; None
-    when it does not apply."""
+    """Fused CE: grads made in forward at loss_scaler's scale, divided out in backward; None if not applicable."""
     if os.environ.get("UNSLOTH_PP_FUSED_CE", "1").strip().lower() in ("0", "false", "no", "off"):
         return None
     head = getattr(inner, "lm_head", None)
@@ -2921,8 +2916,7 @@ class PipelineParallel:
         dp_mesh,
         mp_policy = None,
     ):
-        """Call after shard_model: an outer FSDP2 root without own parameters defers reduce-scatter to
-        perform_reduce_grad, as torchtitan does."""
+        """Call after shard_model; an outer FSDP2 root with no own params defers reduce-scatter to perform_reduce_grad."""
         from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
         if self.stages_per_rank > 1:
@@ -3910,8 +3904,7 @@ def _sync_trainable(
     src,
     owners = None,
 ):
-    """Broadcast trainable parameters from `src`; those in `owners` ({id: pp ranks}) sync only among their owners, since
-    another rank's copy may be built from a zero placeholder."""
+    """Broadcast trainables from `src`; those in `owners` ({id: pp ranks}) only among owners: others may hold zeros."""
     import torch.distributed as dist
 
     me = dist.get_rank(group) if owners is not None else None
