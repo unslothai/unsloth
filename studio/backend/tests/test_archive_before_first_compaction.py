@@ -129,10 +129,9 @@ def test_the_first_compaction_embeds_almost_nothing_after_an_idle_gap(
     conn, encoded, monkeypatch, tools
 ):
     thread_id = f"near-{tools}"
-    turns = _chat(LINE)
-    near = turns[: -2 * 3]
+    near = turns = _chat(LINE)
     _save_thread(thread_id, turns)
-    assert LINE * 3 // 4 < _words(_next_question(near)) < LINE
+    assert _words(_next_question(near)) < LINE
 
     assert _ask(monkeypatch, thread_id, _next_question(near), tools) == []
     _end_gap()
@@ -160,7 +159,7 @@ def test_a_warmed_first_compaction_archives_and_recalls_the_same(conn, encoded, 
         _save_thread(thread_id, turns)
         archive._vector_cache.clear()
         if warmed:
-            assert _ask(monkeypatch, thread_id, _next_question(turns[:-6])) == []
+            assert _ask(monkeypatch, thread_id, _next_question(turns)) == []
             _end_gap()
         encoded.clear()
         _ask(monkeypatch, thread_id, question)
@@ -201,8 +200,41 @@ def test_other_chats_never_touch_the_embedder(conn, monkeypatch, tools, case):
     assert touched == []
 
 
+@pytest.mark.parametrize(
+    "sizes, wanted",
+    [
+        ([200] * 12, False),
+        ([200] * 15, True),
+        ([200] * 9 + [700], True),
+        ([1600] + [100] * 9, False),
+        ([700] + [200] * 9, False),
+        ([400, 400, 900], False),
+    ],
+    ids = [
+        "small steps, room for more",
+        "small steps, the next one crosses",
+        "a large step",
+        "a long text first, then short questions",
+        "the large step is long ago",
+        "large steps, but far away",
+    ],
+)
+@pytest.mark.parametrize("tools", [False, True])
+def test_the_work_starts_when_one_more_message_would_cross_the_line(
+    conn, monkeypatch, tools, sizes, wanted
+):
+    turns = []
+    for index, size in enumerate(sizes):
+        turns += _turn(f"question {index}", " ".join(f"fact{index}x{n}" for n in range(size - 10)))
+    _save_thread("grows", turns)
+    noted = []
+    monkeypatch.setattr(archive, "note_branch", lambda *args, **_k: noted.append(args[0]))
+    assert _ask(monkeypatch, "grows", _next_question(turns), tools) == []
+    assert noted == (["grows"] if wanted else [])
+
+
 def test_the_note_follows_the_users_own_compaction_point(conn, monkeypatch):
-    turns = _chat(LINE // 2)
+    turns = _chat(1800)
     _save_thread("percent", turns)
     noted = []
     monkeypatch.setattr(archive, "note_branch", lambda *args, **_k: noted.append(args[0]))

@@ -88,6 +88,7 @@ from core.inference.context_window import (
     _last_index_with_call,
     source_of,
     estimate_message_tokens_with_priced_images,
+    estimate_message_tokens_without_unpriced_media,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
@@ -2845,6 +2846,17 @@ class _LastCount:
         return self.tokens
 
 
+def _next_step(messages: list[dict], prompt_tokens: int) -> int:
+    """About what one more message adds, with the reply before it: the largest of the last three."""
+    steps = [0]
+    for message in messages:
+        steps[-1] += estimate_message_tokens_without_unpriced_media(message)
+        if message.get("role") == "user":
+            steps.append(0)
+    # The last one is the reply under way; the first message says nothing about the next.
+    return prompt_tokens * max(steps[1:][-4:]) // sum(steps)
+
+
 def _note_before_compaction(
     thread_id: Optional[str],
     messages: list[dict],
@@ -2860,9 +2872,12 @@ def _note_before_compaction(
         return
     window, reply = local_fit_limits(context_length, max_tokens, compaction_percent)
     line = prompt_budget(window, reply)
-    if prompt_tokens <= line - line // 4:
+    if prompt_tokens <= line * 2 // 3:
         return
     try:
+        # A chat that never compacts should not pay for it.
+        if prompt_tokens + _next_step(messages, prompt_tokens) <= line:
+            return
         from core.rag import conversation_archive
 
         if not conversation_archive.can_archive(thread_id):
