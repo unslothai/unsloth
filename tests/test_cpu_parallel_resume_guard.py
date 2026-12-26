@@ -16,7 +16,13 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
-import json, os, shutil, sys
+import importlib.machinery, json, os, shutil, sys
+if sys.argv[3] == "no_triton":
+    class NoTriton(importlib.machinery.PathFinder):
+        @classmethod
+        def find_spec(cls, name, path = None, target = None):
+            return None if name.split(".")[0] == "triton" else super().find_spec(name, path, target)
+    sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
 import unsloth
 assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[2]))
@@ -82,13 +88,14 @@ for name, ckpt in layouts.items():
     try:
         trainer.train(resume_from_checkpoint = ckpt)
         result[name] = seen.get("steps")
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
         result[name] = "refused" if "only resumes on the layout it was saved on" in str(exc) else repr(exc)
 print("PROBE " + json.dumps(result))
 """
 
 
-def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
+@pytest.mark.parametrize("triton", ["triton", "no_triton"])
+def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path, triton):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -102,7 +109,7 @@ def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
         PYTHONPATH = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
     )
     out = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(tmp_path), str(_ROOT)],
+        [sys.executable, "-c", _PROBE, str(tmp_path), str(_ROOT), triton],
         capture_output = True,
         text = True,
         env = env,

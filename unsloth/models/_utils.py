@@ -8245,6 +8245,13 @@ def patch_gradient_accumulation_fix(Trainer):
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
                     packed = sys.modules.get("unsloth.models.gguf_packed")
                     if packed is not None:
+                        packed.settle_gguf_int8_rollouts(
+                            getattr(self, "model", None),
+                            any(
+                                c.__name__.endswith(_MULTI_FORWARD_TRAINERS)
+                                for c in type(self).__mro__
+                            ),
+                        )
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
@@ -14216,6 +14223,9 @@ class _AutoCheckpointSkip:
             set()
         )  # layers run unchecked in the first forward under non-reentrant checkpointing
         self.non_reentrant = False
+        self.checkpointed = (
+            set()
+        )  # layers with checkpointing on when the first training forward starts
         self.before = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
@@ -14480,6 +14490,12 @@ class _AutoCheckpointSkip:
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
+            # Read here: DeepSeek-V4.1 turns a layer's flag off while the layer runs inside its checkpoint.
+            self.checkpointed = {
+                i
+                for i in self._eligible()
+                if getattr(self.layers[i], "gradient_checkpointing", False)
+            }
             return
         if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
             # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
@@ -14519,7 +14535,7 @@ class _AutoCheckpointSkip:
         if (
             not self.non_reentrant
             and not self.no_grad_forward
-            and getattr(module, "gradient_checkpointing", False)
+            and (getattr(module, "gradient_checkpointing", False) or index in self.checkpointed)
             and torch._C._current_graph_task_id() == -1
         ):
             self.non_reentrant = True
