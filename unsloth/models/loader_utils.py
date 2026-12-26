@@ -4438,7 +4438,10 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
 
     def _unsloth_lora_add(self, x):
         """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
+
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         packed = self.weight_packed
         if (
@@ -4447,10 +4450,9 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
             or packed.dim() != 2
             or packed.device != x.device
             or x.shape[-1] != packed.shape[1] * 2
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
         ):
             return None
-        from unsloth.kernels.nvfp4 import nvfp4_linear_add
-
         scale, global_scale = self.weight_scale, self.weight_global_scale
         return lambda delta: nvfp4_linear_add(delta, x, packed, scale, global_scale)
 

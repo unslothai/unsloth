@@ -1233,6 +1233,10 @@ def nvfp4_lora_first(
     return out.addmm_(X, decode(packed, scale, global_scale, X.dtype).t())
 
 
+# Up to this many rows (tokens of the batch) the LoRA is added after the 4-bit product, which is faster there.
+LORA_ADD_FEW_ROWS = 64
+
+
 @_opaque_under_compile(
     "nvfp4_matmul_add_fwd",
     lambda delta, X, packed, scale, global_scale: delta.new_empty((X.shape[0], packed.shape[0])),
@@ -1244,14 +1248,10 @@ def _nvfp4_matmul_add_fwd(
     scale: torch.Tensor,
     global_scale: torch.Tensor,
 ) -> torch.Tensor:
-    """delta + X @ W.t() for X [M, K], rounded once. Where the packed kernels run they still do: the wider one hands
-    over its float32 sum. Only the kernels for up to 16 rows (decode steps) answer in 16 bit."""
+    """delta + X @ W.t() for X [M, K], rounded once. Where the packed kernel runs for more than LORA_ADD_FEW_ROWS rows
+    it still does, and hands over its float32 sum."""
     raw = not _fake_or_dispatched(delta, X, packed, scale, global_scale)
-    if raw and X.shape[0] <= _FLASHINFER_MAX_ROWS:
-        Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
-        if Y is not None:
-            return Y.add_(delta)
-    elif raw and _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
+    if raw and _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         Y = _nvfp4_matmul_fwd_fused(
             X, packed, scale, global_scale.reshape(-1)[:1], dtype = torch.float32
         )

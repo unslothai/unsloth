@@ -477,7 +477,10 @@ class Mxfp4PackedLinear(nn.Linear):
 
     def _unsloth_lora_add(self, x):
         """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS
+
         packed = self.weight_packed
         if (
             self.compute_dtype is not torch.bfloat16
@@ -485,6 +488,7 @@ class Mxfp4PackedLinear(nn.Linear):
             or packed.dim() != 2
             or packed.device != x.device
             or x.shape[-1] != self.in_features
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
             or (
                 x.is_cuda
                 and x.shape[0] <= _FUSED_MAX_ROWS
