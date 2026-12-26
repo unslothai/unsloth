@@ -1914,6 +1914,7 @@ function Install-UnslothStudio {
         }
     }
 
+    # Stops injection into shell and Python commands.
     if ($PackageName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
         Write-StudioLine "[ERROR] --package name contains invalid characters (allowed: a-z A-Z 0-9 . _ -)" -ForegroundColor Red
         return (Exit-InstallFailure "--package name contains invalid characters")
@@ -9846,7 +9847,7 @@ main()
         Write-StudioLine ""
     }
 
-    # uv splits -r paths on spaces; `uv pip install unsloth --torch-backend=cpu` resolves to unsloth==2024.8.
+    # uv splits -r paths on spaces (#6503, #10722, #11012). Mirrors uv_safe_path in uv_path_safety.py.
     function Get-UvSafeRequirementsPath {
         param([Parameter(Mandatory = $true)][string]$Path)
         if (-not $Path.Contains(" ")) { return @{ Path = $Path; Temporary = $false } }
@@ -10232,6 +10233,7 @@ print(*pair)
             $_pinVisionSpec = $script:Cu130NewInstallVisionSpec
             substep "cu130 + Python 3.13: installing torch 2.14, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
+        # Torch goes first: `uv pip install unsloth --torch-backend=cpu` resolves to the old unsloth==2024.8.
         if ($SkipTorch) {
             if ($TauriMode) {
                 substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "Yellow"
