@@ -32,6 +32,17 @@ function mediaDuration(blob: Blob): Promise<number | null> {
   });
 }
 
+async function secondsOf(blob: Blob): Promise<number | null> {
+  // The server keeps WAV files, whose header names its bytes per second: no media element needed.
+  const head = new DataView(await blob.slice(0, 32).arrayBuffer());
+  const wav =
+    head.byteLength === 32 &&
+    head.getUint32(0) === 0x52494646 && // "RIFF"
+    head.getUint32(12) === 0x666d7420; // "fmt "
+  const bytesPerSecond = wav ? head.getUint32(28, true) : 0;
+  return bytesPerSecond > 0 ? blob.size / bytesPerSecond : mediaDuration(blob);
+}
+
 /** `serverPeaks` draws a recording too long to decode here; `blob` is null when it was too large to fetch. */
 export async function decodePeaks(
   blob: Blob | null,
@@ -39,7 +50,7 @@ export async function decodePeaks(
 ): Promise<DecodedAudio> {
   const tooLarge = !blob || blob.size > DECODE_MAX_BYTES;
   if (tooLarge || (serverPeaks && blob.size > PROBE_MIN_BYTES)) {
-    const durationS = blob && (await mediaDuration(blob));
+    const durationS = blob && (await secondsOf(blob));
     const seconds = durationS ?? (blob?.size ?? 0) / UNKNOWN_BYTES_PER_SECOND;
     if (tooLarge || seconds > DECODE_MAX_SECONDS) {
       const peaks = await serverPeaks?.().catch(() => null);

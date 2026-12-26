@@ -100,6 +100,22 @@ test("a long recording is never decoded in the page, however small its file", as
   assert.deepEqual([unfetched.decodes, unfetched.peaks], [0, [0.25, 1]]);
 });
 
+test("a WAV tells its length by its header, without a media element", async () => {
+  const wav = (bytesPerSecond: number) => {
+    const bytes = new Uint8Array(2 * MB);
+    bytes.set(new TextEncoder().encode("RIFF____WAVEfmt "));
+    new DataView(bytes.buffer).setUint32(28, bytesPerSecond, true);
+    return new Blob([bytes]);
+  };
+  for (const [bytesPerSecond, decoded] of [[192_000, 1], [2_000, 0]] as const) {
+    probes = 0;
+    decodes = 0;
+    const { durationS } = await decode.decodePeaks(wav(bytesPerSecond), server);
+    assert.deepEqual([probes, decodes], [0, decoded]);
+    if (!decoded) assert.equal(durationS, (2 * MB) / 2_000);
+  }
+});
+
 test("without bars from the server the player stays, with its flat placeholder", async () => {
   const failed = await run(2 * MB, 3600, () => Promise.reject(new Error("404")));
   assert.deepEqual([failed.peaks, failed.durationS, failed.decodes], [null, 3600, 0]);
