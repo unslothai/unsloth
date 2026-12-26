@@ -101,6 +101,10 @@ export function useTouchRange(onValue: (value: number) => void) {
       waiting.current = event.pointerType === "touch" ? {} : null;
       slide.onPointerDown(event);
     },
+    // React put the range back to its value, so a finger that returns there reports nothing.
+    onTouchMove: () => {
+      if (waiting.current) waiting.current = {};
+    },
     onTouchEnd: finish,
     onTouchCancel: finish,
     onChange: (event: ChangeEvent<HTMLInputElement>) => {

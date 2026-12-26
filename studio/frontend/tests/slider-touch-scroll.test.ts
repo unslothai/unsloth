@@ -206,6 +206,27 @@ test("a native range waits for the same decision", async () => {
   assert.deepEqual(tapped.said, ["#b81717"]);
 });
 
+test("a native range keeps its value when the finger comes back to it", async () => {
+  const slideTo = async (hue: Mounted, x: number, value?: number) => {
+    await send(hue, "Move", x, 300);
+    hue.root().onTouchMove?.();
+    if (value !== undefined) hue.root().onChange({ currentTarget: { value: String(value) } });
+  };
+  const returned = await mountHue();
+  await send(returned, "Down", 90, 300);
+  await slideTo(returned, 99, 120);
+  await slideTo(returned, 90);
+  await send(returned, "Up", 90, 300);
+  assert.deepEqual(returned.said, []);
+
+  const away = await mountHue();
+  await send(away, "Down", 90, 300);
+  await slideTo(away, 95, 120);
+  await slideTo(away, 99, 0);
+  await send(away, "Up", 99, 300);
+  assert.deepEqual(away.said, ["#b81717"]);
+});
+
 test("a second finger that scrolls does not disturb the one that drags", async () => {
   const slider = await mountSlider();
   await send(slider, "Down", 50, 300);
