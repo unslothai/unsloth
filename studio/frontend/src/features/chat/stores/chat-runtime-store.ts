@@ -8483,7 +8483,6 @@ function applyRememberedModelPills(state: ChatRuntimeStore, keepConnectionTools 
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
-    // The connection already resolved its own tool defaults. Only Apps still needs replay.
     if (keepConnectionTools && key !== "mcpEnabledForChat") continue;
     if (appSelectionOwnsPill(state, key) || temporaryChatHoldsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
