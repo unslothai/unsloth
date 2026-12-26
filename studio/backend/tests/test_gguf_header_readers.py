@@ -139,6 +139,19 @@ def test_a_damaged_length_reads_as_unreadable(tmp_path):
     assert engram_tables._ple_table_type(table) is None
 
 
+@pytest.mark.parametrize("at", [8, 16])
+def test_an_impossible_count_reads_as_unreadable(tmp_path, at):
+    """The rest of the file is zeros, which parse as entries, so a walk without a bound runs on and on."""
+    data = bytearray(_gguf(tensors = (TENSOR,)) + bytes(1 << 16))
+    data[at : at + 8] = struct.pack("<Q", (1 << 20) + 1)
+    path = _file(tmp_path, bytes(data))
+    with open(path, "rb") as f:
+        tensors, kvs = gm.read_gguf_counts(f)
+        with pytest.raises(ValueError, match = "GGUF with 1048577"):
+            next(gm.iter_gguf_kv(f, kvs) if at == 16 else gm.iter_gguf_tensors(f, tensors))
+    assert gm._gguf_shard_has_named_tensor(path, "token_embd.weight") is None
+
+
 def test_the_shared_memo_keeps_readers_and_keys_apart_until_the_file_changes(tmp_path):
     def data(size: int) -> bytes:
         return _gguf(

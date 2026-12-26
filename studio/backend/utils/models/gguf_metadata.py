@@ -447,6 +447,10 @@ def _skip_gguf_value(f, vtype: int) -> bool:
     return True
 
 
+# GGUF v1 and big-endian files read as larger counts than this.
+_MAX_COUNT = 1 << 20
+
+
 def _unpack(f, fmt: str) -> tuple:
     size = struct.calcsize(fmt)
     data = f.read(size)
@@ -479,6 +483,8 @@ def read_gguf_int(f, vtype: int) -> int:
 
 def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
     """Yield ``(key, value type)`` with ``f`` at the value. A value the caller leaves unread is skipped; one it starts it must read whole."""
+    if kv_count > _MAX_COUNT:
+        raise ValueError(f"GGUF with {kv_count} key/value pairs")
     for _ in range(kv_count):
         key = read_gguf_string(f, 1 << 20).decode("utf-8", "replace")
         (vtype,) = _unpack(f, "<I")
@@ -490,6 +496,8 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
 
 def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
     """Yield ``(name, dims, ggml type)`` from the tensor table, which follows the key/value pairs."""
+    if tensor_count > _MAX_COUNT:
+        raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
         name = read_gguf_string(f, 1 << 20)
         (n_dims,) = _unpack(f, "<I")
