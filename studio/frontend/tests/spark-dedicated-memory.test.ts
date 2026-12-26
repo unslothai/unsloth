@@ -78,14 +78,17 @@ test("a 38 GB quant fits, and a load Windows cannot back is still marked", () =>
   assert.equal(before.unifiedLoadBudgetGb, 22.25);
   assert.equal(fitOf(before, 38e9 / GiB), "marginal");
   const gpu = gpuOf(spark, ram);
-  assert.equal(gpu.unifiedLoadBudgetGb, 46.75);
+  assert.equal(gpu.unifiedLoadBudgetGb, 46);
+  assert.equal(gpu.unifiedLoadCeilingGb, 46.75);
   assert.equal(fitOf(gpu, 38e9 / GiB), "fits");
   assert.equal(fitOf(gpu, 60), "marginal");
 });
 
-test("a loaded model is credited, so the icons stay as they were", () => {
+test("a loaded model is credited only when the load replaces it", () => {
   const loaded = gpuOf({ ...spark, vram_used_gb: 40.96, vram_free_gb: 6 }, ram);
-  assert.equal(loaded.unifiedLoadBudgetGb, 46.75);
+  assert.equal(loaded.unifiedLoadCeilingGb, 46.75);
+  assert.equal(loaded.unifiedLoadBudgetGb, 6);
+  assert.equal(fitOf(loaded, 30), "marginal");
 });
 
 test("an unread card falls back to the dedicated memory and the free RAM", () => {

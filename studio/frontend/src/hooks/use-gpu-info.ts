@@ -134,22 +134,23 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-function dedicatedPoolCeilingGb(devices: readonly GpuDevice[]): number | null {
-  let ceilingGb = 0;
+function dedicatedPoolFreeGb(devices: readonly GpuDevice[], afterUnload: boolean): number | null {
+  let poolGb = 0;
   for (const device of devices) {
     const freeGb = finiteNonNegative(device.vram_free_gb);
     const usedGb = finiteNonNegative(device.vram_used_gb);
     if (device.vram_dedicated_gb == null || freeGb === null || usedGb === null) return null;
-    ceilingGb += freeGb + usedGb;
+    poolGb += afterUnload ? freeGb + usedGb : freeGb;
   }
-  return ceilingGb;
+  return poolGb;
 }
 
-/** vram_used_gb is system-wide on shared pools, so no unload is credited. */
+/** vram_used_gb is system-wide on shared pools, so only a dedicated part credits an unload. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
   devices: readonly GpuDevice[],
+  afterUnload: boolean,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
@@ -158,7 +159,7 @@ function sharedPoolLoadBudgetGb(
   );
   const usableGb = Math.min(
     totals.total,
-    dedicatedPoolCeilingGb(devices) ?? totals.total,
+    dedicatedPoolFreeGb(devices, afterUnload) ?? totals.total,
     totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
   );
   return Math.max(0, Math.floor(usableGb * 4) / 4);
@@ -272,7 +273,7 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable)
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
   // Use raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
