@@ -226,22 +226,21 @@ def test_a_plan_made_beside_a_loaded_model(monkeypatch, base, training, resident
     full, hosted = _plan(monkeypatch, base, allow_device_probe = not training)
     if training:
         assert full and not hosted and not reads
-    elif base == WAN_5B and mode == "always":
-        # Offloaded beside the kept model, Wan 2.2 5B needs the full-size files.
-        assert full and not hosted
     else:
         assert (full, hosted) == (set(), {"int8"})
 
 
-def test_a_lora_still_gets_the_full_size_denoiser(monkeypatch):
+@pytest.mark.parametrize("base", BASES)
+def test_a_lora_still_gets_the_full_size_denoiser(monkeypatch, base):
     monkeypatch.setattr(V.video_lora, "load_refusal", lambda *a, **k: None)
-    dense, hosted, _ = _load(monkeypatch, LTX, loras = [{"id": "a", "weight": 1.0}])
+    dense, hosted, _ = _load(monkeypatch, base, loras = [{"id": "a", "weight": 1.0}])
     assert (dense, hosted) == (True, [])
 
 
-def test_an_offline_load_without_the_hosted_file_reads_the_full_size_one(monkeypatch):
+@pytest.mark.parametrize("base", BASES)
+def test_an_offline_load_without_the_hosted_file_reads_the_full_size_one(monkeypatch, base):
     monkeypatch.setattr(V.VideoBackend, "_denoiser_prequant_verified", lambda *a, **k: False)
-    dense, hosted, kwargs = _load(monkeypatch, LTX, local_files_only = True)
+    dense, hosted, kwargs = _load(monkeypatch, base, local_files_only = True)
     assert (dense, hosted) == (True, [])
     assert kwargs["_video_native_hosted_planned"] is None
 
@@ -280,5 +279,5 @@ def test_the_load_opens_what_was_ordered(monkeypatch, fake_runtime, base, gib, c
     V.VideoBackend().load_pipeline(**{k: v for k, v in kwargs.items() if k != "_load_token"})
     opened["hosted"] = opened["hosted"] or bool(spy.seeded)
     assert opened == {"full": full, "hosted": hosted == ["int8"]}
-    # An offloaded Wan 2.2 5B cannot run its hosted file; a card that holds bf16 keeps it.
-    assert full is (base == WAN_5B and gib != 24)
+    # A card that holds the 16-bit Wan 2.2 5B keeps it.
+    assert full is (base == WAN_5B and gib > 24)
