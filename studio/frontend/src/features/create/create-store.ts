@@ -45,7 +45,7 @@ export const useCreateView = create<CreateView>()(
       tileHeight: TILE_HEIGHT.initial,
       setTileHeight: (tileHeight) => set({ tileHeight }),
       panelOpen: false,
-      setPanelOpen: (panelOpen) => set({ panelOpen, advancedOpen: false }),
+      setPanelOpen: (panelOpen) => set({ panelOpen }),
       advancedOpen: false,
       setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
       everything: false,
@@ -78,9 +78,16 @@ export const useCreateView = create<CreateView>()(
         ...(stored as CreateView),
         tileHeight: TILE_HEIGHT.initial,
       }),
-      partialize: ({ tileHeight, panelOpen, stacked, everything }) => ({
+      partialize: ({
         tileHeight,
         panelOpen,
+        advancedOpen,
+        stacked,
+        everything,
+      }) => ({
+        tileHeight,
+        panelOpen,
+        advancedOpen,
         stacked,
         everything,
       }),

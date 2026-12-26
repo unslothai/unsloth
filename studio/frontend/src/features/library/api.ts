@@ -45,7 +45,6 @@ export interface LibraryMedia {
   height: number | null;
   durationS: number | null;
   prompt: string;
-  /** `prompt` is shortened to fit a tile: use `fullPrompt`. */
   promptCut?: boolean;
   draft?: boolean;
   orderAt?: number | null;

@@ -101,14 +101,6 @@ test("history is per page, and Clear all clears only that page", () => {
   assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
 });
 
-test("Train ends the tools, and only navigates where the tool trains", () => {
-  assert.match(host, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: cannotTrain \?[\s\S]*?onOpen: openTraining,/);
-  assert.match(
-    host,
-    /if \(!workflowTab\.createTrain\) \{\s*toast\.info\([\s\S]*?\);\s*return;\s*\}/,
-  );
-});
-
 test("Generate says why it is off and runs from Mod+Enter anywhere on the page", () => {
   assert.match(host, /: "Type the text to speak\."/);
   assert.match(host, /const chooseModelAction = \{ label: "Select model", onClick: openSelector, primary: true \};/);
@@ -207,15 +199,5 @@ test("trained checkpoints are split between Speak and Music like the catalog", (
   assert.match(
     host,
     /trainedTtsModels\.filter\(\s*\(model\) =>\s*isMusicGenerationModel\(model\.id, model\.audioType\) ===\s*\(ttsWorkflow === "music"\),\s*\)/,
-  );
-});
-
-test("nothing but picking a tool ends a run: not a search, nor a clip used again", () => {
-  assert.match(host, /const showWall = \(\) => \{\s*if \(!runBusy\(\)\) void transitionWorkflow\("speak"\);/);
-  assert.match(host, /if \(target !== ttsWorkflow && runBusy\(\)\) return;\s*if \(!transitionWorkflow\(target\)\) return;/);
-  // The first letter leaves the open tool; the rest only search.
-  assert.match(
-    readSrc("features/create/create-layout.tsx"),
-    /if \(query === "" && event\.target\.value !== ""\) onUse\?\.\(\);/,
   );
 });

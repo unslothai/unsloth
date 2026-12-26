@@ -5,7 +5,6 @@ import { useEffect } from "react";
 
 const MARK = "data-over-pictures";
 
-/** On the page, not a panel: menus open outside it. create.css thickens their glass by this. */
 export function useOverPictures(active: boolean): void {
   useEffect(() => {
     if (!active) return;

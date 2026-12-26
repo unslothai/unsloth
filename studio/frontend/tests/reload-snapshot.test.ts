@@ -52,7 +52,6 @@ test("scoped readiness still emits the reload snapshot event", () => {
   }
 });
 
-
 type Listener = (event: Record<string, unknown>) => void;
 
 interface ElementSpec {

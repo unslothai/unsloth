@@ -163,7 +163,6 @@ export function editRequest(
     seed_is_random: true,
     source_image_id: ask.galleryId,
     live_preview: true,
-    // The model gets the words as sent: a rewrite could lose a colour, a mark or a pin they name.
     ...(remote || (model.kind === "loaded" && model.status.supports_prompt_upsampler) ? { enhance_prompt: false } : {}),
     ...(remote ? { steps: remote.defaults.steps, guidance: remote.defaults.guidance } : {}),
     ...(model.kind === "connected" ? { provider_id: model.source.provider_id, model: model.source.id } : {}),

@@ -231,7 +231,6 @@ test("a slider only shows for a bounded number with a default", () => {
     { name: "flag", type: "bool", default: false },
   ]);
   assert.equal(audioOptionUsesSlider(steps), true);
-  // No default: a number box with "Auto", not a slider resting at its minimum.
   assert.equal(audioOptionUsesSlider(guidance), false);
   assert.equal(audioOptionUsesSlider(free), false);
   assert.equal(audioOptionUsesSlider(flag), false);

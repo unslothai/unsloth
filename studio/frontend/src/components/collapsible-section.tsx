@@ -71,16 +71,13 @@ export function CollapsibleSection({
   onOpenChange,
 }: {
   label: string;
-  /** Saved open state is filed under this, so it survives a language change. */
   stateKey?: string;
-  /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
   labelHref?: string;
   headerAction?: ReactNode;
   onLabelClick?: () => void;
   children?: ReactNode;
   defaultOpen?: boolean;
   first?: boolean;
-  /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
   reveal?: boolean;
   onRevealed?: () => void;
   keepMounted?: boolean;
@@ -114,7 +111,6 @@ export function CollapsibleSection({
 
   const headerClasses = cn(
     "flex w-full items-center justify-between text-ui-12 font-medium normal-case tracking-[0.04em] text-nav-fg-muted transition-colors focus-visible:outline-none focus-visible:ring-0",
-    // pt-2 centers the first label on the sidebar's New chat row.
     first ? "pt-2 pb-5" : "py-5",
   );
 

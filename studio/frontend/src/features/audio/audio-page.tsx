@@ -777,7 +777,6 @@ export function AudioPage({
   );
   // A refused request stays pending (the commit clears it) and is retried when busy settles.
   useEffect(() => {
-    // Switching would stop the run.
     if (!active || requestedWorkflow === null || busy === "generating") return;
     transitionWorkflow(requestedWorkflow);
   }, [active, busy, requestedWorkflow, transitionWorkflow]);
@@ -1831,7 +1830,6 @@ export function AudioPage({
     );
     void navigateSelf({ to: "/studio" });
   };
-  // Edit has nothing to type in before a recording is there.
   const editing = useAudioEditStore((s) => s.source !== null);
   const stageShown = pageWorkflow !== "speak" && pageWorkflow !== "music";
   const showWall = () => {
@@ -1840,7 +1838,6 @@ export function AudioPage({
   const cloneText = useAudioCloneStore((s) => s.text);
   const setCloneText = useAudioCloneStore((s) => s.setText);
   const described = ttsWorkflow === "music";
-  // Sound effects and edits have a box of their own.
   const musicDraft = described && (music.rule?.id === "sfx" || music.rule?.id === "edit") ? music.rule.id : null;
   const [ideasPrompt, setIdeasPrompt] = musicDraft
     ? ([music[musicDraft].prompt, (text: string) => useAudioMusicStore.getState().patchDraft(musicDraft, { prompt: text })] as const)
@@ -1931,7 +1928,6 @@ export function AudioPage({
       hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
       catalog={AUDIO_CATALOG}
       cpuLoad={audioDevice === "cpu"}
-      // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
       communityModelPolicy="search-only"
       hubCapability="audio"
       placeholder="Select model"

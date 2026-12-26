@@ -299,6 +299,8 @@ def _starter(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
         out["workflow"] = workflow
     if entry.get("needsImage") is True:
         out["needsImage"] = True
+    if note := _text(entry.get("note"), 60):
+        out["note"] = note
     return {**out, **_size(entry)}
 
 

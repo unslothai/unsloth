@@ -1063,7 +1063,6 @@ test("deleting the audio.cpp package forgets the folders remembered from it", ()
   );
 });
 
-
 test("Eject is offered only for a resident Transcribe model, and never while loading or unloading", () => {
   const idle = { busy: null, hasValue: true, showLastPageModel: false } as const;
   assert.equal(audioEjectAvailable({ ...idle, mode: "transcribe", sttReady: true }), true);

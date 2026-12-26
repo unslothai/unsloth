@@ -101,9 +101,7 @@ export function usePromptIdeas({
   kind: IdeaKind | "audio" | "music";
   active: boolean;
   generating: boolean;
-  /** Names the box `prompt` is, where a page has one for every tool. */
   tool?: string;
-  /** Nothing else says what to make, so Surprise me may choose it too. */
   subject?: boolean;
   prompt: string;
   setPrompt: (prompt: string) => void;
@@ -113,7 +111,6 @@ export function usePromptIdeas({
   const [picked, setPicked] = useState<string | null>(null);
   const [written, setWritten] = useState<Written | null>(null);
   const run = useRef<AbortController | null>(null);
-  // Everything put in the box here: streamed text can render after more has been sent.
   const mine = useRef(new Set([prompt]));
 
   const open = active && view !== null;
@@ -794,7 +791,6 @@ export function IdeasButton({
   useEffect(() => {
     if (open && !managing) void loadSaved();
   }, [open, managing, loadSaved]);
-  // The card just clicked is gone, and focus with it.
   useEffect(() => {
     if (view !== null && view !== "home") back.current?.focus();
   }, [view]);

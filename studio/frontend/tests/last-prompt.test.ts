@@ -103,4 +103,3 @@ test("the same account signing in again keeps its prompts", async () => {
     assert.equal(readLastPrompt("video"), "alice's clip");
   });
 });
-

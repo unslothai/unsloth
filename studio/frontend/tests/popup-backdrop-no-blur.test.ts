@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // Popups dim what is behind them but never blur it, including the titlebar layer that repeats the backdrop.
-// The one exception is an open picture in light mode, whose pale veil is slightly soft (index.css).
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";

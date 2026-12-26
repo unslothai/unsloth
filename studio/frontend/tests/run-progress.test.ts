@@ -29,7 +29,6 @@ test("the image and video pages render for a run's first preview, not for every 
   for (const page of ["images/images-page.tsx", "video/video-page.tsx"]) {
     const source = readFileSync(new URL(`../src/features/${page}`, import.meta.url), "utf8");
     assert.ok(!/\[genStep, setGenStep\] = useState/.test(source), page);
-    // Only the wall, the stop ring and the stage follow the steps; the page itself reads no more than this.
     const body = source.slice(source.search(/export (default )?function (Images|Video)Page/));
     const reads = body.match(/useRunProgress\([^)]*\)/g) ?? [];
     assert.ok(reads.every((read) => read === "useRunProgress(genProgress, hasStepPreview)"), `${page}: ${reads}`);

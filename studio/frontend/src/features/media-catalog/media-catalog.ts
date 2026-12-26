@@ -83,11 +83,11 @@ export interface StarterEntry {
   files: StarterFile[];
   workflow?: "create" | "edit" | "transform" | "inpaint" | "extend" | "upscale" | "reference";
   needsImage?: boolean;
+  note?: string;
   width?: number;
   height?: number;
 }
 
-/** One built-in row of the server's list; the first match wins. */
 export interface RecipeRow {
   match: string;
   steps: number;

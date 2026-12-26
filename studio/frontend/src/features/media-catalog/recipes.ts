@@ -159,7 +159,6 @@ export function isGuessedImageRecipe(
   );
 }
 
-/** The text-to-image size a pick of this key starts at, or null to keep the current size. */
 export function defaultSizeFor(repoId: string): Size | null {
   const id = modelPathIdentity(repoId).toLowerCase();
   const sizes =

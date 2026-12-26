@@ -74,7 +74,6 @@ function connectedWriters(
           id: buildExternalModelId(p.id, model),
           name: model,
           provider: p.name,
-          // null: a server of your own does not say.
           sees: vision !== false,
         };
       }),

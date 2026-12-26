@@ -7,7 +7,6 @@ import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch } from "@/features/auth";
 import { toast } from "@/lib/toast";
 
-/** What the user did with an example. Kept on the server with the account, like the favorites it sits beside. */
 export type ExampleMark = "starred" | "removed";
 export type ExampleMarks = Readonly<Record<string, ExampleMark>>;
 
@@ -47,7 +46,6 @@ export function loadExampleMarks(): Promise<void> {
       if (asked === session && waiting === 0)
         useExampleMarks.setState({ marks });
     })
-    // The examples show without their stars; the next visit asks again.
     .catch(() => {
       if (asked === session) loading = null;
     })

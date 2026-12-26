@@ -87,7 +87,6 @@
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--to) - var(--wide)) / 2);
 }
-/* Chat's soft shadow in light. In dark that is page-colored, and would smudge the pictures: an edge instead. */
 .dark .create-dock {
   --composer-shadow: 0 0 0 1px
     color-mix(in srgb, var(--foreground) 9%, transparent);
@@ -95,7 +94,6 @@
 
 .create-rail-clear {
   --dock: calc(140px * var(--ui-space-scale, 1));
-  /* The space left above, so it sits in the middle of the page; more only to clear the prompt bar. */
   bottom: clamp(
     var(--create-top),
     var(--create-top) +
@@ -113,7 +111,6 @@
     color-mix(in srgb, var(--foreground) 5%, transparent), 0 2px 8px -2px
     rgb(0 0 0 / 0.16);
 }
-/* Over pictures the tools are glass. On a plain page glass only turned darker, so there they match the prompt bar. */
 [data-filled] .create-rail-over {
   --tint: 42%;
   background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
@@ -145,14 +142,12 @@
     padding-inline: 0;
   }
 }
-/* Too narrow for one row: the choices get their own, so none is cut off. */
 @container composer (width < 22rem) {
   .create-chips:has(> button:nth-of-type(3)) {
     flex-basis: 100%;
   }
 }
 @container composer (width < 30rem) {
-  /* First after the +, so it is in sight before the row scrolls. */
   .create-chips > button:first-of-type {
     order: -2;
   }
@@ -396,7 +391,6 @@ html.force-reduced-motion
   }
 }
 
-/* Glass is tuned to the wallpaper. Here pictures scroll behind it, so it needs more body to stay readable. */
 html[data-glass][data-over-pictures] {
   --glass-composer-floor: 76%;
   --glass-menu-floor: 84%;
@@ -433,7 +427,6 @@ html[data-glass][data-glass-menus][data-glass-plain][data-over-pictures]:not(
     transparent
   );
 }
-/* Plain glass is the color of the page, so on it the tools lost their shape: a small lift in tone and a faint line. */
 html[data-glass] .create-pane.create-pane.create-pane.create-pane.create-pane {
   --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 4%);
   background-color: color-mix(
@@ -480,7 +473,6 @@ html[data-glass] .create-select-bar.create-select-bar.create-select-bar {
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
-/* The model name sits in a glass bar already: a second pane would stand out from the choices beside it. */
 html[data-glass]
   [data-wallpaper-route="page"]
   .create-composer.create-composer.create-composer.create-composer

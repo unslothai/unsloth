@@ -113,7 +113,6 @@ test("Surprise me never writes over what the user typed", () => {
   assert.equal(madeUp(`${SUBJECTS[0]}, at noon`, groups), false);
   assert.equal(madeUp("cinematic film still, neon glow", groups), true);
   assert.equal(new Set(SUBJECTS).size, SUBJECTS.length);
-  // Commas part the pieces of a prompt.
   for (const subject of SUBJECTS) assert.match(subject, /^[A-Z][^,.;]+$/);
 });
 

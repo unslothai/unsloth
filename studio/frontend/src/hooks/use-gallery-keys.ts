@@ -9,7 +9,6 @@ const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=listbox]"
 
 export interface GalleryKeyActions {
   step: (delta: 1 | -1) => void;
-  /** To the row above or below. False leaves the key to scrolling. */
   row: (delta: 1 | -1) => boolean;
   remove: () => void;
   escape: () => boolean;

@@ -950,7 +950,6 @@ function GenerateProgressStatus({
 }
 
 
-/** The wall follows the run itself, so a step redraws the wall and not the page. */
 function RunWall({
   progress,
   waiting,
@@ -959,7 +958,6 @@ function RunWall({
   ...wall
 }: {
   progress: RunProgress<DiffusionGenerateProgress>;
-  /** Pictures the running batch was asked for; 0 between runs. */
   waiting: number;
   ratio: number;
   preview: boolean;
@@ -1730,7 +1728,8 @@ export function ImagesPage({
     () =>
       connectionsEnabled
         ? [
-            ...connectedImageModels.map((m) => ({
+            ...connectedImageModels.map((m, order) => ({
+              order,
               id: connectedModelId(m),
               name: m.label,
               description: m.remote ? `Runs on ${m.provider_name}` : m.note,
@@ -1969,7 +1968,6 @@ export function ImagesPage({
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
-  // What the draft was drawn from: a second rewrite would ask for a different picture.
   const exactCaption = useRef<string | null>(null);
   const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
   const oversizedLoadOnce = useRef(false);
@@ -2274,7 +2272,6 @@ export function ImagesPage({
   );
   const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
     shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
-  // The user's own size for the model stands. Next is what this computer starts at, then what the model is known for.
   const ownStartSize = shownSettings?.start.source === "saved";
   const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const known = startWidth && startHeight ? { width: startWidth, height: startHeight } : null;
@@ -5894,7 +5891,6 @@ export function ImagesPage({
         ? draftSettings({ width: w, height: h, steps, guidance: effectiveGuidance }, sizeLimits)
         : null;
 
-    // One run's request; Generate sends them here one by one, Queue hands them all to the server queue.
     const requestFor = (i: number): DiffusionGenerateRequest => {
       const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
       return compareRequest(compare, i, baseSeed, {
@@ -5986,7 +5982,6 @@ export function ImagesPage({
     runToken.current += 1;
     runTarget.current = external ? "connection" : undefined;
     let pollInFlight = false;
-    // As the response does at the end: the first image of the batch is the one on the stage.
     const watchFinished = createFinishedImageWatch(showFinished);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
@@ -6022,7 +6017,6 @@ export function ImagesPage({
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
-    // The wall refreshes itself once everything is done; between runs it has to be told.
     const showOnWall = () => {
       if (runsLeft > 0) void useLibraryStore.getState().refresh();
     };
@@ -6896,9 +6890,7 @@ export function ImagesPage({
       .catch(() => toast.error("Could not read the image"))
       .finally(() => setOpeningPicture(false));
   };
-  // A tool opened before the gallery has loaded still works on the picture the stage then shows.
   const pictureAwaited = useRef(false);
-  // With no pictures yet it starts on an example.
   const [stageExample, setStageExample] = useState<{ id: string; dataUrl: string } | null>(null);
   const { loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
@@ -6915,7 +6907,6 @@ export function ImagesPage({
     else workOnExample(keptExamples(IMAGE_EXAMPLES)[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stagePicture, noPictures, workflow]);
-  // Deleted or archived from the open viewer: the tool moves on to the picture the stage shows next.
   const shelved = useLibraryStore((s) => {
     const ids = [initSourceId, olderVersion?.id].filter(Boolean).map((id) => `image:${id}`);
     return ids.length > 0 && s.items.some((item) => item.archived && ids.includes(item.id));
@@ -6925,7 +6916,6 @@ export function ImagesPage({
   useEffect(() => {
     const before = lastWatched.current;
     lastWatched.current = { watched, shelved };
-    // One that was archived already may still be worked on.
     if (!shelved || before.shelved || before.watched !== watched) return;
     setOlderVersion(null);
     if (initSourceId === null) return;
@@ -6953,7 +6943,6 @@ export function ImagesPage({
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
   const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
-  // Pictures of the user's own take an example's place rather than join it.
   const takesMoreImages = usesExtras && !onExample && referenceImages.length < maxExtras;
   const addSource = (dataUrl: string, galleryId?: string) => {
     if (workflow === "create") applyEditSource(dataUrl, galleryId);
@@ -6999,7 +6988,6 @@ export function ImagesPage({
   });
   const removePicture = (index: number) => {
     if (index > 0) return setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
-    // The next picture takes the place of the first: without one the rest would be hidden.
     const [next, ...rest] = usesExtras ? referenceImages.filter(Boolean) : [];
     handleInitChange(next ?? null);
     if (next) setReferenceImages(rest);
@@ -7064,7 +7052,6 @@ export function ImagesPage({
     const subject = typed || "Your subject";
     latestIdeas.current.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
     if (use === "prompt") applyDimensions(w, h);
-    // Once the viewer has gone and given focus back.
     setTimeout(() => {
       const box = document.querySelector<HTMLTextAreaElement>('[data-testid="images-composer"] textarea');
       box?.focus();
@@ -7132,9 +7119,7 @@ export function ImagesPage({
       return;
     }
     if (generateButton.disabled) return;
-    // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
     if (generateButton.action === "queue") return void handleQueue();
-    // Extend prepares its picture before the page turns busy.
     if (starting.current) return;
     starting.current = true;
     startedAt.current = performance.now();
@@ -7166,7 +7151,6 @@ export function ImagesPage({
     setUpscaleModel(null);
     setSteps(full.steps);
     setGuidance(image.guidance);
-    // One draft makes one picture, however many the form asks for.
     setEnhanceQueued({ count, batchSize: pickedBatchSize });
     setCount(1);
     setBatchSize(1);
@@ -7518,7 +7502,7 @@ export function ImagesPage({
                 }
                 empty={
                   busy === "generating" || !settingUp ? null : (
-                    <div className="flex justify-center pt-12 text-center">
+                    <div className="flex justify-center pt-12 text-center sm:px-[calc(76px*var(--ui-space-scale,1))]">
                       <StarterGallery scope="image" host={hostClass} onStart={handleStarter} />
                     </div>
                   )

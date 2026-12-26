@@ -329,7 +329,6 @@ function openOnRightClick(
     });
 }
 
-/** Level with the edit icon, and as far from its own side. */
 function VersionCount({
   count,
   className,
@@ -533,7 +532,6 @@ const WallTile = memo(function WallTile({
 
 const WAITING = [1, 16 / 9, 2 / 3, 1, 4 / 3, 1, 3 / 4, 16 / 9, 1, 4 / 3];
 
-/** Shows only when the files take a moment. */
 function WaitingTiles({ width, height }: { width: number; height: number }) {
   return (
     <div aria-hidden="true" className="create-wait relative">
@@ -744,7 +742,6 @@ export function MediaWall({
     if (!element || !active) return;
     element.scrollTop = scrollTop.current;
     const measure = () => {
-      // The pictures end level with the prompt bar whether or not a scrollbar takes room.
       element.style.setProperty(
         "--scrollbar",
         `${element.offsetWidth - element.clientWidth}px`,
@@ -872,7 +869,6 @@ export function MediaWall({
 
   const dragged = useRef<string | null>(null);
   const [cue, setCue] = useState<{ id: string; after: boolean } | null>(null);
-  // Each kind keeps its own order, so a mixed wall has no single place to drop on.
   const sortable = useMemo(
     () => new Set(order.map(wallMedia)).size === 1,
     [order],
@@ -927,14 +923,12 @@ export function MediaWall({
   const query = useCreateView((s) => s.query);
   const narrowed = starred || origin !== "all" || query.trim() !== "";
   const shown = narrowed ? [] : pending;
-  // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
   const { marks, loaded: marked } = useLoadedExampleMarks(Boolean(examples));
   const removed = Object.keys(marks).filter((id) => marks[id] === "removed");
   const none = items.length === 0;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
-    // Never while the user's own, or what they did with these, is still loading.
     if (!examples || !marked || status !== "ready") return;
     const kept = examples.filter(({ id }) => marks[id] !== "removed");
     const plain = origin === "all" && query.trim() === "";
@@ -976,7 +970,6 @@ export function MediaWall({
       ...items.map(wallRatio),
       ...(offered ?? []).map(({ size: [w, h] }) => w / h),
     ];
-    // Only the examples are known to be enough to fill their rows. A little smaller, so all of them fit a laptop.
     return offered && items.length === 0 && !starred
       ? balancedRows(all, view.width, height * 0.9, GAP)
       : justifiedRows(all, view.width, height, GAP);
@@ -990,7 +983,6 @@ export function MediaWall({
   const filled = active && !nothing && !waiting;
   useLayoutEffect(() => {
     if (!filled) return;
-    // The tools turn to glass only over pictures. On the page they share, so no style has to look around.
     const page = scroller.current?.closest("[data-media-rail-root]");
     page?.setAttribute("data-filled", "");
     return () => page?.removeAttribute("data-filled");
@@ -1010,7 +1002,6 @@ export function MediaWall({
         }}
         className={cn(
           "hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-[calc(var(--create-edge)-var(--scrollbar,0px))] mt-(--create-top) pt-1 scroll-pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)]",
-          // Pictures run under the tools; words stay clear of them.
           nothing && !waiting
             ? "pl-[calc(var(--tool-rail,0px)+var(--create-edge))]"
             : "pl-[calc(var(--wall-rail,var(--tool-rail,0px))+var(--create-edge))]",
@@ -1018,7 +1009,6 @@ export function MediaWall({
       >
         {nothing ? (
           status === "error" ? (
-            // Not the examples: it would look as if everything made here were gone.
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
               Could not load your {FILES[kind]}.
               <Button

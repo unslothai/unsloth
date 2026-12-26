@@ -174,9 +174,7 @@ export function PictureStrip({
   onExample,
 }: {
   active: boolean;
-  /** Library id of the picture in use, or the id of an example. */
   current: string | null;
-  /** Stand in while there are no pictures. */
   examples: readonly WallExample[];
   onFile: (file: File) => void;
   onPick: (item: LibraryItem) => void;

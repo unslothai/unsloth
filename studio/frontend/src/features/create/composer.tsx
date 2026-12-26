@@ -58,7 +58,6 @@ export const COMPOSER_ESTIMATE =
 export const COMPOSER_NOTE =
   "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full";
 
-/** The box to type in. Some Audio tools have other fields, such as a transcript, above it. */
 export function promptBox(
   from: HTMLElement | null,
 ): HTMLTextAreaElement | null {
@@ -162,7 +161,6 @@ export function ComposerPrompt({
   );
 }
 
-/** Example words in an empty box, around the picture they need. Follows the input; its placeholder is a space. */
 export function ComposerSlot({
   before,
   after,
@@ -209,7 +207,6 @@ export function ComposerPopover({
   button: RefObject<HTMLElement | null>;
 }) {
   const spot = useRef({
-    // What it watches, to stay clear of a bar that grows with its text.
     get contextElement() {
       return button.current?.closest(".create-composer") ?? undefined;
     },

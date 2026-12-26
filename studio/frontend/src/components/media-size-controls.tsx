@@ -35,7 +35,6 @@ export function matchAspect(
   return { key: found ? found[0] : "custom", portrait: height > width };
 }
 
-/** A width or height box: type a value, or pick one of `options` from the chevron menu. */
 export function DimensionSelect({
   label,
   value,
@@ -68,7 +67,6 @@ export function DimensionSelect({
       });
     setOpen(next);
   };
-  // Typing is held in a draft so a half-entered number is not snapped mid-keystroke.
   const [draft, setDraft] = useState(String(value));
   const [lastValue, setLastValue] = useState(value);
   if (value !== lastValue) {

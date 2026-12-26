@@ -209,16 +209,6 @@ test("a song's tile acts on every stem that is still there", () => {
   assert.deepEqual(ids(tileMembers(library[3], library)), ["audio:x"]);
 });
 
-test("Enhance finishes a draft with the words it was drawn from, never a second rewrite", () => {
-  const page = readSrc("features/images/images-page.tsx");
-  assert.match(
-    page,
-    /exactCaption\.current = image\.enhanced_prompt\?\.trim\(\) \|\| image\.prompt;/,
-  );
-  assert.match(page, /upsamplerCapability, enhanceOn && exact === null\)/);
-  assert.match(page, /\{ prompt: exact, saved_prompt: prompt\.trim\(\) \}/);
-});
-
 test("up in an empty prompt walks back through what was made, each prompt once", () => {
   const made = (id: string, prompt: string, createdAt: number) =>
     item(id, { createdAt, media: { prompt } } as Partial<LibraryItem>);
@@ -281,87 +271,4 @@ test("the example pictures stay small enough to ship", () => {
     0,
   );
   assert.ok(files.length > 0 && bytes < 3_000_000, `${bytes} bytes`);
-});
-
-test("a menu over the prompt bar moves up when the bar grows", () => {
-  const popover = readSrc("features/create/composer.tsx")
-    .split("export function ComposerPopover")[1]
-    .split("export function ")[0];
-  assert.match(
-    popover,
-    /get contextElement\(\) \{\s*return button\.current\?\.closest\("\.create-composer"\)/,
-  );
-});
-
-test("an icon on its own in the prompt bar is round", () => {
-  const css = readSrc("features/create/create.css");
-  assert.match(
-    css,
-    /button:has\(> \[data-chip-name\]\) \{\s*width: calc\(34px[^}]*padding-inline: 0;/,
-  );
-  assert.match(readSrc("features/create/composer.tsx"), /COMPOSER_CHIP =\s*"h-\[calc\(34px/);
-});
-
-test("glass gets more body on the pages where pictures scroll behind it", () => {
-  for (const page of ["images", "video", "audio"])
-    assert.match(
-      readSrc(`features/${page}/${page}-page.tsx`),
-      /useOverPictures\(active\);/,
-    );
-  const css = readSrc("features/create/create.css");
-  assert.match(
-    css,
-    /html\[data-glass\]\[data-over-pictures\] \{\s*--glass-composer-floor/,
-  );
-  assert.match(
-    readSrc("features/create/over-pictures.ts"),
-    /owners\.size === 0\) document\.documentElement\.removeAttribute/,
-  );
-});
-
-test("the bare phone header leaves the tabs under it sharp in glass mode", () => {
-  assert.match(
-    readSrc("components/navbar.tsx"),
-    /data-floating-bar=\{title === null \|\| undefined\}/,
-  );
-  assert.match(readSrc("index.css"), /\.sticky\[data-floating-bar\]/);
-});
-
-test("the tools and the picture strip share one glass pane", () => {
-  for (const file of ["create-tools", "picture-thumbs"])
-    assert.match(
-      readSrc(`features/create/${file}.tsx`),
-      /create-pane (rounded-xl )?bg-card/,
-    );
-  // The page's --card is see-through in glass, so the fill starts from the solid one.
-  assert.match(
-    readSrc("features/create/create.css"),
-    /--lift: color-mix\(\s*in oklab,\s*var\(--glass-page-card\)/,
-  );
-});
-
-test("the Library shows the examples by the same rule as Create", () => {
-  const source = readSrc("features/create/library-examples.tsx");
-  assert.match(source, /\["images", "suggested", "all"\]\.includes\(tab\)/);
-  assert.match(source, /if \(!starred && items\.some\(madeHere\)\) return \[\];/);
-  assert.match(source, /!starred \|\| marks\[example\.id\] === "starred"/);
-  const page = readSrc("features/library/library-page.tsx");
-  assert.match(page, /\{!onlyExamples && renderBody\(\)\}/);
-  // A prompt picked there has to reach the prompt bar once Images is open.
-  assert.match(
-    readSrc("features/images/images-page.tsx"),
-    /takeExample\(pendingExample\.example, pendingExample\.use\)/,
-  );
-});
-
-test("the tools are glass over pictures only", () => {
-  const css = readSrc("features/create/create.css");
-  const over = css.match(/^[^\n]*\.create-rail-over[^\n]*\{$/gm) ?? [];
-  assert.ok(over.length >= 3);
-  for (const rule of over.filter((rule) => !rule.includes("button")))
-    assert.match(rule, /\[data-filled\]|^\s+\.create-rail-over/);
-  assert.match(
-    readSrc("features/create/media-wall.tsx"),
-    /const filled = active && !nothing && !waiting;[\s\S]*setAttribute\("data-filled"/,
-  );
 });

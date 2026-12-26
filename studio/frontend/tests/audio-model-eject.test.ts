@@ -293,4 +293,3 @@ test("a transcription waiting on the aligner runs only on the model picked at cl
   assert.match(source, /const target = transcribeTarget;/);
   assert.match(source, /\|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;/);
 });
-

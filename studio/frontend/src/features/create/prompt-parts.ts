@@ -18,7 +18,6 @@ export type IdeaKind = "image" | "video" | "edit";
 export interface PromptPart {
   label: string;
   words: string;
-  /** Column and row of its picture in idea-tiles.webp. */
   tile: readonly [number, number];
   move?: string;
   icon?: IconSvgElement;
@@ -175,7 +174,6 @@ function withoutPart(prompt: string, { words }: PromptPart): string {
   if (!found) return prompt;
   const before = prompt.slice(0, found.index);
   const after = prompt.slice(found.index + found[0].length);
-  // The first part takes the comma after it along, a later one the comma before it.
   return before.trim() ? before + after : after.replace(/^[\s,.;]+/, "");
 }
 
@@ -245,11 +243,9 @@ const DOING = [
   "carrying a lantern through a snowy forest",
   "opening a door in the middle of the ocean",
 ];
-/** Any of the one can be doing any of the other. */
 export const SUBJECTS: readonly string[] = WHO.flatMap((who) =>
   DOING.map((doing) => `${who[0].toUpperCase()}${who.slice(1)} ${doing}`),
 );
-// A scene like these needs room around it.
 const TOO_CLOSE = "extreme close-up";
 
 const withoutParts = (prompt: string, groups: readonly PartGroup[]) =>
@@ -258,7 +254,6 @@ const withoutParts = (prompt: string, groups: readonly PartGroup[]) =>
     .reduce(withoutPart, prompt)
     .trim();
 
-/** Nothing here is the user's own: empty, only looks, or an earlier surprise. */
 export function madeUp(prompt: string, groups: readonly PartGroup[]): boolean {
   const bare = withoutParts(prompt, groups);
   return bare === "" || SUBJECTS.includes(bare);
@@ -282,6 +277,5 @@ export function surprise(
   );
 }
 
-/** Fields in braces are filled in, not described: loose words would break them. */
 export const takesParts = (prompt: string): boolean =>
   !prompt.trimStart().startsWith("{");

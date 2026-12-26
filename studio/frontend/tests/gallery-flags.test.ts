@@ -121,7 +121,6 @@ test("the rejection reaches the caller that queued it", async () => {
 });
 
 test("per item keys let a later change land first, one key per gallery does not", async () => {
-  // Each move is relative to the one before, so concurrent requests would reorder.
   const stamped = async (keyFor: (id: string) => string) => {
     const order: string[] = [];
     const patch = (id: string, ms: number) => async () => {
@@ -315,4 +314,3 @@ test("a manual key compares in seconds against ISO timestamps too", () => {
   ];
   assert.deepEqual(ids(sortGalleryItems(items)), ["dragged", "newer"]);
 });
-

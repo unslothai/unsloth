@@ -16,6 +16,8 @@ import {
   connectionSpeechModels,
   isDirectOpenAISpeechProvider,
   OPENAI_FALLBACK_SPEECH_MODELS,
+  speechModelAbout,
+  speechModelOrder,
 } from "../speak-connection-models";
 
 export interface SpeakConnection {
@@ -87,6 +89,8 @@ export function useSpeakConnection(active: boolean) {
               connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),
                 name: model.id,
+                description: speechModelAbout(model),
+                order: speechModelOrder(model.id),
                 providerId: c.id,
                 providerName: c.name,
                 providerType: c.providerType,

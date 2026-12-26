@@ -298,4 +298,3 @@ test("the upsampler warms only while Enhance is on and its files are ready", () 
   assert.match(page, /modelKey=\{`\$\{status\?\.repo_id \?\? ""\}\|\$\{status\?\.gguf_filename \?\? ""\}\|\$\{loadEpoch\}`\}/);
   assert.match(page, /if \(wasLoading\.current && busy !== "loading"\) setLoadEpoch/);
 });
-

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { studioPageForTask } from "../hub/lib/unsloth-support.ts";
 import {
   type HostClass,
   curatedArtifactIsOfferable,
@@ -225,6 +226,12 @@ export function starterCards(
     return option ? [{ entry, option }] : [];
   });
   return [...cards.filter((c) => c.option.downloaded), ...cards.filter((c) => !c.option.downloaded)];
+}
+
+export function hasImageModel(
+  models: readonly { task?: string | null; partial?: boolean; companion_prefetch?: boolean }[],
+): boolean {
+  return models.some((m) => !m.partial && !m.companion_prefetch && studioPageForTask(m.task) === "images");
 }
 
 export function promptAfterStarter(

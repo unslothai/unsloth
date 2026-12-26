@@ -8,17 +8,22 @@ import {
   COMPOSER_INPUT,
   ComposerChip,
   ComposerPrompt,
+  PanelGroup,
+  PanelSelect,
 } from "@/features/create";
 import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useId, useState } from "react";
+import type { ConnectionVoice } from "../api";
 import {
   COMPOSER_FIELD_INPUT,
   ComposerChips,
   ComposerField,
 } from "../components/composer-parts";
 import { Field } from "../components/field";
+import { RailAdvanced } from "../components/rail-advanced";
+import { useConnectionVoices } from "../hooks/use-connection-voices";
 import type { SpeakConnection } from "../hooks/use-speak-connection";
 import { TtsRailFields } from "./tts-workspace";
 
@@ -26,6 +31,54 @@ export function SpeakRail(
   props: Omit<ComponentProps<typeof TtsRailFields>, "musicGeneration">,
 ) {
   return <TtsRailFields {...props} musicGeneration={false} />;
+}
+
+const OTHER = "\u0000other";
+
+function VoiceField({
+  connection,
+  voices,
+  setVoice,
+}: {
+  connection: SpeakConnection;
+  voices: readonly ConnectionVoice[];
+  setVoice: (value: string) => void;
+}) {
+  const id = useId();
+  const [typing, setTyping] = useState(false);
+  const known = (voice: string) => voices.some((option) => option.id === voice);
+  if (voices.length > 0 && !typing && (!connection.voice || known(connection.voice)))
+    return (
+      <PanelSelect
+        label="Voice"
+        value={connection.voice || (known("alloy") ? "alloy" : "")}
+        placeholder="Default"
+        options={[
+          ...voices.map(
+            (voice) =>
+              [voice.id, voice.name.charAt(0).toUpperCase() + voice.name.slice(1)] as const,
+          ),
+          [OTHER, "Another voice…"],
+        ]}
+        onChange={(voice) => (voice === OTHER ? setTyping(true) : setVoice(voice))}
+      />
+    );
+  return (
+    <Field
+      label="Voice"
+      htmlFor={id}
+      hint="A voice the provider offers. Empty uses alloy."
+    >
+      <Input
+        id={id}
+        value={connection.voice}
+        autoFocus={typing}
+        onBlur={() => setTyping(false)}
+        onChange={(event) => setVoice(event.target.value)}
+        placeholder="alloy"
+      />
+    </Field>
+  );
 }
 
 export function SpeakConnectionRail({
@@ -47,8 +100,36 @@ export function SpeakConnectionRail({
   setSpeed: (value: number) => void;
   disabled: boolean;
 }) {
+  const voices = useConnectionVoices(connection.providerId, connection.model);
+  const speed = (
+    <ParamSlider
+      label="Speed"
+      value={connection.speed}
+      min={0.25}
+      max={connection.maxSpeed}
+      step={0.05}
+      onChange={setSpeed}
+      disabled={disabled}
+    />
+  );
   return (
     <>
+      <RailAdvanced>
+        <PanelGroup title="Voice">
+          <VoiceField
+            connection={connection}
+            voices={voices}
+            setVoice={setVoice}
+          />
+          {speed}
+        </PanelGroup>
+        <PanelGroup title="Runs on">
+          <p className="text-ui-12 leading-normal text-muted-foreground">
+            {connection.providerName}. Your text goes there, and it may bill
+            your account for each clip.
+          </p>
+        </PanelGroup>
+      </RailAdvanced>
       <ComposerPrompt save={{ text: prompt, kind: "audio" }}>
         <Textarea
           data-type-to-activate="prompt"
@@ -87,18 +168,11 @@ export function SpeakConnectionRail({
             />
           }
           popover={
-            <Field
-              label="Voice"
-              htmlFor="audio-connection-voice"
-              hint="A voice the provider offers. Empty uses alloy."
-            >
-              <Input
-                id="audio-connection-voice"
-                value={connection.voice}
-                onChange={(event) => setVoice(event.target.value)}
-                placeholder="alloy"
-              />
-            </Field>
+            <VoiceField
+              connection={connection}
+              voices={voices}
+              setVoice={setVoice}
+            />
           }
         >
           {connection.voice || "alloy"}
@@ -112,17 +186,7 @@ export function SpeakConnectionRail({
               className="size-4"
             />
           }
-          popover={
-            <ParamSlider
-              label="Speed"
-              value={connection.speed}
-              min={0.25}
-              max={connection.maxSpeed}
-              step={0.05}
-              onChange={setSpeed}
-              disabled={disabled}
-            />
-          }
+          popover={speed}
         >
           {`${Number(connection.speed.toFixed(2))}×`}
         </ComposerChip>

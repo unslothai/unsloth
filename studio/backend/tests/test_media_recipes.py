@@ -72,7 +72,6 @@ def test_a_name_gets_the_same_recipe_as_on_the_pages(case):
 
 
 def test_a_companion_base_repo_does_not_make_the_checkpoint_fast():
-    # FLUX.1's base repo is schnell; the header says this file is dev.
     ids = ("my_flux.safetensors", "flux.1-dev", "/models/mine", "black-forest-labs/FLUX.1-schnell")
     assert df.default_generation_params(*ids) == (20, 3.5)
 

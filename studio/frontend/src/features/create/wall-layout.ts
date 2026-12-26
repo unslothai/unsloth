@@ -43,7 +43,6 @@ export function justifiedRows(
   return rows;
 }
 
-/** Rows for a set that never grows: broken where every one of them, the last too, comes nearest the asked height. */
 export function balancedRows(
   ratios: readonly number[],
   width: number,
@@ -101,7 +100,6 @@ export function gridRows(
   });
 }
 
-/** The tile in the next row that sits most nearly under (or over) this one. */
 export function acrossRows(
   rows: readonly WallRow[],
   index: number,

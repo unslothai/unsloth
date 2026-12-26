@@ -182,7 +182,6 @@ function SongInputs({
           optional={!required}
           value={lyrics}
           onChange={(next) => {
-            // Stays open once typed in, or clearing it would take it away.
             setWriting(true);
             setLyrics(next);
           }}

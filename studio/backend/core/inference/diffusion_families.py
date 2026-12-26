@@ -2044,7 +2044,6 @@ def prefer_ungated_mirror(
     return base if cached else mirror
 
 
-# Matched by substring, most specific first; the pages read these rows from GET /api/inference/media-catalog.
 _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("z-image-turbo", 8, 0.0),
     # FLUX.1 Krea dev is not a Krea 2: must precede the generic "krea" key.
@@ -2255,7 +2254,6 @@ def _names_model(segment: str) -> bool:
 
 
 def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
-    # Some loads put the family's own key ahead of the file name.
     keys = {row[0] for row in _GENERATION_DEFAULTS}
     names = tuple(name for name in identifiers if name and name.lower() not in keys)
     return fast_name_steps("image", names, _names_model)

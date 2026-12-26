@@ -578,7 +578,6 @@ export function ClipMenuItems({
   return (
     <>
       <ClipSendToMenu handlers={handlers} />
-      {/* A song is not a voice to speak in. */}
       {clipWorkflow(clip) === "music" ? null : (
         <DropdownMenuItem onClick={() => onSaveVoice(clip)}>
           <HugeiconsIcon icon={FloppyDiskIcon} strokeWidth={1.75} className="size-icon" />

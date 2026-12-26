@@ -171,7 +171,6 @@ export function watchComposerClearance(
           CORNER_RAIL_COLUMN * uiSpaceScale,
           clearCards ? widestRailCard() : 0,
         );
-    // The rail already keeps a 16px gutter; this leaves 8px between it and the composer.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
@@ -180,7 +179,6 @@ export function watchComposerClearance(
   apply();
   const observer = new ResizeObserver(() => {
     apply();
-    // A popover that grew is moved into place a frame later.
     if (clearCards) requestAnimationFrame(() => observed && apply());
   });
   let observed = true;

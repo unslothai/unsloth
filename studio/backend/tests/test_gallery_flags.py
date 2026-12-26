@@ -46,7 +46,6 @@ def test_set_and_read_back_each_flag(gdir):
 def test_toggling_everything_off_removes_the_entry(gdir):
     flags.set_flags(gdir, "a", archived = True)
     flags.set_flags(gdir, "a", archived = False)
-    # Ids back at their defaults must not leave a row.
     assert flags.read(gdir) == {}
 
 

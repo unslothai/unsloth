@@ -122,7 +122,6 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
       commit: async (leaving) => {
         const library = useLibraryStore.getState;
         if (!leaving) await library().refresh();
-        // Restored from the archive in Settings meanwhile: it stays.
         const kept = new Set(
           library()
             .items.filter(({ archived }) => !archived)

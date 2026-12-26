@@ -31,7 +31,6 @@ interface ExampleHandoff {
   pending: { example: WallExample; use: ExampleUse } | null;
 }
 
-/** A prompt or style picked in the Library, held until Images is open to take it. */
 export const useExampleHandoff = create<ExampleHandoff>(() => ({
   pending: null,
 }));
@@ -39,7 +38,6 @@ export const useExampleHandoff = create<ExampleHandoff>(() => ({
 const madeHere = ({ id, source, archived }: LibraryItem) =>
   id.startsWith("image:") && source === "generated" && !archived;
 
-/** As in Create: until the user makes a picture, and the starred ones under Favorites. */
 export function examplesFor(
   tab: string,
   items: readonly LibraryItem[],

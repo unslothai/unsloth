@@ -11,7 +11,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 // Stays under the unload request budget.
 export const NEGATIVE_PROMPT_MAX_LENGTH = 20_000;
 
-// Prompt boxes: scrollbar inset from the corners.
 const PROMPT_BOX_CLASS = "image-prompt-box rounded-xl";
 
 export function NegativePromptField({

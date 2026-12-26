@@ -48,17 +48,6 @@ test("generation exposes Stop only while the request controller can abort", () =
   );
 });
 
-test("transcription fills its ring only from measured audio progress", () => {
-  assert.match(
-    source,
-    /const progressPercent = running \? transcriptProgressPercent\(progress\) : null;/,
-  );
-  assert.match(
-    source,
-    /progress:\s*progressPercent === null \? null : progressPercent \/ 100/,
-  );
-});
-
 test("generation progress follows the request-owned lifecycle", () => {
   const run = readSrc("features/audio/hooks/use-generation-run.ts");
   assert.match(

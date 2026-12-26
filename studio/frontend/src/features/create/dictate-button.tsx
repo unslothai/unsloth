@@ -40,7 +40,6 @@ export function DictateButton({
     setDictating(true);
     return () => setDictating(false);
   }, [dictating, setDictating]);
-  // The page stays mounted when left, and must not keep listening.
   useEffect(() => {
     if (!active && dictating && !finalizing) stop();
   }, [active, dictating, finalizing, stop]);

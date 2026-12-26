@@ -16,7 +16,6 @@ export function nameFor(text: string): string {
 }
 
 const TILE_LENGTH = 500;
-/** As the Library lists a prompt, so a long one that was saved whole is still known by its tile. */
 const asListed = (text: string) =>
   [...text.trim().split(/\s+/).join(" ")]
     .slice(0, TILE_LENGTH)

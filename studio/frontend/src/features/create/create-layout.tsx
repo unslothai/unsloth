@@ -196,7 +196,6 @@ function TileSize() {
   const setTileHeight = useCreateView((s) => s.setTileHeight);
   return (
     <div
-      // The menu would take the arrows for its own entries.
       onKeyDown={(event) =>
         event.key.startsWith("Arrow") && event.stopPropagation()
       }
@@ -265,7 +264,6 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   } = useCreateView();
   const tab = favorites && kind === "images";
   const shelf = SHELF[kind];
-  // Not the examples, which cannot be picked.
   const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
   return (
@@ -327,7 +325,6 @@ function SettingsButton() {
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const label = open ? "Hide settings" : "Show settings";
   return (
-    // Keyed, so the tooltip of the button just clicked does not carry over.
     <Tooltip key={label}>
       <TooltipTrigger asChild={true}>
         <button
@@ -443,7 +440,6 @@ function WallSearch({
           placeholder={label}
           value={query}
           onChange={(event) => {
-            // Once, not on every letter: it leaves the open tool.
             if (query === "" && event.target.value !== "") onUse?.();
             setQuery(event.target.value);
           }}
@@ -509,7 +505,6 @@ export function CreateHeader({
         )}
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
-          {/* Wide enough for the longest name (Transcribe), so changing tools moves nothing beside it. */}
           <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[5.2em] @max-[38rem]/header:mr-0">
             {back && onHome && (
               <span className="-ml-2 flex">

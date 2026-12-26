@@ -53,7 +53,6 @@ function isSlotDrag(event: React.DragEvent): boolean {
 
 const ROUND = "size-8 rounded-full text-muted-foreground hover:text-foreground";
 
-/** Shared image picker that returns a data URL. */
 export function ImageDropzone({
   value,
   onChange,

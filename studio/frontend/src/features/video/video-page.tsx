@@ -158,7 +158,7 @@ import {
 import { LoadedModelDetails } from "./loaded-model-details";
 import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
-import { ConnectedVideoFields, VideoRunOn } from "./video-run-on";
+import { ConnectedVideoChips, ConnectedVideoFields, VideoRunOn } from "./video-run-on";
 import { type MoreClip, runSeeds } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { galleryVideoFrame } from "./video-frame-api";
@@ -581,11 +581,9 @@ function genStepLabel(p: VideoGenerateProgress, hasAudio: boolean): string {
 }
 
 const wholeStep = (p: VideoGenerateProgress | null) => p;
-/** How far the drawing itself is; other phases have no count worth showing. */
 const drawn = (p: VideoGenerateProgress | null) =>
   p && (p.phase === "denoise" || p.provider) && p.total > 0 ? p.step / p.total : null;
 
-/** The wall follows the run itself, so a step redraws the wall and not the page. */
 function RunWall({
   progress,
   running,
@@ -1293,7 +1291,8 @@ function VideoGenerator({
   }, [connectedSettings]);
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      connectedModels.map((m) => ({
+      connectedModels.map((m, order) => ({
+        order,
         id: connectedVideoId(m),
         name: m.label,
         description: m.note,
@@ -4782,7 +4781,7 @@ function VideoGenerator({
               }
             />
             <CreateDock>
-              {notice}
+              {!hosted && notice}
               <VideoQueuePanel
                 clips={moreClips}
                 onCancel={(clip) => handleCancelMore([clip])}
@@ -4860,7 +4859,15 @@ function VideoGenerator({
                       }}
                       needs={missingReference && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
                     />
-                    {!hosted && (
+                    {hosted ? (
+                      <ConnectedVideoChips
+                        model={hosted}
+                        kept={connectedSettings}
+                        onChange={setConnectedSettings}
+                        runs={runs}
+                        clipCount={clipCount}
+                      />
+                    ) : (
                       <>
                         <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeControls}>
                           {shownSize[0]} × {shownSize[1]}

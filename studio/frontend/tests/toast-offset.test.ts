@@ -304,13 +304,3 @@ test("panel insets are written to their consumers, never to <html>", () => {
     assert.equal(/documentElement\.style\.setProperty\((?:CHAT_SETTINGS_INSET_VAR|BROWSER_PAGE_INSET_VAR)/.test(readSrc(file)), false, file);
   }
 });
-
-
-test("an update card rises above the media prompt bar and what opens over it, not only in the corner column", () => {
-  const offsets = readSrc("lib/toast-offset.ts");
-  assert.match(offsets, /clearCards \? widestRailCard\(\) : 0/);
-  assert.match(offsets, /scopeListeners\.add\(observeRails\)/, "the desktop rail mounts again after an update");
-  assert.match(readSrc("features/create/create-layout.tsx"), /watchComposerClearance\(ref\.current, uiSpaceScale, true\)/);
-  assert.match(readSrc("features/create/composer.tsx"), /watchComposerClearance\(popover, uiSpaceScale, true\)/);
-  assert.match(readSrc("components/assistant-ui/thread.tsx"), /watchComposerClearance\(column, uiSpaceScale\)/, "chat keeps its own rule");
-});

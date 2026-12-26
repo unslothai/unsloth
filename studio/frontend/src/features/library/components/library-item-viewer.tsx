@@ -46,7 +46,6 @@ export function LibraryItemViewer({
   const items = useLibraryStore((s) => s.items);
   const refresh = useLibraryStore((s) => s.refresh);
   const patchItem = useLibraryStore((s) => s.patchItem);
-  // A star set on a tile reaches the list only with its next refresh.
   const favorite = useLibraryFavoritesStore((s) => listed !== null && s.ids.has(listed.id));
   const item = useMemo(
     () => (listed && listed.favorite !== favorite ? { ...listed, favorite } : listed),

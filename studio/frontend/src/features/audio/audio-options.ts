@@ -93,7 +93,6 @@ const EVERYDAY_OPTIONS: ReadonlySet<string> = new Set([
   "seed",
 ]);
 
-/** The options most runs touch, and the rest for Advanced. A model with none of the first shows all of its own. */
 export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
   everyday: AudioOptionSpec[];
   advanced: AudioOptionSpec[];

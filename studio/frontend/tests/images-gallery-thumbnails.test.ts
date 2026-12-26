@@ -38,7 +38,6 @@ test("the canvas, viewer and downloads read only the original", () => {
   assert.ok(!canvas.includes("selectedThumb"));
 
   assert.ok(page.includes("downloadImage(image, format, srcById[image.id])"));
-  // Without a cached original, the download fetches the full PNG, never a thumbnail.
   const download = between(page, "async function downloadImage(", "\n}\n");
   assert.ok(download.includes("fetchGalleryBlob(image.url)"));
   assert.ok(!download.includes("thumb"));
@@ -82,6 +81,5 @@ test("an image picked during a run takes the stage from the live preview until t
     refresh,
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
-  // An image the running batch just finished takes the stage unless the user picked another one.
   assert.match(refresh, /if \(select && loaded && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(select\);/);
 });

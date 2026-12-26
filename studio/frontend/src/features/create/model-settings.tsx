@@ -157,7 +157,6 @@ export function ModelSettingsBar({
   const { start, recommended } = settings;
   const [busy, setBusy] = useState(false);
   const saved = start.source === "saved";
-  // Saved settings that arrive after the page still reach a form nobody has touched.
   const key = `${model.repoId}\0${model.filename ?? ""}`;
   const last = useRef({ key, saved, changed });
   useEffect(() => {

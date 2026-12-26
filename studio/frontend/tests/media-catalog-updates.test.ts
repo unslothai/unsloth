@@ -18,6 +18,7 @@ import {
 import {
   type StarterDownloads,
   type StarterHost,
+  hasImageModel,
   promptAfterStarter,
   starterCards,
 } from "../src/features/media-catalog/starter-choice.ts";
@@ -129,9 +130,9 @@ test("every starter names a listed model and only files of that model", () => {
 
 test("each computer is offered the versions it can load, with their real download size", () => {
   for (const [on, scope, id, repo, bytes] of [
-    [nvidia(8, 32), "image", "image-fast", "unsloth/Z-Image-Turbo-GGUF", 3850130496 + 8386589924],
-    [nvidia(24, 64), "image", "image-fast", "unsloth/Z-Image-Turbo", 14502000000],
-    [host("accelerated", 48, 64), "image", "image-fast", "unsloth/Z-Image-Turbo", 32900000000],
+    [nvidia(8, 32), "image", "image-edit", "unsloth/flux-3-image-klein-GGUF", 3666908064 + 4616620366],
+    [nvidia(32, 64), "image", "image-best", "unsloth/Qwen-Image-2.1", 17820000000],
+    [host("accelerated", 48, 64), "image", "image-best", "unsloth/Qwen-Image-2.1", 33130000000],
     [mac(64), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 22218334940],
     [torchFree(mac(64)), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 29076773396],
     [torchFree(mac(64)), "video", "video-photo", "unsloth/Wan2.2-TI2V-5B-GGUF", 3433116000 + 7452469216],
@@ -163,8 +164,8 @@ test("what is on disk leads and is loaded: a gated repo or another quant, but no
   assert.equal(sound(nvidia(96, 256))?.id, "unsloth/LTX-2.5-GGUF");
   assert.equal(sound(nvidia(96, 256), have("lightricks/ltx-2.5-diffusers"))?.id, "Lightricks/LTX-2.5-Diffusers");
 
-  const q8 = "qwen-image-2.1-turbo-Q8_0.gguf";
-  const [first] = cardsOf("image", mac(64), have("unsloth/qwen-image-2.1-turbo-gguf", "Q8_0", q8));
+  const q8 = "qwen-image-2.1-Q8_0.gguf";
+  const [first] = cardsOf("image", mac(64), have("unsloth/qwen-image-2.1-gguf", "Q8_0", q8));
   assert.deepEqual([first.option.downloaded, first.option.meta.ggufFilename], [true, q8]);
 
   const dev = sound(mac(64), have("unsloth/ltx-2.5-gguf", "Q4_K_M", "ltx-2.5-22b-dev-Q4_K_M.gguf"));
@@ -177,4 +178,11 @@ test("a card's example fills an empty box or another card's example, never the u
   assert.equal(promptAfterStarter(" ", first, shipped.starters), first.prompt);
   assert.equal(promptAfterStarter(second.prompt, first, shipped.starters), first.prompt);
   assert.equal(promptAfterStarter("my cat", first, shipped.starters), "my cat");
+});
+
+test("the image cards go once any whole image model is on this computer", () => {
+  assert.equal(hasImageModel([{ task: "text-generation" }, { task: null }, { task: "text-to-video" }]), false);
+  assert.equal(hasImageModel([{ task: "text-to-image", partial: true }]), false);
+  assert.equal(hasImageModel([{ task: "text-to-image", companion_prefetch: true }]), false);
+  assert.equal(hasImageModel([{ task: "text-generation" }, { task: "text-to-image", partial: false }]), true);
 });

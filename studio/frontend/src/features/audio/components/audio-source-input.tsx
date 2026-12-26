@@ -428,7 +428,6 @@ export function AudioSourceInput({
                     : "Drop a file here"}
               </span>
             </span>
-            {/* Announced once. No timer: it would speak every second. */}
             <output aria-live="polite" className="sr-only">
               {recording ? "Recording" : ""}
             </output>

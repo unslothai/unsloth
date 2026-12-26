@@ -25,7 +25,6 @@ export interface AddChoice {
   id: string;
   label: string;
   icon: IconSvgElement;
-  /** Text says why; true only dims the row. */
   blocked?: string | true;
   apart?: boolean;
   file?: { accept: string; onFile: (file: File) => void };

@@ -21,6 +21,25 @@ export const OPENAI_FALLBACK_SPEECH_MODELS: readonly ConnectionSpeechModel[] = [
   { id: "tts-1-hd", max_speed: 4, shutdown_date: "2027-01-06" },
 ];
 
+const OPENAI_ABOUT: Readonly<Record<string, string>> = {
+  "gpt-realtime-2.1-mini": "The newest. Follows your style notes.",
+  "gpt-4o-mini-tts": "Follows your style notes.",
+  "tts-1": "Quick, for drafts.",
+  "tts-1-hd": "Clearer sound, but slower.",
+};
+
+export function speechModelAbout({ id, shutdown_date }: ConnectionSpeechModel): string | undefined {
+  const ends = shutdown_date
+    ? `Ends ${new Date(shutdown_date).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })}.`
+    : undefined;
+  return [OPENAI_ABOUT[id], ends].filter(Boolean).join(" ") || undefined;
+}
+
+export function speechModelOrder(id: string): number | undefined {
+  const at = OPENAI_FALLBACK_SPEECH_MODELS.findIndex((model) => model.id === id);
+  return at < 0 ? undefined : at;
+}
+
 interface SpeechProvider {
   providerType: string;
   baseUrl?: string;

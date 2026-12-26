@@ -734,7 +734,6 @@ function NavItem({
   alwaysTooltip?: boolean;
   badge?: string;
   trailing?: ReactNode;
-  // Wraps the row in a hover flyout that names it, so the label tooltip is dropped.
   flyout?: (row: ReactNode) => ReactNode;
 }) {
   const rowTooltip =

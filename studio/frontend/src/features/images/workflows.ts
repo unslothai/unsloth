@@ -149,7 +149,6 @@ export const WORKFLOW_SLOTS: Record<
   reference: { before: "Make a new picture from" },
 };
 
-/** The same while a tool shows an example: it can be worked on, or swapped. */
 export const EXAMPLE_SLOTS: typeof WORKFLOW_SLOTS = {
   edit: { before: "Change this example, or" },
   transform: { before: "Turn this example, or", after: "into…" },

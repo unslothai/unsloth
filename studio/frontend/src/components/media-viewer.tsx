@@ -281,7 +281,6 @@ export function MediaViewer({
   const [zoom, setZoom] = useState<MediaZoom>("fit");
   const [fitScale, setFitScale] = useState<number | null>(null);
   const [renaming, setRenaming] = useState(false);
-  // Rename was picked: the box opens once the menu has given focus back.
   const renameNext = useRef(false);
   const pressedRenaming = useRef(false);
   const [wasOpen, setWasOpen] = useState(open);
