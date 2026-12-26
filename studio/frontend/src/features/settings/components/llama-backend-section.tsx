@@ -32,6 +32,7 @@ import {
 import { useLlamaBackendSwitch } from "../hooks/use-llama-backend-switch";
 import { backendDisplayName } from "../lib/llama-backend-labels";
 import { SettingsRow } from "./settings-row";
+import { LlamaRuntimeCatalogSection } from "./llama-runtime-catalog-section";
 import { SettingsSection } from "./settings-section";
 
 const UNSUPPORTED_REASONS: Record<string, TranslationKey> = {
@@ -400,6 +401,7 @@ export function LlamaBackendSection() {
       {loadError ? (
         <p className="pb-3 text-xs text-destructive">{loadError}</p>
       ) : null}
+      <LlamaRuntimeCatalogSection />
     </SettingsSection>
   );
 }

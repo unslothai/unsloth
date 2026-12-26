@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  parseRuntimeOptions,
+  runtimeChoicesForSelection,
+  catalogRowCanInstall,
+  runtimeJobCanApprove,
+} from "../src/features/settings/api/llama-runtime-payload.ts";
+
+const alternate = "00000000-0000-4000-8000-000000000001";
+const unavailable = "00000000-0000-4000-8000-000000000002";
+const stock = {
+  id: "default",
+  label: "Default",
+  kind: "default",
+  availability: "default",
+};
+
+test("runtime options never expose owner folder or executable", () => {
+  const value = parseRuntimeOptions({
+    registry_unavailable: false,
+    options: [
+      stock,
+      {
+        id: alternate,
+        label: "Bonsai",
+        kind: "local",
+        availability: "registered",
+        path: "secret-folder",
+        relative_executable: "native.exe",
+        approval_generation: 1,
+        build: 123,
+      },
+    ],
+  });
+  assert.equal(value.options[1]?.id, alternate);
+  assert.equal(JSON.stringify(value).includes("secret-folder"), false);
+  assert.equal(JSON.stringify(value).includes("native.exe"), false);
+});
+test("an unavailable saved profile remains selected instead of becoming Default", () => {
+  const value = parseRuntimeOptions({
+    options: [stock],
+    registry_unavailable: false,
+  });
+  const choices = runtimeChoicesForSelection(
+    value.options,
+    unavailable,
+    "Unavailable runtime",
+  );
+  assert.equal(
+    choices.find((row) => row.id === unavailable)?.availability,
+    "blocked",
+  );
+  assert.equal(choices[0]?.id, "default");
+});
+test("invalid and duplicate runtime options fail closed", () => {
+  assert.throws(() =>
+    parseRuntimeOptions({
+      options: [stock, { ...stock, id: "C:/native.exe" }],
+      registry_unavailable: false,
+    }),
+  );
+  assert.throws(() =>
+    parseRuntimeOptions({
+      options: [stock, stock],
+      registry_unavailable: false,
+    }),
+  );
+  assert.throws(() =>
+    parseRuntimeOptions({ options: [], registry_unavailable: false }),
+  );
+});
+test("informational, blocked, incomplete and already-running catalog rows cannot install", () => {
+  const row = {
+    distribution_id: "test",
+    name: "test",
+    publisher: "test",
+    homepage: "https://example.com",
+    license: "MIT",
+    format_notes: [],
+    status: "eligible",
+    reason: "test",
+    release_key: "r1",
+    download_bytes: 100,
+    expanded_bytes: 200,
+    affected_job_ids: [],
+  };
+  assert.equal(catalogRowCanInstall(row), true);
+  for (const status of ["informational", "unavailable", "blocked", "unknown"]) {
+    assert.equal(catalogRowCanInstall({ ...row, status }), false);
+  }
+  assert.equal(catalogRowCanInstall({ ...row, release_key: undefined }), false);
+  assert.equal(
+    catalogRowCanInstall({ ...row, affected_job_ids: ["job"] }),
+    false,
+  );
+});
+test("activation requires the second exact review and session reference", () => {
+  const job = {
+    job_id: alternate,
+    phase: "awaiting_approval",
+    sequence: 3,
+    cancel_requested: false,
+    label: "test",
+    action: "add",
+    approval_reference: "reference",
+    review: {
+      canonical_root: "path",
+      relative_executable: "llama-server.exe",
+      bundle_digest: "a".repeat(64),
+    },
+  };
+  assert.equal(runtimeJobCanApprove(job), true);
+  assert.equal(runtimeJobCanApprove({ ...job, phase: "downloading" }), false);
+  assert.equal(
+    runtimeJobCanApprove({ ...job, approval_reference: undefined }),
+    false,
+  );
+  assert.equal(runtimeJobCanApprove({ ...job, cancel_requested: true }), false);
+  assert.equal(runtimeJobCanApprove({ ...job, review: undefined }), false);
+});
