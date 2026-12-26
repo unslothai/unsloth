@@ -4,7 +4,7 @@
 import { create } from "zustand";
 
 import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
-import { authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import {
@@ -220,17 +220,24 @@ export function stopEdit(): void {
   patch({ stopping: true });
 }
 
+if (typeof window !== "undefined") window.addEventListener(AUTH_SESSION_CLEARED_EVENT, stopEdit);
+
 export async function startEdit(ask: {
   key: string;
   tool: EditTool;
   model: EditModel;
   canvas?: EditJob["canvas"];
   request: (model: ReadyEditModel) => DiffusionGenerateRequest;
-  finish?: (made: GalleryImage) => Promise<GalleryImage>;
+  /** Calls `stillOurs` before it saves. */
+  finish?: (made: GalleryImage, stillOurs: () => void) => Promise<GalleryImage>;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
   const epoch = getAuthSessionEpoch();
   const stop = { asked: false };
+  // Requests carry the token of whoever is signed in now, so a sign-out ends the edit.
+  const stillOurs = () => {
+    if (getAuthSessionEpoch() !== epoch) throw new Stopped();
+  };
   stopRequest = stop;
   useEditJob.setState({
     job: {
@@ -253,10 +260,12 @@ export async function startEdit(ask: {
             })
           : ask.model;
     if (stop.asked) throw new Stopped();
+    stillOurs();
     const body = ask.request(model);
     const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
-    const kept = ask.finish ? await ask.finish(made) : made;
-    if (getAuthSessionEpoch() !== epoch) return false;
+    stillOurs();
+    const kept = ask.finish ? await ask.finish(made, stillOurs) : made;
+    stillOurs();
     deliver(ask.key, kept);
     return true;
   } catch (error) {

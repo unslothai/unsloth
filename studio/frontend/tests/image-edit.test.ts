@@ -142,6 +142,44 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   assert.equal(downloads.useEditDownload.getState().now, null);
 });
 
+test("an edit never goes on in the next account after a sign-out", async () => {
+  let epoch = 1;
+  const calls: string[] = [];
+  const { startEdit } = loadWithStubs<{ startEdit: (ask: object) => Promise<boolean> }>(
+    new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url),
+    {
+      zustand,
+      "@/components/image-viewer": {},
+      "@/features/auth": { getAuthSessionEpoch: () => epoch },
+      "@/i18n": { translate: (key: string) => key },
+      "@/lib/toast": { toast: { error: () => calls.push("error") } },
+      "../api": {
+        enqueueDiffusionImage: async () => calls.push("queued"),
+        generateDiffusionImage: async () => {
+          calls.push("drawn");
+          epoch += 1;
+          return { images: [{ id: "a" }] };
+        },
+        getGenerateProgress: async () => null,
+      },
+      "../connection-cancel": {},
+      "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+      "./edit-models": {},
+    },
+  );
+  const ask = { key: "k", tool: "erase", request: () => ({}) };
+  const loading = Promise.resolve().then(() => {
+    epoch += 1;
+    return { kind: "loaded" };
+  });
+  assert.equal(await startEdit({ ...ask, model: { kind: "arriving", ready: loading } }), false);
+  assert.equal(calls.length, 0);
+  const finish = async (made: object) => (calls.push("saved"), made);
+  assert.equal(await startEdit({ ...ask, model: { kind: "connected" }, finish }), false);
+  assert.deepEqual(calls, ["drawn"]);
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /await finished\(\);\n\s*stillOurs\(\);\n[^;]*saveCopy\(/);
+});
+
 test("a model on another computer takes the extra pictures it takes there", () => {
   const { maxReferences } = loadWithStubs<{ maxReferences: (model: object) => number }>(
     new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url),

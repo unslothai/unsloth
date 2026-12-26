@@ -318,8 +318,11 @@ function ModelMenu({
 async function swapFor(
   made: GalleryImage,
   finished: () => Parameters<typeof saveCopy>[0] | Promise<Parameters<typeof saveCopy>[0]>,
+  stillOurs: () => void,
 ): Promise<GalleryImage> {
-  const kept = await saveCopy(await finished());
+  const copy = await finished();
+  stillOurs();
+  const kept = await saveCopy(copy);
   await deleteGalleryImage(made.id).catch(() => undefined);
   return kept;
 }
@@ -493,13 +496,13 @@ export default function ImageEditBar({
         model,
         request: (target) =>
           editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, exact: true, galleryId }),
-        finish: (made) =>
+        finish: (made, stillOurs) =>
           swapFor(made, async () => ({
             image: toDataUrl(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
             workflow: "erase",
             prompt: name,
             galleryId,
-          })),
+          }), stillOurs),
       });
       if (!done && stillHere()) set({ mode: "erase" });
     });
@@ -534,10 +537,10 @@ export default function ImageEditBar({
         model,
         request: (target) =>
           editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, exact: true, galleryId }),
-        finish: async (made) => {
+        finish: async (made, stillOurs) => {
           const cut = cutKeyBackground(picture, await openPicture(await fetchGalleryBlob(made.url)), key);
           if (!cut) throw new Error(t("imageEdit.cutoutFailed"));
-          return swapFor(made, () => cutCopy(cut));
+          return swapFor(made, () => cutCopy(cut), stillOurs);
         },
       });
     });
