@@ -3635,7 +3635,7 @@ _apple_gpu_stats_cache: Optional[tuple[float, Dict[str, Any]]] = None
 
 
 def _read_apple_gpu_stats() -> Dict[str, Any]:
-    """macOS IORegistry AGX live stats (utilization_pct, and vram_used_bytes when reported; system-wide), or {} on failure. No sudo needed. Display reads reuse one up to 1.5 s old (a refresh asks twice); fit and placement read fresh."""
+    """macOS IORegistry AGX live stats (utilization_pct, and vram_used_bytes / vram_alloc_bytes when reported; system-wide), or {} on failure. No sudo needed. Display reads reuse one up to 1.5 s old (a refresh asks twice); fit and placement read fresh."""
     global _apple_gpu_stats_cache
     try:
         from utils.hardware import gpu_query
@@ -3677,6 +3677,9 @@ def _read_apple_gpu_stats_uncached() -> Dict[str, Any]:
     out = {"utilization_pct": stats.get("Device Utilization %", 0)}
     if "In use system memory" in stats:
         out["vram_used_bytes"] = stats["In use system memory"]
+    # Still counts what an idle process keeps allocated but no longer resident.
+    if "Alloc system memory" in stats:
+        out["vram_alloc_bytes"] = stats["Alloc system memory"]
     return out
 
 
