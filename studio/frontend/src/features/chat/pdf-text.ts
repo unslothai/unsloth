@@ -85,7 +85,7 @@ function pdfFormFieldLines(
     if (!fieldName || !value.trim() || unchecked || hidden || password) {
       continue;
     }
-    // A radio widget's /TU tooltip names one option, not the selected value.
+    // A radio's /TU tooltip names one option, not the value.
     const tooltip = radioButton ? "" : alternativeText;
     const label = tooltip?.replace(/\s+/g, " ").trim() || fieldName;
     fields.set(fieldName, `${label}: ${value}`);
@@ -132,7 +132,7 @@ function* withMatrix(
   }
 }
 
-// As the server does, a page with text is a scan only if an image covers half of it.
+// As on the server, a page with text is a scan only if an image covers half.
 function paintsPageImage(
   OPS: Record<string, number>,
   fnArray: number[],
@@ -303,7 +303,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const letters = all.match(RTL_TEXT)?.length ?? 0;
   if (!letters) return page;
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
-  // Justified RTL words can gap like table columns; a column gap on a line with no RTL words reveals a table.
+  // Justified RTL words can gap like columns; only a column gap on a line with no RTL words marks a table.
   const lines: PdfPiece[][] = [[]];
   for (const item of page) {
     if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
@@ -402,7 +402,7 @@ const extent = (lines: Extent[]): Extent => ({
 });
 const meets = (a: Extent, b: Extent) => a.left < b.right && a.right > b.left;
 
-/** Canva and others draw a list's names and its prices as separate blocks: each price goes behind its name on the printed line; a list in doubt stays as drawn. */
+/** Canva-style PDFs draw names and prices apart: move prices behind names, unless in doubt. */
 function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextItem[] {
   if (page.some(({ str }) => str.search(RTL_TEXT) >= 0)) return page;
   const lines: PdfLine[] = [];
@@ -457,7 +457,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const column = names.find(({ right }) => right === nearest);
     return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
   };
-  // Rules over and under an amount that enclose a neighbour but not the name are those of a table the name is not in.
   const isApart = (l: PdfLine, name: PdfLine, row: PdfLine[]) => {
     const across = flat.filter((rule) => rule.from <= l.left && rule.to >= l.right);
     const nearest = [across.filter((rule) => rule.at <= l.y).at(-1), across.find((rule) => rule.at > l.y)];
@@ -470,7 +469,6 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const place = (l: PdfLine) => {
     const row = rowOf(l, 0.4);
     const name = namesBefore(l, row)[0];
-    // A price between a dish and the smaller line under it could stand behind either.
     const isBetween = rowOf(l, 0.8).some(
       (other) =>
         name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&
@@ -486,7 +484,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
-  // Amounts printed before their names, like "£5 Manicure", less those printed after.
+  // Amounts before names ("£5 Manicure") minus amounts after.
   let first = 0;
   for (const { name, next } of places.values()) {
     if (!name && next?.kind === "name") first++;
@@ -504,7 +502,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
     if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;
     const share = (test: (l: PdfLine, index: number) => boolean) => list.filter(test).length / list.length;
-    // The scale of a chart and the line numbers of a page count on in even steps, or in powers of ten.
+    // Chart scales and line numbers rise in even steps or powers of ten.
     const value = list.map((l) => Number(l.text.replace(GROUPED, "").replace(",", ".").replace(/[\u2212\u2013]/g, "-").replace(/[^\d.-]/g, "")));
     const step = value[1]! - value[0]!;
     const isEvenScale = step && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6);
@@ -525,7 +523,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const kept = new Set(lists.filter(isListOfNames));
   const listed = new Set([...kept].flat());
-  // A list moves whole or not at all: part of a row's amounts would pass for all of them.
+  // A list moves whole or not at all, else part of a row's amounts looks like all.
   const listsOf = new Map<PdfLine, PdfLine[][]>();
   for (const list of kept) for (const l of list) listsOf.set(nameOf(l), [...(listsOf.get(nameOf(l)) ?? []), list]);
   const unsure: PdfLine[] = [];
@@ -782,7 +780,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
                 paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
               () => false,
             );
-          // Else the page holds its decoded images until the document closes.
+          // Else decoded images stay until the document closes.
           page.cleanup();
           if (hasScannedPage) break;
         }
@@ -812,7 +810,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     await pdf.destroy();
   }
   const parts = rows.length ? normalizeExtractedText(withPageNumbers(tabled)).split(PDF_ROW_MARK) : [];
-  // A NUL from the file itself would shift rows, so keep the plain join then.
+  // A NUL in the file would shift rows: keep the plain join.
   const text =
     parts.length === rows.length + 1
       ? parts.map((part, index) => part + (rows[index] ?? "")).join("")

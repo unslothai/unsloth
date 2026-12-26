@@ -155,7 +155,7 @@ function listenOnce(): void {
 
 const temporaryDownloads = new Set<string>();
 
-// Per tab: did the page start loading beside a temporary chat? First loads can lag their entry (background tab).
+// Per tab: did the page start loading beside a temporary chat? First loads can lag their entry.
 const temporaryPages = new Map<string, boolean>();
 const pageEntries = new Map<string, BrowserEntry>();
 // A redirect starts again within the same navigation and keeps its state.
@@ -231,7 +231,6 @@ function onNativeEvent(event: NativeEvent): void {
   }
   if (!tab) return;
   if (event.kind === "failed" && !event.url) {
-    // `pages` still holds the replaced view's page.
     pages.delete(tab.id);
     closeView(tab.id);
     store.updateTab(tab.id, { loading: false, nativeError: event.error });
@@ -1430,7 +1429,7 @@ export function startNativeViews(): () => void {
   overlays.observe(document.body, { childList: true });
   overlays.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-palette"] });
   window.addEventListener("resize", schedule);
-  // Clickable overlays and covers can slide in without a body mutation; measure every frame while they move.
+  // Clickable overlays and covers can slide in with no body mutation; measure each frame while they move.
   const moved = (event: Event) => {
     if (!(event.target as Element | null)?.closest?.(`${CLICKABLE_SELECTOR}, [data-native-cover]`)) return;
     motionUntil = performance.now() + MOTION_MS;

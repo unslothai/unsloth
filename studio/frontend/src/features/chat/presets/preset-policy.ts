@@ -521,7 +521,6 @@ export function resolveFitMaxSeqLength(
   return customContextLength && customContextLength > 0 ? customContextLength : 0;
 }
 
-/** The user's explicit Context Length or null; never derived from the wire n_ctx. */
 export function resolveExplicitCtxPin(
   customContextLength: number | null | undefined,
 ): number | null {

@@ -8,7 +8,7 @@ import { MAX_SERVER_DOCUMENT_BYTES } from "./open-document-accept";
 import { MAX_TEXT_ATTACHMENT_BYTES } from "./text-attachment-accept";
 
 export class NoDocumentTextError extends Error {
-  // Matched by name, not instanceof: this module loads lazily.
+  // Matched by name: this module loads lazily.
   override name = "NoDocumentTextError";
 }
 
@@ -18,7 +18,7 @@ async function extract(file: File): Promise<string> {
   if (file.size > MAX_SERVER_DOCUMENT_BYTES) {
     throw new Error(`File is too large: ${file.name}`);
   }
-  // One account's file must not settle into another account's composer.
+  // Never settle a file into another account's composer.
   const epoch = getAuthSessionEpoch();
   const sameAccount = () => {
     if (getAuthSessionEpoch() !== epoch) {

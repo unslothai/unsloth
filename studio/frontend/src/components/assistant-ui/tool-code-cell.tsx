@@ -141,7 +141,7 @@ function HighlightedCode({
           {markdown}
         </Streamdown>
       ) : (
-        // A <pre> would shift content on shiki swap, due to [&_pre]:!p-0.
+        // A <pre> would shift on shiki swap, due to [&_pre]:!p-0.
         <div className="whitespace-pre p-3 font-mono text-xs text-muted-foreground">
           {plain
             ? streamingBlocks(source).map((block, i, all) => (

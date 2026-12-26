@@ -137,7 +137,7 @@ export const EMPTY_TEXT_INDEX: FindTextIndex = {
   surfaces: [],
 };
 
-/** The only code point whose toLowerCase grows; fold it to i to keep lengths equal. */
+/** The only code point that toLowerCase grows; fold it to i to keep lengths equal. */
 const DOTTED_I_PATTERN = /\u0130/g;
 
 const FINAL_SIGMA_PATTERN = /\u03c2/g;
@@ -166,7 +166,6 @@ function skipsByMarkup(element: FindElementLike): boolean {
   if (SKIP_TAGS.has(element.tagName.toUpperCase())) return true;
   if (hasClassToken(element, "katex-mathml")) return true;
   if (element.getAttribute(FIND_SKIP_ATTRIBUTE) !== null) return true;
-  // KaTeX's painted HTML is aria-hidden, hence excepted.
   if (element.getAttribute("hidden") !== null) return true;
   if (element.getAttribute("inert") !== null) return true;
   return (
@@ -624,7 +623,7 @@ function alignsToGraphemes(
   end: number,
 ): boolean {
   const text = index.text;
-  // Must precede the fast path: a truncated index may end with no `text[end]`.
+  // Before the fast path: a truncated index may have no `text[end]`.
   if (
     index.seams.size > 0 &&
     (index.seams.has(start) || index.seams.has(end))

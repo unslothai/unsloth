@@ -11,7 +11,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 
-/** Pass list items as a function so they are built only once the menu opens. */
 export function NonModalDropdownMenu({
   trigger,
   children,
@@ -22,7 +21,7 @@ export function NonModalDropdownMenu({
   children: ReactNode | (() => ReactNode);
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "children">) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // `open` gates the guard: the content outlives the close, and a lingering guard swallows the next click.
+  // `open` gates the guard: content outlives the close, and a lingering guard swallows the next click.
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
   if (open && !opened) setOpened(true);
@@ -63,7 +62,6 @@ export function NonModalDropdownMenu({
             triggerRef.current?.focus({ preventScroll: true });
           }}
         >
-          {/* The guard's arming survives this unmount, as `arm` registers on `document`. */}
           {open ? <MenuDismissGuard triggerRef={triggerRef} /> : null}
           {typeof children === "function" ? children() : children}
         </DropdownMenuContent>

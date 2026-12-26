@@ -49,7 +49,6 @@ export function useTrainingCompletionWatch(): void {
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      // Force a fresh disk check on stop, since the worker downloads after start.
       void checkDiskSpace({ force: true });
     };
   }, [active]);

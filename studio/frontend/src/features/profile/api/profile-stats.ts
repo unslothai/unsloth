@@ -90,7 +90,7 @@ export type ProfileStats = {
   };
 };
 
-// Bucket in the browser's timezone, not the server's; the current offset only covers an unresolvable IANA name.
+// Bucket in the browser's timezone, not the server's; the offset only covers an unresolvable IANA name.
 function timezoneQuery(): URLSearchParams {
   return new URLSearchParams({
     tz_offset_minutes: String(new Date().getTimezoneOffset()),

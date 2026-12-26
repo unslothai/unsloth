@@ -223,7 +223,7 @@ export function joinContinuation(
   return `${partial}${stripContinuationOverlap(partial, continuation)}`;
 }
 
-/** Never run isRestart per arrival: Stop would persist the continuation alone. */
+/** Per-arrival isRestart would let Stop persist the continuation alone. */
 export function createContinuationMerger(
   partial: string,
   repair: boolean,
@@ -238,7 +238,6 @@ export function createContinuationMerger(
   };
 }
 
-/** Infers a cut from the token budget when no finish_reason came; a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
@@ -291,11 +290,8 @@ export function isContinuableContent(
   return hasText || (thought && hasReasoning) || replay;
 }
 
-/** The finished rounds of an interrupted tool-calling turn, replayed as history by the run that resumes it. */
 export type CarriedTurn = { content: unknown[]; metadata?: unknown };
 
-/** Splits an interrupted turn after its last finished call; calls the cut left without a result are dropped,
- *  so the model makes them again. Null when the turn called no tools. */
 export function splitInterruptedToolTurn(
   content: readonly unknown[] | undefined,
 ): { finished: unknown[]; tail: unknown[] } | null {
@@ -623,7 +619,7 @@ export function shouldAutoContinue(
   return (spent.get(key) ?? 0) < limit;
 }
 
-/** Call before the run starts, so a failed run still spends budget. */
+/** Call before the run so failures spend budget. */
 export function recordAutoContinue(key: string): void {
   spent.set(key, (spent.get(key) ?? 0) + 1);
 }
@@ -632,12 +628,11 @@ export function autoContinueCount(key: string | null | undefined): number {
   return key ? (spent.get(key) ?? 0) : 0;
 }
 
-/** A lease, so a crashed tab cannot block forever; hidden tabs tick about once a minute. */
+/** A lease, so a crashed tab can't block forever; hidden tabs tick about once a minute. */
 export const AUTO_CONTINUE_LEASE_TTL_MS = 180_000;
 
 export const AUTO_CONTINUE_LEASE_RENEW_MS = 30_000;
 
-/** Finished records stop a stale second tab from continuing again. */
 export const AUTO_CONTINUE_CONTINUED_TTL_MS = 86_400_000;
 
 export const AUTO_CONTINUE_LEASE_KEY = "unsloth_chat_auto_continue_leases";
@@ -1030,7 +1025,7 @@ export function createAutoContinueLeaseKeeper({
     const at = now();
     for (const [id, hold] of [...holds]) {
       if (hold.settled && !hold.armed && hold.ownsTheKey) {
-        // Discard, not release, so Stop during preflight writes no `done` marker.
+        // No release: Stop in preflight must not write `done`.
         holds.delete(id);
         continue;
       }
@@ -1133,7 +1128,7 @@ export function runStartedThisSession(
   return Boolean(messageId) && startedThisSession.has(messageId as string);
 }
 
-/** The budget is per turn but the claim is per message; check both or a spinner never resolves. */
+/** The claim is per message, budget per turn; check both or a spinner sticks. */
 export function shouldAutoContinueMessage(
   messageId: string | null | undefined,
   reason: IncompleteReason | null | undefined,

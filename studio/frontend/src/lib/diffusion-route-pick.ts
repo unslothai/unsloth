@@ -11,7 +11,6 @@ export function diffusionFileKind(filename?: string | null): DiffusionRoutePick[
   return filename.toLowerCase().endsWith(".safetensors") ? "single_file" : "gguf";
 }
 
-/** A single file loaded as a pipeline evicts the model, then fails. */
 export function diffusionRoutePick(
   model: string,
   quant?: string | null,

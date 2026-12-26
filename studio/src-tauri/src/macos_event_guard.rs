@@ -1,4 +1,4 @@
-//! tao's sendEvent: aborts on ObjC exceptions; catch them in AppKit's sendEvent: (fix: tauri-apps/tao#1354).
+//! tao's sendEvent: aborts on ObjC exceptions; guard AppKit's (tauri-apps/tao#1354).
 
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
@@ -65,7 +65,6 @@ unsafe fn dispatch(send_event: SendEvent, this: *mut AnyObject, cmd: Sel, event:
     let result =
         objc2::exception::catch(AssertUnwindSafe(|| unsafe { send_event(this, cmd, event) }));
     if let Err(exception) = result {
-        // Null only in tests, which must not touch NSApp off-main.
         unsafe { report(!this.is_null(), exception) };
     }
 }

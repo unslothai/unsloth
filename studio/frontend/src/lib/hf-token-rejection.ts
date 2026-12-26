@@ -13,7 +13,6 @@ export const HF_TOKEN_REJECTION_RECHECK_MS = 10 * 60 * 1000;
 const refusals = new Map<string | null, { fingerprint: string; at: number }>();
 let version = 0;
 const listeners = new Set<Listener>();
-// A refusal older than a newer success is ignored.
 let successes = 0;
 const lastSuccess = new Map<string | null, number>();
 let lastSuccessEverywhere = 0;

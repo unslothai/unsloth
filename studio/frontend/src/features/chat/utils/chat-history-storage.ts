@@ -292,7 +292,7 @@ function sortMessages(messages: MessageRecord[]): MessageRecord[] {
 }
 
 export function isExpectedBackgroundChatStorageError(error: unknown): boolean {
-  // Match the transport marker, not the copy text, which may change.
+  // Match the marker, not the copy text.
   if (
     error instanceof Error &&
     (error as { unslothTransportFailure?: boolean }).unslothTransportFailure ===
@@ -829,7 +829,6 @@ export async function readStoredChatMessages(
       throw error;
     }),
   ]);
-  // No list means a failed read, not an empty thread.
   if (backendThread && backendMessages) {
     void publishForkBoundary(backendThread, backendMessages);
   }
@@ -912,7 +911,7 @@ function orStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   return Promise.race([work, stopped]).finally(() => signal.removeEventListener("abort", stop));
 }
 
-/** The saved reply or undefined; retries, then throws, so a failed read never passes as "not saved". */
+/** Undefined means not saved; a failed read retries, then throws. */
 export async function getSettledReply(
   threadId: string,
   messageId: string,

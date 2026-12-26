@@ -112,7 +112,7 @@ export function useAudioHandoff({
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/audio", search: linked, replace: true }));
       return;
     }
-    // Open the named page first, or a staged or failed load strands the user elsewhere.
+    // Open the named page first, or a staged or failed load strands the user.
     const routedWorkflow = isAudioWorkflowId(routeSearch.workflow)
       ? routeSearch.workflow
       : audioWorkflowForPick({

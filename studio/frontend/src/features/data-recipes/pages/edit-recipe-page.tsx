@@ -114,7 +114,7 @@ export function EditRecipePage({ recipeId }: EditRecipePageProps): ReactElement 
   }, [loadedRecord]);
 
   const inFlightVersion = useRef<number | undefined>(undefined);
-  // Versions of saves lost to the network that may have landed, newest first.
+  // Versions of network-lost saves that may have landed, newest first.
   const unansweredVersions = useRef<number[]>([]);
   const handlePersist = useCallback(
     async (input: {
@@ -128,7 +128,6 @@ export function EditRecipePage({ recipeId }: EditRecipePageProps): ReactElement 
       const confirmed = editedVersion.current;
       const inFlight = inFlightVersion.current;
       const candidates = input.recover ? unansweredVersions.current : [];
-      // Keep the confirmed base: in-flight saves may be cancelled unsent.
       const bases = input.recover
         ? [...new Set([...(inFlight === undefined ? [] : [inFlight]), ...candidates, confirmed])]
         : [inFlight !== undefined ? inFlight : confirmed];
@@ -140,7 +139,7 @@ export function EditRecipePage({ recipeId }: EditRecipePageProps): ReactElement 
       try {
         const [baseUpdatedAt, ...rest] = bases;
         const alsoBase = rest.filter((v): v is number => v !== undefined);
-        // The API takes at most 500 extra base versions: past that, keep the newest and the confirmed one.
+        // API limit of 500 extra bases: keep the newest and the confirmed one.
         if (alsoBase.length > ALSO_BASE_LIMIT) {
           alsoBase.splice(ALSO_BASE_LIMIT - 1, alsoBase.length - ALSO_BASE_LIMIT);
         }

@@ -40,7 +40,7 @@ export interface SegmenterStatus {
   gated: boolean;
   license_url: string;
   size_bytes: number | null;
-  /** Precision that runs (loaded model's, else this host's pick); size_bytes is its download size until on disk. */
+  /** Precision that runs (loaded model's, else host's); size_bytes is its download size until on disk. */
   precision: string | null;
   download: SegmenterDownload;
 }

@@ -101,7 +101,7 @@ async function uploadStaged(
       if (isExpired(entry, Date.now())) {
         throw new Error(translate("projectDialog.sources.dropExpired"));
       }
-      // Leases are short-lived: mint each just before upload.
+      // Leases are short-lived: mint just before upload.
       const source =
         entry.upload instanceof File
           ? entry.upload
@@ -111,7 +111,6 @@ async function uploadStaged(
               ).nativePathLease,
             };
       const result = await uploadProjectDocument(projectId, source, ocr, caption);
-      // Backend dedups by content hash.
       if (documentIds.has(result.documentId)) merged.push(entry.name);
       else {
         documentIds.add(result.documentId);
@@ -142,14 +141,13 @@ export function ProjectSourceDropzone({
   staged: StagedSource[];
   onChange: (next: StagedSource[]) => void;
   disabled?: boolean;
-  /** Create must wait while native drops are pending. */
   onPendingChange?: (pending: boolean) => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  // Drops resolve async; merge against refs, not stale props.
+  // Drops resolve async, so merge against refs.
   const stagedRef = useRef(staged);
   stagedRef.current = staged;
   const onChangeRef = useRef(onChange);
@@ -225,7 +223,6 @@ export function ProjectSourceDropzone({
           { description: t("projectDialog.sources.supportedHint") },
         );
       }
-      // Name, size and mtime may collide, so never drop silently.
       if (duplicates.length > 0) {
         toast.info(
           duplicates.length === 1
