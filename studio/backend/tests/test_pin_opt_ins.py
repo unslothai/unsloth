@@ -37,6 +37,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -695,6 +696,7 @@ def _but(launch, **changed):
         (Q4_10, ("128", "288"), None),
         (IQ3_12, ("384", "384"), None),
         (Q4_16, ("288", "224"), "608"),
+        (IQ3_16, ("256", "384"), None),
         (_but(Q4_10, free = 7650), (None, None), None),
         (_but(Q4_10, ubatch = "1024"), (None, None), None),
         (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),
@@ -709,7 +711,8 @@ def _but(launch, **changed):
         (_but(Q4_16, quant = "Q5_K_XL"), ("192", None), None),
         (_but(Q4_16, target = "768"), ("192", None), None),
         (_but(Q4_16, free = 24100), (None, None), None),
-        (IQ3_16, ("192", None), None),
+        (_but(IQ3_16, more = tuple(DFLASH)), ("192", None), None),
+        (_but(IQ3_16, ctx = "131328"), ("192", None), None),
     ],
 )
 def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, launch, want, target):

@@ -16633,6 +16633,16 @@ _PROMPT_FREE_FLOORS = (
         pinned = True,
         fit_target = 608,
     ),
+    # A floor of 296 read prompts 2.5% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        256,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
+    ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
 )
