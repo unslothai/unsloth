@@ -2457,9 +2457,13 @@ def windows_rocm_build_skipped() -> bool:
     mode = windows_rocm_build_mode()
     if mode == "force":
         return False
-    if mode == "off":
-        return True
-    return bool(windows_hip_runtime_missing_dlls())
+    return mode == "off" or _rocm_build_crashes_here() or bool(windows_hip_runtime_missing_dlls())
+
+
+def _rocm_build_crashes_here() -> bool:
+    """With the memory of a 16 GB PC the Windows ROCm build crashed while making pictures (gfx1151); Vulkan did not."""
+    from core.inference.diffusion_memory import small_windows_radeon_pc
+    return small_windows_radeon_pc()
 
 
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
@@ -2470,13 +2474,20 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     if klass == "rocm" and windows_rocm_build_skipped():
         if not _windows_rocm_skip_logged:
             _windows_rocm_skip_logged = True
-            logger.info(
-                "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
-                "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
-                ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
-                _hip_sdk_url(),
-            )
+            if _rocm_build_crashes_here():
+                logger.info(
+                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
+                    "build is not stable on a PC with 16 GB of shared memory "
+                    "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+                )
+            else:
+                logger.info(
+                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
+                    "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
+                    "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
+                    ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
+                    _hip_sdk_url(),
+                )
         chosen = klass = "vulkan"
     seen: set[str] = set()
     while klass not in seen:
