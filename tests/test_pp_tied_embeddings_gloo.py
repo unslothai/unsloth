@@ -53,7 +53,7 @@ def test_tied_embeddings_train_as_in_one_process(layout, world, trainer, clip, t
         norms = [[x["grad_norm"] for x in r["log"]] for r in (one, *ranks)]
         for other in norms[1:]:
             assert other == pytest.approx(norms[0], rel = 1e-5)
-    else:  # no clip: tied grad and (on transformers 4.57) replica average both run in optimizer.step, after the reads
+    else:  # no clip: tied grad and (on transformers 4.57) replica average both run after the reads
         for res in (*ranks, one):
             res["grads"] = {
                 k: {n: g for n, g in v.items() if n != embed} for k, v in res["grads"].items()
@@ -182,6 +182,45 @@ if cfg["overflow"] and os.environ["RANK"] == "1":
     if not overflow:
         [one] = train(str(tmp_path), "one", path, **kw)
         close(merged(two, "weights"), one["weights"], 5e-5, "weights")
+
+
+def test_uneven_stages_exchange_once_per_step_under_stochastic_rounding(tmp_path, monkeypatch):
+    pytest.importorskip("trl")
+    from tests import pp_gloo_train as g
+
+    start, dtype = (
+        "trainer.train(resume_from_checkpoint",
+        'dtype = torch.float32 if cfg.get("dtype"',
+    )
+    end = "torch.save(\n    dict(\n"
+    assert start in g.RUN and dtype in g.RUN and end in g.RUN
+    count = """
+from unsloth.models.pp_native import PipelineParallel
+from unsloth.optimizers import bf16_stochastic_rounding as rounding
+sent, rounded = [], []
+def counted(owner, name, calls):
+    original = getattr(owner, name)
+    def call(*args, **kwargs):
+        calls.append(name)
+        return original(*args, **kwargs)
+    setattr(owner, name, call)
+counted(PipelineParallel, "send_tied_weight", sent)
+counted(rounding, "_wrap_torch", rounded)
+"""
+    run = g.RUN.replace(dtype, 'dtype = torch.bfloat16 if cfg.get("dtype"').replace(
+        start, count + start, 1
+    )
+    results = "        sent = len(sent), rounded = len(rounded), stepped = len(trainer.optimizer.state),\n"
+    monkeypatch.setattr(g, "RUN", run.replace(end, end + results, 1))
+    path = str(tmp_path / "model")
+    checkpoint("qwen3", path, layers = 3, tie_word_embeddings = True)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "sft", full = True, timeout = 300)
+    head = two[1]["weights"].pop("lm_head.weight")
+    assert head.dtype == torch.bfloat16
+    assert torch.equal(head, two[0]["weights"]["model.embed_tokens.weight"])
+    assert [res["sent"] for res in two] == [3, 3]
+    assert all(res["rounded"] for res in two)
+    assert two[0]["stepped"] != two[1]["stepped"]
 
 
 def test_a_save_refuses_copies_that_differ(tmp_path, monkeypatch):

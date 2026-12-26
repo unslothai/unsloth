@@ -2057,6 +2057,19 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _add_tied_exchange(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPTiedExchange(TrainerCallback):
+        # Not optimizer hooks: stochastic rounding runs those once per weight, and stages hold different numbers.
+        def on_pre_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_grad()
+
+        def on_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_weight()
+
+    trainer.add_callback(_UnslothPPTiedExchange())
+
+
 def _pp_training_step(
     self,
     model,
@@ -2531,20 +2544,18 @@ def pp_trainer_setup(trainer):
 
             optimizer = make_optimizer(*args, **kwargs)
             inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
-            if not getattr(inner, "_unsloth_pp_tied_hooked", False):
+            if not getattr(inner, "_unsloth_pp_tied_split", False):
                 # The first stage steps this weight, so the groups stay those of one process.
                 copy = stage.tied_copy()
                 for group in inner.param_groups if copy is not None else ():
                     keep = [p is not copy for p in group["params"]]
                     for key in {"params", "param_names"} & set(group):
                         group[key] = list(itertools.compress(group[key], keep))
-                # Registered before the DDP average, whose optimizer groups no longer hold the copy.
-                inner.register_step_pre_hook(lambda *_: stage.send_tied_grad())
-                inner.register_step_post_hook(lambda *_: stage.send_tied_weight())
-                inner._unsloth_pp_tied_hooked = True
+                inner._unsloth_pp_tied_split = True
             return optimizer
 
         trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        _add_tied_exchange(trainer, stage)
         trainer.__dict__["_unsloth_pp_tied_hooked"] = True
     if sync is not None and sync.get("_unsloth_pp_hooked") is None:
         create_optimizer = trainer.create_optimizer
