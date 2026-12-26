@@ -4196,6 +4196,17 @@ def test_rules_facts_and_changes_outlast_finished_requests(language, window):
         assert block[-1] == merged[-1]
 
 
+@pytest.mark.parametrize(("budget", "lines"), [(153, 8), (307, 8), (614, 12), (1024, 12)])
+def test_a_block_has_more_lines_only_where_the_token_limit_has_room(budget, lines):
+    chat = [{"role": "system", "content": "you are helpful"}]
+    chat += _user_turns(*[f"My {name} is number {index}." for index, name in enumerate(_NAMES)])
+    kept = [chat[0], *_user_turns("Go on, please.")]
+
+    for _ in range(2):
+        kept, _ = checkpoint._with_block(chat, kept, budget, True, lambda _: 10)
+        assert len(checkpoint._block_items(kept[0]["content"])) == lines
+
+
 def test_a_rule_beside_a_request_for_the_tools_stays():
     rule = "From now on never use tables. Convert this file."
     chat = [_user_turns("Hello, this is about the depot."), _tool_turn(rule, 0)]
