@@ -142,8 +142,9 @@ def test_other_templates_are_not_changed():
 
 
 def test_rows_cached_before_are_prepared_again(tmp_path):
-    before = _tokenizer(ALWAYS_WRAPS)
     after = tokenizer_utils._apply_post_load_tokenizer_fixes(_tokenizer(ALWAYS_WRAPS))
+    before = copy.deepcopy(after)
+    del before._unsloth_inline_reasoning_split
     assert after.chat_template == ALWAYS_WRAPS
     assert Hasher.hash(before) != Hasher.hash(after)
     after.save_pretrained(str(tmp_path))
