@@ -1361,6 +1361,34 @@ def tool_call_limit_nudge(
     }
 
 
+# Every one stays in the prompts of the chat.
+_UNRUN_CALLS_CHARS = 1_200
+
+
+def unrun_calls_card(calls: Sequence[str]) -> tuple[str, dict, str]:
+    """Name, arguments and result of the one card that stands for calls written as plain text."""
+    lines, room, listed = [], _UNRUN_CALLS_CHARS, 0
+    for call, times in Counter(calls).items():
+        room -= len(call)
+        if lines and room < 0:
+            lines.append(f"and {len(calls) - listed} more")
+            break
+        listed += times
+        lines.append(f"{call} ({times} times)" if times > 1 else call)
+    try:
+        first = json.loads(calls[0])
+    except ValueError:
+        first = {}
+    name = first.get("name") or first.get("function") or "tool"
+    arguments = first.get("parameters") or first.get("arguments")
+    result = (
+        f"None of these {len(calls)} calls ran, because they were written as plain text:\n"
+        + "\n".join(lines)
+        + "\n\nDo not write them again. Answer the user's request yourself now, in the format the user asked for."
+    )
+    return str(name), arguments if isinstance(arguments, dict) else {}, result
+
+
 def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
     function = tool.get("function")
     if not isinstance(function, Mapping):

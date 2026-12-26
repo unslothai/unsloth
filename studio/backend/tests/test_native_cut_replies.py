@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import re
 
 import pytest
 
@@ -992,3 +993,94 @@ def test_a_list_cut_behind_its_last_call_that_runs_loses_none(style):
         runs = 8,
     )
     assert stats["finish_reason"] == "tool_calls" and not cut.drops_last
+
+
+_CODE_CALLS = {
+    "counting": "; ".join(_call("llama", f"echo {n}", "terminal") for n in range(2000)),
+    "the same": "; ".join([_call("llama", "echo", "terminal")] * 2000),
+    "a broken quote": '{"name": "terminal", "parameters": {"content": """}}; '
+    + "; ".join(_call("llama", f"echo {n}", "terminal") for n in range(2000)),
+}
+
+
+def _cards(writer):
+    return [event for event in writer.events if event["type"].startswith("tool_")]
+
+
+@pytest.mark.parametrize("window, limit", [(4096, 4096), (8192, 8192), (8192, 1500)])
+@pytest.mark.parametrize("calls", _CODE_CALLS.values(), ids = _CODE_CALLS)
+def test_a_cut_list_of_code_calls_without_a_marker_is_one_card_and_answered(
+    monkeypatch, calls, window, limit
+):
+    writer = _Writer([calls, "1. item-1"], window)
+    ran, shown = writer.run(
+        monkeypatch, reply = _answers_next(writer), tools = [_TOOL, _TERMINAL], max_tokens = limit
+    )
+    assert ran == [] and shown == ["1. item-1"] and len(writer.prompts) == 2
+    start, end = _cards(writer)
+    assert start["tool_name"] == end["tool_name"]
+    assert start["tool_call_id"] == end["tool_call_id"]
+    # The user sees what the model is told: which calls came, and how many.
+    assert writer.prompts[1][-1]["content"] == end["result"]
+    assert calls[: calls.index("}}") + 2] in end["result"] and len(end["result"]) < 1600
+    assert re.search(r"None of these \d\d+ calls ran.*(times\)|and \d+ more)", end["result"], re.S)
+
+
+def test_a_model_that_writes_such_calls_again_ends(monkeypatch):
+    writer = _Writer([_CODE_CALLS["the same"]] * 2, 4096)
+    ran, shown = writer.run(monkeypatch, reply = _answers_next(writer), tools = [_TOOL, _TERMINAL])
+    assert ran == [] and shown == [TRUNCATED_TOOL_TURN_MESSAGE] and len(writer.prompts) == 2
+    assert len(_cards(writer)) == 4
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_one_or_two_such_calls_stay_the_text_they_are(monkeypatch, count):
+    whole = "; ".join(
+        [_call("llama", "echo", "terminal")] * (count - 1)
+        + [_call("llama", _story(700), "terminal")]
+    )
+    writer = _Writer([whole], 4096)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and _cards(writer) == [] and shown[-1] == whole
+
+
+def test_only_the_calls_that_may_run_do_in_a_mixed_list(monkeypatch):
+    calls = "; ".join(
+        _call("llama", f"page {n}", "save_page" if n % 3 == 0 else "terminal") for n in range(2000)
+    )
+    writer = _Writer([calls, "Done."], 4096)
+    ran, shown = writer.run(
+        monkeypatch, reply = _answers_next(writer), tools = [_TOOL, _TERMINAL], max_tokens = 4096
+    )
+    assert [call["content"] for call in ran] == [f"page {3 * n}" for n in range(8)]
+    assert shown[-1] == "Done." and len(writer.prompts) == 2
+
+
+@pytest.mark.parametrize("style", _LISTED)
+def test_a_list_cut_at_the_callers_limit_ends_like_one_cut_at_the_window(monkeypatch, style):
+    writer = _Writer([_list_of_calls(style, 2000), "Eight are read."], 8192)
+    ran, shown = writer.run(monkeypatch, reply = _answers_next(writer), max_tokens = 1500)
+    assert [call["content"].strip() for call in ran] == [f"page {n}" for n in range(8)]
+    assert shown[-1] == "Eight are read." and writer.caps == [1500, 1500]
+
+
+def test_a_callers_own_tools_keep_the_length_of_the_callers_limit():
+    cut = CutReplies(8192, 1500)
+    stats = {"finish_reason": "length", "usage": {"prompt_tokens": 100, "completion_tokens": 1500}}
+    listed = _list_of_calls("json", 90)
+    assert not cut.goes_on(listed, stats, calls_in = _read, schemas = {}, runs = 8)
+    assert stats["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("name", ["save_page", "terminal"])
+def test_one_call_cut_at_the_callers_limit_ends_the_reply(monkeypatch, name):
+    writer = _Writer([_call("llama", _story(3000), name)], 4096)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL], max_tokens = 300)
+    assert ran == [] and len(writer.prompts) == 1 and len(shown) == 1
+
+
+def test_an_answer_behind_such_a_call_goes_on(monkeypatch):
+    whole = _call("llama", "echo", "terminal") + "\n\n" + _story(700)
+    writer = _Writer([whole], 4096)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and shown[-1] == whole and len(writer.prompts) > 1

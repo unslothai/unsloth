@@ -20,6 +20,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import (
     _GEMMA_BARE_TC_PREFIX_RE,
     _balanced_brace_end,
+    bare_calls_alone,
     blocked_bare_json_chain_may_continue,
     blocked_gemma_chain_may_continue,
     held_bare_gemma_tail_len,
@@ -77,6 +78,7 @@ from core.inference.tool_loop_controller import (
     status_for_tool,
     tool_call_limit_nudge,
     tool_event_provenance,
+    unrun_calls_card,
 )
 from core.inference.chat_template_helpers import (
     append_assistant_turn,
@@ -836,6 +838,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
+    told_unrun = False
     _calls_freely = not client_tool_names and tool_choice in (None, "auto")
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -1175,7 +1178,10 @@ def run_safetensors_tool_loop(
                 if _balanced_brace_end(bare_probe, 0) is None:
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
                         continue
-                    elif _looks_like_enabled_bare_json(bare_probe, _enabled_tool_names):
+                    elif (
+                        _looks_like_enabled_bare_json(bare_probe, _enabled_tool_names)
+                        or bare_calls_alone(bare_probe, _enabled_tool_names) is not None
+                    ):
                         # Oversized open enabled-tool call: drain rather than leak the raw prefix.
                         detect_state = _state_draining
                         continue
@@ -1303,6 +1309,9 @@ def run_safetensors_tool_loop(
             schemas = _tool_schemas_by_name(active_tools),
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
+            bare = (lambda text: bare_calls_alone(text, _enabled_names_gate))
+            if tool_protocol_active and auto_heal_tool_calls and _calls_freely
+            else None,
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1316,6 +1325,44 @@ def run_safetensors_tool_loop(
                 conversation = cut_replies.noted(conversation, notes, spent)
             continue
         content_accum = cut_replies.closed or content_accum
+        if cut_replies.unrun:
+            name, arguments, result = unrun_calls_card(cut_replies.unrun)
+            logger.info(
+                "Safetensors: a cut reply of %d calls that do not run", len(cut_replies.unrun)
+            )
+            card = {"tool_name": name, "tool_call_id": f"call_{next_call_id}"}
+            next_call_id += 1
+            yield {"type": "status", "text": ""}
+            for event in (
+                {"type": "tool_start", "arguments": arguments},
+                {"type": "tool_end", "result": result},
+            ):
+                yield {**event, **card, "provenance": _tool_event_provenance()}
+            if told_unrun:
+                yield {"type": "content", "text": TRUNCATED_TOOL_TURN_MESSAGE}
+                return
+            told_unrun = True
+            call = {"name": name, "arguments": json.dumps(arguments, ensure_ascii = False)}
+            _append_raw_turn(
+                conversation,
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": card["tool_call_id"], "type": "function", "function": call}
+                    ],
+                },
+                continue_final_message = continue_final_message,
+            )
+            conversation.append(
+                {
+                    "role": "tool",
+                    "name": name,
+                    "tool_call_id": card["tool_call_id"],
+                    "content": result,
+                }
+            )
+            continue
 
         if detect_state == _state_buffering and _only_bare_calls(content_buffer):
             yield {"type": "content", "text": _no_answer()}
