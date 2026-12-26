@@ -64468,9 +64468,15 @@ class LlamaCppBackend:
             self._speculative_type = "default"
         return flags
 
+    def _runtime_identity_matches(self, intent: GgufLoadIntent) -> bool:
+        from utils.llama_runtime_resolution import runtime_matches
+
+        previous = getattr(self, "_last_load_intent", None)
+        return runtime_matches(getattr(previous, "runtime", None), intent.runtime)
+
     def adopt_load_intent_if_matched(self, intent: GgufLoadIntent) -> bool:
         """Match live state and adopt the caller's compatible GPU placement."""
-        if not self.matches_load_source(intent):
+        if not LlamaCppBackend._runtime_identity_matches(self, intent) or not self.matches_load_source(intent):
             return False
         # Custom-path saves keep the intent; the resident process still runs the old runtime.
         if self._binary_changed_since_launch():
@@ -64607,7 +64613,7 @@ class LlamaCppBackend:
 
     def components_match_intent(self, intent: GgufLoadIntent) -> bool:
         """``_runtime_matches_intent`` minus capacity and placement: same weights and components."""
-        if intent.force_reload or not self.matches_load_source(intent):
+        if intent.force_reload or not LlamaCppBackend._runtime_identity_matches(self, intent) or not self.matches_load_source(intent):
             return False
         requested = self.requested_extra_args
         # Inherited extras would carry the resident's adapters and drafters unnamed by the caller.

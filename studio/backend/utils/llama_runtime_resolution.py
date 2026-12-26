@@ -66,6 +66,25 @@ def assert_current_authority(runtime: ResolvedRuntime):
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
 
 
+
+def runtime_matches(resident: ResolvedRuntime | None, planned: ResolvedRuntime | None) -> bool:
+    """Compare successful launch identity with the desired plan, not model name.
+
+    Only an unversioned Default request can reuse a legacy Default resident.
+    A named profile must have a proven current full key on both sides. The
+    stock binary-change check still owns legacy Default compatibility.
+    """
+    if planned is None:
+        return resident is None or resident.key.profile_id == "default"
+    if resident is None or resident.key != planned.key:
+        return False
+    try:
+        assert_current_authority(planned)
+    except (ValueError, OSError, RuntimeError):
+        return False
+    return True
+
+
 def resolve_runtime(selected, *, find_default, launch_path, binary_revision, library_dir) -> ResolvedRuntime:
     """Capture one immutable planning identity and validate named approved bytes.
 

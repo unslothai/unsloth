@@ -169,3 +169,36 @@ def test_request_plan_reuses_snapshot_and_checks_revision_before_model_work(tmp_
     assert exc.value.status_code == 409
     # Omitted legacy request does not invoke discovery or new authority checks.
     assert asyncio.run(inference._capture_request_runtime(LoadRequest(model_path="org/model"))) is None
+
+
+def test_runtime_match_is_full_key_and_legacy_never_matches_named(tmp_path, registry_db, signed_owner):
+    from dataclasses import replace
+    from utils.llama_runtime_resolution import runtime_matches
+    first, _ = _register(tmp_path, "A")
+    second, _ = _register(tmp_path, "B")
+    a, b = _resolve(first), _resolve(second)
+    assert runtime_matches(a, _resolve(first))
+    assert not runtime_matches(a, b)
+    assert not runtime_matches(a, replace(a, key=replace(a.key, approval_generation=2)))
+    assert not runtime_matches(a, replace(a, key=replace(a.key, binary_revision=("changed",))))
+    assert not runtime_matches(a, None)
+    assert not runtime_matches(None, a)
+    assert runtime_matches(None, None)
+    profiles.LocalRuntimeApprovals().unregister(first, profiles.read_registry()["revision"])
+    assert not runtime_matches(a, a)
+
+
+def test_resident_adoption_and_cross_account_components_refuse_different_runtime_first(tmp_path, registry_db, signed_owner, monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+    first, _ = _register(tmp_path, "A")
+    second, _ = _register(tmp_path, "B")
+    a, b = _resolve(first), _resolve(second)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._last_load_intent = GgufLoadIntent(model_identifier="org/model", runtime=a)
+    monkeypatch.setattr(backend, "matches_load_source", lambda intent: pytest.fail("different runtime reached model matching"))
+    candidate = GgufLoadIntent(model_identifier="org/model", runtime=b)
+    assert not backend.adopt_load_intent_if_matched(candidate)
+    assert not backend.components_match_intent(candidate)
+    candidate = GgufLoadIntent(model_identifier="org/model")
+    assert not backend.adopt_load_intent_if_matched(candidate)
+    assert not backend.components_match_intent(candidate)
