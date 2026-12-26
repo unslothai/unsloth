@@ -5055,6 +5055,47 @@ def _guard_refuses(guard_kwargs: dict) -> bool:
     return verdict.action == ACTIVATION_REFUSE
 
 
+GUARD_STREAM_ENV = (
+    "UNSLOTH_DIFFUSION_GUARD_STREAM"  # "0": refuse without streaming more of the denoiser
+)
+
+
+def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
+    """MiB of resident weights to stream so that a refused request fits; 0: it fits, or streaming cannot make it fit."""
+    if (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return 0
+    verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
+    need = verdict.tiled_needed_mib if verdict.tiled_needed_mib is not None else verdict.needed_mib
+    if verdict.action != ACTIVATION_REFUSE or need is None or verdict.budget_mib is None:
+        return 0
+    from .diffusion_memory import DEFAULT_BASE_OVERHEAD_MIB
+
+    short = int(need) + DEFAULT_BASE_OVERHEAD_MIB - int(verdict.budget_mib)
+    return short if 0 < short <= resident_group_mib(pipe) else 0
+
+
+def _stream_before_refusal(
+    pipe: Any,
+    restore: Optional[Callable],
+    guard_kwargs: dict,
+    rebuild: Callable[[], dict],
+    device: Any,
+    logger: Any,
+) -> tuple[Optional[Callable[[], None]], dict]:
+    """The release above is priced from measured peaks, the refusal from its own higher price: stream the difference."""
+    # a second round when the first freed a little less than its groups weigh
+    for _ in range(2):
+        short = _refusal_short_mib(pipe, guard_kwargs)
+        more = short and release_resident_groups(
+            pipe, short, logger, reason = "a request the size check would refuse", device = device
+        )
+        if not more:
+            break
+        restore = more if restore is None else chained_restore(restore, more)
+        guard_kwargs = rebuild()
+    return restore, guard_kwargs
+
+
 def _place_for_one_image(
     pipe: Any, restore: Optional[Callable], need_mib: int, solo_kwargs: dict, logger: Any
 ) -> tuple[Optional[Callable[[], None]], bool]:
@@ -21607,7 +21648,9 @@ class DiffusionBackend:
                             lambda: {**_guard_kwargs(), **solo},
                             logger,
                         )
-                        if not _guard_refuses(solo_kwargs):
+                        if not _guard_refuses(solo_kwargs) or _refusal_short_mib(
+                            state.pipe, solo_kwargs
+                        ):
                             logger.info(
                                 "diffusion.generate: %d images of %dx%d do not fit in one call; rendering them one "
                                 "after the other",
@@ -21633,6 +21676,9 @@ class DiffusionBackend:
                                 guard_kwargs = _guard_kwargs()
                                 if guard_capture_gen is not None:
                                     guard_release_mib = solo_release_mib
+                    may_stream = guard_batch == 1 or not (
+                        batch_idle_race.racing() or oom_split_blocked()
+                    )
                     verdict = None
                     asked_again = False
                     if (
@@ -21680,6 +21726,16 @@ class DiffusionBackend:
                             lambda ans: isinstance(ans[1], str)
                             or (ans[1] is None and _guard_refuses(ans[0])),
                         )
+                        if isinstance(verdict, str) and may_stream:
+                            restore_resident, guard_kwargs = _stream_before_refusal(
+                                state.pipe,
+                                restore_resident,
+                                guard_kwargs,
+                                _guard_kwargs,
+                                guard_target.torch_device,
+                                logger,
+                            )
+                            guard_kwargs, verdict, restore_host_prefix = _admit_q21(guard_kwargs)
                         if isinstance(verdict, str):
                             raise ImageActivationShortfallError(verdict)
                     if verdict is None:
@@ -21691,6 +21747,15 @@ class DiffusionBackend:
                                     guard_kwargs,
                                     _guard_kwargs,
                                     _guard_refuses,
+                                )
+                            if may_stream:
+                                restore_resident, guard_kwargs = _stream_before_refusal(
+                                    state.pipe,
+                                    restore_resident,
+                                    guard_kwargs,
+                                    _guard_kwargs,
+                                    guard_target.torch_device,
+                                    logger,
                                 )
                             verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                         except ImageActivationShortfallError:
