@@ -89,6 +89,9 @@ def test_no_check_starts_before_the_bitsandbytes_library_is_loaded(
     monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
         monkeypatch.delitem(sys.modules, name)
+    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
+    monkeypatch.setattr(sys, "meta_path", finders)
     monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: case != "own memory")
     try:
         finish = ahead.start_checks(stop = lambda: case == "a load waits")
