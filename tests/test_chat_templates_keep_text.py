@@ -8,7 +8,6 @@ fails. scripts/refresh_chat_templates.py rewrites both files before a release.""
 
 import copy
 import json
-import lzma
 from pathlib import Path
 
 import pytest
@@ -143,9 +142,16 @@ def _own_templates():
     ]
 
 
+def _joined(template):
+    """Stored line by line, so that a change of a template can be read in a diff. Some models have several, by name."""
+    if isinstance(template, dict):
+        return {name: _joined(text) for name, text in template.items()}
+    return "".join(template)
+
+
 def _entries():
-    packed = (FIXTURES / "chat_templates.json.xz").read_bytes()
-    return [*json.loads(lzma.decompress(packed)), *_own_templates()]
+    stored = json.loads((FIXTURES / "chat_templates.json").read_text(encoding = "utf-8"))
+    return [*({**e, "template": _joined(e["template"])} for e in stored), *_own_templates()]
 
 
 def all_losses():

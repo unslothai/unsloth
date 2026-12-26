@@ -9,14 +9,13 @@ the test: a template that newly loses text fails there. Look at each one: repair
 
 import argparse
 import json
-import lzma
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURE = ROOT / "tests" / "fixtures" / "chat_templates.json.xz"
+FIXTURE = ROOT / "tests" / "fixtures" / "chat_templates.json"
 KNOWN = ROOT / "tests" / "fixtures" / "chat_templates_known_losses.json"
 _QUANTIZED = re.compile(r"-(unsloth-)?bnb-4bit$|-(fp8|nvfp4|mxfp4|bnb-8bit|int4|fp4)(-.*)?$")
 
@@ -65,6 +64,12 @@ def _template(names):
     return None
 
 
+def _lines(template):
+    if isinstance(template, dict):
+        return {name: _lines(text) for name, text in template.items()}
+    return template.splitlines(keepends = True)
+
+
 def main():
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--known", action = "store_true", help = "only rewrite the known losses")
@@ -78,9 +83,11 @@ def main():
                 entries.setdefault(json.dumps(entry, sort_keys = True), []).append(model.split("/")[1])
         data = [{"models": names, **json.loads(entry)} for entry, names in entries.items()]
         FIXTURE.parent.mkdir(exist_ok = True)
-        packed = lzma.compress(json.dumps(data).encode(), preset = 9 | lzma.PRESET_EXTREME)
-        FIXTURE.write_bytes(packed)
-        print(f"{len(data)} templates of {sum(len(e['models']) for e in data)} models, {len(packed):,} bytes")
+        for entry in data:
+            entry["template"] = _lines(entry["template"])
+        text = json.dumps(data, indent = 1, ensure_ascii = False) + "\n"
+        FIXTURE.write_text(text, encoding = "utf-8", newline = "\n")
+        print(f"{len(data)} templates of {sum(len(e['models']) for e in data)} models, {len(text):,} characters")
     sys.path.insert(0, str(ROOT / "tests"))
     from test_chat_templates_keep_text import all_losses
 
