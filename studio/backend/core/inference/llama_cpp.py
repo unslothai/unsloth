@@ -15946,6 +15946,7 @@ class _PromptFreeFloor(NamedTuple):
     graph_reserve_mib: Optional[int] = None
     # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
+    no_drafter: bool = False
     pinned: bool = False
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
@@ -15970,6 +15971,8 @@ def _prompt_free_floor_launch(
         return False
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
+        return False
+    if row.no_drafter and _args_run_a_draft_context(cmd, env):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -16812,6 +16815,24 @@ _PROMPT_FREE_FLOORS = (
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+    # Qwen3.6 kept 100 to 180 MiB. 320 instead of 256 costs 0.4% of writing on 12 GB.
+    *(
+        _PromptFreeFloor(
+            frozenset({_QWEN35_MOE_ARCH}),
+            "qwen3.6-35b-a3b-ud-q4_k_xl",
+            free,
+            room,
+            room,
+            no_drafter = True,
+            fit_target = 384 + room,
+        )
+        for free, room in (
+            (_KV_LEND_FREE_MIB_10, 320),
+            ((10 * 1024, 11648), 320),  # q8_0 K/V up to here, f16 above
+            ((11648, 15 * 1024), 256),  # measured at 11,916 and 15,053
+            (_KV_LEND_FREE_MIB_16, 320),
+        )
+    ),
 )
 
 
@@ -16840,7 +16861,8 @@ def _prompt_free_floor_argv(
     return None
 
 
-# Untimed on RTX 30 with MTP, and never on Windows. The switch below turns all of these off.
+# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
@@ -16855,15 +16877,9 @@ _MOE_CACHE_IDS_IN_PLACE_ENV = "LLAMA_MOE_CACHE_IDS_IN_PLACE"
 _CUDA_CACHE_ASSIGN_QUICK_ENV = "GGML_CUDA_CACHE_ASSIGN_QUICK"
 
 
-def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_dflash(
-        cmd, env
-    )
-
-
 def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _qwen4_step_kernels_dflash(cmd, env) or (
-        _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
+    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and (
+        _extra_args_requests_dflash(cmd, env) or _extra_args_requests_mtp(cmd, env)
     )
 
 
@@ -16884,10 +16900,9 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# Timed only on these cards (89 = RTX 40, 86 = RTX 30). Any quant: llama.cpp skips what it cannot join.
+# Faster only on these cards (89 = RTX 40). Any quant: llama.cpp skips what it cannot join.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
-    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
     (
         frozenset({89}),
         (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
