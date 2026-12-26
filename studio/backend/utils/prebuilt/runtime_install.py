@@ -387,6 +387,27 @@ def _matching_release(record, release, catalog_version):
         raise ValueError("Runtime install approval no longer matches catalog")
 
 
+def _release_history_policy(registry, record, release):
+    from utils.prebuilt.runtime_catalog import release_content_fingerprint
+    content = release_content_fingerprint(release)
+    for instance in registry["instances"].values():
+        if instance["kind"] == "managed" and instance["artifact_key_if_managed"] == release.key:
+            if instance["validation_record"].get("content_digest") != content:
+                raise ValueError("Reviewed release identity changed; cannot replace verified bytes")
+    if record["action"] != "update":
+        return
+    entry = registry["entries"][record["target_id"]]
+    previous = registry["instances"][entry["active_instance_id"]]["validation_record"]
+    repository = next(item.repository.casefold() for item in release.artifacts if item.kind == "primary")
+    expected = (repository, release.platform, release.architecture, release.accelerator, list(release.device_families))
+    observed = tuple(previous.get(key) for key in ("repository", "platform", "architecture", "accelerator", "device_families"))
+    if observed != expected:
+        raise ValueError("Runtime update must preserve the reviewed distribution variant")
+    sequence = previous.get("reviewed_sequence")
+    if not profiles._valid_generation(sequence) or release.reviewed_sequence <= sequence:
+        raise ValueError("Runtime update requires a higher reviewed release sequence")
+
+
 def _active_job(job_id, release, catalog_version, phase, sequence = None):
     stored, registry, jobs = _snapshot()
     record = _find(jobs, job_id)
@@ -397,6 +418,7 @@ def _active_job(job_id, release, catalog_version, phase, sequence = None):
     profiles._check_environment_pin()
     _target(registry, record)
     _matching_release(record, release, catalog_version)
+    _release_history_policy(registry, record, release)
     return stored, registry, jobs, record
 
 
@@ -411,7 +433,8 @@ def _checked_candidate(root, record, release):
     return candidate
 
 
-def _verify_retained(registry, record, candidate):
+def _verify_retained(registry, record, candidate, release):
+    from utils.prebuilt.runtime_catalog import release_content_fingerprint
     if record["action"] != "rollback":
         if record["candidate_id"] in registry["instances"]:
             raise ValueError("Runtime candidate instance is already registered")
@@ -420,7 +443,7 @@ def _verify_retained(registry, record, candidate):
     if (retained["canonical_root"] != candidate.canonical_root
         or retained["approved_relative_exe"] != candidate.relative_executable
         or retained["bundle_digest"] != candidate.bundle_digest
-        or retained["validation_record"].get("artifact_digest") != record["artifact_digest"]):
+        or retained["validation_record"].get("content_digest") != release_content_fingerprint(release)):
         raise ValueError("Retained runtime no longer matches verified instance")
 
 
@@ -432,7 +455,7 @@ def prepare_candidate_review(root, job_id, release, *, catalog_version):
         phase = "verifying" if initial["action"] == "rollback" else "staged"
         _, registry, _, record = _active_job(job_id, release, catalog_version, phase)
         candidate = _checked_candidate(root, record, release)
-        _verify_retained(registry, record, candidate)
+        _verify_retained(registry, record, candidate, release)
         stored, _, jobs, latest = _active_job(job_id, release, catalog_version, phase, record["sequence"])
         latest["review"] = _candidate_record(candidate)
         latest["phase"] = "awaiting_approval"
@@ -442,6 +465,7 @@ def prepare_candidate_review(root, job_id, release, *, catalog_version):
 
 
 def _publication(registry, record, candidate, release, evidence):
+    from utils.prebuilt.runtime_catalog import release_content_fingerprint
     target = record["target_id"] or str(uuid.uuid4())
     previous = registry["entries"].get(target)
     generation = 1 if previous is None else previous["approval_generation"] + 1
@@ -449,7 +473,7 @@ def _publication(registry, record, candidate, release, evidence):
     if previous is not None:
         history.append(previous["active_instance_id"])
     instance_id = record["candidate_id"]
-    _verify_retained(registry, record, candidate)
+    _verify_retained(registry, record, candidate, release)
     if record["action"] == "rollback":
         history.remove(instance_id)
     else:
@@ -458,6 +482,8 @@ def _publication(registry, record, candidate, release, evidence):
             approved_relative_exe = candidate.relative_executable, bundle_digest = candidate.bundle_digest,
             artifact_key_if_managed = record["artifact_key"],
             validation_record = dict(source = "owner_approved_managed", artifact_digest = record["artifact_digest"],
+                content_digest = release_content_fingerprint(release),
+                repository = next(item.repository.casefold() for item in release.artifacts if item.kind == "primary"),
                 catalog_version = record["catalog_version"], source_revision = release.source_revision,
                 reviewed_sequence = release.reviewed_sequence, platform = release.platform,
                 architecture = release.architecture, accelerator = release.accelerator,
@@ -498,7 +524,7 @@ def activate_candidate(session, root, job_id, release, *, catalog_version, expec
             raise ValueError("Runtime bundle changed after review")
         with credential_guard():
             stored, registry, jobs, record = _active_job(job_id, release, catalog_version, "awaiting_approval", expected_sequence)
-            _verify_retained(registry, record, candidate)
+            _verify_retained(registry, record, candidate, release)
             record["phase"] = "validating"
             record["sequence"] += 1
             _write(stored, jobs)

@@ -384,3 +384,34 @@ def test_atomic_activation_second_row_failure_leaves_registry_intact(tmp_path, m
     assert jobs.profiles.read_registry()["revision"] == 0
     assert jobs.profiles.read_registry()["entries"] == {}
     assert jobs.get_job(record["job_id"])["phase"] == "failed"
+
+
+def test_repair_rejects_same_release_key_with_changed_reviewed_asset(tmp_path, monkeypatch, registry_db, signed_owner):
+    from dataclasses import replace
+    from utils.prebuilt import runtime_install as jobs
+    root, first, release, review = _ready_candidate(tmp_path, monkeypatch)
+    original = _activate(root, first, release, review)["result"]
+    changed = replace(release, source_revision = "b" * 40)
+    with pytest.raises(ValueError, match = "release identity"):
+        _ready_candidate(tmp_path, monkeypatch, action = "repair", target_id = original["profile_id"],
+            revision = 1, generation = 1, prior_release = changed)
+    assert jobs.profiles.read_registry()["entries"][original["profile_id"]]["active_instance_id"] == original["instance_id"]
+
+
+def test_update_rejects_variant_switch_and_nonincreasing_sequence(tmp_path, monkeypatch, registry_db, signed_owner):
+    from dataclasses import replace
+    from utils.prebuilt import runtime_install as jobs
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    from test_llama_runtime_install import _reserve
+    root, first, release, review = _ready_candidate(tmp_path, monkeypatch)
+    result = _activate(root, first, release, review)["result"]
+    for change in (dict(key = "wrong-backend", reviewed_sequence = 2, accelerator = "hip"),
+                   dict(key = "older-release", reviewed_sequence = 1)):
+        candidate = replace(release, **change)
+        record = _reserve(action = "update", artifact_key = candidate.key,
+            artifact_digest = release_fingerprint(candidate, 1), target_id = result["profile_id"],
+            expected_revision = 1, expected_generation = 1, label = None)
+        with pytest.raises(ValueError, match = "variant|sequence"):
+            jobs._active_job(record["job_id"], candidate, 1, "confirmed")
+        cancelled = jobs.request_cancel("session", record["job_id"])
+        jobs.advance_job(record["job_id"], cancelled["sequence"], "cancelled")

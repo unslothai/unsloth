@@ -439,3 +439,20 @@ def release_fingerprint(release: Release, catalog_version: int) -> str:
     text = json.dumps({"version": catalog_version, "release": asdict(release)},
                       sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def release_content_fingerprint(release: Release) -> str:
+    """Immutable release bytes/layout identity across reviewed catalog versions."""
+    fields = asdict(release)
+    fields.pop("qualification")
+    normalized = []
+    for artifact in fields["artifacts"]:
+        artifact = dict(artifact)
+        for key in ("provenance", "url", "redirect_hosts"):
+            artifact.pop(key)
+        artifact["repository"] = artifact["repository"].casefold()
+        artifact["files"] = sorted(artifact["files"], key = lambda item: item["path"])
+        normalized.append(artifact)
+    fields["artifacts"] = sorted(normalized, key = lambda item: (item["repository"], item["asset_id"]))
+    text = json.dumps(fields, sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()

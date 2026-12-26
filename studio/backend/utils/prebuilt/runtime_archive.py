@@ -289,17 +289,9 @@ def promote_reviewed_candidate(release: catalog.Release, job_directory: Path, *,
     root = job.parent.parent
     with install.worker_lock(root, job.name):
         def current():
-            _, registry, jobs = install._snapshot()
-            record = install._find(jobs, job.name)
-            if record["phase"] != "staged" or record["action"] == "rollback":
+            _, _, _, record = install._active_job(job.name, release, catalog_version, "staged")
+            if record["action"] == "rollback":
                 raise RuntimeError("Runtime install is not ready for candidate promotion")
-            if record["cancel_requested"]:
-                raise RuntimeError("Runtime install cancellation requested")
-            profiles._check_environment_pin()
-            install._target(registry, record)
-            if (record["artifact_key"] != release.key or record["catalog_version"] != catalog_version
-                or record["artifact_digest"] != catalog.release_fingerprint(release, catalog_version)):
-                raise ValueError("Runtime archive approval no longer matches catalog")
             return record
         record = current()
         next_check = 0.0
