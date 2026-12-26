@@ -512,6 +512,39 @@ def test_unmoved_project_attachment_keeps_its_text_despite_a_namesake(chats, mon
     assert _files_in(prompts) == ARTICLE.strip()
 
 
+def test_an_emptied_attachment_no_longer_supplies_evidence(chats, monkeypatch):
+    digest, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    chats.edit("thread-1", path, "", old = ARTICLE.strip())
+    assert not (chats.folder("thread-1") / path).read_bytes().strip()
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": digest}}
+    prompts, _ = _research(monkeypatch, _made(), [draft])
+    assert _files_in(prompts) == ""
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_attachment_edits_follow_the_active_project_folder(chats, monkeypatch, tmp_path, back):
+    from core.inference.moved_chats import bring_edits
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    chats.project("p1", a)
+    chats.chat("thread-1", "p1")
+    digest, path = chats.attach("thread-1", "report.md", ARTICLE.encode())
+    chats.edit("thread-1", path, "1791", old = "1788")
+    bring_edits("p1", str(b))
+    chats.project("p1", b)
+    assert "1791" in (b / path).read_text()
+    if back:
+        chats.edit("thread-1", path, "1840", old = "1791")
+        assert "1840" in (b / path).read_text()
+        bring_edits("p1", str(a))
+        chats.project("p1", a)
+    draft = {**_document(ARTICLE, "report.md"), "original": {"sha256": digest}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+    assert "1791" in _files_in(prompts)
+
+
 def test_an_unchanged_attached_file_stays_as_it_was_sent(chats, monkeypatch):
     sha256, _path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
     draft = {**_document("[PDF: draft.md]\nAs sent.", "draft.md"), "original": {"sha256": sha256}}

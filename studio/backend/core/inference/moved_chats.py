@@ -178,7 +178,8 @@ def bring_edits(project_id: str, folder: Optional[str]) -> None:
                 # Another program may be in the middle of saving.
                 time.sleep(1)
             with contextlib.suppress(OSError, tools.SandboxUploadExists):
-                _copy_in(path, target, rel, stamp)
+                copied = _copy_in(path, target, rel, stamp)
+                _history("copy_attachment_edit", left, rel, target, rel, copied)
                 if folder:
                     tools._git_ignore_dir(os.path.join(target, tools._ATTACHMENTS_DIR))
     except Exception:  # noqa: BLE001
@@ -194,12 +195,14 @@ def _tool_in(root: str) -> bool:
     return any(is_path_within(os.path.realpath(at), root, allow_root = True) for at in folders)
 
 
-def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
+def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> str:
     from core import library
     from core.inference import tools
 
+    digest = hashlib.sha256()
+
     def chunks() -> Iterator[bytes]:
-        yield from _chunks(source, hashlib.sha256())
+        yield from _chunks(source, digest)
         if tools._spill_stamp(path) != stamp:
             raise tools.SandboxUploadExists(path)
 
@@ -208,6 +211,7 @@ def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
         with library._open_regular(path) as source:
             tools._install_upload(target, rel, chunks(), overwrite = False)
             _keep_mode_and_time(source, os.path.join(target, *rel.split("/")))
+            return digest.hexdigest()
     finally:
         tools._call_finished(token)
 
@@ -239,7 +243,8 @@ def edits_outlive(root: str, project_id: str) -> dict[str, str]:
                 for name in _numbered(rel):
                     there = os.path.join(home, *name.split("/"))
                     if not os.path.lexists(there):
-                        _copy_in(path, home, name, files[folder][rel])
+                        copied = _copy_in(path, home, name, files[folder][rel])
+                        _history("copy_attachment_edit", folder, rel, home, name, copied)
                     elif not digest or tools._file_digest(there) != digest:
                         continue
                     break

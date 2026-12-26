@@ -503,7 +503,7 @@ def _chat_file(
     name: str,
     label: str,
     original: str = "",
-) -> str:
+) -> str | None:
     from core.chat_originals import MAX_BYTES
     from core.inference import file_history
     from core.library import _open_regular
@@ -512,11 +512,11 @@ def _chat_file(
 
     try:
         if name.startswith(("/", "\\")):
-            return ""
+            return None
         name = name.replace(os.sep, "/")
         folder, path = _contained_sandbox_path(session, name)
         if os.path.relpath(path, folder).replace(os.sep, "/") != name:
-            return ""
+            return None
         with _open_regular(path) as source:
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
@@ -524,7 +524,7 @@ def _chat_file(
         shared = session != thread_id or name in history.others_texts(thread_id, session)
         own = history.last_wrote if shared else history.no_other_chat_wrote
         if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
-            return ""
+            return None
         with tempfile.TemporaryDirectory() as spare:
             copy = os.path.join(spare, os.path.basename(path))
             with open(copy, "wb") as target:
@@ -532,7 +532,7 @@ def _chat_file(
             text = "\n\n".join(page.text for page in parsers.parse_for_chat(copy)).strip()
     except Exception:
         logger.debug("research.chat_file_unreadable", exc_info = True)
-        return ""
+        return None
     return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
 
 
@@ -615,7 +615,7 @@ def _read_chat_files(
             name = copies.get(path, path)
         if name and time.monotonic() < until:
             text = _chat_file(thread_id, session, name, os.path.basename(path), original)
-            if text:
+            if text is not None:
                 changed[key] = text
                 read.add(name)
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
@@ -637,7 +637,11 @@ def _research_attachments(
     while message is not None and str(message["id"]) not in seen:
         seen.add(str(message["id"]))
         for key, attachment in reversed(list(_message_attachments(message))):
-            text = changed.get(key) or content_to_text(attachment.get("content")).strip()
+            text = (
+                changed[key]
+                if key in changed
+                else content_to_text(attachment.get("content")).strip()
+            )
             if text and (pasted_text_body(text) or text) not in question:
                 texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")

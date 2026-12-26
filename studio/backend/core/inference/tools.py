@@ -26431,7 +26431,7 @@ def _history_end_file(history: dict) -> None:
     wrote = hashlib.sha256(history["written"]).hexdigest() if "written" in history else None
     if "attachment" in history:
         if wrote:
-            _note_attachment_edit(history["attachment"], wrote)
+            _note_attachment_edit(history["call"]["workdir"], history["attachment"], wrote)
         _call_finished(history["call"])
         return
     if history.get("token") is None:
@@ -26444,12 +26444,12 @@ def _history_end_file(history: dict) -> None:
     )
 
 
-def _note_attachment_edit(name: str, digest: "str | None") -> None:
+def _note_attachment_edit(workdir: str, name: str, digest: "str | None") -> None:
     turn = file_history.current_turn()
     if turn is None:
         return
     try:
-        file_history.store().note_attachment_edit(turn[0], name, digest)
+        file_history.store().note_attachment_edit(turn[0], workdir, name, digest)
     except Exception:
         logger.warning("file history: could not record an attachment", exc_info = True)
 
@@ -26537,7 +26537,7 @@ def _created_file_sentinels(
         if name.startswith(_ATTACHMENTS_DIR + "/"):
             digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
             if token is not None and not token.get("shared"):
-                _note_attachment_edit(name, digest)
+                _note_attachment_edit(workdir, name, digest)
 
     import json as _json
 
