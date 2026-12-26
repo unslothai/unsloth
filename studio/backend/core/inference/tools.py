@@ -20070,8 +20070,13 @@ def _ddgs_wait_recording(
 def _ddgs_text(client, query, max_results, backend) -> list:
     """Keeps slower engines' results that ddgs drops after a first failure (#15143)."""
     _DDGS_PENDING.futures = []
+    region = os.environ.get("UNSLOTH_WEB_SEARCH_REGION", "").strip()
+    options = {"region": region} if region else {}
     try:
-        results, error = client.text(query, max_results = max_results, backend = backend), None
+        results, error = (
+            client.text(query, max_results = max_results, backend = backend, **options),
+            None,
+        )
     except Exception as exc:  # noqa: BLE001 - re-raised below unless a dropped engine answered
         results, error = [], exc
     pending, _DDGS_PENDING.futures = getattr(_DDGS_PENDING, "futures", []), []

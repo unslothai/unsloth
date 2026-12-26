@@ -213,6 +213,25 @@ def test_primary_second_tier_gets_original_remaining_budget(provider, search_clo
     provider.wiki.assert_not_called()
 
 
+@pytest.mark.parametrize("region", [None, "", "  ", "hu-hu", "de-de"])
+def test_configured_search_region_reaches_each_text_tier(provider, monkeypatch, region):
+    if region is None:
+        monkeypatch.delenv("UNSLOTH_WEB_SEARCH_REGION", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_WEB_SEARCH_REGION", region)
+    regions = []
+
+    def respond(client, query, **kwargs):
+        regions.append(kwargs.get("region"))
+        return [] if kwargs["backend"] == "wikipedia" else PRIMARY_RESULT
+
+    provider.respond = respond
+    result = tools._web_search("current information")
+    assert "Title: Primary" in result
+    assert regions == [(region or "").strip() or None] * 2
+    provider.wiki.assert_not_called()
+
+
 def test_primary_image_search_retains_client_budget(provider, monkeypatch, search_clock):
     budgets = []
 

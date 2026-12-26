@@ -368,6 +368,8 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 
 Cap Unsloth's native CPU thread pools on high-core hosts at launch: `UNSLOTH_CPU_THREADS=8 unsloth studio -p 8888`.
 
+Set `UNSLOTH_WEB_SEARCH_REGION=hu-hu` before launching Studio to prefer Hungarian results from the built-in text search. Leave it unset to keep the search provider's defaults.
+
 <details>
 <summary>More installer options: PyTorch index, uv cache, rollback, npm mirror, audio.cpp</summary>
 
