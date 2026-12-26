@@ -5,16 +5,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import sqlite3
 import struct
+import threading
 import types
 import wave
 from contextlib import closing
 
 import numpy as np
 import pytest
+from anyio import CapacityLimiter
+from fastapi import HTTPException
 
 from auth import policy, storage as auth_storage
 from core.inference import audio_gallery, audio_inputs, audio_voices
@@ -119,6 +123,65 @@ def test_a_file_that_is_not_audio_is_refused(tmp_path):
             _peaks_of(data, tmp_path)
 
 
+@pytest.mark.parametrize("kind", ["riff chunks", "flac"])
+def test_a_small_file_that_decodes_for_hours_is_given_up(kind, monkeypatch, tmp_path):
+    from core.inference import audio_peaks
+
+    data = b"RIFF\xff\xff\xff\x7fWAVE" + b"junk\0\0\0\0" * 50_000
+    if kind == "flac":
+        data = encode("flac", "flac", 48000, "mono", 12.0)
+    # Each look at the clock is a second later, so the limit is met part way.
+    clock = iter(range(10**6))
+    monkeypatch.setattr(audio_peaks, "_MAX_SECONDS", 5)
+    monkeypatch.setattr(audio_peaks, "time", types.SimpleNamespace(monotonic = lambda: next(clock)))
+    with pytest.raises(AudioInputError) as refused:
+        _peaks_of(data, tmp_path)
+    assert refused.value.status == 413
+    assert next(clock) < 20
+
+
+def test_few_waveforms_are_drawn_at_once_and_other_routes_keep_their_threads(monkeypatch, tmp_path):
+    from core.inference import audio_peaks
+
+    lock, release = threading.Lock(), threading.Event()
+    running = []
+    most = []
+
+    def slow(_handle):
+        with lock:
+            running.append(1)
+            most.append(len(running))
+        release.wait(30)
+        with lock:
+            running.pop()
+        return [0.0] * 240
+
+    path = tmp_path / "a.wav"
+    path.write_bytes(_wav())
+    monkeypatch.setattr(audio_peaks, "file_peaks", slow)
+    monkeypatch.setattr(audio_peaks, "_slots", CapacityLimiter(2))
+
+    async def ask():
+        try:
+            return (await inference._audio_file_response(path, True, "private")).status_code
+        except HTTPException as exc:
+            return exc.status_code
+
+    async def main():
+        asks = [asyncio.create_task(ask()) for _ in range(50)]
+        try:
+            while len(running) < 2 or sum(task.done() for task in asks) < 18:
+                await asyncio.sleep(0.01)
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), 10)
+        finally:
+            release.set()
+        return await asyncio.gather(*asks)
+
+    statuses = asyncio.run(asyncio.wait_for(main(), 60))
+    assert max(most) == 2
+    assert (statuses.count(200), statuses.count(429)) == (32, 18)
+
+
 def test_a_replaced_file_gets_new_bars(tmp_path):
     from core.inference import audio_peaks
 
@@ -163,6 +226,9 @@ def test_an_upload_link_plays_by_range_with_no_credential():
         assert (ranged.status_code, ranged.content) == (206, b"RIFF")
         assert ranged.headers["content-type"] == "audio/wav"
         whole = bare.get(url)
+        assert {ranged.headers["cache-control"], whole.headers["cache-control"]} == {
+            "private, no-store"
+        }
         assert bare.get(f"{ROOT}/{input_id}/file").status_code in (401, 403)
     with _app(ALICE) as client:
         assert whole.content == client.get(f"{ROOT}/{input_id}/file").content
@@ -199,6 +265,47 @@ def test_an_upload_link_serves_one_upload_of_one_account_and_dies_with_it(monkey
             conn.commit()
         policy.invalidate_account_cache()
         assert status(path, token) == 401
+
+
+@pytest.mark.parametrize(
+    "value,status",
+    [
+        ("bytes=0-99999999999999999999", 206),
+        ("bytes=-99999999999999999999", 206),
+        ("bytes=99999999999999999999-", 416),
+        ("bytes=" + "9" * 5000 + "-", None),
+        ("bytes=5-2", 400),
+        ("bytes=-0", None),
+        ("bytes=" + ",".join(["0-"] * 5000), None),
+        ("bytes=" + ",".join(f"{at}-{at}" for at in range(0, 9000, 2)), None),
+        ("lines=0-1", 400),
+        ("bytes=\u0661-", None),
+    ],
+)
+def test_an_odd_range_on_an_upload_link_never_multiplies_the_file(value, status):
+    data = _wav()
+    url = _signed(run_as(ALICE, _save_input, data))
+    with _app() as bare:
+        answer = bare.get(url, headers = {"Range": value.encode()})
+    assert answer.status_code == status or (
+        status is None and answer.status_code in (200, 206, 400, 416)
+    )
+    assert len(answer.content) <= len(data) + 100
+
+
+@pytest.mark.parametrize(
+    "bad", ["..%2F..%2Fauth", "..%5Cx", "%2e%2e", "x%00", "a.wav", "a%0A", "é"]
+)
+def test_an_id_that_is_a_path_opens_nothing_even_with_a_valid_signature(bad):
+    from urllib.parse import unquote
+
+    token = run_as(
+        ALICE, inference._sign_audio_id, unquote(bad), inference._AUDIO_INPUT_LINK_SECRET
+    )
+    with _app() as bare:
+        assert bare.get(f"{ROOT}/{bad}/file-signed", params = {"token": token}).status_code == 404
+    with _app(ALICE) as client:
+        assert client.get(f"{ROOT}/{bad}/signed-url").status_code == 404
 
 
 def test_a_deleted_or_expired_upload_is_missing_through_its_link(monkeypatch):

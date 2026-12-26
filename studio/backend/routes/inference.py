@@ -59903,7 +59903,7 @@ async def _audio_file_response(path, peaks: bool, cache_control: str) -> Respons
             return audio_peaks.file_peaks(handle)
 
     try:
-        return JSONResponse({"peaks": await asyncio.to_thread(_read)}, headers = headers)
+        return JSONResponse({"peaks": await audio_peaks.limited(_read)}, headers = headers)
     except audio_inputs.AudioInputError as exc:
         raise _audio_source_error(exc) from None
     except FileNotFoundError:
@@ -60183,7 +60183,8 @@ async def get_audio_input_file_signed(input_id: str, token: str = Query(...)):
     path = await asyncio.to_thread(run_as, account, audio_inputs.input_path, input_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
-    return await _audio_file_response(path, False, "private, max-age=3600")
+    # Not kept by the browser: a copy would outlive the link and the account's access.
+    return await _audio_file_response(path, False, "private, no-store")
 
 
 @router.delete("/audio/inputs/{input_id}")

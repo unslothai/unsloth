@@ -514,7 +514,7 @@ async def get_item_peaks(
             return audio_peaks.file_peaks(item.handle)
 
     try:
-        return {"peaks": await run_in_threadpool(_read)}
+        return {"peaks": await audio_peaks.limited(_read)}
     except audio_inputs.AudioInputError as exc:
         raise HTTPException(status_code = exc.status, detail = exc.detail) from None
     except (LookupError, ValueError):
