@@ -2346,8 +2346,9 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Qwen3 writes an empty turn for a content like [{"type": "text", "text": ...}], Llama 3 prints the Python list and
-    Qwen2.5 or Mistral stop: they read strings only. Chats with pictures and templates that read the list stay as they are."""
+    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
+    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
+    the list stay as they are."""
 
     def adapted(message):
         if not has_blocks(message):
