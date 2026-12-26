@@ -5018,6 +5018,8 @@ export const nl = {
         cancelTitle: "Een taak annuleren",
         cancelDescription:
           "Stopt een taak in de wachtrij of een actieve taak. Geen onderdeel van het voorbeeld hierboven.",
+        nativeTitle: "LoRA-training voor LLM's en afbeeldingen",
+        nativeDescription: "Traint één LLM-LoRA en daarna één SDXL-afbeeldings-LoRA via de eigen trainingsendpoints van Unsloth. Staat los van het voorbeeld hierboven.",
       },
       decisionApi: {
         title: "Decision API",

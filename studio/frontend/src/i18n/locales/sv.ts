@@ -4951,6 +4951,8 @@ export const sv = {
         chatNote: "För att chatta med den tränade modellen via namn måste automatiskt modellbyte vara på, annars läser du in den på sidan Chatt först.",
         cancelTitle: "Avbryt ett jobb",
         cancelDescription: "Stoppar ett köat eller pågående jobb. Ingår inte i exemplet ovan.",
+        nativeTitle: "LoRA-träning för LLM och bilder",
+        nativeDescription: "Tränar en LLM-LoRA och sedan en SDXL-bild-LoRA med Unsloths egna träningsendpoints. Fristående från exemplet ovan.",
       },
       decisionApi: {
         title: "Decision API",

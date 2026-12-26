@@ -4688,6 +4688,8 @@ export const zhCN = {
         chatNote: "要按名称与训练好的模型聊天，需要开启模型自动切换，或先在聊天页面加载该模型。",
         cancelTitle: "取消任务",
         cancelDescription: "停止排队中或运行中的任务。不属于上面的示例。",
+        nativeTitle: "LLM 和图像 LoRA 训练",
+        nativeDescription: "使用 Unsloth 自己的训练端点，先训练一个 LLM LoRA，再训练一个 SDXL 图像 LoRA。与上面的示例相互独立。",
       },
       decisionApi: {
         title: "决策 API",

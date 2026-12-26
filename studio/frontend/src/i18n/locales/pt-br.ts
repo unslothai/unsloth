@@ -4786,6 +4786,8 @@ export const ptBR = {
         chatNote: "Para conversar com o modelo treinado pelo nome, a troca automática de modelo precisa estar ativada; ou carregue-o antes na página Chat.",
         cancelTitle: "Cancelar um job",
         cancelDescription: "Interrompe um job na fila ou em execução. Não faz parte do exemplo acima.",
+        nativeTitle: "Treinamento de LoRA para LLM e imagens",
+        nativeDescription: "Treina um LoRA de LLM e depois um LoRA de imagens SDXL com os endpoints de treinamento próprios do Unsloth. Independente do exemplo acima.",
       },
       decisionApi: {
         title: "API de decisões",

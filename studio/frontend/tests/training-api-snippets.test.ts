@@ -4,11 +4,17 @@
 // The Training API card's examples carry the Train page's settings, never its secrets or host paths.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   EXAMPLE_TRAINING_API_REQUEST,
   TRAINING_FIELD_ROUTE,
+  buildNativeTrainingSnippet,
   buildTrainingApiSnippet,
   buildTrainingCancelSnippet,
   trainingApiJobBody,
@@ -502,3 +508,101 @@ test("the backend contract fixture is what the examples send", () => {
   }
   assert.deepEqual(bodies, JSON.parse(readFileSync(BODIES, "utf8")));
 });
+
+const START = "/api/train/start";
+const STATUS = "/api/train/status";
+const UPLOAD = "/api/train/diffusion/dataset";
+const IMAGE_START = "/api/train/diffusion/start";
+const IMAGE_STATUS = "/api/train/diffusion/status";
+
+type Reply = { code?: number; body: Record<string, unknown> };
+const llm = (phase: string, id = "llm-1"): Reply => ({
+  body: { "job_id": id, phase, message: phase, error: phase === "error" ? "boom" : null },
+});
+const image = (status: string, id = "img-1"): Reply => ({
+  body: { "job_id": id, status, message: status, step: 1, "total_steps": 2, active: status === "running" },
+});
+const HAPPY: Record<string, Reply[]> = {
+  [START]: [{ body: { "job_id": "llm-1", status: "queued", message: "Training job queued" } }],
+  [STATUS]: [llm("training"), llm("completed")],
+  [UPLOAD]: [{ body: { "data_dir": "my-images" } }],
+  [IMAGE_START]: [{ body: { "job_id": "img-1", status: "running" } }],
+  [IMAGE_STATUS]: [image("running"), image("completed")],
+};
+const refused: Reply = { code: 409, body: { detail: "busy" } };
+const ALL = [START, STATUS, STATUS, UPLOAD, IMAGE_START, IMAGE_STATUS, IMAGE_STATUS];
+
+const NATIVE_RUNS: [string, Record<string, Reply[]>, string[], boolean][] = [
+  ["both runs finish", {}, ALL, true],
+  ["the LLM start is refused", { [START]: [refused] }, ALL.slice(0, 1), false],
+  [
+    "another job is already running",
+    { [START]: [{ body: { "job_id": "other", status: "error", message: "busy" } }] },
+    ALL.slice(0, 1),
+    false,
+  ],
+  ["another LLM run takes over", { [STATUS]: [llm("training"), llm("completed", "other")] }, ALL.slice(0, 3), false],
+  ["the LLM run fails", { [STATUS]: [llm("training"), llm("error")] }, ALL.slice(0, 3), false],
+  ["the upload is refused", { [UPLOAD]: [refused] }, ALL.slice(0, 4), false],
+  ["the image start is refused", { [IMAGE_START]: [refused] }, ALL.slice(0, 5), false],
+  ["another image run takes over", { [IMAGE_STATUS]: [image("completed", "other")] }, ALL.slice(0, 6), false],
+  ["the image run fails", { [IMAGE_STATUS]: [image("running"), image("error")] }, ALL, false],
+];
+
+const runs = (command: string, args: string[]) => spawnSync(command, args).status === 0;
+const NATIVE_RUNNERS = [
+  {
+    lang: "curl",
+    os: "unix",
+    command: "bash",
+    file: "run.sh",
+    ready: process.platform !== "win32" && runs("bash", ["-c", "command -v curl && command -v jq"]),
+  },
+  { lang: "python", os: "unix", command: "python3", file: "run.py", ready: runs("python3", ["-c", "import requests"]) },
+  { lang: "curl", os: "windows", command: "pwsh", file: "run.ps1", ready: process.platform === "win32" && runs("pwsh", ["-v"]) },
+] as const;
+
+for (const { lang, os, command, file, ready } of NATIVE_RUNNERS) {
+  for (const [name, overrides, expected, ok] of NATIVE_RUNS) {
+    test(`native ${lang} ${os}: ${name}`, { skip: !ready }, async () => {
+      const replies = structuredClone({ ...HAPPY, ...overrides });
+      const seen: string[] = [];
+      const bodies: Record<string, string> = {};
+      const server = createServer((req, res) => {
+        const path = req.url ?? "";
+        seen.push(path);
+        assert.equal(req.headers.authorization, `Bearer ${KEY}`);
+        const queue = replies[path];
+        const reply = queue.length > 1 ? queue.shift() : queue[0];
+        req.setEncoding("utf8").on("data", (chunk) => {
+          bodies[path] = (bodies[path] ?? "") + chunk;
+        });
+        req.on("end", () => {
+          res.writeHead(reply?.code ?? 200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(reply?.body));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const cwd = mkdtempSync(join(tmpdir(), "train-snippet-"));
+      try {
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const snippet = buildNativeTrainingSnippet({ base, apiKey: KEY, lang, os });
+        writeFileSync(join(cwd, file), snippet.replace(/sleep( -Seconds |[ (])10/gi, "sleep$10"));
+        for (const name of ["cat1.png", "cat2.png"]) writeFileSync(join(cwd, name), "png");
+        const code = await new Promise((resolve) => {
+          spawn(command, [file], { cwd, stdio: "ignore", timeout: 60_000 }).on("close", resolve);
+        });
+        assert.deepEqual(seen, expected);
+        assert.equal(code === 0, ok);
+        if (!bodies[IMAGE_START]) return;
+        const { data_dir: dataset, output_dir: output } = JSON.parse(bodies[IMAGE_START]);
+        assert.equal(output, `${dataset}-lora`);
+        assert.match(dataset, /^my-images-\d+$/);
+        assert.match(bodies[UPLOAD], new RegExp(`name="name"\\r\\n\\r\\n${dataset}\\r\\n`));
+      } finally {
+        server.close();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+}

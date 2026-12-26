@@ -4823,6 +4823,8 @@ export const de = {
         chatNote: "Um per Name mit dem trainierten Modell zu chatten, muss der automatische Modellwechsel aktiviert sein. Alternativ laden Sie es zuerst auf der Chat-Seite.",
         cancelTitle: "Job abbrechen",
         cancelDescription: "Stoppt einen wartenden oder laufenden Job. Nicht Teil des obigen Beispiels.",
+        nativeTitle: "LoRA-Training für LLMs und Bilder",
+        nativeDescription: "Trainiert eine LLM-LoRA und danach eine SDXL-Bild-LoRA über die eigenen Trainingsendpunkte von Unsloth. Unabhängig vom obigen Beispiel.",
       },
       decisionApi: {
         title: "Entscheidungs-API",

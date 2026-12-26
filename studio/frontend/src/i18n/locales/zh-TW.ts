@@ -4764,6 +4764,8 @@ export const zhTW = {
         cancelTitle: "取消工作",
         cancelDescription:
           "停止排入佇列或執行中的工作。不屬於上方範例的一部分。",
+        nativeTitle: "LLM 與圖片 LoRA 訓練",
+        nativeDescription: "使用 Unsloth 自己的訓練端點，先訓練一個 LLM LoRA，再訓練一個 SDXL 圖片 LoRA。與上面的範例各自獨立。",
       },
       decisionApi: {
         title: "決策 API",

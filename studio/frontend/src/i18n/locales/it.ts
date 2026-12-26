@@ -4575,6 +4575,8 @@ export const it = {
         chatNote: "Per chattare con il modello addestrato tramite il nome serve il cambio automatico del modello attivo; in alternativa, caricalo prima nella pagina Chat.",
         cancelTitle: "Annulla un job",
         cancelDescription: "Interrompe un job in coda o in esecuzione. Non fa parte dell'esempio sopra.",
+        nativeTitle: "Addestramento LoRA per LLM e immagini",
+        nativeDescription: "Addestra un LoRA per LLM e poi un LoRA per immagini SDXL con gli endpoint di addestramento propri di Unsloth. Separato dall'esempio sopra.",
       },
       decisionApi: {
         title: "API decisionale",

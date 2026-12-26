@@ -4805,6 +4805,8 @@ export const th = {
         cancelTitle: "ยกเลิกงาน",
         cancelDescription:
           "หยุดงานที่อยู่ในคิวหรือกำลังทำงาน ไม่ได้เป็นส่วนหนึ่งของตัวอย่างด้านบน",
+        nativeTitle: "การเทรน LoRA สำหรับ LLM และรูปภาพ",
+        nativeDescription: "เทรน LoRA ของ LLM หนึ่งตัว แล้วเทรน LoRA รูปภาพ SDXL หนึ่งตัว ผ่านเอนด์พอยต์การเทรนของ Unsloth เอง แยกจากตัวอย่างด้านบน",
       },
       decisionApi: {
         title: "Decision API",

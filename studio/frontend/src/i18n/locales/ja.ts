@@ -4718,6 +4718,8 @@ export const ja = {
         chatNote: "トレーニング済みモデルと名前でチャットするには、モデルの自動切り替えをオンにするか、先にチャットページでモデルを読み込んでください。",
         cancelTitle: "ジョブをキャンセル",
         cancelDescription: "キュー内または実行中のジョブを停止します。上の例には含まれません。",
+        nativeTitle: "LLM と画像の LoRA トレーニング",
+        nativeDescription: "Unsloth 独自のトレーニング用エンドポイントで、LLM の LoRA、続いて SDXL の画像 LoRA をトレーニングします。上の例とは別のものです。",
       },
       decisionApi: {
         title: "判定 API",

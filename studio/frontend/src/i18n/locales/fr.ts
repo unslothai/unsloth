@@ -4825,6 +4825,8 @@ export const fr = {
         chatNote: "Pour discuter avec le modèle entraîné par son nom, activez le changement automatique de modèle, ou chargez-le d’abord sur la page Chat.",
         cancelTitle: "Annuler une tâche",
         cancelDescription: "Arrête une tâche en file d’attente ou en cours. Ne fait pas partie de l’exemple ci-dessus.",
+        nativeTitle: "Entraînement LoRA pour LLM et images",
+        nativeDescription: "Entraîne un LoRA de LLM, puis un LoRA d’images SDXL, avec les points de terminaison d’entraînement propres à Unsloth. Indépendant de l’exemple ci-dessus.",
       },
       decisionApi: {
         title: "API de décision",

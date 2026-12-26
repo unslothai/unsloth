@@ -4992,6 +4992,8 @@ export const cs = {
         cancelTitle: "Zrušit úlohu",
         cancelDescription:
           "Zastaví úlohu ve frontě nebo spuštěnou úlohu. Není součástí výše uvedeného příkladu.",
+        nativeTitle: "Trénování LoRA pro LLM a obrázky",
+        nativeDescription: "Natrénuje jednu LoRA pro LLM a poté jednu obrázkovou LoRA pro SDXL přes vlastní trénovací endpointy Unsloth. Nesouvisí s příkladem výše.",
       },
       decisionApi: {
         title: "Decision API",

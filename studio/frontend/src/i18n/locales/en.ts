@@ -4705,6 +4705,8 @@ export const en = {
         chatNote: "Chatting with the trained model by name needs Model auto-switch on, or load it on the Chat page first.",
         cancelTitle: "Cancel a job",
         cancelDescription: "Stops a queued or running job. Not part of the example above.",
+        nativeTitle: "LLM and image LoRA training",
+        nativeDescription: "Trains one LLM LoRA, then one SDXL image LoRA, with Unsloth's own training endpoints. Separate from the example above.",
       },
       decisionApi: {
         title: "Decision API",

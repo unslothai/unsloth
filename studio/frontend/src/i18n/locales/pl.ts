@@ -5021,6 +5021,8 @@ export const pl = {
         cancelTitle: "Anuluj zadanie",
         cancelDescription:
           "Zatrzymuje zadanie oczekujące w kolejce lub uruchomione. Nie jest częścią powyższego przykładu.",
+        nativeTitle: "Trenowanie LoRA dla LLM i obrazów",
+        nativeDescription: "Trenuje jedną LoRA dla LLM, a następnie jedną LoRA obrazową SDXL przez własne endpointy treningowe Unsloth. Niezależne od przykładu powyżej.",
       },
       decisionApi: {
         title: "Decision API",

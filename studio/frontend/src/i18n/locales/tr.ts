@@ -4971,6 +4971,8 @@ export const tr = {
         cancelTitle: "Bir işi iptal et",
         cancelDescription:
           "Kuyruktaki veya çalışan bir işi durdurur. Yukarıdaki örneğin parçası değildir.",
+        nativeTitle: "LLM ve görsel LoRA eğitimi",
+        nativeDescription: "Unsloth'un kendi eğitim uç noktalarıyla önce bir LLM LoRA'sı, ardından bir SDXL görsel LoRA'sı eğitir. Yukarıdaki örnekten bağımsızdır.",
       },
       decisionApi: {
         title: "Karar API'si",

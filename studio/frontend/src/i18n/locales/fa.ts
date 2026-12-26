@@ -4957,6 +4957,8 @@ export const fa = {
         cancelTitle: "لغو یک کار",
         cancelDescription:
           "یک کار در صف یا در حال اجرا را متوقف می‌کند. بخشی از نمونهٔ بالا نیست.",
+        nativeTitle: "آموزش LoRA برای LLM و تصویر",
+        nativeDescription: "ابتدا یک LoRA برای LLM و سپس یک LoRA تصویری SDXL را با نقاط پایانی آموزش خود Unsloth آموزش می‌دهد. جدا از مثال بالا است.",
       },
       decisionApi: {
         title: "API تصمیم‌گیری",

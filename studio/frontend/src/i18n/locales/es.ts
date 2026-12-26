@@ -4814,6 +4814,8 @@ export const es = {
         chatNote: "Para chatear con el modelo entrenado por su nombre, activa el cambio automático de modelo o cárgalo antes en la página Chat.",
         cancelTitle: "Cancelar un trabajo",
         cancelDescription: "Detiene un trabajo en cola o en ejecución. No forma parte del ejemplo anterior.",
+        nativeTitle: "Entrenamiento de LoRA para LLM e imágenes",
+        nativeDescription: "Entrena un LoRA de LLM y después un LoRA de imágenes SDXL con los endpoints de entrenamiento propios de Unsloth. Es independiente del ejemplo anterior.",
       },
       decisionApi: {
         title: "API de decisiones",

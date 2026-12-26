@@ -4974,6 +4974,8 @@ export const id = {
         cancelTitle: "Batalkan job",
         cancelDescription:
           "Menghentikan job yang dalam antrean atau sedang berjalan. Bukan bagian dari contoh di atas.",
+        nativeTitle: "Pelatihan LoRA untuk LLM dan gambar",
+        nativeDescription: "Melatih satu LoRA LLM, lalu satu LoRA gambar SDXL, dengan endpoint pelatihan milik Unsloth. Terpisah dari contoh di atas.",
       },
       decisionApi: {
         title: "API Keputusan",

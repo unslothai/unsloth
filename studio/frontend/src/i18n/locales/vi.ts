@@ -4972,6 +4972,8 @@ export const vi = {
         cancelTitle: "Hủy tác vụ",
         cancelDescription:
           "Dừng một tác vụ đang chờ hoặc đang chạy. Không thuộc ví dụ ở trên.",
+        nativeTitle: "Huấn luyện LoRA cho LLM và hình ảnh",
+        nativeDescription: "Huấn luyện một LoRA cho LLM, sau đó một LoRA hình ảnh SDXL, bằng các endpoint huấn luyện riêng của Unsloth. Tách biệt với ví dụ ở trên.",
       },
       decisionApi: {
         title: "API quyết định",

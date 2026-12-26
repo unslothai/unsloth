@@ -4733,6 +4733,8 @@ export const ko = {
         chatNote: "학습된 모델과 이름으로 채팅하려면 모델 자동 전환을 켜거나 먼저 채팅 페이지에서 모델을 불러오세요.",
         cancelTitle: "작업 취소",
         cancelDescription: "대기 중이거나 실행 중인 작업을 중지합니다. 위 예제에는 포함되지 않습니다.",
+        nativeTitle: "LLM 및 이미지 LoRA 학습",
+        nativeDescription: "Unsloth 자체 학습 엔드포인트로 LLM LoRA를 학습한 다음 SDXL 이미지 LoRA를 학습합니다. 위 예제와는 별개입니다.",
       },
       decisionApi: {
         title: "판단 API",

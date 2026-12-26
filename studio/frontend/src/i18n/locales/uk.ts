@@ -5005,6 +5005,8 @@ export const uk = {
         cancelTitle: "Скасування завдання",
         cancelDescription:
           "Зупиняє завдання в черзі або те, що виконується. Не входить до прикладу вище.",
+        nativeTitle: "Навчання LoRA для LLM і зображень",
+        nativeDescription: "Навчає одну LoRA для LLM, а потім одну LoRA для зображень SDXL через власні ендпоінти навчання Unsloth. Не пов'язано з прикладом вище.",
       },
       decisionApi: {
         title: "API рішень",
