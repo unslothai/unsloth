@@ -2550,7 +2550,6 @@ def local_pipeline_components_are_complete(
         for name, spec in payload.items():
             if name.startswith("_") or not isinstance(spec, (list, tuple)):
                 continue
-            # Loaders also join names and follow hosted repos this check goes on to skip.
             if name in {"", ".."} or "\\" in name or Path(name).name != name:
                 return False
             if _names_a_share(spec):

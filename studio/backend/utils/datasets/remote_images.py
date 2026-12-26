@@ -72,7 +72,6 @@ def is_network_share(path):
         if ".." in p.split("/"):
             return True
         if not p.upper().startswith("UNC/"):
-            # GLOBALROOT and other device names also lead to a share; only a drive or volume is local.
             return not re.match(r"[a-z]:|volume\{", p, re.I)
         p = "//" + p[4:]
     return p.startswith("//") and p[2:].split("/", 1)[0].lower() not in _LOCAL_SHARE_HOSTS
